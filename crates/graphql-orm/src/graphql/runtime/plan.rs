@@ -106,10 +106,10 @@ impl Plan {
     pub fn relations(&self) -> Vec<RuntimeRelationHandle> {
         let mut result = Vec::new();
         for child in &self.children {
-            if let Some(r) = &child.relation {
-                if !result.contains(r) {
-                    result.push(r.clone());
-                }
+            if let Some(r) = &child.relation
+                && !result.contains(r)
+            {
+                result.push(r.clone());
             }
         }
         result

@@ -68,7 +68,7 @@ fn missing_policy_access(
 }
 
 /// Backend-neutral pool sizing options for ORM-owned connection helpers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ConnectionOptions {
     /// Maximum number of connections in the backend pool.
     ///
@@ -98,14 +98,6 @@ impl ConnectionOptions {
     pub const fn max_connections(mut self, max_connections: u32) -> Self {
         self.max_connections = Some(max_connections);
         self
-    }
-}
-
-impl Default for ConnectionOptions {
-    fn default() -> Self {
-        Self {
-            max_connections: None,
-        }
     }
 }
 

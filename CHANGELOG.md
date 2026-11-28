@@ -14,6 +14,13 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.249.0, operation catalogue 0.19.0
+
+- **No action** (refs #510, #545). Apply the workspace lint baseline to the
+  derive macros and operation catalogue. Forbid unsafe code in the ORM library
+  and replace crate-wide Clippy allowances with local fixes and exceptions.
+  [Migration](MIGRATION.md#02490-workspace-lints-operation-catalogue-0190)
+
 ## Unreleased - ORM/macros 0.248.0
 
 - **No action** (refs #542). Point backend selection errors at the explicit

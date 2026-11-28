@@ -1382,6 +1382,10 @@ impl ValidatedRuntimeSchema {
     }
 
     /// Create an executable bounded runtime read request.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "maintain the public runtime read constructor"
+    )]
     pub fn runtime_read_request(
         &self,
         collection: &RuntimeCollectionHandle,
@@ -1406,14 +1410,13 @@ impl ValidatedRuntimeSchema {
         {
             return Err(limit_error(collection.id()));
         }
-        if let Some(filter) = &predicate {
-            if filter.schema != self.fingerprint()
+        if let Some(filter) = &predicate
+            && (filter.schema != self.fingerprint()
                 || filter.collection != *collection.id()
-                || filter.binds > limits.max_bind_parameters
-            {
-                return Err(RuntimeQueryError::new(RuntimeQueryErrorCode::InvalidHandle)
-                    .collection(collection.id()));
-            }
+                || filter.binds > limits.max_bind_parameters)
+        {
+            return Err(RuntimeQueryError::new(RuntimeQueryErrorCode::InvalidHandle)
+                .collection(collection.id()));
         }
         let (size, cursor) = match &page {
             RuntimePageRequest::First { size, after } => (*size, after),
@@ -2132,6 +2135,10 @@ fn render_min_score(
     Some(format!("{SEARCH_ALIAS}.{} >= {bind}", search.helper_score))
 }
 
+#[expect(
+    clippy::type_complexity,
+    reason = "return the read SQL and binds alongside optional count SQL and its binds"
+)]
 fn render_request(
     request: &RuntimeReadRequest,
     backend: DatabaseBackend,
@@ -2522,6 +2529,47 @@ pub(crate) async fn guarded_row_sets<B: OrmBackend>(
     {
         Err(_) | Ok(None) => Ok(None),
         Ok(Some(read)) => Ok(Some(read?)),
+    }
+}
+
+#[cfg(feature = "runtime-graphql")]
+impl ValidatedRuntimeSchema {
+    // Identity is not public Filter permission. Only a checked complete RuntimeKey
+    // may enter this private path, after the runtime host's read authorization.
+    pub(crate) fn runtime_identity_predicate(
+        &self,
+        key: &super::RuntimeKey,
+    ) -> Result<RuntimePredicate, RuntimeQueryError> {
+        if self.fingerprint() != key.schema().fingerprint() || key.validate().is_err() {
+            return Err(RuntimeQueryError::new(RuntimeQueryErrorCode::InvalidHandle));
+        }
+        let current = self
+            .resolve_collection(key.collection().id())
+            .map_err(|_| RuntimeQueryError::new(RuntimeQueryErrorCode::InvalidHandle))?;
+        if &current != key.collection()
+            || key.fields().iter().any(|(field, _)| {
+                self.resolve_field(&current, field.id()).as_ref().ok() != Some(field)
+            })
+        {
+            return Err(RuntimeQueryError::new(RuntimeQueryErrorCode::InvalidHandle));
+        }
+        Ok(RuntimePredicate {
+            schema: self.fingerprint(),
+            collection: key.collection().id().clone(),
+            expr: PredicateExpr::And(
+                key.fields()
+                    .iter()
+                    .map(|(field, value)| PredicateExpr::Compare {
+                        field: field.clone(),
+                        op: RuntimeScalarOperator::Eq,
+                        value: value.clone(),
+                    })
+                    .collect(),
+            ),
+            nodes: key.fields().len() + 1,
+            depth: 2,
+            binds: key.fields().len(),
+        })
     }
 }
 
@@ -3023,46 +3071,5 @@ mod tests {
         let empty_or = schema.runtime_or(&collection, vec![], limits).unwrap();
         assert!(matches!(empty_and.expr, PredicateExpr::Constant(true)));
         assert!(matches!(empty_or.expr, PredicateExpr::Constant(false)));
-    }
-}
-
-#[cfg(feature = "runtime-graphql")]
-impl ValidatedRuntimeSchema {
-    // Identity is not public Filter permission. Only a checked complete RuntimeKey
-    // may enter this private path, after the runtime host's read authorization.
-    pub(crate) fn runtime_identity_predicate(
-        &self,
-        key: &super::RuntimeKey,
-    ) -> Result<RuntimePredicate, RuntimeQueryError> {
-        if self.fingerprint() != key.schema().fingerprint() || key.validate().is_err() {
-            return Err(RuntimeQueryError::new(RuntimeQueryErrorCode::InvalidHandle));
-        }
-        let current = self
-            .resolve_collection(key.collection().id())
-            .map_err(|_| RuntimeQueryError::new(RuntimeQueryErrorCode::InvalidHandle))?;
-        if &current != key.collection()
-            || key.fields().iter().any(|(field, _)| {
-                self.resolve_field(&current, field.id()).as_ref().ok() != Some(field)
-            })
-        {
-            return Err(RuntimeQueryError::new(RuntimeQueryErrorCode::InvalidHandle));
-        }
-        Ok(RuntimePredicate {
-            schema: self.fingerprint(),
-            collection: key.collection().id().clone(),
-            expr: PredicateExpr::And(
-                key.fields()
-                    .iter()
-                    .map(|(field, value)| PredicateExpr::Compare {
-                        field: field.clone(),
-                        op: RuntimeScalarOperator::Eq,
-                        value: value.clone(),
-                    })
-                    .collect(),
-            ),
-            nodes: key.fields().len() + 1,
-            depth: 2,
-            binds: key.fields().len(),
-        })
     }
 }

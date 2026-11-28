@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm-operation-catalog`
 
+Version 0.19.0 inherits the workspace lint baseline, including unsafe-code
+and public-documentation checks.
+
 Version 0.18.0 adds [opt-in handwritten relationship registrations](#register-a-handwritten-relationship-field)
 for resolver catalogue v1.
 

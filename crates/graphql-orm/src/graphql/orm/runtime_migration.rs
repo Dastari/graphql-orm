@@ -1791,12 +1791,11 @@ fn validate_owned_effects(
                         .columns
                         .iter()
                         .find(|column| column.name == before.name)
+                        && !super::migrations::postgres_alter_metadata_supported(before, after)
                     {
-                        if !super::migrations::postgres_alter_metadata_supported(before, after) {
-                            return Err(rejection(
-                                RuntimeMigrationDiagnosticCode::InvalidPhysicalContract,
-                            ));
-                        }
+                        return Err(rejection(
+                            RuntimeMigrationDiagnosticCode::InvalidPhysicalContract,
+                        ));
                     }
                 }
             }

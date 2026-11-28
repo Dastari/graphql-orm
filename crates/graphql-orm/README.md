@@ -10,6 +10,10 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.249.0 forbids unsafe code in the ORM library and narrows Clippy
+exceptions to the affected items. Three integration fixtures retain scoped
+unsafe-code exceptions.
+
 Version 0.248.0 reports unknown or disabled backends at the backend string.
 [Migration](../../MIGRATION.md#02480-backend-selection-diagnostics).
 

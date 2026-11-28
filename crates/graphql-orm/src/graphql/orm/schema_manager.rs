@@ -536,13 +536,13 @@ impl<'db, B: OrmBackend> SchemaManager<'db, B> {
     {
         ensure_managed_policy(self.policy(), "apply schema migration")?;
         reject_disallowed_risks(B::DIALECT, plan, &options)?;
-        if let Some(expected) = &options.expected_current_schema_hash {
-            if plan.source_schema_hash.as_ref() != Some(expected) {
-                return Err(sqlx::Error::Protocol(format!(
-                    "Schema migration baseline hash mismatch: expected {}, planned {:?}",
-                    expected, plan.source_schema_hash
-                )));
-            }
+        if let Some(expected) = &options.expected_current_schema_hash
+            && plan.source_schema_hash.as_ref() != Some(expected)
+        {
+            return Err(sqlx::Error::Protocol(format!(
+                "Schema migration baseline hash mismatch: expected {}, planned {:?}",
+                expected, plan.source_schema_hash
+            )));
         }
 
         if options.dry_run {
@@ -611,13 +611,13 @@ impl<'db, B: OrmBackend> SchemaManager<'db, B> {
     {
         ensure_managed_policy(self.policy(), "apply schema target")?;
         reject_disallowed_risks(B::DIALECT, &plan.migration, &options)?;
-        if let Some(expected) = &options.expected_current_schema_hash {
-            if plan.source_schema_hash.as_ref() != Some(expected) {
-                return Err(sqlx::Error::Protocol(format!(
-                    "Schema target baseline hash mismatch: expected {}, planned {:?}",
-                    expected, plan.source_schema_hash
-                )));
-            }
+        if let Some(expected) = &options.expected_current_schema_hash
+            && plan.source_schema_hash.as_ref() != Some(expected)
+        {
+            return Err(sqlx::Error::Protocol(format!(
+                "Schema target baseline hash mismatch: expected {}, planned {:?}",
+                expected, plan.source_schema_hash
+            )));
         }
 
         if options.dry_run {
@@ -749,13 +749,12 @@ impl<'db, B: OrmBackend> SchemaManager<'db, B> {
         if let (Some(expected), Some(first)) = (
             &options.expected_current_schema_hash,
             planned.stages.first(),
-        ) {
-            if first.source_schema_hash.as_ref() != Some(expected) {
-                return Err(sqlx::Error::Protocol(format!(
-                    "Schema migration baseline hash mismatch: expected {}, planned {:?}",
-                    expected, first.source_schema_hash
-                )));
-            }
+        ) && first.source_schema_hash.as_ref() != Some(expected)
+        {
+            return Err(sqlx::Error::Protocol(format!(
+                "Schema migration baseline hash mismatch: expected {}, planned {:?}",
+                expected, first.source_schema_hash
+            )));
         }
         let stage_options = ApplyOptions {
             expected_current_schema_hash: None,
@@ -1257,16 +1256,15 @@ pub(super) fn reject_migration_risks<'a>(
     mut steps: impl Iterator<Item = (MigrationRisk, StepRef<'a>)> + Clone,
     options: &ApplyOptions,
 ) -> crate::Result<()> {
-    if options.additive_only {
-        if let Some(step) = steps
+    if options.additive_only
+        && let Some(step) = steps
             .clone()
             .find(|(risk, _)| *risk != MigrationRisk::Additive)
-        {
-            return Err(sqlx::Error::Protocol(format!(
-                "Migration {} contains non-additive step {:?}; disable additive_only to apply it",
-                version, step.1
-            )));
-        }
+    {
+        return Err(sqlx::Error::Protocol(format!(
+            "Migration {} contains non-additive step {:?}; disable additive_only to apply it",
+            version, step.1
+        )));
     }
     if options.allow_destructive {
         return Ok(());

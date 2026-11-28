@@ -298,6 +298,10 @@ impl RowBoundSql {
 #[doc(hidden)]
 #[derive(Clone)]
 pub struct RowBoundFilter {
+    #[expect(
+        clippy::type_complexity,
+        reason = "the private callback keeps the clauses and their bind values together"
+    )]
     render: std::sync::Arc<dyn Fn(&str) -> (Vec<String>, Vec<SqlValue>) + Send + Sync>,
 }
 
@@ -2115,11 +2119,12 @@ fn closure_columns(dialect: DatabaseBackend, truth: &RowBoundSql) -> Option<Vec<
         } else {
             delimited_name(&column)
         };
-        if let Some(previous) = columns.insert(key, column.clone()) {
-            if previous != column && dialect == DatabaseBackend::Mssql {
-                // SQL Server may use a case-sensitive column collation.
-                return None;
-            }
+        if let Some(previous) = columns.insert(key, column.clone())
+            && previous != column
+            && dialect == DatabaseBackend::Mssql
+        {
+            // SQL Server may use a case-sensitive column collation.
+            return None;
         }
     }
     Some(columns.into_values().collect())
@@ -2182,6 +2187,10 @@ fn closure_anchor_projection(columns: &[String], origin: Option<&str>) -> RowBou
 /// the CTE's. Each hop's `OUTER APPLY` carries `TOP (2147483647)`, which is
 /// no limit but keeps the hop a correlated lookup so the plan does not grow
 /// with join reordering.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "keep the SQL inputs explicit in both backend renderers"
+)]
 fn render_mssql_closure(
     dialect: DatabaseBackend,
     table: &str,
@@ -2370,6 +2379,10 @@ fn render_mssql_closure(
 /// row of the CTE carries the target's truth, so `UNION` keeps two reached
 /// rows whose pointers compare equal under the pointer column's collation
 /// when their truths differ, and the walk follows both.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "keep the SQL inputs explicit in both backend renderers"
+)]
 fn render_recursive_closure(
     dialect: DatabaseBackend,
     table: &str,

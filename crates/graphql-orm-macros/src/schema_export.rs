@@ -64,11 +64,11 @@ fn transform(tokens: TokenStream) -> syn::Result<TokenStream> {
             }
         }
         fn visit_trait_item_fn_mut(&mut self, node: &mut syn::TraitItemFn) {
-            if let Some(body) = &mut node.default {
-                if self.body(&node.sig, body) {
-                    node.attrs
-                        .push(syn::parse_quote!(#[allow(unused_variables)]));
-                }
+            if let Some(body) = &mut node.default
+                && self.body(&node.sig, body)
+            {
+                node.attrs
+                    .push(syn::parse_quote!(#[allow(unused_variables)]));
             }
         }
     }
@@ -142,15 +142,16 @@ fn witness(ty: &Type) -> syn::Result<Option<TokenStream>> {
                 };
                 if let PathArguments::AngleBracketed(args) = &segment.arguments {
                     for arg in &args.args {
-                        if let GenericArgument::AssocType(binding) = arg {
-                            if binding.ident == associated && !has_opaque(&binding.ty) {
-                                let ty = &binding.ty;
-                                return Ok(Some(if associated == "Item" {
-                                    quote!(::graphql_orm::futures::stream::empty::<#ty>())
-                                } else {
-                                    quote!(::core::future::pending::<#ty>())
-                                }));
-                            }
+                        if let GenericArgument::AssocType(binding) = arg
+                            && binding.ident == associated
+                            && !has_opaque(&binding.ty)
+                        {
+                            let ty = &binding.ty;
+                            return Ok(Some(if associated == "Item" {
+                                quote!(::graphql_orm::futures::stream::empty::<#ty>())
+                            } else {
+                                quote!(::core::future::pending::<#ty>())
+                            }));
                         }
                     }
                 }
@@ -159,22 +160,18 @@ fn witness(ty: &Type) -> syn::Result<Option<TokenStream>> {
     }
     if let Type::Path(path) = ty {
         let segment = path.path.segments.last().unwrap();
-        if segment.ident == "Result" {
-            if let PathArguments::AngleBracketed(args) = &segment.arguments {
-                if let Some(GenericArgument::Type(success)) = args.args.first() {
-                    // Error and other type arguments must remain concrete.
-                    if !args
-                        .args
-                        .iter()
-                        .skip(1)
-                        .any(|arg| matches!(arg, GenericArgument::Type(ty) if has_opaque(ty)))
-                    {
-                        if let Some(inner) = witness(success)? {
-                            return Ok(Some(quote!(::core::result::Result::Ok(#inner))));
-                        }
-                    }
-                }
-            }
+        // Error and other type arguments must remain concrete.
+        if segment.ident == "Result"
+            && let PathArguments::AngleBracketed(args) = &segment.arguments
+            && let Some(GenericArgument::Type(success)) = args.args.first()
+            && !args
+                .args
+                .iter()
+                .skip(1)
+                .any(|arg| matches!(arg, GenericArgument::Type(ty) if has_opaque(ty)))
+            && let Some(inner) = witness(success)?
+        {
+            return Ok(Some(quote!(::core::result::Result::Ok(#inner))));
         }
     }
     Err(syn::Error::new_spanned(

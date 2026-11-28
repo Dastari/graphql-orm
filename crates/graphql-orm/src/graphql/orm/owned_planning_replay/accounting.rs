@@ -467,10 +467,10 @@ pub(super) fn render(
         if let OwnedMigrationStep::CreateTable(t) = step {
             c = c.add(norms(t, l)?.times(4)?)?;
         }
-        if let OwnedMigrationStep::AddColumn { column, .. } = step {
-            if let Some(v) = &column.default {
-                c = c.add(norm(v, false, l)?.times(2)?)?;
-            }
+        if let OwnedMigrationStep::AddColumn { column, .. } = step
+            && let Some(v) = &column.default
+        {
+            c = c.add(norm(v, false, l)?.times(2)?)?;
         }
     }
     c.add(Cost::new(128, 64))

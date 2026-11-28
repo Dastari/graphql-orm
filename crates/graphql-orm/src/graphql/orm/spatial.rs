@@ -116,10 +116,10 @@ pub fn spatial_filter_matches_value(
     filter: &SpatialFilter,
     spatial: SpatialColumnDef,
 ) -> crate::Result<bool> {
-    if let Some(is_null) = filter.is_null {
-        if stored.is_none() != is_null {
-            return Ok(false);
-        }
+    if let Some(is_null) = filter.is_null
+        && stored.is_none() != is_null
+    {
+        return Ok(false);
     }
 
     let Some(stored) = stored else {
@@ -216,10 +216,10 @@ pub fn string_filter_matches(
     value: Option<&str>,
     filter: &crate::graphql::filters::StringFilter,
 ) -> bool {
-    if let Some(is_null) = filter.is_null {
-        if value.is_none() != is_null {
-            return false;
-        }
+    if let Some(is_null) = filter.is_null
+        && value.is_none() != is_null
+    {
+        return false;
     }
 
     let Some(value) = value else {
@@ -297,10 +297,10 @@ pub fn string_filter_matches(
 
 /// Evaluate an integer filter in memory for fallback query paths.
 pub fn int_filter_matches(value: Option<i64>, filter: &crate::graphql::filters::IntFilter) -> bool {
-    if let Some(is_null) = filter.is_null {
-        if value.is_none() != is_null {
-            return false;
-        }
+    if let Some(is_null) = filter.is_null
+        && value.is_none() != is_null
+    {
+        return false;
     }
     let Some(value) = value else {
         return filter.eq.is_none()
@@ -361,10 +361,10 @@ pub fn int64_filter_matches(
     if filter.in_list.as_ref().is_some_and(Vec::is_empty) {
         return Some(false);
     }
-    if let Some(is_null) = filter.is_null {
-        if value.is_none() != is_null {
-            return Some(false);
-        }
+    if let Some(is_null) = filter.is_null
+        && value.is_none() != is_null
+    {
+        return Some(false);
     }
     let Some(value) = value else {
         let has_comparison = filter.eq.is_some()
@@ -401,14 +401,14 @@ pub fn int64_filter_matches(
     if filter
         .in_list
         .as_ref()
-        .is_some_and(|list| !list.iter().any(|candidate| value == *candidate))
+        .is_some_and(|list| !list.contains(&value))
     {
         return Some(false);
     }
     if filter
         .not_in
         .as_ref()
-        .is_some_and(|list| list.iter().any(|candidate| value == *candidate))
+        .is_some_and(|list| list.contains(&value))
     {
         return Some(false);
     }
@@ -421,10 +421,10 @@ pub fn uuid_filter_matches(
     value: Option<uuid::Uuid>,
     filter: &crate::graphql::filters::UuidFilter,
 ) -> bool {
-    if let Some(is_null) = filter.is_null {
-        if value.is_none() != is_null {
-            return false;
-        }
+    if let Some(is_null) = filter.is_null
+        && value.is_none() != is_null
+    {
+        return false;
     }
     let Some(value) = value else {
         return filter.eq.is_none()
@@ -441,14 +441,14 @@ pub fn uuid_filter_matches(
     if filter
         .in_list
         .as_ref()
-        .is_some_and(|list| !list.iter().any(|candidate| value == *candidate))
+        .is_some_and(|list| !list.contains(&value))
     {
         return false;
     }
     if filter
         .not_in
         .as_ref()
-        .is_some_and(|list| list.iter().any(|candidate| value == *candidate))
+        .is_some_and(|list| list.contains(&value))
     {
         return false;
     }
@@ -460,10 +460,10 @@ pub fn bool_filter_matches(
     value: Option<bool>,
     filter: &crate::graphql::filters::BoolFilter,
 ) -> bool {
-    if let Some(is_null) = filter.is_null {
-        if value.is_none() != is_null {
-            return false;
-        }
+    if let Some(is_null) = filter.is_null
+        && value.is_none() != is_null
+    {
+        return false;
     }
     let Some(value) = value else {
         return filter.eq.is_none() && filter.ne.is_none();
@@ -516,10 +516,10 @@ pub fn date_filter_truth_at(
     if filter.validate().is_err() {
         return Some(false);
     }
-    if let Some(is_null) = filter.is_null {
-        if value.is_none() != is_null {
-            return Some(false);
-        }
+    if let Some(is_null) = filter.is_null
+        && value.is_none() != is_null
+    {
+        return Some(false);
     }
     let Some(value) = value else {
         return if date_filter_has_value_predicate(filter) {
@@ -571,10 +571,10 @@ pub fn date_filter_truth_at(
     {
         return Some(false);
     }
-    if let Some(range) = &filter.between {
-        if value < range.start.as_str() || value > range.end.as_str() {
-            return Some(false);
-        }
+    if let Some(range) = &filter.between
+        && (value < range.start.as_str() || value > range.end.as_str())
+    {
+        return Some(false);
     }
 
     if filter.has_calendar_predicate() {

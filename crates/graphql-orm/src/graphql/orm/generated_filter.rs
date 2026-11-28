@@ -51,16 +51,16 @@ pub fn __gom_render_string_filter(
             }
         }
     }
-    if let Some(ref list) = f.not_in {
-        if !list.is_empty() {
-            let base_index = values.len() + 1;
-            let placeholders: Vec<String> = (0..list.len())
-                .map(|offset| backend.placeholder(base_index + offset))
-                .collect();
-            conditions.push(format!("{} NOT IN ({})", column, placeholders.join(", ")));
-            for v in list {
-                values.push(SqlValue::String(v.clone()));
-            }
+    if let Some(ref list) = f.not_in
+        && !list.is_empty()
+    {
+        let base_index = values.len() + 1;
+        let placeholders: Vec<String> = (0..list.len())
+            .map(|offset| backend.placeholder(base_index + offset))
+            .collect();
+        conditions.push(format!("{} NOT IN ({})", column, placeholders.join(", ")));
+        for v in list {
+            values.push(SqlValue::String(v.clone()));
         }
     }
     // IsNull / IsNotNull
@@ -233,16 +233,16 @@ pub fn __gom_render_number_filter(
             }
         }
     }
-    if let Some(ref list) = f.not_in {
-        if !list.is_empty() {
-            let base_index = values.len() + 1;
-            let placeholders: Vec<String> = (0..list.len())
-                .map(|offset| backend.placeholder(base_index + offset))
-                .collect();
-            conditions.push(format!("{} NOT IN ({})", column, placeholders.join(", ")));
-            for v in list {
-                values.push(super::SqlValue::Int(*v as i64));
-            }
+    if let Some(ref list) = f.not_in
+        && !list.is_empty()
+    {
+        let base_index = values.len() + 1;
+        let placeholders: Vec<String> = (0..list.len())
+            .map(|offset| backend.placeholder(base_index + offset))
+            .collect();
+        conditions.push(format!("{} NOT IN ({})", column, placeholders.join(", ")));
+        for v in list {
+            values.push(super::SqlValue::Int(*v as i64));
         }
     }
     // IsNull / IsNotNull

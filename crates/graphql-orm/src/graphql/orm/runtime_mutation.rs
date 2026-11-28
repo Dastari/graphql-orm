@@ -1145,8 +1145,8 @@ impl<B: RuntimeMutationBackend> MutationContext<'_, B> {
                         error
                     }
                 })?;
-            if let Some(expected) = &request.expected {
-                if self
+            if let Some(expected) = &request.expected
+                && self
                     .runtime_select(
                         request,
                         &keys_projection,
@@ -1156,9 +1156,8 @@ impl<B: RuntimeMutationBackend> MutationContext<'_, B> {
                     )
                     .await?
                     .is_none()
-                {
-                    return Err(err(E::Conflict));
-                }
+            {
+                return Err(err(E::Conflict));
             }
             Some(record)
         } else {

@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! Qualify opt-in replay at build time, never by probing the caller's runtime,
 //! and select the GraphQL naming cases (`build_naming.rs`).
 use std::{env, process::Command};

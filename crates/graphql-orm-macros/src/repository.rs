@@ -120,18 +120,18 @@ struct RepositorySensitiveEventRedactor<'a> {
 
 impl VisitMut for RepositorySensitiveEventRedactor<'_> {
     fn visit_item_struct_mut(&mut self, item: &mut ItemStruct) {
-        if item.ident == self.changed_event {
-            if let Fields::Named(fields) = &mut item.fields {
-                fields.named = std::mem::take(&mut fields.named)
-                    .into_iter()
-                    .filter(|field| {
-                        field.ident.as_ref().is_none_or(|ident| {
-                            ident != "entity"
-                                && (!self.redact_identity || (ident != "id" && ident != "key"))
-                        })
+        if item.ident == self.changed_event
+            && let Fields::Named(fields) = &mut item.fields
+        {
+            fields.named = std::mem::take(&mut fields.named)
+                .into_iter()
+                .filter(|field| {
+                    field.ident.as_ref().is_none_or(|ident| {
+                        ident != "entity"
+                            && (!self.redact_identity || (ident != "id" && ident != "key"))
                     })
-                    .collect();
-            }
+                })
+                .collect();
         }
         visit_mut::visit_item_struct_mut(self, item);
     }
@@ -559,8 +559,6 @@ fn sanitize_plain_struct(item: &mut ItemStruct, default: bool, manual_debug: boo
         } else {
             parse_quote!(#[derive(Clone, Debug, Default)])
         }
-    } else if manual_debug {
-        parse_quote!(#[derive(Clone)])
     } else {
         parse_quote!(#[derive(Clone)])
     });

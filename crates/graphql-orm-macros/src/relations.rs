@@ -58,12 +58,12 @@ pub(crate) fn classify_relation_value_type(ty: &syn::Type) -> Option<(RelationVa
                 let segment = type_path.path.segments.last()?;
                 let name = segment.ident.to_string();
                 if name == "Option" {
-                    if let syn::PathArguments::AngleBracketed(args) = &segment.arguments {
-                        if let Some(syn::GenericArgument::Type(inner)) = args.args.first() {
-                            current = inner;
-                            is_option = true;
-                            continue;
-                        }
+                    if let syn::PathArguments::AngleBracketed(args) = &segment.arguments
+                        && let Some(syn::GenericArgument::Type(inner)) = args.args.first()
+                    {
+                        current = inner;
+                        is_option = true;
+                        continue;
                     }
                     return None;
                 }

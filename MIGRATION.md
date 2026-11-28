@@ -10,6 +10,12 @@ supersedes: []
 
 # Migration Guide
 
+## 0.249.0: Workspace lints (operation catalogue 0.19.0)
+
+**No action.** Upgrade ORM and macros together. The lint changes apply to
+workspace packages. Existing backend features, generated APIs, and resolver
+catalogue fingerprints remain compatible.
+
 ## 0.248.0: Backend selection diagnostics
 
 **No action.** Upgrade ORM and macros together. Errors for unknown or disabled

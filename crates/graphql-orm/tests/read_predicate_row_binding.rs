@@ -721,7 +721,13 @@ async fn policy_columns_bind_to_their_own_row() {
     // Record the server-side diagnostics behind sanitized GraphQL errors.
     // SAFETY: this binary's only test sets the variable before it starts
     // any other thread that reads the environment.
-    unsafe { std::env::set_var("GRAPHQL_ORM_LOG_INTERNAL_ERRORS", "1") };
+    #[expect(
+        unsafe_code,
+        reason = "this fixture enables internal diagnostic capture for its isolated process"
+    )]
+    unsafe {
+        std::env::set_var("GRAPHQL_ORM_LOG_INTERNAL_ERRORS", "1")
+    };
     tracing::subscriber::set_global_default(Diagnostics).unwrap();
     let (db, _owned) = fixture().await;
     let schema = schema(&db);
