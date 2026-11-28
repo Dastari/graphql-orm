@@ -1633,6 +1633,7 @@ impl MssqlScalar for String {
 
 // TDS counts days from 0001-01-01. This is the last day of 9999.
 const LAST_TDS_DAY_IN_TIME_RANGE: u32 = 3_652_058;
+const MAX_DATETIMEOFFSET_MINUTES: i16 = 14 * 60;
 
 fn datetimeoffset_fits_time(value: tiberius::time::DateTimeOffset) -> bool {
     let utc = value.datetime2();
@@ -1684,9 +1685,9 @@ fn decode_string_column(value: &ColumnData<'static>) -> tiberius::Result<Option<
         }
         ColumnData::DateTimeOffset(None) => None,
         ColumnData::DateTimeOffset(Some(raw)) => {
-            if !(-1439..=1439).contains(&raw.offset()) {
-                return Err(incompatible_column(
-                    "SQL Server datetimeoffset offset is outside the supported range",
+            if !(-MAX_DATETIMEOFFSET_MINUTES..=MAX_DATETIMEOFFSET_MINUTES).contains(&raw.offset()) {
+                return Err(tiberius::error::Error::Protocol(
+                    "SQL Server datetimeoffset offset is outside the supported range".into(),
                 ));
             }
             if datetimeoffset_fits_time(*raw) {
@@ -1774,7 +1775,9 @@ impl MssqlScalar for OffsetDateTime {
 
         decode_column(row, index, |value| match value {
             ColumnData::DateTimeOffset(Some(raw))
-                if !(-840..=840).contains(&raw.offset()) || !datetimeoffset_fits_time(*raw) =>
+                if !(-MAX_DATETIMEOFFSET_MINUTES..=MAX_DATETIMEOFFSET_MINUTES)
+                    .contains(&raw.offset())
+                    || !datetimeoffset_fits_time(*raw) =>
             {
                 Err(incompatible_column(
                     "SQL Server datetimeoffset is outside the time range",
@@ -2272,7 +2275,7 @@ fn encode_temporal(value: &TemporalValue) -> crate::Result<ColumnData<'static>> 
         TemporalParameter::DateTimeOffset(stamp) => {
             let seconds = stamp.offset.whole_seconds();
             if seconds % 60 == 0
-                && seconds.abs() <= 14 * 3600
+                && seconds.abs() <= i32::from(MAX_DATETIMEOFFSET_MINUTES) * 60
                 && !stamp.leap_second
                 && let Some(utc) = stamp.utc.to_time()
                 && valid_date(utc.date())
@@ -3100,6 +3103,60 @@ mod tests {
                     };
                     value.and_utc().to_rfc3339_opts(SecondsFormat::AutoSi, true)
                 }),
+        }
+    }
+
+    #[test]
+    fn datetimeoffset_text_rejects_invalid_wire_offsets_in_both_decode_paths() {
+        use tiberius::time as tds;
+
+        for day in [0, LAST_TDS_DAY_IN_TIME_RANGE + 1] {
+            let utc = tds::DateTime2::new(tds::Date::new(day), tds::Time::new(0, 7));
+            for offset in [-841, 841] {
+                let value = tds::DateTimeOffset::new(utc, offset);
+                assert_eq!(datetimeoffset_fits_time(value), day == 0);
+                let column = ColumnData::DateTimeOffset(Some(value));
+                let error = decode_string_column(&column).unwrap_err();
+                assert!(
+                    matches!(
+                        error,
+                        tiberius::error::Error::Protocol(ref message)
+                            if message == "SQL Server datetimeoffset offset is outside the supported range"
+                    ),
+                    "{column:?}: {error:?}",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn datetimeoffset_text_preserves_wire_offset_boundaries_in_both_decode_paths() {
+        use tiberius::time as tds;
+
+        for (day, offset, expected) in [
+            (0, -840, "0000-12-31T10:00:00-14:00"),
+            (0, 840, "0001-01-01T14:00:00+14:00"),
+            (
+                LAST_TDS_DAY_IN_TIME_RANGE + 1,
+                -840,
+                "9999-12-31T10:00:00-14:00",
+            ),
+            (
+                LAST_TDS_DAY_IN_TIME_RANGE + 1,
+                840,
+                "+10000-01-01T14:00:00+14:00",
+            ),
+        ] {
+            let utc = tds::DateTime2::new(tds::Date::new(day), tds::Time::new(0, 7));
+            let value = tds::DateTimeOffset::new(utc, offset);
+            assert_eq!(datetimeoffset_fits_time(value), day == 0);
+            let column = ColumnData::DateTimeOffset(Some(value));
+            assert_eq!(
+                decode_string_column(&column).unwrap().as_deref(),
+                Some(expected)
+            );
+            #[cfg(feature = "chrono")]
+            assert_eq!(chrono_temporal_text(&column).as_deref(), Some(expected));
         }
     }
 
