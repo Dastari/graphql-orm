@@ -239,7 +239,7 @@ pub(crate) fn generate_graphql_relations(
     let resolver_auth_mode =
         resolver_auth_mode_tokens(entity_meta.auth.as_deref(), struct_name.span())?;
     let backend = resolve_backend(
-        entity_meta.backend.as_deref(),
+        entity_meta.backend.as_ref(),
         struct_name.span(),
         "graphql_entity",
     )?;

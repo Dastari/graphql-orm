@@ -14,7 +14,7 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
     let query_custom_ops = &args.query_custom_ops;
     let entities = &args.entities;
     let backend = match resolve_backend(
-        args.backend.as_deref(),
+        args.backend.as_ref(),
         proc_macro2::Span::mixed_site(),
         "schema_roots!",
     ) {
@@ -1125,7 +1125,7 @@ fn select_schema_root(
 }
 
 struct SchemaRootsArgs {
-    backend: Option<String>,
+    backend: Option<syn::LitStr>,
     /// Force `enable_federation()` for a subgraph with no resolvable key.
     federation: bool,
     schema_policy: Option<String>,
@@ -1220,8 +1220,7 @@ impl Parse for SchemaRootsArgs {
             input.parse::<Token![:]>()?;
             if label == "backend" {
                 reject_duplicate(&backend, &label)?;
-                let lit: syn::LitStr = input.parse()?;
-                backend = Some(lit.value());
+                backend = Some(input.parse()?);
             } else if label == "federation" {
                 reject_duplicate(&federation, &label)?;
                 let lit: syn::LitBool = input.parse()?;

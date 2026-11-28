@@ -2010,7 +2010,7 @@ fn generate_graphql_operations_unfiltered(
         _ => quote! {},
     };
     let backend = resolve_backend(
-        entity_meta.backend.as_deref(),
+        entity_meta.backend.as_ref(),
         struct_name.span(),
         "graphql_entity",
     )?;

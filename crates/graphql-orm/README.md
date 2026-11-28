@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.248.0 reports unknown or disabled backends at the backend string.
+[Migration](../../MIGRATION.md#02480-backend-selection-diagnostics).
+
 Version 0.245.0 shares forward and bidirectional transaction keyset execution.
 [Migration](../../MIGRATION.md#02450-shared-transaction-keyset-pagination).
 

@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.248.0 reports unknown or disabled backends at the backend string.
+[Migration](../../MIGRATION.md#02480-backend-selection-diagnostics).
+
 Version 0.245.0 delegates generated transaction keyset execution to the ORM.
 [Migration](../../MIGRATION.md#02450-shared-transaction-keyset-pagination).
 

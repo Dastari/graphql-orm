@@ -41,7 +41,7 @@ pub(crate) fn ensure_repository_declaration(input: &DeriveInput) -> syn::Result<
         ));
     }
     let backend = resolve_backend(
-        metadata.backend.as_deref(),
+        metadata.backend.as_ref(),
         input.ident.span(),
         "repository_entity",
     )?;
@@ -202,7 +202,7 @@ fn repository_write_authorizers(
 ) -> syn::Result<(Option<syn::ImplItem>, Option<syn::ImplItem>)> {
     let metadata = parse_entity_metadata(&input.attrs)?;
     let backend = resolve_backend(
-        metadata.backend.as_deref(),
+        metadata.backend.as_ref(),
         input.ident.span(),
         "repository_entity",
     )?;
@@ -368,7 +368,7 @@ pub(crate) fn strip_operations_graphql_surface(
     let changed_event_name = format!("{entity_name}ChangedEvent");
     let sensitive = sensitive_fields(input)?;
     let backend = resolve_backend(
-        metadata.backend.as_deref(),
+        metadata.backend.as_ref(),
         input.ident.span(),
         "repository_entity",
     )?;

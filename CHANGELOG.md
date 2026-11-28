@@ -14,6 +14,12 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.248.0
+
+- **No action** (refs #542). Point backend selection errors at the explicit
+  backend string when its name is unsupported or its feature is disabled.
+  [Migration](MIGRATION.md#02480-backend-selection-diagnostics)
+
 ## Unreleased - ORM/macros 0.246.0
 
 - **No action** (refs #771, #545). Group the SQLite Federation subgraph export
