@@ -14,11 +14,23 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
-## Unreleased - ORM/macros 0.245.0
+## Unreleased - ORM/macros 0.246.0
 
 - **No action** (refs #771, #545). Group the SQLite Federation subgraph export
   tests into the `sqlite_federation_subgraphs` harness.
   [Testing guide](docs/development/testing.md#orm-integration-test-harnesses)
+
+## Unreleased - ORM/macros 0.245.0
+
+- **No action** (refs #677). Generated forward and bidirectional transaction
+  keyset reads share pagination execution to reduce per-entity compile cost.
+  [Migration](MIGRATION.md#02450-shared-transaction-keyset-pagination)
+
+## Unreleased - ORM/macros 0.244.0
+
+- **No action** (refs #107). Remove two Rust 1.99 diagnostics in authorized
+  pagination and runtime mutation response accounting.
+  [Migration](MIGRATION.md#02440-orm-compiler-diagnostics)
 
 ## Unreleased - ORM/macros 0.243.0, operation catalogue 0.18.0
 

@@ -10,6 +10,12 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.245.0 shares forward and bidirectional transaction keyset execution.
+[Migration](../../MIGRATION.md#02450-shared-transaction-keyset-pagination).
+
+Version 0.244.0 resolves two Rust 1.99 diagnostics while retaining support for
+Rust 1.97.1. [Migration](../../MIGRATION.md#02440-orm-compiler-diagnostics).
+
 Version 0.243.0 adds `graphql_orm_resolver_catalog_with_registrations` for
 [explicit handwritten relationship registrations](../graphql-orm-operation-catalog/README.md#register-a-handwritten-relationship-field).
 
@@ -1407,4 +1413,4 @@ Test-owned PostgreSQL infrastructure uses digest-pinned images.
 
 See the [workspace testing guide](../../docs/development/testing.md) for the ORM
 integration test harnesses and backend selectors, including the SQLite Federation
-subgraph tests grouped in 0.245.0.
+subgraph tests grouped in 0.246.0.

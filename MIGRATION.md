@@ -10,11 +10,23 @@ supersedes: []
 
 # Migration Guide
 
-## 0.245.0: SQLite Federation subgraph tests
+## 0.246.0: SQLite Federation subgraph tests
 
 **No action.** Upgrade ORM and macros together. Repository contributors can
 run the grouped tests with `cargo test -p graphql-orm --test sqlite_federation_subgraphs`.
 [Testing guide](docs/development/testing.md#orm-integration-test-harnesses)
+
+## 0.245.0: Shared transaction keyset pagination
+
+**No action.** Upgrade ORM and macros together. Generated forward and
+bidirectional transaction keyset reads use one shared implementation. Existing
+cursors remain valid, and no schema or data migration is required.
+
+## 0.244.0: ORM compiler diagnostics
+
+**No action.** Upgrade ORM and macros together. The ORM removes a needless
+borrow in authorized pagination and uses `AtomicUsize::try_update` to reserve
+runtime mutation response bytes. Rust 1.97.1 remains the supported baseline.
 
 ## 0.243.0: Handwritten resolver registrations (operation catalogue 0.18.0)
 
