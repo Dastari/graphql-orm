@@ -9,8 +9,8 @@ repository = "https://github.com/Dastari/graphql-orm"
 documentation = "https://github.com/Dastari/graphql-orm/tree/main/crates/graphql-orm/README.md"
 publish = false
 
-# The allocator, SQLite limit and environment integration tests require unsafe
-# code. Cargo applies workspace lints to all targets, so keep their exceptions
+# The allocator and SQLite limit integration tests require unsafe code.
+# Cargo applies workspace lints to all targets, so keep their exceptions
 # local and forbid unsafe code in the library and build script.
 # Enabling missing_docs for the ORM is tracked separately in #545.
 [lints.rust]

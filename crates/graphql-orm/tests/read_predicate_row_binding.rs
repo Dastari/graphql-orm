@@ -716,18 +716,40 @@ fn target_policy_reads() -> [String; 2] {
     ]
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn policy_columns_bind_to_their_own_row() {
-    // Record the server-side diagnostics behind sanitized GraphQL errors.
-    // SAFETY: this binary's only test sets the variable before it starts
-    // any other thread that reads the environment.
-    #[expect(
-        unsafe_code,
-        reason = "this fixture enables internal diagnostic capture for its isolated process"
-    )]
-    unsafe {
-        std::env::set_var("GRAPHQL_ORM_LOG_INTERNAL_ERRORS", "1")
-    };
+#[test]
+fn policy_columns_bind_to_their_own_row() {
+    const CHILD: &str = "GRAPHQL_ORM_TEST_ROW_BINDING_CHILD";
+    const COMPLETED: &str = "row binding assertions completed";
+
+    if std::env::var_os(CHILD).is_some() {
+        assert_policy_columns_bind_to_their_own_row();
+        println!("\n{COMPLETED}");
+        return;
+    }
+
+    // Enable diagnostic capture before the child starts its Tokio runtime.
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "policy_columns_bind_to_their_own_row",
+            "--nocapture",
+        ])
+        .env(CHILD, "1")
+        .env("GRAPHQL_ORM_LOG_INTERNAL_ERRORS", "1")
+        .output()
+        .expect("run row binding diagnostic test in a child process");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    // Libtest exits successfully when an exact filter matches zero tests.
+    assert!(
+        output.status.success() && stdout.lines().filter(|line| *line == COMPLETED).count() == 1,
+        "expected one successful row binding child test; status: {}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+        output.status
+    );
+}
+
+#[tokio::main(flavor = "multi_thread")]
+async fn assert_policy_columns_bind_to_their_own_row() {
     tracing::subscriber::set_global_default(Diagnostics).unwrap();
     let (db, _owned) = fixture().await;
     let schema = schema(&db);
