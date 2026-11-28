@@ -216,8 +216,14 @@ fn time_parameters_keep_the_compatibility_text() {
     for (actual, expected) in [
         (SqlValue::from(stamp.date()), "2024-02-29"),
         (SqlValue::from(stamp), "2024-02-29 23:59:59.123456789"),
-        (SqlValue::from(offset_stamp), "2024-02-29 23:59:59.123456789 -00:30:09"),
-        (SqlValue::from(stamp.assume_utc()), "2024-02-29 23:59:59.123456789 +00:00"),
+        (
+            SqlValue::from(offset_stamp),
+            "2024-02-29 23:59:59.123456789 -00:30:09",
+        ),
+        (
+            SqlValue::from(stamp.assume_utc()),
+            "2024-02-29 23:59:59.123456789 +00:00",
+        ),
     ] {
         let SqlValue::Temporal(actual) = actual else {
             panic!("expected temporal bind");
