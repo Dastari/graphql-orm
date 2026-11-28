@@ -1326,13 +1326,12 @@ macro_rules! sqlx_backup_runtime {
                     // A `TIMESTAMPTZ` is an instant; reading it typed is independent of the session
                     // `TimeZone`. `check_portable_date_times` has already refused values outside the portable range.
                     BackupValueKind::DateTime => row
-                        .try_get::<Option<chrono::DateTime<chrono::Utc>>, _>(column)
+                        .try_get::<Option<crate::temporal::PgTimestamp>, _>(column)
                         .map(|value| {
                             value
                                 .map(|value| {
                                     BackupValue::String(
-                                        crate::temporal::Timestamp::from_chrono(value.fixed_offset())
-                                            .canonical_utc(),
+                                        value.0.canonical_utc(),
                                     )
                                 })
                                 .unwrap_or(BackupValue::Null)

@@ -10,9 +10,32 @@ supersedes: []
 
 # Migration Guide
 
-## Breaking release (unreleased, ORM/macros 0.244.0)
+## Breaking release (unreleased, ORM/macros 0.247.0)
 
-Upgrade ORM and macros together to 0.244.0.
+Upgrade ORM and macros together to 0.247.0.
+
+### Opt into chrono host fields (#768)
+
+**Action needed** for hosts that persist chrono fields or construct chrono SQL
+parameters. Add the ORM's `chrono` feature alongside the backend, for example
+`features = ["postgres", "chrono"]`. Import chrono types from your own
+`chrono` dependency. For GraphQL chrono scalars, keep async-graphql's
+`chrono` feature enabled in the host.
+
+Update matches on `TemporalValue::kind()` to use the payload-free
+`TemporalKind` variants. Read the original spelling from
+`TemporalValue::as_text()` and parse it when a typed value is needed.
+Use `graphql_orm::graphql::orm::CalendarDate` for explicit calendar anchors
+in handwritten `DatabaseFilter::matches_entity_at` implementations and calls
+to `date_filter_matches_at` or `date_filter_truth_at`. Construct it with
+`CalendarDate::from_ymd_opt` or get the current UTC date with
+`CalendarDate::today_utc()`. Read the date components with `to_ymd()`.
+
+Both host features can be enabled together. To switch a field to
+`time::OffsetDateTime`, enable `time` and use the explicit
+`#[graphql_orm(time_offset_datetime)]` storage mapping. Switching the field's
+GraphQL scalar changes its UTC suffix from `+00:00` to `Z`. Hosts that
+retain their field types need no data migration.
 
 ### 1. Match transaction modes with a wildcard (#833)
 
@@ -206,6 +229,24 @@ that does not reach a loaded reference's family gets `selection_stale`.
 This completes the #551 broker scope. See the
 [AI migration guide](crates/graphql-orm-ai/MIGRATION.md#generated-subscriptions-through-the-capability-broker-551).
 No schema or data migration is needed.
+
+## 0.246.0: SQLite Federation subgraph tests
+
+**No action.** Upgrade ORM and macros together. Repository contributors can
+run the grouped tests with `cargo test -p graphql-orm --test sqlite_federation_subgraphs`.
+[Testing guide](docs/development/testing.md#orm-integration-test-harnesses)
+
+## 0.245.0: Shared transaction keyset pagination
+
+**No action.** Upgrade ORM and macros together. Generated forward and
+bidirectional transaction keyset reads use one shared implementation. Existing
+cursors remain valid, and no schema or data migration is required.
+
+## 0.244.0: ORM compiler diagnostics
+
+**No action.** Upgrade ORM and macros together. The ORM removes a needless
+borrow in authorized pagination and uses `AtomicUsize::try_update` to reserve
+runtime mutation response bytes. Rust 1.97.1 remains the supported baseline.
 
 ## 0.243.0: Handwritten resolver registrations (operation catalogue 0.18.0)
 

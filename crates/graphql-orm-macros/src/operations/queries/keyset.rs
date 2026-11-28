@@ -421,59 +421,9 @@ pub(in crate::operations) fn keyset(
                         filter: Self::Filter,
                         page: ::graphql_orm::graphql::pagination::KeysetPageInput,
                     ) -> ::graphql_orm::futures::future::BoxFuture<'a, ::std::result::Result<::graphql_orm::graphql::pagination::Connection<Self>, ::graphql_orm::graphql::errors::OrmPublicError>> {
-                        ::std::boxed::Box::pin(async move {
-                            use ::graphql_orm::graphql::orm::DatabaseFilter;
-                            let order = <Self as ::graphql_orm::graphql::orm::AuthorizedKeysetEntity>::KEYSET_ORDER;
-                            const FINGERPRINT: &str = #fingerprint;
-                            let bound_fingerprint = ::graphql_orm::graphql::orm::bind_keyset_fingerprint(
-                                ::std::option::Option::Some(<Self as ::graphql_orm::graphql::orm::Entity>::entity_name()),
-                                FINGERPRINT,
-                                &filter.keyset_filter_identity().into_iter().collect::<::std::vec::Vec<_>>(),
-                            );
-                            let config = hook_ctx.__keyset_pagination_config();
-                            // A transaction read is trusted Rust code: its limit is exact or refused.
-                            if let ::std::option::Option::Some(requested) = page.limit {
-                                config.checked_explicit_limit(requested)?;
-                            }
-                            let resolved = config.resolve_page(
-                                ::std::option::Option::Some(&::graphql_orm::graphql::orm::PageInput { limit: page.limit, offset: ::std::option::Option::Some(0) }),
-                                true,
-                            );
-                            let limit = resolved.limit.unwrap_or(::graphql_orm::graphql::orm::PaginationConfig::DEFAULT_LIMIT).max(0);
-                            let values = page.after.as_deref()
-                                .map(|cursor| ::graphql_orm::graphql::pagination::decode_keyset_cursor(cursor, &bound_fingerprint, order.len()))
-                                .transpose()?;
-                            let (mut entities, total_count) = ::graphql_orm::graphql::orm::EntityQuery::<Self, #backend_marker>::__fetch_keyset_window_in_transaction(
-                                hook_ctx,
-                                &filter,
-                                values.as_deref(),
-                                ::graphql_orm::graphql::pagination::KeysetWindowDirection::Forward,
-                                limit.saturating_add(1),
-                                page.include_total_count,
-                            ).await?;
-                            let has_next_page = entities.len() > limit as usize;
-                            if has_next_page { entities.truncate(limit as usize); }
-                            let edges = entities
-                                .into_iter()
-                                .map(|entity| {
-                                    let values = ::std::vec![#(#cursor_tokens),*];
-                                    ::graphql_orm::graphql::pagination::Edge {
-                                        cursor: ::graphql_orm::graphql::pagination::encode_keyset_cursor(&bound_fingerprint, values),
-                                        node: entity,
-                                    }
-                                })
-                                .collect::<::std::vec::Vec<_>>();
-                            ::std::result::Result::Ok(::graphql_orm::graphql::pagination::Connection {
-                                page_info: ::graphql_orm::graphql::pagination::PageInfo {
-                                    has_next_page,
-                                    has_previous_page: page.after.is_some(),
-                                    start_cursor: edges.first().map(|edge| edge.cursor.clone()),
-                                    end_cursor: edges.last().map(|edge| edge.cursor.clone()),
-                                    total_count,
-                                },
-                                edges,
-                            })
-                        })
+                        ::graphql_orm::graphql::orm::__gom_transaction_keyset::<Self, #backend_marker, _>(
+                            hook_ctx, filter, ::graphql_orm::graphql::orm::GeneratedTransactionKeyset::Forward(page),
+                        )
                     }
                 }
 
@@ -485,78 +435,9 @@ pub(in crate::operations) fn keyset(
                         filter: Self::Filter,
                         page: ::graphql_orm::graphql::pagination::KeysetConnectionInput,
                     ) -> ::graphql_orm::futures::future::BoxFuture<'a, ::std::result::Result<::graphql_orm::graphql::pagination::Connection<Self>, ::graphql_orm::graphql::errors::OrmPublicError>> {
-                        ::std::boxed::Box::pin(async move {
-                            use ::graphql_orm::graphql::orm::DatabaseFilter;
-                            let order = <Self as ::graphql_orm::graphql::orm::AuthorizedKeysetEntity>::KEYSET_ORDER;
-                            const FINGERPRINT: &str = #fingerprint;
-                            let bound_fingerprint = ::graphql_orm::graphql::orm::bind_keyset_fingerprint(
-                                ::std::option::Option::Some(<Self as ::graphql_orm::graphql::orm::Entity>::entity_name()),
-                                FINGERPRINT,
-                                &filter.keyset_filter_identity().into_iter().collect::<::std::vec::Vec<_>>(),
-                            );
-                            let requested = page.first.or(page.last);
-                            let validated = page.validate(
-                                ::graphql_orm::graphql::orm::PaginationConfig::DEFAULT_LIMIT,
-                                i64::MAX,
-                            )?;
-                            let config = hook_ctx.__keyset_pagination_config();
-                            // A transaction read is trusted Rust code: its limit is exact or refused.
-                            if let ::std::option::Option::Some(requested) = requested {
-                                config.checked_explicit_limit(requested)?;
-                            }
-                            let resolved = config.resolve_page(
-                                ::std::option::Option::Some(&::graphql_orm::graphql::orm::PageInput {
-                                    limit: ::std::option::Option::Some(validated.limit),
-                                    offset: ::std::option::Option::Some(0),
-                                }),
-                                true,
-                            );
-                            let limit = resolved
-                                .limit
-                                .unwrap_or(::graphql_orm::graphql::orm::PaginationConfig::DEFAULT_LIMIT)
-                                .max(1);
-                            let backward = validated.direction
-                                == ::graphql_orm::graphql::pagination::KeysetWindowDirection::Backward;
-                            let had_cursor = validated.cursor.is_some();
-                            let values = validated.cursor.as_deref()
-                                .map(|cursor| ::graphql_orm::graphql::pagination::decode_keyset_cursor(cursor, &bound_fingerprint, order.len()))
-                                .transpose()?;
-                            let (mut entities, total_count) = ::graphql_orm::graphql::orm::EntityQuery::<Self, #backend_marker>::__fetch_keyset_window_in_transaction(
-                                hook_ctx,
-                                &filter,
-                                values.as_deref(),
-                                validated.direction,
-                                limit.saturating_add(1),
-                                validated.include_total_count,
-                            ).await?;
-                            let has_more = entities.len() > limit as usize;
-                            if has_more {
-                                entities.truncate(limit as usize);
-                            }
-                            if backward {
-                                entities.reverse();
-                            }
-                            let edges = entities
-                                .into_iter()
-                                .map(|entity| {
-                                    let values = ::std::vec![#(#cursor_tokens),*];
-                                    ::graphql_orm::graphql::pagination::Edge {
-                                        cursor: ::graphql_orm::graphql::pagination::encode_keyset_cursor(&bound_fingerprint, values),
-                                        node: entity,
-                                    }
-                                })
-                                .collect::<::std::vec::Vec<_>>();
-                            ::std::result::Result::Ok(::graphql_orm::graphql::pagination::Connection {
-                                page_info: ::graphql_orm::graphql::pagination::PageInfo {
-                                    has_next_page: if backward { had_cursor } else { has_more },
-                                    has_previous_page: if backward { has_more } else { had_cursor },
-                                    start_cursor: edges.first().map(|edge| edge.cursor.clone()),
-                                    end_cursor: edges.last().map(|edge| edge.cursor.clone()),
-                                    total_count,
-                                },
-                                edges,
-                            })
-                        })
+                        ::graphql_orm::graphql::orm::__gom_transaction_keyset::<Self, #backend_marker, _>(
+                            hook_ctx, filter, ::graphql_orm::graphql::orm::GeneratedTransactionKeyset::Connection(page),
+                        )
                     }
                 }
             },

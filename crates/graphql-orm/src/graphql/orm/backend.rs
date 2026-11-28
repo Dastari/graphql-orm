@@ -1275,6 +1275,48 @@ fn bind_sqlite_value<'q>(
     }
 }
 
+/// Decode a chrono host timestamp, including the ORM's compatibility bind spelling.
+#[cfg(all(feature = "sqlite", feature = "chrono"))]
+#[doc(hidden)]
+pub fn sqlite_chrono_datetime<T>(
+    row: &sqlx::sqlite::SqliteRow,
+    column: &str,
+) -> crate::Result<Option<T>>
+where
+    T: for<'r> sqlx::Decode<'r, sqlx::Sqlite>
+        + sqlx::Type<sqlx::Sqlite>
+        + From<chrono::DateTime<chrono::FixedOffset>>,
+{
+    use sqlx::Row;
+
+    row.try_get::<Option<T>, _>(column).or_else(|error| {
+        row.try_get::<String, _>(column)
+            .ok()
+            .and_then(|text| parse_chrono_bind_text(&text))
+            .map(|value| Some(T::from(value)))
+            .ok_or(error)
+    })
+}
+
+#[cfg(all(feature = "sqlite", feature = "chrono"))]
+fn parse_chrono_bind_text(text: &str) -> Option<chrono::DateTime<chrono::FixedOffset>> {
+    if let Ok(value) = text.parse() {
+        return Some(value);
+    }
+    // FixedOffset's Display includes seconds when the offset is not a whole minute.
+    let (local, zone) = text.rsplit_once(' ')?;
+    let local = chrono::NaiveDateTime::parse_from_str(local, "%Y-%m-%d %H:%M:%S%.f").ok()?;
+    let offset = time::UtcOffset::parse(
+        zone,
+        time::macros::format_description!(
+            "[offset_hour sign:mandatory]:[offset_minute]:[offset_second]"
+        ),
+    )
+    .ok()?;
+    let offset = chrono::FixedOffset::east_opt(offset.whole_seconds())?;
+    local.and_local_timezone(offset).single()
+}
+
 #[cfg(feature = "postgres")]
 async fn apply_postgres_auth_context(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
@@ -1392,7 +1434,8 @@ impl<'r> sqlx::Decode<'r, sqlx::Postgres> for CheckedOffsetDateTime {
                     return Err("infinite PostgreSQL timestamp".into());
                 }
                 // SQLx adds the binary timestamp to the PostgreSQL epoch unchecked.
-                crate::temporal::postgres_to_primitive_datetime(micros)
+                crate::temporal::PgTimestamp::decode_binary(micros)
+                    .and_then(|stamp| stamp.utc.to_time())
                     .map(time::PrimitiveDateTime::assume_utc)
             }
         }

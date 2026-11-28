@@ -285,7 +285,7 @@ async fn date_times_round_trip_exactly_and_independently_of_the_session_time_zon
 
 #[tokio::test]
 async fn date_time_boundary_row_hash_matches_chrono() {
-    use graphql_orm::chrono::{DateTime, SecondsFormat};
+    use chrono::{DateTime, SecondsFormat};
 
     let ddl = events_ddl();
     let source = open("dt-boundary-hash", &[&ddl]).await;

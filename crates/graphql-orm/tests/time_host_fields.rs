@@ -100,7 +100,7 @@ fn time_scalars_use_the_existing_temporal_kind_surface() {
         panic!("expected an offset timestamp parameter");
     };
     assert_eq!(value.as_text(), "2026-04-09 12:34:56.125 +05:30");
-    assert!(matches!(value.kind(), TemporalKind::DateTimeOffset(_)));
+    assert!(matches!(value.kind(), TemporalKind::DateTimeOffset));
 }
 
 #[test]
@@ -690,7 +690,7 @@ async fn binds_and_generated_decode_round_trip_nullable_fields()
             }),
             ..Default::default()
         };
-        let today = graphql_orm::chrono::NaiveDate::from_ymd_opt(2026, 4, 9).unwrap();
+        let today = graphql_orm::graphql::orm::CalendarDate::from_ymd_opt(2026, 4, 9).unwrap();
         assert!(filter.matches_entity_at(&first, today)?);
         assert!(!filter.matches_entity_at(&second, today)?);
     }

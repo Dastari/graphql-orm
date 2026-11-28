@@ -10,6 +10,12 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.245.0 shares forward and bidirectional transaction keyset execution.
+[Migration](../../MIGRATION.md#02450-shared-transaction-keyset-pagination).
+
+Version 0.244.0 resolves two Rust 1.99 diagnostics while retaining support for
+Rust 1.97.1. [Migration](../../MIGRATION.md#02440-orm-compiler-diagnostics).
+
 Version 0.243.0 adds `graphql_orm_resolver_catalog_with_registrations` for
 [explicit handwritten relationship registrations](../graphql-orm-operation-catalog/README.md#register-a-handwritten-relationship-field).
 
@@ -37,11 +43,11 @@ See the [migration guide](../../MIGRATION.md#10-validate-default-sorts-against-p
 
 SQL Server index introspection and migration plans distinguish covering
 indexes from their plain-key equivalents.
-See the [migration guide](../../MIGRATION.md#breaking-release-unreleased-ormmacros-02440).
+See the [migration guide](../../MIGRATION.md#breaking-release-unreleased-ormmacros-02470).
 
 In the next breaking ORM/macros release, SQL Server pools with native temporal
 text binding enabled reject generated keyset orders on String-valued temporal
-fields. See the [migration guide](../../MIGRATION.md#breaking-release-unreleased-ormmacros-02440).
+fields. See the [migration guide](../../MIGRATION.md#breaking-release-unreleased-ormmacros-02470).
 
 Version 0.235.0 preserves authorized direct queries for generated
 relations without a compatible registered loader. See
@@ -1130,9 +1136,10 @@ Add `"time"` to the ORM dependency's features alongside your backend (for
 example, `features = ["postgres", "time"]`) and add
 `time = { version = "0.3", features = ["serde"] }` for entity serialization.
 The ORM feature enables the SQLx and async-graphql `time` integrations.
-PostgreSQL and SQL Server continue to imply the ORM's `chrono` feature.
-Both host features can be enabled together. Hosts that expose chrono scalars
-continue selecting async-graphql's `chrono` feature directly.
+Hosts with chrono fields enable the ORM's `chrono` feature alongside their
+backend. Both host features can be enabled together. Hosts that expose chrono
+scalars also enable async-graphql's `chrono` feature directly.
+See the [migration guide](../../MIGRATION.md#opt-into-chrono-host-fields-768).
 
 ```rust
 use graphql_orm::prelude::*;
@@ -1431,4 +1438,5 @@ Version 0.93.0 shares generated scalar-filter SQL and semantic metadata builders
 Test-owned PostgreSQL infrastructure uses digest-pinned images.
 
 See the [workspace testing guide](../../docs/development/testing.md) for the ORM
-integration test harnesses and backend selectors.
+integration test harnesses and backend selectors, including the SQLite Federation
+subgraph tests grouped in 0.246.0.

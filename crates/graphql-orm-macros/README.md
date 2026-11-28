@@ -10,6 +10,12 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.245.0 delegates generated transaction keyset execution to the ORM.
+[Migration](../../MIGRATION.md#02450-shared-transaction-keyset-pagination).
+
+Version 0.244.0 aligns with
+[ORM 0.244.0](../../MIGRATION.md#02440-orm-compiler-diagnostics).
+
 Version 0.243.0 adds `graphql_orm_resolver_catalog_with_registrations` for
 [explicit handwritten relationship registrations](../graphql-orm-operation-catalog/README.md#register-a-handwritten-relationship-field).
 
@@ -33,13 +39,17 @@ Version 0.237.0 generates each entity's write configuration, which the ORM's
 write pipeline reads to admit a generated write and to
 [bind its authority](../../MIGRATION.md#02360-to-02370-bound-generated-write-authority).
 
+Persisted chrono fields require the ORM's `chrono` feature in the breaking
+release. Generated date predicates use the ORM's `CalendarDate`.
+See the [migration guide](../../MIGRATION.md#opt-into-chrono-host-fields-768).
+
 Entity derives validate `default_sort` against persisted columns and render
 identifiers for the selected backend.
 See the [migration guide](../../MIGRATION.md#10-validate-default-sorts-against-persisted-columns-542-942).
 
 Generated relation search documents reject statically unreadable target
 fields unless the target field explicitly opts in.
-See the [migration guide](../../MIGRATION.md#breaking-release-unreleased-ormmacros-02440).
+See the [migration guide](../../MIGRATION.md#breaking-release-unreleased-ormmacros-02470).
 
 In the next breaking ORM/macros release, `db_column` must designate one
 physical column. A literal dot requires one delimited identifier, such as
@@ -1219,4 +1229,5 @@ Version 0.93.0 shares generated scalar-filter SQL and semantic metadata builders
 Test-owned PostgreSQL infrastructure uses digest-pinned images.
 
 See the [workspace testing guide](../../docs/development/testing.md) for the ORM
-integration test harnesses and backend selectors.
+integration test harnesses and backend selectors, including the SQLite Federation
+subgraph tests grouped in 0.246.0.

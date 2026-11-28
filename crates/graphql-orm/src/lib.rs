@@ -322,8 +322,6 @@
 extern crate self as graphql_orm;
 
 pub use async_graphql;
-#[doc(hidden)]
-pub use chrono;
 pub use futures;
 pub use graphql_orm_macros::*;
 pub use rust_decimal;
