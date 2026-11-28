@@ -375,8 +375,7 @@ impl RuntimeDateTime {
     pub(super) fn native_timestamp_bind(&self) -> super::SqlValue {
         let value =
             temporal::parse_relaxed_timestamp(&self.0).expect("canonical runtime timestamp");
-        // PostgreSQL binds a normal instant on the wire for leap seconds.
-        super::SqlValue::native_timestamp(self.0.clone(), value.normalize_leap_second())
+        super::SqlValue::native_timestamp(self.0.clone(), value)
     }
 
     #[cfg(feature = "sqlite")]
@@ -1536,7 +1535,7 @@ impl RuntimeRowDecoder for super::PostgresBackend {
 
 #[cfg(all(test, feature = "postgres"))]
 mod postgres_temporal_tests {
-    use super::decode_postgres_timestamp;
+    use crate::temporal;
     use chrono::{DateTime, TimeDelta, Utc};
     use proptest::prelude::*;
 
@@ -1554,6 +1553,68 @@ mod postgres_temporal_tests {
             chrono_decode(micros).map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Micros, true)),
             "{micros}"
         );
+    }
+
+    #[test]
+    fn postgres_text_temporal_values_match_chrono() {
+        for text in [
+            "2024-02-29 01:23:45.123456+05:30",
+            "0001-01-01 00:00:00-05",
+            "2024-2-29 01:23:45.123456 -0530",
+            "+10000-01-01 00:00:00+00",
+            "2016-12-31 23:59:60.5+00",
+            "2024-02-29 01:23:45+05:30:12",
+            "2024-02-29 01:23:45-05 BC",
+            "infinity",
+            "-infinity",
+        ] {
+            let expected = DateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S%.f%#z")
+                .ok()
+                .map(|stamp| {
+                    stamp
+                        .to_utc()
+                        .to_rfc3339_opts(chrono::SecondsFormat::Micros, true)
+                });
+            assert_eq!(
+                temporal::parse_postgres_iso(text).map(|stamp| stamp.canonical_utc()),
+                expected,
+                "{text}",
+            );
+        }
+    }
+
+    #[test]
+    fn postgres_native_timestamp_parameters_match_chrono_wire_bytes() {
+        use crate::graphql::orm::{RuntimeDateTime, SqlValue};
+        use sqlx::{Encode, Postgres, postgres::PgArgumentBuffer};
+
+        for text in [
+            "1969-12-31T23:59:59.123456Z",
+            "2024-02-29T00:00:00.000001Z",
+            "2016-12-31T23:59:60.5Z",
+            "9999-12-31T23:59:60.5Z",
+            "+262142-12-31T23:59:60.5Z",
+        ] {
+            let old = text.parse::<DateTime<Utc>>().unwrap();
+            let nanos = old.timestamp_subsec_nanos();
+            let normalized = DateTime::from_timestamp(
+                old.timestamp() + i64::from(nanos / 1_000_000_000),
+                nanos % 1_000_000_000,
+            )
+            .unwrap_or(old);
+            let mut expected = PgArgumentBuffer::default();
+            let _ = Encode::<Postgres>::encode(normalized, &mut expected).unwrap();
+
+            let value = RuntimeDateTime::parse_stored(text).unwrap();
+            let SqlValue::Temporal(value) = value.native_timestamp_bind() else {
+                panic!("expected native temporal bind");
+            };
+            let mut actual = PgArgumentBuffer::default();
+            let _ =
+                Encode::<Postgres>::encode(value.native_timestamp().unwrap(), &mut actual).unwrap();
+
+            assert_eq!(&*actual, &*expected, "{text}");
+        }
     }
 
     #[test]

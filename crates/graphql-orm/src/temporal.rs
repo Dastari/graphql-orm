@@ -88,7 +88,9 @@ impl sqlx::Encode<'_, sqlx::Postgres> for PgTimestamp {
         &self,
         buffer: &mut sqlx::postgres::PgArgumentBuffer,
     ) -> Result<sqlx::encode::IsNull, sqlx::error::BoxDynError> {
-        let micros = (self.0.utc - Self::EPOCH).whole_microseconds();
+        // Represent leap seconds as the following ordinary second on PostgreSQL's wire.
+        let elapsed = self.0.utc - Self::EPOCH + Duration::seconds(i64::from(self.0.leap_second));
+        let micros = elapsed.whole_microseconds();
         sqlx::Encode::<sqlx::Postgres>::encode(i64::try_from(micros)?, buffer)
     }
 
@@ -234,20 +236,6 @@ impl Timestamp {
             rounded.minute(),
             rounded.microsecond(),
         )
-    }
-
-    pub(crate) fn normalize_leap_second(self) -> Self {
-        if self.leap_second
-            && let Some(next) = self.utc.checked_add(Duration::SECOND)
-            && legacy_date(next.date())
-        {
-            return Self {
-                utc: next,
-                leap_second: false,
-                ..self
-            };
-        }
-        self
     }
 }
 
@@ -446,6 +434,7 @@ pub(crate) fn parse_naive(
 pub(crate) fn parse_postgres_iso(mut text: &str) -> Option<Timestamp> {
     let date = date_prefix(&mut text, false)?;
     let (clock, leap_second) = clock_prefix(&mut text, false)?;
+    text = text.trim_start();
     let offset = offset_prefix(&mut text, true)?;
     text.is_empty().then_some(())?;
     Timestamp::from_local(date.with_time(clock), offset, leap_second)
@@ -473,10 +462,8 @@ pub(crate) fn parse_calendar(text: &str) -> Option<(Timestamp, bool)> {
 
 #[cfg(feature = "chrono")]
 pub(crate) fn chrono_naive(value: chrono::NaiveDateTime) -> (PrimitiveDateTime, bool) {
-    use chrono::{Datelike, Timelike};
-    let date = CalendarDate::from_ymd_opt(value.year(), value.month(), value.day())
-        .expect("chrono dates fit in time")
-        .0;
+    use chrono::Timelike;
+    let date = chrono_date(value.date());
     let clock = Time::from_hms_nano(
         value.hour() as u8,
         value.minute() as u8,
@@ -498,28 +485,20 @@ pub(crate) fn chrono_date(value: chrono::NaiveDate) -> Date {
 
 #[cfg(feature = "time")]
 pub(crate) fn time_datetime_text(value: PrimitiveDateTime) -> String {
-    if legacy_date(value.date()) {
-        format!(
-            "{} {}",
-            display_date(value.date()),
-            clock_text(value.time())
-        )
-    } else {
-        value.to_string()
-    }
+    format!(
+        "{} {}",
+        display_date(value.date()),
+        clock_text(value.time())
+    )
 }
 
 #[cfg(feature = "time")]
 pub(crate) fn time_offset_text(value: OffsetDateTime) -> String {
-    if legacy_date(value.date()) && value.offset().whole_seconds().abs() < 86_400 {
-        format!(
-            "{} {}",
-            time_datetime_text(value.date().with_time(value.time())),
-            offset_text(value.offset())
-        )
-    } else {
-        value.to_string()
-    }
+    format!(
+        "{} {}",
+        time_datetime_text(value.date().with_time(value.time())),
+        offset_text(value.offset())
+    )
 }
 
 pub(crate) fn display_date(date: Date) -> String {

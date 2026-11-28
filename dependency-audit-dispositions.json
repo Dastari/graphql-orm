@@ -52,7 +52,7 @@
   {
     "finding": "RUSTSEC-2026-0543:chrono:0.4.45",
     "review_by": "2027-02-17",
-    "reason": "Informational unmaintained notice. The default runtime reaches chrono through Hive Router. ORM hosts may also enable chrono explicitly, and ORM compatibility tests use it as a reference. Re-check when upstream adopts a maintained successor or a security advisory appears."
+    "reason": "Informational unmaintained notice. Hive Router accounts for chrono in the default workspace runtime graph. ORM hosts may also enable chrono explicitly, and ORM compatibility tests use it as a reference. Re-check when upstream adopts a maintained successor or a security advisory appears."
   },
   {
     "finding": "RUSTSEC-2026-0555:chrono-tz:0.10.4",

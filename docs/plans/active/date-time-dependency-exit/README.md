@@ -3,7 +3,7 @@ title: Date-time dependency exit plan
 kind: plan
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-11-25
+last_reviewed: 2026-11-28
 review_by: 2027-02-17
 supersedes: []
 ---
@@ -366,11 +366,10 @@ How `scripts/check-dependency-audit.py` constrains the exit:
   confirm, per lock, that making `chrono` optional drops it from the seven
   router-free locks.
 
-Conclusion: ORM work alone narrows the exceptions to the router (and shrinks
-the lock set that records them), but cannot retire them. They retire only when
-`hive-router` stops depending on the crates. That is outside this workspace.
-Keep the exceptions until then; at the 2027-02-17 review, re-check the
-`hive-router` release notes and renew.
+The default dependency paths narrow to Hive Router. Chrono also remains in
+the root lock for the ORM's explicit host feature and differential tests.
+Review the Hive Router release notes on 2027-02-17 and renew each exception
+that still appears in a tracked lock.
 
 ## Phased path
 
@@ -485,8 +484,9 @@ last tracked lock.
 
 - **Remove the three rows and their table entries** in the same PR that
   removes the last lock entry, because `check_policy` rejects stale rows.
-  All three leave with the router release that drops them, so expect one
-  change per crate or one combined change, depending on that release.
+  A router release that drops these dependencies can clear the
+  `chrono-tz` and `humantime` exceptions. Chrono also depends on removal
+  of the ORM host feature and differential-test dependency.
 - Until then, renew the rows at the 2027-02-17 review: keep the reason scoped
   to the router and move `review_by` out by the policy interval.
 

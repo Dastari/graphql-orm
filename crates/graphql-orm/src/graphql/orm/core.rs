@@ -398,11 +398,18 @@ impl From<time::PrimitiveDateTime> for SqlValue {
 #[cfg(feature = "time")]
 impl From<time::OffsetDateTime> for SqlValue {
     fn from(value: time::OffsetDateTime) -> Self {
-        let parameter = crate::temporal::Timestamp::from_offset_datetime(value).map_or(
+        use crate::temporal;
+
+        let stamp = temporal::Timestamp::from_offset_datetime(value);
+        let text = if stamp.is_some() && temporal::legacy_date(value.date()) {
+            temporal::time_offset_text(value)
+        } else {
+            value.to_string()
+        };
+        let parameter = stamp.map_or(
             TemporalParameter::Unparsed,
             TemporalParameter::DateTimeOffset,
         );
-        let text = crate::temporal::time_offset_text(value);
         Self::Temporal(TemporalValue {
             parameter,
             text: TemporalText::TimeOffset { text, value },

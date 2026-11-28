@@ -29,7 +29,7 @@ Use `graphql_orm::graphql::orm::CalendarDate` for explicit calendar anchors
 in handwritten `DatabaseFilter::matches_entity_at` implementations and calls
 to `date_filter_matches_at` or `date_filter_truth_at`. Construct it with
 `CalendarDate::from_ymd_opt` or get the current UTC date with
-`CalendarDate::today_utc()`.
+`CalendarDate::today_utc()`. Read the date components with `to_ymd()`.
 
 Both host features can be enabled together. To switch a field to
 `time::OffsetDateTime`, enable `time` and use the explicit

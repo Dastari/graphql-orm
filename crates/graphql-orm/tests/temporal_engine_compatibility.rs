@@ -230,6 +230,12 @@ fn time_parameters_keep_the_compatibility_text() {
         };
         assert_eq!(actual.as_text(), expected);
     }
+
+    let outside_legacy_utc_range = datetime!(+262142-12-31 23:59:59 -00:01);
+    let SqlValue::Temporal(actual) = SqlValue::from(outside_legacy_utc_range) else {
+        panic!("expected temporal bind");
+    };
+    assert_eq!(actual.as_text(), outside_legacy_utc_range.to_string());
 }
 
 #[cfg(feature = "chrono")]
