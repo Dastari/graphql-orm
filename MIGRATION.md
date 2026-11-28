@@ -10,6 +10,12 @@ supersedes: []
 
 # Migration Guide
 
+## 0.250.0: SQLite closure tests
+
+**No action.** Upgrade ORM and macros together. Repository contributors can
+run the grouped tests with `cargo test -p graphql-orm --test sqlite_closure_contracts`.
+[Testing guide](docs/development/testing.md#orm-integration-test-harnesses)
+
 ## 0.249.0: Workspace lints (operation catalogue 0.19.0)
 
 **No action.** Upgrade ORM and macros together. The lint changes apply to

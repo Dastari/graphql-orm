@@ -14,6 +14,12 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.250.0
+
+- **No action** (refs #771). Run SQLite closure SQL golden and collation
+  tests in one `sqlite_closure_contracts` harness.
+  [Testing guide](docs/development/testing.md#orm-integration-test-harnesses)
+
 ## Unreleased - ORM/macros 0.249.0, operation catalogue 0.19.0
 
 - **No action** (refs #510, #545). Apply the workspace lint baseline to the
