@@ -70,6 +70,21 @@ cargo tree -p graphql-orm --locked --no-default-features --features mssql
 cargo tree --duplicates --workspace --locked
 ```
 
+### Workspace lint coverage
+
+The derive macros and operation catalogue inherit the workspace lints. The
+ORM library and build script forbid unsafe code. The ORM package denies it
+with item-level expectations for the SQLite connection-limit and allocation
+tracking integration tests. Cargo applies package lints to every target,
+including those fixtures. The row-binding diagnostic test enables internal
+logging in a child process before starting its Tokio runtime.
+
+Track remaining workspace adopters in [#510], and coverage of missing ORM
+public API documentation and remaining test hygiene in [#545].
+
+[#510]: https://github.com/Dastari/graphql-orm/issues/510
+[#545]: https://github.com/Dastari/graphql-orm/issues/545
+
 ## GraphQL naming lanes
 
 Generated names follow the `GRAPHQL_ORM_RESOLVER_CASE`,

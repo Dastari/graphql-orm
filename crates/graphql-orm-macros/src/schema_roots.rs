@@ -1048,21 +1048,21 @@ fn emit_chunked_merged(
     let mut root_chunk_idents = Vec::new();
 
     // Custom ops chunk (Query only)
-    if let Some(ops) = custom_ops {
-        if !ops.is_empty() {
-            let chunk_name = syn::Ident::new(
-                &format!("{}RootCustomOpsChunk", name),
-                proc_macro2::Span::mixed_site(),
+    if let Some(ops) = custom_ops
+        && !ops.is_empty()
+    {
+        let chunk_name = syn::Ident::new(
+            &format!("{}RootCustomOpsChunk", name),
+            proc_macro2::Span::mixed_site(),
+        );
+        let def = quote! {
+            #[derive(#derive_macro, Default)]
+            pub struct #chunk_name(
+                #(#ops),*
             );
-            let def = quote! {
-                #[derive(#derive_macro, Default)]
-                pub struct #chunk_name(
-                    #(#ops),*
-                );
-            };
-            chunk_defs.push(def);
-            root_chunk_idents.push(chunk_name);
-        }
+        };
+        chunk_defs.push(def);
+        root_chunk_idents.push(chunk_name);
     }
 
     // Entity type chunks

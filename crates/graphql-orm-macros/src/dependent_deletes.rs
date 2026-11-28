@@ -537,21 +537,21 @@ pub(crate) fn generate(
     };
     let actual = args.args.first().unwrap();
     for item in &mut implementation.items {
-        if let syn::ImplItem::Fn(method) = item {
-            if method.sig.ident == "delete" {
-                let root = outcome_body_mut(&mut method.block)
-                    .ok_or_else(|| error("missing generated outcome boundary"))?;
-                let stmt = root.stmts.last_mut().unwrap();
-                *stmt = syn::Stmt::Expr(
-                    syn::parse_quote! { Ok(match __gom_root_rejection {
-                        // The root refusal keeps its code, as the direct
-                        // delete's coded refusal does.
-                        Some(rejection) => #actual::__gom_rejected(rejection.message, rejection.code),
-                        None => #actual::__gom_deleted(),
-                    }) },
-                    None,
-                );
-            }
+        if let syn::ImplItem::Fn(method) = item
+            && method.sig.ident == "delete"
+        {
+            let root = outcome_body_mut(&mut method.block)
+                .ok_or_else(|| error("missing generated outcome boundary"))?;
+            let stmt = root.stmts.last_mut().unwrap();
+            *stmt = syn::Stmt::Expr(
+                syn::parse_quote! { Ok(match __gom_root_rejection {
+                    // The root refusal keeps its code, as the direct
+                    // delete's coded refusal does.
+                    Some(rejection) => #actual::__gom_rejected(rejection.message, rejection.code),
+                    None => #actual::__gom_deleted(),
+                }) },
+                None,
+            );
         }
     }
     let mut null_fields = Vec::new();

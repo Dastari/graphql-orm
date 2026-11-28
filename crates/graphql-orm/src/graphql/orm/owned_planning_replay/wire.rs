@@ -1119,6 +1119,10 @@ impl Wire for OwnedPlannedMigrationStep {
     rename_all_fields = "camelCase",
     deny_unknown_fields
 )]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "bounded wire decoding keeps table payloads inline"
+)]
 enum StepObject {
     EnableExtension {
         #[serde(deserialize_with = "super::bounded_decode::payload")]

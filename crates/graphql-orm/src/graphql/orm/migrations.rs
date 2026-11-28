@@ -1802,12 +1802,12 @@ pub(super) fn validate_migration_step_capabilities<'a>(
     }
     if backend == DatabaseBackend::Postgres {
         for step in &steps {
-            if let StepRef::AlterColumn { before, after, .. } = step {
-                if !postgres_alter_metadata_supported(before, after) {
-                    return Err(sqlx::Error::Protocol(
-                        "unsupported PostgreSQL column metadata alteration".into(),
-                    ));
-                }
+            if let StepRef::AlterColumn { before, after, .. } = step
+                && !postgres_alter_metadata_supported(before, after)
+            {
+                return Err(sqlx::Error::Protocol(
+                    "unsupported PostgreSQL column metadata alteration".into(),
+                ));
             }
         }
         if let Some(overlong) = postgres_overlong_identifier(&steps) {
@@ -2569,14 +2569,13 @@ fn order_foreign_key_phases(
                         .indexes
                         .iter()
                         .find(|index| index.name == index_name.as_str())
-                }) {
-                    if index.is_unique {
-                        changes
-                            .entry(table_name.clone())
-                            .or_default()
-                            .removed_keys
-                            .push(dependency_key(index.columns.iter().copied()));
-                    }
+                }) && index.is_unique
+                {
+                    changes
+                        .entry(table_name.clone())
+                        .or_default()
+                        .removed_keys
+                        .push(dependency_key(index.columns.iter().copied()));
                 }
             }
             OwnedMigrationStep::SetCompositeUniques {
@@ -2597,12 +2596,12 @@ fn order_foreign_key_phases(
                 after,
             } => {
                 let entry = changes.entry(table_name.clone()).or_default();
-                if before.is_primary_key != after.is_primary_key {
-                    if let Some(table) = current_tables.get(table_name) {
-                        entry.removed_keys.push(dependency_key(
-                            table.primary_keys().iter().map(String::as_str),
-                        ));
-                    }
+                if before.is_primary_key != after.is_primary_key
+                    && let Some(table) = current_tables.get(table_name)
+                {
+                    entry.removed_keys.push(dependency_key(
+                        table.primary_keys().iter().map(String::as_str),
+                    ));
                 }
                 if before.is_unique && !after.is_unique {
                     entry
@@ -4720,52 +4719,49 @@ pub(super) fn render_owned_plan_steps(
 
             for step in steps {
                 let table_name = migration_step_table_name(&StepRef::from(step));
-                if let Some(table_name) = table_name {
-                    if rebuild_tables.contains(table_name) {
-                        if rebuilt_tables.insert(table_name.to_string()) {
-                            if let (Some(current_table), Some(target_table)) = (
-                                current_tables.get(table_name),
-                                target_tables.get(table_name),
-                            ) {
-                                if let Some((before, after)) =
-                                    steps.iter().find_map(|step| match step {
-                                        OwnedMigrationStep::SetCompositeUniques {
-                                            table_name: name,
-                                            before,
-                                            after,
-                                        } if name == table_name => Some((before, after)),
-                                        _ => None,
-                                    })
-                                {
-                                    let mixed = steps.iter().any(|step| {
-                                        migration_step_table_name(&StepRef::from(step))
-                                            == Some(table_name)
-                                            && !matches!(
-                                                step,
-                                                OwnedMigrationStep::SetCompositeUniques { .. }
-                                            )
-                                    });
-                                    statements.push(sqlite_unique_rebuild_directive(
-                                        table_name, before, after, mixed,
-                                    ));
-                                } else {
-                                    statements.extend(render_sqlite_table_rebuild_statements(
-                                        current_table,
-                                        target_table,
-                                    ));
-                                }
-                            }
+                if let Some(table_name) = table_name
+                    && rebuild_tables.contains(table_name)
+                {
+                    if rebuilt_tables.insert(table_name.to_string())
+                        && let (Some(current_table), Some(target_table)) = (
+                            current_tables.get(table_name),
+                            target_tables.get(table_name),
+                        )
+                    {
+                        if let Some((before, after)) = steps.iter().find_map(|step| match step {
+                            OwnedMigrationStep::SetCompositeUniques {
+                                table_name: name,
+                                before,
+                                after,
+                            } if name == table_name => Some((before, after)),
+                            _ => None,
+                        }) {
+                            let mixed = steps.iter().any(|step| {
+                                migration_step_table_name(&StepRef::from(step)) == Some(table_name)
+                                    && !matches!(
+                                        step,
+                                        OwnedMigrationStep::SetCompositeUniques { .. }
+                                    )
+                            });
+                            statements.push(sqlite_unique_rebuild_directive(
+                                table_name, before, after, mixed,
+                            ));
+                        } else {
+                            statements.extend(render_sqlite_table_rebuild_statements(
+                                current_table,
+                                target_table,
+                            ));
                         }
-                        if matches!(
-                            step,
-                            OwnedMigrationStep::CreateIndex { .. }
-                                | OwnedMigrationStep::DropIndex { .. }
-                        ) {
-                            statements
-                                .extend(render_migration_step_view(backend, &StepRef::from(step)));
-                        }
-                        continue;
                     }
+                    if matches!(
+                        step,
+                        OwnedMigrationStep::CreateIndex { .. }
+                            | OwnedMigrationStep::DropIndex { .. }
+                    ) {
+                        statements
+                            .extend(render_migration_step_view(backend, &StepRef::from(step)));
+                    }
+                    continue;
                 }
                 statements.extend(render_migration_step_view(backend, &StepRef::from(step)));
             }

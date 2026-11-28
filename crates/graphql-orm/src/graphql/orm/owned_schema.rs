@@ -1134,6 +1134,10 @@ pub(super) fn add_owned_generated_index(table: &mut OwnedTableModel, columns: &[
     ));
 }
 #[derive(Clone, Debug, PartialEq)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "keep step payloads inline without adding one allocation per table step"
+)]
 pub(super) enum OwnedMigrationStep {
     EnableExtension {
         name: String,

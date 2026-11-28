@@ -1,3 +1,5 @@
+//! Check that repeated runtime schema conversion and hashing release allocations.
+
 #![cfg(any(feature = "sqlite", feature = "postgres"))]
 
 use graphql_orm::graphql::orm::*;
@@ -18,6 +20,10 @@ fn count(delta: isize) {
 }
 // Safety: allocation and pointer/layout handling delegate unchanged to System.
 // Thread-local counters neither allocate nor retain the allocated pointers.
+#[expect(
+    unsafe_code,
+    reason = "the allocation counter delegates to the system allocator"
+)]
 unsafe impl GlobalAlloc for CountAlloc {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let pointer = unsafe { System.alloc(layout) };

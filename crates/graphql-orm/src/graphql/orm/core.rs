@@ -3454,8 +3454,8 @@ where
         Ok(())
     }
 
-    pub async fn insert<'a, T>(
-        &'a mut self,
+    pub async fn insert<T>(
+        &mut self,
         input: <T as MutationContextInsert<B>>::CreateInput,
     ) -> crate::Result<T>
     where
@@ -3465,8 +3465,8 @@ where
         T::insert_in_mutation_context(self, input).await
     }
 
-    pub async fn upsert<'a, T>(
-        &'a mut self,
+    pub async fn upsert<T>(
+        &mut self,
         input: <T as MutationContextUpsert<B>>::UpsertInput,
     ) -> crate::Result<UpsertOutcome<T>>
     where
@@ -3489,8 +3489,8 @@ where
         T::update_by_id_in_mutation_context(self, id, input).await
     }
 
-    pub async fn update_where<'a, T>(
-        &'a mut self,
+    pub async fn update_where<T>(
+        &mut self,
         where_input: <T as MutationContextUpdateWhere<B>>::WhereInput,
         input: <T as MutationContextUpdateWhere<B>>::UpdateInput,
     ) -> crate::Result<i64>
@@ -3528,8 +3528,8 @@ where
         T::delete_by_id_in_mutation_context(self, id).await
     }
 
-    pub async fn delete_where<'a, T>(
-        &'a mut self,
+    pub async fn delete_where<T>(
+        &mut self,
         where_input: <T as MutationContextDeleteWhere<B>>::WhereInput,
     ) -> crate::Result<i64>
     where
@@ -3692,8 +3692,8 @@ where
         T::update_if_in_mutation_context(self, key, expected, input).await
     }
 
-    pub async fn keyset_page<'a, T>(
-        &'a mut self,
+    pub async fn keyset_page<T>(
+        &mut self,
         filter: <T as MutationContextKeysetPage<B>>::Filter,
         page: crate::graphql::pagination::KeysetPageInput,
     ) -> Result<crate::graphql::pagination::Connection<T>, crate::graphql::errors::OrmPublicError>
@@ -3737,8 +3737,8 @@ where
 
     /// Reads a bounded forward or backward keyset connection inside the
     /// current transaction.
-    pub async fn keyset_connection_page<'a, T>(
-        &'a mut self,
+    pub async fn keyset_connection_page<T>(
+        &mut self,
         filter: <T as MutationContextKeysetConnectionPage<B>>::Filter,
         page: crate::graphql::pagination::KeysetConnectionInput,
     ) -> Result<crate::graphql::pagination::Connection<T>, crate::graphql::errors::OrmPublicError>
@@ -4639,6 +4639,10 @@ pub trait FieldPolicy<B: OrmBackend = DefaultBackend>: Send + Sync {
         record: Option<&'a (dyn std::any::Any + Send + Sync)>,
     ) -> futures::future::BoxFuture<'a, async_graphql::Result<bool>>;
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "maintain the implemented field policy trait signature"
+    )]
     fn can_write_field<'a>(
         &'a self,
         ctx: &'a async_graphql::Context<'_>,
@@ -4671,6 +4675,10 @@ pub trait FieldPolicy<B: OrmBackend = DefaultBackend>: Send + Sync {
     ///
     /// The default denies fields with declared policy keys, preventing the
     /// absence of a GraphQL request context from becoming implicit authority.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "maintain the implemented field policy trait signature"
+    )]
     fn can_write_repository_field<'a>(
         &'a self,
         _access: Option<crate::graphql::auth::AccessContext<'a>>,
@@ -5859,6 +5867,10 @@ impl EntityMetadata {
     }
 
     /// Build metadata with an optional dedicated append-only retention policy.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "maintain the constructor used by generated code"
+    )]
     pub fn from_schema_with_retention<T>(
         entity_name: &'static str,
         backup_enabled: bool,
@@ -6079,9 +6091,7 @@ fn sanitize_generated_index_part(value: &str) -> String {
     for ch in value.chars() {
         if ch.is_ascii_alphanumeric() {
             sanitized.push(ch.to_ascii_lowercase());
-        } else if ch == '_' {
-            sanitized.push('_');
-        } else if !sanitized.ends_with('_') {
+        } else if ch == '_' || !sanitized.ends_with('_') {
             sanitized.push('_');
         }
     }
@@ -6515,13 +6525,13 @@ impl SchemaAbi {
             None => None,
         };
 
-        if let Some(from_index) = from_index {
-            if from_index > to_index {
-                return Err(sqlx::Error::Protocol(format!(
-                    "Cannot downgrade schema ABI from {} to {}",
-                    self.stages[from_index].version, to_version
-                )));
-            }
+        if let Some(from_index) = from_index
+            && from_index > to_index
+        {
+            return Err(sqlx::Error::Protocol(format!(
+                "Cannot downgrade schema ABI from {} to {}",
+                self.stages[from_index].version, to_version
+            )));
         }
 
         let start = from_index.map(|index| index + 1).unwrap_or(0);
@@ -6618,7 +6628,7 @@ pub fn backup_descriptors_from_entities(
                 .relations
                 .iter()
                 .filter(|relation| relation.emit_foreign_key)
-                .filter_map(|relation| {
+                .map(|relation| {
                     let target_table = entity_table_names
                         .get(relation.target_type)
                         .copied()
@@ -6633,14 +6643,14 @@ pub fn backup_descriptors_from_entities(
                         .find(|field| field.name == relation.source_column)
                         .map(|field| field.nullable)
                         .unwrap_or(false);
-                    Some(EntityDependencyDescriptor {
+                    EntityDependencyDescriptor {
                         entity_name: target_entity.to_string(),
                         table_name: target_table.to_string(),
                         source_column: relation.source_column.to_string(),
                         target_column: relation.target_column.to_string(),
                         nullable,
                         on_delete: relation.on_delete.clone(),
-                    })
+                    }
                 })
                 .collect::<Vec<_>>();
 
@@ -6821,7 +6831,7 @@ pub fn stable_rls_schema_hash(schema: &RlsSchemaModel) -> String {
         canonical.push('\n');
 
         let mut policies = entity.policies.iter().collect::<Vec<_>>();
-        policies.sort_by(|left, right| left.operation.cmp(&right.operation));
+        policies.sort_by_key(|left| left.operation);
         for policy in policies {
             canonical.push_str("policy:");
             canonical.push_str(policy.operation.as_str());
@@ -6938,6 +6948,10 @@ pub(crate) fn fnv1a64(bytes: &[u8]) -> u64 {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "maintain the public migration step variant payloads"
+)]
 pub enum MigrationStep {
     EnableExtension {
         name: String,

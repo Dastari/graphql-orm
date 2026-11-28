@@ -1362,18 +1362,18 @@ impl<B: RuntimeReadBackend> Executor<'_, B> {
             RuntimePageRequest::First { after, .. } => after,
             RuntimePageRequest::Last { before, .. } => before,
         };
-        if let Some(raw) = token {
-            if let Some(context) = self.context(plan, parent)? {
-                self.crypto()?;
-                let protection = self.protection.ok_or_else(invalid)?;
-                *raw = cursor::open(
-                    protection.protector.as_ref(),
-                    &context,
-                    raw,
-                    protection.limits,
-                )
-                .await?;
-            }
+        if let Some(raw) = token
+            && let Some(context) = self.context(plan, parent)?
+        {
+            self.crypto()?;
+            let protection = self.protection.ok_or_else(invalid)?;
+            *raw = cursor::open(
+                protection.protector.as_ref(),
+                &context,
+                raw,
+                protection.limits,
+            )
+            .await?;
         }
         Ok(page)
     }
@@ -2435,6 +2435,79 @@ impl<'s> Shapes<'s> {
     }
 }
 
+/// One authorized complete-key read through the existing anchored executor.
+///
+/// With `guard`, every read transaction of the point read also runs the guard
+/// and is refused with `authorization_misconfigured` when it returns a row.
+/// `shapes` are where the node object appears in the response; `spent` is the
+/// response budget already used, and is advanced by this read.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn point<B: RuntimeReadBackend>(
+    database: &Database<B>,
+    request: &RuntimeGraphqlRequest<B>,
+    plan: &Plan,
+    key: &RuntimeKey,
+    protection: Option<&Protection>,
+    limits: RuntimeGraphqlLimits,
+    guard: Option<&RuntimeReadGuard>,
+    shapes: Shapes<'_>,
+    spent: &mut usize,
+) -> Result<Option<Value>, RuntimeGraphqlError> {
+    let mut plan = plan.clone();
+    let identity = plan
+        .module
+        .schema
+        .runtime_identity_predicate(key)
+        .map_err(query_error)?;
+    plan.predicate = Some(match plan.predicate.take() {
+        Some(predicate) => plan
+            .module
+            .schema
+            .runtime_and(&plan.collection, vec![predicate, identity], limits.query)
+            .map_err(query_error)?,
+        None => identity,
+    });
+    let read = plan
+        .module
+        .schema
+        .runtime_read_request_with_relation_keys(
+            &plan.collection,
+            &plan.projection,
+            plan.predicate.clone(),
+            plan.order.clone(),
+            RuntimePageRequest::first(1, None),
+            false,
+            &plan.relations(),
+            limits.query,
+        )
+        .map_err(relation_error)?;
+    let mut executor = Executor {
+        database,
+        request,
+        guard,
+        protection,
+        limits,
+        response_bytes: *spent,
+        crypto_calls: 0,
+        projection_calls: 0,
+    };
+    let read = executor.root(&plan, read, shapes).await;
+    *spent = executor.response_bytes;
+    let Value::Object(connection) = read? else {
+        return Err(invalid());
+    };
+    let Some(Value::List(edges)) = connection.get("edges") else {
+        return Err(invalid());
+    };
+    Ok(edges.first().and_then(|edge| {
+        if let Value::Object(edge) = edge {
+            edge.get("node").cloned()
+        } else {
+            None
+        }
+    }))
+}
+
 #[cfg(test)]
 mod alias_tests {
     use super::*;
@@ -2621,77 +2694,4 @@ mod alias_tests {
             assert_eq!(shapes.present_bytes(&node, usize::MAX).unwrap(), exact);
         }
     }
-}
-
-/// One authorized complete-key read through the existing anchored executor.
-///
-/// With `guard`, every read transaction of the point read also runs the guard
-/// and is refused with `authorization_misconfigured` when it returns a row.
-/// `shapes` are where the node object appears in the response; `spent` is the
-/// response budget already used, and is advanced by this read.
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn point<B: RuntimeReadBackend>(
-    database: &Database<B>,
-    request: &RuntimeGraphqlRequest<B>,
-    plan: &Plan,
-    key: &RuntimeKey,
-    protection: Option<&Protection>,
-    limits: RuntimeGraphqlLimits,
-    guard: Option<&RuntimeReadGuard>,
-    shapes: Shapes<'_>,
-    spent: &mut usize,
-) -> Result<Option<Value>, RuntimeGraphqlError> {
-    let mut plan = plan.clone();
-    let identity = plan
-        .module
-        .schema
-        .runtime_identity_predicate(key)
-        .map_err(query_error)?;
-    plan.predicate = Some(match plan.predicate.take() {
-        Some(predicate) => plan
-            .module
-            .schema
-            .runtime_and(&plan.collection, vec![predicate, identity], limits.query)
-            .map_err(query_error)?,
-        None => identity,
-    });
-    let read = plan
-        .module
-        .schema
-        .runtime_read_request_with_relation_keys(
-            &plan.collection,
-            &plan.projection,
-            plan.predicate.clone(),
-            plan.order.clone(),
-            RuntimePageRequest::first(1, None),
-            false,
-            &plan.relations(),
-            limits.query,
-        )
-        .map_err(relation_error)?;
-    let mut executor = Executor {
-        database,
-        request,
-        guard,
-        protection,
-        limits,
-        response_bytes: *spent,
-        crypto_calls: 0,
-        projection_calls: 0,
-    };
-    let read = executor.root(&plan, read, shapes).await;
-    *spent = executor.response_bytes;
-    let Value::Object(connection) = read? else {
-        return Err(invalid());
-    };
-    let Some(Value::List(edges)) = connection.get("edges") else {
-        return Err(invalid());
-    };
-    Ok(edges.first().and_then(|edge| {
-        if let Value::Object(edge) = edge {
-            edge.get("node").cloned()
-        } else {
-            None
-        }
-    }))
 }

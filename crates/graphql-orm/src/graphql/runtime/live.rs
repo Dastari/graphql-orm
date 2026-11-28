@@ -17,6 +17,10 @@ use std::{collections::BTreeSet, sync::Arc};
 
 /// Trusted host signal. A change contains a complete key, never a public snapshot.
 #[derive(Clone)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "preserve the public change event payload"
+)]
 pub enum RuntimeLiveEvent {
     /// Publish only after confirmed commit, in commit order for this collection.
     Changed {

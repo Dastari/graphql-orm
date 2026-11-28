@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.249.0 inherits the workspace lint baseline and removes the
+crate-wide Clippy allowances for nested conditions and duplicate branches.
+
 Version 0.248.0 reports unknown or disabled backends at the backend string.
 [Migration](../../MIGRATION.md#02480-backend-selection-diagnostics).
 

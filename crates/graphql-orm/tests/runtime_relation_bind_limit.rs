@@ -15,6 +15,10 @@ use graphql_orm::graphql::orm::*;
 const PARENTS: i64 = 100;
 
 // SQLite's own limit setter, from the library sqlx links.
+#[expect(
+    unsafe_code,
+    reason = "SQLite exposes the per-connection limit through its C API"
+)]
 unsafe extern "C" {
     fn sqlite3_limit(
         db: *mut std::ffi::c_void,
@@ -25,6 +29,10 @@ unsafe extern "C" {
 const SQLITE_LIMIT_VARIABLE_NUMBER: std::ffi::c_int = 9;
 
 /// Give the pool's only connection the 999-variable limit of older builds.
+#[expect(
+    unsafe_code,
+    reason = "the SQLx handle remains locked while setting the SQLite limit"
+)]
 async fn limit_variables(database: &Database<SqliteBackend>) {
     let mut connection = database.pool().acquire().await.unwrap();
     let mut handle = connection.lock_handle().await.unwrap();
