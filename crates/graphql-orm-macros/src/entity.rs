@@ -9630,8 +9630,15 @@ fn generate_row_field_assignment(
 ) -> syn::Result<proc_macro2::TokenStream> {
     let db_col = crate::backend::identifier_part_name(backend, db_col);
     let db_col = db_col.as_str();
-    if meta.time_offset_datetime {
-        let decoded = if backend == BackendKind::Postgres {
+    let inner = option_inner_type(field_type).unwrap_or(field_type);
+    let sqlite_chrono_timestamp = backend == BackendKind::Sqlite
+        && !meta.is_json_field
+        && chrono_temporal_type(inner).is_some()
+        && type_path_last_ident(inner).is_some_and(|name| name == "DateTime");
+    if meta.time_offset_datetime || sqlite_chrono_timestamp {
+        let decoded = if sqlite_chrono_timestamp {
+            quote! { ::graphql_orm::graphql::orm::sqlite_chrono_datetime(row, #db_col)? }
+        } else if backend == BackendKind::Postgres {
             quote! { ::graphql_orm::graphql::orm::postgres_offset_datetime(row, #db_col)? }
         } else {
             quote! {
@@ -9651,7 +9658,6 @@ fn generate_row_field_assignment(
         return Ok(quote! { #field_name: #value, });
     }
 
-    let inner = option_inner_type(field_type).unwrap_or(field_type);
     if backend == BackendKind::Mssql
         && (chrono_temporal_type(inner).is_some() || (meta.is_date_field && is_string_type(inner)))
     {

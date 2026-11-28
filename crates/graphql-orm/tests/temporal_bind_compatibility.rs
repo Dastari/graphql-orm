@@ -213,3 +213,46 @@ async fn generated_rows_use_the_native_chrono_decoder() -> Result<(), Box<dyn st
     }
     Ok(())
 }
+
+#[cfg(all(feature = "sqlite", feature = "chrono"))]
+#[derive(
+    graphql_orm::prelude::RepositoryEntity, Clone, Debug, serde::Serialize, serde::Deserialize,
+)]
+#[repository_entity(table = "chrono_instant_rows")]
+struct ChronoInstantRow {
+    #[primary_key]
+    id: String,
+    utc_stamp: DateTime<chrono::Utc>,
+    offset_stamp: Option<DateTime<chrono::FixedOffset>>,
+}
+
+#[cfg(all(feature = "sqlite", feature = "chrono"))]
+#[tokio::test]
+async fn generated_sqlite_chrono_timestamps_read_compatibility_binds()
+-> Result<(), Box<dyn std::error::Error>> {
+    use graphql_orm::graphql::orm::FromSqlRow;
+
+    let pool = graphql_orm::sqlx::SqlitePool::connect("sqlite::memory:").await?;
+    let utc_stamp = "2026-04-09T12:34:56.125Z".parse::<DateTime<chrono::Utc>>()?;
+    let offset_stamp = utc_stamp.with_timezone(&chrono::FixedOffset::east_opt(30).unwrap());
+    let rows = Backend::fetch_rows(
+        &pool,
+        "SELECT 'present' AS id, ? AS utc_stamp, ? AS offset_stamp
+         UNION ALL SELECT 'null', 0, NULL",
+        &[SqlValue::from(utc_stamp), SqlValue::from(offset_stamp)],
+    )
+    .await?;
+
+    let present = ChronoInstantRow::from_row(&rows[0])?;
+    assert_eq!(present.utc_stamp, utc_stamp);
+    assert_eq!(present.offset_stamp, Some(offset_stamp));
+    assert_eq!(
+        present.offset_stamp.unwrap().offset(),
+        offset_stamp.offset()
+    );
+
+    let absent = ChronoInstantRow::from_row(&rows[1])?;
+    assert_eq!(absent.utc_stamp.timestamp(), 0);
+    assert_eq!(absent.offset_stamp, None);
+    Ok(())
+}
