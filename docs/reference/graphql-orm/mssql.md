@@ -877,8 +877,9 @@ zero rows match.
 
 ### Native temporal parameters
 
-Chrono parameters use native SQL Server types on every pool.
-Generated column metadata and DDL use the corresponding types.
+Enable `graphql-orm/chrono` to use chrono fields and parameters. Chrono
+parameters use native SQL Server types on every pool, and generated column
+metadata and DDL use the corresponding types.
 
 - `chrono::NaiveDate` binds as `date`.
 - `chrono::NaiveDateTime` and `chrono::DateTime<Utc>` bind as `datetime2`.

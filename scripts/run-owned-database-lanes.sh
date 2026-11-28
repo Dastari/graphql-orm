@@ -95,6 +95,11 @@ run_time_host_fields() {
     --test time_host_fields --test implicit_timestamp_defaults -- --include-ignored --test-threads=1
 }
 
+run_mssql_chrono_temporal() {
+  cargo test -p graphql-orm --locked --no-default-features --features mssql,chrono \
+    --test mssql_owned_queries temporal_parameters_are_independent_of_session_dateformat -- --ignored --test-threads=1
+}
+
 run_postgres() {
   run_time_host_fields postgres
   run_nested_create postgres
@@ -117,6 +122,8 @@ run_postgres() {
   cargo test -p graphql-orm --locked --no-default-features --features postgres \
     --test temporal_bind_compatibility --test postgres_table_case --test migration_safety --test migration_composite_uniques --test postgres_table_contracts \
     -- --include-ignored --test-threads=1
+  cargo test -p graphql-orm --locked --no-default-features --features postgres,chrono \
+    --test temporal_bind_compatibility -- --include-ignored --test-threads=1
   cargo test -p graphql-orm --locked --no-default-features --features postgres,runtime-graphql \
     --test runtime_many_to_many -- --test-threads=1
   cargo test -p graphql-orm --locked --no-default-features --features postgres \
@@ -213,6 +220,7 @@ run_migration_journal() {
 
 run_mssql() {
   run_time_host_fields mssql
+  run_mssql_chrono_temporal
   run_nested_create mssql
   run_bounded_set_delete mssql
   cargo test -p graphql-orm --locked --no-default-features --features mssql \
@@ -418,8 +426,7 @@ case "${lane}" in
       --test mssql_owned_queries typed_parameters:: -- --ignored --test-threads=1
     cargo test -p graphql-orm --locked --no-default-features --features mssql \
       --test mssql_owned_queries exact_string_filters:: -- --include-ignored --test-threads=1
-    cargo test -p graphql-orm --locked --no-default-features --features mssql,chrono \
-      --test mssql_owned_queries temporal_parameters_are_independent_of_session_dateformat -- --ignored --test-threads=1
+    run_mssql_chrono_temporal
     ;;
   ai-postgres) run_ai_postgres ;;
   ai-mssql) run_ai_parity mssql ;;

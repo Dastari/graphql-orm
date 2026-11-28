@@ -39,6 +39,10 @@ Version 0.237.0 generates each entity's write configuration, which the ORM's
 write pipeline reads to admit a generated write and to
 [bind its authority](../../MIGRATION.md#02360-to-02370-bound-generated-write-authority).
 
+Persisted chrono fields require the ORM's `chrono` feature in the breaking
+release. Generated date predicates use the ORM's `CalendarDate`.
+See the [migration guide](../../MIGRATION.md#opt-into-chrono-host-fields-768).
+
 Entity derives validate `default_sort` against persisted columns and render
 identifiers for the selected backend.
 See the [migration guide](../../MIGRATION.md#10-validate-default-sorts-against-persisted-columns-542-942).
