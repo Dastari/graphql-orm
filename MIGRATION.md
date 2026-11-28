@@ -10,6 +10,13 @@ supersedes: []
 
 # Migration Guide
 
+## 0.248.0: Backend selection diagnostics
+
+**No action.** Upgrade ORM and macros together. Errors for unknown or disabled
+backends point to the explicit backend string in entity declarations and
+`schema_roots!`. Existing backend names, aliases and feature selection keep
+their current behavior.
+
 ## 0.246.0: SQLite Federation subgraph tests
 
 **No action.** Upgrade ORM and macros together. Repository contributors can

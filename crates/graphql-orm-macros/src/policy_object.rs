@@ -107,7 +107,7 @@ pub(crate) fn expand(mut input: ItemStruct) -> syn::Result<proc_macro2::TokenStr
     }
     let metadata = parse_entity_metadata(&input.attrs)?;
     let backend = resolve_backend(
-        metadata.backend.as_deref(),
+        metadata.backend.as_ref(),
         input.ident.span(),
         "graphql_policy_object",
     )?;

@@ -116,7 +116,7 @@ pub(crate) fn generate(
             "dependent_deletes disables delete_many; use bounded single-row deletes",
         ));
     }
-    let backend = resolve_backend(meta.backend.as_deref(), input.span(), "dependent_deletes")?;
+    let backend = resolve_backend(meta.backend.as_ref(), input.span(), "dependent_deletes")?;
     if backend == BackendKind::Mssql {
         return Err(error(
             "dependent_deletes supports SQLite and PostgreSQL only; MSSQL is unsupported",

@@ -12,7 +12,7 @@ use syn::spanned::Spanned;
 #[derive(Default)]
 pub(crate) struct EntityMetadata {
     pub(crate) stable_type_id: Option<String>,
-    pub(crate) backend: Option<String>,
+    pub(crate) backend: Option<syn::LitStr>,
     pub(crate) table_name: Option<String>,
     pub(crate) plural_name: Option<syn::LitStr>,
     pub(crate) description: Option<String>,
@@ -298,9 +298,7 @@ pub(crate) fn parse_entity_metadata(attrs: &[syn::Attribute]) -> syn::Result<Ent
                     let lit: syn::LitStr = value.parse()?;
                     metadata.table_name = Some(lit.value());
                 } else if meta.path.is_ident("backend") {
-                    let value = meta.value()?;
-                    let lit: syn::LitStr = value.parse()?;
-                    metadata.backend = Some(lit.value());
+                    metadata.backend = Some(meta.value()?.parse()?);
                 } else if meta.path.is_ident("plural") {
                     metadata.plural_name = Some(meta.value()?.parse()?);
                 } else if meta.path.is_ident("description") {
@@ -4569,7 +4567,7 @@ fn generate_entity_tokens(
         quote::quote! {}
     };
     let backend = resolve_backend(
-        entity_meta.backend.as_deref(),
+        entity_meta.backend.as_ref(),
         struct_name.span(),
         "graphql_entity",
     )?;

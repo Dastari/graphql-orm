@@ -49,12 +49,14 @@ pub(crate) fn enabled_backends() -> Vec<BackendKind> {
 }
 
 pub(crate) fn resolve_backend(
-    requested: Option<&str>,
-    span: proc_macro2::Span,
+    requested: Option<&syn::LitStr>,
+    fallback_span: proc_macro2::Span,
     context: &str,
 ) -> syn::Result<BackendKind> {
-    if let Some(requested) = requested {
-        let backend = BackendKind::from_name(requested).ok_or_else(|| {
+    if let Some(literal) = requested {
+        let requested = literal.value();
+        let span = literal.span();
+        let backend = BackendKind::from_name(&requested).ok_or_else(|| {
             syn::Error::new(
                 span,
                 format!(
@@ -79,11 +81,11 @@ pub(crate) fn resolve_backend(
     match enabled.as_slice() {
         [backend] => Ok(*backend),
         [] => Err(syn::Error::new(
-            span,
+            fallback_span,
             "enable at least one graphql-orm backend feature: sqlite, postgres, or mssql",
         )),
         _ => Err(syn::Error::new(
-            span,
+            fallback_span,
             format!(
                 "multiple graphql-orm backend features are enabled ({}); specify backend = \"sqlite\", \"postgres\", or \"mssql\" on {context}",
                 enabled

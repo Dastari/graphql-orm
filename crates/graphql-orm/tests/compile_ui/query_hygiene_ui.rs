@@ -19,3 +19,14 @@ fn invalid_plural_diagnostic_points_to_the_plural_literal() {
 fn plural_overrides_keep_existing_generated_names_and_metadata() {
     crate::ui::test_cases().pass("tests/ui/plural_name_compatibility.rs");
 }
+
+#[test]
+fn unknown_backend_diagnostics_point_to_the_backend_literal() {
+    crate::ui::test_cases().compile_fail("tests/ui/backend_name_diagnostic.rs");
+}
+
+#[cfg(not(feature = "postgres"))]
+#[test]
+fn disabled_backend_diagnostic_points_to_the_backend_literal() {
+    crate::ui::test_cases().compile_fail("tests/ui/backend_disabled_diagnostic.rs");
+}
