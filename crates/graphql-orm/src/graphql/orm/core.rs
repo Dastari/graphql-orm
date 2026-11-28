@@ -183,7 +183,7 @@ impl SqlValue {
 
 /// A temporal parameter with the text spelling used by compatibility binds.
 ///
-/// Construct one with [`SqlValue::from`] for an enabled `chrono` or `time` value
+/// Construct one with `SqlValue::from` for an enabled `chrono` or `time` value
 /// or [`SqlValue::temporal_text`] for an explicitly temporal text field.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TemporalValue {
