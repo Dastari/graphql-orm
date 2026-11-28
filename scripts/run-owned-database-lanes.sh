@@ -418,6 +418,8 @@ case "${lane}" in
       --test mssql_owned_queries typed_parameters:: -- --ignored --test-threads=1
     cargo test -p graphql-orm --locked --no-default-features --features mssql \
       --test mssql_owned_queries exact_string_filters:: -- --include-ignored --test-threads=1
+    cargo test -p graphql-orm --locked --no-default-features --features mssql,chrono \
+      --test mssql_owned_queries temporal_parameters_are_independent_of_session_dateformat -- --ignored --test-threads=1
     ;;
   ai-postgres) run_ai_postgres ;;
   ai-mssql) run_ai_parity mssql ;;

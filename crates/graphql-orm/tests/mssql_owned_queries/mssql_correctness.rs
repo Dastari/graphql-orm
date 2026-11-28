@@ -18,8 +18,8 @@ use graphql_orm::graphql::orm::{
     TransactionError, TransactionMode, contains_like_pattern, introspect_mssql_schema,
     render_migration_step, render_select_query, render_upsert_sql,
 };
+use graphql_orm::prelude::*;
 use graphql_orm::rust_decimal::Decimal;
-use graphql_orm::{chrono, prelude::*};
 
 #[derive(GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug)]
 #[graphql_entity(
@@ -1830,6 +1830,7 @@ async fn altered_columns_keep_their_collation() -> TestResult {
     Ok(())
 }
 
+#[cfg(feature = "chrono")]
 #[derive(RepositoryEntity, Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[repository_entity(
     backend = "mssql",
@@ -1858,6 +1859,7 @@ struct TemporalRecord {
     offset_stamp: Option<chrono::DateTime<chrono::FixedOffset>>,
 }
 
+#[cfg(feature = "chrono")]
 #[derive(RepositoryEntity, Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[repository_entity(
     backend = "mssql",
@@ -1873,6 +1875,7 @@ struct TemporalTextRecord {
     stamp: String,
 }
 
+#[cfg(feature = "chrono")]
 #[tokio::test]
 #[ignore = "starts disposable SQL Server"]
 async fn temporal_parameters_are_independent_of_session_dateformat()

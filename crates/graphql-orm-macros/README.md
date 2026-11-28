@@ -45,7 +45,7 @@ See the [migration guide](../../MIGRATION.md#10-validate-default-sorts-against-p
 
 Generated relation search documents reject statically unreadable target
 fields unless the target field explicitly opts in.
-See the [migration guide](../../MIGRATION.md#breaking-release-unreleased-ormmacros-02440).
+See the [migration guide](../../MIGRATION.md#breaking-release-unreleased-ormmacros-02460).
 
 In the next breaking ORM/macros release, `db_column` must designate one
 physical column. A literal dot requires one delimited identifier, such as

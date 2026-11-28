@@ -10,9 +10,32 @@ supersedes: []
 
 # Migration Guide
 
-## Breaking release (unreleased, ORM/macros 0.244.0)
+## Breaking release (unreleased, ORM/macros 0.246.0)
 
-Upgrade ORM and macros together to 0.244.0.
+Upgrade ORM and macros together to 0.246.0.
+
+### Opt into chrono host fields (#768)
+
+**Action needed** for hosts that persist chrono fields or construct chrono SQL
+parameters. Add the ORM's `chrono` feature alongside the backend, for example
+`features = ["postgres", "chrono"]`. Import chrono types from your own
+`chrono` dependency. For GraphQL chrono scalars, keep async-graphql's
+`chrono` feature enabled in the host.
+
+Update matches on `TemporalValue::kind()` to use the payload-free
+`TemporalKind` variants. Read the original spelling from
+`TemporalValue::as_text()` and parse it when a typed value is needed.
+Use `graphql_orm::graphql::orm::CalendarDate` for explicit calendar anchors
+in handwritten `DatabaseFilter::matches_entity_at` implementations and calls
+to `date_filter_matches_at` or `date_filter_truth_at`. Construct it with
+`CalendarDate::from_ymd_opt` or get the current UTC date with
+`CalendarDate::today_utc()`.
+
+Both host features can be enabled together. To switch a field to
+`time::OffsetDateTime`, enable `time` and use the explicit
+`#[graphql_orm(time_offset_datetime)]` storage mapping. Switching the field's
+GraphQL scalar changes its UTC suffix from `+00:00` to `Z`. Hosts that
+retain their field types need no data migration.
 
 ### 1. Match transaction modes with a wildcard (#833)
 

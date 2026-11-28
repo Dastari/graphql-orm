@@ -373,19 +373,10 @@ impl RuntimeDateTime {
     }
 
     pub(super) fn native_timestamp_bind(&self) -> super::SqlValue {
-        // Our canonical form includes extended years for previously stored values.
-        let value = self
-            .0
-            .parse::<chrono::DateTime<chrono::Utc>>()
-            .expect("canonical runtime timestamp");
-        // Match PostgreSQL's leap-second input semantics while encoding a
-        // normal instant on the wire.
-        let nanos = value.timestamp_subsec_nanos();
-        let normalized = chrono::DateTime::from_timestamp(
-            value.timestamp() + i64::from(nanos / 1_000_000_000),
-            nanos % 1_000_000_000,
-        );
-        super::SqlValue::native_timestamp(self.0.clone(), normalized.unwrap_or(value))
+        let value =
+            temporal::parse_relaxed_timestamp(&self.0).expect("canonical runtime timestamp");
+        // PostgreSQL binds a normal instant on the wire for leap seconds.
+        super::SqlValue::native_timestamp(self.0.clone(), value.normalize_leap_second())
     }
 
     #[cfg(feature = "sqlite")]
@@ -1463,32 +1454,25 @@ where
         .map_err(|error| map_sqlx_decode_error(field, error))
 }
 
-/// Decode a `timestamptz` with checked arithmetic.
-///
-/// sqlx's chrono decoder adds the stored microseconds to the PostgreSQL epoch
-/// unchecked, so `infinity`, `-infinity` or a year past chrono's range panics
-/// there. This reads the binary value and refuses those as `InvalidValue`.
+/// Decode native timestamps with checked arithmetic and preserve the runtime
+/// error category for binary values outside the legacy range.
 #[cfg(feature = "postgres")]
 fn postgres_get_timestamptz(
     row: &sqlx::postgres::PgRow,
     field: &RuntimeFieldHandle,
 ) -> Result<Option<temporal::Timestamp>, RuntimeRecordError> {
-    use sqlx::{Row, ValueRef};
+    use sqlx::{Row, Type, ValueRef};
     let value = row
         .try_get_raw(field.physical_column.as_str())
         .map_err(|error| map_sqlx_decode_error(field, error))?;
     if value.is_null() {
         return Ok(None);
     }
-    // sqlx reports a mismatched column type before it decodes anything, and
-    // parses text results with range checks; only binary values reach the
-    // unchecked addition.
-    if !<chrono::DateTime<chrono::Utc> as sqlx::Type<sqlx::Postgres>>::compatible(
-        &value.type_info(),
-    ) || value.format() != sqlx::postgres::PgValueFormat::Binary
+    if !temporal::PgTimestamp::compatible(&value.type_info())
+        || value.format() != sqlx::postgres::PgValueFormat::Binary
     {
-        return postgres_get_optional::<chrono::DateTime<chrono::Utc>>(row, field)
-            .map(|value| value.map(|utc| temporal::Timestamp::from_chrono(utc.fixed_offset())));
+        return postgres_get_optional::<temporal::PgTimestamp>(row, field)
+            .map(|value| value.map(|value| value.0));
     }
     let invalid = || RuntimeRecordError::new(RuntimeRecordErrorCode::InvalidValue).for_field(field);
     let bytes: [u8; 8] = value
@@ -1496,24 +1480,9 @@ fn postgres_get_timestamptz(
         .ok()
         .and_then(|bytes| bytes.try_into().ok())
         .ok_or_else(invalid)?;
-    decode_postgres_timestamp(i64::from_be_bytes(bytes))
+    temporal::PgTimestamp::decode_binary(i64::from_be_bytes(bytes))
         .map(Some)
         .ok_or_else(invalid)
-}
-
-#[cfg(feature = "postgres")]
-fn decode_postgres_timestamp(micros: i64) -> Option<temporal::Timestamp> {
-    if matches!(micros, i64::MAX | i64::MIN) {
-        return None; // PostgreSQL's infinities
-    }
-    if let Some(value) = temporal::postgres_to_primitive_datetime(micros)
-        && temporal::is_default_time_year(value.year())
-    {
-        return Some(temporal::Timestamp::from_utc(value));
-    }
-    let epoch = chrono::DateTime::from_timestamp(946_684_800, 0)?;
-    let value = epoch.checked_add_signed(chrono::TimeDelta::microseconds(micros))?;
-    Some(temporal::Timestamp::from_chrono(value.fixed_offset()))
 }
 
 #[cfg(feature = "postgres")]
@@ -1581,7 +1550,7 @@ mod postgres_temporal_tests {
 
     fn assert_postgres_decode(micros: i64) {
         assert_eq!(
-            decode_postgres_timestamp(micros).map(|t| t.canonical_utc()),
+            temporal::PgTimestamp::decode_binary(micros).map(|t| t.canonical_utc()),
             chrono_decode(micros).map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Micros, true)),
             "{micros}"
         );

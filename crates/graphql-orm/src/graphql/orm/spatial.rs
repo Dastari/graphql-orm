@@ -482,7 +482,7 @@ pub fn date_filter_matches(
     value: Option<&str>,
     filter: &crate::graphql::filters::DateFilter,
 ) -> bool {
-    date_filter_matches_at(value, filter, sqlite_calendar_today())
+    date_filter_matches_at(value, filter, super::CalendarDate::today_utc())
 }
 
 /// Evaluate a date filter at one deterministic calendar anchor.
@@ -492,7 +492,7 @@ pub fn date_filter_matches(
 pub fn date_filter_matches_at(
     value: Option<&str>,
     filter: &crate::graphql::filters::DateFilter,
-    today: chrono::NaiveDate,
+    today: super::CalendarDate,
 ) -> bool {
     date_filter_truth_at(value, filter, today) == Some(true)
 }
@@ -511,7 +511,7 @@ pub fn sqlite_offset_datetime_text(value: &time::OffsetDateTime) -> Option<Strin
 pub fn date_filter_truth_at(
     value: Option<&str>,
     filter: &crate::graphql::filters::DateFilter,
-    today: chrono::NaiveDate,
+    today: super::CalendarDate,
 ) -> Option<bool> {
     if filter.validate().is_err() {
         return Some(false);
@@ -648,17 +648,6 @@ fn date_filter_has_value_predicate(filter: &crate::graphql::filters::DateFilter)
         || filter.has_calendar_predicate()
 }
 
-fn calendar_day(date: chrono::NaiveDate, days: i32) -> Option<(i64, u32)> {
-    if let Some(date) = crate::temporal::from_chrono_date(date)
-        && let Some(date) = date.checked_add(time::Duration::days(i64::from(days)))
-        && crate::temporal::is_default_time_year(date.year())
-    {
-        return Some((date.midnight().assume_utc().unix_timestamp(), 0));
-    }
-    let date = date.checked_add_signed(chrono::TimeDelta::days(i64::from(days)))?;
-    Some((date.and_hms_opt(0, 0, 0)?.and_utc().timestamp(), 0))
-}
-
-fn sqlite_calendar_today() -> chrono::NaiveDate {
-    crate::temporal::calendar_today()
+fn calendar_day(date: super::CalendarDate, days: i32) -> Option<(i64, u32)> {
+    date.midnight_at(days)
 }

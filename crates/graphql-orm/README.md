@@ -43,11 +43,11 @@ See the [migration guide](../../MIGRATION.md#10-validate-default-sorts-against-p
 
 SQL Server index introspection and migration plans distinguish covering
 indexes from their plain-key equivalents.
-See the [migration guide](../../MIGRATION.md#breaking-release-unreleased-ormmacros-02440).
+See the [migration guide](../../MIGRATION.md#breaking-release-unreleased-ormmacros-02460).
 
 In the next breaking ORM/macros release, SQL Server pools with native temporal
 text binding enabled reject generated keyset orders on String-valued temporal
-fields. See the [migration guide](../../MIGRATION.md#breaking-release-unreleased-ormmacros-02440).
+fields. See the [migration guide](../../MIGRATION.md#breaking-release-unreleased-ormmacros-02460).
 
 Version 0.235.0 preserves authorized direct queries for generated
 relations without a compatible registered loader. See
@@ -1136,9 +1136,10 @@ Add `"time"` to the ORM dependency's features alongside your backend (for
 example, `features = ["postgres", "time"]`) and add
 `time = { version = "0.3", features = ["serde"] }` for entity serialization.
 The ORM feature enables the SQLx and async-graphql `time` integrations.
-PostgreSQL and SQL Server continue to imply the ORM's `chrono` feature.
-Both host features can be enabled together. Hosts that expose chrono scalars
-continue selecting async-graphql's `chrono` feature directly.
+Hosts with chrono fields enable the ORM's `chrono` feature alongside their
+backend. Both host features can be enabled together. Hosts that expose chrono
+scalars also enable async-graphql's `chrono` feature directly.
+See the [migration guide](../../MIGRATION.md#opt-into-chrono-host-fields-768).
 
 ```rust
 use graphql_orm::prelude::*;

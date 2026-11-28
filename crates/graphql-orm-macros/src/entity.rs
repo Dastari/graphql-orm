@@ -3754,6 +3754,17 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
     }
 
     let field_type = option_inner_type(&field.ty).unwrap_or(&field.ty);
+    if !cfg!(feature = "chrono")
+        && !meta.skip_db
+        && !meta.is_relation
+        && !meta.is_json_field
+        && chrono_temporal_type(field_type).is_some()
+    {
+        return Err(syn::Error::new_spanned(
+            &field.ty,
+            "persisted chrono fields require the graphql-orm chrono feature",
+        ));
+    }
     if meta.time_offset_datetime
         && (!type_path_last_ident(field_type).is_some_and(|name| name == "OffsetDateTime")
             || meta.skip_db
@@ -8045,16 +8056,14 @@ fn generate_entity_tokens(
                 &self,
                 entity: &(dyn ::std::any::Any + Send + Sync),
             ) -> ::graphql_orm::Result<bool> {
-                let calendar_today = ::graphql_orm::chrono::DateTime::<::graphql_orm::chrono::Utc>::from(
-                    ::std::time::SystemTime::now()
-                ).date_naive();
+                let calendar_today = ::graphql_orm::graphql::orm::CalendarDate::today_utc();
                 self.matches_entity_at(entity, calendar_today)
             }
 
             fn matches_entity_at(
                 &self,
                 entity: &(dyn ::std::any::Any + Send + Sync),
-                calendar_today: ::graphql_orm::chrono::NaiveDate,
+                calendar_today: ::graphql_orm::graphql::orm::CalendarDate,
             ) -> ::graphql_orm::Result<bool> {
                 let entity = entity.downcast_ref::<#struct_name>().ok_or_else(|| {
                     ::graphql_orm::sqlx::Error::Decode(Box::new(::std::io::Error::new(
@@ -8235,7 +8244,7 @@ fn generate_entity_tokens(
             fn __gom_matches_entity(
                 &self,
                 entity: &#struct_name,
-                calendar_today: ::graphql_orm::chrono::NaiveDate,
+                calendar_today: ::graphql_orm::graphql::orm::CalendarDate,
             ) -> ::graphql_orm::Result<Option<bool>> {
                 // Refuse the entire tree: Or/Not must not turn an unsupported
                 // relation predicate into a successful in-memory match.

@@ -690,7 +690,7 @@ async fn binds_and_generated_decode_round_trip_nullable_fields()
             }),
             ..Default::default()
         };
-        let today = graphql_orm::chrono::NaiveDate::from_ymd_opt(2026, 4, 9).unwrap();
+        let today = graphql_orm::graphql::orm::CalendarDate::from_ymd_opt(2026, 4, 9).unwrap();
         assert!(filter.matches_entity_at(&first, today)?);
         assert!(!filter.matches_entity_at(&second, today)?);
     }

@@ -173,6 +173,10 @@ jobs:
       # The fixture runner tests run in orm-fixtures; scripts/check-ci-orm-split.py
       # requires this list to be exactly the tests those binaries define.
       - run: cargo test -p graphql-orm -- --exact --skip backend_coexistence_fixture::sqlite_and_mssql_services_can_share_one_graphql_orm_build --skip backend_coexistence_fixture::direct_host_dependency_resolves_one_exact_agql_auth_universe --skip cross_crate_relations_fixture::generated_relationships_execute_across_real_crate_boundaries --skip federation_end_to_end_fixture::two_orm_subgraphs_compose_and_join_through_the_router --skip migration_api_compatibility_fixture::external_legacy_migration_surface_compiles --skip relationship_capability_fixture::pascal_relationship_semantics_compile_as_a_complete_query_capability --skip repository_aggregate_consumer_fixture::external_repository_aggregate_consumer_requires_no_direct_graphql_dependency
+      - name: Check explicit chrono host support on SQLite
+        run: cargo test -p graphql-orm --locked --features chrono,time --test temporal_bind_compatibility --test temporal_engine_compatibility
+        # The default lane above verifies the missing-feature diagnostic.
+      - run: cargo test -p graphql-orm --locked --features chrono,time --test compile_ui chrono_fields_require_explicit_orm_support
       - run: cargo test -p graphql-orm --locked --features time --test time_host_fields --test implicit_timestamp_defaults
       - run: cargo test -p graphql-orm --no-default-features --features sqlite,router-protocol --test federation_entity_keys_contract --test operation_catalog_sdl_conformance --test sqlite_input_disclosure
       - run: cargo test -p graphql-orm --no-default-features --features sqlite --test federation_entity_keys_case_features
@@ -318,6 +322,15 @@ jobs:
         run: cargo test -p graphql-orm --locked --no-default-features --features postgres --test host_timestamps -- --ignored --test-threads=1
       - name: Execute the private PostgreSQL host timestamp consumer
         run: cargo test --manifest-path crates/graphql-orm/tests/fixtures/repository-aggregate-consumer/Cargo.toml --target-dir target/fixtures --locked --no-default-features --features postgres --test host_timestamps -- --ignored --test-threads=1
+      - name: Check explicit chrono host support on PostgreSQL and SQL Server
+        run: |
+          for backend in postgres mssql; do
+            cargo test -p graphql-orm --locked --no-default-features --features "$backend" --test compile_ui chrono_fields_require_explicit_orm_support
+            cargo test -p graphql-orm --locked --no-default-features --features "$backend,chrono,time" --test compile_ui chrono_fields_require_explicit_orm_support
+          done
+          cargo test -p graphql-orm --locked --no-default-features --features postgres,chrono --test temporal_bind_compatibility -- --include-ignored --test-threads=1
+          cargo test -p graphql-orm --locked --no-default-features --features mssql,chrono --lib chrono
+          scripts/run-owned-database-lanes.sh mssql-typed-parameters
       - run: cargo check -p graphql-orm --no-default-features --features mssql
       - name: Execute MSSQL schema and query regressions without a database
         run: cargo test -p graphql-orm --locked --no-default-features --features mssql --test federation_entity_keys_mssql --test runtime_record_contracts --test composite_primary_keys --test zero_public_write_inputs_backends --test mssql_owned_connections --test mssql_owned_queries --test mssql_owned_writes

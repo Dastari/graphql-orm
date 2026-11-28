@@ -14,7 +14,12 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
-## Unreleased - ORM/macros 0.244.0 (breaking release)
+## Unreleased - ORM/macros 0.246.0 (breaking release)
+
+- **Breaking (#768).** Chrono host integrations require the `chrono` feature.
+  `TemporalKind` is payload-free, and calendar predicates take the ORM's
+  `CalendarDate`. Runtime and backup timestamp codecs use the internal time
+  engine. [Migration](MIGRATION.md#opt-into-chrono-host-fields-768)
 
 - **Fixed (#942).** Batched relation loads preserve default ordering by
   columns whose names contain escaped identifier delimiters. On SQL Server,
@@ -39,7 +44,7 @@ for historical context.
   `ReadSnapshot` variant runs the same policy-aware, read-only transaction
   as the dedicated snapshot methods. The general callback supports generated
   transaction keysets and refuses access to the underlying pool.
-  See the [migration guide](MIGRATION.md#breaking-release-unreleased-ormmacros-02440).
+  See the [migration guide](MIGRATION.md#breaking-release-unreleased-ormmacros-02460).
 
 - **Breaking (#521):** SQL Server pools that opt into native temporal text
   binding refuse generated keyset orders on String-valued temporal fields.

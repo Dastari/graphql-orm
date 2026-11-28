@@ -425,7 +425,7 @@ pub trait DatabaseFilter {
     fn matches_entity_at(
         &self,
         entity: &(dyn Any + Send + Sync),
-        _calendar_today: chrono::NaiveDate,
+        _calendar_today: super::CalendarDate,
     ) -> crate::Result<bool> {
         self.matches_entity(entity)
     }
@@ -5013,7 +5013,7 @@ pub fn build_upsert_sql_with_managed_version(
         managed_version,
     )
 }
-type EntityMatcher<T> = Arc<dyn Fn(&T, chrono::NaiveDate) -> crate::Result<bool> + Send + Sync>;
+type EntityMatcher<T> = Arc<dyn Fn(&T, super::CalendarDate) -> crate::Result<bool> + Send + Sync>;
 
 struct PoolRef<'a, B: OrmBackend> {
     pool: &'a B::Pool,
@@ -6041,7 +6041,11 @@ where
         !self.entity_matchers.is_empty()
     }
 
-    fn matches_entity(&self, entity: &T, calendar_today: chrono::NaiveDate) -> crate::Result<bool> {
+    fn matches_entity(
+        &self,
+        entity: &T,
+        calendar_today: super::CalendarDate,
+    ) -> crate::Result<bool> {
         self.entity_matchers
             .iter()
             .try_fold(true, |matches, matcher| {
@@ -6065,7 +6069,7 @@ where
             .collect::<Result<Vec<_>, _>>()?;
 
         if self.requires_in_memory_filtering() {
-            let calendar_today = crate::temporal::calendar_today();
+            let calendar_today = super::CalendarDate::today_utc();
             entities = entities
                 .into_iter()
                 .filter_map(
@@ -6171,7 +6175,7 @@ where
     /// residual in-memory predicates. Rows are never dropped, so a caller can
     /// count every candidate it read.
     fn decode_candidates(&self, rows: &[B::Row]) -> crate::Result<Vec<(T, bool)>> {
-        let calendar_today = crate::temporal::calendar_today();
+        let calendar_today = super::CalendarDate::today_utc();
         rows.iter()
             .map(|row| {
                 let entity = T::from_row(row)?;

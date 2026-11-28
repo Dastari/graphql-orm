@@ -11,7 +11,7 @@ pub use notifications::{
 pub use transport::MssqlTransportPolicy;
 
 use crate::graphql::orm::{
-    BackupRestoreExternallyManaged, MssqlParameterType, SqlValue, TemporalKind, TemporalValue,
+    BackupRestoreExternallyManaged, MssqlParameterType, SqlValue, TemporalParameter, TemporalValue,
 };
 use crate::temporal;
 use std::borrow::Cow;
@@ -1633,8 +1633,10 @@ impl MssqlScalar for String {
 
 // TDS counts days from 0001-01-01. The last day of year 9999 fits without
 // time's large-dates feature.
+#[cfg(feature = "time")]
 const LAST_TDS_DAY_IN_TIME_RANGE: u32 = 3_652_058;
 
+#[cfg(feature = "time")]
 fn datetimeoffset_fits_time(value: tiberius::time::DateTimeOffset) -> bool {
     let utc = value.datetime2();
     let day = utc.date().days();
@@ -1660,11 +1662,6 @@ fn decode_string_column(value: &ColumnData<'static>) -> tiberius::Result<Option<
             .map(legacy_datetime)
             .transpose()?
             .map(|value| temporal::mssql_rfc3339(value.assume_utc())),
-        // Tiberius's time codecs panic if the date or its offset-adjusted
-        // local date falls outside the supported range.
-        ColumnData::DateTime2(Some(raw)) if raw.date().days() > LAST_TDS_DAY_IN_TIME_RANGE => {
-            chrono::NaiveDateTime::from_sql(value)?.map(naive_utc_rfc3339)
-        }
         ColumnData::SmallDateTime(_) | ColumnData::DateTime2(_) => {
             PrimitiveDateTime::from_sql(value)?
                 .map(|value| temporal::mssql_rfc3339(value.assume_utc()))
@@ -1676,15 +1673,7 @@ fn decode_string_column(value: &ColumnData<'static>) -> tiberius::Result<Option<
                     "SQL Server datetimeoffset offset is outside the supported range",
                 ));
             }
-            if datetimeoffset_fits_time(*raw) {
-                OffsetDateTime::from_sql(value)?.map(temporal::mssql_rfc3339)
-            } else {
-                chrono::DateTime::<chrono::FixedOffset>::from_sql(value)?
-                    .map(|value| value.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true))
-            }
-        }
-        ColumnData::Date(Some(raw)) if raw.days() > LAST_TDS_DAY_IN_TIME_RANGE => {
-            chrono::NaiveDate::from_sql(value)?.map(|value| value.to_string())
+            OffsetDateTime::from_sql(value)?.map(temporal::mssql_rfc3339)
         }
         ColumnData::Date(_) => Date::from_sql(value)?.map(temporal::display_date),
         ColumnData::Time(_) => Time::from_sql(value)?.map(temporal::clock_text),
@@ -1697,6 +1686,7 @@ fn decode_string_column(value: &ColumnData<'static>) -> tiberius::Result<Option<
     })
 }
 
+#[cfg(feature = "chrono")]
 macro_rules! impl_mssql_temporal_scalar {
     ($($ty:ty),+ $(,)?) => {$(
         impl MssqlScalar for $ty {
@@ -1710,12 +1700,14 @@ macro_rules! impl_mssql_temporal_scalar {
     )+};
 }
 
+#[cfg(feature = "chrono")]
 impl_mssql_temporal_scalar!(
     chrono::NaiveDate,
     chrono::NaiveDateTime,
     chrono::DateTime<chrono::FixedOffset>,
 );
 
+#[cfg(feature = "chrono")]
 impl MssqlScalar for chrono::DateTime<chrono::Utc> {
     fn try_get_optional<I>(row: &MssqlRow, index: I) -> crate::Result<Option<Self>>
     where
@@ -1988,24 +1980,6 @@ fn legacy_datetime(value: tiberius::time::DateTime) -> tiberius::Result<Primitiv
         .ok_or_else(|| incompatible_column("SQL Server datetime is outside the supported range"))
 }
 
-/// Format an offset-free chrono fallback as UTC, with the legacy datetime
-/// rounding for 1/300-second ticks.
-fn naive_utc_rfc3339(value: chrono::NaiveDateTime) -> String {
-    use chrono::Timelike;
-
-    let nanos = value.nanosecond();
-    let value = if nanos.is_multiple_of(100) {
-        value
-    } else {
-        value
-            .with_nanosecond((nanos + 500_000) / 1_000_000 * 1_000_000)
-            .unwrap_or(value)
-    };
-    value
-        .and_utc()
-        .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)
-}
-
 /// Convert a TDS numeric to `Decimal`, refusing values it cannot represent.
 fn decimal_from_numeric(value: i128, scale: u8) -> Result<rust_decimal::Decimal, String> {
     rust_decimal::Decimal::try_from_i128_with_scale(value, u32::from(scale)).map_err(|error| {
@@ -2250,33 +2224,31 @@ fn encode_temporal(value: &TemporalValue) -> crate::Result<ColumnData<'static>> 
     let valid_date = |date: Date| (1..=9999).contains(&date.year());
     let date_error =
         || sqlx::Error::Encode("value is outside the SQL Server date or datetime2 range".into());
-    match *value.kind() {
-        TemporalKind::Date(date) => temporal::from_chrono_date(date)
-            .filter(|date| valid_date(*date))
-            .map(|date| owned_temporal_column(date.to_sql()))
-            .ok_or_else(date_error),
-        TemporalKind::DateTime(time) => temporal::from_chrono_naive(time)
-            .filter(|(value, leap)| valid_date(value.date()) && !leap)
-            .map(|(value, _)| owned_temporal_column(value.to_sql()))
-            .ok_or_else(date_error),
-        TemporalKind::DateTimeOffset(time) => {
-            let seconds = time.offset().local_minus_utc();
+    match value.parameter() {
+        TemporalParameter::Date(date) if valid_date(date) => {
+            Ok(owned_temporal_column(date.to_sql()))
+        }
+        TemporalParameter::DateTime(value, false) if valid_date(value.date()) => {
+            Ok(owned_temporal_column(value.to_sql()))
+        }
+        TemporalParameter::Date(_) | TemporalParameter::DateTime(..) => Err(date_error()),
+        TemporalParameter::DateTimeOffset(stamp) => {
+            let seconds = stamp.offset.whole_seconds();
             if seconds % 60 == 0
                 && seconds.abs() <= 14 * 3600
-                && let temporal::Timestamp::Time { utc, offset, leap_second: false } =
-                    temporal::Timestamp::from_chrono(time)
-                && valid_date(utc.date())
-                && let Some(local) = utc.checked_add(time::Duration::seconds(i64::from(seconds)))
+                && !stamp.leap_second
+                && valid_date(stamp.utc.date())
+                && let Some(local) = stamp.utc.checked_add(time::Duration::seconds(i64::from(seconds)))
                 && valid_date(local.date())
             {
-                Ok(owned_temporal_column(local.assume_offset(offset).to_sql()))
+                Ok(owned_temporal_column(local.assume_offset(stamp.offset).to_sql()))
             } else {
                 Err(sqlx::Error::Encode(
                     "timestamp is outside the SQL Server datetimeoffset range".into(),
                 ))
             }
         }
-        TemporalKind::Unparsed => Err(sqlx::Error::Encode(
+        TemporalParameter::Unparsed => Err(sqlx::Error::Encode(
             "SQL Server native temporal parameters require an ISO date or an ISO timestamp with seconds".into(),
         )),
     }
@@ -3028,6 +3000,39 @@ mod tests {
         answer.abort();
     }
 
+    #[cfg(feature = "chrono")]
+    fn chrono_parameter(text: &str) -> Option<ColumnData<'static>> {
+        use chrono::{Datelike, Timelike};
+        use tiberius::IntoSql;
+
+        let valid_date = |value: chrono::NaiveDate| (1..=9999).contains(&value.year());
+        let valid_time = |value: chrono::NaiveDateTime| {
+            valid_date(value.date()) && value.nanosecond() < 1_000_000_000
+        };
+        if let Ok(value) = text.parse::<chrono::NaiveDate>() {
+            valid_date(value).then(|| value.into_sql())
+        } else if let Ok(value) = text.parse::<chrono::DateTime<chrono::FixedOffset>>() {
+            valid_time(value.naive_utc())
+                .then(|| {
+                    value
+                        .naive_utc()
+                        .checked_add_signed(chrono::TimeDelta::seconds(i64::from(
+                            value.offset().local_minus_utc(),
+                        )))
+                })
+                .flatten()
+                .filter(|local| valid_time(*local))
+                .map(|_| value.into_sql())
+        } else {
+            text.parse::<chrono::NaiveDateTime>()
+                .or_else(|_| chrono::NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S%.f"))
+                .ok()
+                .filter(|value| valid_time(*value))
+                .map(|value| value.into_sql())
+        }
+    }
+
+    #[cfg(feature = "chrono")]
     fn chrono_temporal_text(column: &ColumnData<'static>) -> Option<String> {
         use chrono::{SecondsFormat, Timelike};
         use tiberius::FromSql;
@@ -3060,6 +3065,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "chrono")]
     #[test]
     fn temporal_column_text_matches_chrono() {
         use tiberius::time as tds;
@@ -3125,10 +3131,9 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "chrono")]
     #[test]
     fn native_temporal_parameter_bytes_match_chrono_codecs() {
-        use tiberius::IntoSql;
-
         for text in [
             "0001-01-01",
             "9999-12-31",
@@ -3141,16 +3146,9 @@ mod tests {
             let SqlValue::Temporal(value) = SqlValue::temporal_text(text.to_owned()) else {
                 unreachable!();
             };
-            let expected = match *value.kind() {
-                TemporalKind::Date(date) => date.into_sql(),
-                TemporalKind::DateTime(date) => date.into_sql(),
-                TemporalKind::DateTimeOffset(date) => date.into_sql(),
-                TemporalKind::Unparsed => panic!("could not parse {text}"),
-            };
+            let expected = chrono_parameter(text).expect("valid SQL Server temporal parameter");
             assert_eq!(encode_temporal(&value).unwrap(), expected, "{text}");
         }
-
-        use chrono::{Datelike, Timelike};
 
         for year in [
             "-262144", "-262143", "-262142", "-10000", "-9999", "9999", "+9999", "+10000",
@@ -3166,41 +3164,21 @@ mod tests {
                 let SqlValue::Temporal(value) = SqlValue::temporal_text(text.clone()) else {
                     unreachable!();
                 };
-                let valid_date = |date: chrono::NaiveDate| (1..=9999).contains(&date.year());
-                let valid_time = |stamp: chrono::NaiveDateTime| {
-                    valid_date(stamp.date()) && stamp.nanosecond() < 1_000_000_000
-                };
-                let expected = match *value.kind() {
-                    TemporalKind::Date(date) if valid_date(date) => Some(date.into_sql()),
-                    TemporalKind::DateTime(stamp) if valid_time(stamp) => Some(stamp.into_sql()),
-                    TemporalKind::DateTimeOffset(stamp) if valid_time(stamp.naive_utc()) => stamp
-                        .naive_utc()
-                        .checked_add_signed(chrono::TimeDelta::seconds(i64::from(
-                            stamp.offset().local_minus_utc(),
-                        )))
-                        .filter(|stamp| valid_time(*stamp))
-                        .map(|_| stamp.into_sql()),
-                    _ => None,
-                };
+                let expected = chrono_parameter(&text);
                 assert_eq!(encode_temporal(&value).ok(), expected, "{text}");
             }
         }
     }
 
+    #[cfg(feature = "chrono")]
     #[test]
     fn native_temporal_parameter_rejections_match_chrono_bounds() {
-        use chrono::{Datelike, Timelike};
-
         let leap = "2016-12-31T23:59:60.5"
             .parse::<chrono::NaiveDateTime>()
             .unwrap();
         let stamp = "2024-02-29T12:34:56Z"
             .parse::<chrono::DateTime<chrono::Utc>>()
             .unwrap();
-        let valid_date = |date: chrono::NaiveDate| (1..=9999).contains(&date.year());
-        let valid_time = |time: chrono::NaiveDateTime| {
-            valid_date(time.date()) && time.nanosecond() < 1_000_000_000
-        };
         for parameter in [
             SqlValue::from("0000-01-01".parse::<chrono::NaiveDate>().unwrap()),
             SqlValue::from("+10000-01-01".parse::<chrono::NaiveDate>().unwrap()),
@@ -3219,23 +3197,6 @@ mod tests {
             let SqlValue::Temporal(value) = parameter else {
                 unreachable!();
             };
-            let expected = match *value.kind() {
-                TemporalKind::Date(date) => valid_date(date),
-                TemporalKind::DateTime(time) => valid_time(time),
-                TemporalKind::DateTimeOffset(time) => {
-                    let offset = time.offset().local_minus_utc();
-                    offset % 60 == 0
-                        && offset.abs() <= 14 * 3600
-                        && valid_time(time.naive_utc())
-                        && valid_time(time.naive_local())
-                }
-                TemporalKind::Unparsed => unreachable!(),
-            };
-            assert!(
-                !expected,
-                "expected an out-of-range case: {}",
-                value.as_text()
-            );
             assert!(
                 matches!(encode_temporal(&value), Err(sqlx::Error::Encode(_))),
                 "{}",
