@@ -100,7 +100,7 @@ fn time_scalars_use_the_existing_temporal_kind_surface() {
         panic!("expected an offset timestamp parameter");
     };
     assert_eq!(value.as_text(), "2026-04-09 12:34:56.125 +05:30");
-    assert!(matches!(value.kind(), TemporalKind::DateTimeOffset(_)));
+    assert!(matches!(value.kind(), TemporalKind::DateTimeOffset));
 }
 
 #[test]
