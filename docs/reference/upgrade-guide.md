@@ -68,7 +68,7 @@ changelog to decide.
 
 ### Unreleased
 
-- **Action needed** (ORM/macros 0.246.0). Enable `chrono` for chrono host fields and adopt the new calendar and temporal types. [Migration](../../MIGRATION.md#opt-into-chrono-host-fields-768)
+- **Action needed** (ORM/macros 0.247.0). Enable `chrono` for chrono host fields and adopt the new calendar and temporal types. [Migration](../../MIGRATION.md#opt-into-chrono-host-fields-768)
 
 - **No action** — AI tool profiles 0.40.0 (#551). Scoped discovery and bounded index search do less ranking work. [Migration](../../crates/graphql-orm-ai-tool-profiles/MIGRATION.md#0400-capability-discovery-ranking)
 
@@ -107,6 +107,8 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.243.0**; **`graphql-orm-macros` 0.243.0**; **`graphql-orm-operation-catalog` 0.18.0**; `graphql-orm-storage` 0.20.0; `graphql-orm-backup` 0.33.0; `graphql-orm-ai-tool-profiles` 0.32.0; `graphql-orm-ai` 0.168.0; `graphql-orm-router-protocol` 0.4.0; `graphql-orm-router` 0.22.0.
 
+- **No action** — ORM/macros 0.246.0 groups the SQLite Federation subgraph
+  tests (#771, #545). [Migration](../../MIGRATION.md#02460-sqlite-federation-subgraph-tests)
 - **No action** — ORM/macros 0.245.0 share transaction keyset pagination execution (#677). [Migration](../../MIGRATION.md#02450-shared-transaction-keyset-pagination)
 - **No action** — ORM/macros 0.244.0 resolve two Rust 1.99 diagnostics while retaining the Rust 1.97.1 baseline (#107). [Migration](../../MIGRATION.md#02440-orm-compiler-diagnostics)
 - **No action** — AI 0.169.0 reorganizes operational telemetry source files and preserves existing exporter APIs (#506). [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01680-to-01690-operational-telemetry)

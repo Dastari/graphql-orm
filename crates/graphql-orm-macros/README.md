@@ -45,7 +45,7 @@ See the [migration guide](../../MIGRATION.md#10-validate-default-sorts-against-p
 
 Generated relation search documents reject statically unreadable target
 fields unless the target field explicitly opts in.
-See the [migration guide](../../MIGRATION.md#breaking-release-unreleased-ormmacros-02460).
+See the [migration guide](../../MIGRATION.md#breaking-release-unreleased-ormmacros-02470).
 
 In the next breaking ORM/macros release, `db_column` must designate one
 physical column. A literal dot requires one delimited identifier, such as
@@ -1225,4 +1225,5 @@ Version 0.93.0 shares generated scalar-filter SQL and semantic metadata builders
 Test-owned PostgreSQL infrastructure uses digest-pinned images.
 
 See the [workspace testing guide](../../docs/development/testing.md) for the ORM
-integration test harnesses and backend selectors.
+integration test harnesses and backend selectors, including the SQLite Federation
+subgraph tests grouped in 0.246.0.

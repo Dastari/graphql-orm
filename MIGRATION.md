@@ -10,9 +10,9 @@ supersedes: []
 
 # Migration Guide
 
-## Breaking release (unreleased, ORM/macros 0.246.0)
+## Breaking release (unreleased, ORM/macros 0.247.0)
 
-Upgrade ORM and macros together to 0.246.0.
+Upgrade ORM and macros together to 0.247.0.
 
 ### Opt into chrono host fields (#768)
 
@@ -229,6 +229,12 @@ that does not reach a loaded reference's family gets `selection_stale`.
 This completes the #551 broker scope. See the
 [AI migration guide](crates/graphql-orm-ai/MIGRATION.md#generated-subscriptions-through-the-capability-broker-551).
 No schema or data migration is needed.
+
+## 0.246.0: SQLite Federation subgraph tests
+
+**No action.** Upgrade ORM and macros together. Repository contributors can
+run the grouped tests with `cargo test -p graphql-orm --test sqlite_federation_subgraphs`.
+[Testing guide](docs/development/testing.md#orm-integration-test-harnesses)
 
 ## 0.245.0: Shared transaction keyset pagination
 

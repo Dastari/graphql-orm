@@ -14,7 +14,7 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
-## Unreleased - ORM/macros 0.246.0 (breaking release)
+## Unreleased - ORM/macros 0.247.0 (breaking release)
 
 - **Breaking (#768).** Chrono host integrations require the `chrono` feature.
   `TemporalKind` is payload-free, and calendar predicates take the ORM's
@@ -44,7 +44,7 @@ for historical context.
   `ReadSnapshot` variant runs the same policy-aware, read-only transaction
   as the dedicated snapshot methods. The general callback supports generated
   transaction keysets and refuses access to the underlying pool.
-  See the [migration guide](MIGRATION.md#breaking-release-unreleased-ormmacros-02460).
+  See the [migration guide](MIGRATION.md#breaking-release-unreleased-ormmacros-02470).
 
 - **Breaking (#521):** SQL Server pools that opt into native temporal text
   binding refuse generated keyset orders on String-valued temporal fields.
@@ -55,6 +55,12 @@ for historical context.
   with a literal dot must be explicitly delimited as a single identifier.
   Generated DDL, reads, writes and row decoding use that column. Conditional
   indexes on literal dotted predicate columns round-trip on SQLite and PostgreSQL.
+
+## Unreleased - ORM/macros 0.246.0
+
+- **No action** (refs #771, #545). Group the SQLite Federation subgraph export
+  tests into the `sqlite_federation_subgraphs` harness.
+  [Testing guide](docs/development/testing.md#orm-integration-test-harnesses)
 
 ## Unreleased - ORM/macros 0.245.0
 

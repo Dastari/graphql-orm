@@ -503,7 +503,7 @@ Acceptance gates:
 
 ## Current checkpoint
 
-ORM/macros 0.246.0 qualifies Phase 2 on `next/breaking`. The ORM uses
+ORM/macros 0.247.0 qualifies Phase 2 on `next/breaking`. The ORM uses
 `time` 0.3 for calendar arithmetic, runtime and backup timestamps, and SQL
 Server codecs. The engine enables `time/large-dates` for the previously
 accepted storage range. Generated `time` host fields retain the portable
