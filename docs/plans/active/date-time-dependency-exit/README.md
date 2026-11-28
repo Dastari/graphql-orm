@@ -363,7 +363,7 @@ How `scripts/check-dependency-audit.py` constrains the exit:
 - Findings are keyed by exact version (`chrono:0.4.45`). A chrono bump
   re-keys the row, and the row's review date restarts under the policy.
 - An optional dependency stays in a lock if cargo resolves it. Phase 2 must
-  confirm, per lock, that making `chrono` optional drops it from the seven
+  confirm, per lock, that making `chrono` optional drops it from the
   router-free locks.
 
 The default dependency paths narrow to Hive Router. Chrono also remains in
@@ -453,7 +453,7 @@ Acceptance gates:
 - With `chrono` enabled, the Phase 1 trybuild cases and differential tests
   still pass. Without it, the chrono trybuild case fails with a message that
   names the feature.
-- The seven router-free lockfiles no longer contain `chrono`, confirmed by
+- The router-free lockfiles no longer contain `chrono`, confirmed by
   `grep -c '^name = "chrono"$'` on each. If any still does, record the
   resolver reason in this plan and keep the disposition scoped to that lock.
 - Fixture and `trybuild` hosts that rely on chrono declare the feature
@@ -510,7 +510,7 @@ accepted extended years with the normal `time` range. Generated `time` host
 fields retain the portable range checks from Phase 1.
 
 The normal SQLite, PostgreSQL, and SQL Server trees omit chrono unless the
-host enables it. Seven router-free locks dropped chrono. The root lock
+host enables it. Eight router-free locks dropped chrono. The root lock
 still resolves chrono for optional host features, ORM differential tests,
 and Hive Router. The three router fixture and fuzz locks also retain it.
 The three dependency exceptions retain their 2027-02-17 review.
