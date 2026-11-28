@@ -72,6 +72,10 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.246.0**; **`graphql-orm-macros` 0.246.0**; `graphql-orm-operation-catalog` 0.18.0; `graphql-orm-storage` 0.20.0; `graphql-orm-backup` 0.33.0; `graphql-orm-ai-tool-profiles` 0.32.0; `graphql-orm-ai` 0.169.0; `graphql-orm-router-protocol` 0.4.0; `graphql-orm-router` 0.22.0.
 
+- **No action** — AI 0.170.0 reorganizes live provider delta batching and
+  preserves the coalescer and persistence APIs (#506).
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01690-to-01700-live-provider-deltas)
+
 - **No action** — ORM/macros 0.249.0 and operation catalogue 0.19.0 extend
   workspace lint coverage (#510, #545).
   [Migration](../../MIGRATION.md#02490-workspace-lints-operation-catalogue-0190)
