@@ -10,6 +10,13 @@ supersedes: []
 
 # Migration Guide
 
+## 0.41.0 post-policy discovery ranking
+
+**No action.** Discovery reranks admitted roots using the same fixed weights
+and complete ordering, including input order for repeated matches with equal
+scores. Serialized indexes and fingerprints are compatible. No data migration
+is needed.
+
 ## 0.40.0 capability discovery ranking
 
 **No action.** Index searches compute the same fixed scores and select the
