@@ -68,6 +68,8 @@ changelog to decide.
 
 ### Unreleased
 
+- **No action** (AI tool profiles 0.41.0, #551). Post-policy discovery reranking reuses query postings and per-entry root admission. [Migration](../../crates/graphql-orm-ai-tool-profiles/MIGRATION.md#0410-post-policy-discovery-ranking)
+
 - **Action needed** (ORM/macros 0.247.0). Enable `chrono` for chrono host fields and adopt the new calendar and temporal types. [Migration](../../MIGRATION.md#opt-into-chrono-host-fields-768)
 
 - **No action** — AI tool profiles 0.40.0 (#551). Scoped discovery and bounded index search do less ranking work. [Migration](../../crates/graphql-orm-ai-tool-profiles/MIGRATION.md#0400-capability-discovery-ranking)

@@ -1164,40 +1164,84 @@ impl AiCapabilityIndexSet {
     ) -> Result<Vec<usize>, AiError> {
         query.validate(self.maximum_search_results)?;
         let terms = SearchTerms::parse(query);
-        let mut ranked = Vec::with_capacity(admitted.len());
-        for (position, (candidate, roots)) in admitted.iter().enumerate() {
-            let owned = self
-                .index(&candidate.index.target_id)
-                .is_some_and(|index| std::ptr::eq(index.as_ref(), candidate.index));
+        let mut groups = BTreeMap::<_, Vec<(u32, usize)>>::new();
+        for (position, (candidate, _)) in admitted.iter().enumerate() {
+            let target = &candidate.index.target_id;
+            let group = groups.entry(target).or_default();
+            // The first match must use the set's exact index instance.
+            // Subsequent matches must use that same validated instance.
+            let owned = match group.first() {
+                Some(&(_, first)) => std::ptr::eq(admitted[first].0.index, candidate.index),
+                None => self
+                    .index(target)
+                    .is_some_and(|owner| std::ptr::eq(owner.as_ref(), candidate.index)),
+            };
             if !owned {
                 return Err(input_error("ranked match does not belong to this set"));
             }
-            let index = candidate.index;
-            let searchable = index.search_terms();
-            let Some(entry_position) = searchable.positions.get(&candidate.entry.id) else {
+            let Some(&entry_position) = candidate
+                .index
+                .search_terms()
+                .positions
+                .get(&candidate.entry.id)
+            else {
                 return Err(input_error("ranked match does not belong to this set"));
             };
-            let admits = |operation: usize| {
-                candidate
-                    .entry
-                    .operations
-                    .get(operation)
-                    .is_some_and(|member| roots.contains(&member.capability_id))
-            };
-            if let Some(rank) =
-                terms.rank(searchable, *entry_position, candidate.entry, query, &admits)
-            {
-                ranked.push((rank, position));
+            group.push((entry_position, position));
+        }
+
+        let mut ranked = Vec::with_capacity(admitted.len());
+        let mut permitted = Vec::new();
+        for mut group in groups.into_values() {
+            let searchable = admitted[group[0].1].0.index.search_terms();
+            let mut lists = terms.lists(searchable).collect::<Vec<_>>();
+            // Dense groups visit postings in entry order. Sparse groups
+            // use binary lookup to skip intervening entries.
+            let dense = group.len() >= searchable.entries.len().div_ceil(2);
+            if dense {
+                group.sort_unstable();
+            }
+            for (entry_position, position) in group {
+                let (candidate, roots) = &admitted[position];
+                permitted.clear();
+                permitted.extend(
+                    candidate
+                        .entry
+                        .operations
+                        .iter()
+                        .map(|member| roots.contains(&member.capability_id)),
+                );
+                let admits = |operation: usize| permitted.get(operation).copied().unwrap_or(false);
+                let score = if dense {
+                    SearchTerms::score_forward(&mut lists, entry_position, &admits)
+                } else {
+                    SearchTerms::score_at(lists.iter().copied(), entry_position, |posting| {
+                        posting.fields(&admits)
+                    })
+                };
+                if let Some(rank) = terms.filtered_rank(
+                    &searchable.entries[entry_position as usize],
+                    candidate.entry,
+                    query,
+                    score,
+                    &admits,
+                ) {
+                    ranked.push((rank, position));
+                }
             }
         }
         ranked.sort_by(|left, right| {
-            right.0.cmp(&left.0).then_with(|| {
-                admitted[left.1]
-                    .0
-                    .entry
-                    .id
-                    .cmp(&admitted[right.1].0.entry.id)
-            })
+            right
+                .0
+                .cmp(&left.0)
+                .then_with(|| {
+                    admitted[left.1]
+                        .0
+                        .entry
+                        .id
+                        .cmp(&admitted[right.1].0.entry.id)
+                })
+                .then_with(|| left.1.cmp(&right.1))
         });
         Ok(ranked.into_iter().map(|(_, position)| position).collect())
     }
@@ -1669,6 +1713,7 @@ impl SearchTerms {
 
     /// Rank of one entry counting only admitted grouped operations, or
     /// `None` when the entry does not match the query and its filters.
+    #[cfg(test)]
     fn rank(
         &self,
         searchable: &SearchTermIndex,
@@ -1697,6 +1742,30 @@ impl SearchTerms {
         for list in lists {
             if let Ok(found) = list.binary_search_by_key(&position, |posting| posting.entry) {
                 let (root, nested) = field_weights(fields(&list[found]));
+                score.0 += root;
+                score.1 += nested;
+            }
+        }
+        score
+    }
+
+    /// Score positions in nondecreasing order, keeping the current
+    /// posting available for repeated inputs with different admitted roots.
+    fn score_forward(
+        lists: &mut [&[Posting]],
+        position: u32,
+        admits: &dyn Fn(usize) -> bool,
+    ) -> (u32, u32) {
+        let mut score = (0, 0);
+        for cursor in lists {
+            while cursor
+                .first()
+                .is_some_and(|posting| posting.entry < position)
+            {
+                *cursor = &cursor[1..];
+            }
+            if let Some(posting) = cursor.first().filter(|posting| posting.entry == position) {
+                let (root, nested) = field_weights(posting.fields(admits));
                 score.0 += root;
                 score.1 += nested;
             }
@@ -2994,8 +3063,16 @@ mod tests {
     }
 
     fn synthetic_shape_index(entity_count: usize) -> AiCapabilityIndex {
+        synthetic_shape_index_for(entity_count, "inventory", "synthetic-application")
+    }
+
+    fn synthetic_shape_index_for(
+        entity_count: usize,
+        namespace: &str,
+        target: &str,
+    ) -> AiCapabilityIndex {
         let semantic = semantic_catalogue();
-        let target_id = GraphqlExecutionTargetId::parse("synthetic-application").expect("target");
+        let target_id = GraphqlExecutionTargetId::parse(target).expect("target");
         let mut entries = BTreeMap::new();
         for entity_index in 0..entity_count {
             let entity = format!("SyntheticEntity{entity_index:03}");
@@ -3014,7 +3091,7 @@ mod tests {
                     AiCapabilityOperationShape::KeysetList => "keyset",
                     _ => unreachable!("synthetic shape is fixed"),
                 };
-                let id = format!("inventory.synthetic_{entity_index:03}_{shape_id}");
+                let id = format!("{namespace}.synthetic_{entity_index:03}_{shape_id}");
                 let mut entry = static_entry(
                     descriptor(
                         &id,
@@ -3987,7 +4064,10 @@ mod tests {
     /// Groups the synthetic per-root entries of every entity into entity
     /// entries, as compilation does for a query catalogue.
     fn synthetic_entity_index(entity_count: usize) -> AiCapabilityIndex {
-        let roots = synthetic_shape_index(entity_count);
+        group_synthetic_roots(synthetic_shape_index(entity_count))
+    }
+
+    fn group_synthetic_roots(roots: AiCapabilityIndex) -> AiCapabilityIndex {
         let mut by_entity = BTreeMap::<String, Vec<AiCapabilityIndexEntry>>::new();
         for entry in roots.entries.values() {
             let mut entry = entry.clone();
@@ -4372,6 +4452,115 @@ mod tests {
             .expect("member")
             .capability_id
             .clone()
+    }
+
+    #[test]
+    fn rank_admitted_matches_per_entry_lookup_in_dense_and_sparse_targets() {
+        let compiled = synthetic_entity_index(40);
+        let encoded = serde_json::to_vec(&compiled).expect("serialize");
+        let decoded = serde_json::from_slice::<AiCapabilityIndex>(&encoded).expect("decode");
+        let second = group_synthetic_roots(synthetic_shape_index_for(
+            13,
+            "archive",
+            "archive-application",
+        ));
+        let set = AiCapabilityIndexSet::compile([Arc::new(decoded), Arc::new(second)])
+            .expect("index set");
+        let broad = set
+            .ranked_matches(&query("operator records"))
+            .expect("neutral ranking");
+        assert_eq!(broad.len(), 53);
+
+        for step in [1, 5] {
+            let mut admitted = broad
+                .iter()
+                .copied()
+                .rev()
+                .step_by(step)
+                .enumerate()
+                .map(|(position, candidate)| {
+                    let roots = candidate
+                        .entry()
+                        .operations
+                        .iter()
+                        .enumerate()
+                        .filter(|(root, _)| (position + root) % 3 != 0)
+                        .map(|(_, root)| root.capability_id.clone())
+                        .collect();
+                    (candidate, roots)
+                })
+                .collect::<Vec<_>>();
+            // Equal ranks for the same ID retain input order. Another copy
+            // of that same entry must use its own admitted roots.
+            admitted.push(admitted[0].clone());
+            admitted.push((admitted[0].0, BTreeSet::new()));
+            let exact_root = admitted[0].0.entry().operations[1].operation_name.clone();
+            for current in [
+                AiCapabilitySearchQuery {
+                    maximum_results: 1,
+                    ..query("operator records")
+                },
+                query("keyset operator records"),
+                query("SyntheticEntity017"),
+                AiCapabilitySearchQuery {
+                    entity_or_operation: Some(exact_root),
+                    ..query("list operator records")
+                },
+            ] {
+                let terms = SearchTerms::parse(&current);
+                let mut reference = admitted
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(pos, (hit, roots))| {
+                        let searchable = hit.index().search_terms();
+                        let ordinal = searchable.positions[&hit.entry().id];
+                        let permits = |operation: usize| {
+                            hit.entry()
+                                .operations
+                                .get(operation)
+                                .is_some_and(|root| roots.contains(&root.capability_id))
+                        };
+                        terms
+                            .rank(searchable, ordinal, hit.entry(), &current, &permits)
+                            .map(|rank| (rank, pos))
+                    })
+                    .collect::<Vec<_>>();
+                reference.sort_by(|a, b| {
+                    b.0.cmp(&a.0)
+                        .then_with(|| admitted[a.1].0.entry().id.cmp(&admitted[b.1].0.entry().id))
+                });
+                assert_eq!(
+                    set.rank_admitted(&current, &admitted).expect("rerank"),
+                    reference
+                        .into_iter()
+                        .map(|(_, pos)| pos)
+                        .collect::<Vec<_>>(),
+                    "step {step}, query {current:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rank_admitted_requires_the_exact_index_and_a_searchable_entry() {
+        let index = Arc::new(synthetic_entity_index(2));
+        let set = AiCapabilityIndexSet::compile([Arc::clone(&index)]).expect("set");
+        let foreign =
+            AiCapabilityIndexSet::compile([Arc::new(index.as_ref().clone())]).expect("foreign set");
+        let search = query("operator records");
+        let own = set.ranked_matches(&search).expect("own ranking")[0];
+        let other = foreign.ranked_matches(&search).expect("foreign ranking")[0];
+        assert_eq!(own.index(), other.index());
+        let root = own.iter_grouped_roots().next().expect("grouped root");
+        for (first, second) in [(own, other), (other, own), (own, root)] {
+            assert!(
+                set.rank_admitted(
+                    &search,
+                    &[(first, BTreeSet::new()), (second, BTreeSet::new())]
+                )
+                .is_err()
+            );
+        }
     }
 
     #[test]

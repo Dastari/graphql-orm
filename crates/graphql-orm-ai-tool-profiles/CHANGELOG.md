@@ -10,6 +10,12 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.41.0
+
+- Reuse query posting lists and per-entry root admission when reranking
+  discovery matches after host policy (#551).
+  [Migration](MIGRATION.md#0410-post-policy-discovery-ranking)
+
 ## Unreleased - 0.40.0
 
 - Use entry ordinals to break search ties within each target, skip irrelevant
