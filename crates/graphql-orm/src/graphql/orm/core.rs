@@ -8,6 +8,7 @@ use super::{DefaultBackend, OrmBackend};
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
 use super::{DefaultWriteBackend, WriteBackend};
 use crate::graphql::auth::{AuthExt, AuthSubject};
+use crate::temporal::{CalendarDate, CivilDateTime};
 use std::any::Any;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -205,8 +206,8 @@ enum TemporalText {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum TemporalParameter {
-    Date(time::Date),
-    DateTime(time::PrimitiveDateTime, bool),
+    Date(CalendarDate),
+    DateTime(CivilDateTime, bool),
     DateTimeOffset(crate::temporal::Timestamp),
     Unparsed,
 }
@@ -373,8 +374,8 @@ impl From<chrono::DateTime<chrono::FixedOffset>> for SqlValue {
 impl From<time::Date> for SqlValue {
     fn from(date: time::Date) -> Self {
         let text = crate::temporal::display_date(date);
-        if crate::temporal::legacy_date(date) {
-            Self::typed_temporal(TemporalParameter::Date(date), text)
+        if crate::temporal::legacy_year(date.year()) {
+            Self::typed_temporal(TemporalParameter::Date(CalendarDate::from_time(date)), text)
         } else {
             Self::temporal_text(text)
         }
@@ -384,9 +385,9 @@ impl From<time::Date> for SqlValue {
 #[cfg(feature = "time")]
 impl From<time::PrimitiveDateTime> for SqlValue {
     fn from(value: time::PrimitiveDateTime) -> Self {
-        if crate::temporal::legacy_date(value.date()) {
+        if crate::temporal::legacy_year(value.year()) {
             Self::typed_temporal(
-                TemporalParameter::DateTime(value, false),
+                TemporalParameter::DateTime(CivilDateTime::from_time(value), false),
                 crate::temporal::time_datetime_text(value),
             )
         } else {
@@ -401,7 +402,7 @@ impl From<time::OffsetDateTime> for SqlValue {
         use crate::temporal;
 
         let stamp = temporal::Timestamp::from_offset_datetime(value);
-        let text = if stamp.is_some() && temporal::legacy_date(value.date()) {
+        let text = if stamp.is_some() && temporal::legacy_year(value.year()) {
             temporal::time_offset_text(value)
         } else {
             value.to_string()

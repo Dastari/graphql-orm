@@ -1631,12 +1631,9 @@ impl MssqlScalar for String {
     }
 }
 
-// TDS counts days from 0001-01-01. The last day of year 9999 fits without
-// time's large-dates feature.
-#[cfg(feature = "time")]
+// TDS counts days from 0001-01-01. This is the last day of 9999.
 const LAST_TDS_DAY_IN_TIME_RANGE: u32 = 3_652_058;
 
-#[cfg(feature = "time")]
 fn datetimeoffset_fits_time(value: tiberius::time::DateTimeOffset) -> bool {
     let utc = value.datetime2();
     let day = utc.date().days();
@@ -1652,6 +1649,22 @@ fn datetimeoffset_fits_time(value: tiberius::time::DateTimeOffset) -> bool {
     utc_second as i64 + i64::from(value.offset()) * 60 < SECONDS_PER_DAY as i64
 }
 
+fn tds_calendar_date(days: u32) -> tiberius::Result<temporal::CalendarDate> {
+    temporal::CalendarDate::from_tds_days(days)
+        .ok_or_else(|| incompatible_column("SQL Server date is outside the supported range"))
+}
+
+fn tds_extended_datetime(
+    value: tiberius::time::DateTime2,
+) -> tiberius::Result<temporal::CivilDateTime> {
+    use tiberius::FromSql;
+
+    let date = tds_calendar_date(value.date().days())?;
+    let column = ColumnData::Time(Some(value.time()));
+    let clock = Time::from_sql(&column)?.expect("the TDS time is present");
+    Ok(date.with_time(clock))
+}
+
 fn decode_string_column(value: &ColumnData<'static>) -> tiberius::Result<Option<String>> {
     use tiberius::FromSql;
 
@@ -1662,6 +1675,9 @@ fn decode_string_column(value: &ColumnData<'static>) -> tiberius::Result<Option<
             .map(legacy_datetime)
             .transpose()?
             .map(|value| temporal::mssql_rfc3339(value.assume_utc())),
+        ColumnData::DateTime2(Some(raw)) if raw.date().days() > LAST_TDS_DAY_IN_TIME_RANGE => Some(
+            temporal::mssql_rfc3339_parts(tds_extended_datetime(*raw)?, time::UtcOffset::UTC),
+        ),
         ColumnData::SmallDateTime(_) | ColumnData::DateTime2(_) => {
             PrimitiveDateTime::from_sql(value)?
                 .map(|value| temporal::mssql_rfc3339(value.assume_utc()))
@@ -1673,7 +1689,24 @@ fn decode_string_column(value: &ColumnData<'static>) -> tiberius::Result<Option<
                     "SQL Server datetimeoffset offset is outside the supported range",
                 ));
             }
-            OffsetDateTime::from_sql(value)?.map(temporal::mssql_rfc3339)
+            if datetimeoffset_fits_time(*raw) {
+                OffsetDateTime::from_sql(value)?.map(temporal::mssql_rfc3339)
+            } else {
+                let seconds = i32::from(raw.offset()) * 60;
+                let offset = time::UtcOffset::from_whole_seconds(seconds)
+                    .expect("offset minutes were checked");
+                let local = tds_extended_datetime(raw.datetime2())?
+                    .checked_add(time::Duration::seconds(i64::from(seconds)))
+                    .ok_or_else(|| {
+                        incompatible_column(
+                            "SQL Server datetimeoffset is outside the supported range",
+                        )
+                    })?;
+                Some(temporal::mssql_rfc3339_parts(local, offset))
+            }
+        }
+        ColumnData::Date(Some(raw)) if raw.days() > LAST_TDS_DAY_IN_TIME_RANGE => {
+            Some(tds_calendar_date(raw.days())?.to_string())
         }
         ColumnData::Date(_) => Date::from_sql(value)?.map(temporal::display_date),
         ColumnData::Time(_) => Time::from_sql(value)?.map(temporal::clock_text),
@@ -2225,20 +2258,25 @@ fn encode_temporal(value: &TemporalValue) -> crate::Result<ColumnData<'static>> 
     let date_error =
         || sqlx::Error::Encode("value is outside the SQL Server date or datetime2 range".into());
     match value.parameter() {
-        TemporalParameter::Date(date) if valid_date(date) => {
-            Ok(owned_temporal_column(date.to_sql()))
-        }
-        TemporalParameter::DateTime(value, false) if valid_date(value.date()) => {
-            Ok(owned_temporal_column(value.to_sql()))
-        }
-        TemporalParameter::Date(_) | TemporalParameter::DateTime(..) => Err(date_error()),
+        TemporalParameter::Date(date) => date
+            .to_time()
+            .filter(|date| valid_date(*date))
+            .map(|date| owned_temporal_column(date.to_sql()))
+            .ok_or_else(date_error),
+        TemporalParameter::DateTime(value, false) => value
+            .to_time()
+            .filter(|value| valid_date(value.date()))
+            .map(|value| owned_temporal_column(value.to_sql()))
+            .ok_or_else(date_error),
+        TemporalParameter::DateTime(_, true) => Err(date_error()),
         TemporalParameter::DateTimeOffset(stamp) => {
             let seconds = stamp.offset.whole_seconds();
             if seconds % 60 == 0
                 && seconds.abs() <= 14 * 3600
                 && !stamp.leap_second
-                && valid_date(stamp.utc.date())
-                && let Some(local) = stamp.utc.checked_add(time::Duration::seconds(i64::from(seconds)))
+                && let Some(utc) = stamp.utc.to_time()
+                && valid_date(utc.date())
+                && let Some(local) = utc.checked_add(time::Duration::seconds(i64::from(seconds)))
                 && valid_date(local.date())
             {
                 Ok(owned_temporal_column(local.assume_offset(stamp.offset).to_sql()))

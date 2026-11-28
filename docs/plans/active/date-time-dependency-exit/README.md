@@ -505,9 +505,9 @@ Acceptance gates:
 
 ORM/macros 0.247.0 qualifies Phase 2 on `next/breaking`. The ORM uses
 `time` 0.3 for calendar arithmetic, runtime and backup timestamps, and SQL
-Server codecs. The engine enables `time/large-dates` for the previously
-accepted storage range. Generated `time` host fields retain the portable
-range checks from Phase 1.
+Server codecs. The engine uses Gregorian cycles to represent the previously
+accepted extended years with the normal `time` range. Generated `time` host
+fields retain the portable range checks from Phase 1.
 
 The normal SQLite, PostgreSQL, and SQL Server trees omit chrono unless the
 host enables it. Seven router-free locks dropped chrono. The root lock

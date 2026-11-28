@@ -231,11 +231,17 @@ fn time_parameters_keep_the_compatibility_text() {
         assert_eq!(actual.as_text(), expected);
     }
 
-    let outside_legacy_utc_range = datetime!(+262142-12-31 23:59:59 -00:01);
-    let SqlValue::Temporal(actual) = SqlValue::from(outside_legacy_utc_range) else {
-        panic!("expected temporal bind");
-    };
-    assert_eq!(actual.as_text(), outside_legacy_utc_range.to_string());
+    // A consuming host may enable time/large-dates itself.
+    if let Ok(date) = time::Date::from_calendar_date(262_142, time::Month::December, 31) {
+        let outside_legacy_utc_range = date
+            .with_hms(23, 59, 59)
+            .unwrap()
+            .assume_offset(offset!(-00:01));
+        let SqlValue::Temporal(actual) = SqlValue::from(outside_legacy_utc_range) else {
+            panic!("expected temporal bind");
+        };
+        assert_eq!(actual.as_text(), outside_legacy_utc_range.to_string());
+    }
 }
 
 #[cfg(feature = "chrono")]

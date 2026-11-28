@@ -8,18 +8,23 @@ use time::{Date, Duration, Month, OffsetDateTime, PrimitiveDateTime, Time, UtcOf
 #[cfg(all(feature = "postgres", feature = "time"))]
 const DATE: &[time::format_description::FormatItem<'_>] =
     format_description!("[year]-[month]-[day]");
-// Keep the range of dates accepted by persistent contracts before the engine
-// switch, while time's large-dates feature provides room for offset arithmetic.
-const MIN_LEGACY_YEAR: i32 = -262_143;
-const MAX_LEGACY_YEAR: i32 = 262_142;
+// The Gregorian calendar repeats every 400 years. Validate and normalize
+// calendar dates in a cycle that time can represent without enabling
+// large-dates for consumers.
+const DAYS_PER_CYCLE: i64 = 146_097;
+const CYCLE_START_YEAR: i32 = 2000;
+const CYCLE_START_JULIAN_DAY: i32 = time::macros::date!(2000 - 01 - 01).to_julian_day();
+const UNIX_JULIAN_DAY: i32 = time::macros::date!(1970 - 01 - 01).to_julian_day();
+const SECONDS_PER_DAY: i64 = 86_400;
+const NANOS_PER_SECOND: i128 = 1_000_000_000;
 
-pub(crate) fn legacy_date(date: Date) -> bool {
-    (MIN_LEGACY_YEAR..=MAX_LEGACY_YEAR).contains(&date.year())
+pub(crate) fn legacy_year(year: i32) -> bool {
+    (-262_143..=262_142).contains(&year)
 }
 
 /// Proleptic Gregorian date used as the UTC calendar anchor for filters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct CalendarDate(Date);
+pub struct CalendarDate(i32);
 
 impl CalendarDate {
     /// Construct a calendar date with a one-based month and day.
@@ -27,32 +32,131 @@ impl CalendarDate {
     /// Returns `None` for invalid dates and years outside the supported range
     /// of −262143 through +262142.
     pub fn from_ymd_opt(year: i32, month: u32, day: u32) -> Option<Self> {
+        if !legacy_year(year) {
+            return None;
+        }
         let month = Month::try_from(u8::try_from(month).ok()?).ok()?;
-        let date = Date::from_calendar_date(year, month, u8::try_from(day).ok()?).ok()?;
-        legacy_date(date).then_some(Self(date))
+        let day = u8::try_from(day).ok()?;
+        let relative_year = year - CYCLE_START_YEAR;
+        let cycle = relative_year.div_euclid(400);
+        let cycle_year = CYCLE_START_YEAR + relative_year.rem_euclid(400);
+        let date = Date::from_calendar_date(cycle_year, month, day).ok()?;
+        let days =
+            i64::from(date.to_julian_day() - UNIX_JULIAN_DAY) + i64::from(cycle) * DAYS_PER_CYCLE;
+        Some(Self(i32::try_from(days).ok()?))
     }
 
     /// Return the year, one-based month, and one-based day.
     pub fn to_ymd(self) -> (i32, u32, u32) {
-        let (year, month, day) = self.0.to_calendar_date();
-        (year, u32::from(u8::from(month)), u32::from(day))
+        let julian_day = i64::from(self.0) + i64::from(UNIX_JULIAN_DAY);
+        let relative_day = julian_day - i64::from(CYCLE_START_JULIAN_DAY);
+        let cycle = relative_day.div_euclid(DAYS_PER_CYCLE);
+        let cycle_day = relative_day.rem_euclid(DAYS_PER_CYCLE) as i32;
+        let (year, month, day) = Date::from_julian_day(CYCLE_START_JULIAN_DAY + cycle_day)
+            .expect("normalized day within the Gregorian cycle")
+            .to_calendar_date();
+        (
+            year + cycle as i32 * 400,
+            u32::from(u8::from(month)),
+            u32::from(day),
+        )
     }
 
     /// Return today's date in UTC.
     pub fn today_utc() -> Self {
-        Self(OffsetDateTime::now_utc().date())
+        Self::from_time(OffsetDateTime::now_utc().date())
+    }
+
+    pub(crate) fn from_time(date: Date) -> Self {
+        Self(date.to_julian_day() - UNIX_JULIAN_DAY)
+    }
+
+    #[cfg(any(feature = "mssql", all(feature = "postgres", feature = "time")))]
+    pub(crate) fn to_time(self) -> Option<Date> {
+        Date::from_julian_day(self.0 + UNIX_JULIAN_DAY).ok()
+    }
+
+    fn from_unix_days(days: i64) -> Option<Self> {
+        let date = Self(i32::try_from(days).ok()?);
+        legacy_year(date.to_ymd().0).then_some(date)
+    }
+
+    #[cfg(feature = "mssql")]
+    pub(crate) fn from_tds_days(days: u32) -> Option<Self> {
+        const TDS_EPOCH: i32 =
+            time::macros::date!(0001 - 01 - 01).to_julian_day() - UNIX_JULIAN_DAY;
+        Self::from_unix_days(i64::from(TDS_EPOCH) + i64::from(days))
     }
 
     #[cfg(feature = "sqlite")]
     pub(crate) fn midnight_at(self, days: i32) -> Option<(i64, u32)> {
-        let date = self.0.checked_add(Duration::days(i64::from(days)))?;
-        legacy_date(date).then(|| (date.midnight().assume_utc().unix_timestamp(), 0))
+        let date = Self::from_unix_days(i64::from(self.0) + i64::from(days))?;
+        Some((i64::from(date.0) * SECONDS_PER_DAY, 0))
+    }
+
+    pub(crate) fn with_time(self, clock: Time) -> CivilDateTime {
+        CivilDateTime { date: self, clock }
     }
 }
 
 impl std::fmt::Display for CalendarDate {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&display_date(self.0))
+        let (year, month, day) = self.to_ymd();
+        if (0..=9999).contains(&year) {
+            write!(formatter, "{year:04}-{month:02}-{day:02}")
+        } else {
+            write!(formatter, "{year:+05}-{month:02}-{day:02}")
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CivilDateTime {
+    pub(crate) date: CalendarDate,
+    pub(crate) clock: Time,
+}
+
+impl CivilDateTime {
+    pub(crate) fn from_time(stamp: PrimitiveDateTime) -> Self {
+        CalendarDate::from_time(stamp.date()).with_time(stamp.time())
+    }
+
+    #[cfg(any(feature = "mssql", all(feature = "postgres", feature = "time")))]
+    pub(crate) fn to_time(self) -> Option<PrimitiveDateTime> {
+        Some(self.date.to_time()?.with_time(self.clock))
+    }
+
+    fn unix_seconds(self) -> i64 {
+        let (hour, minute, second) = self.clock.as_hms();
+        i64::from(self.date.0) * SECONDS_PER_DAY
+            + i64::from(hour) * 3600
+            + i64::from(minute) * 60
+            + i64::from(second)
+    }
+
+    fn unix_nanos(self) -> i128 {
+        i128::from(self.unix_seconds()) * NANOS_PER_SECOND + i128::from(self.clock.nanosecond())
+    }
+
+    fn from_unix_nanos(nanos: i128) -> Option<Self> {
+        let seconds = i64::try_from(nanos.div_euclid(NANOS_PER_SECOND)).ok()?;
+        let date = CalendarDate::from_unix_days(seconds.div_euclid(SECONDS_PER_DAY))?;
+        let second_of_day = seconds.rem_euclid(SECONDS_PER_DAY);
+        let clock = Time::from_hms_nano(
+            (second_of_day / 3600) as u8,
+            (second_of_day / 60 % 60) as u8,
+            (second_of_day % 60) as u8,
+            nanos.rem_euclid(NANOS_PER_SECOND) as u32,
+        )
+        .expect("normalized time within the day");
+        Some(date.with_time(clock))
+    }
+
+    pub(crate) fn checked_add(self, duration: Duration) -> Option<Self> {
+        Self::from_unix_nanos(
+            self.unix_nanos()
+                .checked_add(duration.whole_nanoseconds())?,
+        )
     }
 }
 
@@ -63,14 +167,14 @@ pub(crate) struct PgTimestamp(pub(crate) Timestamp);
 
 #[cfg(feature = "postgres")]
 impl PgTimestamp {
-    const EPOCH: PrimitiveDateTime = time::macros::datetime!(2000-01-01 0:00);
+    const EPOCH_NANOS: i128 = 946_684_800 * NANOS_PER_SECOND;
 
     pub(crate) fn decode_binary(micros: i64) -> Option<Timestamp> {
         if matches!(micros, i64::MIN | i64::MAX) {
             return None; // PostgreSQL infinities.
         }
-        let value = Self::EPOCH.checked_add(Duration::microseconds(micros))?;
-        legacy_date(value.date()).then(|| Timestamp::from_utc(value))
+        CivilDateTime::from_unix_nanos(Self::EPOCH_NANOS + i128::from(micros) * 1_000)
+            .map(Timestamp::from_utc)
     }
 }
 
@@ -89,8 +193,8 @@ impl sqlx::Encode<'_, sqlx::Postgres> for PgTimestamp {
         buffer: &mut sqlx::postgres::PgArgumentBuffer,
     ) -> Result<sqlx::encode::IsNull, sqlx::error::BoxDynError> {
         // Represent leap seconds as the following ordinary second on PostgreSQL's wire.
-        let elapsed = self.0.utc - Self::EPOCH + Duration::seconds(i64::from(self.0.leap_second));
-        let micros = elapsed.whole_microseconds();
+        let leap = i128::from(self.0.leap_second) * NANOS_PER_SECOND;
+        let micros = (self.0.utc.unix_nanos() - Self::EPOCH_NANOS + leap) / 1_000;
         sqlx::Encode::<sqlx::Postgres>::encode(i64::try_from(micros)?, buffer)
     }
 
@@ -160,13 +264,13 @@ pub(crate) fn postgres_text_timestamp(text: &str) -> Option<OffsetDateTime> {
 /// An instant with its explicit offset and any legacy leap-second flag.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Timestamp {
-    pub(crate) utc: PrimitiveDateTime,
+    pub(crate) utc: CivilDateTime,
     pub(crate) offset: UtcOffset,
     pub(crate) leap_second: bool,
 }
 
 impl Timestamp {
-    pub(crate) fn from_utc(utc: PrimitiveDateTime) -> Self {
+    pub(crate) fn from_utc(utc: CivilDateTime) -> Self {
         Self {
             utc,
             offset: UtcOffset::UTC,
@@ -180,9 +284,9 @@ impl Timestamp {
         if offset.whole_seconds().abs() >= 86_400 {
             return None;
         }
-        let utc = OffsetDateTime::from_unix_timestamp_nanos(value.unix_timestamp_nanos()).ok()?;
-        legacy_date(utc.date()).then_some(Self {
-            utc: utc.date().with_time(utc.time()),
+        let utc = CivilDateTime::from_unix_nanos(value.unix_timestamp_nanos())?;
+        Some(Self {
+            utc,
             offset,
             leap_second: false,
         })
@@ -201,12 +305,12 @@ impl Timestamp {
     }
 
     pub(crate) fn from_local(
-        local: PrimitiveDateTime,
+        local: CivilDateTime,
         offset: UtcOffset,
         leap_second: bool,
     ) -> Option<Self> {
-        let utc = local.checked_sub(Duration::seconds(i64::from(offset.whole_seconds())))?;
-        legacy_date(utc.date()).then_some(Self {
+        let utc = local.checked_add(Duration::seconds(-i64::from(offset.whole_seconds())))?;
+        Some(Self {
             utc,
             offset,
             leap_second,
@@ -214,27 +318,26 @@ impl Timestamp {
     }
 
     pub(crate) fn subsec_nanos(self) -> u32 {
-        self.utc.nanosecond() + if self.leap_second { 1_000_000_000 } else { 0 }
+        self.utc.clock.nanosecond() + if self.leap_second { 1_000_000_000 } else { 0 }
     }
 
     pub(crate) fn ordering_key(self) -> (i64, u32) {
-        (self.utc.assume_utc().unix_timestamp(), self.subsec_nanos())
+        (self.utc.unix_seconds(), self.subsec_nanos())
     }
 
     pub(crate) fn canonical_utc(self) -> String {
         let rounded = self
             .utc
             .checked_add(Duration::nanoseconds(500))
-            .filter(|rounded| legacy_date(rounded.date()))
             .unwrap_or(self.utc);
-        let leap = self.leap_second && rounded.second() == self.utc.second();
-        let seconds = rounded.second() + u8::from(leap);
+        let leap = self.leap_second && rounded.clock.second() == self.utc.clock.second();
+        let seconds = rounded.clock.second() + u8::from(leap);
         format!(
             "{}T{:02}:{:02}:{seconds:02}.{:06}Z",
-            display_date(rounded.date()),
-            rounded.hour(),
-            rounded.minute(),
-            rounded.microsecond(),
+            rounded.date,
+            rounded.clock.hour(),
+            rounded.clock.minute(),
+            rounded.clock.microsecond(),
         )
     }
 }
@@ -280,8 +383,12 @@ pub(crate) fn parse_rfc3339(text: &str) -> Result<Timestamp, TemporalParseError>
     if offset.whole_seconds().abs() >= 86_400 {
         return Err(TemporalParseError);
     }
-    Timestamp::from_local(value.date().with_time(value.time()), offset, leap_second)
-        .ok_or(TemporalParseError)
+    Timestamp::from_local(
+        CivilDateTime::from_time(value.date().with_time(value.time())),
+        offset,
+        leap_second,
+    )
+    .ok_or(TemporalParseError)
 }
 
 // The old stored and typed-text parsers also allow signed years, unpadded
@@ -303,7 +410,7 @@ fn number(text: &mut &str, width: usize) -> Option<i32> {
     digits(text, width)
 }
 
-fn date_prefix(text: &mut &str, relaxed: bool) -> Option<Date> {
+fn date_prefix(text: &mut &str, relaxed: bool) -> Option<CalendarDate> {
     *text = text.trim_start();
     let year = match text.as_bytes().first()? {
         b'+' => {
@@ -324,11 +431,10 @@ fn date_prefix(text: &mut &str, relaxed: bool) -> Option<Date> {
         Some(())
     };
     delimiter(text)?;
-    let month = Month::try_from(number(text, 2)? as u8).ok()?;
+    let month = number(text, 2)? as u32;
     delimiter(text)?;
-    let day = number(text, 2)? as u8;
-    let date = Date::from_calendar_date(year, month, day).ok()?;
-    legacy_date(date).then_some(date)
+    let day = number(text, 2)? as u32;
+    CalendarDate::from_ymd_opt(year, month, day)
 }
 
 fn clock_prefix(text: &mut &str, relaxed: bool) -> Option<(Time, bool)> {
@@ -405,7 +511,7 @@ pub(crate) fn parse_relaxed_timestamp(text: &str) -> Result<Timestamp, TemporalP
     parse_rfc3339(text).or_else(|_| parse(text).ok_or(TemporalParseError))
 }
 
-pub(crate) fn parse_legacy_date(mut text: &str, relaxed: bool) -> Option<Date> {
+pub(crate) fn parse_legacy_date(mut text: &str, relaxed: bool) -> Option<CalendarDate> {
     let date = date_prefix(&mut text, relaxed)?;
     text.is_empty().then_some(date)
 }
@@ -414,7 +520,7 @@ pub(crate) fn parse_naive(
     mut text: &str,
     separator: char,
     relaxed: bool,
-) -> Option<(PrimitiveDateTime, bool)> {
+) -> Option<(CivilDateTime, bool)> {
     let date = date_prefix(&mut text, relaxed)?;
     if relaxed || separator == ' ' {
         text = text.trim_start();
@@ -457,11 +563,11 @@ pub(crate) fn parse_calendar(text: &str) -> Option<(Timestamp, bool)> {
         }
     }
     let date = parse_legacy_date(text, false)?;
-    Some((Timestamp::from_utc(date.midnight()), false))
+    Some((Timestamp::from_utc(date.with_time(Time::MIDNIGHT)), false))
 }
 
 #[cfg(feature = "chrono")]
-pub(crate) fn chrono_naive(value: chrono::NaiveDateTime) -> (PrimitiveDateTime, bool) {
+pub(crate) fn chrono_naive(value: chrono::NaiveDateTime) -> (CivilDateTime, bool) {
     use chrono::Timelike;
     let date = chrono_date(value.date());
     let clock = Time::from_hms_nano(
@@ -475,12 +581,11 @@ pub(crate) fn chrono_naive(value: chrono::NaiveDateTime) -> (PrimitiveDateTime, 
 }
 
 #[cfg(feature = "chrono")]
-pub(crate) fn chrono_date(value: chrono::NaiveDate) -> Date {
+pub(crate) fn chrono_date(value: chrono::NaiveDate) -> CalendarDate {
     use chrono::Datelike;
 
     CalendarDate::from_ymd_opt(value.year(), value.month(), value.day())
-        .expect("chrono dates fit in time")
-        .0
+        .expect("chrono dates fit the legacy range")
 }
 
 #[cfg(feature = "time")]
@@ -501,14 +606,9 @@ pub(crate) fn time_offset_text(value: OffsetDateTime) -> String {
     )
 }
 
+#[cfg(any(feature = "mssql", feature = "time"))]
 pub(crate) fn display_date(date: Date) -> String {
-    let (year, month, day) = date.to_calendar_date();
-    let month = u8::from(month);
-    if (0..=9999).contains(&year) {
-        format!("{year:04}-{month:02}-{day:02}")
-    } else {
-        format!("{year:+05}-{month:02}-{day:02}")
-    }
+    CalendarDate::from_time(date).to_string()
 }
 
 #[cfg(any(feature = "mssql", feature = "time"))]
@@ -546,16 +646,19 @@ fn offset_text(offset: UtcOffset) -> String {
 
 #[cfg(feature = "mssql")]
 pub(crate) fn mssql_rfc3339(value: OffsetDateTime) -> String {
-    // SQL Server only stores offset minutes, and the established UTC spelling is Z.
-    let offset = value.offset();
+    mssql_rfc3339_parts(
+        CivilDateTime::from_time(value.date().with_time(value.time())),
+        value.offset(),
+    )
+}
+
+#[cfg(feature = "mssql")]
+pub(crate) fn mssql_rfc3339_parts(value: CivilDateTime, offset: UtcOffset) -> String {
+    // SQL Server stores offset minutes and uses the established UTC spelling.
     let zone = if offset.is_utc() {
         "Z".to_owned()
     } else {
         offset_text(offset)
     };
-    format!(
-        "{}T{}{zone}",
-        display_date(value.date()),
-        clock_text(value.time())
-    )
+    format!("{}T{}{zone}", value.date, clock_text(value.clock))
 }

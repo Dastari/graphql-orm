@@ -1435,7 +1435,8 @@ impl<'r> sqlx::Decode<'r, sqlx::Postgres> for CheckedOffsetDateTime {
                 }
                 // SQLx adds the binary timestamp to the PostgreSQL epoch unchecked.
                 crate::temporal::PgTimestamp::decode_binary(micros)
-                    .map(|stamp| stamp.utc.assume_utc())
+                    .and_then(|stamp| stamp.utc.to_time())
+                    .map(time::PrimitiveDateTime::assume_utc)
             }
         }
         .ok_or("PostgreSQL timestamp is outside the time range")?;

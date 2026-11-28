@@ -365,7 +365,10 @@ impl RuntimeDateTime {
     /// Canonicalize a UTC date-time to portable microsecond precision.
     #[cfg(all(test, feature = "runtime-graphql"))]
     pub(crate) fn from_utc(value: time::PrimitiveDateTime) -> Self {
-        Self(temporal::Timestamp::from_utc(value).canonical_utc())
+        Self(
+            temporal::Timestamp::from_utc(temporal::CivilDateTime::from_time(value))
+                .canonical_utc(),
+        )
     }
 
     pub(super) fn from_timestamp(value: temporal::Timestamp) -> Self {
