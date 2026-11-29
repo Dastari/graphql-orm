@@ -82,17 +82,20 @@ that are internal to the test or example.
 The AI persistence and provider-session modules retain their documentation
 exceptions for generated helpers used internally.
 
-The ORM, router, and storage use local lint settings.
+The ORM, router, and storage use local lint tables. Each table applies its
+unsafe-code lint to all Cargo targets, including binaries, examples, build
+scripts, and tests.
 
 - The ORM library and build script forbid unsafe code. The package denies it
   with item-level expectations for the SQLite connection-limit and allocation
   tracking tests. The row-binding diagnostic test enables internal logging in
   a child process before starting its Tokio runtime.
-- The router library forbids unsafe code. The package registers the fuzzing
-  configuration and the outbound proxy test sets its process environment.
-- Storage forbids unsafe code in its library except in Windows local builds,
-  where it denies it and the atomic no-replace rename has an item-level
-  expectation.
+- The router package forbids unsafe code and registers its fuzzing
+  configuration. The outbound proxy test passes the proxy variables to a
+  child process before it starts.
+- The storage package denies unsafe code and its library forbids it outside
+  Windows local builds. The atomic no-replace rename has an item-level
+  expectation on Windows.
 
 Use the narrowest scope when a Clippy exception preserves a public signature,
 requires a particular fixture shape, or reflects intentional generated code.
