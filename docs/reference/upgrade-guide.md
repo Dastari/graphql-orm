@@ -76,6 +76,14 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   deletes into a shared runtime pipeline (#724).
   [Migration](../../MIGRATION.md#02520-ordinary-graphql-deletes)
 
+- **No action** — AI 0.172.0 synchronizes the owner-cancellation test with
+  provider entry (#545).
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01720-owner-cancellation-test)
+
+- **No action** — ORM/macros 0.251.0 uses post-commit event receipt to order
+  the generated-upsert test (#545).
+  [Migration](../../MIGRATION.md#02510-generated-upsert-test-ordering)
+
 - **No action** — AI 0.171.0 and AI tool profiles 0.33.0 inherit the workspace
   lints across their targets (#510).
   [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01700-to-01710-workspace-lints) ·

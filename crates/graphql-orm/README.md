@@ -14,6 +14,9 @@ Version 0.252.0 runs ordinary generated single-row GraphQL deletes through a
 shared runtime pipeline that preserves authorization, hook, and commit order.
 [Migration](../../MIGRATION.md#02520-ordinary-graphql-deletes).
 
+Version 0.251.0 uses post-commit event receipt to order the generated-upsert
+test. [Migration](../../MIGRATION.md#02510-generated-upsert-test-ordering).
+
 Version 0.250.0 groups SQLite closure SQL golden and collation tests in the
 [`sqlite_closure_contracts` harness](../../docs/development/testing.md#orm-integration-test-harnesses).
 

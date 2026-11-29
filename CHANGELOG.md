@@ -20,6 +20,11 @@ for historical context.
   share one runtime pipeline for admission, hooks, and commit.
   [Migration](MIGRATION.md#02520-ordinary-graphql-deletes)
 
+## Unreleased - ORM/macros 0.251.0
+
+- Order the generated-upsert test with the existing post-commit event
+  receipts (#545). [Migration](MIGRATION.md#02510-generated-upsert-test-ordering)
+
 ## Unreleased - ORM/macros 0.250.0
 
 - **No action** (refs #771). Run SQLite closure SQL golden and collation

@@ -15,6 +15,11 @@ supersedes: []
 **No action.** Upgrade ORM and macros together. Ordinary generated single-row
 GraphQL deletes retain their schema, authorization, and hook behavior.
 
+## 0.251.0: Generated upsert test ordering
+
+**No action.** Upgrade ORM and macros together. The generated-upsert test uses
+the existing post-commit event receipts. No schema or data migration is needed.
+
 ## 0.250.0: SQLite closure tests
 
 **No action.** Upgrade ORM and macros together. Repository contributors can
