@@ -1,3 +1,5 @@
+//! Runtime authorization and disclosure policy contracts.
+
 use std::collections::BTreeSet;
 
 use graphql_orm_ai::*;

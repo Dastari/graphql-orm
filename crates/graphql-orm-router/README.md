@@ -10,6 +10,9 @@ supersedes: []
 
 # graphql-orm-router
 
+Version 0.23.0 forbids unsafe code across router build targets. See
+[workspace lint coverage](../../docs/development/testing.md#workspace-lint-coverage).
+
 Version 0.21.0 makes the router's timing tests wait on explicit signals
 instead of fixed sleeps. Runtime behaviour is unchanged.
 

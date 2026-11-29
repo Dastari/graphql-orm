@@ -10,6 +10,11 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.21.0
+
+- Deny unsafe code in every storage Cargo target. The Windows local atomic
+  no-replace rename retains its item-level expectation (#510).
+
 ## Unreleased - 0.20.0
 
 - Explain why the stream returned by `StorageByteStream::into_inner` must be

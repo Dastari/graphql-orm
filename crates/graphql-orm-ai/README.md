@@ -396,6 +396,8 @@ Find the package manifest in the
 and the released version and source revision in the
 [workspace release manifest](../../docs/operations/release/process.md#release-identities).
 
+This package inherits the [workspace lint policy](../../docs/development/testing.md#workspace-lint-coverage).
+
 This active pre-release is Git-only. Pin one reviewed full monorepo revision
 for AI, ORM, storage, backup, and tool-profile packages:
 

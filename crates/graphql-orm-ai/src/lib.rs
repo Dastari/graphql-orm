@@ -5,9 +5,6 @@
 //! executes through the host's authenticated GraphQL context, and external
 //! data egress requires a separate explicit decision.
 
-#![forbid(unsafe_code)]
-#![warn(missing_docs)]
-
 #[cfg(not(any(feature = "sqlite", feature = "postgres", feature = "mssql")))]
 compile_error!("enable one graphql-orm-ai persistence backend");
 

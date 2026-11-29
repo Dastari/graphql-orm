@@ -4353,7 +4353,6 @@ fn join_selection_path(prefix: &str, field: &str) -> String {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn subscription_plan_schema(
     schema: &FinishedSchema,
     catalog: &GraphqlSemanticCatalog,
@@ -4445,7 +4444,6 @@ fn subscription_plan_schema(
     Ok((plan, condition_values))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn compact_subscription_plan_schema(
     schema: &FinishedSchema,
     catalog: &GraphqlSemanticCatalog,
@@ -4834,7 +4832,6 @@ fn is_generated_filter_self_reference(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn input_type_schema(
     schema: &FinishedSchema,
     catalog: &GraphqlSemanticCatalog,
@@ -7301,7 +7298,6 @@ fn validate_json_scalar(
         .map_err(|_| input_error("JSON scalar serialized byte budget exceeded"))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn prevalidate_input_json(
     schema: &FinishedSchema,
     catalog: &GraphqlSemanticCatalog,

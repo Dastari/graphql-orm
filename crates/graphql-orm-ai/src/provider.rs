@@ -1489,7 +1489,6 @@ impl ProviderCitation {
     /// Returns [`ProviderError::Rejected`] for a non-HTTPS or malformed URL,
     /// unbounded/control-bearing title, malformed provider item reference, or
     /// an empty/reversed source span.
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         source_url: String,
         title: Option<String>,

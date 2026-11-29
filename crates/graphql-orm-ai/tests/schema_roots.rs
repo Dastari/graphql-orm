@@ -5,14 +5,22 @@
 use graphql_orm::prelude::*;
 use graphql_orm_ai::*;
 
-#[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize)]
-#[graphql_entity(backend = "sqlite", table = "notes", plural = "Notes")]
-pub struct Note {
-    #[primary_key]
-    #[graphql_orm(auto_generated = false)]
-    #[sortable]
-    pub id: String,
+mod host_fixture {
+    use graphql_orm::prelude::*;
+
+    #[derive(
+        GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize,
+    )]
+    #[graphql_entity(backend = "sqlite", table = "notes", plural = "Notes")]
+    pub struct Note {
+        #[primary_key]
+        #[graphql_orm(auto_generated = false)]
+        #[sortable]
+        pub id: String,
+    }
 }
+
+use host_fixture::*;
 
 mod full {
     use super::*;

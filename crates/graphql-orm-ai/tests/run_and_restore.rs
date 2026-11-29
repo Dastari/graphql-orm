@@ -1,3 +1,5 @@
+//! Run fencing and restore state transitions.
+
 use graphql_orm::graphql::orm::LeaseError;
 use graphql_orm_ai::*;
 use uuid::Uuid;

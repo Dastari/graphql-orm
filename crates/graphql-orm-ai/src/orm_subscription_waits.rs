@@ -137,7 +137,6 @@ impl AiSubscriptionWaitRegistrationContext {
     ///
     /// Returns an error for empty/oversized correlation, mismatched scope or
     /// zero provider/tool counts.
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         scope: AiScope,
         correlation_id: impl Into<String>,

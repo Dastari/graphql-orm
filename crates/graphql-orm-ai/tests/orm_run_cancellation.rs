@@ -1,3 +1,5 @@
+//! Durable run cancellation and its state transitions.
+
 #![cfg(feature = "sqlite")]
 
 use std::sync::Arc;

@@ -10,6 +10,11 @@ supersedes: []
 
 # Migration Guide
 
+## 0.170.0 to 0.171.0 workspace lints
+
+**No action.** Workspace lint inheritance applies during repository builds.
+No schema or data migration is needed.
+
 ## 0.169.0 to 0.170.0 live provider deltas
 
 **No action.** The live delta coalescer and persistence sink retain their

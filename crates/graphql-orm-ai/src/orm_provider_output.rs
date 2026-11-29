@@ -302,7 +302,6 @@ fn background_output_block_identity(message_id: Uuid, index: usize) -> Result<Uu
 
 impl OrmAiProviderOutputService {
     /// Creates a fenced provider-output service.
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         run_service: OrmAiRunService,
         principal_resolver: Arc<dyn CurrentPrincipalResolver>,

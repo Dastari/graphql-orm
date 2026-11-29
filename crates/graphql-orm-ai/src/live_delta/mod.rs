@@ -123,7 +123,6 @@ pub struct AiLiveDeltaPersistenceContext {
 }
 
 impl AiLiveDeltaPersistenceContext {
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         lease: &AiRunLease,
         scope: AiScope,

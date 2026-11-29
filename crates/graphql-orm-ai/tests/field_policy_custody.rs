@@ -1,10 +1,10 @@
-#![cfg(feature = "sqlite")]
-
 //! The crate's own persistence does not depend on what the host's
 //! `FieldPolicy` answers for repository field decisions: generated repository
 //! reads and writes ask it about every field, without an access context, and
 //! the crate answers for its own custody records. Host entities and the
 //! handle returned to host code keep the host's answer.
+
+#![cfg(feature = "sqlite")]
 
 use std::any::Any;
 use std::sync::Arc;
@@ -85,16 +85,24 @@ impl FieldPolicy for DenyEveryRepositoryField {
     }
 }
 
-/// An entity the host owns, stored beside the AI schema.
-#[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize)]
-#[graphql_entity(backend = "sqlite", table = "custody_host_notes", plural = "HostNotes")]
-struct HostNote {
-    #[primary_key]
-    #[graphql_orm(auto_generated = false)]
-    #[sortable]
-    id: String,
-    body: String,
+mod host_fixture {
+    use graphql_orm::prelude::*;
+
+    /// An entity the host owns, stored beside the AI schema.
+    #[derive(
+        GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize,
+    )]
+    #[graphql_entity(backend = "sqlite", table = "custody_host_notes", plural = "HostNotes")]
+    pub(super) struct HostNote {
+        #[primary_key]
+        #[graphql_orm(auto_generated = false)]
+        #[sortable]
+        id: String,
+        body: String,
+    }
 }
+
+use host_fixture::{CreateHostNoteInput, HostNote};
 
 struct AllowAll;
 
