@@ -10,6 +10,12 @@ supersedes: []
 
 # Migration Guide
 
+## 0.254.0: Upsert conflict target diagnostics
+
+**No action.** Upgrade ORM and macros together. Invalid conflict target errors
+point to the `upsert` string. Existing declarations generate the same SQL,
+GraphQL schema and catalogue fingerprints. No data migration is needed.
+
 ## 0.252.0: Ordinary GraphQL deletes
 
 **No action.** Upgrade ORM and macros together. Ordinary generated single-row

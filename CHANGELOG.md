@@ -14,6 +14,12 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.254.0
+
+- **No action** (refs #542). Unknown, non-persisted and non-unique upsert
+  conflict targets are reported at the `upsert` string.
+  [Migration](MIGRATION.md#02540-upsert-conflict-target-diagnostics)
+
 ## Unreleased - ORM/macros 0.252.0
 
 - **No action** (refs #724). Ordinary generated single-row GraphQL deletes
