@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.256.0 delegates ordinary generated single-row GraphQL updates to
+the ORM runtime. [Migration](../../MIGRATION.md#02560-ordinary-graphql-updates).
+
 Version 0.253.0 aligns with
 [ORM 0.253.0](../../MIGRATION.md#02530-mutation-lifecycle-tests).
 
