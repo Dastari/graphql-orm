@@ -155,21 +155,20 @@ pub(in crate::operations) fn single(input: SingleInput<'_>) -> (TokenStream, Tok
         (body, TokenStream::new())
     } else {
         let body = quote! {
-            use ::graphql_orm::graphql::orm::{__run_generated_delete, GeneratedDeleteOutcome};
-            match __run_generated_delete::<#struct_name, #backend_marker>(
+            match ::graphql_orm::graphql::orm::__run_generated_delete::<#struct_name, #backend_marker>(
                 ctx,
                 #delete_scope_arguments,
                 || #pk_bind_value,
                 __gom_expected_version,
                 &__gom_outcome,
             ).await? {
-                GeneratedDeleteOutcome::NotFound => ::std::result::Result::Ok(#result_type::__gom_refusal(
+                ::graphql_orm::graphql::orm::GeneratedDeleteOutcome::NotFound => ::std::result::Result::Ok(#result_type::__gom_refusal(
                     ::graphql_orm::graphql::errors::OrmErrorCode::NotFound, "Entity not found",
                 )),
-                GeneratedDeleteOutcome::WriteFailed(error) => {
+                ::graphql_orm::graphql::orm::GeneratedDeleteOutcome::WriteFailed(error) => {
                     ::std::result::Result::Ok(#result_type::__gom_from_graphql_error(error))
                 }
-                GeneratedDeleteOutcome::Deleted { row: entity, db } => {
+                ::graphql_orm::graphql::orm::GeneratedDeleteOutcome::Deleted { row: entity, db } => {
                     let pool = db.pool();
                     #notify_on_deleted
                     ::std::result::Result::Ok(#result_type::__gom_deleted())

@@ -394,7 +394,7 @@ pub enum GeneratedDeleteOutcome<'ctx, T, B: OrmBackend> {
 pub async fn __run_generated_delete<'ctx, T, B>(
     ctx: &async_graphql::Context<'ctx>,
     scope_arguments: &[(&str, &str)],
-    bind_key: impl Fn() -> SqlValue + Send,
+    bind_key: impl FnOnce() -> SqlValue + Send,
     expected_version: Option<i64>,
     outcome: &MutationOutcomeTracker,
 ) -> async_graphql::Result<GeneratedDeleteOutcome<'ctx, T, B>>
@@ -422,8 +422,10 @@ where
     let mut tx = write.begin(TransactionMode::StateMachine).await?;
 
     let column = B::DIALECT.render_identifier_path(T::PRIMARY_KEY);
-    let target = EntityQuery::<T, B>::new()
-        .where_clause(&format!("{column} = {}", B::placeholder(1)), bind_key());
+    let predicate = format!("{column} = {}", B::placeholder(1));
+    // The locking read and DML must use the same bound key.
+    let key = bind_key();
+    let target = EntityQuery::<T, B>::new().where_clause(&predicate, key.clone());
     let Some(row) = write.__lock_target(ctx, &mut tx, target).await? else {
         return Ok(GeneratedDeleteOutcome::NotFound);
     };
@@ -454,7 +456,7 @@ where
         &format!("DELETE FROM {table} WHERE {column} = ?{version}"),
         1,
     );
-    let values = [bind_key()];
+    let values = [key];
     outcome.write_attempted();
     match tx.execute(&sql, &values).await {
         Ok(result) if B::rows_affected(&result) == 1 => {}

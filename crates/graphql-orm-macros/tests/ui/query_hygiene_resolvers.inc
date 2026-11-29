@@ -1016,8 +1016,10 @@ impl RecordMutations {
         let __gom_outcome = ::graphql_orm::graphql::errors::MutationOutcomeTracker::new();
         let __gom_result: ::graphql_orm::async_graphql::Result<RecordResult> = async {
             let __gom_expected_version: ::std::option::Option<i64> = ::std::option::Option::None;
-            use ::graphql_orm::graphql::orm::{__run_generated_delete, GeneratedDeleteOutcome};
-            match __run_generated_delete::<Record, ::graphql_orm::SqliteBackend>(
+            match ::graphql_orm::graphql::orm::__run_generated_delete::<
+                Record,
+                ::graphql_orm::SqliteBackend,
+            >(
                 ctx,
                 &[],
                 || Record::__gom_key_values(&id).remove(0),
@@ -1026,16 +1028,19 @@ impl RecordMutations {
             )
             .await?
             {
-                GeneratedDeleteOutcome::NotFound => {
+                ::graphql_orm::graphql::orm::GeneratedDeleteOutcome::NotFound => {
                     ::std::result::Result::Ok(RecordResult::__gom_refusal(
                         ::graphql_orm::graphql::errors::OrmErrorCode::NotFound,
                         "Entity not found",
                     ))
                 }
-                GeneratedDeleteOutcome::WriteFailed(error) => {
+                ::graphql_orm::graphql::orm::GeneratedDeleteOutcome::WriteFailed(error) => {
                     ::std::result::Result::Ok(RecordResult::__gom_from_graphql_error(error))
                 }
-                GeneratedDeleteOutcome::Deleted { row: entity, db } => {
+                ::graphql_orm::graphql::orm::GeneratedDeleteOutcome::Deleted {
+                    row: entity,
+                    db,
+                } => {
                     let pool = db.pool();
                     ::std::result::Result::Ok(RecordResult::__gom_deleted())
                 }
