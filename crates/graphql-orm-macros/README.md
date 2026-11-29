@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.253.0 aligns with
+[ORM 0.253.0](../../MIGRATION.md#02530-mutation-lifecycle-tests).
+
 Version 0.252.0 delegates ordinary generated single-row GraphQL deletes to
 the ORM runtime. [Migration](../../MIGRATION.md#02520-ordinary-graphql-deletes).
 

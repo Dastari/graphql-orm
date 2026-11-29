@@ -72,6 +72,9 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.249.0; `graphql-orm-macros` 0.249.0; `graphql-orm-operation-catalog` 0.19.0; `graphql-orm-storage` 0.20.0; `graphql-orm-backup` 0.33.0; `graphql-orm-ai-tool-profiles` 0.32.0; **`graphql-orm-ai` 0.170.0**; `graphql-orm-router-protocol` 0.4.0; `graphql-orm-router` 0.22.0.
 
+- **No action** — ORM/macros 0.253.0 groups mutation lifecycle tests into one
+  harness (#771). [Migration](../../MIGRATION.md#02530-mutation-lifecycle-tests)
+
 - **No action** — AI 0.173.0 lists operational telemetry and live provider delta
   reexports explicitly. Existing imports and feature selections work as before
   (#506). [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01720-to-01730-telemetry-and-live-delta-exports)
