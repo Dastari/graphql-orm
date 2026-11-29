@@ -553,6 +553,23 @@ async fn pinned_composed_query_is_bounded_and_rediscoverable() {
         metadata.len()
     );
 
+    let oversized = fixture
+        .broker
+        .dispatch_describe_type(
+            &fixture.principal,
+            &fixture.run,
+            &fixture.session,
+            &json!({"loadedReference": loaded, "operation": "customer", "type": "select.jobs",
+            "limit": crate::AI_CAPABILITY_TYPE_PAGE_MAXIMUM}),
+        )
+        .await
+        .unwrap();
+    assert_input_error(
+        &oversized.render(&signature).unwrap_err(),
+        "broker capability type page exceeds its bound; request a smaller limit",
+    );
+    assert_eq!(executor_calls.load(Ordering::Relaxed), 0);
+
     let response = dispatch(execute(&loaded)).await.unwrap();
     assert_eq!(executor_calls.load(Ordering::Relaxed), 1);
     assert!(response.errors.is_empty(), "{:?}", response.errors);
