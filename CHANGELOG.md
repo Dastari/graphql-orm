@@ -14,6 +14,12 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.252.0
+
+- **No action** (refs #724). Ordinary generated single-row GraphQL deletes
+  share one runtime pipeline for admission, hooks, and commit.
+  [Migration](MIGRATION.md#02520-ordinary-graphql-deletes)
+
 ## Unreleased - ORM/macros 0.250.0
 
 - **No action** (refs #771). Run SQLite closure SQL golden and collation

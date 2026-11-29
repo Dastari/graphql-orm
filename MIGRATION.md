@@ -10,6 +10,11 @@ supersedes: []
 
 # Migration Guide
 
+## 0.252.0: Ordinary GraphQL deletes
+
+**No action.** Upgrade ORM and macros together. Ordinary generated single-row
+GraphQL deletes retain their schema, authorization, and hook behavior.
+
 ## 0.250.0: SQLite closure tests
 
 **No action.** Upgrade ORM and macros together. Repository contributors can

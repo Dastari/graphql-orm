@@ -9152,28 +9152,33 @@ fn generate_graphql_operations_unfiltered(
             pub entity: ::std::option::Option<#struct_name>,
         }
     });
-    let delete_graphql_method = mutations::delete::single(mutations::delete::SingleInput {
-        dependent_deletes: entity_meta.dependent_deletes,
-        delete_operation_description: &delete_operation_description,
-        delete_mutation_name: &delete_mutation_name,
-        delete_requires_scopes: &delete_requires_scopes,
-        authenticated_directive: &authenticated_directive,
-        id_arg_name: &id_arg_name,
-        id_arg_description: &id_arg_description,
-        pk_type: &pk_type,
-        expected_version_param: &expected_version_param,
-        result_type: &result_type,
-        expected_version_binding: &expected_version_binding,
-        reject_unplanned_delete_effects: &reject_unplanned_delete_effects,
-        delete_scope_arguments: &delete_scope_arguments,
-        backend_marker: &backend_marker,
-        struct_name,
-        sql_dialect: &sql_dialect,
-        pk_bind_value: &pk_bind_value,
-        pk_id_for_entity: &pk_id_for_entity,
-        sql_table_name: &sql_table_name,
-        notify_on_deleted: &notify_on_deleted,
-    });
+    let (delete_graphql_method, delete_adapter) =
+        mutations::delete::single(mutations::delete::SingleInput {
+            dependent_deletes: entity_meta.dependent_deletes,
+            delete_operation_description: &delete_operation_description,
+            delete_mutation_name: &delete_mutation_name,
+            delete_requires_scopes: &delete_requires_scopes,
+            authenticated_directive: &authenticated_directive,
+            id_arg_name: &id_arg_name,
+            id_arg_description: &id_arg_description,
+            pk_type: &pk_type,
+            expected_version_param: &expected_version_param,
+            result_type: &result_type,
+            expected_version_binding: &expected_version_binding,
+            delete_scope_arguments: &delete_scope_arguments,
+            backend_marker: &backend_marker,
+            struct_name,
+            sql_dialect: &sql_dialect,
+            pk_bind_value: &pk_bind_value,
+            pk_id_for_entity: &pk_id_for_entity,
+            sql_table_name: &sql_table_name,
+            notify_on_deleted: &notify_on_deleted,
+        });
+    let delete_adapter = if disabled_mutation_fields.contains(&delete_mutation_name.as_str()) {
+        quote! {}
+    } else {
+        delete_adapter
+    };
     let delete_many_graphql_method = mutations::delete::bulk(mutations::delete::BulkInput {
         delete_many_operation_description: &delete_many_operation_description,
         delete_many_mutation_name: &delete_many_mutation_name,
@@ -9335,6 +9340,8 @@ fn generate_graphql_operations_unfiltered(
         omitted_mutation_root
     } else {
         quote! {
+        #delete_adapter
+
         /// Generated mutations for this entity
         #[derive(Default)]
         pub struct #mutations_struct;

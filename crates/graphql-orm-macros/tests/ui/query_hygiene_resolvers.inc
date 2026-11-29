@@ -1014,7 +1014,34 @@ impl RecordMutations {
         id: ::std::string::String,
     ) -> ::graphql_orm::async_graphql::Result<RecordResult> {
         let __gom_outcome = ::graphql_orm::graphql::errors::MutationOutcomeTracker::new();
-        let __gom_result : :: graphql_orm :: async_graphql :: Result < RecordResult > = async { use :: graphql_orm :: graphql :: orm :: { DatabaseEntity , EntityQuery , SqlValue } ; let __gom_expected_version : :: std :: option :: Option < i64 > = :: std :: option :: Option :: None ; if ctx . data_opt :: < :: graphql_orm :: graphql :: orm :: DependentDeleteGuard > () . is_some () { return :: std :: result :: Result :: Err (:: graphql_orm :: async_graphql :: Error :: new ("Dependent delete effect plan unavailable")) ; } let __gom_entity = :: graphql_orm :: graphql :: orm :: GeneratedWriteEntity :: of :: < Record > () ; let __gom_request = :: graphql_orm :: graphql :: orm :: __admit_generated_write_request :: < Record > (ctx , :: graphql_orm :: graphql :: orm :: GeneratedWriteKind :: Delete , & [] ,) ? ; let __gom_write = __gom_request . __admit_entity (ctx) . await ? ; let __gom_authority = __gom_write . authority () ; let db = __gom_write . db () ; let pool = db . pool () ; let mut hook_ctx = __gom_write . begin (:: graphql_orm :: graphql :: orm :: TransactionMode :: StateMachine) . await ? ; let entity = __gom_write . __lock_target (ctx , & mut hook_ctx , EntityQuery :: < Record , :: graphql_orm :: SqliteBackend > :: new () . where_clause (& :: std :: format ! ("{} = {}" , :: graphql_orm :: graphql :: orm :: DatabaseBackend :: Sqlite . render_identifier_path (Record :: PRIMARY_KEY) , Record :: __gom_placeholder (1)) , Record :: __gom_key_values (& id) . remove (0)) ,) . await ? ; let :: std :: option :: Option :: Some (entity) = entity else { return :: std :: result :: Result :: Ok (RecordResult :: __gom_refusal (:: graphql_orm :: graphql :: errors :: OrmErrorCode :: NotFound , "Entity not found")) ; } ; if __gom_expected_version . is_some () && Record :: __gom_managed_version_of (& entity) != __gom_expected_version { return :: std :: result :: Result :: Err (:: graphql_orm :: graphql :: errors :: OrmPublicError :: new (:: graphql_orm :: graphql :: errors :: OrmErrorCode :: Conflict ,) . into_graphql_error ()) ; } let before_state = Record :: __gom_capture_entity_state (& entity) . map_err (:: graphql_orm :: graphql :: errors :: graphql_error_from_sqlx) ? ; hook_ctx . __run_generated_write_hook (& __gom_entity , :: std :: option :: Option :: Some ((ctx , __gom_authority)) , :: graphql_orm :: graphql :: orm :: MutationPhase :: Before , :: graphql_orm :: graphql :: orm :: ChangeAction :: Deleted , entity . id . to_string () , :: std :: vec :: Vec :: new () , :: std :: option :: Option :: Some (before_state . clone ()) , :: std :: option :: Option :: None ,) . await . map_err (:: graphql_orm :: graphql :: errors :: graphql_error_from_callback) ? ; let sql = Record :: __gom_rebind_sql (& :: std :: format ! ("DELETE FROM {} WHERE {} = ?{}" , "records" , :: graphql_orm :: graphql :: orm :: DatabaseBackend :: Sqlite . render_identifier_path (Record :: PRIMARY_KEY) , Record :: __gom_managed_version_expectation (__gom_expected_version) ,) , 1) ; let values = [Record :: __gom_key_values (& id) . remove (0)] ; __gom_outcome . write_attempted () ; let result = hook_ctx . execute (& sql , & values) . await ; match result { :: std :: result :: Result :: Ok (r) if < :: graphql_orm :: SqliteBackend as :: graphql_orm :: graphql :: orm :: WriteBackend > :: rows_affected (& r) == 1 => { hook_ctx . __run_generated_write_hook (& __gom_entity , :: std :: option :: Option :: Some ((ctx , __gom_authority)) , :: graphql_orm :: graphql :: orm :: MutationPhase :: After , :: graphql_orm :: graphql :: orm :: ChangeAction :: Deleted , entity . id . to_string () , :: std :: vec :: Vec :: new () , :: std :: option :: Option :: Some (before_state) , :: std :: option :: Option :: None ,) . await . map_err (:: graphql_orm :: graphql :: errors :: graphql_error_from_callback) ? ; Record :: __gom_queue_changed_event (& mut hook_ctx , :: graphql_orm :: graphql :: orm :: ChangeAction :: Deleted , :: std :: option :: Option :: Some (& entity) ,) . await . map_err (:: graphql_orm :: graphql :: errors :: graphql_error_from_sqlx) ? ; hook_ctx . commit_and_emit_tracked (:: std :: option :: Option :: Some (& __gom_outcome)) . await . map_err (:: graphql_orm :: graphql :: errors :: graphql_error_from_sqlx) ? ; :: std :: result :: Result :: Ok (RecordResult :: __gom_deleted ()) } , :: std :: result :: Result :: Ok (_) => :: std :: result :: Result :: Err (:: graphql_orm :: async_graphql :: Error :: new ("authorized delete did not affect the exact locked row")) , :: std :: result :: Result :: Err (e) => :: std :: result :: Result :: Ok (RecordResult :: __gom_from_graphql_error (:: graphql_orm :: graphql :: errors :: graphql_error_from_sqlx (e))) , } } . await ;
+        let __gom_result: ::graphql_orm::async_graphql::Result<RecordResult> = async {
+            let __gom_expected_version: ::std::option::Option<i64> = ::std::option::Option::None;
+            use ::graphql_orm::graphql::orm::{__run_generated_delete, GeneratedDeleteOutcome};
+            match __run_generated_delete::<Record, ::graphql_orm::SqliteBackend>(
+                ctx,
+                &[],
+                || Record::__gom_key_values(&id).remove(0),
+                __gom_expected_version,
+                &__gom_outcome,
+            )
+            .await?
+            {
+                GeneratedDeleteOutcome::NotFound => {
+                    ::std::result::Result::Ok(RecordResult::__gom_refusal(
+                        ::graphql_orm::graphql::errors::OrmErrorCode::NotFound,
+                        "Entity not found",
+                    ))
+                }
+                GeneratedDeleteOutcome::WriteFailed(error) => {
+                    ::std::result::Result::Ok(RecordResult::__gom_from_graphql_error(error))
+                }
+                GeneratedDeleteOutcome::Deleted { row: entity, db } => {
+                    let pool = db.pool();
+                    ::std::result::Result::Ok(RecordResult::__gom_deleted())
+                }
+            }
+        }
+        .await;
         __gom_outcome.finish::<_, ::graphql_orm::SqliteBackend>(ctx, __gom_result)
     }
     #[doc = "Update matching Record records"]
