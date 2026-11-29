@@ -10,6 +10,12 @@ supersedes: []
 
 # Migration Guide
 
+## 0.169.0 to 0.170.0 live provider deltas
+
+**No action.** The live delta coalescer and persistence sink retain their
+existing API, ordering, and batching behavior. No schema or data migration
+is needed.
+
 ## 0.168.0 to 0.169.0 operational telemetry
 
 **No action.** Existing telemetry imports and sinks continue to work with the
