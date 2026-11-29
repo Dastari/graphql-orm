@@ -10,6 +10,10 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.170.0 reorganizes live provider delta batching while preserving the
+coalescer and persistence APIs. See the
+[migration guide](MIGRATION.md#01690-to-01700-live-provider-deltas).
+
 AI 0.169.0 reorganizes the operational telemetry implementation and preserves
 the existing exporter API. See the
 [migration guide](MIGRATION.md#01680-to-01690-operational-telemetry).

@@ -10,6 +10,13 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.170.0
+
+- Separate live provider delta batching from the types and persistence
+  contracts in `live_delta`. Move the five batching tests out of production
+  source files (#506).
+  [Migration](MIGRATION.md#01690-to-01700-live-provider-deltas)
+
 ## Unreleased - 0.169.0
 
 - Split operational telemetry into modules for provider and tool calls and
