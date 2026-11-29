@@ -10,6 +10,12 @@ supersedes: []
 
 # Migration Guide
 
+## 0.172.0 owner cancellation test
+
+**No action.** The owner-cancellation test now synchronizes with the provider
+future. Host APIs and behavior stay the same. No schema or data migration is
+needed.
+
 ## 0.169.0 to 0.170.0 live provider deltas
 
 **No action.** The live delta coalescer and persistence sink retain their

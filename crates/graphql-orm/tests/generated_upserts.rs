@@ -14,7 +14,6 @@ mod owned_postgres;
 use async_graphql::{Request, Schema};
 use graphql_orm::prelude::*;
 use std::sync::{Arc, Mutex};
-use tokio::time::{Duration, sleep};
 
 #[derive(
     GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
@@ -287,8 +286,6 @@ async fn generated_upserts_work_for_graphql_and_repository_paths()
         graphql_orm::graphql::orm::ChangeAction::Created
     );
 
-    sleep(Duration::from_secs(1)).await;
-
     let updated = actor_a_schema
         .execute(
             Request::new(
@@ -320,8 +317,6 @@ async fn generated_upserts_work_for_graphql_and_repository_paths()
         updated_event.action,
         graphql_orm::graphql::orm::ChangeAction::Updated
     );
-
-    sleep(Duration::from_secs(1)).await;
 
     let repository_outcome = DiscoveredDevice::upsert(
         &db,

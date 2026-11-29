@@ -14,6 +14,11 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.251.0
+
+- Order the generated-upsert test with the existing post-commit event
+  receipts (#545). [Migration](MIGRATION.md#02510-generated-upsert-test-ordering)
+
 ## Unreleased - ORM/macros 0.250.0
 
 - **No action** (refs #771). Run SQLite closure SQL golden and collation

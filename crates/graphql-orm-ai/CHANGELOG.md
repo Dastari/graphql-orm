@@ -10,6 +10,12 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.172.0
+
+- Wait for provider entry before requesting owner cancellation in the
+  coordinator test, then verify that cancellation drops the active provider
+  future (#545). [Migration](MIGRATION.md#01720-owner-cancellation-test)
+
 ## Unreleased - 0.170.0
 
 - Separate live provider delta batching from the types and persistence
