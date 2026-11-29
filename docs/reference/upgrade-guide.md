@@ -72,6 +72,10 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.249.0; `graphql-orm-macros` 0.249.0; `graphql-orm-operation-catalog` 0.19.0; `graphql-orm-storage` 0.20.0; `graphql-orm-backup` 0.33.0; `graphql-orm-ai-tool-profiles` 0.32.0; **`graphql-orm-ai` 0.170.0**; `graphql-orm-router-protocol` 0.4.0; `graphql-orm-router` 0.22.0.
 
+- **No action** — ORM/macros 0.252.0 moves ordinary generated single-row GraphQL
+  deletes into a shared runtime pipeline (#724).
+  [Migration](../../MIGRATION.md#02520-ordinary-graphql-deletes)
+
 - **No action** — AI 0.172.0 synchronizes the owner-cancellation test with
   provider entry (#545).
   [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01720-owner-cancellation-test)

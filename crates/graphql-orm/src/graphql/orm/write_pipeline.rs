@@ -39,6 +39,10 @@
 //! policy walk. Their resolver bodies retain the placement of the field
 //! checks, input transforms, value binding and statements.
 //!
+//! Ordinary single-row deletes run from request admission through commit in
+//! [`__run_generated_delete`]. A dependent-delete plan owns the transaction
+//! shared by its prepared rows.
+//!
 //! # The authority
 //!
 //! A [`GeneratedWriteAuthority`] has no public constructor: the only way to
@@ -90,14 +94,16 @@
 //! present one anywhere else.
 
 use super::{
-    ChangeAction, DatabaseEntity, DatabaseRls, DbAuthContext, Entity, EntityAccessKind,
-    EntityAccessSurface, EntityMetadata, EntityQuery, FromSqlRow, GraphqlOperationKind,
-    MutationContext, MutationPhase, OrmBackend, TransactionMode, WriteBackend,
+    ChangeAction, DatabaseEntity, DatabaseRls, DbAuthContext, DependentDeleteGuard, Entity,
+    EntityAccessKind, EntityAccessSurface, EntityMetadata, EntityQuery, FromSqlRow,
+    GraphqlOperationKind, MutationContext, MutationPhase, OrmBackend, SqlDialect, SqlValue,
+    TransactionMode, WriteBackend, entity_state,
 };
 use crate::db::Database;
 use crate::graphql::auth::ResolverAuthMode;
 use crate::graphql::errors::{
-    OrmPublicError, graphql_error_from_callback, graphql_error_from_sqlx,
+    MutationOutcomeTracker, OrmErrorCode, OrmPublicError, graphql_error_from_callback,
+    graphql_error_from_sqlx,
 };
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
@@ -354,6 +360,140 @@ where
         hook_ctx: &'a mut MutationContext<'tx, Self::Backend>,
         input: &'a Self::Input,
     ) -> futures::future::BoxFuture<'a, crate::Result<UpsertLookup<Self>>>;
+}
+
+/// Entity-specific parts of an ordinary single-row generated delete.
+#[doc(hidden)]
+pub trait GeneratedDelete: GeneratedWriteConfig + Sized
+where
+    Self::Backend: WriteBackend,
+{
+    const __GOM_DELETE_TABLE: &'static str;
+
+    fn __gom_delete_version(&self) -> Option<i64>;
+
+    fn __gom_delete_version_predicate(expected: Option<i64>) -> String;
+
+    fn __gom_queue_delete_event<'a>(
+        &'a self,
+        tx: &'a mut MutationContext<'_, Self::Backend>,
+    ) -> impl Future<Output = crate::Result<()>> + Send + 'a;
+}
+
+/// The delete payload's result. Root field errors use the outer GraphQL result.
+#[doc(hidden)]
+pub enum GeneratedDeleteOutcome<'ctx, T, B: OrmBackend> {
+    NotFound,
+    WriteFailed(async_graphql::Error),
+    Deleted { row: T, db: &'ctx Database<B> },
+}
+
+/// Run an ordinary generated delete through commit. The resolver calls its
+/// entity-specific notification with the locked preimage after this returns.
+#[doc(hidden)]
+pub async fn __run_generated_delete<'ctx, T, B>(
+    ctx: &async_graphql::Context<'ctx>,
+    scope_arguments: &[(&str, &str)],
+    bind_key: impl FnOnce() -> SqlValue + Send,
+    expected_version: Option<i64>,
+    outcome: &MutationOutcomeTracker,
+) -> async_graphql::Result<GeneratedDeleteOutcome<'ctx, T, B>>
+where
+    B: WriteBackend,
+    T: DatabaseEntity
+        + DatabaseRls
+        + Entity
+        + FromSqlRow<B>
+        + GeneratedDelete<Backend = B>
+        + serde::Serialize
+        + Clone
+        + Send
+        + Sync
+        + 'static,
+{
+    if ctx.data_opt::<DependentDeleteGuard>().is_some() {
+        return Err(async_graphql::Error::new(
+            "Dependent delete effect plan unavailable",
+        ));
+    }
+    let request =
+        __admit_generated_write_request::<T>(ctx, GeneratedWriteKind::Delete, scope_arguments)?;
+    let write = request.__admit_entity(ctx).await?;
+    let mut tx = write.begin(TransactionMode::StateMachine).await?;
+
+    let column = B::DIALECT.render_identifier_path(T::PRIMARY_KEY);
+    let predicate = format!("{column} = {}", B::placeholder(1));
+    // The locking read and DML must use the same bound key.
+    let key = bind_key();
+    let target = EntityQuery::<T, B>::new().where_clause(&predicate, key.clone());
+    let Some(row) = write.__lock_target(ctx, &mut tx, target).await? else {
+        return Ok(GeneratedDeleteOutcome::NotFound);
+    };
+    if expected_version.is_some() && row.__gom_delete_version() != expected_version {
+        return Err(OrmPublicError::new(OrmErrorCode::Conflict).into_graphql_error());
+    }
+
+    let entity = GeneratedWriteEntity::of::<T>();
+    let authority = Some((ctx, write.authority()));
+    let before = entity_state(&row).map_err(graphql_error_from_sqlx)?;
+    let action = ChangeAction::Deleted;
+    tx.__run_generated_write_hook(
+        &entity,
+        authority,
+        MutationPhase::Before,
+        action,
+        row.__gom_write_key(),
+        Vec::new(),
+        Some(before.clone()),
+        None,
+    )
+    .await
+    .map_err(graphql_error_from_callback)?;
+
+    let table = T::__GOM_DELETE_TABLE;
+    let version = T::__gom_delete_version_predicate(expected_version);
+    let sql = B::DIALECT.normalize_sql(
+        &format!("DELETE FROM {table} WHERE {column} = ?{version}"),
+        1,
+    );
+    let values = [key];
+    outcome.write_attempted();
+    match tx.execute(&sql, &values).await {
+        Ok(result) if B::rows_affected(&result) == 1 => {}
+        Ok(_) => {
+            return Err(async_graphql::Error::new(
+                "authorized delete did not affect the exact locked row",
+            ));
+        }
+        Err(error) => {
+            return Ok(GeneratedDeleteOutcome::WriteFailed(
+                graphql_error_from_sqlx(error),
+            ));
+        }
+    }
+
+    tx.__run_generated_write_hook(
+        &entity,
+        authority,
+        MutationPhase::After,
+        action,
+        row.__gom_write_key(),
+        Vec::new(),
+        Some(before),
+        None,
+    )
+    .await
+    .map_err(graphql_error_from_callback)?;
+    row.__gom_queue_delete_event(&mut tx)
+        .await
+        .map_err(graphql_error_from_sqlx)?;
+    tx.commit_and_emit_tracked(Some(outcome))
+        .await
+        .map_err(graphql_error_from_sqlx)?;
+    Ok(GeneratedDeleteOutcome::Deleted {
+        row,
+        db: write.db(),
+    })
 }
 
 /// The entity a generated write names in its policy decisions and hook events.

@@ -10,6 +10,10 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.252.0 runs ordinary generated single-row GraphQL deletes through a
+shared runtime pipeline that preserves authorization, hook, and commit order.
+[Migration](../../MIGRATION.md#02520-ordinary-graphql-deletes).
+
 Version 0.251.0 uses post-commit event receipt to order the generated-upsert
 test. [Migration](../../MIGRATION.md#02510-generated-upsert-test-ordering).
 
