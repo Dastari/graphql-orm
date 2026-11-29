@@ -10,6 +10,12 @@ supersedes: []
 
 # Migration Guide
 
+## 0.174.0 to 0.175.0 pricing and rule principal kinds
+
+**No action.** Pricing and rule writes use the shared principal-kind formatter
+with the same stored values and authorization checks. No schema or data
+migration is needed.
+
 ## 0.173.0 to 0.174.0 ORM inbox pruning
 
 **No action.** The inbox pruning service and limits retain their existing API
