@@ -414,6 +414,17 @@ impl AiCapabilityIndex {
             &semantic_catalogue.fingerprint,
         )?;
 
+        let mut static_descriptors = static_descriptors.into_iter().peekable();
+        if query_catalogue.is_some_and(AiGraphqlQueryCapabilityCatalog::is_resolver_pinned)
+            && (mutation_catalogue.is_some()
+                || subscription_catalogue.is_some()
+                || static_descriptors.peek().is_some())
+        {
+            return Err(configuration_error(
+                "pinned resolver target must be query-only",
+            ));
+        }
+
         let operations = semantic_catalogue
             .operations
             .iter()
@@ -431,6 +442,11 @@ impl AiCapabilityIndex {
             // an entity stays a standalone entry.
             let mut by_entity = BTreeMap::<String, Vec<AiCapabilityIndexEntry>>::new();
             for capability in catalogue.capabilities() {
+                if catalogue.is_resolver_pinned() && capability.target_id() != &target_id {
+                    return Err(configuration_error(
+                        "pinned resolver catalogue target differs",
+                    ));
+                }
                 let operation = exact_operation(
                     &operations,
                     GraphqlOperationKind::Query,
@@ -445,6 +461,7 @@ impl AiCapabilityIndex {
                     capability.result_record_cost_estimate(),
                     catalogue.fingerprint(),
                     operation,
+                    Some(capability),
                     &entities,
                     &schema_fingerprint,
                     &target_policy_fingerprint,
@@ -479,6 +496,7 @@ impl AiCapabilityIndex {
                     capability.result_record_cost_estimate(),
                     catalogue.fingerprint(),
                     operation,
+                    None,
                     &entities,
                     &schema_fingerprint,
                     &target_policy_fingerprint,
@@ -502,6 +520,7 @@ impl AiCapabilityIndex {
                     capability.result_record_cost_estimate(),
                     catalogue.fingerprint(),
                     operation,
+                    None,
                     &entities,
                     &schema_fingerprint,
                     &target_policy_fingerprint,
@@ -2153,6 +2172,7 @@ fn generated_entry(
     result_record_cost: AiGraphqlResultRecordCostEstimate,
     catalogue_fingerprint: &str,
     operation: &GraphqlSemanticOperationDescriptor,
+    query: Option<&crate::AiGraphqlQueryCapability>,
     entities: &BTreeMap<&str, &graphql_orm_operation_catalog::GraphqlEntitySemanticMetadata>,
     schema_fingerprint: &str,
     target_policy_fingerprint: &str,
@@ -2172,7 +2192,7 @@ fn generated_entry(
         return Err(configuration_error("capability result entity is missing"));
     }
     let (scalar_fields, relationships, aggregate_features, result_classification) = entity
-        .map(entity_summaries)
+        .map(|entity| entity_summaries(entity, query))
         .transpose()?
         .unwrap_or_else(|| {
             (
@@ -2596,6 +2616,7 @@ type EntitySummaries = (
 
 fn entity_summaries(
     entity: &graphql_orm_operation_catalog::GraphqlEntitySemanticMetadata,
+    query: Option<&crate::AiGraphqlQueryCapability>,
 ) -> Result<EntitySummaries, AiError> {
     validate_text(
         &entity.description,
@@ -2606,7 +2627,11 @@ fn entity_summaries(
     let mut relationships = Vec::new();
     let mut aggregate = AiCapabilityAggregateFeatures::default();
     let mut result_classification = classification(entity.default_classification);
-    for field in entity.fields.iter().filter(public_field) {
+    for field in
+        entity.fields.iter().filter(public_field).filter(|field| {
+            query.is_none_or(|query| query.field_visible(&entity.entity_name, field))
+        })
+    {
         validate_public_name(&field.field_name, "field name")?;
         validate_text(
             &field.description,

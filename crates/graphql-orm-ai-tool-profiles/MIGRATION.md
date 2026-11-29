@@ -10,6 +10,14 @@ supersedes: []
 
 # Migration Guide
 
+## 0.43.0 pinned query resolver catalogues
+
+**Action needed** for opt-in targets. Compile with
+`AiGraphqlQueryCapabilityCatalog::compile_with_resolver_catalog` and
+build the query-only index from that catalogue. Supply the v1 export and
+its independently provisioned pin. Changing the export requires rediscovery
+of held capabilities. No data migration is needed.
+
 ## 0.42.0 capability catalogue startup
 
 **No action.** Catalogue compilation encodes each schema once for both

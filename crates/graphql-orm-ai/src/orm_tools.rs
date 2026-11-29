@@ -1940,14 +1940,6 @@ impl OrmAiApplicationToolCallService {
                     .await?;
                 let (signature, _) = self.operation_signature(request.operation(), false)?;
                 let page = request.render(&signature)?;
-                let maximum_bytes = session.limits().maximum_describe_bytes as usize;
-                if serde_json::to_vec(&page).map_or(true, |encoded| encoded.len() > maximum_bytes) {
-                    return Err(AiError::InvalidInput(
-                        "broker capability type page exceeds its bound; request a smaller limit"
-                            .to_owned(),
-                    )
-                    .into());
-                }
                 BrokerCallOutput::metadata(page, broker_disclosure_fingerprint(operation))
                     .map_err(Into::into)
             }

@@ -4231,6 +4231,7 @@ pub struct AiCapabilityTypeRequest {
     type_name: String,
     offset: u32,
     limit: u16,
+    maximum_bytes: u32,
     /// Index descriptions of the capability's top-level scalar fields and
     /// relationships, added to the root selection page.
     field_descriptions: BTreeMap<String, String>,
@@ -4265,7 +4266,8 @@ impl AiCapabilityTypeRequest {
     /// # Errors
     ///
     /// Returns [`AiError::InvalidInput`] carrying
-    /// [`AI_CAPABILITY_TYPE_UNKNOWN`] when the signature defines no such type.
+    /// [`AI_CAPABILITY_TYPE_UNKNOWN`] when the signature defines no such type,
+    /// or a bounded retry error when the serialized page exceeds the session limit.
     pub fn render(
         &self,
         signature: &crate::AiCapabilitySignature,
@@ -4292,6 +4294,13 @@ impl AiCapabilityTypeRequest {
         }
         if let Some(object) = page.as_object_mut() {
             object.insert("operation".to_owned(), json!(self.operation.operation_name));
+        }
+        if serde_json::to_vec(&page)
+            .map_or(true, |encoded| encoded.len() > self.maximum_bytes as usize)
+        {
+            return Err(AiError::InvalidInput(
+                "broker capability type page exceeds its bound; request a smaller limit".to_owned(),
+            ));
         }
         Ok(page)
     }
@@ -5018,6 +5027,7 @@ impl AiCapabilityDiscoveryBroker {
         session.record_describe_type();
         Ok(AiCapabilityTypeRequest {
             field_descriptions,
+            maximum_bytes: session.limits().maximum_describe_bytes,
             operation: AiCapabilityDescribedOperation {
                 operation_name: target.operation_name,
                 capability_id: target.capability_id,
@@ -5908,6 +5918,8 @@ mod tests {
     };
 
     use super::*;
+
+    mod pinned_resolver_catalog;
 
     #[test]
     fn discovery_optional_filters_match_the_broker_contract() {

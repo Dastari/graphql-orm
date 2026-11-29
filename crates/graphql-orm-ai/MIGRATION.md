@@ -12,6 +12,15 @@ supersedes: []
 
 ## Breaking release (unreleased)
 
+### Pin a reviewed AI query resolver export (#934)
+
+**Action needed** for hosts enabling the pinned target. Compile and register
+the reviewed query catalogue and publish the matching index. Changing the
+reviewed export makes held selections stale. Keep the current provider
+session and discover and describe again. No data migration is needed.
+[Configuration](docs/capability-discovery-and-execution.md#pin-a-reviewed-query-resolver-catalogue)
+
+
 ### Internal discovery batching (#551)
 
 **No action.** Discovery uses presized buffers for the same ordered policy

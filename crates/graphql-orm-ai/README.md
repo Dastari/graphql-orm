@@ -431,6 +431,8 @@ turn's `with_capability_delivery` binding. Broker operations remain read-only;
 reviewed static bootstrap mutations retain current policy, one-shot approval
 where required, and ordinary resolver authorization.
 
+For opt-in generated queries, see [reviewed resolver catalogues](docs/capability-discovery-and-execution.md#pin-a-reviewed-query-resolver-catalogue).
+
 ## Install
 
 Find the package manifest in the

@@ -10,6 +10,12 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.43.0
+
+- Compile opt-in generated query targets against a pinned resolver catalogue.
+  The same validated relationship view drives indexing, schemas, and plan
+  compilation (#934). [Migration](MIGRATION.md#0430-pinned-query-resolver-catalogues)
+
 ## Unreleased - 0.42.0
 
 - Canonically encode the closed and compact schemas once per capability and

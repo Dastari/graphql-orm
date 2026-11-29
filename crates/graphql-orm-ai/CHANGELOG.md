@@ -12,6 +12,12 @@ supersedes: []
 
 ## Unreleased - 0.179.0 (breaking release)
 
+- Generated read targets can opt in to a separately pinned v1 resolver
+  catalogue. Discovery exposes only eligible relationships and expands
+  their target types in bounded pages (#934).
+  [Migration](MIGRATION.md#pin-a-reviewed-ai-query-resolver-export-934)
+
+
 - Discovery presizes policy batches and processes contiguous ranked slices,
   reducing temporary allocations before applying the result limit (#551).
 

@@ -384,6 +384,45 @@ provider definitions, and the sampled broker describe and type results. It
 uses a fixed, equal-length value for the opaque loaded reference, which
 depends on the broker session.
 
+## Pin a reviewed query resolver catalogue
+
+Use `AiGraphqlQueryCapabilityCatalog::compile_with_resolver_catalog` for an
+opt-in generated read target. Supply the finished query SDL, its semantic
+catalogue, the reviewed v1 resolver export JSON, and a
+`GraphqlResolverCatalogBindingV1` from an independently provisioned expected
+fingerprint. For static roots, generate the export through
+`graphql_orm_resolver_catalog` or
+`graphql_orm_resolver_catalog_with_registrations` to include reviewed
+handwritten relationships. Review the fingerprint at approval time and carry
+it in deployment configuration apart from the received export. Pass
+`with_strict_query_roots` to choose which generated reads to offer. For the
+pinned compiler, a missing or invalid export or an unavailable selected root
+fails target compilation before registration.
+
+Build the index with the resulting query catalogue, and use the same
+catalogue to register the executable capabilities. Publish both together.
+The pinned index accepts generated queries only. The plan compiler requires
+the served relationship type names to match their semantic names.
+
+A selectable relationship requires a reviewed resolver entry and a
+`SameAsRoot` reference to a public generated read. Subgraph-only relations
+and fields with authoritative field policies are omitted. An authenticated
+target root alone supplies no row-independent visibility decision for its
+relations. The broker still rehydrates the caller and checks current
+capability policy at discovery, describe, and execute. Ordinary GraphQL
+resolver authorization still applies to the compiled data query.
+
+Use fixed-broker discovery to find the entity and obtain its reference.
+Describe the root and request its `select` page. A relationship such as
+`jobs` carries a `targetEntity` and a type reference such as `select.jobs`.
+Request that type with `describe_type` to see its selectable fields, and
+follow `nextOffset` as needed. Configure the application tool's maximum
+output bytes and `AiCapabilityDeliveryLimits::maximum_describe_bytes` to
+bound serialized responses. A held selection from a changed export returns
+`capability_stale` before dispatch, so discover and describe again in the
+same fixed-broker provider session.
+
+
 ## Discovery is not authority
 
 The built-in search uses bounded normalized lexical terms, optional exact

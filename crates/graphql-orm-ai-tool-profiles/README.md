@@ -186,6 +186,8 @@ cannot reach an exportable scalar within its depth and cycle bounds. The
 GraphQL relationship and operator roots remain exposed under their existing
 authorization policies. No downstream catalogue filtering is needed.
 
+Generated query catalogues can [bind a reviewed resolver export](MIGRATION.md#0430-pinned-query-resolver-catalogues).
+
 ## Install
 
 Find the package manifest in the
