@@ -10,6 +10,10 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.173.0 lists operational telemetry and live provider delta reexports
+explicitly while preserving existing import paths. See the
+[migration guide](MIGRATION.md#01720-to-01730-telemetry-and-live-delta-exports).
+
 AI 0.172.0 synchronizes the coordinator's owner-cancellation test with
 provider entry. See the [migration guide](MIGRATION.md#01720-owner-cancellation-test).
 

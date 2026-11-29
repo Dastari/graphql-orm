@@ -160,7 +160,10 @@ pub use graphql_orm_ai_tool_profiles::*;
 // Disambiguate the public helper from the crate-private ORM wrapper.
 pub use graphql_orm_ai_tool_profiles::canonical_json_hash;
 pub use inbox::*;
-pub use live_delta::*;
+pub use live_delta::{
+    AiLiveDeltaBatch, AiLiveDeltaCoalescer, AiLiveDeltaCoalescerLimits, AiLiveDeltaKind,
+    AiLiveDeltaPersistenceContext, AiLiveDeltaSink,
+};
 #[cfg(feature = "local-harness")]
 pub use local_harness::*;
 pub use orm_approvals::*;
@@ -237,7 +240,13 @@ pub use sessions::*;
 pub use skills::*;
 pub use subscription_waits::*;
 pub use subscriptions::*;
-pub use telemetry::*;
+pub use telemetry::{
+    AI_OPERATIONAL_TELEMETRY_SCHEMA_VERSION, AiOperationalTelemetry, AiOperationalTelemetryEvent,
+    AiOperationalTelemetrySink, AiProviderCallTelemetry, AiProviderTelemetryPhase,
+    AiRestorePlanTelemetry, AiRestoreReadinessTelemetry, AiRetentionTelemetry,
+    AiRunRecoveryTelemetry, AiRunTransitionTelemetry, AiTelemetryOperationId, AiTelemetryOutcome,
+    AiToolCallTelemetry, AiToolTelemetryPhase, NoopAiOperationalTelemetrySink,
+};
 pub use tool_media::*;
 pub use tool_result_preview::*;
 pub use tools::*;

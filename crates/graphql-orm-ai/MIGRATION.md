@@ -10,6 +10,11 @@ supersedes: []
 
 # Migration Guide
 
+## 0.172.0 to 0.173.0 telemetry and live delta exports
+
+**No action.** Existing telemetry and live delta imports, feature selections,
+and behavior are unchanged. No schema or data migration is needed.
+
 ## 0.172.0 owner cancellation test
 
 **No action.** The owner-cancellation test now synchronizes with the provider
