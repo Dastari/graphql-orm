@@ -76,6 +76,9 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   preserves the coalescer and persistence APIs (#506).
   [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01690-to-01700-live-provider-deltas)
 
+- **No action** — ORM/macros 0.250.0 groups SQLite closure tests into one harness
+  (#771). [Migration](../../MIGRATION.md#02500-sqlite-closure-tests)
+
 ### workspace-2026.11.28.3
 
 Commit `1438b284a3d7` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.11.28.3)

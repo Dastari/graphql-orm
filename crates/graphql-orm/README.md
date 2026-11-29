@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.250.0 groups SQLite closure SQL golden and collation tests in the
+[`sqlite_closure_contracts` harness](../../docs/development/testing.md#orm-integration-test-harnesses).
+
 Version 0.249.0 forbids unsafe code in the ORM library and narrows Clippy
 exceptions to the affected items. Two integration fixtures retain scoped
 unsafe-code exceptions.

@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.250.0 aligns with
+[ORM 0.250.0](../../MIGRATION.md#02500-sqlite-closure-tests).
+
 Version 0.249.0 inherits the workspace lint baseline and removes the
 crate-wide Clippy allowances for nested conditions and duplicate branches.
 
