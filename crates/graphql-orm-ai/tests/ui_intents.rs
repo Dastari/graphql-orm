@@ -1,3 +1,5 @@
+//! Registration and validation of UI intents.
+
 use graphql_orm_ai::{
     AiError, AiUiIntentCatalog, AiUiIntentDraft, AiUiIntentTypeDescriptor, AiUiIntentTypeId,
 };

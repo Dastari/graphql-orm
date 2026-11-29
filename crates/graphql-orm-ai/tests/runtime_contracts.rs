@@ -1,3 +1,5 @@
+//! Runtime authorization, execution, and provider coordination contracts.
+
 #![cfg(feature = "sqlite")]
 
 use std::collections::BTreeSet;

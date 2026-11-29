@@ -1,3 +1,5 @@
+//! GraphQL usage visibility and aggregation contracts.
+
 use std::sync::{Arc, Mutex};
 
 use agql_auth::{AccessTokenMetadata, AuthPrincipal, AuthUser, SessionContext};

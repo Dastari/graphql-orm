@@ -1,9 +1,9 @@
-#![cfg(feature = "sqlite")]
-
 //! Per-message structured entity references: a reference never grants
 //! access, never reveals whether an entity exists, stays bounded, and is
 //! resolved again for the current principal at every use. Only the handle is
 //! stored.
+
+#![cfg(feature = "sqlite")]
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};

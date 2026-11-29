@@ -1698,7 +1698,6 @@ pub struct OrmAiApprovalWaitReconciliationService {
 
 impl OrmAiApprovalWaitReconciliationService {
     /// Creates a fail-closed live approval-wait reconciler.
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         database: Database<AiOrmBackend>,
         run_service: OrmAiRunService,

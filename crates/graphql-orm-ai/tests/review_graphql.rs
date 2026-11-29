@@ -1,3 +1,5 @@
+//! GraphQL proposal and approval authorization and lifecycle.
+
 use async_graphql::{EmptySubscription, Schema};
 use graphql_orm_ai::{
     AiApprovalMutationRoot, AiApprovalQueryRoot, AiProposalMutationRoot, AiProposalQueryRoot,

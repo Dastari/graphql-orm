@@ -25,7 +25,6 @@ impl AiToolImageFieldBindings {
     ///
     /// # Errors
     /// Returns a configuration error for unknown, duplicate or unsafe field names.
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         reference: impl Into<String>,
         sha256: impl Into<String>,

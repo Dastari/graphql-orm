@@ -381,49 +381,53 @@ async fn concurrent_ensures_create_one_policy_and_one_audit_fact() {
     assert!(restore_audit_complete(&database).await);
 }
 
-/// Pre-provisioning (module 0.72.0) shape of `graphql_orm_ai_budget_policies`: generated
-/// ID and no provenance column.
-#[derive(
-    graphql_orm::prelude::GraphQLEntity,
-    graphql_orm::prelude::GraphQLOperations,
-    serde::Serialize,
-    serde::Deserialize,
-    Clone,
-    Debug,
-    PartialEq,
-)]
-#[graphql_entity(
-    table = "graphql_orm_ai_budget_policies",
-    plural = "LegacyGraphqlOrmAiBudgetPolicies",
-    default_sort = "updated_at DESC"
-)]
-struct LegacyBudgetPolicyRecord {
-    #[primary_key]
-    #[filterable(type = "uuid")]
-    id: graphql_orm::uuid::Uuid,
-    #[filterable(type = "string")]
-    scope_key: String,
-    #[filterable(type = "string")]
-    scope_kind: String,
-    #[filterable(type = "string")]
-    scope_id: String,
-    tenant_id: Option<String>,
-    principal_kind: Option<String>,
-    principal_subject: Option<String>,
-    interval_kind: String,
-    maximum_input_tokens: Option<i64>,
-    maximum_output_tokens: Option<i64>,
-    maximum_tool_units: Option<i64>,
-    maximum_image_units: Option<i64>,
-    maximum_cost_microunits: Option<i64>,
-    maximum_runs: Option<i64>,
-    #[filterable(type = "boolean")]
-    enabled: bool,
-    #[graphql_orm(version, default = "0")]
-    row_version: i64,
-    #[sortable]
-    updated_at: i64,
+mod fixture {
+    /// Pre-provisioning (module 0.72.0) shape of `graphql_orm_ai_budget_policies`: generated
+    /// ID and no provenance column.
+    #[derive(
+        graphql_orm::prelude::GraphQLEntity,
+        graphql_orm::prelude::GraphQLOperations,
+        serde::Serialize,
+        serde::Deserialize,
+        Clone,
+        Debug,
+        PartialEq,
+    )]
+    #[graphql_entity(
+        table = "graphql_orm_ai_budget_policies",
+        plural = "LegacyGraphqlOrmAiBudgetPolicies",
+        default_sort = "updated_at DESC"
+    )]
+    pub(super) struct LegacyBudgetPolicyRecord {
+        #[primary_key]
+        #[filterable(type = "uuid")]
+        pub(super) id: graphql_orm::uuid::Uuid,
+        #[filterable(type = "string")]
+        scope_key: String,
+        #[filterable(type = "string")]
+        scope_kind: String,
+        #[filterable(type = "string")]
+        scope_id: String,
+        tenant_id: Option<String>,
+        principal_kind: Option<String>,
+        principal_subject: Option<String>,
+        interval_kind: String,
+        maximum_input_tokens: Option<i64>,
+        maximum_output_tokens: Option<i64>,
+        maximum_tool_units: Option<i64>,
+        maximum_image_units: Option<i64>,
+        maximum_cost_microunits: Option<i64>,
+        maximum_runs: Option<i64>,
+        #[filterable(type = "boolean")]
+        enabled: bool,
+        #[graphql_orm(version, default = "0")]
+        row_version: i64,
+        #[sortable]
+        updated_at: i64,
+    }
 }
+
+use fixture::{CreateLegacyBudgetPolicyRecordInput, LegacyBudgetPolicyRecord};
 
 #[tokio::test]
 async fn existing_databases_upgrade_from_the_prior_budget_shape_and_replan_empty() {
