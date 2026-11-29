@@ -10,6 +10,12 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.42.0
+
+- Canonically encode the closed and compact schemas once per capability and
+  reuse those bytes in both fingerprints to speed up catalogue startup (#551).
+  [Migration](MIGRATION.md#0420-capability-catalogue-startup)
+
 ## Unreleased - 0.41.0
 
 - Reuse query posting lists and per-entry root admission when reranking
