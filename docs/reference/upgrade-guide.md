@@ -70,7 +70,11 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): `graphql-orm` 0.252.0; `graphql-orm-macros` 0.252.0; `graphql-orm-operation-catalog` 0.19.0; `graphql-orm-storage` 0.21.0; `graphql-orm-backup` 0.33.0; `graphql-orm-ai-tool-profiles` 0.33.0; `graphql-orm-ai` 0.172.0; `graphql-orm-router-protocol` 0.4.0; `graphql-orm-router` 0.23.0.
+Versions on main (bold where they differ from the latest release): `graphql-orm` 0.252.0; `graphql-orm-macros` 0.252.0; `graphql-orm-operation-catalog` 0.19.0; `graphql-orm-storage` 0.21.0; `graphql-orm-backup` 0.33.0; `graphql-orm-ai-tool-profiles` 0.33.0; **`graphql-orm-ai` 0.173.0**; `graphql-orm-router-protocol` 0.4.0; `graphql-orm-router` 0.23.0.
+
+- **No action** — AI 0.173.0 lists operational telemetry and live provider delta
+  reexports explicitly. Existing imports and feature selections work as before
+  (#506). [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01720-to-01730-telemetry-and-live-delta-exports)
 
 ### workspace-2026.11.29.1
 
