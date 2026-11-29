@@ -9095,6 +9095,7 @@ fn generate_graphql_operations_unfiltered(
             backend_marker: &backend_marker,
             entity_name_lit: &entity_name_lit,
             struct_name,
+            mutations_struct: &mutations_struct,
             update_client_supplied: &update_client_supplied,
             unsigned_checks: &graphql_unsigned_checks(&update_unsigned_checks),
             sql_dialect: &sql_dialect,

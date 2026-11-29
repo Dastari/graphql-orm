@@ -31,6 +31,7 @@ pub(in crate::operations) struct UpdateInput<'a> {
     pub(in crate::operations) backend_marker: &'a TokenStream,
     pub(in crate::operations) entity_name_lit: &'a str,
     pub(in crate::operations) struct_name: &'a syn::Ident,
+    pub(in crate::operations) mutations_struct: &'a syn::Ident,
     pub(in crate::operations) update_client_supplied: &'a TokenStream,
     pub(in crate::operations) unsigned_checks: &'a TokenStream,
     pub(in crate::operations) sql_dialect: &'a TokenStream,
@@ -88,6 +89,7 @@ pub(in crate::operations) fn update(
         backend_marker,
         entity_name_lit,
         struct_name,
+        mutations_struct,
         update_client_supplied,
         unsigned_checks,
         sql_dialect,
@@ -179,7 +181,30 @@ pub(in crate::operations) fn update(
     };
 
     let selected_assurance = select_assurance(quote! { &current_entity }, quote! { &input });
-    let selected_assurance_ref = select_assurance(quote! { self }, quote! { input });
+    // Emit the selector in the mutation root's lexical scope, as in the
+    // direct resolver. In particular, a host's Self::selector names that root.
+    let (assurance_impl, assurance_call) = if update_assurance.is_some() {
+        let enforce = select_assurance(quote! { current_entity }, quote! { input });
+        (
+            quote! {
+                impl #mutations_struct {
+                    fn __gom_enforce_update_assurance(
+                        ctx: &::graphql_orm::async_graphql::Context<'_>,
+                        current_entity: &#struct_name,
+                        input: &#update_input,
+                    ) -> ::graphql_orm::async_graphql::Result<()> {
+                        #[allow(unused_imports)]
+                        use ::graphql_orm::graphql::orm::{DatabaseEntity, EntityQuery, FromSqlRow, SqlValue};
+                        #enforce
+                        ::std::result::Result::Ok(())
+                    }
+                }
+            },
+            quote! { #mutations_struct::__gom_enforce_update_assurance(ctx, self, input) },
+        )
+    } else {
+        (quote! {}, quote! { ::std::result::Result::Ok(()) })
+    };
 
     // A GraphQL input object must declare at least one field, so the update
     // input and the roots that accept it exist only with a public member.
@@ -376,6 +401,7 @@ pub(in crate::operations) fn update(
     };
     let update_adapter = if generates_public_update && !dependent_deletes {
         quote! {
+            #assurance_impl
             impl ::graphql_orm::graphql::orm::GeneratedUpdate for #struct_name {
                 type Input = #update_input;
                 const __GOM_UPDATE_TABLE: &'static str = #sql_table_name;
@@ -431,8 +457,7 @@ pub(in crate::operations) fn update(
                     ctx: &::graphql_orm::async_graphql::Context<'_>,
                     input: &Self::Input,
                 ) -> ::graphql_orm::async_graphql::Result<()> {
-                    #selected_assurance_ref
-                    ::std::result::Result::Ok(())
+                    #assurance_call
                 }
 
                 async fn __gom_read_updated_row(

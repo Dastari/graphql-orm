@@ -408,11 +408,11 @@ case "${lane}" in
   migration-journal) run_migration_journal ;;
   ordinary-write)
     cargo test -p graphql-orm --locked --no-default-features --features sqlite,change-journal \
-      --test ordinary_write_pipeline --test write_pipeline_sequence -- --test-threads=1
+      --test ordinary_write_pipeline --test write_assurance_contracts --test write_pipeline_sequence -- --test-threads=1
     cargo test -p graphql-orm --locked --no-default-features --features postgres,change-journal \
-      --test ordinary_write_pipeline -- --ignored --test-threads=1
+      --test ordinary_write_pipeline --test write_assurance_contracts -- --ignored --test-threads=1
     cargo test -p graphql-orm --locked --no-default-features --features mssql \
-      --test ordinary_write_pipeline -- --ignored --test-threads=1
+      --test ordinary_write_pipeline --test write_assurance_contracts -- --ignored --test-threads=1
     ;;
   mssql) run_mssql ;;
   mssql-typed-parameters)
