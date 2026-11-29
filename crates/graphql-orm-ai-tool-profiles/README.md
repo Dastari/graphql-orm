@@ -14,6 +14,10 @@ The next breaking tool-profile release adds continuable keyset pages, compact mu
 and subscription signatures, and capability contract fingerprints.
 See the [migration guide](MIGRATION.md).
 
+AI tool profiles 0.42.0 speeds up capability catalogue startup by reusing
+canonical schema bytes for both fingerprints.
+[Migration guide](MIGRATION.md#0420-capability-catalogue-startup)
+
 AI tool profiles 0.41.0 speeds up discovery reranking after host policy
 admits only some grouped roots.
 [Migration guide](MIGRATION.md#0410-post-policy-discovery-ranking)

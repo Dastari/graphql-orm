@@ -10,6 +10,13 @@ supersedes: []
 
 # Migration Guide
 
+## 0.42.0 capability catalogue startup
+
+**No action.** Catalogue compilation encodes each schema once for both
+fingerprints. Existing execution and contract fingerprints remain compatible.
+Schema validation, exclusion diagnostics, and byte limits continue to apply.
+No data migration is needed.
+
 ## 0.41.0 post-policy discovery ranking
 
 **No action.** Discovery reranks admitted roots using the same fixed weights

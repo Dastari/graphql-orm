@@ -27,7 +27,8 @@ use crate::{
     AiApprovalRule, AiDisclosureListIdentity, AiDisclosureRule, AiDisclosureSchema,
     AiDisclosureShape, AiError, AiSharedTypePlanSchema, AiToolDescriptor, AiToolId,
     AiToolOperationKind, AiToolRisk, DataClassification, GraphqlExecutionTargetId,
-    GraphqlOperationContract, ToolMaturity, canonical_json::canonical_json_bytes,
+    GraphqlOperationContract, ToolMaturity,
+    canonical_json::{CanonicalJson, canonical_json_bytes},
     execution::ValidatedSemanticCatalog,
 };
 
@@ -4179,7 +4180,8 @@ fn compile_capability(
         }
         _ => return Err(configuration_error("unsupported semantic operation kind")),
     })?;
-    let fingerprint = sha256_json(&json!({
+    let schemas = CapabilitySchemaBytes::new(&argument_schema, &compact_argument_schema);
+    let fingerprint = schemas.fingerprint(json!({
         "version": match expected_kind {
             GraphqlOperationKind::Query => AI_GRAPHQL_QUERY_CAPABILITY_VERSION,
             GraphqlOperationKind::Mutation => AI_GRAPHQL_MUTATION_CAPABILITY_VERSION,
@@ -4191,14 +4193,12 @@ fn compile_capability(
         "schema": schema_fingerprint,
         "semantic_catalog": semantic_catalog.fingerprint,
         "operation": operation.fingerprint,
-        "argument_schema": argument_schema,
-        "compact_argument_schema": compact_argument_schema,
         "limits": limits,
     }));
     // The model-facing contract alone: the catalogue-wide schema and
     // semantic fingerprints are left out, so an edit elsewhere in the
     // catalogue does not change it.
-    let contract_fingerprint = sha256_json(&json!({
+    let contract_fingerprint = schemas.fingerprint(json!({
         "version": 1,
         "kind": "contract",
         "capability_version": match expected_kind {
@@ -4210,8 +4210,6 @@ fn compile_capability(
         "id": id.as_str(),
         "target": target_id.as_str(),
         "operation": operation.fingerprint,
-        "argument_schema": argument_schema,
-        "compact_argument_schema": compact_argument_schema,
         "limits": limits,
         // Resolved per-root inputs that change what is advertised or
         // compiled: the output route and projection, the injected root
@@ -8186,6 +8184,58 @@ fn tighten_disclosure_root(shape: &mut AiDisclosureShape, floor: DataClassificat
     rule.classification = rule.classification.max(floor);
 }
 
+struct CapabilitySchemaBytes {
+    closed: Vec<u8>,
+    compact: Vec<u8>,
+}
+
+impl CapabilitySchemaBytes {
+    fn new(closed: &Value, compact: &Value) -> Self {
+        let encode = |schema| {
+            serde_json::to_vec(&CanonicalJson(schema)).expect("plan schema always serializes")
+        };
+        Self {
+            closed: encode(closed),
+            compact: encode(compact),
+        }
+    }
+
+    fn fingerprint(&self, envelope: Value) -> String {
+        hex::encode(Sha256::digest(self.envelope_bytes(envelope)))
+    }
+
+    fn envelope_bytes(&self, mut envelope: Value) -> Vec<u8> {
+        const CLOSED: &str = "argument_schema";
+        const COMPACT: &str = "compact_argument_schema";
+        let object = envelope
+            .as_object_mut()
+            .expect("capability fingerprint envelope is an object");
+        // Reserve both keys in the sorted envelope and write the previously
+        // encoded schema values at those positions.
+        object.insert(CLOSED.into(), Value::Null);
+        object.insert(COMPACT.into(), Value::Null);
+        let mut entries = object.iter().collect::<Vec<_>>();
+        entries.sort_unstable_by_key(|(key, _)| *key);
+        let mut bytes = Vec::with_capacity(self.closed.len() + self.compact.len() + 1024);
+        bytes.push(b'{');
+        for (index, (key, value)) in entries.into_iter().enumerate() {
+            if index != 0 {
+                bytes.push(b',');
+            }
+            serde_json::to_writer(&mut bytes, key).expect("JSON key always serializes");
+            bytes.push(b':');
+            match key.as_str() {
+                CLOSED => bytes.extend_from_slice(&self.closed),
+                COMPACT => bytes.extend_from_slice(&self.compact),
+                _ => serde_json::to_writer(&mut bytes, &CanonicalJson(value))
+                    .expect("fingerprint value always serializes"),
+            }
+        }
+        bytes.push(b'}');
+        bytes
+    }
+}
+
 fn sha256_json(value: &Value) -> String {
     hex::encode(Sha256::digest(canonical_json_bytes(value)))
 }
@@ -8210,6 +8260,34 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn reused_schema_bytes_match_canonical_fingerprint_envelopes() {
+        let closed = json!({
+            "type": "object",
+            "properties": { "z": { "enum": [3, "quoted\"\n☃", null, 0.25] }, "a": false },
+        });
+        let compact = json!({
+            "type": "array",
+            "items": { "enum": ["BY_NAME", "BY_ID"] },
+        });
+        let schemas = CapabilitySchemaBytes::new(&closed, &compact);
+        for envelope in [
+            json!({ "version": 3, "semantic_catalog": "catalog", "schema": "sdl", "id": "id" }),
+            json!({
+                "version": 1, "kind": "contract", "id": "id",
+                "output": { "z": [], "a": {} }, "root_bound": null,
+            }),
+        ] {
+            let mut original = envelope.clone();
+            original["argument_schema"] = closed.clone();
+            original["compact_argument_schema"] = compact.clone();
+            assert_eq!(
+                schemas.envelope_bytes(envelope),
+                canonical_json_bytes(&original)
+            );
+        }
+    }
 
     const SDL: &str = r#"
         schema { query: Query, mutation: Mutation }

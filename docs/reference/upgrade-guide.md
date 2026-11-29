@@ -68,6 +68,8 @@ changelog to decide.
 
 ### Unreleased
 
+- **No action** (AI tool profiles 0.42.0, #551). Capability catalogue compilation reuses canonical schema bytes while preserving both fingerprints. [Migration](../../crates/graphql-orm-ai-tool-profiles/MIGRATION.md#0420-capability-catalogue-startup)
+
 - **No action** (AI tool profiles 0.41.0, #551). Post-policy discovery reranking reuses query postings and per-entry root admission. [Migration](../../crates/graphql-orm-ai-tool-profiles/MIGRATION.md#0410-post-policy-discovery-ranking)
 
 - **Action needed** (ORM/macros 0.247.0). Enable `chrono` for chrono host fields and adopt the new calendar and temporal types. [Migration](../../MIGRATION.md#opt-into-chrono-host-fields-768)
