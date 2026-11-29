@@ -1,5 +1,3 @@
-#![allow(clippy::collapsible_if, clippy::if_same_then_else)]
-
 //! Procedural macros for `graphql-orm`.
 //!
 //! Applications normally depend on `graphql-orm` and use these macros through

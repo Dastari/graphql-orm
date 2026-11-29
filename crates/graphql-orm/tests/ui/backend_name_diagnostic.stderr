@@ -1,0 +1,35 @@
+error: unsupported graphql-orm backend `sqlite3`; expected sqlite, postgres, or mssql
+ --> tests/ui/backend_name_diagnostic.rs:7:47
+  |
+7 | #[graphql_entity(table = "records", backend = "sqlite3")]
+  |                                               ^^^^^^^^^
+
+error: unsupported graphql-orm backend `sqlite3`; expected sqlite, postgres, or mssql
+  --> tests/ui/backend_name_diagnostic.rs:14:47
+   |
+14 | #[graphql_entity(table = "entries", backend = "sqlite3")]
+   |                                               ^^^^^^^^^
+
+error: unsupported graphql-orm backend `sqlite3`; expected sqlite, postgres, or mssql
+  --> tests/ui/backend_name_diagnostic.rs:21:45
+   |
+21 | #[graphql_entity(table = "items", backend = "sqlite3")]
+   |                                             ^^^^^^^^^
+
+error: unsupported graphql-orm backend `sqlite3`; expected sqlite, postgres, or mssql
+  --> tests/ui/backend_name_diagnostic.rs:27:48
+   |
+27 | #[repository_entity(table = "notes", backend = "sqlite3")]
+   |                                                ^^^^^^^^^
+
+error: unsupported graphql-orm backend `sqlite3`; expected sqlite, postgres, or mssql
+  --> tests/ui/backend_name_diagnostic.rs:36:48
+   |
+36 | #[graphql_entity(table = "messages", backend = "sqlite3")]
+   |                                                ^^^^^^^^^
+
+error: unsupported graphql-orm backend `sqlite3`; expected sqlite, postgres, or mssql
+  --> tests/ui/backend_name_diagnostic.rs:42:24
+   |
+42 | schema_roots!(backend: "sqlite3", entities: []);
+   |                        ^^^^^^^^^

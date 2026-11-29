@@ -292,10 +292,10 @@ fn rewrite(sql: &str, temporary: &str, before: &Keys, after: &Keys) -> Result<St
                 return Err(unsupported());
             }
             let columns = key(sql, &ts[begin..i])?;
-            if let Some(ref columns) = columns {
-                if columns.len() > 1 {
-                    found.insert(columns.clone());
-                }
+            if let Some(ref columns) = columns
+                && columns.len() > 1
+            {
+                found.insert(columns.clone());
             }
             let removed = columns
                 .as_ref()

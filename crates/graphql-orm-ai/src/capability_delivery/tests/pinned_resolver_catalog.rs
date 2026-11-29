@@ -6,12 +6,11 @@ use async_graphql::{
 };
 use graphql_orm_operation_catalog::{
     GRAPHQL_RESOLVER_CATALOG_FINGERPRINT_ALGORITHM, GeneratedGraphqlOperationCategory,
-    GraphqlAuthorizationRequirement,
-    GraphqlGeneratedResolverSource, GraphqlHandwrittenResolverRegistration,
-    GraphqlResolverAuthorization, GraphqlResolverCatalog, GraphqlResolverCatalogBindingV1,
-    GraphqlSemanticCollectionBound, GraphqlSemanticRelationshipCardinality,
-    GraphqlSemanticRelationshipDescriptor, GraphqlServedField, GraphqlServedObjects,
-    rfc8785_canonical_json,
+    GraphqlAuthorizationRequirement, GraphqlGeneratedResolverSource,
+    GraphqlHandwrittenResolverRegistration, GraphqlResolverAuthorization, GraphqlResolverCatalog,
+    GraphqlResolverCatalogBindingV1, GraphqlSemanticCollectionBound,
+    GraphqlSemanticRelationshipCardinality, GraphqlSemanticRelationshipDescriptor,
+    GraphqlServedField, GraphqlServedObjects, rfc8785_canonical_json,
 };
 
 use super::*;
@@ -203,12 +202,19 @@ fn reviewed_export(semantic: &GraphqlSemanticCatalog, register: bool) -> Graphql
 
 // Confirm the receiver also hides a guarded field in a valid older v1 export
 // that referenced a root. The wire algorithm is fixed by v1.
-fn legacy_guarded_export(export: &GraphqlResolverCatalog) -> (GraphqlResolverCatalogBindingV1, String) {
+fn legacy_guarded_export(
+    export: &GraphqlResolverCatalog,
+) -> (GraphqlResolverCatalogBindingV1, String) {
     let mut wire = export.extension_payload().unwrap();
-    let guarded = wire["relations"].as_array_mut().unwrap().iter_mut()
-        .find(|relation| relation["field_name"] == "guardedJobs").unwrap();
+    let guarded = wire["relations"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|relation| relation["field_name"] == "guardedJobs")
+        .unwrap();
     assert_eq!(guarded["has_field_policy"], true);
-    guarded["authorization"] = json!({"mode": "same_as_root", "kind": "query", "field_name": "jobs"});
+    guarded["authorization"] =
+        json!({"mode": "same_as_root", "kind": "query", "field_name": "jobs"});
     let mut input = wire.clone();
     input.as_object_mut().unwrap().remove("fingerprint");
     input["algorithm"] = json!(GRAPHQL_RESOLVER_CATALOG_FINGERPRINT_ALGORITHM);
@@ -455,20 +461,23 @@ async fn pinned_composed_query_is_bounded_and_rediscoverable() {
     let dispatch = |arguments| async move {
         let execution = fixture.execute(arguments).await?;
         let compiled = tools.compile_query_capability(
-            execution.capability_id(), execution.capability_fingerprint(), execution.plan().clone(),
+            execution.capability_id(),
+            execution.capability_fingerprint(),
+            execution.plan().clone(),
         )?;
         dispatches.fetch_add(1, Ordering::Relaxed);
-        Ok::<_, AiError>(schema.execute(
-            Request::new(&compiled.descriptor().document)
-                .variables(Variables::from_json(compiled.variables().clone())),
-        ).await)
+        Ok::<_, AiError>(
+            schema
+                .execute(
+                    Request::new(&compiled.descriptor().document)
+                        .variables(Variables::from_json(compiled.variables().clone())),
+                )
+                .await,
+        )
     };
     let stale = execute(initial.loaded_reference());
     *fixture.index.0.write().unwrap() = updated_index.clone();
-    assert_input_error(
-        &dispatch(stale).await.unwrap_err(),
-        AI_CAPABILITY_STALE,
-    );
+    assert_input_error(&dispatch(stale).await.unwrap_err(), AI_CAPABILITY_STALE);
     assert_input_error(
         &describe(initial_discovery["candidates"][0].clone())
             .await

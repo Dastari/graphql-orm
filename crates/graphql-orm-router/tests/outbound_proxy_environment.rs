@@ -1,11 +1,11 @@
 //! Static outbound clients ignore proxy environment variables by default.
 //!
-//! This binary holds exactly one test because it changes process-wide proxy
-//! variables before any client is built.
+//! A child process receives its proxy configuration before any client starts.
 
 use std::{
     io::{Read, Write},
     net::{SocketAddr, TcpListener, TcpStream},
+    process::Command,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -24,6 +24,8 @@ use jsonwebtoken::{
 };
 
 const RSA_PRIVATE_KEY: &str = include_str!("fixtures/test-rsa-private.pem");
+const CHILD: &str = "GRAPHQL_ORM_ROUTER_PROXY_TEST_CHILD";
+const COMPLETED: &str = "router proxy assertions completed";
 const PROXY_VARIABLES: [&str; 6] = [
     "HTTP_PROXY",
     "http_proxy",
@@ -110,23 +112,43 @@ fn jwks() -> String {
 
 #[ntex::test]
 async fn static_outbound_clients_ignore_proxy_environment_unless_opted_in() {
+    if std::env::var_os(CHILD).is_some() {
+        assert_proxy_behavior().await;
+        println!("\n{COMPLETED}");
+        return;
+    }
+
     // The "proxy" answers with a body no client accepts, so a proxied request
     // is visible both as a connection and as a failure.
     let proxy = Fixture::start("text/plain", "proxied".to_owned());
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "static_outbound_clients_ignore_proxy_environment_unless_opted_in",
+            "--nocapture",
+        ])
+        .env(CHILD, "1")
+        .envs(PROXY_VARIABLES.map(|name| (name, proxy.origin())))
+        .env_remove("NO_PROXY")
+        .env_remove("no_proxy")
+        .output()
+        .expect("run the proxy assertions in the child process");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.lines().any(|line| line == COMPLETED),
+        "proxy child exited with {}\n{stdout}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(proxy.connections(), 2);
+}
+
+async fn assert_proxy_behavior() {
     let sdl = Fixture::start(
         "application/graphql",
         "type Query { value: String }".to_owned(),
     );
     let keys = Fixture::start("application/json", jwks());
-    // SAFETY: this binary's only test sets the variables before it builds any
-    // client or starts any thread that reads the environment.
-    unsafe {
-        for name in PROXY_VARIABLES {
-            std::env::set_var(name, proxy.origin());
-        }
-        std::env::remove_var("NO_PROXY");
-        std::env::remove_var("no_proxy");
-    }
 
     let router = || {
         RouterConfig::new("127.0.0.1:0".parse().unwrap())
@@ -142,7 +164,6 @@ async fn static_outbound_clients_ignore_proxy_environment_unless_opted_in() {
         .await
         .expect("the schema client must connect directly");
     assert_eq!(sdl.connections(), 1);
-    assert_eq!(proxy.connections(), 0, "the schema client used the proxy");
 
     let authentication = || {
         JwksAuthenticationConfig::new(
@@ -159,7 +180,6 @@ async fn static_outbound_clients_ignore_proxy_environment_unless_opted_in() {
         .await
         .expect("the JWKS client must connect directly");
     assert_eq!(keys.connections(), 1);
-    assert_eq!(proxy.connections(), 0, "the JWKS client used the proxy");
 
     // The explicit opt-in restores the environment proxy for both clients.
     assert!(
@@ -169,7 +189,6 @@ async fn static_outbound_clients_ignore_proxy_environment_unless_opted_in() {
             .await
             .is_err()
     );
-    assert_eq!(proxy.connections(), 1);
     assert!(
         JwksAuthenticationProvider::new(authentication().use_environment_proxy(true))
             .unwrap()
@@ -177,7 +196,6 @@ async fn static_outbound_clients_ignore_proxy_environment_unless_opted_in() {
             .await
             .is_err()
     );
-    assert_eq!(proxy.connections(), 2);
     assert_eq!(sdl.connections(), 1);
     assert_eq!(keys.connections(), 1);
 }

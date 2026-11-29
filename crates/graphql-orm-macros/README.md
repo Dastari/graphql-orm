@@ -10,6 +10,24 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.253.0 aligns with
+[ORM 0.253.0](../../MIGRATION.md#02530-mutation-lifecycle-tests).
+
+Version 0.252.0 delegates ordinary generated single-row GraphQL deletes to
+the ORM runtime. [Migration](../../MIGRATION.md#02520-ordinary-graphql-deletes).
+
+Version 0.251.0 aligns with
+[ORM 0.251.0](../../MIGRATION.md#02510-generated-upsert-test-ordering).
+
+Version 0.250.0 aligns with
+[ORM 0.250.0](../../MIGRATION.md#02500-sqlite-closure-tests).
+
+Version 0.249.0 inherits the workspace lint baseline and removes the
+crate-wide Clippy allowances for nested conditions and duplicate branches.
+
+Version 0.248.0 reports unknown or disabled backends at the backend string.
+[Migration](../../MIGRATION.md#02480-backend-selection-diagnostics).
+
 Version 0.245.0 delegates generated transaction keyset execution to the ORM.
 [Migration](../../MIGRATION.md#02450-shared-transaction-keyset-pagination).
 
@@ -49,7 +67,7 @@ See the [migration guide](../../MIGRATION.md#10-validate-default-sorts-against-p
 
 Generated relation search documents reject statically unreadable target
 fields unless the target field explicitly opts in.
-See the [migration guide](../../MIGRATION.md#breaking-release-unreleased-ormmacros-02470).
+See the [migration guide](../../MIGRATION.md#breaking-release-unreleased-ormmacros-02540).
 
 In the next breaking ORM/macros release, `db_column` must designate one
 physical column. A literal dot requires one delimited identifier, such as

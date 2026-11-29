@@ -4161,12 +4161,14 @@ impl FinishedSchema {
             else {
                 continue;
             };
-            let root = query_roots.get(field_name.as_str()).ok_or_else(|| {
-                configuration_error("resolver relationship root is missing")
-            })?;
+            let root = query_roots
+                .get(field_name.as_str())
+                .ok_or_else(|| configuration_error("resolver relationship root is missing"))?;
             if checked_roots.insert(field_name) {
                 validate_operation_against_schema(
-                    root, self.root_query_field(field_name)?, GraphqlOperationKind::Query,
+                    root,
+                    self.root_query_field(field_name)?,
+                    GraphqlOperationKind::Query,
                 )?;
             }
             if !relation.has_field_policy && !root.has_authorization_policy {
@@ -5032,7 +5034,6 @@ fn join_selection_path(prefix: &str, field: &str) -> String {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn subscription_plan_schema(
     schema: &FinishedSchema,
     catalog: &GraphqlSemanticCatalog,
@@ -5124,7 +5125,6 @@ fn subscription_plan_schema(
     Ok((plan, condition_values))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn compact_subscription_plan_schema(
     schema: &FinishedSchema,
     catalog: &GraphqlSemanticCatalog,
@@ -5523,7 +5523,6 @@ fn is_generated_filter_self_reference(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn input_type_schema(
     schema: &FinishedSchema,
     catalog: &GraphqlSemanticCatalog,
@@ -8016,7 +8015,6 @@ fn validate_json_scalar(
         .map_err(|_| input_error("JSON scalar serialized byte budget exceeded"))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn prevalidate_input_json(
     schema: &FinishedSchema,
     catalog: &GraphqlSemanticCatalog,

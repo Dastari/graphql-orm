@@ -1,3 +1,5 @@
+//! Provider request and content protection contracts.
+
 use futures::TryStreamExt;
 use graphql_orm_ai::*;
 use serde_json::json;

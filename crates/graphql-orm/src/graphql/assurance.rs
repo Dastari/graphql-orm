@@ -1127,10 +1127,10 @@ fn mutation_root_fields(sdl: &str) -> Result<Vec<String>, AssuranceRegistryError
         .map_err(|_| AssuranceRegistryError::InvalidSchema)?;
     let mut root = None;
     for definition in &document.definitions {
-        if let TypeSystemDefinition::Schema(schema) = definition {
-            if let Some(mutation) = &schema.node.mutation {
-                root = Some(mutation.node.to_string());
-            }
+        if let TypeSystemDefinition::Schema(schema) = definition
+            && let Some(mutation) = &schema.node.mutation
+        {
+            root = Some(mutation.node.to_string());
         }
     }
     let root = root.unwrap_or_else(|| GraphqlOperationKind::Mutation.root_type().to_string());

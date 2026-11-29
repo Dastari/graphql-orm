@@ -152,12 +152,12 @@ where
         }
         let (live_schema_hash, planned) =
             plan_pending_schema_stages::<B>(self.pool(), self.schema_policy(), stages).await?;
-        if let Some(expected) = &options.expected_current_schema_hash {
-            if *expected != live_schema_hash {
-                return Err(sqlx::Error::Protocol(format!(
-                    "Schema stage baseline hash mismatch: expected {expected}, current {live_schema_hash}"
-                )));
-            }
+        if let Some(expected) = &options.expected_current_schema_hash
+            && *expected != live_schema_hash
+        {
+            return Err(sqlx::Error::Protocol(format!(
+                "Schema stage baseline hash mismatch: expected {expected}, current {live_schema_hash}"
+            )));
         }
         // Admit every pending stage before any stage SQL runs, so a later
         // refused stage cannot leave earlier stages applied.
@@ -530,12 +530,12 @@ async fn ensure_sqlite_migration_history(
         ));
     }
     for (column, _) in MIGRATION_METADATA_COLUMNS {
-        if let Some((kind, _, pk)) = columns.get(column) {
-            if !kind.eq_ignore_ascii_case("TEXT") || *pk != 0 {
-                return Err(invalid_migration_history(format!(
-                    "`{column}` metadata must be text"
-                )));
-            }
+        if let Some((kind, _, pk)) = columns.get(column)
+            && (!kind.eq_ignore_ascii_case("TEXT") || *pk != 0)
+        {
+            return Err(invalid_migration_history(format!(
+                "`{column}` metadata must be text"
+            )));
         }
     }
     let invalid_rows: i64 = sqlx::query_scalar(&format!(
@@ -740,12 +740,12 @@ async fn ensure_postgres_migration_history_table(pool: &sqlx::PgPool) -> crate::
         ));
     }
     for (column, _) in MIGRATION_METADATA_COLUMNS {
-        if let Some((kind, _)) = columns.get(column) {
-            if kind != "text" {
-                return Err(invalid_migration_history(format!(
-                    "`{column}` metadata must be text"
-                )));
-            }
+        if let Some((kind, _)) = columns.get(column)
+            && kind != "text"
+        {
+            return Err(invalid_migration_history(format!(
+                "`{column}` metadata must be text"
+            )));
         }
     }
     let invalid_versions: i64 = sqlx::query_scalar(&format!(

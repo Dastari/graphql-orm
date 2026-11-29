@@ -1,3 +1,5 @@
+//! Deployment rule resolution and precedence.
+
 #![cfg(any(feature = "sqlite", feature = "postgres"))]
 
 use std::sync::Arc;

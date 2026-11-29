@@ -1,3 +1,5 @@
+//! ORM-backed inbox updates and visibility.
+
 #![cfg(feature = "sqlite")]
 
 use std::sync::Arc;

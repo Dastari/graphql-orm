@@ -1,7 +1,7 @@
 #![cfg(all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))))]
 //! SQLite closures preserve the original verdict for collations, affinity
 //! and fan-out with collation-equal pointers.
-#[path = "support/closure_legacy.rs"]
+#[path = "../support/closure_legacy.rs"]
 mod closure_legacy;
 
 use graphql_orm::prelude::*;

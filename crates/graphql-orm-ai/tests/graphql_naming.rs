@@ -1,3 +1,5 @@
+//! GraphQL name and schema contracts for the selected build convention.
+
 use async_graphql::{EmptyMutation, EmptySubscription, Schema};
 use async_graphql_parser::types::{TypeKind, TypeSystemDefinition};
 use graphql_orm::graphql::orm::GraphqlRootFieldNames;

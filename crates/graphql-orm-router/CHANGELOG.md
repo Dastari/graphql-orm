@@ -10,6 +10,12 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.23.0
+
+- Forbid unsafe code in every router Cargo target. Run the outbound proxy
+  assertions in a child process configured with proxy variables at launch
+  (#510).
+
 ## Unreleased - 0.22.0
 
 - Check public API documentation in the library and retain its unsafe Rust

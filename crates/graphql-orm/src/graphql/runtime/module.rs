@@ -968,8 +968,8 @@ impl<B: RuntimeReadBackend> RuntimeGraphqlComposer<B> {
                 .live_source
                 .as_ref()
                 .ok_or_else(|| RuntimeGraphqlError::new("subscription_source_missing"))?;
-            if let super::RuntimeLiveProfile::ApplicationPolicy { match_profile } = source.1 {
-                if !matches!(
+            if let super::RuntimeLiveProfile::ApplicationPolicy { match_profile } = source.1
+                && !matches!(
                     (B::DIALECT, match_profile),
                     (
                         DatabaseBackend::Sqlite,
@@ -978,11 +978,9 @@ impl<B: RuntimeReadBackend> RuntimeGraphqlComposer<B> {
                         DatabaseBackend::Postgres,
                         RuntimeMatchProfile::PostgresCUtf8
                     )
-                ) {
-                    return Err(
-                        RuntimeGraphqlError::new("unsupported_deleted_image_profile").into(),
-                    );
-                }
+                )
+            {
+                return Err(RuntimeGraphqlError::new("unsupported_deleted_image_profile").into());
             }
             if source.1 == super::RuntimeLiveProfile::NativeRls
                 && live_collections.iter().any(|c| {

@@ -10,13 +10,14 @@ supersedes: []
 
 # Changelog
 
-## Unreleased - 0.179.0 (breaking release)
+## Unreleased - 0.180.0 (breaking release)
 
 - Generated read targets can opt in to a separately pinned v1 resolver
   catalogue. Discovery exposes only eligible relationships and expands
   their target types in bounded pages (#934).
   [Migration](MIGRATION.md#pin-a-reviewed-ai-query-resolver-export-934)
 
+## Unreleased - 0.179.0 (breaking release)
 
 - Discovery presizes policy batches and processes contiguous ranked slices,
   reducing temporary allocations before applying the result limit (#551).
@@ -269,6 +270,30 @@ supersedes: []
   triggers a forced tree kill, and attempted writes retire their request IDs.
   The protocol actor still allowlists lifecycle metadata in thread and turn
   snapshots and user-message echoes. No data migration is needed.
+
+## Unreleased - 0.173.0
+
+- List operational telemetry and live provider delta reexports explicitly at
+  the crate root. Existing imports and behavior are unchanged (#506).
+  [Migration](MIGRATION.md#01720-to-01730-telemetry-and-live-delta-exports)
+
+## Unreleased - 0.172.0
+
+- Wait for provider entry before requesting owner cancellation in the
+  coordinator test, then verify that cancellation drops the active provider
+  future (#545). [Migration](MIGRATION.md#01720-owner-cancellation-test)
+
+## Unreleased - 0.171.0
+
+- Inherit the workspace Rust and Clippy lints across all AI targets and remove
+  redundant argument-count suppressions (#510).
+
+## Unreleased - 0.170.0
+
+- Separate live provider delta batching from the types and persistence
+  contracts in `live_delta`. Move the five batching tests out of production
+  source files (#506).
+  [Migration](MIGRATION.md#01690-to-01700-live-provider-deltas)
 
 ## Unreleased - 0.169.0
 

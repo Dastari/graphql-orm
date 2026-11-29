@@ -884,12 +884,12 @@ fn classify_propagation_value_type(ty: &syn::Type) -> Option<(PropagationValueKi
                 let segment = type_path.path.segments.last()?;
                 let name = segment.ident.to_string();
                 if name == "Option" {
-                    if let syn::PathArguments::AngleBracketed(args) = &segment.arguments {
-                        if let Some(syn::GenericArgument::Type(inner)) = args.args.first() {
-                            current = inner;
-                            is_option = true;
-                            continue;
-                        }
+                    if let syn::PathArguments::AngleBracketed(args) = &segment.arguments
+                        && let Some(syn::GenericArgument::Type(inner)) = args.args.first()
+                    {
+                        current = inner;
+                        is_option = true;
+                        continue;
                     }
                     return None;
                 }
@@ -2010,7 +2010,7 @@ fn generate_graphql_operations_unfiltered(
         _ => quote! {},
     };
     let backend = resolve_backend(
-        entity_meta.backend.as_deref(),
+        entity_meta.backend.as_ref(),
         struct_name.span(),
         "graphql_entity",
     )?;
@@ -2609,14 +2609,13 @@ fn generate_graphql_operations_unfiltered(
             }
         }
     };
-    if let Some((_, ty, _)) = &version_field {
-        if !matches!(ty, syn::Type::Path(path) if path.path.segments.last().is_some_and(|segment| segment.ident == "i64"))
-        {
-            return Err(syn::Error::new_spanned(
-                ty,
-                "#[graphql_orm(version)] currently requires an i64 field",
-            ));
-        }
+    if let Some((_, ty, _)) = &version_field
+        && !matches!(ty, syn::Type::Path(path) if path.path.segments.last().is_some_and(|segment| segment.ident == "i64"))
+    {
+        return Err(syn::Error::new_spanned(
+            ty,
+            "#[graphql_orm(version)] currently requires an i64 field",
+        ));
     }
     let keyset_parts: Option<Vec<queries::KeysetPart>> = if let Some(config) =
         entity_meta.keyset.as_deref()
@@ -3896,24 +3895,7 @@ fn generate_graphql_operations_unfiltered(
 
             // Generate bind value push based on field type
             // We push to bind_values vector to avoid lifetime issues with ::graphql_orm::sqlx::query
-            if meta.decimal.is_some() || meta.mssql_type.is_some() {
-                insert_binds_graphql.push(push_create_input_sql_value_tokens(
-                    backend,
-                    struct_name,
-                    quote! { input.#field_name.clone() },
-                    field_type,
-                    &meta,
-                    quote! { ::graphql_orm::async_graphql::Error },
-                ));
-                insert_binds_repo.push(push_create_input_sql_value_tokens(
-                    backend,
-                    struct_name,
-                    quote! { input.#field_name.clone() },
-                    field_type,
-                    &meta,
-                    quote! { ::graphql_orm::sqlx::Error },
-                ));
-            } else if meta.spatial.is_some() {
+            if meta.decimal.is_some() || meta.mssql_type.is_some() || meta.spatial.is_some() {
                 insert_binds_graphql.push(push_create_input_sql_value_tokens(
                     backend,
                     struct_name,
@@ -4763,13 +4745,11 @@ fn generate_graphql_operations_unfiltered(
     let repository_updated_at = implicit_updated_at(quote! { Self });
     let graphql_updated_at = implicit_updated_at(quote! { #struct_name });
 
-    if upsert_config.is_some() {
-        if upsert_update_columns.is_empty() && !has_updated_at_column {
-            return Err(syn::Error::new(
-                struct_name.span(),
-                "graphql_entity upsert requires at least one updatable field or an updated_at column",
-            ));
-        }
+    if upsert_config.is_some() && upsert_update_columns.is_empty() && !has_updated_at_column {
+        return Err(syn::Error::new(
+            struct_name.span(),
+            "graphql_entity upsert requires at least one updatable field or an updated_at column",
+        ));
     }
 
     // Build INSERT SQL template
@@ -9178,28 +9158,33 @@ fn generate_graphql_operations_unfiltered(
             pub entity: ::std::option::Option<#struct_name>,
         }
     });
-    let delete_graphql_method = mutations::delete::single(mutations::delete::SingleInput {
-        dependent_deletes: entity_meta.dependent_deletes,
-        delete_operation_description: &delete_operation_description,
-        delete_mutation_name: &delete_mutation_name,
-        delete_requires_scopes: &delete_requires_scopes,
-        authenticated_directive: &authenticated_directive,
-        id_arg_name: &id_arg_name,
-        id_arg_description: &id_arg_description,
-        pk_type: &pk_type,
-        expected_version_param: &expected_version_param,
-        result_type: &result_type,
-        expected_version_binding: &expected_version_binding,
-        reject_unplanned_delete_effects: &reject_unplanned_delete_effects,
-        delete_scope_arguments: &delete_scope_arguments,
-        backend_marker: &backend_marker,
-        struct_name,
-        sql_dialect: &sql_dialect,
-        pk_bind_value: &pk_bind_value,
-        pk_id_for_entity: &pk_id_for_entity,
-        sql_table_name: &sql_table_name,
-        notify_on_deleted: &notify_on_deleted,
-    });
+    let (delete_graphql_method, delete_adapter) =
+        mutations::delete::single(mutations::delete::SingleInput {
+            dependent_deletes: entity_meta.dependent_deletes,
+            delete_operation_description: &delete_operation_description,
+            delete_mutation_name: &delete_mutation_name,
+            delete_requires_scopes: &delete_requires_scopes,
+            authenticated_directive: &authenticated_directive,
+            id_arg_name: &id_arg_name,
+            id_arg_description: &id_arg_description,
+            pk_type: &pk_type,
+            expected_version_param: &expected_version_param,
+            result_type: &result_type,
+            expected_version_binding: &expected_version_binding,
+            delete_scope_arguments: &delete_scope_arguments,
+            backend_marker: &backend_marker,
+            struct_name,
+            sql_dialect: &sql_dialect,
+            pk_bind_value: &pk_bind_value,
+            pk_id_for_entity: &pk_id_for_entity,
+            sql_table_name: &sql_table_name,
+            notify_on_deleted: &notify_on_deleted,
+        });
+    let delete_adapter = if disabled_mutation_fields.contains(&delete_mutation_name.as_str()) {
+        quote! {}
+    } else {
+        delete_adapter
+    };
     let delete_many_graphql_method = mutations::delete::bulk(mutations::delete::BulkInput {
         delete_many_operation_description: &delete_many_operation_description,
         delete_many_mutation_name: &delete_many_mutation_name,
@@ -9361,6 +9346,8 @@ fn generate_graphql_operations_unfiltered(
         omitted_mutation_root
     } else {
         quote! {
+        #delete_adapter
+
         /// Generated mutations for this entity
         #[derive(Default)]
         pub struct #mutations_struct;

@@ -56,6 +56,17 @@ the wait answers the provider's broker call.
 [Generated subscriptions through the broker](docs/capability-discovery-and-execution.md#generated-subscriptions-through-the-fixed-broker) ·
 [migration](MIGRATION.md#generated-subscriptions-through-the-capability-broker-551)
 
+AI 0.173.0 lists operational telemetry and live provider delta reexports
+explicitly while preserving existing import paths. See the
+[migration guide](MIGRATION.md#01720-to-01730-telemetry-and-live-delta-exports).
+
+AI 0.172.0 synchronizes the coordinator's owner-cancellation test with
+provider entry. See the [migration guide](MIGRATION.md#01720-owner-cancellation-test).
+
+AI 0.170.0 reorganizes live provider delta batching while preserving the
+coalescer and persistence APIs. See the
+[migration guide](MIGRATION.md#01690-to-01700-live-provider-deltas).
+
 AI 0.169.0 reorganizes the operational telemetry implementation and preserves
 the existing exporter API. See the
 [migration guide](MIGRATION.md#01680-to-01690-operational-telemetry).
@@ -439,6 +450,8 @@ Find the package manifest in the
 [workspace package inventory](../../docs/reference/workspace-packages.md)
 and the released version and source revision in the
 [workspace release manifest](../../docs/operations/release/process.md#release-identities).
+
+This package inherits the [workspace lint policy](../../docs/development/testing.md#workspace-lint-coverage).
 
 This active pre-release is Git-only. Pin one reviewed full monorepo revision
 for AI, ORM, storage, backup, and tool-profile packages:

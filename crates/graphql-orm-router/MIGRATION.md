@@ -10,6 +10,11 @@ supersedes: []
 
 # graphql-orm-router migration guide
 
+## 0.22.0 to 0.23.0 workspace lints
+
+**No action.** The router's unsafe-code policy applies across its repository
+build targets. The outbound proxy test receives its configuration at launch.
+
 ## 0.21.0 to 0.22.0
 
 **No action.** Build-time lints and API documentation require no host changes.

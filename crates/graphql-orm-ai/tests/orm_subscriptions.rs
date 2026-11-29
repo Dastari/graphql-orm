@@ -1,3 +1,5 @@
+//! ORM-backed subscription authorization and delivery.
+
 #![cfg(feature = "sqlite")]
 
 use std::sync::Arc;

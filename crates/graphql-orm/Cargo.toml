@@ -1,13 +1,24 @@
 [package]
 rust-version = "1.97.1"
 name = "graphql-orm"
-version = "0.247.0"
+version = "0.254.0"
 edition = "2024"
 description = "Runtime support crate for graphql-orm-macros"
 license = "MIT"
 repository = "https://github.com/Dastari/graphql-orm"
 documentation = "https://github.com/Dastari/graphql-orm/tree/main/crates/graphql-orm/README.md"
 publish = false
+
+# The allocator and SQLite limit integration tests require unsafe code.
+# Cargo applies workspace lints to all targets, so keep their exceptions
+# local and forbid unsafe code in the library and build script.
+# Enabling missing_docs for the ORM is tracked separately in #545.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
 
 [package.metadata.distribution]
 method = "git-full-revision"
@@ -67,7 +78,7 @@ futures = "0.3"
 geo = { version = "0.33", optional = true, default-features = false }
 geo-types = { version = "0.7", optional = true }
 geojson = { version = "1", optional = true, default-features = true }
-graphql-orm-macros = { path = "../graphql-orm-macros", version = "0.247.0", default-features = false }
+graphql-orm-macros = { path = "../graphql-orm-macros", version = "0.254.0", default-features = false }
 graphql-orm-operation-catalog = { workspace = true }
 rust_decimal = { workspace = true }
 serde = { version = "1", features = ["derive"] }

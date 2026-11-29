@@ -4,9 +4,6 @@
 //! GraphQL schema without selecting an AI persistence backend. Discovery and
 //! manifest publication never grant resolver or provider authority.
 
-#![forbid(unsafe_code)]
-#![warn(missing_docs)]
-
 mod canonical_json;
 mod capability_index;
 mod capability_signature;

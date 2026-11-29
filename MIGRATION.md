@@ -10,7 +10,7 @@ supersedes: []
 
 # Migration Guide
 
-## Breaking release (unreleased, ORM/macros 0.247.0)
+## Breaking release (unreleased, ORM/macros 0.254.0)
 
 ### Pin a reviewed AI query resolver export (#934)
 
@@ -22,7 +22,7 @@ its current session. No data migration is needed.
 [AI setup](crates/graphql-orm-ai/docs/capability-discovery-and-execution.md#pin-a-reviewed-query-resolver-catalogue)
 
 
-Upgrade ORM and macros together to 0.247.0.
+Upgrade ORM and macros together to 0.254.0.
 
 ### Opt into chrono host fields (#768)
 
@@ -239,6 +239,42 @@ that does not reach a loaded reference's family gets `selection_stale`.
 This completes the #551 broker scope. See the
 [AI migration guide](crates/graphql-orm-ai/MIGRATION.md#generated-subscriptions-through-the-capability-broker-551).
 No schema or data migration is needed.
+
+## 0.253.0: Mutation lifecycle tests
+
+**No action.** Upgrade ORM and macros together. Repository contributors can
+run the grouped SQLite tests with
+`cargo test -p graphql-orm --test mutation_lifecycle_contracts`.
+[Testing guide](docs/development/testing.md#orm-integration-test-harnesses)
+
+## 0.252.0: Ordinary GraphQL deletes
+
+**No action.** Upgrade ORM and macros together. Ordinary generated single-row
+GraphQL deletes retain their schema, authorization, and hook behavior.
+
+## 0.251.0: Generated upsert test ordering
+
+**No action.** Upgrade ORM and macros together. The generated-upsert test uses
+the existing post-commit event receipts. No schema or data migration is needed.
+
+## 0.250.0: SQLite closure tests
+
+**No action.** Upgrade ORM and macros together. Repository contributors can
+run the grouped tests with `cargo test -p graphql-orm --test sqlite_closure_contracts`.
+[Testing guide](docs/development/testing.md#orm-integration-test-harnesses)
+
+## 0.249.0: Workspace lints (operation catalogue 0.19.0)
+
+**No action.** Upgrade ORM and macros together. The lint changes apply to
+workspace packages. Existing backend features, generated APIs, and resolver
+catalogue fingerprints remain compatible.
+
+## 0.248.0: Backend selection diagnostics
+
+**No action.** Upgrade ORM and macros together. Errors for unknown or disabled
+backends point to the explicit backend string in entity declarations and
+`schema_roots!`. Existing backend names, aliases and feature selection keep
+their current behavior.
 
 ## 0.246.0: SQLite Federation subgraph tests
 

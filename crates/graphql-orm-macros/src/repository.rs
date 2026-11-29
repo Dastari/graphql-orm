@@ -41,7 +41,7 @@ pub(crate) fn ensure_repository_declaration(input: &DeriveInput) -> syn::Result<
         ));
     }
     let backend = resolve_backend(
-        metadata.backend.as_deref(),
+        metadata.backend.as_ref(),
         input.ident.span(),
         "repository_entity",
     )?;
@@ -120,18 +120,18 @@ struct RepositorySensitiveEventRedactor<'a> {
 
 impl VisitMut for RepositorySensitiveEventRedactor<'_> {
     fn visit_item_struct_mut(&mut self, item: &mut ItemStruct) {
-        if item.ident == self.changed_event {
-            if let Fields::Named(fields) = &mut item.fields {
-                fields.named = std::mem::take(&mut fields.named)
-                    .into_iter()
-                    .filter(|field| {
-                        field.ident.as_ref().is_none_or(|ident| {
-                            ident != "entity"
-                                && (!self.redact_identity || (ident != "id" && ident != "key"))
-                        })
+        if item.ident == self.changed_event
+            && let Fields::Named(fields) = &mut item.fields
+        {
+            fields.named = std::mem::take(&mut fields.named)
+                .into_iter()
+                .filter(|field| {
+                    field.ident.as_ref().is_none_or(|ident| {
+                        ident != "entity"
+                            && (!self.redact_identity || (ident != "id" && ident != "key"))
                     })
-                    .collect();
-            }
+                })
+                .collect();
         }
         visit_mut::visit_item_struct_mut(self, item);
     }
@@ -202,7 +202,7 @@ fn repository_write_authorizers(
 ) -> syn::Result<(Option<syn::ImplItem>, Option<syn::ImplItem>)> {
     let metadata = parse_entity_metadata(&input.attrs)?;
     let backend = resolve_backend(
-        metadata.backend.as_deref(),
+        metadata.backend.as_ref(),
         input.ident.span(),
         "repository_entity",
     )?;
@@ -368,7 +368,7 @@ pub(crate) fn strip_operations_graphql_surface(
     let changed_event_name = format!("{entity_name}ChangedEvent");
     let sensitive = sensitive_fields(input)?;
     let backend = resolve_backend(
-        metadata.backend.as_deref(),
+        metadata.backend.as_ref(),
         input.ident.span(),
         "repository_entity",
     )?;
@@ -559,8 +559,6 @@ fn sanitize_plain_struct(item: &mut ItemStruct, default: bool, manual_debug: boo
         } else {
             parse_quote!(#[derive(Clone, Debug, Default)])
         }
-    } else if manual_debug {
-        parse_quote!(#[derive(Clone)])
     } else {
         parse_quote!(#[derive(Clone)])
     });

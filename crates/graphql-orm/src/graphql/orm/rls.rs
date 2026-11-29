@@ -1089,7 +1089,7 @@ fn sorted_entities(target: &RlsSchemaModel) -> Vec<&RlsEntityMetadata> {
 
 fn sorted_policies(entity: &RlsEntityMetadata) -> Vec<&RlsOperationPolicy> {
     let mut policies = entity.policies.iter().collect::<Vec<_>>();
-    policies.sort_by(|left, right| left.operation.cmp(&right.operation));
+    policies.sort_by_key(|left| left.operation);
     policies
 }
 

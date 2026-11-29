@@ -1,3 +1,5 @@
+//! Attachment metadata and storage lifecycle through the ORM.
+
 #![cfg(feature = "sqlite")]
 
 use std::collections::BTreeMap;
