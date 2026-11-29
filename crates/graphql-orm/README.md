@@ -13,6 +13,9 @@ supersedes: []
 Version 0.254.0 reports invalid upsert conflict targets at the `upsert` string.
 [Migration](../../MIGRATION.md#02540-upsert-conflict-target-diagnostics).
 
+Version 0.253.0 groups mutation lifecycle tests in the
+[`mutation_lifecycle_contracts` harness](../../docs/development/testing.md#orm-integration-test-harnesses).
+
 Version 0.252.0 runs ordinary generated single-row GraphQL deletes through a
 shared runtime pipeline that preserves authorization, hook, and commit order.
 [Migration](../../MIGRATION.md#02520-ordinary-graphql-deletes).

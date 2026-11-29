@@ -238,6 +238,7 @@ the lane.
 | `mssql_owned_connections` | `mssql_notifications`, `mssql_tls`, `mssql_transport` |
 | `mssql_owned_queries` | `mssql_correctness`, `mssql_integration` |
 | `mssql_owned_writes` | `mssql_restore_marker`, `mssql_trigger_writes`, `mssql_writes` |
+| `mutation_lifecycle_contracts` | `lifecycle_cleanup_and_deferred`, `lifecycle_hooks`, `lifecycle_related_writes` |
 | `package_boundaries` | `backend_dependency_isolation`, `main_api_compatibility`, `storage_boundary` |
 | `postgres_key_contracts` | `binary_keys`, `portable_primitives_postgres` |
 | `postgres_owned_contracts` | `authorized_pagination_postgres`, `postgres_constraint_index_idempotency` |

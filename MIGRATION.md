@@ -16,6 +16,13 @@ supersedes: []
 point to the `upsert` string. Existing declarations generate the same SQL,
 GraphQL schema and catalogue fingerprints. No data migration is needed.
 
+## 0.253.0: Mutation lifecycle tests
+
+**No action.** Upgrade ORM and macros together. Repository contributors can
+run the grouped SQLite tests with
+`cargo test -p graphql-orm --test mutation_lifecycle_contracts`.
+[Testing guide](docs/development/testing.md#orm-integration-test-harnesses)
+
 ## 0.252.0: Ordinary GraphQL deletes
 
 **No action.** Upgrade ORM and macros together. Ordinary generated single-row

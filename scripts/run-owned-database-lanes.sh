@@ -162,9 +162,7 @@ run_postgres_legacy() {
     --test graphql_case_features \
     --test graphql_naming \
     --test json_fields \
-    --test lifecycle_cleanup_and_deferred \
-    --test lifecycle_hooks \
-    --test lifecycle_related_writes \
+    --test mutation_lifecycle_contracts \
     --test empty_filter_semantics --test keyed_changed_subscriptions \
     --test write_assurance_contracts \
     --test mutation_context_reads \
