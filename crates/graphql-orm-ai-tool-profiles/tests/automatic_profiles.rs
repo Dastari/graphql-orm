@@ -1,3 +1,5 @@
+//! Compilation and execution contracts for automatic mutation profiles.
+
 use graphql_orm_ai_tool_profiles::{
     AiApprovalRule, AiDisclosureRule, AiDisclosureSchema, AiDisclosureShape, AiGraphqlArgumentPlan,
     AiGraphqlArgumentValue, AiGraphqlProfileInput, AiGraphqlSelection, AiGraphqlToolManifest,

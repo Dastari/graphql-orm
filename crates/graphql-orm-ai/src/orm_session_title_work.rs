@@ -138,7 +138,6 @@ pub struct OrmAiSessionTitleWorkService {
 
 impl OrmAiSessionTitleWorkService {
     /// Creates a provider-neutral durable title-work service.
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         database: Database<AiOrmBackend>,
         access_policy: Arc<dyn AiAccessPolicy>,

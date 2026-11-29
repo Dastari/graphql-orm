@@ -80,6 +80,16 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   the generated-upsert test (#545).
   [Migration](../../MIGRATION.md#02510-generated-upsert-test-ordering)
 
+- **No action** — AI 0.171.0 and AI tool profiles 0.33.0 inherit the workspace
+  lints across their targets (#510).
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01700-to-01710-workspace-lints) ·
+  [Tool profiles migration](../../crates/graphql-orm-ai-tool-profiles/MIGRATION.md#0330-workspace-lints)
+
+- **No action** — Router 0.23.0 and storage 0.21.0 apply unsafe-code lints
+  across their build targets (#510).
+  [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0220-to-0230-workspace-lints) ·
+  [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0200-to-0210-workspace-lints)
+
 - **No action** — AI 0.170.0 reorganizes live provider delta batching and
   preserves the coalescer and persistence APIs (#506).
   [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01690-to-01700-live-provider-deltas)

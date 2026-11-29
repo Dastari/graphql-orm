@@ -10,6 +10,11 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.33.0
+
+- Inherit the workspace Rust and Clippy lints across all tool-profile targets
+  and remove redundant argument-count suppressions (#510).
+
 ## Unreleased - 0.32.0
 
 - **No action (graphql-orm #908).** An argument declared `@transientInput` in

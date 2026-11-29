@@ -1,3 +1,5 @@
+//! GraphQL rule authorization and lifecycle.
+
 use async_graphql::{EmptySubscription, Schema};
 use graphql_orm_ai::{AiRuleMutationRoot, AiRuleQueryRoot};
 

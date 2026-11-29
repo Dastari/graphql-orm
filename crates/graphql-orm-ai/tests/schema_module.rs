@@ -1,3 +1,5 @@
+//! AI schema module ownership and migration contracts.
+
 use graphql_orm::graphql::orm::{ColumnBackupPolicy, SchemaModuleCatalog};
 use graphql_orm_ai::{AI_SCHEMA_MODULE_VERSION, AI_TABLE_NAMESPACE, AiSchemaModule};
 

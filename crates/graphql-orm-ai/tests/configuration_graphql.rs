@@ -1,3 +1,5 @@
+//! GraphQL configuration authorization and runtime settings.
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 

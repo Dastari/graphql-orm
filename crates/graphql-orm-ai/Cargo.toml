@@ -13,6 +13,9 @@ keywords = ["ai", "graphql", "agents", "orm", "async-graphql"]
 categories = ["web-programming", "api-bindings"]
 publish = false
 
+[lints]
+workspace = true
+
 [features]
 default = ["sqlite"]
 sqlite = [

@@ -568,7 +568,6 @@ impl AiProviderCallPlan {
     /// pre-populated continuation/tool-result input, and
     /// [`AiError::Forbidden`] unless every tool definition exactly matches an
     /// enabled read-only descriptor with no per-call approval requirement.
-    #[allow(clippy::too_many_arguments)]
     pub fn new_with_tools(
         provider_kind: ProviderKind,
         request: ModelRequest,
@@ -611,7 +610,6 @@ impl AiProviderCallPlan {
     ///
     /// Returns a safe error unless every definition is an exact registered
     /// generated query admitted by the target policy.
-    #[allow(clippy::too_many_arguments)]
     pub fn new_with_generated_queries(
         provider_kind: ProviderKind,
         request: ModelRequest,
@@ -826,7 +824,6 @@ impl AiProviderCallPlan {
     /// pre-populated continuation/tool-result input, and
     /// [`AiError::Forbidden`] unless every definition exactly matches an
     /// enabled safe read or supervised one-shot mutation descriptor.
-    #[allow(clippy::too_many_arguments)]
     pub fn new_with_supervised_tools(
         provider_kind: ProviderKind,
         request: ModelRequest,
@@ -865,7 +862,6 @@ impl AiProviderCallPlan {
     ///
     /// Returns a safe error for malformed initial input, target-policy denial,
     /// a prohibited mutation, or a stale capability definition.
-    #[allow(clippy::too_many_arguments)]
     pub fn new_with_classified_mutations(
         provider_kind: ProviderKind,
         request: ModelRequest,
@@ -3987,7 +3983,6 @@ impl AiProviderCallExecutor {
     }
 
     /// Executes through one exact durable provider-session binding.
-    #[allow(clippy::too_many_arguments)]
     pub async fn execute_with_provider_session(
         &self,
         lease_state: Arc<Mutex<AiRunLease>>,
@@ -4016,7 +4011,6 @@ impl AiProviderCallExecutor {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn prepare_retained_provider_turn(
         &self,
         lease_state: Arc<Mutex<AiRunLease>>,

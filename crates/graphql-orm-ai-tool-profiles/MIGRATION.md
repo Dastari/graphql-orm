@@ -10,6 +10,11 @@ supersedes: []
 
 # Migration Guide
 
+## 0.33.0 workspace lints
+
+**No action.** Workspace lint inheritance applies during repository builds.
+No schema or data migration is needed.
+
 ## 0.32.0 transient mutation arguments
 
 **No action.** Profile compilation, schema-aware manifest validation and typed

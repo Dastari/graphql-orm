@@ -15,7 +15,6 @@ pub(super) struct CompletedNativeProof {
 }
 
 impl OrmAiCoordinatorCheckpointService {
-    #[allow(clippy::too_many_arguments)]
     pub(super) async fn validate_completed_native_turn(
         &self,
         lease: &AiRunLease,

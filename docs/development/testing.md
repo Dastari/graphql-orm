@@ -72,17 +72,39 @@ cargo tree --duplicates --workspace --locked
 
 ### Workspace lint coverage
 
-The derive macros and operation catalogue inherit the workspace lints. The
-ORM library and build script forbid unsafe code. The ORM package denies it
-with item-level expectations for the SQLite connection-limit and allocation
-tracking integration tests. Cargo applies package lints to every target,
-including those fixtures. The row-binding diagnostic test enables internal
-logging in a child process before starting its Tokio runtime.
+The derive macros, operation catalogue, AI runtime, AI tool profiles, backup,
+and router protocol inherit the workspace lints. Cargo applies package lints
+to libraries, build scripts, examples, and integration tests. Give test and
+example crates a short description before any crate-level `cfg`, so the
+description stays available when the target is disabled.
+Keep fixture entities in private modules when their derives emit public helpers
+that are internal to the test or example.
+The AI persistence and provider-session modules retain their documentation
+exceptions for generated helpers used internally.
 
-Track remaining workspace adopters in [#510], and coverage of missing ORM
-public API documentation and remaining test hygiene in [#545].
+The ORM, router, and storage use local lint tables. Each table applies its
+unsafe-code lint to all Cargo targets, including binaries, examples, build
+scripts, and tests.
 
-[#510]: https://github.com/Dastari/graphql-orm/issues/510
+- The ORM library and build script forbid unsafe code. The package denies it
+  with item-level expectations for the SQLite connection-limit and allocation
+  tracking tests. The row-binding diagnostic test enables internal logging in
+  a child process before starting its Tokio runtime.
+- The router package forbids unsafe code and registers its fuzzing
+  configuration. The outbound proxy test passes the proxy variables to a
+  child process before it starts.
+- The storage package denies unsafe code and its library forbids it outside
+  Windows local builds. The atomic no-replace rename has an item-level
+  expectation on Windows.
+
+Use the narrowest scope when a Clippy exception preserves a public signature,
+requires a particular fixture shape, or reflects intentional generated code.
+The wrapper generator keeps the lint attributes used by the
+`async_graphql::SimpleObject` derive on the impls it replaces.
+
+Track coverage of missing ORM public API documentation and remaining test
+hygiene in [#545].
+
 [#545]: https://github.com/Dastari/graphql-orm/issues/545
 
 ## GraphQL naming lanes

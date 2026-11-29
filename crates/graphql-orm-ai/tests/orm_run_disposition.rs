@@ -1,5 +1,6 @@
-#![cfg(feature = "sqlite")]
 //! Owner-authorized retry and acknowledgement of failed runs.
+
+#![cfg(feature = "sqlite")]
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

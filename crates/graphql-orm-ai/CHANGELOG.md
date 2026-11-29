@@ -16,6 +16,11 @@ supersedes: []
   coordinator test, then verify that cancellation drops the active provider
   future (#545). [Migration](MIGRATION.md#01720-owner-cancellation-test)
 
+## Unreleased - 0.171.0
+
+- Inherit the workspace Rust and Clippy lints across all AI targets and remove
+  redundant argument-count suppressions (#510).
+
 ## Unreleased - 0.170.0
 
 - Separate live provider delta batching from the types and persistence
