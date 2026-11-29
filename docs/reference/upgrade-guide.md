@@ -72,6 +72,14 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.249.0; `graphql-orm-macros` 0.249.0; `graphql-orm-operation-catalog` 0.19.0; `graphql-orm-storage` 0.20.0; `graphql-orm-backup` 0.33.0; `graphql-orm-ai-tool-profiles` 0.32.0; **`graphql-orm-ai` 0.170.0**; `graphql-orm-router-protocol` 0.4.0; `graphql-orm-router` 0.22.0.
 
+- **No action** — AI 0.172.0 synchronizes the owner-cancellation test with
+  provider entry (#545).
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01720-owner-cancellation-test)
+
+- **No action** — ORM/macros 0.251.0 uses post-commit event receipt to order
+  the generated-upsert test (#545).
+  [Migration](../../MIGRATION.md#02510-generated-upsert-test-ordering)
+
 - **No action** — AI 0.171.0 and AI tool profiles 0.33.0 inherit the workspace
   lints across their targets (#510).
   [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01700-to-01710-workspace-lints) ·

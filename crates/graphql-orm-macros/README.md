@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.251.0 aligns with
+[ORM 0.251.0](../../MIGRATION.md#02510-generated-upsert-test-ordering).
+
 Version 0.250.0 aligns with
 [ORM 0.250.0](../../MIGRATION.md#02500-sqlite-closure-tests).
 

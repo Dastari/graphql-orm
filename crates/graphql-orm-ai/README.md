@@ -10,6 +10,9 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.172.0 synchronizes the coordinator's owner-cancellation test with
+provider entry. See the [migration guide](MIGRATION.md#01720-owner-cancellation-test).
+
 AI 0.170.0 reorganizes live provider delta batching while preserving the
 coalescer and persistence APIs. See the
 [migration guide](MIGRATION.md#01690-to-01700-live-provider-deltas).
