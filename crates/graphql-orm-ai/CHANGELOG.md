@@ -10,6 +10,12 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.173.0
+
+- List operational telemetry and live provider delta reexports explicitly at
+  the crate root. Existing imports and behavior are unchanged (#506).
+  [Migration](MIGRATION.md#01720-to-01730-telemetry-and-live-delta-exports)
+
 ## Unreleased - 0.172.0
 
 - Wait for provider entry before requesting owner cancellation in the
