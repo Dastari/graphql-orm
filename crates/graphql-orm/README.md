@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.255.0 documents backend selection and planning for schema diffs.
+[Migration](../../MIGRATION.md#02550-schema-diff-documentation).
+
 Version 0.252.0 runs ordinary generated single-row GraphQL deletes through a
 shared runtime pipeline that preserves authorization, hook, and commit order.
 [Migration](../../MIGRATION.md#02520-ordinary-graphql-deletes).

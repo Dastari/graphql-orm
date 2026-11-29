@@ -10,6 +10,12 @@ supersedes: []
 
 # Migration Guide
 
+## 0.255.0: Schema diff documentation
+
+**No action.** Upgrade ORM and macros together. The Rustdoc for
+`diff_schema_models` and `diff_schema_models_for_backend` explains backend
+selection and where schema comparison fits in migration planning.
+
 ## 0.252.0: Ordinary GraphQL deletes
 
 **No action.** Upgrade ORM and macros together. Ordinary generated single-row
