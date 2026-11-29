@@ -409,6 +409,18 @@ async fn pinned_composed_query_is_bounded_and_rediscoverable() {
             .is_err()
     );
 
+    // This revision changes the reviewed export while preserving the exact
+    // visible schemas. Held references must still bind the reviewed export.
+    let modern_pin = GraphqlResolverCatalogBindingV1::new(&second.fingerprint).unwrap();
+    let modern = compile(&sdl, &semantic, &modern_pin, &second.export_json().unwrap()).unwrap();
+    let modern_root = modern.capabilities().next().unwrap();
+    assert_eq!(root.argument_schema(), modern_root.argument_schema());
+    assert_eq!(
+        root.compact_argument_schema(),
+        modern_root.compact_argument_schema()
+    );
+    assert_ne!(root.contract_fingerprint(), modern_root.contract_fingerprint());
+
     let updated_index = index(&updated, &semantic);
     let entry = updated_index.entries().next().unwrap();
     assert_eq!(
@@ -419,7 +431,7 @@ async fn pinned_composed_query_is_bounded_and_rediscoverable() {
             .collect::<Vec<_>>(),
         ["handwrittenJobs", "jobs"]
     );
-    let mut fixture = EntityBrokerFixture::with_principal(principal(), index(&original, &semantic));
+    let mut fixture = EntityBrokerFixture::with_principal(principal(), index(&modern, &semantic));
     fixture.broker = fixture
         .broker
         .with_maximum_discovery_authorizations(2)
