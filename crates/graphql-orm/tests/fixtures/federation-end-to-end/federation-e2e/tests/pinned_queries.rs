@@ -441,19 +441,21 @@ async fn pinned_broker_query_returns_remote_job_title_through_the_router() {
         bytes += len;
     }
     assert!(bytes <= 4 * 1024);
+    let authorized_metadata_bytes = bytes;
+    let denied_discovery = restricted
+        .dispatch_discover(&restricted_ref, &run, &session, &search)
+        .await
+        .unwrap();
+    assert_eq!(denied_discovery["candidates"], json!([]));
+    let denied_metadata_bytes = serde_json::to_vec(&denied_discovery).unwrap().len();
+    assert!(denied_metadata_bytes <= CAP as usize);
+    bytes += denied_metadata_bytes;
+    assert_eq!(metadata.len() + 1, 5);
     eprintln!(
-        "routed acceptance: {} metadata calls, {bytes} bytes, {CAP} per reply",
-        metadata.len()
+        "routed acceptance: 5 metadata attempts, {bytes} successful JSON bytes (4 authorized: {authorized_metadata_bytes}; 1 denied discovery: {denied_metadata_bytes}), 0 metadata errors, {CAP} bytes per reply"
     );
     let execute =
         json!({"loadedReference": loaded, "operation": "customer", "selections": ["jobs.title"]});
-    assert_eq!(
-        restricted
-            .dispatch_discover(&restricted_ref, &run, &session, &search)
-            .await
-            .unwrap()["candidates"],
-        json!([])
-    );
     assert!(
         restricted
             .authorize_broker_execution(&restricted_ref, &run, &session, &execute)

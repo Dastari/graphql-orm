@@ -231,8 +231,9 @@ async fn count_description_reaches_provider_input_only_with_egress() {
     let mut enriched_fingerprint = None;
     let mut plain_bytes = 0;
     // The third call's limit allows signatures and suppresses only the example.
-    // The fourth call admits both aggregates, leaving the shape ambiguous.
-    for (turn, allow) in [true, false, true, true].into_iter().enumerate() {
+    // The fourth call leaves the aggregate shape ambiguous. The fifth allows
+    // the base description alone, forcing the final signed reply to overflow.
+    for (turn, allow) in [true, false, true, true, true].into_iter().enumerate() {
         authority.0.store(turn == 3, Ordering::SeqCst);
         let discovered = delivery
             .broker()
@@ -250,6 +251,41 @@ async fn count_description_reaches_provider_input_only_with_egress() {
             "candidateReference": candidate["candidateReference"],
         });
 
+        let mut maximum_output_bytes = if turn == 2 { plain_bytes } else { 16_384 };
+        if turn == 4 {
+            let scratch = AiCapabilityBrokerSession::new(delivery.session().limits()).unwrap();
+            let discovered = delivery
+                .broker()
+                .dispatch_discover(
+                    fixture.lease.principal_reference(),
+                    &run,
+                    &scratch,
+                    &json!({"text": "count records", "maximumResults": 1}),
+                )
+                .await
+                .unwrap();
+            let candidate = &discovered["candidates"][0];
+            let base = delivery
+                .broker()
+                .dispatch_describe(
+                    fixture.lease.principal_reference(),
+                    &run,
+                    &scratch,
+                    &json!({
+                        "capabilityId": candidate["capabilityId"],
+                        "candidateReference": candidate["candidateReference"],
+                    }),
+                )
+                .await
+                .unwrap();
+            maximum_output_bytes = serde_json::to_vec(base.contract()).unwrap().len();
+            assert!(maximum_output_bytes < plain_bytes);
+            assert!(
+                maximum_output_bytes < delivery.session().limits().maximum_describe_bytes as usize
+            );
+        }
+        let loaded_before = delivery.session().loaded_binding_count();
+        let describes_before = delivery.session().amplification().describe_calls;
         egress.0.store(allow, Ordering::SeqCst);
         let name = format!("count-describe-{turn}");
         let result = commit_broker_provider_budget(
@@ -264,8 +300,8 @@ async fn count_description_reaches_provider_input_only_with_egress() {
             Arc::new(SystemClock),
             AiApplicationToolCallLimits::new(
                 8_192,
-                if turn == 2 { plain_bytes } else { 16_384 },
-                4,
+                maximum_output_bytes,
+                8,
                 4,
                 Duration::seconds(30),
                 Duration::seconds(10),
@@ -300,6 +336,36 @@ async fn count_description_reaches_provider_input_only_with_egress() {
             assert_eq!(persisted.state(), AiApplicationToolCallState::EgressDenied);
             assert!(persisted.model_input().is_none());
             assert_eq!(row.disclosure_schema_fingerprint, enriched_fingerprint);
+            continue;
+        }
+        if turn == 4 {
+            assert_eq!(
+                persisted.state(),
+                AiApplicationToolCallState::ExecutionFailed
+            );
+            assert_eq!(delivery.session().loaded_binding_count(), loaded_before);
+            assert_eq!(
+                delivery.session().amplification().describe_calls,
+                describes_before
+            );
+            let output = broker_output(&persisted);
+            assert!(
+                output["correction"]
+                    .as_str()
+                    .unwrap()
+                    .contains("capabilityId and candidateReference")
+            );
+            assert!(output.get("loadedReference").is_none());
+            let bytes = serde_json::to_vec(output).unwrap().len();
+            assert!(bytes <= maximum_output_bytes);
+            let manifest = persisted.egress_manifest().unwrap();
+            assert_eq!(
+                manifest.estimated_bytes as usize,
+                bytes + name.len() + definition.tool_id.len(),
+            );
+            eprintln!(
+                "durable provider describe overflow: {bytes} error JSON bytes, {maximum_output_bytes} app byte cap, zero loaded bindings added"
+            );
             continue;
         }
         assert_eq!(persisted.state(), AiApplicationToolCallState::Completed);

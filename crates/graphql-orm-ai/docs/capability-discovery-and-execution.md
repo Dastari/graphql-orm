@@ -418,11 +418,16 @@ Use fixed-broker discovery to find the entity and obtain its reference.
 Describe the root and request its `select` page. A relationship such as
 `jobs` carries a `targetEntity` and a type reference such as `select.jobs`.
 Request that type with `describe_type` to see its selectable fields, and
-follow `nextOffset` as needed. Configure the application tool's maximum
-output bytes and `AiCapabilityDeliveryLimits::maximum_describe_bytes` to
-bound serialized discovery, browse, and describe responses. When discovery
-exceeds the cap, retry with fewer results or a narrower search. Browse
-operations and describe types in small pages, using `nextOffset` to continue.
+follow `nextOffset` as needed. The lower of the application tool's maximum
+output bytes and `AiCapabilityDeliveryLimits::maximum_describe_bytes` bounds
+serialized discovery, browse, describe, and type expansion. Discovery in
+client-deferred mode uses the same limit. The broker checks the finished reply
+before retaining newly issued references. When discovery exceeds the cap,
+retry with fewer results or a narrower search. When an entity description
+exceeds the cap, browse `level: "operations"` with its namespace, entity
+and `limit: 1`. Pass the chosen operation's `capabilityId` and
+`candidateReference` to describe for a single-operation planning contract.
+Use `nextOffset` to continue browsing operations or describing types.
 
 Any reviewed export revision, including a change limited to hidden metadata,
 makes previously held candidate and loaded references stale. A stale call
@@ -805,7 +810,10 @@ Nothing in a browse result depends on what the principal may not see:
   [Candidate references](#candidate-references)). Browse results are not
   shared through the discovery cache.
 - The `operations` header has no operation list, so `limit` bounds every
-  list the page returns.
+  list the page returns. Each operation's own `capabilityId` and
+  `candidateReference` select that root for describe. The broker checks
+  current policy for the root and its grouping entity, then binds the loaded
+  reference to that root.
 
 Browsing grants no load or execution authority.
 
@@ -1274,9 +1282,9 @@ Broker version 3 also versions the fixed-broker result contracts it
 changes: discover results carry disclosure contract
 `capability-broker-discover/v4` and describe results
 `capability-broker-describe/v4` (version 4 of each contract dropped the
-model-facing index and candidate fingerprints); browse is
-`capability-broker-browse/v1`,
-and a continuable execute result has a contract derived from its query's
+model-facing index and candidate fingerprints). Browse uses
+`capability-broker-browse/v2`, which adds per-operation references.
+A continuable execute result has a contract derived from its query's
 disclosure schema. Client-deferred discovery is unchanged: it still returns
 `version: 2` under the version 2 contract
 (`AI_CAPABILITY_CLIENT_DEFERRED_DISCOVERY_VERSION`).

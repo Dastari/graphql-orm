@@ -68,9 +68,8 @@ changelog to decide.
 
 ### Unreleased
 
-- **No action** (AI 0.180.0, #934). The session metadata byte limit applies to
-  discovery and browse, with a correction for retrying oversized requests.
-  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#pin-a-reviewed-ai-query-resolver-export-934)
+- **No action** (AI 0.180.0, #934). Broker metadata fits both output limits
+  and operations browse supports single-root describe. [Migration](../../crates/graphql-orm-ai/MIGRATION.md#pin-a-reviewed-ai-query-resolver-export-934)
 
 - **Action needed** for opt-in query targets (AI 0.180.0, tool profiles 0.43.0, #934). Provision a reviewed
   resolver export and an independent pin. Rediscover the capability after

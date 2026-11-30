@@ -14,9 +14,12 @@ supersedes: []
 
 ### Pin a reviewed AI query resolver export (#934)
 
-The session metadata byte limit now applies to discovery and browse. A larger
-request returns a bounded correction for requesting fewer results or a smaller
-page. No data migration is needed.
+**No action** for broker hosts. Discovery, browse, describe and type
+expansion fit the lower of the session and application-tool output limits.
+This includes client-deferred discovery. Request fewer results or a smaller
+page after a size correction. To recover an oversized entity description,
+browse its operations and pass the selected operation's `capabilityId` and
+`candidateReference` to describe. No data migration is needed.
 
 **Action needed** for hosts enabling the pinned target. Compile and register
 the reviewed query catalogue and publish the matching index. Changing the
