@@ -12,6 +12,9 @@ supersedes: []
 
 ## Unreleased - 0.180.0 (breaking release)
 
+- Discovery and browse enforce the session metadata byte limit before issuing
+  references. A bounded correction explains how to request a smaller reply (#934).
+
 - Generated read targets can opt in to a separately pinned v1 resolver
   catalogue. Discovery exposes only eligible relationships and expands
   their target types in bounded pages (#934).

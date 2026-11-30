@@ -14,6 +14,10 @@ supersedes: []
 
 ### Pin a reviewed AI query resolver export (#934)
 
+The session metadata byte limit now applies to discovery and browse. A larger
+request returns a bounded correction for requesting fewer results or a smaller
+page. No data migration is needed.
+
 **Action needed** for hosts enabling the pinned target. Compile and register
 the reviewed query catalogue and publish the matching index. Changing the
 reviewed export makes held selections stale. Keep the current provider

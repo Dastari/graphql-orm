@@ -12,6 +12,9 @@ supersedes: []
 
 ## 0.43.0 pinned query resolver catalogues
 
+Pinned discovery and both plan formats omit relationships without selectable
+leaves. Rebuild the index together with its executable catalogue.
+
 **Action needed** for opt-in targets. Compile with
 `AiGraphqlQueryCapabilityCatalog::compile_with_resolver_catalog` and
 build the query-only index from that catalogue. Supply the v1 export and

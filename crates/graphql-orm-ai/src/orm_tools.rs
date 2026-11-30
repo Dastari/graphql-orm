@@ -5302,6 +5302,26 @@ const OPERATION_INVALID_CORRECTION: BrokerCorrection = BrokerCorrection {
     disclosure_contract: b"graphql-orm-ai/capability-operation-correction/v1",
 };
 
+const DISCOVERY_BYTES_CORRECTION: BrokerCorrection = BrokerCorrection {
+    text: "Retry discover with a smaller maximumResults or a narrower query. If one match is still too large, use browse with level operations, its namespace and entity, and a small limit.",
+    disclosure_contract: b"graphql-orm-ai/capability-discovery-bytes/v1",
+};
+
+const BROWSE_BYTES_CORRECTION: BrokerCorrection = BrokerCorrection {
+    text: "Retry browse with the same offset and a smaller limit. For a wide entity use level operations with its namespace and entity.",
+    disclosure_contract: b"graphql-orm-ai/capability-browse-bytes/v1",
+};
+
+const DESCRIBE_BYTES_CORRECTION: BrokerCorrection = BrokerCorrection {
+    text: "This entity description exceeds the session limit. Use browse with level operations to inspect individual operations, or try a narrower capability.",
+    disclosure_contract: b"graphql-orm-ai/capability-describe-bytes/v1",
+};
+
+const TYPE_PAGE_BYTES_CORRECTION: BrokerCorrection = BrokerCorrection {
+    text: "Retry describe_type with the same loadedReference, type and offset, and a smaller limit.",
+    disclosure_contract: b"graphql-orm-ai/capability-type-bytes/v1",
+};
+
 const TYPE_UNKNOWN_CORRECTION: BrokerCorrection = BrokerCorrection {
     text: "That type is not defined for this operation. Use a name from the operation's inputTypes, select, or a select.<path> type listed by an expanded selection type, then issue a new call.",
     disclosure_contract: b"graphql-orm-ai/capability-type-correction/v1",
@@ -5333,6 +5353,26 @@ impl From<AiError> for BrokerCallFailure {
             }
             AiError::InvalidInput(message) if message == crate::AI_CAPABILITY_OPERATION_INVALID => {
                 Some(OPERATION_INVALID_CORRECTION)
+            }
+            AiError::InvalidInput(message)
+                if message == crate::capability_delivery::DISCOVERY_BYTES_EXCEEDED =>
+            {
+                Some(DISCOVERY_BYTES_CORRECTION)
+            }
+            AiError::InvalidInput(message)
+                if message == crate::capability_delivery::BROWSE_BYTES_EXCEEDED =>
+            {
+                Some(BROWSE_BYTES_CORRECTION)
+            }
+            AiError::InvalidInput(message)
+                if message == crate::capability_delivery::DESCRIBE_BYTES_EXCEEDED =>
+            {
+                Some(DESCRIBE_BYTES_CORRECTION)
+            }
+            AiError::InvalidInput(message)
+                if message == crate::capability_delivery::TYPE_PAGE_BYTES_EXCEEDED =>
+            {
+                Some(TYPE_PAGE_BYTES_CORRECTION)
             }
             AiError::InvalidInput(message) if message == crate::AI_CAPABILITY_TYPE_UNKNOWN => {
                 Some(TYPE_UNKNOWN_CORRECTION)
@@ -5552,6 +5592,32 @@ mod broker_correction_tests {
             assert!(!output.to_string().contains("private-"));
             assert_ne!(fingerprint, safe_failure_disclosure_fingerprint());
             assert!(output.to_string().len() < 1024);
+        }
+    }
+
+    #[test]
+    fn broker_metadata_errors_carry_bounded_provider_recovery_instructions() {
+        use crate::capability_delivery::{
+            BROWSE_BYTES_EXCEEDED, DESCRIBE_BYTES_EXCEEDED, DISCOVERY_BYTES_EXCEEDED,
+            TYPE_PAGE_BYTES_EXCEEDED,
+        };
+        for (message, expected) in [
+            (DISCOVERY_BYTES_EXCEEDED, "smaller maximumResults"),
+            (BROWSE_BYTES_EXCEEDED, "same offset and a smaller limit"),
+            (DESCRIBE_BYTES_EXCEEDED, "try a narrower capability"),
+            (
+                TYPE_PAGE_BYTES_EXCEEDED,
+                "same loadedReference, type and offset",
+            ),
+            (crate::AI_CAPABILITY_STALE, "Call discover again"),
+        ] {
+            let failure = BrokerCallFailure::from(AiError::InvalidInput(message.to_owned()));
+            let code = crate::classify_safe_application_tool_error(&failure.error).unwrap();
+            let (output, _) = failure.model_failure(code);
+            assert!(output["correction"].as_str().unwrap().contains(expected));
+            let bytes = serde_json::to_vec(&output).unwrap().len();
+            assert!(bytes <= 1024);
+            eprintln!("{message}: {bytes} provider error JSON bytes");
         }
     }
 

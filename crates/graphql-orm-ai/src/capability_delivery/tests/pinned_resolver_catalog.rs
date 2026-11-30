@@ -98,6 +98,7 @@ fn semantics() -> GraphqlSemanticCatalog {
         vec![
             generated("Customer", SingleRead, "customer", "Customer!", Public),
             generated("Job", List, "jobs", "[Job!]!", Public),
+            generated("EmptyJob", SingleRead, "emptyJob", "EmptyJob!", Public),
             generated(
                 "PrivateJob",
                 SingleRead,
@@ -112,6 +113,8 @@ fn semantics() -> GraphqlSemanticCatalog {
     guarded.has_field_policy = true;
     let mut policy_field = scalar("policyTitle");
     policy_field.has_field_policy = true;
+    let mut hidden_leaf = scalar("hiddenLeaf");
+    hidden_leaf.has_field_policy = true;
     let customers = entity(
         "Customer",
         vec![
@@ -121,6 +124,7 @@ fn semantics() -> GraphqlSemanticCatalog {
             relation("undeclaredJobs", "Job", true),
             relation("resolverOnlyJobs", "Job", true),
             relation("scopedJob", "PrivateJob", false),
+            relation("unselectableedge", "EmptyJob", false),
             guarded,
         ],
     );
@@ -140,6 +144,7 @@ fn semantics() -> GraphqlSemanticCatalog {
             customers,
             jobs,
             entity("PrivateJob", vec![scalar("privateTitle")]),
+            entity("EmptyJob", vec![hidden_leaf]),
         ],
         &GraphqlOperationCatalog::compose([(roots, false, false)]),
     )
@@ -157,10 +162,12 @@ fn reviewed_export(semantic: &GraphqlSemanticCatalog, register: bool) -> Graphql
                 GraphqlServedField::new("resolverOnlyJobs", "[Job!]!"),
                 GraphqlServedField::new("guardedJobs", "[Job!]!"),
                 GraphqlServedField::new("scopedJob", "PrivateJob!"),
+                GraphqlServedField::new("unselectableedge", "EmptyJob!"),
             ],
         )
         .with_object("Job", [GraphqlServedField::new("customer", "Customer!")])
-        .with_object("PrivateJob", []);
+        .with_object("PrivateJob", [])
+        .with_object("EmptyJob", []);
     GraphqlResolverCatalog::compose_with_registrations(
         semantic,
         [
@@ -169,6 +176,7 @@ fn reviewed_export(semantic: &GraphqlSemanticCatalog, register: bool) -> Graphql
                     "jobs".into(),
                     "guardedJobs".into(),
                     "scopedJob".into(),
+                    "unselectableedge".into(),
                 ])
                 .with_traversal_roots(None, Some("customer".into())),
             GraphqlGeneratedResolverSource::new("Job")
@@ -176,6 +184,8 @@ fn reviewed_export(semantic: &GraphqlSemanticCatalog, register: bool) -> Graphql
                 .with_traversal_roots(Some("jobs".into()), None),
             GraphqlGeneratedResolverSource::new("PrivateJob")
                 .with_traversal_roots(None, Some("privateJob".into())),
+            GraphqlGeneratedResolverSource::new("EmptyJob")
+                .with_traversal_roots(None, Some("emptyJob".into())),
         ],
         &served,
         [GraphqlHandwrittenResolverRegistration::new(
@@ -245,6 +255,11 @@ fn schema(calls: Arc<AtomicUsize>) -> Schema {
             FieldFuture::new(async { Ok(Some(FieldValue::list([FieldValue::owned_any(())]))) })
         }))
         .field(Field::new(
+            "emptyJob",
+            TypeRef::named_nn("EmptyJob"),
+            |_| FieldFuture::new(async { Ok(Some(FieldValue::owned_any(()))) }),
+        ))
+        .field(Field::new(
             "privateJob",
             TypeRef::named_nn("PrivateJob"),
             |_| FieldFuture::new(async { Ok(Some(FieldValue::owned_any(()))) }),
@@ -271,6 +286,11 @@ fn schema(calls: Arc<AtomicUsize>) -> Schema {
         TypeRef::named_nn("PrivateJob"),
         |_| FieldFuture::new(async { Ok(Some(FieldValue::owned_any(()))) }),
     ));
+    customers = customers.field(Field::new(
+        "unselectableedge",
+        TypeRef::named_nn("EmptyJob"),
+        |_| FieldFuture::new(async { Ok(Some(FieldValue::owned_any(()))) }),
+    ));
     let mut jobs = Object::new("Job")
         .field(customer)
         .field(scalar("title", "Accessible title"))
@@ -282,6 +302,7 @@ fn schema(calls: Arc<AtomicUsize>) -> Schema {
         .register(query)
         .register(customers)
         .register(jobs)
+        .register(Object::new("EmptyJob").field(scalar("hiddenLeaf", "Protected")))
         .register(Object::new("PrivateJob").field(scalar("privateTitle", "Private")))
         .finish()
         .unwrap()
@@ -334,6 +355,7 @@ async fn pinned_composed_query_is_bounded_and_rediscoverable() {
     let second = reviewed_export(&semantic, true);
     assert!(first.relation("Customer", "jobs").is_some());
     assert!(first.relation("Job", "customer").is_some());
+    assert!(first.relation("Customer", "unselectableedge").is_some());
     assert!(first.relation("Customer", "handwrittenJobs").is_none());
     assert!(second.relation("Customer", "handwrittenJobs").is_some());
     let first_pin = GraphqlResolverCatalogBindingV1::new(&first.fingerprint).unwrap();
@@ -376,6 +398,7 @@ async fn pinned_composed_query_is_bounded_and_rediscoverable() {
         "undeclaredJobs.title",
         "scopedJob.privateTitle",
         "jobs.customer.name",
+        "unselectableedge.hiddenLeaf",
     ] {
         assert!(root.compile_compact(compact(path)).is_err(), "{path}");
     }
@@ -388,6 +411,8 @@ async fn pinned_composed_query_is_bounded_and_rediscoverable() {
         assert!(root.compile(json!({"arguments": {}, "fields": {},
             "relationships": {hidden: {"arguments": {}, "fields": {"title": true}, "relationships": {}}}})).is_err());
     }
+    assert!(root.compile(json!({"arguments": {}, "fields": {},
+        "relationships": {"unselectableedge": {"arguments": {}, "fields": {"hiddenLeaf": true}, "relationships": {}}}})).is_err());
     let registered = root
         .compile_compact(compact("handwrittenJobs.title"))
         .unwrap();
@@ -462,9 +487,25 @@ async fn pinned_composed_query_is_bounded_and_rediscoverable() {
             &json!({"capabilityId": candidate["capabilityId"], "candidateReference": candidate["candidateReference"]}),
         ).await
     };
+    let unavailable = fixture
+        .broker
+        .dispatch_discover(
+            &fixture.principal,
+            &fixture.run,
+            &AiCapabilityBrokerSession::new(fixture.session.limits()).unwrap(),
+            &json!({"text": "unselectableedge", "maximumResults": 1}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unavailable["candidates"], json!([]));
     let initial_discovery = discovery().await.unwrap();
     let initial = describe(initial_discovery["candidates"][0].clone())
         .await
+        .unwrap()
+        .with_operation_signatures(
+            vec![modern_root.capability_signature().unwrap().summary()],
+            METADATA_CAP,
+        )
         .unwrap();
     let execute = |loaded: &str| json!({"loadedReference": loaded, "operation": "customer", "selections": ["jobs.title"]});
     let mut tools = AiToolCatalog::new();
@@ -499,14 +540,55 @@ async fn pinned_composed_query_is_bounded_and_rediscoverable() {
             .unwrap_err(),
         AI_CAPABILITY_STALE,
     );
+    let cache_only = AiCapabilityBrokerSession::new(fixture.session.limits()).unwrap();
+    let cached_describe = |result: &serde_json::Value| {
+        json!({"capabilityId": result["candidates"][0]["capabilityId"],
+            "candidateReference": result["candidates"][0]["candidateReference"]})
+    };
+    assert_input_error(
+        &fixture
+            .broker
+            .dispatch_describe(
+                &fixture.principal,
+                &fixture.run,
+                &cache_only,
+                &cached_describe(&initial_discovery),
+            )
+            .await
+            .unwrap_err(),
+        AI_CAPABILITY_STALE,
+    );
     assert_eq!(executor_calls.load(Ordering::Relaxed), 0);
     assert_eq!(calls.load(Ordering::Relaxed), 0);
 
     // The same broker/session and run can discover after the export changes.
     let discovered = discovery().await.unwrap();
     let described = describe(discovered["candidates"][0].clone()).await.unwrap();
-    let loaded = described.loaded_reference().to_owned();
     let signature = root.capability_signature().unwrap();
+    let cache_recovered = fixture
+        .broker
+        .dispatch_describe(
+            &fixture.principal,
+            &fixture.run,
+            &cache_only,
+            &cached_describe(&discovered),
+        )
+        .await
+        .unwrap()
+        .with_operation_signatures(vec![signature.summary()], METADATA_CAP)
+        .unwrap()
+        .into_model_result();
+    assert_eq!(cache_only.amplification().discover_calls, 0);
+    assert_eq!(cache_only.amplification().describe_calls, 1);
+    let initial_bytes = serde_json::to_vec(&initial_discovery).unwrap().len()
+        + serde_json::to_vec(initial.contract()).unwrap().len();
+    let cache_bytes = serde_json::to_vec(&cache_recovered).unwrap().len();
+    assert!(initial_bytes <= 2 * METADATA_CAP as usize);
+    assert!(cache_bytes <= METADATA_CAP as usize);
+    eprintln!(
+        "initial load: 2 replies, {initial_bytes} JSON bytes; cache-only recovery: 1 successful describe reply, {cache_bytes} JSON bytes; stale refusals: 3 calls (execute, session describe, cache-only describe)"
+    );
+    let loaded = described.loaded_reference().to_owned();
     let rendered = described
         .with_operation_signatures(vec![signature.summary()], METADATA_CAP)
         .unwrap()
@@ -553,6 +635,8 @@ async fn pinned_composed_query_is_bounded_and_rediscoverable() {
             "policyTitle",
             "privateTitle",
             "scopedJob",
+            "unselectableedge",
+            "hiddenLeaf",
         ] {
             assert!(!serialized.contains(hidden), "metadata disclosed {hidden}");
         }
@@ -566,6 +650,15 @@ async fn pinned_composed_query_is_bounded_and_rediscoverable() {
     eprintln!(
         "pinned nested query: {METADATA_CAP} bytes per response, {total_bytes} metadata bytes across {} calls",
         metadata.len()
+    );
+
+    let absent_type = fixture.broker.dispatch_describe_type(
+        &fixture.principal, &fixture.run, &fixture.session,
+        &json!({"loadedReference": loaded, "operation": "customer", "type": "select.unselectableedge"}),
+    ).await.unwrap();
+    assert_input_error(
+        &absent_type.render(&signature).unwrap_err(),
+        AI_CAPABILITY_TYPE_UNKNOWN,
     );
 
     let oversized = fixture
@@ -584,6 +677,14 @@ async fn pinned_composed_query_is_bounded_and_rediscoverable() {
         "broker capability type page exceeds its bound; request a smaller limit",
     );
     assert_eq!(executor_calls.load(Ordering::Relaxed), 0);
+
+    let type_retry = page(fixture, &loaded, &signature, "select.jobs", 0).await;
+    assert_eq!(type_retry, metadata[3]);
+    let retry_bytes = serde_json::to_vec(&type_retry).unwrap().len();
+    assert!(retry_bytes <= METADATA_CAP as usize);
+    eprintln!(
+        "type-page overflow: 2 attempts, 1 refusal and 1 successful reply, {retry_bytes} successful JSON bytes"
+    );
 
     let response = dispatch(execute(&loaded)).await.unwrap();
     assert_eq!(executor_calls.load(Ordering::Relaxed), 1);
@@ -614,3 +715,70 @@ async fn pinned_composed_query_is_bounded_and_rediscoverable() {
 static DISCOVERY_ARGS: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::new(
     || json!({"text": "Customer jobs", "namespace": "composed", "maximumResults": 1}),
 );
+
+#[tokio::test]
+async fn wide_discovery_refuses_oversized_reply_before_issuing_references() {
+    const CAP: u32 = 1024;
+    let indexes = AiCapabilityIndexSet::compile((0..24).map(|ordinal| {
+        let id = format!("wide-{ordinal}");
+        generated_index_for(&id, &id, "target-policy-v1")
+    }))
+    .unwrap();
+    let principal = principal();
+    let reference = principal.reference();
+    let broker = AiCapabilityDiscoveryBroker::new(
+        Arc::new(Resolver(principal)),
+        Arc::new(CurrentIndexes(RwLock::new(Arc::new(indexes)))),
+        Arc::new(Authority {
+            allowed: AtomicBool::new(true),
+            policy_fingerprint: RwLock::new("policy-v1".into()),
+        }),
+        Arc::new(FixedClock::new(OffsetDateTime::UNIX_EPOCH)),
+        Duration::seconds(30),
+    )
+    .unwrap()
+    .with_maximum_discovery_authorizations(48)
+    .unwrap()
+    .with_discovery_cache(Duration::minutes(1), 8)
+    .unwrap();
+    let session = AiCapabilityBrokerSession::new(AiCapabilityDeliveryLimits {
+        maximum_describe_bytes: CAP,
+        ..AiCapabilityDeliveryLimits::default()
+    })
+    .unwrap();
+    let run = run_binding();
+    let broker = &broker;
+    let reference = &reference;
+    let run = &run;
+    let session = &session;
+    let discover = |maximum| async move {
+        broker
+            .dispatch_discover(
+                reference,
+                run,
+                session,
+                &json!({"text": "record", "maximumResults": maximum}),
+            )
+            .await
+    };
+    assert_input_error(&discover(16).await.unwrap_err(), DISCOVERY_BYTES_EXCEEDED);
+    assert!(
+        broker
+            .discovery_cache
+            .as_ref()
+            .unwrap()
+            .entries
+            .lock()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(session.amplification().discover_calls, 0);
+    let reply = discover(1).await.unwrap();
+    assert_eq!(reply["candidates"].as_array().unwrap().len(), 1);
+    let bytes = serde_json::to_vec(&reply).unwrap().len();
+    assert!(bytes <= CAP as usize);
+    assert_eq!(session.amplification().discover_calls, 1);
+    eprintln!(
+        "wide discovery: 24 indexed entities, 2 attempts, 1 successful discovery reply, {bytes} JSON bytes, {CAP} byte cap"
+    );
+}

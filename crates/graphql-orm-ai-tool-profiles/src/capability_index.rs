@@ -2627,11 +2627,12 @@ fn entity_summaries(
     let mut relationships = Vec::new();
     let mut aggregate = AiCapabilityAggregateFeatures::default();
     let mut result_classification = classification(entity.default_classification);
-    for field in
-        entity.fields.iter().filter(public_field).filter(|field| {
-            query.is_none_or(|query| query.field_visible(&entity.entity_name, field))
-        })
-    {
+    for field in entity.fields.iter().filter(public_field) {
+        if let Some(query) = query
+            && !query.indexes_field(&entity.entity_name, field)?
+        {
+            continue;
+        }
         validate_public_name(&field.field_name, "field name")?;
         validate_text(
             &field.description,

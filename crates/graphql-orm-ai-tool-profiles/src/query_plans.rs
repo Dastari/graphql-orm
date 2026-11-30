@@ -1091,6 +1091,29 @@ impl AiGraphqlQueryCapability {
         self.schema.field_visible(entity, field)
     }
 
+    pub(crate) fn indexes_field(
+        &self,
+        entity: &str,
+        field: &GraphqlSemanticFieldMetadata,
+    ) -> Result<bool, AiError> {
+        if self.schema.resolver_visibility.is_none() {
+            return Ok(true);
+        }
+        if field.relationship.is_none() {
+            return Ok(self.field_visible(entity, field));
+        }
+        Ok(selectable_relationship(
+            &self.schema,
+            &self.semantic_catalog,
+            entity,
+            field,
+            self.limits,
+            0,
+            &[entity.to_owned()],
+        )?
+        .is_some())
+    }
+
     /// Returns the complete capability fingerprint.
     pub fn fingerprint(&self) -> &str {
         &self.fingerprint
@@ -4939,33 +4962,12 @@ fn collect_compact_selection_paths(
         let path = join_selection_path(prefix, &field.field_name);
         selections.push(Value::String(path));
     }
-    if depth + 1 >= limits.maximum_depth {
-        return Ok(());
-    }
-    for field in entity.fields.iter().filter(|field| {
-        schema.field_visible(entity_name, field)
-            && field.selectable
-            && field.export == GraphqlSemanticExport::Exportable
-            && field.classification != GraphqlSemanticClassification::Secret
-            && field.relationship.is_some()
-    }) {
-        let relationship = field
-            .relationship
-            .as_ref()
-            .ok_or_else(|| configuration_error("relationship semantics are missing"))?;
-        if ancestry.contains(&relationship.target) {
+    for field in entity.fields.iter() {
+        let Some(relationship) =
+            selectable_relationship(schema, catalog, entity_name, field, limits, depth, ancestry)?
+        else {
             continue;
-        }
-        if !entity_has_provider_selections(
-            schema,
-            catalog,
-            &relationship.target,
-            limits,
-            depth + 1,
-            ancestry,
-        )? {
-            continue;
-        }
+        };
         let actual = schema.object_field(entity_name, &field.field_name)?;
         let collection = collection_execution(relationship)?;
         validate_collection_sdl(schema, &actual.arguments, collection)?;
@@ -5256,6 +5258,38 @@ fn validate_subscription_condition(
 // Provider selections may omit a structurally closed relationship without
 // changing its GraphQL resolver or semantic catalogue. Malformed metadata is
 // still validated before any capability is admitted.
+fn selectable_relationship<'a>(
+    schema: &FinishedSchema,
+    catalog: &GraphqlSemanticCatalog,
+    entity: &str,
+    field: &'a GraphqlSemanticFieldMetadata,
+    limits: AiGraphqlQueryCapabilityLimits,
+    depth: u8,
+    ancestry: &[String],
+) -> Result<Option<&'a GraphqlSemanticRelationshipDescriptor>, AiError> {
+    let Some(relationship) = &field.relationship else {
+        return Ok(None);
+    };
+    if depth + 1 >= limits.maximum_depth
+        || !schema.field_visible(entity, field)
+        || !field.selectable
+        || field.export != GraphqlSemanticExport::Exportable
+        || field.classification == GraphqlSemanticClassification::Secret
+        || ancestry.contains(&relationship.target)
+        || !entity_has_provider_selections(
+            schema,
+            catalog,
+            &relationship.target,
+            limits,
+            depth + 1,
+            ancestry,
+        )?
+    {
+        return Ok(None);
+    }
+    Ok(Some(relationship))
+}
+
 fn entity_has_provider_selections(
     schema: &FinishedSchema,
     catalog: &GraphqlSemanticCatalog,
@@ -5327,32 +5361,12 @@ fn selection_schema(
         })
         .collect::<Map<_, _>>();
     let mut relationship_properties = Map::new();
-    for field in entity.fields.iter().filter(|field| {
-        depth + 1 < limits.maximum_depth
-            && schema.field_visible(entity_name, field)
-            && field.selectable
-            && field.export == GraphqlSemanticExport::Exportable
-            && field.classification != GraphqlSemanticClassification::Secret
-            && field.relationship.is_some()
-    }) {
-        let Some(relationship) = field.relationship.as_ref() else {
-            return Err(configuration_error(
-                "semantic relationship selection is missing relationship metadata",
-            ));
+    for field in entity.fields.iter() {
+        let Some(relationship) =
+            selectable_relationship(schema, catalog, entity_name, field, limits, depth, ancestry)?
+        else {
+            continue;
         };
-        if ancestry.iter().any(|name| name == &relationship.target) {
-            continue;
-        }
-        if !entity_has_provider_selections(
-            schema,
-            catalog,
-            &relationship.target,
-            limits,
-            depth + 1,
-            ancestry,
-        )? {
-            continue;
-        }
         let actual = schema.object_field(entity_name, &field.field_name)?;
         let argument_descriptions = relationship
             .arguments

@@ -68,7 +68,11 @@ changelog to decide.
 
 ### Unreleased
 
-- **Action needed** for opt-in AI query targets (#934). Provision a reviewed
+- **No action** (AI 0.180.0, #934). The session metadata byte limit applies to
+  discovery and browse, with a correction for retrying oversized requests.
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#pin-a-reviewed-ai-query-resolver-export-934)
+
+- **Action needed** for opt-in query targets (AI 0.180.0, tool profiles 0.43.0, #934). Provision a reviewed
   resolver export and an independent pin. Rediscover the capability after
   an export update. [Migration](../../MIGRATION.md#pin-a-reviewed-ai-query-resolver-export-934)
 

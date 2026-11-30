@@ -402,7 +402,9 @@ fails target compilation before registration.
 Build the index with the resulting query catalogue, and use the same
 catalogue to register the executable capabilities. Publish both together.
 The pinned index accepts generated queries only. The plan compiler requires
-the served relationship type names to match their semantic names.
+matching served and semantic relationship type names. Discovery and both plan
+formats omit a relationship when no selectable leaf is reachable within the
+plan's depth and cycle limits.
 
 A selectable relationship requires a reviewed resolver entry and a
 `SameAsRoot` reference to a public generated read. Subgraph-only relations
@@ -418,9 +420,15 @@ Describe the root and request its `select` page. A relationship such as
 Request that type with `describe_type` to see its selectable fields, and
 follow `nextOffset` as needed. Configure the application tool's maximum
 output bytes and `AiCapabilityDeliveryLimits::maximum_describe_bytes` to
-bound serialized responses. A held selection from a changed export returns
-`capability_stale` before dispatch, so discover and describe again in the
-same fixed-broker provider session.
+bound serialized discovery, browse, and describe responses. When discovery
+exceeds the cap, retry with fewer results or a narrower search. Browse
+operations and describe types in small pages, using `nextOffset` to continue.
+
+Any reviewed export revision, including a change limited to hidden metadata,
+makes previously held candidate and loaded references stale. A stale call
+returns `capability_stale` before dispatch. Discover and describe again in the
+same fixed-broker provider session. The discovery cache checks a held candidate
+against the current export even when the session no longer retains that search.
 
 
 ## Discovery is not authority
