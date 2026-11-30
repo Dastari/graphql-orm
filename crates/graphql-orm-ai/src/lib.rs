@@ -205,7 +205,7 @@ pub use orm_supervised_coordinator::*;
 pub use orm_tool_result_preview::*;
 pub use orm_tools::*;
 pub use orm_ui_intents::*;
-pub use orm_usage::*;
+pub use orm_usage::OrmAiUsageService;
 #[cfg(feature = "provider-openai-core")]
 pub use orm_webhooks::*;
 pub use persistence::{
@@ -251,7 +251,11 @@ pub use tool_media::*;
 pub use tool_result_preview::*;
 pub use tools::*;
 pub use ui_intents::*;
-pub use usage::*;
+pub(crate) use usage::resolve_usage;
+pub use usage::{
+    AiUsageAccessPolicy, AiUsageConnection, AiUsageEdge, AiUsageFilter, AiUsageFilterInput,
+    AiUsageQueryRoot, AiUsageReadAccess, AiUsageService, AiUsageView,
+};
 
 /// Common imports for host integrations.
 pub mod prelude {

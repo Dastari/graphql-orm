@@ -10,6 +10,10 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.177.0 lists the usage and ORM usage reexports explicitly and preserves
+the existing import paths. See the
+[migration guide](MIGRATION.md#01760-to-01770-usage-exports).
+
 AI 0.173.0 lists operational telemetry and live provider delta reexports
 explicitly while preserving existing import paths. See the
 [migration guide](MIGRATION.md#01720-to-01730-telemetry-and-live-delta-exports).
