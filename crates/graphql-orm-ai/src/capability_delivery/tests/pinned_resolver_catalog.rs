@@ -419,7 +419,10 @@ async fn pinned_composed_query_is_bounded_and_rediscoverable() {
         root.compact_argument_schema(),
         modern_root.compact_argument_schema()
     );
-    assert_ne!(root.contract_fingerprint(), modern_root.contract_fingerprint());
+    assert_ne!(
+        root.contract_fingerprint(),
+        modern_root.contract_fingerprint()
+    );
 
     let updated_index = index(&updated, &semantic);
     let entry = updated_index.entries().next().unwrap();
