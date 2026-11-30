@@ -5,7 +5,9 @@ use crate::{
     db::Database,
     graphql::{
         errors::{OrmErrorCode, OrmPublicError, graphql_error_from_callback},
-        orm::{Entity, OrmBackend},
+        orm::{
+            DecimalDef, Entity, OrmBackend, parse_runtime_decimal, runtime_decimal_from_integer,
+        },
     },
 };
 use async_graphql::{Context, InputType, InputValueResult, Result, Value};
@@ -62,6 +64,31 @@ impl ChangedWhereOperands {
             crate::graphql::filters::Signed64::parse(Some(value))
                 .map(|value| value.0)
                 .map_err(|_| invalid())
+        })
+    }
+
+    /// Compile exact integer or fixed-point string operands for a decimal column.
+    pub fn compile_decimal<Row: 'static>(
+        self,
+        read: fn(&Row) -> Option<&rust_decimal::Decimal>,
+        definition: DecimalDef,
+    ) -> Result<Matches<Row>> {
+        self.compile_with(read, |value| {
+            let exact = match value {
+                Value::String(text) => parse_runtime_decimal(definition, &text),
+                Value::Number(number) => {
+                    // Float tokens may already have rounded during GraphQL/JSON
+                    // parsing, even when the resulting number looks integral.
+                    let integer = number
+                        .as_i64()
+                        .map(i128::from)
+                        .or_else(|| number.as_u64().map(i128::from))
+                        .ok_or_else(invalid)?;
+                    runtime_decimal_from_integer(definition, integer)
+                }
+                _ => return Err(invalid()),
+            };
+            exact.map(|value| value.value()).map_err(|_| invalid())
         })
     }
 

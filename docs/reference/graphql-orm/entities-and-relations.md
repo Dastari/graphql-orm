@@ -663,6 +663,15 @@ and a null stored value never matches. Strings compare exactly, independent
 of database collation. `int64` fields also accept the canonical decimal strings
 used by `Signed64`.
 
+Decimal operands accept integer literals and integer JSON numbers within the
+signed or unsigned 64-bit range, as well as exact decimal strings such as
+`"9007199254740993.00"`. Use strings for fractional values. A decimal string
+uses an optional minus sign, an integer part without extra leading zeroes, and
+an optional decimal point followed by digits. Numeric fractions and exponents,
+exponents in strings, and values that cannot be represented exactly at the
+field's declared precision and scale return `INVALID_INPUT`. Use strings for
+integers outside the exact integer range of your client.
+
 The argument follows the configured argument naming mode, field names use
 their generated GraphQL names, and operators follow the configured field
 naming mode. In PascalCase use `Where: { ParentId: { Eq: "…" } }` or `In`.

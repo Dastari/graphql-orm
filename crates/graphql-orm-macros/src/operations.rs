@@ -38,7 +38,10 @@ fn changed_where_field(
                 .iter()
                 .any(|kind| name == kind)
         }),
-        Some("decimal") => type_path_last_ident(inner).is_some_and(|name| name == "Decimal"),
+        Some("decimal") => {
+            (meta.decimal.is_some() || meta.mssql_money)
+                && type_path_last_ident(inner).is_some_and(|name| name == "Decimal")
+        }
         _ => false,
     };
     if !scalar
@@ -63,17 +66,21 @@ fn changed_where_field(
     } else {
         quote! { ::std::option::Option::Some(&row.#ident) }
     };
-    let compile = if kind == Some("int64") {
-        quote! { compile_signed64 }
-    } else {
-        quote! { compile }
+    let read = quote! { |row: &Self::Row| #value };
+    let compile = match kind {
+        Some("int64") => quote! { operands.compile_signed64(#read) },
+        Some("decimal") => {
+            let definition = decimal_definition_tokens(meta);
+            quote! { operands.compile_decimal(#read, #definition) }
+        }
+        _ => quote! { operands.compile(#read) },
     };
     Ok((
         graphql_name.to_owned(),
         quote! {
             ::graphql_orm::graphql::subscriptions::ChangedWhereField {
                 name: #graphql_name,
-                compile: |operands| operands.#compile(|row: &Self::Row| #value),
+                compile: |operands| #compile,
             }
         },
     ))
