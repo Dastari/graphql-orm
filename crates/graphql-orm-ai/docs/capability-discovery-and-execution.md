@@ -422,10 +422,13 @@ follow `nextOffset` as needed. The lower of the application tool's maximum
 output bytes and `AiCapabilityDeliveryLimits::maximum_describe_bytes` bounds
 serialized discovery, browse, describe, and type expansion. Discovery in
 client-deferred mode uses the same limit. The broker checks the finished reply
-before retaining newly issued references. When discovery exceeds the cap,
-retry with fewer results or a narrower search. When an entity description
-exceeds the cap, browse `level: "operations"` with its namespace, entity
-and `limit: 1`. Pass the chosen operation's `capabilityId` and
+before retaining newly issued references. The cap includes failures before
+broker dispatch. A failure envelope that exceeds the cap stays in durable
+storage and the provider receives no tool result. Any result that fits still
+requires egress approval. When discovery exceeds the cap, retry with fewer
+results or a narrower search. When an entity description with operation
+signatures exceeds the cap, browse `level: "operations"` with its namespace,
+entity and `limit: 1`. Pass the chosen operation's `capabilityId` and
 `candidateReference` to describe for a single-operation planning contract.
 Use `nextOffset` to continue browsing operations or describing types.
 
@@ -722,11 +725,13 @@ result-record costs plus whether the plan must choose a positive root bound;
 these values are planning metadata, not execution authority or observed row
 counts. The complete description, including its signatures, is bounded by
 `AiCapabilityDeliveryLimits::maximum_describe_bytes` (512 KiB by default and
-4 MiB at the compiled ceiling), and so is each `describe_type` page. Nothing
-is truncated or partially exposed: an inline `planSchema` that does not fit is
-dropped first, then the signatures, and the response sets
-`signaturesAvailable` to `false`; an oversized type page is refused so the
-model asks for a smaller `limit`.
+4 MiB at the compiled ceiling), and so is each `describe_type` page. The
+application tool's output limit also applies. Describe first omits an inline
+`planSchema` when space is limited. If the signatures still do not fit, a
+provider-facing entity description returns the operations-browse correction
+before retaining a loaded reference. Other descriptions can omit signatures
+and set `signaturesAvailable` to `false`. An oversized type page returns a
+correction to request a smaller `limit`.
 
 ### Scoped discovery descriptions
 

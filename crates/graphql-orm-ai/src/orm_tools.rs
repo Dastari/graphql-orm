@@ -1226,11 +1226,21 @@ impl OrmAiApplicationToolCallService {
             .await?;
         let output = crate::AiApplicationToolFailureEnvelope::new(code).to_json();
         let output_bytes = serde_json::to_vec(&output).map_err(|_| AiError::PersistenceFailed)?;
-        let outbound_bytes = output_bytes
-            .len()
-            .checked_add(provider_call.call_id().len())
-            .and_then(|bytes| bytes.checked_add(provider_call.tool_id().as_str().len()))
-            .ok_or_else(|| AiError::InvalidInput("tool failure is too large".to_owned()))?;
+        // Closed failure envelopes fit every valid broker session limit, so
+        // pre-dispatch only needs the application cap. The reserved tool ID
+        // identifies metadata even when the offered definition was rejected.
+        let metadata = crate::AiCapabilityBrokerOperation::from_tool_id(provider_call.tool_id())
+            .is_some_and(|operation| !operation.reaches_resolver());
+        let send_output = !metadata || output_bytes.len() <= self.limits.maximum_model_output_bytes;
+        let outbound_bytes = if send_output {
+            output_bytes
+                .len()
+                .checked_add(provider_call.call_id().len())
+                .and_then(|bytes| bytes.checked_add(provider_call.tool_id().as_str().len()))
+                .ok_or_else(|| AiError::InvalidInput("tool failure is too large".to_owned()))?
+        } else {
+            0
+        };
         let manifest = AiEgressManifest {
             provider_profile_id: route.provider_profile_id,
             provider_kind: provider_result.provider_kind().as_str().to_owned(),
@@ -1249,7 +1259,11 @@ impl OrmAiApplicationToolCallService {
             }],
             estimated_bytes: u64::try_from(outbound_bytes)
                 .map_err(|_| AiError::InvalidInput("tool failure is too large".to_owned()))?,
-            estimated_tokens: u64::try_from(output_bytes.len()).unwrap_or(u64::MAX),
+            estimated_tokens: if send_output {
+                output_bytes.len() as u64
+            } else {
+                0
+            },
             attachment_count: 0,
             purpose: route.purpose,
             retention: route.retention,
@@ -1274,15 +1288,17 @@ impl OrmAiApplicationToolCallService {
                 None,
             )
         } else if decision.authorize(&manifest).is_ok() {
+            // A suppressed result has an audit event, but no tool-result
+            // proof that a provider continuation can replay.
             (
                 AiApplicationToolCallState::ExecutionFailed,
-                Some(ModelInputBlock::ToolResult {
+                send_output.then(|| ModelInputBlock::ToolResult {
                     call_id: provider_call.call_id().to_owned(),
                     tool_id: provider_call.tool_id().as_str().to_owned(),
                     output: output.clone(),
                 }),
-                Some(decision.id.0),
-                Some(decision.manifest_hash.clone()),
+                send_output.then_some(decision.id.0),
+                send_output.then(|| decision.manifest_hash.clone()),
             )
         } else {
             (
@@ -1737,8 +1753,8 @@ impl OrmAiApplicationToolCallService {
                         tool_id: provider_call.tool_id().as_str().to_owned(),
                         output: model_output.clone(),
                     }),
-                    Some(decision.id.0),
-                    Some(decision.manifest_hash.clone()),
+                    send_output.then_some(decision.id.0),
+                    send_output.then(|| decision.manifest_hash.clone()),
                     authorization_code,
                 )
             };
@@ -5465,6 +5481,14 @@ impl BrokerMetadataRequest<'_> {
                                 }
                                 _ => error,
                             })?;
+                        // An unsigned entity reply cannot guide operation
+                        // selection. Offer the exact-root retry before the
+                        // broker retains the entity's loaded reference.
+                        if description.capability_kind() == crate::AiCapabilityKind::GeneratedEntity
+                            && description.contract()["signaturesAvailable"] == false
+                        {
+                            return Err(AiError::InvalidInput(DESCRIBE_BYTES_EXCEEDED.to_owned()));
+                        }
                         let fingerprint = if description.add_ungrouped_count_example(
                             self.catalog,
                             maximum_bytes,

@@ -14,8 +14,9 @@ supersedes: []
 
 - Broker metadata uses the lower of the session and application-tool byte
   limits before retaining references. An operations browse page supplies a
-  reference for describing one authorized root when the entity description
-  exceeds the limit (#934).
+  reference for describing one authorized root when the entity's operation
+  signatures exceed the limit. The cap also applies to metadata failures
+  rejected before broker dispatch (#934).
 
 - Generated read targets can opt in to a separately pinned v1 resolver
   catalogue. Discovery exposes only eligible relationships and expands
