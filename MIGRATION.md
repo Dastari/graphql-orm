@@ -10,6 +10,13 @@ supersedes: []
 
 # Migration Guide
 
+## 0.257.0: Scalar filters on Changed subscriptions
+
+**No action.** Upgrade ORM and macros together. To expose a `where` argument on
+a generated Changed field, add `#[subscription_filterable]` to an eligible
+`#[filterable]` field. Existing subscriptions and action filters keep working.
+[Subscription filters](docs/reference/graphql-orm/entities-and-relations.md#filtering-changed-subscriptions)
+
 ## 0.253.0: Mutation lifecycle tests
 
 **No action.** Upgrade ORM and macros together. Repository contributors can

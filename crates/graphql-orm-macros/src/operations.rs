@@ -21,6 +21,64 @@ use crate::naming::{
 use std::collections::HashMap;
 use syn::spanned::Spanned;
 
+fn changed_where_field(
+    field: &syn::Field,
+    meta: &FieldMetadata,
+    graphql_name: &str,
+) -> syn::Result<(String, proc_macro2::TokenStream)> {
+    let inner = option_inner_type(&field.ty).unwrap_or(&field.ty);
+    let kind = meta.filterable.as_deref();
+    let scalar = match kind {
+        Some("string") => is_string_type(inner),
+        Some("uuid") => is_uuid_type(inner),
+        Some("bool" | "boolean") => is_bool_type(inner),
+        Some("int64") => type_path_last_ident(inner).is_some_and(|name| name == "i64"),
+        Some("number") => type_path_last_ident(inner).is_some_and(|name| {
+            ["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64"]
+                .iter()
+                .any(|kind| name == kind)
+        }),
+        Some("decimal") => type_path_last_ident(inner).is_some_and(|name| name == "Decimal"),
+        _ => false,
+    };
+    if !scalar
+        || !meta.filter
+        || !meta.graphql_readable()
+        || !meta.subscribe
+        || meta.graphql_skip
+        || meta.subscription_custom_resolver
+        || meta.is_relation
+        || meta.skip_db
+        || meta.is_json_field
+        || meta.spatial.is_some()
+    {
+        return Err(syn::Error::new_spanned(
+            field,
+            "#[subscription_filterable] requires a persisted, subscribable scalar with an enabled string, uuid, boolean, integer, or decimal filter",
+        ));
+    }
+    let ident = &field.ident;
+    let value = if is_option_type(&field.ty) {
+        quote! { row.#ident.as_ref() }
+    } else {
+        quote! { ::std::option::Option::Some(&row.#ident) }
+    };
+    let compile = if kind == Some("int64") {
+        quote! { compile_signed64 }
+    } else {
+        quote! { compile }
+    };
+    Ok((
+        graphql_name.to_owned(),
+        quote! {
+            ::graphql_orm::graphql::subscriptions::ChangedWhereField {
+                name: #graphql_name,
+                compile: |operands| operands.#compile(|row: &Self::Row| #value),
+            }
+        },
+    ))
+}
+
 pub(crate) fn runtime_keyset_value(
     ty: &syn::Type,
     meta: &FieldMetadata,
@@ -3558,10 +3616,18 @@ fn generate_graphql_operations_unfiltered(
     // Track string-filterable fields for search_similar
     let mut string_filterable_fields: Vec<(syn::Ident, bool)> = Vec::new(); // (field_name, is_option)
 
+    let mut changed_where_fields = Vec::new();
     for field in fields {
         let field_name = field.ident.as_ref().unwrap();
         let field_type = &field.ty;
         let meta = parse_field_metadata(field)?;
+        let rust_name = field_name.to_string();
+        let graphql_name =
+            graphql_field_name(&meta, &rust_name, graphql_rename_fields, serde_rename_all);
+
+        if meta.subscription_filterable {
+            changed_where_fields.push(changed_where_field(field, &meta, &graphql_name)?);
+        }
 
         // Skip relations and computed fields
         if meta.is_relation || meta.skip_db {
@@ -3583,9 +3649,6 @@ fn generate_graphql_operations_unfiltered(
             }
         }
 
-        let rust_name = field_name.to_string();
-        let graphql_name =
-            graphql_field_name(&meta, &rust_name, graphql_rename_fields, serde_rename_all);
         let db_col = meta.db_column.clone().unwrap_or_else(|| rust_name.clone());
         let db_col_sql = backend_render_identifier_path(backend, &db_col);
         let is_json_like_field = meta.is_json_field || meta.spatial.is_some();
@@ -6820,6 +6883,63 @@ fn generate_graphql_operations_unfiltered(
         };
         let key_only_deletes = entity_meta.key_only_deletes.is_some();
         let adapter = quote::format_ident!("__Gom{}ChangedSubscriptionAdapter", struct_name);
+        let (where_arg, where_adapter, open_subscription) = if changed_where_fields.is_empty() {
+            (
+                quote! {},
+                quote! {},
+                quote! {
+                    ::graphql_orm::graphql::subscriptions::#open_changed::<#backend_marker, #adapter>(
+                        ctx, _filter, key, keys, #started_arg #after_arg,
+                    ).await
+                },
+            )
+        } else {
+            let where_name = apply_graphql_case("where", argument_case);
+            let eq_name = apply_graphql_case("eq", selected_field_case());
+            let in_name = apply_graphql_case("in", selected_field_case());
+            let description = format!(
+                "Restrict delivery by {}. Use {} or a list with {} on each field. All predicates must match.",
+                changed_where_fields
+                    .iter()
+                    .map(|(name, _)| name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                eq_name,
+                in_name,
+            );
+            let fields = changed_where_fields.iter().map(|(_, field)| field);
+            let after = if changed_replay {
+                quote! { after }
+            } else {
+                quote! { ::std::option::Option::None }
+            };
+            (
+                quote! {
+                    #[__gom_catalogue_type(Option<::graphql_orm::graphql::subscriptions::ChangedWhereInput>)]
+                    #[graphql(name = #where_name, desc = #description)]
+                    where_input: ::std::option::Option<::graphql_orm::graphql::subscriptions::ChangedWhereInput>,
+                },
+                quote! {
+                    const WHERE_OPERATORS: (&'static str, &'static str) = (#eq_name, #in_name);
+
+                    fn where_fields() -> &'static [::graphql_orm::graphql::subscriptions::ChangedWhereField<Self::Row>] {
+                        &[#(#fields),*]
+                    }
+                },
+                quote! {
+                    ::graphql_orm::graphql::subscriptions::open_generated_changed_filtered::<#backend_marker, #adapter>(
+                        ctx, _filter, key, keys, #started_arg, #after, where_input,
+                    ).await
+                },
+            )
+        };
+        // Replay implies Started. With Where the resolver then has eight
+        // Rust parameters, each needed to preserve its flat GraphQL surface.
+        let where_replay_lint = if changed_replay && !where_arg.is_empty() {
+            quote! { #[allow(clippy::too_many_arguments)] }
+        } else {
+            quote! {}
+        };
         quote! {
             #subscription_docs
             #[derive(Default)]
@@ -6828,6 +6948,7 @@ fn generate_graphql_operations_unfiltered(
             #[::graphql_orm::async_graphql::Subscription]
             impl #subscriptions_struct {
                 #[doc = #subscription_operation_description]
+                #where_replay_lint
                 #[graphql(name = #subscription_name, #subscription_requires_scopes #authenticated_directive)]
                 async fn on_changed(
                     &self,
@@ -6840,6 +6961,7 @@ fn generate_graphql_operations_unfiltered(
                     #[graphql(name = #subscription_keys_arg_name, desc = #subscription_keys_arg_description)] keys: ::std::option::Option<::std::vec::Vec<#key_type>>,
                     #subscription_started_arg
                     #subscription_after_arg
+                    #where_arg
                 ) -> ::graphql_orm::async_graphql::Result<impl ::graphql_orm::futures::Stream<Item = ::graphql_orm::async_graphql::Result<::graphql_orm::graphql::subscriptions::ChangedPayload<#changed_payload_type>>>> {
                     // Keep the adapter local so private entity and key types stay private.
                     struct #adapter;
@@ -6854,6 +6976,7 @@ fn generate_graphql_operations_unfiltered(
                         const ENTITY_FIELD: &'static str = #entity_result_field_name;
                         const KEY_ONLY_DELETES: bool = #key_only_deletes;
                         #replay_adapter
+                        #where_adapter
 
                         fn key_values(key: &Self::Key) -> ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue> {
                             #struct_name::__gom_key_values(key)
@@ -6914,9 +7037,7 @@ fn generate_graphql_operations_unfiltered(
                         }
                     }
 
-                    ::graphql_orm::graphql::subscriptions::#open_changed::<#backend_marker, #adapter>(
-                        ctx, _filter, key, keys, #started_arg #after_arg,
-                    ).await
+                    #open_subscription
                 }
             }
         }

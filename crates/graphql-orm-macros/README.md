@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.257.0 adds opt-in scalar filters to generated Changed subscriptions.
+[Migration](../../MIGRATION.md#02570-scalar-filters-on-changed-subscriptions).
+
 Version 0.253.0 aligns with
 [ORM 0.253.0](../../MIGRATION.md#02530-mutation-lifecycle-tests).
 
