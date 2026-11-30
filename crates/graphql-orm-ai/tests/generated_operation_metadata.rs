@@ -352,6 +352,7 @@ mod resolver_surface {
         serde::Deserialize,
     )]
     #[graphql(complex)]
+    #[cfg_attr(graphql_case_pascal, graphql(rename_fields = "PascalCase"))]
     #[graphql_entity(
         table = "pinned_generated",
         plural = "PinnedGeneratedRecords",
@@ -377,6 +378,7 @@ mod resolver_surface {
         serde::Deserialize,
     )]
     #[graphql(complex)]
+    #[cfg_attr(graphql_case_pascal, graphql(rename_fields = "PascalCase"))]
     #[graphql_entity(
         table = "pinned_handwritten",
         plural = "PinnedHandwrittenRecords",
