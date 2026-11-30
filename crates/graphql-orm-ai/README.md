@@ -10,6 +10,9 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.176.0 synchronizes the durable epoch-rotation parity test with the competing
+lease request. See the [migration guide](MIGRATION.md#01750-to-01760-durable-epoch-rotation-test).
+
 AI 0.173.0 lists operational telemetry and live provider delta reexports
 explicitly while preserving existing import paths. See the
 [migration guide](MIGRATION.md#01720-to-01730-telemetry-and-live-delta-exports).

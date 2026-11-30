@@ -10,6 +10,11 @@ supersedes: []
 
 # Migration Guide
 
+## 0.175.0 to 0.176.0 durable epoch rotation test
+
+**No action.** Only the durable backend parity test changes. No schema or data
+migration is needed.
+
 ## 0.172.0 to 0.173.0 telemetry and live delta exports
 
 **No action.** Existing telemetry and live delta imports, feature selections,
