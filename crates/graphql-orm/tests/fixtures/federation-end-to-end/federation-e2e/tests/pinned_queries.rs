@@ -105,20 +105,24 @@ struct Jobs;
 
 #[Object(name = "Query")]
 impl Jobs {
-    async fn jobs(&self) -> Vec<Job> {
-        vec![Job("job-1".into())]
+    async fn jobs(&self, ctx: &Context<'_>) -> async_graphql::Result<Vec<Job>> {
+        Ok(vec![read_job(ctx, "job-1".into())?])
     }
 
     #[graphql(entity)]
     async fn find_job(&self, ctx: &Context<'_>, id: ID) -> async_graphql::Result<Job> {
-        if ctx.data_unchecked::<String>() == READ_SCOPE {
-            Ok(Job(id))
-        } else {
-            ctx.data_unchecked::<DeniedLookups>()
-                .0
-                .fetch_add(1, Ordering::Relaxed);
-            Err("Job lookup requires read scope".into())
-        }
+        read_job(ctx, id)
+    }
+}
+
+fn read_job(ctx: &Context<'_>, id: ID) -> async_graphql::Result<Job> {
+    if ctx.data_unchecked::<String>() == READ_SCOPE {
+        Ok(Job(id))
+    } else {
+        ctx.data_unchecked::<DeniedLookups>()
+            .0
+            .fetch_add(1, Ordering::Relaxed);
+        Err("Job lookup requires read scope".into())
     }
 }
 
