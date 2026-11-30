@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.258.0 points order expression name conflicts at the declared name.
+[Migration](../../MIGRATION.md#02580-order-expression-diagnostics).
+
 Version 0.253.0 groups mutation lifecycle tests in the
 [`mutation_lifecycle_contracts` harness](../../docs/development/testing.md#orm-integration-test-harnesses).
 

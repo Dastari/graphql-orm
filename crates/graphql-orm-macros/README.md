@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.258.0 reports ordering name conflicts at the `order_expression`
+name literal. [Migration](../../MIGRATION.md#02580-order-expression-diagnostics).
+
 Version 0.253.0 aligns with
 [ORM 0.253.0](../../MIGRATION.md#02530-mutation-lifecycle-tests).
 
