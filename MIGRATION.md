@@ -58,9 +58,7 @@ a generated Changed field, add `#[subscription_filterable]` to an eligible
 GraphQL updates keep the same schema, authorization, hooks, and commit effects.
 No data migration is needed.
 
-## Unreleased
-
-### Workspace dependency audit exception for RUSTSEC-2026-0620
+## Workspace dependency audit exception for RUSTSEC-2026-0620
 
 **No action.** Stable builds already meet the conditions of the dated
 `curve25519-dalek` 4.1.3 exception. Downstream builders using nightly must
