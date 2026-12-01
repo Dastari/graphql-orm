@@ -1,7 +1,7 @@
 //! ORM-backed GraphQL management and runtime resolution of hierarchical rules.
 
 use crate::AiOrmBackend;
-use crate::orm_support::{map_orm, map_transaction};
+use crate::orm_support::{map_orm, map_transaction, principal_kind};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -765,15 +765,6 @@ fn maturity_value(value: ToolMaturity) -> &'static str {
         ToolMaturity::ProposalOnly => "proposal_only",
         ToolMaturity::SupervisedWrite => "supervised_write",
         ToolMaturity::AutonomousWrite => "autonomous_write",
-    }
-}
-
-fn principal_kind(principal: &AuthPrincipal) -> String {
-    match principal {
-        AuthPrincipal::User(_) => "user".to_owned(),
-        AuthPrincipal::ApiToken(token) => {
-            format!("api_token:{}", token.principal_kind.as_str())
-        }
     }
 }
 

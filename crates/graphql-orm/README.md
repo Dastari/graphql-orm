@@ -13,6 +13,16 @@ supersedes: []
 Version 0.257.0 adds opt-in scalar filters to generated Changed subscriptions.
 [Migration](../../MIGRATION.md#02570-scalar-filters-on-changed-subscriptions).
 
+Version 0.256.0 runs ordinary generated single-row GraphQL updates through a
+shared runtime pipeline for authorization, write, readback, and commit.
+[Migration](../../MIGRATION.md#02560-ordinary-graphql-updates).
+
+Version 0.255.0 documents backend selection and planning for schema diffs.
+[Migration](../../MIGRATION.md#02550-schema-diff-documentation).
+
+Version 0.254.0 reports invalid upsert conflict targets at the `upsert` string.
+[Migration](../../MIGRATION.md#02540-upsert-conflict-target-diagnostics).
+
 Version 0.253.0 groups mutation lifecycle tests in the
 [`mutation_lifecycle_contracts` harness](../../docs/development/testing.md#orm-integration-test-harnesses).
 
