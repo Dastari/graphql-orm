@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.254.0 reports invalid upsert conflict targets at the `upsert` string.
+[Migration](../../MIGRATION.md#02540-upsert-conflict-target-diagnostics).
+
 Version 0.253.0 groups mutation lifecycle tests in the
 [`mutation_lifecycle_contracts` harness](../../docs/development/testing.md#orm-integration-test-harnesses).
 
