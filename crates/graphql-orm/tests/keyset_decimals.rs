@@ -12,12 +12,16 @@ mod owned_mssql;
 #[path = "support/owned_postgres.rs"]
 mod owned_postgres;
 
+use graphql_orm::async_graphql::{Request, Variables};
+use graphql_orm::futures::{Stream, StreamExt, future::poll_fn};
 use graphql_orm::graphql::filters::DecimalFilter;
 use graphql_orm::graphql::orm::GraphqlGeneratedInputKind;
 use graphql_orm::graphql::pagination::{KeysetValue, decode_keyset_cursor, encode_keyset_cursor};
 use graphql_orm::prelude::*;
 use graphql_orm::rust_decimal::Decimal;
 use serde_json::{Value, json};
+use std::task::Poll;
+use tokio::time::{Duration, timeout};
 
 #[derive(GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug)]
 #[cfg_attr(
@@ -62,6 +66,7 @@ struct KeysetAmount {
         non_exportable
     )]
     #[filterable(type = "decimal")]
+    #[subscription_filterable]
     #[sortable]
     amount: Option<Decimal>,
 }
@@ -409,7 +414,115 @@ async fn decimal_keyset_order_and_filter_compare_exact_stored_values() {
     .await;
     assert_invalid_decimal_cursors(&db).await;
     assert_filter_parity(&db).await;
+    assert_changed_decimal_predicates(&db).await;
 
     #[cfg(not(feature = "sqlite"))]
     owner.cleanup().unwrap();
+}
+
+async fn assert_changed_decimal_predicates(db: &Database) {
+    const ADJACENT: [i64; 2] = [9_007_199_254_740_992, 9_007_199_254_740_993];
+    let schema = schema_builder(db.clone()).finish();
+    let mut subscriptions = Vec::new();
+    for operator in ["eq", "in"] {
+        for value in ADJACENT {
+            for operand in [value.to_string(), format!(r#""{value}.00""#)] {
+                for request in decimal_where_requests(operator, &operand) {
+                    let mut stream = Box::pin(schema.execute_stream(request));
+                    poll_fn(|cx| match stream.as_mut().poll_next(cx) {
+                        Poll::Pending => Poll::Ready(()),
+                        result => {
+                            panic!("expected admission for {value} via {operator}: {result:?}")
+                        }
+                    })
+                    .await;
+                    subscriptions.push((value.to_string(), stream));
+                }
+            }
+        }
+    }
+
+    // Insert the lower value first. A rounded upper predicate would deliver
+    // the lower row instead of the upper row.
+    for value in ADJACENT {
+        KeysetAmount::insert(
+            db,
+            CreateKeysetAmountInput {
+                id: value.to_string(),
+                amount: Some(Decimal::from(value)),
+            },
+        )
+        .await
+        .unwrap();
+    }
+    for (expected, stream) in &mut subscriptions {
+        let response = timeout(Duration::from_secs(2), stream.next())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        assert_eq!(
+            response.data.into_json().unwrap()["keysetAmountChanged"]["id"],
+            *expected
+        );
+    }
+    // This also detects rounding a different event into the lower predicate.
+    graphql_orm::futures::future::join_all(subscriptions.into_iter().map(
+        |(id, mut stream)| async move {
+            assert!(
+                timeout(Duration::from_millis(100), stream.next())
+                    .await
+                    .is_err(),
+                "extra match for {id}"
+            );
+        },
+    ))
+    .await;
+
+    for operator in ["eq", "in"] {
+        for operand in [
+            "9007199254740993.0",
+            "9007199254740993e0",
+            r#""1e3""#,
+            r#""9007199254740993.001""#, // Outside the field's scale.
+            "10000000000000000",         // Outside the field's precision.
+            r#""0.00000000000000000000000000001""#,
+        ] {
+            for request in decimal_where_requests(operator, operand) {
+                let mut stream = schema.execute_stream(request);
+                let response = timeout(Duration::from_secs(2), stream.next())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(response.errors.len(), 1, "{operand}: {response:?}");
+                assert_eq!(
+                    response.errors[0]
+                        .extensions
+                        .as_ref()
+                        .and_then(|ext| ext.get("code")),
+                    Some(&async_graphql::Value::from("INVALID_INPUT")),
+                    "{operand}: {response:?}",
+                );
+            }
+        }
+    }
+}
+
+fn decimal_where_requests(operator: &str, operand: &str) -> [Request; 2] {
+    let operand = if operator == "in" {
+        format!("[{operand}]")
+    } else {
+        operand.to_owned()
+    };
+    let variables = serde_json::from_str(&format!(
+        r#"{{"where":{{"amount":{{"{operator}":{operand}}}}}}}"#
+    ))
+    .unwrap();
+    [
+        Request::new(format!(
+            "subscription {{ keysetAmountChanged(where: {{ amount: {{ {operator}: {operand} }} }}) {{ id }} }}"
+        )),
+        Request::new("subscription ($where: ChangedWhereInput) { keysetAmountChanged(where: $where) { id } }")
+            .variables(Variables::from_json(variables)),
+    ]
 }

@@ -10,14 +10,14 @@ supersedes: []
 
 # Changelog
 
-## Unreleased - 0.43.0
+## Unreleased - 0.44.0
 
 - Pinned discovery indexes omit relationships without a selectable leaf
   within the plan depth and cycle limits (#934).
 
 - Compile opt-in generated query targets against a pinned resolver catalogue.
   The same validated relationship view drives indexing, schemas, and plan
-  compilation (#934). [Migration](MIGRATION.md#0430-pinned-query-resolver-catalogues)
+  compilation (#934). [Migration](MIGRATION.md#0440-pinned-query-resolver-catalogues)
 
 ## Unreleased - 0.42.0
 
@@ -66,6 +66,8 @@ supersedes: []
   [Migration](MIGRATION.md#0360-brokered-subscription-indexes)
 
 ## Unreleased - 0.35.0 (breaking release)
+
+- Brokered Changed roots omit the opt-in scalar `where` filter from capability signatures and reject it in plans.
 
 - A capability index tracks whether its mutation catalogue was compiled
   against the finished SDL in this process. The fixed broker uses that check

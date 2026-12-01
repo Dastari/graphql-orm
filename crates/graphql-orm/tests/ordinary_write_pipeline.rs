@@ -1,5 +1,5 @@
-//! The ordinary generated delete must roll back a write even when its
-//! After hook has started and the GraphQL execution future is dropped.
+//! Ordinary generated single-row writes must roll back when their After
+//! hook refuses or the GraphQL execution future is dropped.
 #![cfg(any(
     all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))),
     all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql"))),
@@ -26,49 +26,50 @@ use tokio::sync::Notify;
 #[cfg_attr(
     not(feature = "mssql"),
     graphql_entity(
-        table = "ordinary_delete_records",
-        plural = "OrdinaryDeleteRecords",
+        table = "ordinary_write_records",
+        plural = "OrdinaryWriteRecords",
         auth = "required",
-        notify_with = "notify_delete",
+        notify_with = "notify_write",
         mutation_error_codes,
-        mutation_shapes = "delete"
+        mutation_shapes = "delete,update"
     )
 )]
 #[cfg_attr(
     feature = "mssql",
     graphql_entity(
         schema_policy = "external_writable",
-        table = "ordinary_delete_records",
-        plural = "OrdinaryDeleteRecords",
+        table = "ordinary_write_records",
+        plural = "OrdinaryWriteRecords",
         auth = "required",
-        notify_with = "notify_delete",
+        notify_with = "notify_write",
         mutation_error_codes,
-        mutation_shapes = "delete"
+        mutation_shapes = "delete,update"
     )
 )]
-struct OrdinaryDeleteRecord {
+struct OrdinaryWriteRecord {
     #[primary_key]
     #[sortable]
     #[filterable(type = "string")]
     #[graphql_orm(auto_generated = false)]
     id: String,
+    label: String,
     #[graphql_orm(version = "managed", default = "0")]
     version: i64,
 }
 
 #[cfg(not(feature = "mssql"))]
-schema_roots! { query_custom_ops: [], entities: [OrdinaryDeleteRecord] }
+schema_roots! { query_custom_ops: [], entities: [OrdinaryWriteRecord] }
 #[cfg(feature = "mssql")]
 schema_roots! {
     backend: "mssql",
     schema_policy: "external_writable",
     generated_mutations: "allowlist",
-    generated_mutation_allowlist: [OrdinaryDeleteRecord],
+    generated_mutation_allowlist: [OrdinaryWriteRecord],
     query_custom_ops: [],
-    entities: [OrdinaryDeleteRecord],
+    entities: [OrdinaryWriteRecord],
 }
 
-const TARGET: &str = "SELECT id FROM ordinary_delete_records WHERE id = 'target'";
+const TARGET: &str = "SELECT id, label, version FROM ordinary_write_records WHERE id = 'target'";
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -76,6 +77,7 @@ enum Mode {
     Commit,
     RefuseBefore,
     RefuseAfter,
+    RefuseWrittenRow,
     CancelAfter,
     ChangeVersionBefore,
 }
@@ -116,7 +118,7 @@ impl RowPolicy for Policy {
         _: EntityAccessSurface,
         row: &'a (dyn Any + Send + Sync),
     ) -> BoxFuture<'a, async_graphql::Result<bool>> {
-        Box::pin(async { Ok(row.downcast_ref::<OrdinaryDeleteRecord>().unwrap().id != "hidden") })
+        Box::pin(async { Ok(row.downcast_ref::<OrdinaryWriteRecord>().unwrap().id != "hidden") })
     }
 
     fn can_write_row<'a>(
@@ -128,7 +130,15 @@ impl RowPolicy for Policy {
         surface: EntityAccessSurface,
         row: &'a (dyn Any + Send + Sync),
     ) -> BoxFuture<'a, async_graphql::Result<bool>> {
-        self.can_read_row(ctx, db, entity, policy, surface, row)
+        Box::pin(async move {
+            if ctx.and_then(|ctx| ctx.data_opt::<Mode>()) == Some(&Mode::RefuseWrittenRow)
+                && row.downcast_ref::<OrdinaryWriteRecord>().unwrap().label == "changed"
+            {
+                return Ok(false);
+            }
+            self.can_read_row(ctx, db, entity, policy, surface, row)
+                .await
+        })
     }
 }
 
@@ -144,16 +154,32 @@ impl MutationHook for Policy {
             let probe = ctx.data_unchecked::<Arc<Probe>>();
             let mode = *ctx.data_unchecked::<Mode>();
             assert_eq!(event.id, "target");
-            assert_eq!(event.action, ChangeAction::Deleted);
             assert!(event.before_state.is_some());
-            assert!(event.after_state.is_none());
             let after = matches!(event.phase, MutationPhase::After);
             let rows = tx.fetch_rows(TARGET, &[]).await.unwrap();
-            assert_eq!(
-                rows.len(),
-                usize::from(!after),
-                "target inside hook transaction"
-            );
+            match event.action {
+                ChangeAction::Deleted => {
+                    assert!(event.after_state.is_none());
+                    assert_eq!(
+                        rows.len(),
+                        usize::from(!after),
+                        "target inside hook transaction"
+                    );
+                }
+                ChangeAction::Updated => {
+                    assert_eq!(event.after_state.is_some(), after);
+                    assert_eq!(rows.len(), 1);
+                    assert_eq!(
+                        DefaultBackend::try_get_string(&rows[0], "label").unwrap(),
+                        if after { "changed" } else { "original" }
+                    );
+                    assert_eq!(
+                        DefaultBackend::try_get_i64(&rows[0], "version").unwrap(),
+                        if after { 8 } else { 7 }
+                    );
+                }
+                other => panic!("unexpected action: {other:?}"),
+            }
             let phase = if after { "after" } else { "before" };
             probe.record(phase);
             // Both hooks can register work. A failure or cancellation must
@@ -176,12 +202,16 @@ impl MutationHook for Policy {
                 (after, mode),
                 (false, Mode::RefuseBefore) | (true, Mode::RefuseAfter)
             ) {
-                return Err(async_graphql::Error::new("delete hook refused")
-                    .extend_with(|_, ext| ext.set("code", "DELETE_HOOK_REFUSED")));
+                let code = match event.action {
+                    ChangeAction::Deleted => "DELETE_HOOK_REFUSED",
+                    _ => "UPDATE_HOOK_REFUSED",
+                };
+                return Err(async_graphql::Error::new("write hook refused")
+                    .extend_with(|_, ext| ext.set("code", code)));
             }
             if !after && mode == Mode::ChangeVersionBefore {
                 tx.execute(
-                    "UPDATE ordinary_delete_records SET version = 8 WHERE id = 'target'",
+                    "UPDATE ordinary_write_records SET version = 8 WHERE id = 'target'",
                     &[],
                 )
                 .await
@@ -192,21 +222,30 @@ impl MutationHook for Policy {
     }
 }
 
-async fn notify_delete(
+async fn notify_write(
     ctx: &async_graphql::Context<'_>,
     pool: &<DefaultBackend as OrmBackend>::Pool,
-    row: &OrdinaryDeleteRecord,
+    row: &OrdinaryWriteRecord,
     action: ChangeAction,
 ) -> async_graphql::Result<()> {
     assert_eq!(row.id, "target");
-    assert_eq!(row.version, 7);
-    assert_eq!(action, ChangeAction::Deleted);
-    assert!(
-        DefaultBackend::fetch_rows(pool, TARGET, &[])
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    let rows = DefaultBackend::fetch_rows(pool, TARGET, &[]).await.unwrap();
+    match action {
+        ChangeAction::Deleted => {
+            assert_eq!(row.version, 7);
+            assert!(rows.is_empty());
+        }
+        ChangeAction::Updated => {
+            assert_eq!(row.version, 8);
+            assert_eq!(row.label, "changed");
+            assert_eq!(rows.len(), 1);
+            assert_eq!(
+                DefaultBackend::try_get_string(&rows[0], "label").unwrap(),
+                row.label
+            );
+        }
+        other => panic!("unexpected action: {other:?}"),
+    }
     ctx.data_unchecked::<Arc<Probe>>().record("notify");
     Ok(())
 }
@@ -214,7 +253,7 @@ async fn notify_delete(
 async fn rows(db: &Database) -> Vec<(String, i64)> {
     DefaultBackend::fetch_rows(
         db.pool(),
-        "SELECT id, version FROM ordinary_delete_records ORDER BY id",
+        "SELECT id, version FROM ordinary_write_records ORDER BY id",
         &[],
     )
     .await
@@ -251,12 +290,13 @@ fn assert_error(response: async_graphql::Response, code: &str) {
     );
 }
 
-#[tokio::test]
-#[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
-    ignore = "requires a test-owned backend container"
-)]
-async fn ordinary_delete_refusal_and_cancellation_roll_back() {
+struct Fixture {
+    db: Database,
+    #[cfg(feature = "mssql")]
+    _server: owned_mssql::OwnedSqlServer,
+}
+
+async fn database() -> Fixture {
     #[cfg(feature = "sqlite")]
     let pool = sqlx::sqlite::SqlitePoolOptions::new()
         .max_connections(1)
@@ -264,7 +304,7 @@ async fn ordinary_delete_refusal_and_cancellation_roll_back() {
         .await
         .unwrap();
     #[cfg(feature = "postgres")]
-    let pool = owned_postgres::OwnedPostgres::pool("ordinary-delete", 1)
+    let pool = owned_postgres::OwnedPostgres::pool("ordinary-write", 1)
         .await
         .unwrap();
     #[cfg(feature = "mssql")]
@@ -280,8 +320,8 @@ async fn ordinary_delete_refusal_and_cancellation_roll_back() {
     .unwrap();
 
     for sql in [
-        "CREATE TABLE ordinary_delete_records (id VARCHAR(40) NOT NULL PRIMARY KEY, version BIGINT NOT NULL)",
-        "INSERT INTO ordinary_delete_records VALUES ('target', 7), ('hidden', 4)",
+        "CREATE TABLE ordinary_write_records (id VARCHAR(40) NOT NULL PRIMARY KEY, version BIGINT NOT NULL, label VARCHAR(40) NOT NULL)",
+        "INSERT INTO ordinary_write_records VALUES ('target', 7, 'original'), ('hidden', 4, 'hidden')",
     ] {
         <DefaultBackend as WriteBackend>::execute_with_binds(&pool, sql, &[])
             .await
@@ -303,24 +343,39 @@ async fn ordinary_delete_refusal_and_cancellation_roll_back() {
         .await
         .unwrap();
 
+    Fixture {
+        db,
+        #[cfg(feature = "mssql")]
+        _server: owned,
+    }
+}
+
+#[tokio::test]
+#[cfg_attr(
+    any(feature = "postgres", feature = "mssql"),
+    ignore = "requires a test-owned backend container"
+)]
+async fn ordinary_delete_refusal_and_cancellation_roll_back() {
+    let fixture = database().await;
+    let db = fixture.db;
     let mut events = db
-        .ensure_event_sender::<OrdinaryDeleteRecordChangedEvent>()
+        .ensure_event_sender::<OrdinaryWriteRecordChangedEvent>()
         .subscribe();
     let probe = Arc::new(Probe::default());
     let schema = schema_builder(db.clone()).data(Arc::clone(&probe)).finish();
     let request = |key, version, mode| {
         async_graphql::Request::new(format!(
-            r#"mutation {{ deleteOrdinaryDeleteRecord(id: "{key}", expectedVersion: {version}) {{ success error errorCode }} }}"#
+            r#"mutation {{ deleteOrdinaryWriteRecord(id: "{key}", expectedVersion: {version}) {{ success error errorCode }} }}"#
         ))
         .data(mode)
         .data(AuthSubject::new("delete-test"))
     };
 
-    let guard = DependentDeleteGuard::new("OrdinaryDeleteRecord".into(), Default::default());
+    let guard = DependentDeleteGuard::new("OrdinaryWriteRecord".into(), Default::default());
     let response = schema
         .execute(
             async_graphql::Request::new(
-                r#"mutation { deleteOrdinaryDeleteRecord(id: "target") { success } }"#,
+                r#"mutation { deleteOrdinaryWriteRecord(id: "target") { success } }"#,
             )
             .data(guard.clone()),
         )
@@ -336,7 +391,7 @@ async fn ordinary_delete_refusal_and_cancellation_roll_back() {
         let response = schema.execute(request(key, 7, Mode::Commit)).await;
         assert!(response.errors.is_empty(), "{response:?}");
         assert_eq!(
-            response.data.into_json().unwrap()["deleteOrdinaryDeleteRecord"],
+            response.data.into_json().unwrap()["deleteOrdinaryWriteRecord"],
             serde_json::json!({"success": false, "error": "Entity not found", "errorCode": "NOT_FOUND"})
         );
     }
@@ -407,7 +462,7 @@ async fn ordinary_delete_refusal_and_cancellation_roll_back() {
             .unwrap();
     assert!(response.errors.is_empty(), "{response:?}");
     assert_eq!(
-        response.data.into_json().unwrap()["deleteOrdinaryDeleteRecord"]["success"],
+        response.data.into_json().unwrap()["deleteOrdinaryWriteRecord"]["success"],
         true
     );
     assert_eq!(rows(&db).await, [("hidden".to_owned(), 4)]);
@@ -431,6 +486,132 @@ async fn ordinary_delete_refusal_and_cancellation_roll_back() {
         assert_eq!(
             entries[0].action,
             graphql_orm::graphql::orm::BackupChangeAction::Delete
+        );
+    }
+}
+
+#[tokio::test]
+#[cfg_attr(
+    any(feature = "postgres", feature = "mssql"),
+    ignore = "requires a test-owned backend container"
+)]
+async fn ordinary_update_refusal_and_cancellation_roll_back() {
+    let fixture = database().await;
+    let db = fixture.db;
+    let mut events = db
+        .ensure_event_sender::<OrdinaryWriteRecordChangedEvent>()
+        .subscribe();
+    let probe = Arc::new(Probe::default());
+    let schema = schema_builder(db.clone()).data(Arc::clone(&probe)).finish();
+    let request = |key, version, mode| {
+        async_graphql::Request::new(format!(
+            r#"mutation {{ updateOrdinaryWriteRecord(id: "{key}", input: {{ label: "changed" }}, expectedVersion: {version}) {{ success error errorCode ordinaryWriteRecord {{ label }} }} }}"#
+        ))
+        .data(mode)
+        .data(AuthSubject::new("update-test"))
+    };
+    for key in ["missing", "hidden"] {
+        let response = schema.execute(request(key, 7, Mode::Commit)).await;
+        assert!(response.errors.is_empty(), "{response:?}");
+        assert_eq!(
+            response.data.into_json().unwrap()["updateOrdinaryWriteRecord"],
+            serde_json::json!({"success": false, "error": "Entity not found", "errorCode": "NOT_FOUND", "ordinaryWriteRecord": null})
+        );
+    }
+    assert_error(
+        schema.execute(request("target", 6, Mode::Commit)).await,
+        "CONFLICT",
+    );
+    assert!(probe.take_calls().is_empty());
+
+    for (mode, calls) in [
+        (Mode::RefuseBefore, &["before"][..]),
+        (Mode::RefuseWrittenRow, &["before"][..]),
+        (Mode::RefuseAfter, &["before", "after"][..]),
+        (Mode::CancelAfter, &["before", "after"][..]),
+        (Mode::ChangeVersionBefore, &["before"][..]),
+    ] {
+        if mode == Mode::CancelAfter {
+            {
+                let execution = schema.execute(request("target", 7, mode));
+                tokio::pin!(execution);
+                tokio::select! {
+                    response = &mut execution => panic!("update completed early: {response:?}"),
+                    entered = tokio::time::timeout(TIMEOUT, probe.entered_after.notified()) => entered.unwrap(),
+                }
+                assert!(events.try_recv().is_err());
+            }
+            tokio::time::timeout(TIMEOUT, probe.dropped_after.notified())
+                .await
+                .unwrap();
+        } else if mode == Mode::RefuseWrittenRow {
+            assert_error(
+                schema.execute(request("target", 7, mode)).await,
+                "FORBIDDEN",
+            );
+        } else if mode == Mode::ChangeVersionBefore {
+            let response = schema.execute(request("target", 7, mode)).await;
+            assert_eq!(response.errors.len(), 1, "{response:?}");
+            assert_eq!(
+                response.errors[0].message,
+                "authorized update did not affect the exact locked row"
+            );
+        } else {
+            assert_error(
+                schema.execute(request("target", 7, mode)).await,
+                "UPDATE_HOOK_REFUSED",
+            );
+        }
+        tokio::time::timeout(TIMEOUT, async {
+            let mut tx = MutationContext::begin(&db, TransactionMode::StateMachine)
+                .await
+                .unwrap();
+            let rows = tx.fetch_rows(TARGET, &[]).await.unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(
+                DefaultBackend::try_get_string(&rows[0], "label").unwrap(),
+                "original"
+            );
+            assert_eq!(DefaultBackend::try_get_i64(&rows[0], "version").unwrap(), 7);
+            tx.rollback().await.unwrap();
+        })
+        .await
+        .unwrap();
+        assert!(events.try_recv().is_err());
+        assert_eq!(probe.take_calls(), calls);
+        #[cfg(all(feature = "change-journal", not(feature = "mssql")))]
+        assert!(journal(&db).await.is_empty());
+    }
+
+    let response =
+        tokio::time::timeout(TIMEOUT, schema.execute(request("target", 7, Mode::Commit)))
+            .await
+            .unwrap();
+    assert!(response.errors.is_empty(), "{response:?}");
+    assert_eq!(
+        response.data.into_json().unwrap()["updateOrdinaryWriteRecord"],
+        serde_json::json!({"success": true, "error": null, "errorCode": null, "ordinaryWriteRecord": {"label": "changed"}})
+    );
+    assert_eq!(events.try_recv().unwrap().action, ChangeAction::Updated);
+    assert!(events.try_recv().is_err());
+    assert_eq!(
+        probe.take_calls(),
+        [
+            "before",
+            "after",
+            "deferred-before",
+            "deferred-after",
+            "notify"
+        ]
+    );
+    #[cfg(all(feature = "change-journal", not(feature = "mssql")))]
+    {
+        let entries = journal(&db).await;
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].primary_key, "target");
+        assert_eq!(
+            entries[0].action,
+            graphql_orm::graphql::orm::BackupChangeAction::Update
         );
     }
 }

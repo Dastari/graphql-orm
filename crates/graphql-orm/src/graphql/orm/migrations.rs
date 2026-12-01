@@ -2107,10 +2107,72 @@ fn canonical_unique_key(
         .collect()
 }
 
+/// Compare the current and desired schema models using PostgreSQL rules.
+///
+/// This is equivalent to calling [`diff_schema_models_for_backend`] with
+/// [`DatabaseBackend::Postgres`], regardless of which database features are
+/// enabled. Use the explicit backend variant for SQLite or SQL Server.
+///
+/// The returned [`SchemaDiff`] contains proposed changes for review. Computing
+/// it only reads the supplied models.
+///
+/// # Examples
+///
+/// ```
+/// use graphql_orm::graphql::orm::{MigrationStep, SchemaModel, diff_schema_models};
+///
+/// let current = SchemaModel {
+///     extensions: vec![],
+///     tables: vec![],
+/// };
+/// let target = SchemaModel {
+///     extensions: vec!["pgcrypto".into()],
+///     tables: vec![],
+/// };
+///
+/// let diff = diff_schema_models(&current, &target);
+/// assert!(matches!(
+///     diff.steps.as_slice(),
+///     [MigrationStep::EnableExtension { name }] if name == "pgcrypto"
+/// ));
+/// ```
 pub fn diff_schema_models(current: &SchemaModel, target: &SchemaModel) -> SchemaDiff {
     diff_schema_models_for_backend(DatabaseBackend::Postgres, current, target)
 }
 
+/// Compare the current and desired schema models using the selected backend's rules.
+///
+/// The backend affects which column types and defaults compare as equivalent,
+/// how composite unique keys are compared, and how foreign-key changes are
+/// ordered. For example, PostgreSQL and SQLite treat a composite unique key
+/// identical to the ordered primary key as redundant. SQL Server treats it
+/// as a separate constraint.
+///
+/// This in-memory comparison returns proposed [`MigrationStep`]s. Use
+/// [`build_migration_plan`] with the same backend and models to render SQL.
+/// A diff alone provides no live schema or data checks and executes no SQL.
+/// For managed runtime migrations, use
+/// [`SchemaManager::plan_owned_migration`](super::SchemaManager::plan_owned_migration)
+/// followed by the separate, guarded
+/// [`SchemaManager::apply_owned_migration`](super::SchemaManager::apply_owned_migration)
+/// on a supported backend.
+///
+/// # Examples
+///
+/// ```
+/// use graphql_orm::graphql::orm::{
+///     DatabaseBackend, SchemaModel, diff_schema_models_for_backend,
+/// };
+///
+/// let current = SchemaModel {
+///     extensions: vec![],
+///     tables: vec![],
+/// };
+/// let target = current.clone();
+///
+/// let diff = diff_schema_models_for_backend(DatabaseBackend::Sqlite, &current, &target);
+/// assert!(diff.steps.is_empty());
+/// ```
 pub fn diff_schema_models_for_backend(
     backend: DatabaseBackend,
     current: &SchemaModel,
@@ -4023,6 +4085,9 @@ fn attach_search_indexes(tables: &mut [OwnedTableModel], search_indexes: Vec<Sea
 // expands this directive from sqlite_master in the migration transaction.
 pub(super) const SQLITE_UNIQUE_REBUILD_PREFIX: &str =
     "SELECT graphql_orm_rebuild_composite_unique('";
+pub(super) const SQLITE_TABLE_REBUILD_PREFIX: &str = "SELECT graphql_orm_rebuild_table('";
+pub(super) const SQLITE_TEXT_PRIMARY_KEY_REBUILD_PREFIX: &str =
+    "SELECT graphql_orm_tighten_text_primary_key('";
 
 fn sqlite_unique_rebuild_directive(
     table: &str,
@@ -4065,7 +4130,7 @@ fn render_sqlite_table_rebuild_statements(
     let json = serde_json::to_string(&(target_table.table_name, before, after))
         .expect("string tuple is serializable");
     vec![format!(
-        "SELECT graphql_orm_rebuild_table('{}')",
+        "{SQLITE_TABLE_REBUILD_PREFIX}{}')",
         json.replace('\'', "''")
     )]
 }

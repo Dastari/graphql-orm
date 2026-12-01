@@ -10,6 +10,26 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.259.0 adds opt-in tightening of a legacy inline `TEXT PRIMARY KEY`
+through the owned SQLite migration API.
+[Migration](../../MIGRATION.md#02590-opt-in-sqlite-text-primary-key-tightening).
+
+Version 0.258.0 points order expression name conflicts at the declared name.
+[Migration](../../MIGRATION.md#02580-order-expression-diagnostics).
+
+Version 0.257.0 adds opt-in scalar filters to generated Changed subscriptions.
+[Migration](../../MIGRATION.md#02570-scalar-filters-on-changed-subscriptions).
+
+Version 0.256.0 runs ordinary generated single-row GraphQL updates through a
+shared runtime pipeline for authorization, write, readback, and commit.
+[Migration](../../MIGRATION.md#02560-ordinary-graphql-updates).
+
+Version 0.255.0 documents backend selection and planning for schema diffs.
+[Migration](../../MIGRATION.md#02550-schema-diff-documentation).
+
+Version 0.254.0 reports invalid upsert conflict targets at the `upsert` string.
+[Migration](../../MIGRATION.md#02540-upsert-conflict-target-diagnostics).
+
 Version 0.253.0 groups mutation lifecycle tests in the
 [`mutation_lifecycle_contracts` harness](../../docs/development/testing.md#orm-integration-test-harnesses).
 
@@ -63,11 +83,11 @@ See the [migration guide](../../MIGRATION.md#10-validate-default-sorts-against-p
 
 SQL Server index introspection and migration plans distinguish covering
 indexes from their plain-key equivalents.
-See the [migration guide](../../MIGRATION.md#breaking-release-unreleased-ormmacros-02540).
+See the [migration guide](../../MIGRATION.md#breaking-release-unreleased).
 
 In the next breaking ORM/macros release, SQL Server pools with native temporal
 text binding enabled reject generated keyset orders on String-valued temporal
-fields. See the [migration guide](../../MIGRATION.md#breaking-release-unreleased-ormmacros-02540).
+fields. See the [migration guide](../../MIGRATION.md#breaking-release-unreleased).
 
 Version 0.235.0 preserves authorized direct queries for generated
 relations without a compatible registered loader. See

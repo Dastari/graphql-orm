@@ -21,6 +21,71 @@ use crate::naming::{
 use std::collections::HashMap;
 use syn::spanned::Spanned;
 
+fn changed_where_field(
+    field: &syn::Field,
+    meta: &FieldMetadata,
+    graphql_name: &str,
+) -> syn::Result<(String, proc_macro2::TokenStream)> {
+    let inner = option_inner_type(&field.ty).unwrap_or(&field.ty);
+    let kind = meta.filterable.as_deref();
+    let scalar = match kind {
+        Some("string") => is_string_type(inner),
+        Some("uuid") => is_uuid_type(inner),
+        Some("bool" | "boolean") => is_bool_type(inner),
+        Some("int64") => type_path_last_ident(inner).is_some_and(|name| name == "i64"),
+        Some("number") => type_path_last_ident(inner).is_some_and(|name| {
+            ["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64"]
+                .iter()
+                .any(|kind| name == kind)
+        }),
+        Some("decimal") => {
+            (meta.decimal.is_some() || meta.mssql_money)
+                && type_path_last_ident(inner).is_some_and(|name| name == "Decimal")
+        }
+        _ => false,
+    };
+    if !scalar
+        || !meta.filter
+        || !meta.graphql_readable()
+        || !meta.subscribe
+        || meta.graphql_skip
+        || meta.subscription_custom_resolver
+        || meta.is_relation
+        || meta.skip_db
+        || meta.is_json_field
+        || meta.spatial.is_some()
+    {
+        return Err(syn::Error::new_spanned(
+            field,
+            "#[subscription_filterable] requires a persisted, subscribable scalar with an enabled string, uuid, boolean, integer, or decimal filter",
+        ));
+    }
+    let ident = &field.ident;
+    let value = if is_option_type(&field.ty) {
+        quote! { row.#ident.as_ref() }
+    } else {
+        quote! { ::std::option::Option::Some(&row.#ident) }
+    };
+    let read = quote! { |row: &Self::Row| #value };
+    let compile = match kind {
+        Some("int64") => quote! { operands.compile_signed64(#read) },
+        Some("decimal") => {
+            let definition = decimal_definition_tokens(meta);
+            quote! { operands.compile_decimal(#read, #definition) }
+        }
+        _ => quote! { operands.compile(#read) },
+    };
+    Ok((
+        graphql_name.to_owned(),
+        quote! {
+            ::graphql_orm::graphql::subscriptions::ChangedWhereField {
+                name: #graphql_name,
+                compile: |operands| #compile,
+            }
+        },
+    ))
+}
+
 pub(crate) fn runtime_keyset_value(
     ty: &syn::Type,
     meta: &FieldMetadata,
@@ -1019,7 +1084,7 @@ fn resolve_upsert_config(
     backend: BackendKind,
     auto_generated_pk: bool,
 ) -> syn::Result<Option<ResolvedUpsertConfig>> {
-    let Some(requested_targets) = entity_meta.upsert.as_ref() else {
+    let Some(target) = &entity_meta.upsert else {
         return Ok(None);
     };
 
@@ -1060,7 +1125,7 @@ fn resolve_upsert_config(
         }
 
         let mut target_fields = Vec::new();
-        for requested in requested_targets {
+        for requested in &target.columns {
             let resolved = resolved_fields
                 .iter()
                 .find(|field| field.rust_name == *requested)
@@ -1071,7 +1136,7 @@ fn resolve_upsert_config(
                 })
                 .ok_or_else(|| {
                     syn::Error::new(
-                        struct_name.span(),
+                        target.span,
                         format!(
                             "graphql_entity upsert target '{}' does not match any persisted field",
                             requested
@@ -1081,7 +1146,7 @@ fn resolve_upsert_config(
 
             if resolved.meta.is_relation || resolved.meta.skip_db {
                 return Err(syn::Error::new(
-                    struct_name.span(),
+                    target.span,
                     format!(
                         "graphql_entity upsert target '{}' must reference a persisted scalar field",
                         requested
@@ -1139,10 +1204,10 @@ fn resolve_upsert_config(
 
         if !unique_targets.contains(&target_columns) {
             return Err(syn::Error::new(
-                struct_name.span(),
+                target.span,
                 format!(
                     "graphql_entity upsert target '{}' must match a unique field, primary key, unique_index, or unique_composite declaration",
-                    requested_targets.join(", ")
+                    target.columns.join(", ")
                 ),
             ));
         }
@@ -1714,7 +1779,8 @@ fn generated_resolver_schema_signature(
         entity_meta.auth,
         entity_meta.append_only,
         entity_meta.keyset,
-        entity_meta.upsert,
+        // Keep source locations out of the resolver signature.
+        entity_meta.upsert.as_ref().map(|target| &target.columns),
         entity_meta.search.is_some(),
         selected_field_case_rule(),
     );
@@ -3558,10 +3624,18 @@ fn generate_graphql_operations_unfiltered(
     // Track string-filterable fields for search_similar
     let mut string_filterable_fields: Vec<(syn::Ident, bool)> = Vec::new(); // (field_name, is_option)
 
+    let mut changed_where_fields = Vec::new();
     for field in fields {
         let field_name = field.ident.as_ref().unwrap();
         let field_type = &field.ty;
         let meta = parse_field_metadata(field)?;
+        let rust_name = field_name.to_string();
+        let graphql_name =
+            graphql_field_name(&meta, &rust_name, graphql_rename_fields, serde_rename_all);
+
+        if meta.subscription_filterable {
+            changed_where_fields.push(changed_where_field(field, &meta, &graphql_name)?);
+        }
 
         // Skip relations and computed fields
         if meta.is_relation || meta.skip_db {
@@ -3583,9 +3657,6 @@ fn generate_graphql_operations_unfiltered(
             }
         }
 
-        let rust_name = field_name.to_string();
-        let graphql_name =
-            graphql_field_name(&meta, &rust_name, graphql_rename_fields, serde_rename_all);
         let db_col = meta.db_column.clone().unwrap_or_else(|| rust_name.clone());
         let db_col_sql = backend_render_identifier_path(backend, &db_col);
         let is_json_like_field = meta.is_json_field || meta.spatial.is_some();
@@ -4148,6 +4219,11 @@ fn generate_graphql_operations_unfiltered(
 
             // Generate update field check
             let update_policy_check = {
+                let current = if entity_meta.dependent_deletes {
+                    quote! { &current_entity }
+                } else {
+                    quote! { __gom_current_entity }
+                };
                 quote! {
                     let __gom_field_write_allowed = if let ::std::option::Option::Some(val) = &input.#field_name {
                         db.check_field_write(
@@ -4155,7 +4231,7 @@ fn generate_graphql_operations_unfiltered(
                             #entity_name_lit,
                             #graphql_name,
                             #write_policy_key,
-                            ::std::option::Option::Some(&current_entity as &(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync)),
+                            ::std::option::Option::Some(#current as &(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync)),
                             ::std::option::Option::Some(val as &(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync)),
                         ).await.map_err(::graphql_orm::graphql::errors::graphql_error_from_callback)?
                     } else {
@@ -6820,6 +6896,63 @@ fn generate_graphql_operations_unfiltered(
         };
         let key_only_deletes = entity_meta.key_only_deletes.is_some();
         let adapter = quote::format_ident!("__Gom{}ChangedSubscriptionAdapter", struct_name);
+        let (where_arg, where_adapter, open_subscription) = if changed_where_fields.is_empty() {
+            (
+                quote! {},
+                quote! {},
+                quote! {
+                    ::graphql_orm::graphql::subscriptions::#open_changed::<#backend_marker, #adapter>(
+                        ctx, _filter, key, keys, #started_arg #after_arg,
+                    ).await
+                },
+            )
+        } else {
+            let where_name = apply_graphql_case("where", argument_case);
+            let eq_name = apply_graphql_case("eq", selected_field_case());
+            let in_name = apply_graphql_case("in", selected_field_case());
+            let description = format!(
+                "Restrict delivery by {}. Use {} or a list with {} on each field. All predicates must match.",
+                changed_where_fields
+                    .iter()
+                    .map(|(name, _)| name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                eq_name,
+                in_name,
+            );
+            let fields = changed_where_fields.iter().map(|(_, field)| field);
+            let after = if changed_replay {
+                quote! { after }
+            } else {
+                quote! { ::std::option::Option::None }
+            };
+            (
+                quote! {
+                    #[__gom_catalogue_type(Option<::graphql_orm::graphql::subscriptions::ChangedWhereInput>)]
+                    #[graphql(name = #where_name, desc = #description)]
+                    where_input: ::std::option::Option<::graphql_orm::graphql::subscriptions::ChangedWhereInput>,
+                },
+                quote! {
+                    const WHERE_OPERATORS: (&'static str, &'static str) = (#eq_name, #in_name);
+
+                    fn where_fields() -> &'static [::graphql_orm::graphql::subscriptions::ChangedWhereField<Self::Row>] {
+                        &[#(#fields),*]
+                    }
+                },
+                quote! {
+                    ::graphql_orm::graphql::subscriptions::open_generated_changed_filtered::<#backend_marker, #adapter>(
+                        ctx, _filter, key, keys, #started_arg, #after, where_input,
+                    ).await
+                },
+            )
+        };
+        // Replay implies Started. With Where the resolver then has eight
+        // Rust parameters, each needed to preserve its flat GraphQL surface.
+        let where_replay_lint = if changed_replay && !where_arg.is_empty() {
+            quote! { #[allow(clippy::too_many_arguments)] }
+        } else {
+            quote! {}
+        };
         quote! {
             #subscription_docs
             #[derive(Default)]
@@ -6828,6 +6961,7 @@ fn generate_graphql_operations_unfiltered(
             #[::graphql_orm::async_graphql::Subscription]
             impl #subscriptions_struct {
                 #[doc = #subscription_operation_description]
+                #where_replay_lint
                 #[graphql(name = #subscription_name, #subscription_requires_scopes #authenticated_directive)]
                 async fn on_changed(
                     &self,
@@ -6840,6 +6974,7 @@ fn generate_graphql_operations_unfiltered(
                     #[graphql(name = #subscription_keys_arg_name, desc = #subscription_keys_arg_description)] keys: ::std::option::Option<::std::vec::Vec<#key_type>>,
                     #subscription_started_arg
                     #subscription_after_arg
+                    #where_arg
                 ) -> ::graphql_orm::async_graphql::Result<impl ::graphql_orm::futures::Stream<Item = ::graphql_orm::async_graphql::Result<::graphql_orm::graphql::subscriptions::ChangedPayload<#changed_payload_type>>>> {
                     // Keep the adapter local so private entity and key types stay private.
                     struct #adapter;
@@ -6854,6 +6989,7 @@ fn generate_graphql_operations_unfiltered(
                         const ENTITY_FIELD: &'static str = #entity_result_field_name;
                         const KEY_ONLY_DELETES: bool = #key_only_deletes;
                         #replay_adapter
+                        #where_adapter
 
                         fn key_values(key: &Self::Key) -> ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue> {
                             #struct_name::__gom_key_values(key)
@@ -6914,9 +7050,7 @@ fn generate_graphql_operations_unfiltered(
                         }
                     }
 
-                    ::graphql_orm::graphql::subscriptions::#open_changed::<#backend_marker, #adapter>(
-                        ctx, _filter, key, keys, #started_arg #after_arg,
-                    ).await
+                    #open_subscription
                 }
             }
         }
@@ -9070,7 +9204,7 @@ fn generate_graphql_operations_unfiltered(
         });
     }
 
-    let (graphql_update_input_definition, update_graphql_method, update_many_graphql_method) =
+    let (update_input_definition, update_method, update_many_method, update_adapter) =
         mutations::update::update(mutations::update::UpdateInput {
             dependent_deletes: entity_meta.dependent_deletes,
             update_input_str: &update_input_str,
@@ -9096,6 +9230,7 @@ fn generate_graphql_operations_unfiltered(
             backend_marker: &backend_marker,
             entity_name_lit: &entity_name_lit,
             struct_name,
+            mutations_struct: &mutations_struct,
             update_client_supplied: &update_client_supplied,
             unsigned_checks: &graphql_unsigned_checks(&update_unsigned_checks),
             sql_dialect: &sql_dialect,
@@ -9107,6 +9242,7 @@ fn generate_graphql_operations_unfiltered(
             // The `Before` event names the locked row, as `After` does.
             pk_id_for_current: &pk_id_for_current,
             sql_table_name: &sql_table_name,
+            write_read_lock_suffix: &write_read_lock_suffix,
             graphql_post_image_check: &graphql_post_image_check,
             pk_id_for_entity: &pk_id_for_entity,
             notify_on_updated: &notify_on_updated,
@@ -9123,6 +9259,12 @@ fn generate_graphql_operations_unfiltered(
             notify_bulk_updated: &notify_bulk_updated,
             generates_public_update: mutations_disabled.is_none() && generates_public_update,
         });
+
+    let update_adapter = if disabled_mutation_fields.contains(&update_mutation_name.as_str()) {
+        proc_macro2::TokenStream::new()
+    } else {
+        update_adapter
+    };
 
     let result_object = if mutations_disabled.is_some() {
         quote! {}
@@ -9347,6 +9489,7 @@ fn generate_graphql_operations_unfiltered(
     } else {
         quote! {
         #delete_adapter
+        #update_adapter
 
         /// Generated mutations for this entity
         #[derive(Default)]
@@ -9358,10 +9501,10 @@ fn generate_graphql_operations_unfiltered(
 
             #upsert_graphql_method
 
-            #update_graphql_method
+            #update_method
 
             #delete_graphql_method
-            #update_many_graphql_method
+            #update_many_method
 
             #delete_many_graphql_method
 
@@ -9404,7 +9547,7 @@ fn generate_graphql_operations_unfiltered(
         #nested_child_definition
         #shared_create_field_descriptor
 
-        #graphql_update_input_definition
+        #update_input_definition
 
         #result_object
 
@@ -9557,8 +9700,18 @@ fn generate_graphql_operations_unfiltered(
                 id: &#pk_type_ty,
                 lock_suffix: &str,
             ) -> ::graphql_orm::Result<::std::option::Option<Self>> {
-                use ::graphql_orm::graphql::orm::{DatabaseEntity, FromSqlRow, SqlValue};
+                use ::graphql_orm::graphql::orm::SqlValue;
 
+                Self::__gom_fetch_by_bound_id(hook_ctx, #pk_bind_value_ref, lock_suffix).await
+            }
+
+            #[doc(hidden)]
+            async fn __gom_fetch_by_bound_id(
+                hook_ctx: &mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
+                key: ::graphql_orm::graphql::orm::SqlValue,
+                lock_suffix: &str,
+            ) -> ::graphql_orm::Result<::std::option::Option<Self>> {
+                use ::graphql_orm::graphql::orm::{DatabaseEntity, FromSqlRow};
                 let sql = Self::__gom_rebind_sql(
                     &::std::format!(
                         "SELECT {} FROM {}{} WHERE {} = ?{}",
@@ -9570,7 +9723,7 @@ fn generate_graphql_operations_unfiltered(
                     ),
                     1,
                 );
-                let values = [#pk_bind_value_ref];
+                let values = [key];
                 let rows = hook_ctx.fetch_rows(&sql, &values).await?;
                 rows.first()
                     .map(<Self as ::graphql_orm::graphql::orm::FromSqlRow<#backend_marker>>::from_row)
@@ -11331,7 +11484,7 @@ mod update_assignment_tests {
             ),
             4
         );
-        // The GraphQL resolver sanitizes an error from the shared helper.
+        // The GraphQL update adapter sanitizes an error from the shared helper.
         assert_eq!(
             count(
                 &generated,
@@ -11341,8 +11494,8 @@ mod update_assignment_tests {
         );
     }
 
-    /// A fallible conversion names its error type, so the GraphQL resolver
-    /// keeps a copy that fails with `async_graphql::Error` as before.
+    /// A fallible conversion names its error type, so the GraphQL update
+    /// adapter uses a helper that fails with `async_graphql::Error`.
     #[test]
     fn fallible_assignments_keep_a_graphql_typed_copy() {
         let writable = super::writable_fixture_arguments();
@@ -11402,18 +11555,20 @@ mod update_assignment_tests {
         let helper_call = ":: __gom_push_update_assignments (";
 
         let resolver = body_of("async fn update (");
-        let field_check = resolver
+        assert!(resolver.contains("__run_generated_update ::"));
+        let adapter = body_of("async fn __gom_prepare_update <");
+        let field_check = adapter
             .find("check_field_write (")
-            .expect("the GraphQL update resolver checks the field write policy");
-        assert!(resolver.contains("\"fixture.title.write\""));
-        let assignments = resolver
+            .expect("the GraphQL update adapter checks the field write policy");
+        assert!(adapter.contains("\"fixture.title.write\""));
+        let assignments = adapter
             .find(helper_call)
-            .expect("the GraphQL update resolver calls the assignment helper");
+            .expect("the GraphQL update adapter calls the assignment helper");
         assert!(
             field_check < assignments,
-            "the field write check precedes the assignments in the GraphQL update resolver"
+            "the field write check precedes the assignments in the GraphQL update adapter"
         );
-        assert_eq!(count(resolver, helper_call), 1);
+        assert_eq!(count(adapter, helper_call), 1);
 
         let repository = body_of("pub async fn update_by_id (");
         let field_checks = repository

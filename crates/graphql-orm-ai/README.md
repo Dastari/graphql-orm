@@ -10,6 +10,10 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.181.0 lets generated read targets opt in to a reviewed resolver
+catalogue. Broker discovery and metadata replies use the effective provider
+output cap. [Migration guide](MIGRATION.md#pin-a-reviewed-ai-query-resolver-export-934)
+
 The next breaking graphql-orm-ai release changes the Codex app-server process
 trait to a consuming turn dispatch. The local harness, Grok ACP and Codex
 app-server support per-registration opt-in for resolved entity references
@@ -55,6 +59,20 @@ host registers as durable waits classified by the resolved subscription;
 the wait answers the provider's broker call.
 [Generated subscriptions through the broker](docs/capability-discovery-and-execution.md#generated-subscriptions-through-the-fixed-broker) ·
 [migration](MIGRATION.md#generated-subscriptions-through-the-capability-broker-551)
+
+AI 0.177.0 lists the usage and ORM usage reexports explicitly and preserves
+the existing import paths. See the
+[migration guide](MIGRATION.md#01760-to-01770-usage-exports).
+
+AI 0.176.0 synchronizes the durable epoch-rotation parity test with the competing
+lease request. See the [migration guide](MIGRATION.md#01750-to-01760-durable-epoch-rotation-test).
+
+AI 0.175.0 shares principal-kind formatting for pricing and rule writes.
+See the [migration guide](MIGRATION.md#01740-to-01750-pricing-and-rule-principal-kinds).
+
+AI 0.174.0 reorganizes ORM inbox pruning internally. Existing hosts can
+continue using `AiInboxPruningLimits` and `OrmAiInboxPruningService`.
+See the [migration guide](MIGRATION.md#01730-to-01740-orm-inbox-pruning).
 
 AI 0.173.0 lists operational telemetry and live provider delta reexports
 explicitly while preserving existing import paths. See the

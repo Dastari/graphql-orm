@@ -1823,7 +1823,7 @@ async fn owned_database_epoch_anchor_rotates_and_refuses_a_generation_it_does_no
 struct GatedParityAnchor {
     value: std::sync::Mutex<Option<AiRuntimeEpochAnchor>>,
     rotation: Arc<tokio::sync::Mutex<()>>,
-    lease_requests: std::sync::atomic::AtomicUsize,
+    lease_requested: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<bool>>>,
     gate: std::sync::Mutex<
         Option<(
             tokio::sync::oneshot::Sender<()>,
@@ -1849,8 +1849,9 @@ impl AiRuntimeEpochAnchorStore for GatedParityAnchor {
     }
 
     async fn lock_rotation(&self) -> Result<Box<dyn Send>, AiError> {
-        self.lease_requests
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if let Some(requested) = self.lease_requested.lock().expect("lease signal").take() {
+            let _ = requested.send(self.rotation.try_lock().is_err());
+        }
         Ok(Box::new(self.rotation.clone().lock_owned().await))
     }
 
@@ -1881,8 +1882,6 @@ impl AiRuntimeEpochAnchorStore for GatedParityAnchor {
 /// open succeeds. Without the lease, A's late write strands the store.
 #[tokio::test]
 async fn owned_database_rotation_held_after_commit_cannot_strand_a_later_rotation() {
-    use std::sync::atomic::Ordering::SeqCst;
-
     let Some((container, database)) = owned_database().await else {
         return;
     };
@@ -1915,8 +1914,10 @@ async fn owned_database_rotation_held_after_commit_cannot_strand_a_later_rotatio
         let recovery = recovery(&anchor);
         async move { recovery.readiness_proof().await }
     });
-    reached
+    let deadline = tokio::time::Instant::now() + StdDuration::from_secs(30);
+    tokio::time::timeout_at(deadline, reached)
         .await
+        .expect("racer A should reach the final anchor write before the deadline")
         .expect("racer A commits and reaches its final anchor write");
     let committed_by_a = anchor
         .held()
@@ -1924,28 +1925,43 @@ async fn owned_database_rotation_held_after_commit_cannot_strand_a_later_rotatio
         .map(str::to_owned)
         .expect("racer A staged its generation");
 
-    let leases_before_b = anchor.lease_requests.load(SeqCst);
-    let racer_b = tokio::spawn({
-        let recovery = recovery(&anchor);
-        async move { recovery.readiness_proof().await }
-    });
+    let (lease_requested, lease_request) = tokio::sync::oneshot::channel();
+    *anchor.lease_requested.lock().expect("lease signal") = Some(lease_requested);
+    let recovery_b = recovery(&anchor);
+    let racer_b = recovery_b.readiness_proof();
+    tokio::pin!(racer_b);
+
     // Let B run until it either finishes a whole rotation or waits on the
     // lease racer A still holds.
-    let b_rotated_while_a_was_held = loop {
-        if racer_b.is_finished() {
-            break true;
+    let early_b = tokio::time::timeout_at(deadline, async {
+        tokio::select! {
+            biased;
+            result = &mut racer_b => Some(result),
+            request = lease_request => {
+                if request.expect("racer B signals whether the lease is contended") {
+                    None
+                } else {
+                    Some(racer_b.as_mut().await)
+                }
+            }
         }
-        if anchor.lease_requests.load(SeqCst) > leases_before_b
-            && anchor.rotation.try_lock().is_err()
-        {
-            break false;
-        }
-        tokio::time::sleep(StdDuration::from_millis(5)).await;
-    };
+    })
+    .await
+    .expect("racer B should request the lease or finish before the deadline");
 
+    let b_rotated_while_a_was_held = early_b.is_some();
     release.send(()).expect("racer A is still held");
-    let a = racer_a.await.expect("racer A task");
-    let b = racer_b.await.expect("racer B task");
+    let (a, b) = tokio::time::timeout_at(deadline, async {
+        tokio::join!(racer_a, async {
+            match early_b {
+                Some(result) => result,
+                None => racer_b.await,
+            }
+        })
+    })
+    .await
+    .expect("both racers should finish before the deadline");
+    let a = a.expect("racer A task");
     assert!(
         matches!(a, Ok(_) | Err(AiError::Conflict)),
         "racer A either finishes or refuses cleanly: {a:?}"
@@ -1959,9 +1975,9 @@ async fn owned_database_rotation_held_after_commit_cannot_strand_a_later_rotatio
     );
     assert_eq!(anchor.held().pending_generation(), None);
     assert_eq!(
-        recovery(&anchor)
-            .readiness_proof()
+        tokio::time::timeout_at(deadline, recovery(&anchor).readiness_proof())
             .await
+            .expect("the fresh open should finish before the deadline")
             .expect("a fresh open succeeds after both rotations")
             .epoch_id(),
         epoch

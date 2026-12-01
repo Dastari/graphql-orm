@@ -155,6 +155,9 @@ pub struct Database<B: OrmBackend = DefaultBackend> {
     /// Assigned at construction and by `Clone`; never copied.
     identity: HandleIdentity,
     pool: Option<B::Pool>,
+    // Identity of the connection options backed by the ORM's memory keeper.
+    #[cfg(feature = "sqlite")]
+    sqlite_keeper_options: Option<Arc<sqlx::sqlite::SqliteConnectOptions>>,
     mutation_hook: Option<Arc<dyn Any + Send + Sync>>,
     entity_policy: Option<Arc<dyn crate::graphql::orm::EntityPolicy<B>>>,
     field_policy: Option<Arc<dyn crate::graphql::orm::FieldPolicy<B>>>,
@@ -202,6 +205,11 @@ impl<B: OrmBackend> Database<B> {
     fn clone_with_pool(&self, pool: Option<B::Pool>) -> Self {
         Self {
             identity: HandleIdentity::fresh(),
+            #[cfg(feature = "sqlite")]
+            sqlite_keeper_options: pool
+                .as_ref()
+                .and(self.sqlite_keeper_options.as_ref())
+                .cloned(),
             pool,
             mutation_hook: self.mutation_hook.clone(),
             entity_policy: self.entity_policy.clone(),
@@ -288,6 +296,8 @@ impl<B: OrmBackend> Database<B> {
     fn base(pool: B::Pool, schema_policy: SchemaPolicy) -> Self {
         Self {
             pool: Some(pool),
+            #[cfg(feature = "sqlite")]
+            sqlite_keeper_options: None,
             mutation_hook: None,
             entity_policy: None,
             field_policy: None,
@@ -329,6 +339,8 @@ impl<B: OrmBackend> Database<B> {
         let hook: Arc<dyn crate::graphql::orm::MutationHook<B>> = Arc::new(hook);
         Self {
             pool: Some(pool),
+            #[cfg(feature = "sqlite")]
+            sqlite_keeper_options: None,
             mutation_hook: Some(Arc::new(hook)),
             entity_policy: None,
             field_policy: None,
@@ -367,6 +379,8 @@ impl<B: OrmBackend> Database<B> {
     {
         Self {
             pool: Some(pool),
+            #[cfg(feature = "sqlite")]
+            sqlite_keeper_options: None,
             mutation_hook: None,
             entity_policy: Some(Arc::new(policy)),
             field_policy: None,
@@ -405,6 +419,8 @@ impl<B: OrmBackend> Database<B> {
     {
         Self {
             pool: Some(pool),
+            #[cfg(feature = "sqlite")]
+            sqlite_keeper_options: None,
             mutation_hook: None,
             entity_policy: None,
             field_policy: Some(Arc::new(policy)),
@@ -443,6 +459,8 @@ impl<B: OrmBackend> Database<B> {
     {
         Self {
             pool: Some(pool),
+            #[cfg(feature = "sqlite")]
+            sqlite_keeper_options: None,
             mutation_hook: None,
             entity_policy: None,
             field_policy: None,
@@ -484,6 +502,8 @@ impl<B: OrmBackend> Database<B> {
         let transform: Arc<dyn crate::graphql::orm::WriteInputTransform<B>> = Arc::new(transform);
         Self {
             pool: Some(pool),
+            #[cfg(feature = "sqlite")]
+            sqlite_keeper_options: None,
             mutation_hook: None,
             entity_policy: None,
             field_policy: None,
@@ -532,6 +552,8 @@ impl<B: OrmBackend> Database<B> {
         let mutation_hook: Arc<dyn crate::graphql::orm::MutationHook<B>> = Arc::new(mutation_hook);
         Self {
             pool: Some(pool),
+            #[cfg(feature = "sqlite")]
+            sqlite_keeper_options: None,
             mutation_hook: Some(Arc::new(mutation_hook)),
             entity_policy: Some(Arc::new(entity_policy)),
             field_policy: Some(Arc::new(field_policy)),
@@ -2581,6 +2603,14 @@ impl Database<crate::graphql::orm::SqliteBackend> {
 
         let database_url = database_url.as_ref();
         let mut connect_options: sqlx::sqlite::SqliteConnectOptions = database_url.parse()?;
+        let filename_and_query = database_url
+            .trim_start_matches("sqlite://")
+            .trim_start_matches("sqlite:");
+        let (raw_filename, query) = filename_and_query
+            .split_once('?')
+            .map_or((filename_and_query, None), |(filename, query)| {
+                (filename, Some(query))
+            });
         // Serialize flags with a neutral filename: sqlx 0.8's URL formatter
         // cannot round-trip its own colon-bearing anonymous memory filenames.
         let (in_memory, shared_cache_requested) = {
@@ -2594,7 +2624,7 @@ impl Database<crate::graphql::orm::SqliteBackend> {
             // Driver defaults must not count as an opt-in to sharing. Decode
             // the original query using the same URL parser, with the last cache
             // option taking precedence just as it does in the driver.
-            flags.set_query(database_url.split_once('?').map(|(_, query)| query));
+            flags.set_query(query);
             let mut shared_cache_requested = false;
             for (key, value) in flags.query_pairs() {
                 if key == "cache" {
@@ -2611,17 +2641,34 @@ impl Database<crate::graphql::orm::SqliteBackend> {
             // A dedicated keeper is never lent to callers or subject to pool
             // retirement/release pings. Every replacement opens the same database.
             connect_options = connect_options.shared_cache(true);
-            // Share internally with the keeper, while isolating pools unless
-            // the caller explicitly opted into a shared named memory database.
-            if !shared_cache_requested || connect_options.get_filename().as_os_str().is_empty() {
-                connect_options = connect_options
-                    .filename(format!("file:graphql-orm-memory-{}", uuid::Uuid::new_v4()));
-            }
-            // SQLite shares named memory databases only with URI filenames.
-            // Escape every name, including existing file: names, so literal
-            // '?'/'#' in decoded filenames cannot override the memory/cache flags.
             let filename = connect_options.get_filename().to_string_lossy();
             let name = filename.strip_prefix("file:").unwrap_or(&filename);
+            // SQLite recognizes the authority before decoding the path. The
+            // accepted prefixes are ASCII and SQLx retains them when decoding.
+            let name = if let Some(authority_path) = raw_filename.strip_prefix("file://") {
+                let authority = authority_path.split('/').next().unwrap_or_default();
+                match authority {
+                    "" | "localhost" => &name[2 + authority.len()..],
+                    _ => {
+                        return Err(sqlx::Error::Protocol(
+                            "unsupported SQLite URI authority".into(),
+                        ));
+                    }
+                }
+            } else {
+                name
+            };
+            if name.contains('\0') {
+                return Err(sqlx::Error::Protocol(
+                    "SQLite memory database name contains a NUL byte".into(),
+                ));
+            }
+            let name = if shared_cache_requested && !name.is_empty() {
+                std::borrow::Cow::Borrowed(name)
+            } else {
+                std::borrow::Cow::Owned(format!("graphql-orm-memory-{}", uuid::Uuid::new_v4()))
+            };
+            // Escape each byte so a decoded name cannot change URI flags.
             let mut encoded = String::new();
             for byte in name.as_bytes() {
                 use std::fmt::Write as _;
@@ -2642,7 +2689,14 @@ impl Database<crate::graphql::orm::SqliteBackend> {
                 });
         }
         let pool = pool_options.connect_with(connect_options).await?;
-        Ok(Self::new(pool))
+        let keeper_options = in_memory.then(|| pool.connect_options());
+        let mut database = Self::new(pool);
+        database.sqlite_keeper_options = keeper_options;
+        Ok(database)
+    }
+
+    pub(crate) fn sqlite_keeper_options(&self) -> Option<&Arc<sqlx::sqlite::SqliteConnectOptions>> {
+        self.sqlite_keeper_options.as_ref()
     }
 
     pub fn builder(

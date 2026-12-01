@@ -10,7 +10,9 @@ supersedes: []
 
 # Migration Guide
 
-## 0.43.0 pinned query resolver catalogues
+## Breaking release (unreleased)
+
+### 0.44.0 pinned query resolver catalogues
 
 Pinned discovery and both plan formats omit relationships without selectable
 leaves. Rebuild the index together with its executable catalogue.
@@ -70,8 +72,9 @@ subscription catalogue compiled against the finished SDL
 (`AiCapabilityIndex::subscriptions_checked_against_finished_schema`), so it
 can rely on the compiler's `@transientInput` refusal. A deserialized index
 offers no subscription through the broker. The new subscription signature
-and observation accessors are additive. No fingerprint, schema or data
-changes.
+and observation accessors are additive and preserve fingerprints and schemas.
+
+For Changed roots with an opt-in scalar `where` filter, broker contracts omit the argument and plans that supply it are refused. Rebuild affected capability indexes. No data migration is needed.
 
 ## 0.35.0 brokered mutation indexes
 
