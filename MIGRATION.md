@@ -37,10 +37,15 @@ definitions, and other structural changes cause refusal. Replan against the
 same target and version at startup. Correct any null IDs before retrying.
 For in-memory databases, use `Database::connect_sqlite` or
 `Database::connect_sqlite_with_options` so an ORM-owned keeper preserves the
-database if migration cancellation discards the leased connection. Scoped
-rebuilds refuse `journal_mode=OFF` because an interrupted write requires
-rollback. Configure the pool and any custom connection hooks to enable
-foreign-key enforcement on replacement connections.
+database if migration cancellation discards the leased connection.
+
+The executor checks `PRAGMA main.journal_mode` on the acquired migration
+connection before suspending foreign keys or writing and refuses `OFF`.
+The host must prevent journal-mode changes on every connection to the same
+database from before application starts through commit or rollback and
+connection cleanup, including cleanup after cancellation. This fence must
+cover other pools, connections sharing the SQLite pager, and custom pool
+hooks. Configure replacement connections to enable foreign-key enforcement.
 
 ## 0.254.0: Upsert conflict target diagnostics
 

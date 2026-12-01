@@ -2527,6 +2527,14 @@ impl Database<crate::graphql::orm::SqliteBackend> {
 
         let database_url = database_url.as_ref();
         let mut connect_options: sqlx::sqlite::SqliteConnectOptions = database_url.parse()?;
+        let filename_and_query = database_url
+            .trim_start_matches("sqlite://")
+            .trim_start_matches("sqlite:");
+        let (raw_filename, query) = filename_and_query
+            .split_once('?')
+            .map_or((filename_and_query, None), |(filename, query)| {
+                (filename, Some(query))
+            });
         // Serialize flags with a neutral filename: sqlx 0.8's URL formatter
         // cannot round-trip its own colon-bearing anonymous memory filenames.
         let (in_memory, shared_cache_requested) = {
@@ -2540,7 +2548,7 @@ impl Database<crate::graphql::orm::SqliteBackend> {
             // Driver defaults must not count as an opt-in to sharing. Decode
             // the original query using the same URL parser, with the last cache
             // option taking precedence just as it does in the driver.
-            flags.set_query(database_url.split_once('?').map(|(_, query)| query));
+            flags.set_query(query);
             let mut shared_cache_requested = false;
             for (key, value) in flags.query_pairs() {
                 if key == "cache" {
@@ -2557,10 +2565,23 @@ impl Database<crate::graphql::orm::SqliteBackend> {
             // A dedicated keeper is never lent to callers or subject to pool
             // retirement/release pings. Every replacement opens the same database.
             connect_options = connect_options.shared_cache(true);
-            // Preserve explicit shared names. A bare file: URI has an empty
-            // effective name, which SQLite opens as a private temporary database.
             let filename = connect_options.get_filename().to_string_lossy();
             let name = filename.strip_prefix("file:").unwrap_or(&filename);
+            // SQLite recognizes the authority before decoding the path. The
+            // accepted prefixes are ASCII and SQLx retains them when decoding.
+            let name = if let Some(authority_path) = raw_filename.strip_prefix("file://") {
+                let authority = authority_path.split('/').next().unwrap_or_default();
+                match authority {
+                    "" | "localhost" => &name[2 + authority.len()..],
+                    _ => {
+                        return Err(sqlx::Error::Protocol(
+                            "unsupported SQLite URI authority".into(),
+                        ));
+                    }
+                }
+            } else {
+                name
+            };
             if name.contains('\0') {
                 return Err(sqlx::Error::Protocol(
                     "SQLite memory database name contains a NUL byte".into(),

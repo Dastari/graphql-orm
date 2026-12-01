@@ -1393,6 +1393,11 @@ impl SchemaManager<'_, super::SqliteBackend> {
     /// Apply via [`Self::apply_owned_migration`] under managed schema policy.
     /// Application verifies the live DDL and rejects existing null keys.
     /// Replan against the same target and version on restart.
+    ///
+    /// Application checks the acquired connection's main journal mode before
+    /// suspending foreign keys and refuses `OFF`. The host must prevent every
+    /// connection and pool hook from changing journal mode for the same
+    /// database throughout application and cleanup, including after cancellation.
     pub async fn plan_owned_sqlite_text_primary_key_tightening(
         &self,
         version: impl Into<String>,

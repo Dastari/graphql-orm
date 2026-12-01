@@ -983,8 +983,8 @@ where
         }
     }
     if text_key_plan.is_some() {
-        // The check must use the lease that will rebuild the table. SQLite
-        // cannot roll back an interrupted write with journaling disabled.
+        // Check the rebuild lease before FK suspension. The host must fence
+        // journal-mode changes by other connections through migration cleanup.
         let journal: String = sqlx::query_scalar("PRAGMA main.journal_mode")
             .fetch_one(&mut *conn)
             .await?;
