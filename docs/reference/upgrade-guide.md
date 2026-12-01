@@ -70,11 +70,30 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.254.0**; **`graphql-orm-macros` 0.254.0**; `graphql-orm-operation-catalog` 0.19.0; `graphql-orm-storage` 0.21.0; `graphql-orm-backup` 0.33.0; `graphql-orm-ai-tool-profiles` 0.33.0; **`graphql-orm-ai` 0.173.0**; `graphql-orm-router-protocol` 0.4.0; `graphql-orm-router` 0.23.0.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.259.0**; **`graphql-orm-macros` 0.259.0**; `graphql-orm-operation-catalog` 0.19.0; `graphql-orm-storage` 0.21.0; `graphql-orm-backup` 0.33.0; `graphql-orm-ai-tool-profiles` 0.33.0; **`graphql-orm-ai` 0.176.0**; `graphql-orm-router-protocol` 0.4.0; `graphql-orm-router` 0.23.0.
 
 - **No action** — ORM/macros 0.259.0 adds opt-in SQLite text-primary-key
   tightening for owned migrations (#1000).
   [Migration](../../MIGRATION.md#02590-opt-in-sqlite-text-primary-key-tightening)
+
+- **No action** — ORM/macros 0.258.0 points ordering name conflicts at the
+  `order_expression` name literal (#542).
+  [Migration](../../MIGRATION.md#02580-order-expression-diagnostics)
+
+- **No action** — AI 0.176.0 synchronizes the durable epoch-rotation parity
+  test with the competing lease request (#545).
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01750-to-01760-durable-epoch-rotation-test)
+
+- **No action** — ORM/macros 0.257.0 adds opt-in scalar Changed filters (#994).
+  [Migration](../../MIGRATION.md#02570-scalar-filters-on-changed-subscriptions)
+
+- **No action** — ORM/macros 0.256.0 runs ordinary single-row GraphQL updates
+  through the shared runtime pipeline (#724).
+  [Migration](../../MIGRATION.md#02560-ordinary-graphql-updates)
+
+- **No action** — ORM/macros 0.255.0 documents schema diff backend selection
+  and migration planning (#545).
+  [Migration](../../MIGRATION.md#02550-schema-diff-documentation)
 
 - **No action** — ORM/macros 0.254.0 reports invalid upsert conflict targets
   at the declaration string (#542). [Migration](../../MIGRATION.md#02540-upsert-conflict-target-diagnostics)

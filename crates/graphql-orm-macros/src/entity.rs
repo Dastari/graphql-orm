@@ -185,6 +185,7 @@ pub(crate) struct FederationKeyMetadata {
 #[derive(Clone)]
 pub(crate) struct OrderExpressionMetadata {
     pub(crate) name: String,
+    pub(crate) name_span: proc_macro2::Span,
     pub(crate) expression: String,
     pub(crate) parameter_provider: Option<syn::Path>,
     pub(crate) parameter_names: Vec<String>,
@@ -1049,7 +1050,7 @@ pub(crate) fn parse_entity_metadata(attrs: &[syn::Attribute]) -> syn::Result<Ent
                             let value = option.value()?;
                             let lit: syn::LitStr = value.parse()?;
                             validate_graphql_order_name(&lit.value(), lit.span())?;
-                            name = Some(lit.value());
+                            name = Some(lit);
                         } else if option.path.is_ident("expression") {
                             let value = option.value()?;
                             let lit: syn::LitStr = value.parse()?;
@@ -1101,7 +1102,8 @@ pub(crate) fn parse_entity_metadata(attrs: &[syn::Attribute]) -> syn::Result<Ent
                         ));
                     }
                     metadata.order_expressions.push(OrderExpressionMetadata {
-                        name,
+                        name: name.value(),
+                        name_span: name.span(),
                         expression,
                         parameter_provider,
                         parameter_names,
@@ -2398,6 +2400,7 @@ pub(crate) struct FieldMetadata {
     pub(crate) classification: Option<String>,
     pub(crate) non_exportable: bool,
     pub(crate) filterable: Option<String>,
+    pub(crate) subscription_filterable: bool,
     pub(crate) sortable: bool,
     pub(crate) unique: bool,
     pub(crate) is_primary_key: bool,
@@ -2598,6 +2601,7 @@ impl Default for FieldMetadata {
             classification: None,
             non_exportable: false,
             filterable: None,
+            subscription_filterable: false,
             sortable: false,
             unique: false,
             is_primary_key: false,
@@ -3526,6 +3530,15 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
                     } else {
                         meta.filterable = Some("string".to_string());
                     }
+                }
+                "subscription_filterable" => {
+                    if !matches!(attr.meta, Meta::Path(_)) {
+                        return Err(syn::Error::new_spanned(
+                            attr,
+                            "expected #[subscription_filterable]",
+                        ));
+                    }
+                    meta.subscription_filterable = true;
                 }
                 "sortable" => {
                     meta.sortable = true;
@@ -6920,20 +6933,17 @@ fn generate_entity_tokens(
     }
 
     for order_expression in &entity_meta.order_expressions {
-        if !order_by_graphql_names.insert(order_expression.name.clone()) {
+        let graphql_name = &order_expression.name;
+        if !order_by_graphql_names.insert(graphql_name.clone()) {
             return Err(syn::Error::new(
-                struct_name.span(),
-                format!(
-                    "duplicate generated ordering field `{}`",
-                    order_expression.name
-                ),
+                order_expression.name_span,
+                format!("duplicate generated ordering field `{graphql_name}`"),
             ));
         }
-        let graphql_name = &order_expression.name;
         let order_field_name = rust_ident_from_graphql_name(graphql_name, struct_name.span());
         if !order_by_rust_names.insert(order_field_name.to_string()) {
             return Err(syn::Error::new(
-                struct_name.span(),
+                order_expression.name_span,
                 format!(
                     "ordering field `{graphql_name}` conflicts with another generated Rust order-input field"
                 ),

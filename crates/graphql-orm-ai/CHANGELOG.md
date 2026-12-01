@@ -10,6 +10,12 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.176.0
+
+- Synchronize the durable epoch-rotation parity test with a notification when
+  the competing rotation requests the lease (#545).
+  [Migration](MIGRATION.md#01750-to-01760-durable-epoch-rotation-test)
+
 ## Unreleased - 0.175.0
 
 - Share principal-kind formatting across ORM pricing and rules, preserving

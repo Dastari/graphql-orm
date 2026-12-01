@@ -10,6 +10,9 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.176.0 synchronizes the durable epoch-rotation parity test with the competing
+lease request. See the [migration guide](MIGRATION.md#01750-to-01760-durable-epoch-rotation-test).
+
 AI 0.175.0 shares principal-kind formatting for pricing and rule writes.
 See the [migration guide](MIGRATION.md#01740-to-01750-pricing-and-rule-principal-kinds).
 

@@ -10,15 +10,6 @@ supersedes: []
 
 # Migration Guide
 
-## Unreleased
-
-### Workspace dependency audit exception for RUSTSEC-2026-0620
-
-**No action.** Stable builds already meet the conditions of the dated
-`curve25519-dalek` 4.1.3 exception. Downstream builders using nightly must
-select the serial backend while the exception is in effect.
-[Build guidance](docs/reference/dependency-security-disposition.md#curve25519-dalek-avx-512-exception)
-
 ## 0.259.0: Opt-in SQLite text primary key tightening
 
 **No action.** Upgrade ORM and macros together. To migrate an owned SQLite
@@ -46,6 +37,41 @@ database from before application starts through commit or rollback and
 connection cleanup, including cleanup after cancellation. This fence must
 cover other pools, connections sharing the SQLite pager, and custom pool
 hooks. Configure replacement connections to enable foreign-key enforcement.
+
+## 0.258.0: Order expression diagnostics
+
+**No action.** Upgrade ORM and macros together. When an `order_expression`
+duplicates a GraphQL ordering name or maps to an existing Rust order-input
+field, the diagnostic points to its `name` string. Valid expressions keep
+their generated schema and ordering behavior.
+
+## 0.257.0: Scalar filters on Changed subscriptions
+
+**No action.** Upgrade ORM and macros together. To expose a `where` argument on
+a generated Changed field, add `#[subscription_filterable]` to an eligible
+`#[filterable]` field. Existing subscriptions and action filters keep working.
+[Subscription filters](docs/reference/graphql-orm/entities-and-relations.md#filtering-changed-subscriptions)
+
+## 0.256.0: Ordinary GraphQL updates
+
+**No action.** Upgrade ORM and macros together. Ordinary generated single-row
+GraphQL updates keep the same schema, authorization, hooks, and commit effects.
+No data migration is needed.
+
+## Unreleased
+
+### Workspace dependency audit exception for RUSTSEC-2026-0620
+
+**No action.** Stable builds already meet the conditions of the dated
+`curve25519-dalek` 4.1.3 exception. Downstream builders using nightly must
+select the serial backend while the exception is in effect.
+[Build guidance](docs/reference/dependency-security-disposition.md#curve25519-dalek-avx-512-exception)
+
+## 0.255.0: Schema diff documentation
+
+**No action.** Upgrade ORM and macros together. The Rustdoc for
+`diff_schema_models` and `diff_schema_models_for_backend` explains backend
+selection and where schema comparison fits in migration planning.
 
 ## 0.254.0: Upsert conflict target diagnostics
 

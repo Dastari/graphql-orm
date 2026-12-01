@@ -58,7 +58,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
         auth = "none",
         mutation_shapes = "create,update,delete",
         update_expected_version = "required",
-        update_assurance(select = "select_review_assurance", levels = "write,elevated")
+        update_assurance(select = "Self::select_review_assurance", levels = "write,elevated")
     )
 )]
 #[cfg_attr(
@@ -83,7 +83,10 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
         auth = "none",
         mutation_shapes = "create,update,delete",
         update_expected_version = "required",
-        update_assurance(select = "select_review_assurance", levels = "write,elevated")
+        update_assurance(
+            select = "SqlValue::select_review_assurance",
+            levels = "write,elevated"
+        )
     )
 )]
 struct ReviewRecord {
@@ -179,6 +182,49 @@ fn select_review_assurance(
     match &input.patch().state {
         Some(state) if *state != input.current().state => Ok("elevated"),
         _ => Ok("write"),
+    }
+}
+
+#[cfg(feature = "sqlite")]
+impl ReviewRecordMutations {
+    fn select_review_assurance(
+        input: UpdateAssuranceInput<'_, ReviewRecord, UpdateReviewRecordInput>,
+    ) -> async_graphql::Result<&'static str> {
+        select_review_assurance(input)
+    }
+}
+
+#[cfg(feature = "sqlite")]
+impl ReviewRecord {
+    // Resolving Self against the entity would allow an ordinary-assurance
+    // state transition. The mutation root must choose its own selector.
+    #[allow(dead_code)]
+    fn select_review_assurance(
+        _: UpdateAssuranceInput<'_, ReviewRecord, UpdateReviewRecordInput>,
+    ) -> async_graphql::Result<&'static str> {
+        Ok("write")
+    }
+}
+
+// The original update resolver imported the ORM's SqlValue locally, which
+// takes precedence over a same-named item in the host module.
+#[cfg(feature = "mssql")]
+#[allow(dead_code)]
+struct SqlValue;
+
+#[cfg(feature = "mssql")]
+trait SqlValueAssuranceSelector {
+    fn select_review_assurance(
+        input: UpdateAssuranceInput<'_, ReviewRecord, UpdateReviewRecordInput>,
+    ) -> async_graphql::Result<&'static str>;
+}
+
+#[cfg(feature = "mssql")]
+impl SqlValueAssuranceSelector for graphql_orm::graphql::orm::SqlValue {
+    fn select_review_assurance(
+        input: UpdateAssuranceInput<'_, ReviewRecord, UpdateReviewRecordInput>,
+    ) -> async_graphql::Result<&'static str> {
+        select_review_assurance(input)
     }
 }
 

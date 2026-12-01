@@ -21,6 +21,31 @@ for historical context.
   foreign keys, rowids, and original index definitions.
   [Migration](MIGRATION.md#02590-opt-in-sqlite-text-primary-key-tightening)
 
+## Unreleased - ORM/macros 0.258.0
+
+- **No action** (refs #542). Point duplicate GraphQL ordering names and
+  generated Rust order-input field collisions at the `order_expression` name
+  literal. [Migration](MIGRATION.md#02580-order-expression-diagnostics)
+
+## Unreleased - ORM/macros 0.257.0
+
+- **No action** (#994). Generated Changed subscriptions can opt in to `eq` and
+  `in` on declared scalar fields. Delivery matches the authorized row and
+  checks field access even when the response omits the filter field.
+  [Migration](MIGRATION.md#02570-scalar-filters-on-changed-subscriptions)
+
+## Unreleased - ORM/macros 0.256.0
+
+- **No action** (refs #724). Ordinary generated single-row GraphQL updates
+  share one runtime pipeline for authorization, write, readback, and commit.
+  [Migration](MIGRATION.md#02560-ordinary-graphql-updates)
+
+## Unreleased - ORM/macros 0.255.0
+
+- **No action** (refs #545). Document the PostgreSQL default for schema diffs,
+  backend-specific comparison rules, and the steps from review to application.
+  [Migration](MIGRATION.md#02550-schema-diff-documentation)
+
 ## Unreleased - ORM/macros 0.254.0
 
 - **No action** (refs #542). Unknown, non-persisted and non-unique upsert
