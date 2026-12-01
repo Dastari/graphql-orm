@@ -31,6 +31,9 @@ struct SecureRecord {
     id: String,
     #[filterable(type = "string")]
     owner: String,
+    #[filterable(type = "string")]
+    #[subscription_filterable]
+    parent_id: String,
     #[graphql_orm(read_policy = "label.read")]
     label: String,
 }
@@ -64,6 +67,8 @@ struct Authority {
     row_error: Arc<AtomicBool>,
     key_allowed: Arc<AtomicBool>,
     label_allowed: Arc<AtomicBool>,
+    parent_allowed: Arc<AtomicBool>,
+    parent_row_checks: Arc<AtomicUsize>,
 }
 impl EntityPolicy for Authority {
     fn can_access_entity<'a>(
@@ -93,12 +98,22 @@ impl FieldPolicy for Authority {
         _: &'static str,
         field: &'static str,
         _: Option<&'static str>,
-        _: Option<&'a (dyn std::any::Any + Send + Sync)>,
+        record: Option<&'a (dyn std::any::Any + Send + Sync)>,
     ) -> graphql_orm::futures::future::BoxFuture<'a, async_graphql::Result<bool>> {
         Box::pin(async move {
             Ok(match field {
                 "id" => self.key_allowed.load(Ordering::SeqCst),
                 "label" => self.label_allowed.load(Ordering::SeqCst),
+                "parentId" => {
+                    if let Some(row) = record.and_then(|row| row.downcast_ref::<SecureRecord>()) {
+                        assert_eq!(row.owner, "alice", "field policy must follow row authority");
+                        self.parent_row_checks.fetch_add(1, Ordering::SeqCst);
+                        if row.id == "field-denied" {
+                            return Ok(false);
+                        }
+                    }
+                    self.parent_allowed.load(Ordering::SeqCst)
+                }
                 _ => true,
             })
         })
@@ -202,8 +217,13 @@ async fn setup_db() -> (AppSchema, Authority, Database) {
         .await
         .unwrap();
     for table in ["subscription_secure_records", "subscription_secure_audits"] {
+        let parent = if table == "subscription_secure_records" {
+            ", parent_id TEXT NOT NULL"
+        } else {
+            ""
+        };
         sqlx::query(&format!(
-            "CREATE TABLE {table} (id TEXT PRIMARY KEY, owner TEXT NOT NULL, label TEXT NOT NULL)"
+            "CREATE TABLE {table} (id TEXT PRIMARY KEY, owner TEXT NOT NULL, label TEXT NOT NULL{parent})"
         ))
         .execute(db.pool())
         .await
@@ -217,6 +237,8 @@ async fn setup_db() -> (AppSchema, Authority, Database) {
         row_error: Arc::new(AtomicBool::new(false)),
         key_allowed: Arc::new(AtomicBool::new(true)),
         label_allowed: Arc::new(AtomicBool::new(true)),
+        parent_allowed: Arc::new(AtomicBool::new(true)),
+        parent_row_checks: Arc::new(AtomicUsize::new(0)),
     };
     db.set_entity_policy(authority.clone());
     db.set_row_policy(authority.clone());
@@ -235,8 +257,13 @@ async fn registered<S: Stream<Item = Response> + Unpin>(stream: &mut S) {
     .await;
 }
 async fn publish(schema: &AppSchema, entity: &str, id: &str, owner: &str) {
+    let parent = if entity == "SecureRecord" {
+        r#", parentId: "A""#
+    } else {
+        ""
+    };
     let response = schema.execute(Request::new(format!(
-        "mutation {{ create{entity}(input: {{id: \"{id}\", owner: \"{owner}\", label: \"synthetic-private-label\"}}) {{ success error }} }}"
+        "mutation {{ create{entity}(input: {{id: \"{id}\", owner: \"{owner}\"{parent}, label: \"synthetic-private-label\"}}) {{ success error }} }}"
     )).data(AuthSubject::new(owner))).await;
     assert!(response.errors.is_empty(), "{:?}", response.errors);
     assert!(
@@ -436,7 +463,7 @@ async fn direct_delete_uses_trusted_preimage_and_current_callback_authority() {
     let mut stream = Box::pin(
         schema.execute_stream(
             Request::new(
-                "subscription { secureRecordChanged { id action secureRecord { owner } } }",
+                r#"subscription { secureRecordChanged(where: { parentId: { eq: "A" } }) { id action secureRecord { owner } } }"#,
             )
             .data(AuthSubject::new("alice")),
         ),
@@ -711,9 +738,11 @@ async fn exact_key_requires_current_key_field_authority_for_action_only_payloads
 }
 
 #[tokio::test]
-async fn subscription_key_argument_is_in_both_sdl_and_operation_catalogue() {
+async fn subscription_key_and_opt_in_where_arguments_match_sdl_and_catalogue() {
     let (schema, _) = setup().await;
-    assert!(schema.sdl().contains("key: String"));
+    let sdl = schema.sdl();
+    assert!(sdl.contains("key: String"));
+    assert_eq!(sdl.matches("where: ChangedWhereInput").count(), 1);
     use graphql_orm::graphql::orm::GraphqlOperationKind;
     let catalog = graphql_orm_operation_catalog();
     let subscriptions = catalog
@@ -728,6 +757,13 @@ async fn subscription_key_argument_is_in_both_sdl_and_operation_catalogue() {
                 .arguments()
                 .iter()
                 .any(|argument| argument.graphql_name() == "key")
+        );
+        assert_eq!(
+            operation
+                .arguments()
+                .iter()
+                .any(|argument| argument.graphql_name() == "where"),
+            operation.field_name() == "secureRecordChanged",
         );
     }
 }
@@ -1279,4 +1315,94 @@ async fn terminal_timer_discards_diagnostics_from_preempted_event_preparation() 
         assert!(response.data.into_json().unwrap().is_null());
         assert!(stream.next().await.is_none());
     }
+}
+
+#[tokio::test]
+async fn changed_where_validates_fields_operators_operands_and_field_authority_at_admission() {
+    let (schema, authority) = setup().await;
+    for predicate in [
+        r#"{ id: { eq: "one" } }"#, // Query-filterable, but no subscription opt-in.
+        r#"{ label: { eq: "one" } }"#,
+        r#"{ parentId: { contains: "one" } }"#,
+        r#"{ parentId: { eq: 42 } }"#,
+        r#"{ parentId: { eq: null } }"#,
+        r#"{ parentId: { in: "A" } }"#,
+        r#"{ parentId: {} }"#,
+        r#"{}"#,
+        r#"true"#,
+    ] {
+        assert_where_admission_error(&schema, predicate, "INVALID_INPUT").await;
+    }
+    authority.parent_allowed.store(false, Ordering::SeqCst);
+    assert_where_admission_error(&schema, r#"{ parentId: { eq: "A" } }"#, "FORBIDDEN").await;
+    assert_eq!(authority.row_checks.load(Ordering::SeqCst), 0);
+}
+
+async fn assert_where_admission_error(schema: &AppSchema, predicate: &str, code: &str) {
+    let mut stream = schema.execute_stream(
+        Request::new(format!(
+            "subscription {{ secureRecordChanged(where: {predicate}) {{ id }} }}"
+        ))
+        .data(AuthSubject::new("alice")),
+    );
+    let response = timeout(Duration::from_secs(2), stream.next())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(response.errors.len(), 1, "{predicate}: {response:?}");
+    assert_eq!(
+        response.errors[0]
+            .extensions
+            .as_ref()
+            .and_then(|ext| ext.get("code")),
+        Some(&async_graphql::Value::from(code)),
+        "{predicate}: {:?}",
+        response.errors,
+    );
+}
+
+#[tokio::test]
+async fn changed_where_matches_only_after_row_and_filter_field_authority() {
+    let (schema, authority, db) = setup_db().await;
+    let mut stream = Box::pin(schema.execute_stream(
+        Request::new("subscription ($where: ChangedWhereInput) { secureRecordChanged(where: $where, filter: { actions: [CREATED] }) { id } }")
+            .variables(async_graphql::Variables::from_json(serde_json::json!({
+                "where": { "parentId": { "eq": "A", "in": ["A", "B"] } }
+            })))
+            .data(AuthSubject::new("alice")),
+    ));
+    registered(&mut stream).await;
+    publish(&schema, "SecureRecord", "row-denied", "bob").await;
+    publish(&schema, "SecureRecord", "field-denied", "alice").await;
+    publish(&schema, "SecureRecord", "moved-away", "alice").await;
+    sqlx::query("UPDATE subscription_secure_records SET parent_id = 'B' WHERE id = 'moved-away'")
+        .execute(db.pool())
+        .await
+        .unwrap();
+    publish(&schema, "SecureRecord", "moved-in", "alice").await;
+    assert_eq!(next_filtered_id(&mut stream).await, "moved-in");
+    assert_eq!(authority.parent_row_checks.load(Ordering::SeqCst), 4);
+
+    authority.parent_allowed.store(false, Ordering::SeqCst);
+    publish(&schema, "SecureRecord", "revoked", "alice").await;
+    assert!(
+        timeout(Duration::from_millis(100), stream.next())
+            .await
+            .is_err()
+    );
+    authority.parent_allowed.store(true, Ordering::SeqCst);
+    publish(&schema, "SecureRecord", "restored", "alice").await;
+    assert_eq!(next_filtered_id(&mut stream).await, "restored");
+}
+
+async fn next_filtered_id(stream: &mut (impl Stream<Item = Response> + Unpin)) -> String {
+    let response = timeout(Duration::from_secs(2), stream.next())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    response.data.into_json().unwrap()["secureRecordChanged"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
 }

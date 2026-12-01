@@ -14,6 +14,16 @@ AI 0.177.0 lists the usage and ORM usage reexports explicitly and preserves
 the existing import paths. See the
 [migration guide](MIGRATION.md#01760-to-01770-usage-exports).
 
+AI 0.176.0 synchronizes the durable epoch-rotation parity test with the competing
+lease request. See the [migration guide](MIGRATION.md#01750-to-01760-durable-epoch-rotation-test).
+
+AI 0.175.0 shares principal-kind formatting for pricing and rule writes.
+See the [migration guide](MIGRATION.md#01740-to-01750-pricing-and-rule-principal-kinds).
+
+AI 0.174.0 reorganizes ORM inbox pruning internally. Existing hosts can
+continue using `AiInboxPruningLimits` and `OrmAiInboxPruningService`.
+See the [migration guide](MIGRATION.md#01730-to-01740-orm-inbox-pruning).
+
 AI 0.173.0 lists operational telemetry and live provider delta reexports
 explicitly while preserving existing import paths. See the
 [migration guide](MIGRATION.md#01720-to-01730-telemetry-and-live-delta-exports).

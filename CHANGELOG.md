@@ -14,6 +14,31 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.257.0
+
+- **No action** (#994). Generated Changed subscriptions can opt in to `eq` and
+  `in` on declared scalar fields. Delivery matches the authorized row and
+  checks field access even when the response omits the filter field.
+  [Migration](MIGRATION.md#02570-scalar-filters-on-changed-subscriptions)
+
+## Unreleased - ORM/macros 0.256.0
+
+- **No action** (refs #724). Ordinary generated single-row GraphQL updates
+  share one runtime pipeline for authorization, write, readback, and commit.
+  [Migration](MIGRATION.md#02560-ordinary-graphql-updates)
+
+## Unreleased - ORM/macros 0.255.0
+
+- **No action** (refs #545). Document the PostgreSQL default for schema diffs,
+  backend-specific comparison rules, and the steps from review to application.
+  [Migration](MIGRATION.md#02550-schema-diff-documentation)
+
+## Unreleased - ORM/macros 0.254.0
+
+- **No action** (refs #542). Unknown, non-persisted and non-unique upsert
+  conflict targets are reported at the `upsert` string.
+  [Migration](MIGRATION.md#02540-upsert-conflict-target-diagnostics)
+
 ## Unreleased - ORM/macros 0.253.0
 
 - **No action** (refs #771). Group mutation lifecycle, related-write, and

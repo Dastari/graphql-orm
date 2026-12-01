@@ -52,7 +52,7 @@ pub(crate) struct EntityMetadata {
     pub(crate) notify_report_errors: bool,
     /// `mutation_error_codes`: generated single-row results carry `ErrorCode`.
     pub(crate) mutation_error_codes: bool,
-    pub(crate) upsert: Option<Vec<String>>,
+    pub(crate) upsert: Option<UpsertTargetMetadata>,
     pub(crate) unique_composite: Vec<Vec<String>>,
     pub(crate) indexes: Vec<OrdinaryIndexMetadata>,
     pub(crate) conditional_indexes: Vec<ConditionalIndexMetadata>,
@@ -99,6 +99,12 @@ pub(crate) struct EntityMetadata {
     /// `upsert_acknowledge = true`: the generated GraphQL upsert's `Before`
     /// hook may acknowledge a request without writing (#908).
     pub(crate) upsert_acknowledge: Option<proc_macro2::Span>,
+}
+
+pub(crate) struct UpsertTargetMetadata {
+    pub(crate) columns: Vec<String>,
+    /// The string literal containing the comma-separated target columns.
+    pub(crate) span: proc_macro2::Span,
 }
 
 /// A declared principal-bound upsert conflict key.
@@ -811,7 +817,10 @@ pub(crate) fn parse_entity_metadata(attrs: &[syn::Attribute]) -> syn::Result<Ent
                             "upsert must include at least one column",
                         ));
                     }
-                    metadata.upsert = Some(cols);
+                    metadata.upsert = Some(UpsertTargetMetadata {
+                        columns: cols,
+                        span: lit.span(),
+                    });
                 } else if meta.path.is_ident("key_only_deletes") {
                     if attribute_name == "repository_entity" {
                         return Err(syn::Error::new(
@@ -2389,6 +2398,7 @@ pub(crate) struct FieldMetadata {
     pub(crate) classification: Option<String>,
     pub(crate) non_exportable: bool,
     pub(crate) filterable: Option<String>,
+    pub(crate) subscription_filterable: bool,
     pub(crate) sortable: bool,
     pub(crate) unique: bool,
     pub(crate) is_primary_key: bool,
@@ -2589,6 +2599,7 @@ impl Default for FieldMetadata {
             classification: None,
             non_exportable: false,
             filterable: None,
+            subscription_filterable: false,
             sortable: false,
             unique: false,
             is_primary_key: false,
@@ -3517,6 +3528,15 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
                     } else {
                         meta.filterable = Some("string".to_string());
                     }
+                }
+                "subscription_filterable" => {
+                    if !matches!(attr.meta, Meta::Path(_)) {
+                        return Err(syn::Error::new_spanned(
+                            attr,
+                            "expected #[subscription_filterable]",
+                        ));
+                    }
+                    meta.subscription_filterable = true;
                 }
                 "sortable" => {
                     meta.sortable = true;

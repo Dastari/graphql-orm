@@ -1,11 +1,12 @@
 //! Runtime for derive-generated Changed subscriptions.
 
 use super::{
-    ChangedPayload, SubscriptionEvent, SubscriptionKeySet, admit_generated_operation,
-    admit_subscription_keys, authority_check_end, authority_recheck_delay,
-    authorize_subscription_fields, authorize_subscription_key_fields, authorize_subscription_keys,
-    authorize_subscription_row, continuity_events, lag_end, replay, source_closed,
-    validate_subscription_selection, watch_subscription_authority,
+    ChangedPayload, ChangedWhereField, ChangedWhereInput, SubscriptionEvent,
+    admit_generated_operation, admit_subscription_keys, authority_check_end,
+    authority_recheck_delay, authorize_subscription_fields, authorize_subscription_key_fields,
+    authorize_subscription_keys, authorize_subscription_row, changed_where::ChangedWhere,
+    continuity_events, lag_end, replay, source_closed, validate_subscription_selection,
+    watch_subscription_authority,
 };
 use crate::db::{Database, request_database};
 use crate::graphql::{
@@ -52,6 +53,11 @@ pub trait ChangedSubscriptionAdapter<B: OrmBackend>: 'static {
     const ENTITY_FIELD: &'static str;
     const KEY_ONLY_DELETES: bool;
     const REPLAY_ROOT: Option<&'static str> = None;
+    const WHERE_OPERATORS: (&'static str, &'static str) = ("eq", "in");
+
+    fn where_fields() -> &'static [ChangedWhereField<Self::Row>] {
+        &[]
+    }
 
     fn key_values(key: &Self::Key) -> Vec<SqlValue>;
     fn row_key_values(row: &Self::Row) -> Vec<SqlValue>;
@@ -115,6 +121,24 @@ where
     B: OrmBackend,
     E: ChangedSubscriptionAdapter<B>,
 {
+    open_generated_changed_filtered::<B, E>(ctx, filter, key, keys, started, after, None)
+}
+
+/// Open a generated Changed stream with an optional declared scalar predicate.
+#[doc(hidden)]
+pub fn open_generated_changed_filtered<'a, B, E>(
+    ctx: &'a Context<'_>,
+    filter: Option<SubscriptionFilterInput>,
+    key: Option<E::Key>,
+    keys: Option<Vec<E::Key>>,
+    started: bool,
+    after: Option<String>,
+    where_input: Option<ChangedWhereInput>,
+) -> BoxFuture<'a, Result<ChangedStream<'a, E::Payload>>>
+where
+    B: OrmBackend,
+    E: ChangedSubscriptionAdapter<B>,
+{
     Box::pin(async move {
         admit_generated_operation(ctx)?;
         require_generated_input_validation(ctx)?;
@@ -130,6 +154,22 @@ where
             key.is_some(),
             keys.map(|keys| keys.iter().map(E::key_values).collect()),
         )?;
+        let (where_filter, where_binding) = if let Some(input) = where_input {
+            let (eq, inclusion) = E::WHERE_OPERATORS;
+            let (predicate, binding) = ChangedWhere::admit(
+                input,
+                E::where_fields(),
+                eq,
+                inclusion,
+                db.subscription_key_limit(),
+            )?;
+            predicate.authorize_fields(db, ctx, None).await?;
+            ensure_entity_access::<B, E>(db, ctx).await?;
+            E::authorize_resolver(ctx)?;
+            (Some(Arc::new(predicate)), Some(binding))
+        } else {
+            (None, None)
+        };
         let actions = filter.and_then(|filter| filter.actions);
         let (frames, cursor): (_, Option<Cursor<_>>) = if let Some(root) = E::REPLAY_ROOT {
             let binding = replay::binding(
@@ -140,7 +180,13 @@ where
                 keys.as_deref(),
                 actions.as_deref(),
             );
-            let cursor = open_replay::<B, E>(db, ctx, binding, after, started).await?;
+            let binding = match where_binding {
+                Some(predicate) => replay::bind_where(binding, predicate),
+                None => binding,
+            };
+            let cursor =
+                open_replay::<B, E>(db, ctx, binding, after, started, where_filter.as_deref())
+                    .await?;
             (cursor.0, Some(cursor.1))
         } else {
             let receiver = db.ensure_event_sender::<Witness<E::Event, B>>().subscribe();
@@ -157,6 +203,7 @@ where
             let keys = keys.clone();
             let actions = actions.clone();
             let cursor = cursor.clone();
+            let where_filter = where_filter.clone();
             async move {
                 let witness = match result {
                     Ok(Frame::Witness(witness)) => witness,
@@ -167,7 +214,13 @@ where
                     }
                     Err(error) => return Some(Err(error)),
                 };
-                filter_event::<B, E>(db, ctx, witness, key, keys, actions, cursor.as_ref()).await
+                let filter = EventFilter {
+                    key: key.as_ref(),
+                    keys: keys.as_deref(),
+                    actions: actions.as_deref(),
+                    where_filter: where_filter.as_deref(),
+                };
+                filter_event::<B, E>(db, ctx, witness, &filter, cursor.as_ref()).await
             }
         });
         let events = watch_subscription_authority(
@@ -185,6 +238,7 @@ async fn open_replay<B, E>(
     binding: [u8; 32],
     after: Option<String>,
     started: bool,
+    where_filter: Option<&ChangedWhere<E::Row>>,
 ) -> Result<(Frames<Witness<E::Event, B>>, Cursor<Witness<E::Event, B>>)>
 where
     B: OrmBackend,
@@ -204,6 +258,12 @@ where
             db.subscription_authority_recheck_interval(),
         ))
         .await;
+        if let Some(predicate) = where_filter {
+            predicate
+                .authorize_fields(db, ctx, None)
+                .await
+                .map_err(authority_check_end)?;
+        }
         check_stream_authority::<B, E>(db, ctx)
             .await
             .map_err(authority_check_end)?;
@@ -275,13 +335,18 @@ async fn ensure_entity_access<B: OrmBackend, E: ChangedSubscriptionAdapter<B>>(
     .map_err(graphql_error_from_callback)
 }
 
+struct EventFilter<'a, Key, Row> {
+    key: Option<&'a Key>,
+    keys: Option<&'a std::collections::HashSet<RelationKey>>,
+    actions: Option<&'a [ChangeAction]>,
+    where_filter: Option<&'a ChangedWhere<Row>>,
+}
+
 async fn filter_event<B, E>(
     db: &Database<B>,
     ctx: &Context<'_>,
     witness: SubscriptionEvent<E::Event, B>,
-    key: Option<E::Key>,
-    keys: Option<SubscriptionKeySet>,
-    actions: Option<Vec<ChangeAction>>,
+    filter: &EventFilter<'_, E::Key, E::Row>,
     cursor: Option<&Cursor<Witness<E::Event, B>>>,
 ) -> Option<Result<ChangedPayload<E::Payload>>>
 where
@@ -293,16 +358,7 @@ where
         Ok(count) => count,
         Err(error) => return Some(Err(error)),
     };
-    let delivered = prepare_event::<B, E>(
-        db,
-        ctx,
-        &witness,
-        key.as_ref(),
-        keys.as_deref(),
-        actions.as_deref(),
-        cursor,
-    )
-    .await;
+    let delivered = prepare_event::<B, E>(db, ctx, &witness, filter, cursor).await;
     if delivered.is_none()
         && let Err(error) = buffered_errors::truncate(ctx, errors_before)
     {
@@ -315,9 +371,7 @@ async fn prepare_event<B, E>(
     db: &Database<B>,
     ctx: &Context<'_>,
     witness: &SubscriptionEvent<E::Event, B>,
-    key: Option<&E::Key>,
-    keys: Option<&std::collections::HashSet<RelationKey>>,
-    actions: Option<&[ChangeAction]>,
+    filter: &EventFilter<'_, E::Key, E::Row>,
     cursor: Option<&Cursor<Witness<E::Event, B>>>,
 ) -> Option<ChangedPayload<E::Payload>>
 where
@@ -326,18 +380,38 @@ where
 {
     let event = witness.event.as_ref();
     let key_matches = RelationKey::from_sql_values(&witness.keys);
-    if key.is_some_and(|key| RelationKey::from_sql_values(&E::key_values(key)) != key_matches)
-        || keys.is_some_and(|keys| !keys.contains(&key_matches))
+    if filter
+        .key
+        .is_some_and(|key| RelationKey::from_sql_values(&E::key_values(key)) != key_matches)
+        || filter.keys.is_some_and(|keys| !keys.contains(&key_matches))
         || RelationKey::from_sql_values(&E::key_values(E::event_key(event))) != key_matches
     {
         return None;
     }
     let view = E::view(event);
-    if actions.is_some_and(|actions| !actions.contains(&view.action)) {
+    if filter
+        .actions
+        .is_some_and(|actions| !actions.contains(&view.action))
+    {
         return None;
     }
-    let exact_key = key.is_some() || keys.is_some();
-    let authorize = || authorize_event::<B, E>(db, ctx, witness, &view, &key_matches, exact_key);
+    let exact_key = filter.key.is_some() || filter.keys.is_some();
+    let authorize = || {
+        authorize_event::<B, E>(
+            db,
+            ctx,
+            witness,
+            &view,
+            &key_matches,
+            exact_key,
+            filter.where_filter,
+        )
+    };
+    let matches = |row: &E::Row| {
+        filter
+            .where_filter
+            .is_none_or(|predicate| predicate.matches(row))
+    };
     let payload = |row| {
         let payload = E::payload(event, row);
         match cursor {
@@ -351,18 +425,20 @@ where
         }
     };
     match authorize().await {
-        Ok(row) => {
+        Ok(row) if matches(&row) => {
             let prepared = ChangedPayload::prepare(payload(Some(row))?, ctx).await?;
             // Serialization can await host code. Recheck the entire release contract.
-            authorize()
+            let current_row = authorize()
                 .await
                 .map_err(relation_authorization_error)
                 .ok()?;
-            Some(prepared)
+            matches(&current_row).then_some(prepared)
         }
+        Ok(_) => None,
         Err(error) => {
             let _ = relation_authorization_error(error);
-            if !E::KEY_ONLY_DELETES
+            if filter.where_filter.is_some()
+                || !E::KEY_ONLY_DELETES
                 || !exact_key
                 || !witness.trusted_delete
                 || view.action != ChangeAction::Deleted
@@ -392,6 +468,7 @@ async fn authorize_event<B, E>(
     view: &ChangedEventView<'_, E::Row>,
     key: &RelationKey,
     exact_key: bool,
+    where_filter: Option<&ChangedWhere<E::Row>>,
 ) -> Result<E::Row>
 where
     B: OrmBackend,
@@ -428,6 +505,10 @@ where
         authorize_subscription_keys::<E::Row, B>(db, ctx, &row).await?;
     }
     authorize_subscription_fields(db, ctx, &row, E::ENTITY_FIELD).await?;
+    if let Some(predicate) = where_filter {
+        predicate.authorize_fields(db, ctx, None).await?;
+        predicate.authorize_fields(db, ctx, Some(&row)).await?;
+    }
     // Query and field-policy awaits must not outlive current authority.
     ensure_entity_access::<B, E>(db, ctx).await?;
     E::authorize_resolver(ctx)?;

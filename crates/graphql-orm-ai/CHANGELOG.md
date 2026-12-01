@@ -16,6 +16,24 @@ supersedes: []
   four SQLite usage tests to `tests/orm_usage/unit.rs` (#506).
   [Migration](MIGRATION.md#01760-to-01770-usage-exports)
 
+## Unreleased - 0.176.0
+
+- Synchronize the durable epoch-rotation parity test with a notification when
+  the competing rotation requests the lease (#545).
+  [Migration](MIGRATION.md#01750-to-01760-durable-epoch-rotation-test)
+
+## Unreleased - 0.175.0
+
+- Share principal-kind formatting across ORM pricing and rules, preserving
+  the values written to pricing records and audit events (#506).
+  [Migration](MIGRATION.md#01740-to-01750-pricing-and-rule-principal-kinds)
+
+## Unreleased - 0.174.0
+
+- Move ORM inbox pruning into a private module and move the ORM read-bounds
+  and egress audit unit tests into dedicated files (#506).
+  [Migration](MIGRATION.md#01730-to-01740-orm-inbox-pruning)
+
 ## Unreleased - 0.173.0
 
 - List operational telemetry and live provider delta reexports explicitly at

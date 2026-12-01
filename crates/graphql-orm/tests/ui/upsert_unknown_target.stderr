@@ -1,0 +1,5 @@
+error: graphql_entity upsert target 'missing' does not match any persisted field
+ --> tests/ui/upsert_unknown_target.rs:7:14
+  |
+7 |     upsert = "id, missing"
+  |              ^^^^^^^^^^^^^

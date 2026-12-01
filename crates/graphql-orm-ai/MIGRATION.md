@@ -15,6 +15,23 @@ supersedes: []
 **No action.** Usage imports, feature selections, access behavior, and test
 selectors are unchanged. No schema or data migration is needed.
 
+## 0.175.0 to 0.176.0 durable epoch rotation test
+
+**No action.** Only the durable backend parity test changes. No schema or data
+migration is needed.
+
+## 0.174.0 to 0.175.0 pricing and rule principal kinds
+
+**No action.** Pricing and rule writes use the shared principal-kind formatter
+with the same stored values and authorization checks. No schema or data
+migration is needed.
+
+## 0.173.0 to 0.174.0 ORM inbox pruning
+
+**No action.** The inbox pruning service and limits retain their existing API
+and behavior. The ORM read-bounds and egress audit unit-test selectors still
+work. No schema or data migration is needed.
+
 ## 0.172.0 to 0.173.0 telemetry and live delta exports
 
 **No action.** Existing telemetry and live delta imports, feature selections,
