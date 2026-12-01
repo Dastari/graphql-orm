@@ -19,6 +19,12 @@ supersedes: []
 select the serial backend while the exception is in effect.
 [Build guidance](docs/reference/dependency-security-disposition.md#curve25519-dalek-avx-512-exception)
 
+## 0.254.0: Upsert conflict target diagnostics
+
+**No action.** Upgrade ORM and macros together. Invalid conflict target errors
+point to the `upsert` string. Existing declarations generate the same SQL,
+GraphQL schema and catalogue fingerprints. No data migration is needed.
+
 ## 0.253.0: Mutation lifecycle tests
 
 **No action.** Upgrade ORM and macros together. Repository contributors can

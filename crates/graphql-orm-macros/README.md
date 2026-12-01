@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.254.0 reports invalid upsert conflict targets at the `upsert` string.
+[Migration](../../MIGRATION.md#02540-upsert-conflict-target-diagnostics).
+
 Version 0.253.0 aligns with
 [ORM 0.253.0](../../MIGRATION.md#02530-mutation-lifecycle-tests).
 
