@@ -20,6 +20,18 @@ for historical context.
   share one runtime pipeline for authorization, write, readback, and commit.
   [Migration](MIGRATION.md#02560-ordinary-graphql-updates)
 
+## Unreleased - ORM/macros 0.255.0
+
+- **No action** (refs #545). Document the PostgreSQL default for schema diffs,
+  backend-specific comparison rules, and the steps from review to application.
+  [Migration](MIGRATION.md#02550-schema-diff-documentation)
+
+## Unreleased - ORM/macros 0.254.0
+
+- **No action** (refs #542). Unknown, non-persisted and non-unique upsert
+  conflict targets are reported at the `upsert` string.
+  [Migration](MIGRATION.md#02540-upsert-conflict-target-diagnostics)
+
 ## Unreleased - ORM/macros 0.253.0
 
 - **No action** (refs #771). Group mutation lifecycle, related-write, and

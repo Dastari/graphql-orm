@@ -1019,7 +1019,7 @@ fn resolve_upsert_config(
     backend: BackendKind,
     auto_generated_pk: bool,
 ) -> syn::Result<Option<ResolvedUpsertConfig>> {
-    let Some(requested_targets) = entity_meta.upsert.as_ref() else {
+    let Some(target) = &entity_meta.upsert else {
         return Ok(None);
     };
 
@@ -1060,7 +1060,7 @@ fn resolve_upsert_config(
         }
 
         let mut target_fields = Vec::new();
-        for requested in requested_targets {
+        for requested in &target.columns {
             let resolved = resolved_fields
                 .iter()
                 .find(|field| field.rust_name == *requested)
@@ -1071,7 +1071,7 @@ fn resolve_upsert_config(
                 })
                 .ok_or_else(|| {
                     syn::Error::new(
-                        struct_name.span(),
+                        target.span,
                         format!(
                             "graphql_entity upsert target '{}' does not match any persisted field",
                             requested
@@ -1081,7 +1081,7 @@ fn resolve_upsert_config(
 
             if resolved.meta.is_relation || resolved.meta.skip_db {
                 return Err(syn::Error::new(
-                    struct_name.span(),
+                    target.span,
                     format!(
                         "graphql_entity upsert target '{}' must reference a persisted scalar field",
                         requested
@@ -1139,10 +1139,10 @@ fn resolve_upsert_config(
 
         if !unique_targets.contains(&target_columns) {
             return Err(syn::Error::new(
-                struct_name.span(),
+                target.span,
                 format!(
                     "graphql_entity upsert target '{}' must match a unique field, primary key, unique_index, or unique_composite declaration",
-                    requested_targets.join(", ")
+                    target.columns.join(", ")
                 ),
             ));
         }
@@ -1714,7 +1714,8 @@ fn generated_resolver_schema_signature(
         entity_meta.auth,
         entity_meta.append_only,
         entity_meta.keyset,
-        entity_meta.upsert,
+        // Keep source locations out of the resolver signature.
+        entity_meta.upsert.as_ref().map(|target| &target.columns),
         entity_meta.search.is_some(),
         selected_field_case_rule(),
     );
