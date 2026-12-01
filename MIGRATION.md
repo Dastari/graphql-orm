@@ -10,6 +10,13 @@ supersedes: []
 
 # Migration Guide
 
+## 0.260.0: SQLite generated root tests
+
+**No action.** Upgrade ORM and macros together. Repository contributors can
+run the grouped tests with
+`cargo test -p graphql-orm --test sqlite_generated_root_contracts`.
+[Testing guide](docs/development/testing.md#orm-integration-test-harnesses)
+
 ## 0.259.0: Opt-in SQLite text primary key tightening
 
 **No action.** Upgrade ORM and macros together. To migrate an owned SQLite

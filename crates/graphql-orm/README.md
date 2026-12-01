@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.260.0 groups SQLite generated root tests in the
+[`sqlite_generated_root_contracts` harness](../../docs/development/testing.md#orm-integration-test-harnesses).
+
 Version 0.259.0 adds opt-in tightening of a legacy inline `TEXT PRIMARY KEY`
 through the owned SQLite migration API.
 [Migration](../../MIGRATION.md#02590-opt-in-sqlite-text-primary-key-tightening).
