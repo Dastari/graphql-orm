@@ -2,13 +2,13 @@
 set -euo pipefail
 
 if [[ $# -gt 1 ]]; then
-  echo "usage: scripts/run-owned-database-lanes.sh [unique-index-preflight|time-host-fields|sqlite|postgres|postgres-table-case|backup-postgres|postgres-legacy|migration-journal|mssql|mssql-typed-parameters|runtime-live|runtime-search-catalog|ai-postgres|ai-mssql|field-write-denial|bulk-refusals|notify-bulk|denied-relations|static-related-filter|read-predicate|defer-after-commit|delete-propagation|dependent-deletes|bounded-set-delete|changed-subscriptions|bulk-write-targets|query-loader-batch|page-limit-contract|authorized-page|callback-errors|nested-create|keyset-decimals|all]" >&2
+  echo "usage: scripts/run-owned-database-lanes.sh [unique-index-preflight|time-host-fields|sqlite|postgres|postgres-table-case|backup-postgres|postgres-legacy|migration-journal|ordinary-write|mssql|mssql-typed-parameters|runtime-live|runtime-search-catalog|ai-postgres|ai-mssql|field-write-denial|bulk-refusals|notify-bulk|denied-relations|static-related-filter|read-predicate|defer-after-commit|delete-propagation|dependent-deletes|bounded-set-delete|changed-subscriptions|bulk-write-targets|query-loader-batch|page-limit-contract|authorized-page|callback-errors|nested-create|keyset-decimals|all]" >&2
   exit 2
 fi
 
 lane=${1:-all}
 case "${lane}" in
-  unique-index-preflight|time-host-fields|sqlite|postgres|postgres-table-case|backup-postgres|postgres-legacy|migration-journal|mssql|mssql-typed-parameters|runtime-live|runtime-search-catalog|ai-postgres|ai-mssql|field-write-denial|bulk-refusals|notify-bulk|denied-relations|static-related-filter|read-predicate|defer-after-commit|delete-propagation|dependent-deletes|bounded-set-delete|changed-subscriptions|bulk-write-targets|query-loader-batch|page-limit-contract|authorized-page|callback-errors|nested-create|keyset-decimals|all) ;;
+  unique-index-preflight|time-host-fields|sqlite|postgres|postgres-table-case|backup-postgres|postgres-legacy|migration-journal|ordinary-write|mssql|mssql-typed-parameters|runtime-live|runtime-search-catalog|ai-postgres|ai-mssql|field-write-denial|bulk-refusals|notify-bulk|denied-relations|static-related-filter|read-predicate|defer-after-commit|delete-propagation|dependent-deletes|bounded-set-delete|changed-subscriptions|bulk-write-targets|query-loader-batch|page-limit-contract|authorized-page|callback-errors|nested-create|keyset-decimals|all) ;;
   *)
     echo "owned-database-lanes: unsupported lane: ${lane}" >&2
     exit 2
@@ -63,7 +63,7 @@ run_sqlite() {
   cargo test -p graphql-orm --locked --no-default-features --features sqlite --test dependent_delete_repro
   cargo test -p graphql-orm --locked --no-default-features --features sqlite --test compile_ui dependent_delete_ui::
   cargo test -p graphql-orm --locked --no-default-features --features sqlite,change-journal \
-    --test ordinary_delete_pipeline --test dependent_delete_repro --test backup_roundtrip --test generated_error_sanitization
+    --test ordinary_write_pipeline --test dependent_delete_repro --test backup_roundtrip --test generated_error_sanitization
   cargo test -p graphql-orm --locked --no-default-features --features sqlite,runtime-graphql \
     --lib --test runtime_graphql --test runtime_strings --test sqlite_runtime_queries \
     --test runtime_mutations --test runtime_migrations --test runtime_schema_ir --test runtime_migration_memory \
@@ -188,7 +188,7 @@ run_postgres_legacy() {
     -- --include-ignored --test-threads=1
   cargo test -p graphql-orm --locked --no-default-features --features postgres,change-journal \
     --test read_snapshot_transaction --test postgres_rls_coverage --test postgres_change_journal_paths --test postgres_change_journal_truncate \
-    --test ordinary_delete_pipeline --test dependent_delete_repro --test backup_roundtrip \
+    --test ordinary_write_pipeline --test dependent_delete_repro --test backup_roundtrip \
     -- --include-ignored --test-threads=1
   cargo test -p graphql-orm --locked --no-default-features --features postgres,change-journal \
     --lib catalog_read_cancellation -- --include-ignored --test-threads=1
@@ -233,7 +233,7 @@ run_mssql() {
   cargo test -p graphql-orm --no-default-features --features mssql \
     --test mssql_owned_writes --test mssql_owned_queries --test computed_field_invalidation --test write_assurance_contracts --test empty_filter_semantics --test keyed_changed_subscriptions --test node_ids --test field_write_denial --test implicit_timestamp_defaults --test read_predicate --test read_predicate_closure --test read_predicate_closure_parity --test read_predicate_closure_delivery --test read_predicate_budget_shapes --test point_read_visibility_backends --test server_only_relation_keys --test principal_bound_upserts --test visible_row_pages --test query_loader_batch --test order_aggregate_visibility --test page_limit_contract --locked -- --ignored --test-threads=1
   cargo test -p graphql-orm --locked --no-default-features --features mssql \
-    --test ordinary_delete_pipeline -- --ignored --test-threads=1
+    --test ordinary_write_pipeline -- --ignored --test-threads=1
   # Closure rendering and depth refusals need no server.
   cargo test -p graphql-orm --locked --no-default-features --features mssql --test read_predicate_closure
   cargo test -p graphql-orm --locked --no-default-features --features sqlite \
@@ -406,6 +406,14 @@ case "${lane}" in
   postgres) run_postgres ;;
   postgres-legacy) run_postgres_legacy ;;
   migration-journal) run_migration_journal ;;
+  ordinary-write)
+    cargo test -p graphql-orm --locked --no-default-features --features sqlite,change-journal \
+      --test ordinary_write_pipeline --test write_assurance_contracts --test write_pipeline_sequence -- --test-threads=1
+    cargo test -p graphql-orm --locked --no-default-features --features postgres,change-journal \
+      --test ordinary_write_pipeline --test write_assurance_contracts -- --ignored --test-threads=1
+    cargo test -p graphql-orm --locked --no-default-features --features mssql \
+      --test ordinary_write_pipeline --test write_assurance_contracts -- --ignored --test-threads=1
+    ;;
   mssql) run_mssql ;;
   mssql-typed-parameters)
     cargo test -p graphql-orm --locked --no-default-features --features mssql \

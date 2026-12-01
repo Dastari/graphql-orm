@@ -31,6 +31,7 @@ pub(in crate::operations) struct UpdateInput<'a> {
     pub(in crate::operations) backend_marker: &'a TokenStream,
     pub(in crate::operations) entity_name_lit: &'a str,
     pub(in crate::operations) struct_name: &'a syn::Ident,
+    pub(in crate::operations) mutations_struct: &'a syn::Ident,
     pub(in crate::operations) update_client_supplied: &'a TokenStream,
     pub(in crate::operations) unsigned_checks: &'a TokenStream,
     pub(in crate::operations) sql_dialect: &'a TokenStream,
@@ -41,6 +42,7 @@ pub(in crate::operations) struct UpdateInput<'a> {
     pub(in crate::operations) version_assignment: &'a TokenStream,
     pub(in crate::operations) pk_id_for_current: &'a TokenStream,
     pub(in crate::operations) sql_table_name: &'a str,
+    pub(in crate::operations) write_read_lock_suffix: &'a TokenStream,
     pub(in crate::operations) graphql_post_image_check: &'a TokenStream,
     pub(in crate::operations) pk_id_for_entity: &'a TokenStream,
     pub(in crate::operations) notify_on_updated: &'a TokenStream,
@@ -61,7 +63,7 @@ pub(in crate::operations) struct UpdateInput<'a> {
 
 pub(in crate::operations) fn update(
     input: UpdateInput<'_>,
-) -> (TokenStream, TokenStream, TokenStream) {
+) -> (TokenStream, TokenStream, TokenStream, TokenStream) {
     let UpdateInput {
         update_input_str,
         field_case_rule,
@@ -87,6 +89,7 @@ pub(in crate::operations) fn update(
         backend_marker,
         entity_name_lit,
         struct_name,
+        mutations_struct,
         update_client_supplied,
         unsigned_checks,
         sql_dialect,
@@ -97,6 +100,7 @@ pub(in crate::operations) fn update(
         version_assignment,
         pk_id_for_current,
         sql_table_name,
+        write_read_lock_suffix,
         graphql_post_image_check,
         pk_id_for_entity,
         notify_on_updated,
@@ -149,7 +153,7 @@ pub(in crate::operations) fn update(
     // write applies and the locked row, inside the transaction and before the
     // `Before` hook and the UPDATE. A refusal returns before any commit, so
     // the transaction (and every related write in it) rolls back.
-    let selected_assurance = match update_assurance {
+    let select_assurance = |current, input| match update_assurance {
         Some(selector) => {
             let select = &selector.select;
             let levels = &selector.levels;
@@ -164,8 +168,8 @@ pub(in crate::operations) fn update(
                     || -> ::graphql_orm::async_graphql::Result<&'static str> {
                         #select(
                             ::graphql_orm::graphql::assurance::UpdateAssuranceInput::<#struct_name, #update_input>::new(
-                                &current_entity,
-                                &input,
+                                #current,
+                                #input,
                                 #update_mutation_name,
                             ),
                         )
@@ -174,6 +178,32 @@ pub(in crate::operations) fn update(
             }
         }
         None => quote! {},
+    };
+
+    let selected_assurance = select_assurance(quote! { &current_entity }, quote! { &input });
+    // Emit the selector in the mutation root's lexical scope, as in the
+    // direct resolver. In particular, a host's Self::selector names that root.
+    let (assurance_impl, assurance_call) = if update_assurance.is_some() {
+        let enforce = select_assurance(quote! { current_entity }, quote! { input });
+        (
+            quote! {
+                impl #mutations_struct {
+                    fn __gom_enforce_update_assurance(
+                        ctx: &::graphql_orm::async_graphql::Context<'_>,
+                        current_entity: &#struct_name,
+                        input: &#update_input,
+                    ) -> ::graphql_orm::async_graphql::Result<()> {
+                        #[allow(unused_imports)]
+                        use ::graphql_orm::graphql::orm::{DatabaseEntity, EntityQuery, FromSqlRow, SqlValue};
+                        #enforce
+                        ::std::result::Result::Ok(())
+                    }
+                }
+            },
+            quote! { #mutations_struct::__gom_enforce_update_assurance(ctx, self, input) },
+        )
+    } else {
+        (quote! {}, quote! { ::std::result::Result::Ok(()) })
     };
 
     // A GraphQL input object must declare at least one field, so the update
@@ -197,20 +227,9 @@ pub(in crate::operations) fn update(
     } else {
         quote! {}
     };
-    let update_graphql_method = if generates_public_update {
+    let body = if dependent_deletes {
+        // The dependent-delete adapter still splits this body at its boundaries.
         quote! {
-            #[doc = #update_operation_description]
-            #[graphql(name = #update_mutation_name, #update_requires_scopes #authenticated_directive)]
-            async fn update(
-                &self,
-                ctx: &::graphql_orm::async_graphql::Context<'_>,
-                #[graphql(name = #id_arg_name, desc = #id_arg_description)] id: #pk_type,
-                #[graphql(name = #input_arg_name, desc = #input_arg_description)] input: #graphql_update_input,
-                #expected_version_param
-            ) -> ::graphql_orm::async_graphql::Result<#result_type> {
-                // The root's error reports what its write did (opt-in).
-                let __gom_outcome = ::graphql_orm::graphql::errors::MutationOutcomeTracker::new();
-                let __gom_result: ::graphql_orm::async_graphql::Result<#result_type> = async {
                 ::graphql_orm::graphql::input_validation::require_generated_input_validation(ctx)?;
                 use ::graphql_orm::graphql::orm::{DatabaseEntity, EntityQuery, FromSqlRow, SqlValue};
                 let __gom_expected_version: ::std::option::Option<i64> = #expected_version_binding;
@@ -346,6 +365,138 @@ pub(in crate::operations) fn update(
                     ::std::result::Result::Ok(_) => ::std::result::Result::Err(::graphql_orm::async_graphql::Error::new("authorized update did not affect the exact locked row")),
                     ::std::result::Result::Err(e) => ::std::result::Result::Ok(#result_type::__gom_from_graphql_error(::graphql_orm::graphql::errors::graphql_error_from_sqlx(e))),
                 }
+        }
+    } else {
+        quote! {
+            let __gom_expected_version: ::std::option::Option<i64> = #expected_version_binding;
+            match ::graphql_orm::graphql::orm::__run_generated_update::<#struct_name, #backend_marker>(
+                ctx,
+                #update_scope_arguments,
+                || #pk_bind_value,
+                || ::std::convert::Into::into(input),
+                __gom_expected_version,
+                &__gom_outcome,
+            ).await? {
+                ::graphql_orm::graphql::orm::GeneratedUpdateOutcome::NotFound => ::std::result::Result::Ok(#result_type::__gom_refusal(
+                    ::graphql_orm::graphql::errors::OrmErrorCode::NotFound, "Entity not found",
+                )),
+                ::graphql_orm::graphql::orm::GeneratedUpdateOutcome::NoFields => ::std::result::Result::Ok(#result_type::__gom_refusal(
+                    ::graphql_orm::graphql::errors::OrmErrorCode::InvalidInput, "No fields to update",
+                )),
+                ::graphql_orm::graphql::orm::GeneratedUpdateOutcome::ReadbackMissing => ::std::result::Result::Ok(#result_type::__gom_refusal(
+                    ::graphql_orm::graphql::errors::OrmErrorCode::NotFound, "Entity not found after update",
+                )),
+                ::graphql_orm::graphql::orm::GeneratedUpdateOutcome::WriteFailed(error) => {
+                    ::std::result::Result::Ok(#result_type::__gom_from_graphql_error(error))
+                }
+                ::graphql_orm::graphql::orm::GeneratedUpdateOutcome::Updated { row: entity, db } => {
+                    let pool = db.pool();
+                    #notify_on_updated
+                    let mut result = #result_type::ok(entity);
+                    #mutation_output_release
+                    ::std::result::Result::Ok(result)
+                }
+            }
+        }
+    };
+    let update_adapter = if generates_public_update && !dependent_deletes {
+        quote! {
+            #assurance_impl
+            impl ::graphql_orm::graphql::orm::GeneratedUpdate for #struct_name {
+                type Input = #update_input;
+                const __GOM_UPDATE_TABLE: &'static str = #sql_table_name;
+
+                #[allow(unused_variables)]
+                fn __gom_validate_update(input: &Self::Input) -> ::graphql_orm::async_graphql::Result<::std::collections::HashSet<&'static str>> {
+                    #unsigned_checks
+                    #update_client_supplied
+                    ::std::result::Result::Ok(__gom_client_supplied)
+                }
+
+                #[allow(unused_mut, unused_variables, unused_imports)]
+                async fn __gom_prepare_update<'a>(
+                    ctx: &'a ::graphql_orm::async_graphql::Context<'_>,
+                    db: &'a ::graphql_orm::db::Database<#backend_marker>,
+                    __gom_current_entity: &'a Self,
+                    mut input: Self::Input,
+                    __gom_client_supplied: ::std::collections::HashSet<&'static str>,
+                ) -> ::graphql_orm::async_graphql::Result<(Self::Input, ::graphql_orm::graphql::orm::GeneratedUpdateAssignments)> {
+                    use ::graphql_orm::graphql::orm::{DatabaseEntity, SqlValue};
+                    #principal_key_update_reset
+                    #(#update_policy_checks)*
+                    let mut set_clauses = ::std::vec::Vec::new();
+                    let mut changed_fields = ::std::vec::Vec::new();
+                    let mut values = ::std::vec::Vec::new();
+                    #update_assignments_graphql_call
+                    #updated_at_assignment
+                    #version_assignment
+                    ::std::result::Result::Ok((input, ::graphql_orm::graphql::orm::GeneratedUpdateAssignments {
+                        set_clauses,
+                        changed_fields,
+                        values,
+                    }))
+                }
+
+                fn __gom_update_version(&self) -> ::std::option::Option<i64> {
+                    Self::__gom_managed_version_of(self)
+                }
+
+                fn __gom_require_update_version_headroom(&self) -> ::graphql_orm::Result<()> {
+                    Self::__gom_require_managed_version_headroom(self)
+                }
+
+                fn __gom_update_version_predicate(expected: ::std::option::Option<i64>) -> ::std::string::String {
+                    let mut predicate = ::std::string::String::from(Self::__gom_managed_version_guard());
+                    predicate.push_str(&Self::__gom_managed_version_expectation(expected));
+                    predicate
+                }
+
+                #[allow(unused_variables)]
+                fn __gom_select_update_assurance(
+                    &self,
+                    ctx: &::graphql_orm::async_graphql::Context<'_>,
+                    input: &Self::Input,
+                ) -> ::graphql_orm::async_graphql::Result<()> {
+                    #assurance_call
+                }
+
+                async fn __gom_read_updated_row(
+                    hook_ctx: &mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
+                    key: ::graphql_orm::graphql::orm::SqlValue,
+                ) -> ::graphql_orm::Result<::std::option::Option<Self>> {
+                    Self::__gom_fetch_by_bound_id(hook_ctx, key, #write_read_lock_suffix).await
+                }
+
+                async fn __gom_queue_update_event<'a>(
+                    &'a self,
+                    hook_ctx: &'a mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
+                ) -> ::graphql_orm::Result<()> {
+                    Self::__gom_queue_changed_event(
+                        hook_ctx,
+                        ::graphql_orm::graphql::orm::ChangeAction::Updated,
+                        ::std::option::Option::Some(self),
+                    ).await
+                }
+            }
+        }
+    } else {
+        quote! {}
+    };
+    let update_graphql_method = if generates_public_update {
+        quote! {
+            #[doc = #update_operation_description]
+            #[graphql(name = #update_mutation_name, #update_requires_scopes #authenticated_directive)]
+            async fn update(
+                &self,
+                ctx: &::graphql_orm::async_graphql::Context<'_>,
+                #[graphql(name = #id_arg_name, desc = #id_arg_description)] id: #pk_type,
+                #[graphql(name = #input_arg_name, desc = #input_arg_description)] input: #graphql_update_input,
+                #expected_version_param
+            ) -> ::graphql_orm::async_graphql::Result<#result_type> {
+                // The root's error reports what its write did (opt-in).
+                let __gom_outcome = ::graphql_orm::graphql::errors::MutationOutcomeTracker::new();
+                let __gom_result: ::graphql_orm::async_graphql::Result<#result_type> = async {
+                    #body
             }.await;
                 __gom_outcome.finish::<_, #backend_marker>(ctx, __gom_result)
             }
@@ -428,5 +579,6 @@ pub(in crate::operations) fn update(
         graphql_update_input_definition,
         update_graphql_method,
         update_many_graphql_method,
+        update_adapter,
     )
 }

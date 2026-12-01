@@ -10,6 +10,10 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.256.0 runs ordinary generated single-row GraphQL updates through a
+shared runtime pipeline for authorization, write, readback, and commit.
+[Migration](../../MIGRATION.md#02560-ordinary-graphql-updates).
+
 Version 0.255.0 documents backend selection and planning for schema diffs.
 [Migration](../../MIGRATION.md#02550-schema-diff-documentation).
 

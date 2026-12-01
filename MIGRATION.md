@@ -10,6 +10,12 @@ supersedes: []
 
 # Migration Guide
 
+## 0.256.0: Ordinary GraphQL updates
+
+**No action.** Upgrade ORM and macros together. Ordinary generated single-row
+GraphQL updates keep the same schema, authorization, hooks, and commit effects.
+No data migration is needed.
+
 ## Unreleased
 
 ### Workspace dependency audit exception for RUSTSEC-2026-0620
