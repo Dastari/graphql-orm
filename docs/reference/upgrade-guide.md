@@ -80,6 +80,10 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   read-bounds and egress audit unit tests (#506).
   [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01730-to-01740-orm-inbox-pruning)
 
+- **No action** — Workspace builds on stable meet the dated exception for
+  `curve25519-dalek` 4.1.3. Downstream builds on nightly must select the serial
+  backend. [Migration](../../MIGRATION.md#workspace-dependency-audit-exception-for-rustsec-2026-0620)
+
 - **No action** — ORM/macros 0.253.0 groups mutation lifecycle tests into one
   harness (#771). [Migration](../../MIGRATION.md#02530-mutation-lifecycle-tests)
 

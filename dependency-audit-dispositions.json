@@ -198,5 +198,10 @@
     "finding": "RUSTSEC-2026-0582:heapless:0.8.0",
     "review_by": "2027-02-19",
     "reason": "Unsound informational; affected API: IndexMap::insert at u16::MAX entries. Built only via geo 0.33.1 -> rstar 0.12.2, whose sole heapless use is binary_heap::BinaryHeap (new/push/pop/len/capacity/into_vec) in its nearest-neighbour SmallHeap; the affected API is never called, and the ORM calls only geo Relate. No update exists: geo 0.33.1 (latest) needs rstar ^0.12 and no geo-types release accepts rstar 0.14 (heapless 0.9). Recorded 2026-11-19 under the supply-chain exception policy; re-check when geo/geo-types accept heapless >= 0.9.4."
+  },
+  {
+    "finding": "RUSTSEC-2026-0620:curve25519-dalek:4.1.3",
+    "review_by": "2026-12-31",
+    "reason": "Rechecked 2026-12-01: patched only in curve25519-dalek >= 5.1.0. Hive Router through 0.3.21 requires jsonwebtoken ^11 with rust_crypto, which uses ed25519-dalek 2 and requires curve25519-dalek ^4 through it. The agql-auth and SMB SSPI/picky dependency paths also stay on 4.x. The only later 4.x release, 4.2.0, is yanked. Version 4.1.3 selects the affected AVX-512 backend only when built with a nightly compiler and run on a CPU with AVX-512 IFMA and VL. Repository CI and release builds use stable Rust 1.97.1. Router JWT verification uses configured public keys, and the advisory's worst case for Ed25519 is rejection of a valid signature. Nightly builds without --cfg curve25519_dalek_backend=\"serial\" fall outside this exception."
   }
 ]
