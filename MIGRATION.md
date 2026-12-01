@@ -10,11 +10,33 @@ supersedes: []
 
 # Migration Guide
 
+## Unreleased
+
+### Workspace dependency audit exception for RUSTSEC-2026-0620
+
+**No action.** Stable builds already meet the conditions of the dated
+`curve25519-dalek` 4.1.3 exception. Downstream builders using nightly must
+select the serial backend while the exception is in effect.
+[Build guidance](docs/reference/dependency-security-disposition.md#curve25519-dalek-avx-512-exception)
+
 ## 0.255.0: Schema diff documentation
 
 **No action.** Upgrade ORM and macros together. The Rustdoc for
 `diff_schema_models` and `diff_schema_models_for_backend` explains backend
 selection and where schema comparison fits in migration planning.
+
+## 0.254.0: Upsert conflict target diagnostics
+
+**No action.** Upgrade ORM and macros together. Invalid conflict target errors
+point to the `upsert` string. Existing declarations generate the same SQL,
+GraphQL schema and catalogue fingerprints. No data migration is needed.
+
+## 0.253.0: Mutation lifecycle tests
+
+**No action.** Upgrade ORM and macros together. Repository contributors can
+run the grouped SQLite tests with
+`cargo test -p graphql-orm --test mutation_lifecycle_contracts`.
+[Testing guide](docs/development/testing.md#orm-integration-test-harnesses)
 
 ## 0.252.0: Ordinary GraphQL deletes
 

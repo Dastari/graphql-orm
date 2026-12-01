@@ -20,6 +20,18 @@ for historical context.
   backend-specific comparison rules, and the steps from review to application.
   [Migration](MIGRATION.md#02550-schema-diff-documentation)
 
+## Unreleased - ORM/macros 0.254.0
+
+- **No action** (refs #542). Unknown, non-persisted and non-unique upsert
+  conflict targets are reported at the `upsert` string.
+  [Migration](MIGRATION.md#02540-upsert-conflict-target-diagnostics)
+
+## Unreleased - ORM/macros 0.253.0
+
+- **No action** (refs #771). Group mutation lifecycle, related-write, and
+  deferred cleanup tests in the `mutation_lifecycle_contracts` harness.
+  [Testing guide](docs/development/testing.md#orm-integration-test-harnesses)
+
 ## Unreleased - ORM/macros 0.252.0
 
 - **No action** (refs #724). Ordinary generated single-row GraphQL deletes
