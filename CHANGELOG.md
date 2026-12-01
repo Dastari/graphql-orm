@@ -14,6 +14,13 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.259.0
+
+- **No action** (refs #1000). Owned SQLite migrations can opt one table into
+  tightening a legacy nullable `TEXT PRIMARY KEY` while preserving incoming
+  foreign keys, rowids, and original index definitions.
+  [Migration](MIGRATION.md#02590-opt-in-sqlite-text-primary-key-tightening)
+
 ## Unreleased - ORM/macros 0.254.0
 
 - **No action** (refs #542). Unknown, non-persisted and non-unique upsert

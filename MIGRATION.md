@@ -19,6 +19,23 @@ supersedes: []
 select the serial backend while the exception is in effect.
 [Build guidance](docs/reference/dependency-security-disposition.md#curve25519-dalek-avx-512-exception)
 
+## 0.259.0: Opt-in SQLite text primary key tightening
+
+**No action.** Upgrade ORM and macros together. To migrate an owned SQLite
+rowid table from a single inline `TEXT PRIMARY KEY` to `TEXT NOT NULL PRIMARY KEY`,
+plan with `SchemaManager::plan_owned_sqlite_text_primary_key_tightening` and name
+the table in your managed set. Apply the plan with `apply_owned_migration` under
+`SchemaPolicy::Managed`. The plan can also remove defaults from ordinary
+non-null columns on that table and include ordinary indexes and independent
+new tables.
+
+Application checks the live DDL and rejects null keys before copying any rows.
+The rebuild preserves rowids, original index definitions and incoming foreign
+keys, including `ON DELETE CASCADE`, and verifies the result before committing.
+Dependent views, temporary schema objects, unsupported table or history
+definitions, and other structural changes cause refusal. Replan against the
+same target and version at startup. Correct any null IDs before retrying.
+
 ## 0.254.0: Upsert conflict target diagnostics
 
 **No action.** Upgrade ORM and macros together. Invalid conflict target errors

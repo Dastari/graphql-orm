@@ -10,6 +10,10 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.259.0 adds opt-in tightening of a legacy inline `TEXT PRIMARY KEY`
+through the owned SQLite migration API.
+[Migration](../../MIGRATION.md#02590-opt-in-sqlite-text-primary-key-tightening).
+
 Version 0.254.0 reports invalid upsert conflict targets at the `upsert` string.
 [Migration](../../MIGRATION.md#02540-upsert-conflict-target-diagnostics).
 

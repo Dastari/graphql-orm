@@ -946,6 +946,7 @@ where
     let live_unique = statements
         .iter()
         .any(|sql| super::migrations::sqlite_unique_rebuild::directive(sql.as_ref()).is_some());
+    let text_key_plan = owned.filter(|plan| plan.sqlite_text_primary_key_table().is_some());
     let mut conn = SqliteMigrationConnection {
         connection: pool.acquire().await?,
         close_if_unrestored: false,
@@ -1002,6 +1003,31 @@ where
             None
         };
 
+        if text_key_plan.is_some() {
+            use super::migrations::sqlite_unique_rebuild::{other_schema_objects, unsupported};
+            // History is written with FK enforcement suspended. Refuse
+            // shadow objects and history objects an upgrade could affect.
+            let unsafe_history: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM temp.sqlite_schema)
+                     OR EXISTS(SELECT 1 FROM main.sqlite_schema
+                               WHERE tbl_name=?1 COLLATE NOCASE
+                                 AND type IN ('trigger', 'index') AND sql IS NOT NULL)
+                     OR EXISTS(SELECT 1 FROM main.sqlite_schema
+                               WHERE name=?1 COLLATE NOCASE AND (name<>?1 OR type<>'table'))",
+            )
+            .bind(MIGRATION_HISTORY_TABLE)
+            .fetch_one(&mut *tx)
+            .await?;
+            if unsafe_history {
+                return Err(unsupported().into());
+            }
+            let catalog = other_schema_objects(&mut tx, MIGRATION_HISTORY_TABLE).await?;
+            ensure_sqlite_migration_history(&mut tx).await?;
+            if other_schema_objects(&mut tx, MIGRATION_HISTORY_TABLE).await? != catalog {
+                return Err(unsupported().into());
+            }
+        }
+
         if let Some(plan) = owned {
             let recorded: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {MIGRATION_HISTORY_TABLE} WHERE version = ?"))
                 .bind(version).fetch_one(&mut *tx).await?;
@@ -1018,7 +1044,7 @@ where
         }
 
         let mut unique_rebuilds =
-            super::migrations::sqlite_unique_rebuild::prepare_all(&mut tx, statements).await?;
+            super::migrations::sqlite_unique_rebuild::prepare_all(&mut tx, statements, owned.is_some()).await?;
 
         // A legacy rebuild must retain host triggers as well as modeled indexes.
         // Owned plans continue to reject unmodeled triggers before this point.
@@ -1075,6 +1101,9 @@ where
             }
         }
 
+        if text_key_plan.is_some() && record_history {
+            insert_sqlite_history_row(&mut tx, version, description, metadata).await?;
+        }
         if suspend_foreign_keys {
             let violations: Vec<sqlx::sqlite::SqliteRow> = sqlx::query("PRAGMA foreign_key_check")
                 .fetch_all(&mut *tx)
@@ -1086,7 +1115,11 @@ where
             }
         }
 
-        if record_history {
+        if let Some(plan) = text_key_plan {
+            let current = super::migrations::introspect_owned_sqlite_connection(&mut tx).await?;
+            plan.check_sqlite_text_primary_key_target(&current)?;
+        }
+        if text_key_plan.is_none() && record_history {
             insert_sqlite_history_row(&mut tx, version, description, metadata).await?;
         }
 
@@ -1150,7 +1183,7 @@ pub(super) async fn apply_owned_sqlite_migration(
 ) -> Result<super::AppliedMigrationReport, RuntimeMigrationError> {
     let current = super::migrations::introspect_owned_sqlite_schema(pool).await?;
     plan.check_baseline(&current)?;
-    if plan.sqlite_column_drop().is_none() {
+    if plan.sqlite_column_drop().is_none() && plan.sqlite_text_primary_key_table().is_none() {
         super::migrations::sqlite_unique_rebuild::preflight(pool, plan.statements()).await?;
         ensure_sqlite_migration_history_table(pool).await?;
     }
