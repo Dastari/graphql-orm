@@ -17,6 +17,40 @@ duplicates a GraphQL ordering name or maps to an existing Rust order-input
 field, the diagnostic points to its `name` string. Valid expressions keep
 their generated schema and ordering behavior.
 
+## 0.257.0: Scalar filters on Changed subscriptions
+
+**No action.** Upgrade ORM and macros together. To expose a `where` argument on
+a generated Changed field, add `#[subscription_filterable]` to an eligible
+`#[filterable]` field. Existing subscriptions and action filters keep working.
+[Subscription filters](docs/reference/graphql-orm/entities-and-relations.md#filtering-changed-subscriptions)
+
+## 0.256.0: Ordinary GraphQL updates
+
+**No action.** Upgrade ORM and macros together. Ordinary generated single-row
+GraphQL updates keep the same schema, authorization, hooks, and commit effects.
+No data migration is needed.
+
+## Unreleased
+
+### Workspace dependency audit exception for RUSTSEC-2026-0620
+
+**No action.** Stable builds already meet the conditions of the dated
+`curve25519-dalek` 4.1.3 exception. Downstream builders using nightly must
+select the serial backend while the exception is in effect.
+[Build guidance](docs/reference/dependency-security-disposition.md#curve25519-dalek-avx-512-exception)
+
+## 0.255.0: Schema diff documentation
+
+**No action.** Upgrade ORM and macros together. The Rustdoc for
+`diff_schema_models` and `diff_schema_models_for_backend` explains backend
+selection and where schema comparison fits in migration planning.
+
+## 0.254.0: Upsert conflict target diagnostics
+
+**No action.** Upgrade ORM and macros together. Invalid conflict target errors
+point to the `upsert` string. Existing declarations generate the same SQL,
+GraphQL schema and catalogue fingerprints. No data migration is needed.
+
 ## 0.253.0: Mutation lifecycle tests
 
 **No action.** Upgrade ORM and macros together. Repository contributors can

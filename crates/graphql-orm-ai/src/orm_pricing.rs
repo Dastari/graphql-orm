@@ -2,7 +2,7 @@
 
 use crate::AiOrmBackend;
 use crate::orm_read_bounds::InternalReadBound as _;
-use crate::orm_support::{map_transaction, pricing_scope as record_scope};
+use crate::orm_support::{map_transaction, pricing_scope as record_scope, principal_kind};
 use std::sync::Arc;
 
 use agql_auth::{AuthPrincipal, Clock, RecentMfaPolicy};
@@ -776,15 +776,6 @@ fn pricing_view(record: &AiPricingPolicyRecord) -> AiPricingPolicyView {
         web_search_microunits_per_call: record.web_search_microunits_per_call,
         file_search_microunits_per_call: record.file_search_microunits_per_call,
         created_at: record.created_at,
-    }
-}
-
-fn principal_kind(principal: &AuthPrincipal) -> String {
-    match principal {
-        AuthPrincipal::User(_) => "user".to_owned(),
-        AuthPrincipal::ApiToken(token) => {
-            format!("api_token:{}", token.principal_kind.as_str())
-        }
     }
 }
 
