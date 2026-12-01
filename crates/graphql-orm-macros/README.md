@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.258.0 reports ordering name conflicts at the `order_expression`
+name literal. [Migration](../../MIGRATION.md#02580-order-expression-diagnostics).
+
 Version 0.257.0 adds opt-in scalar filters to generated Changed subscriptions.
 [Migration](../../MIGRATION.md#02570-scalar-filters-on-changed-subscriptions).
 

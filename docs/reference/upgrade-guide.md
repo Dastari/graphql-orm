@@ -70,11 +70,15 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.257.0**; **`graphql-orm-macros` 0.257.0**; `graphql-orm-operation-catalog` 0.19.0; `graphql-orm-storage` 0.21.0; `graphql-orm-backup` 0.33.0; `graphql-orm-ai-tool-profiles` 0.33.0; **`graphql-orm-ai` 0.177.0**; `graphql-orm-router-protocol` 0.4.0; `graphql-orm-router` 0.23.0.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.258.0**; **`graphql-orm-macros` 0.258.0**; `graphql-orm-operation-catalog` 0.19.0; `graphql-orm-storage` 0.21.0; `graphql-orm-backup` 0.33.0; `graphql-orm-ai-tool-profiles` 0.33.0; **`graphql-orm-ai` 0.177.0**; `graphql-orm-router-protocol` 0.4.0; `graphql-orm-router` 0.23.0.
 
 - **No action** — AI 0.177.0 lists the usage exports explicitly and moves the
   SQLite ORM usage tests while preserving their selectors (#506).
   [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01760-to-01770-usage-exports)
+
+- **No action** — ORM/macros 0.258.0 points ordering name conflicts at the
+  `order_expression` name literal (#542).
+  [Migration](../../MIGRATION.md#02580-order-expression-diagnostics)
 
 - **No action** — AI 0.176.0 synchronizes the durable epoch-rotation parity
   test with the competing lease request (#545).

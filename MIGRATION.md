@@ -10,6 +10,13 @@ supersedes: []
 
 # Migration Guide
 
+## 0.258.0: Order expression diagnostics
+
+**No action.** Upgrade ORM and macros together. When an `order_expression`
+duplicates a GraphQL ordering name or maps to an existing Rust order-input
+field, the diagnostic points to its `name` string. Valid expressions keep
+their generated schema and ordering behavior.
+
 ## 0.257.0: Scalar filters on Changed subscriptions
 
 **No action.** Upgrade ORM and macros together. To expose a `where` argument on
