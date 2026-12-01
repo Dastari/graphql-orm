@@ -10,6 +10,12 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.175.0
+
+- Share principal-kind formatting across ORM pricing and rules, preserving
+  the values written to pricing records and audit events (#506).
+  [Migration](MIGRATION.md#01740-to-01750-pricing-and-rule-principal-kinds)
+
 ## Unreleased - 0.174.0
 
 - Move ORM inbox pruning into a private module and move the ORM read-bounds

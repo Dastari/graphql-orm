@@ -75,6 +75,10 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
 - **No action** — ORM/macros 0.254.0 reports invalid upsert conflict targets
   at the declaration string (#542). [Migration](../../MIGRATION.md#02540-upsert-conflict-target-diagnostics)
 
+- **No action** — AI 0.175.0 shares principal-kind formatting for ORM pricing
+  and rule writes (#506).
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01740-to-01750-pricing-and-rule-principal-kinds)
+
 - **No action** — AI 0.174.0 separates ORM inbox pruning and relocates the ORM
   read-bounds and egress audit unit tests (#506).
   [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01730-to-01740-orm-inbox-pruning)
