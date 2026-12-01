@@ -156,6 +156,210 @@ fn wait_arguments(loaded_reference: &str) -> Value {
     })
 }
 
+mod filtered_changed {
+    use graphql_orm::prelude::*;
+
+    #[derive(
+        GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug,
+    )]
+    #[graphql_entity(table = "broker_changed_records", plural = "BrokerChangedRecords")]
+    pub struct BrokerChangedRecord {
+        #[primary_key]
+        #[graphql_orm(auto_generated = false)]
+        #[sortable]
+        pub id: String,
+        #[filterable(type = "string")]
+        #[subscription_filterable]
+        pub status: String,
+    }
+
+    schema_roots! { entities: [BrokerChangedRecord], }
+}
+
+#[tokio::test]
+async fn brokered_changed_omits_where_and_direct_graphql_still_filters() {
+    use filtered_changed::*;
+    use futures::{StreamExt, future::poll_fn};
+    use graphql_orm::{async_graphql::Request, prelude::*};
+    use std::task::Poll;
+
+    let fixture = wait_fixture().await;
+    let migration = fixture
+        .database
+        .schema()
+        .plan_migration_to_entities(
+            "broker-changed",
+            "broker Changed fixture",
+            &[BrokerChangedRecord::metadata()],
+        )
+        .await
+        .expect("plan Changed fixture");
+    fixture
+        .database
+        .schema()
+        .apply_migration(&migration, ApplyOptions::default())
+        .await
+        .expect("apply Changed fixture");
+    let schema = schema_builder(fixture.database.clone()).finish();
+    let generated = graphql_orm_semantic_catalog();
+    let operation = generated
+        .operations
+        .iter()
+        .find(|operation| operation.kind == GraphqlOperationKind::Subscription)
+        .expect("Changed operation")
+        .clone()
+        .with_subscription_observation(GraphqlSubscriptionObservationDescriptor {
+            replay_mode: GraphqlSubscriptionReplayMode::ReplayThenLive,
+            maximum_duration_seconds: Some(120),
+            maximum_events: Some(20),
+            condition_fields: Vec::new(),
+        })
+        .expect("host-reviewed subscription observation");
+    let root = operation.field_name.clone();
+    let where_arg = operation
+        .arguments
+        .iter()
+        .find(|argument| argument.graphql_name.eq_ignore_ascii_case("where"))
+        .expect("generated Where argument")
+        .graphql_name
+        .clone();
+    let semantics = GraphqlSemanticCatalog::compose_descriptors(
+        generated.entities.iter().cloned(),
+        [operation],
+    )
+    .expect("host subscription catalogue");
+    let catalog = crate::AiGraphqlSubscriptionCapabilityCatalog::compile(
+        "broker-changed",
+        fixture.target_id.clone(),
+        &schema.sdl(),
+        &semantics,
+        crate::AiGraphqlSubscriptionCapabilityLimits::default(),
+    )
+    .expect("Changed capability catalogue");
+    let capability = catalog.capabilities().next().expect("Changed capability");
+    *fixture.broker_index.0.write().expect("index lock") = Arc::new(WaitCurrentIndex::index(
+        &fixture.target_id,
+        &semantics,
+        &catalog,
+        true,
+    ));
+    let lease = fixture.start_lease().await;
+    let delivery = fixture.brokered_delivery(true);
+    let run = AiCapabilityRunBinding::from_lease(
+        &lease,
+        ProviderKind::OpenAi,
+        delivery.session_binding(),
+    );
+    let discovery = fixture.broker.dispatch_discover(
+        lease.principal_reference(), &run, delivery.session(),
+        &json!({"text": "broker changed record", "kind": "generated_subscription", "maximumResults": 4}),
+    ).await.expect("discover Changed capability");
+    let candidate = &discovery["candidates"][0];
+    assert_eq!(
+        candidate["capabilityId"],
+        capability.id().as_str(),
+        "{discovery}"
+    );
+    let description = fixture.broker.dispatch_describe(
+        lease.principal_reference(), &run, delivery.session(),
+        &json!({"capabilityId": candidate["capabilityId"], "candidateReference": candidate["candidateReference"]}),
+    ).await.expect("describe Changed capability")
+        .with_operation_signatures(
+            vec![capability.capability_signature().expect("render Changed signature").summary()],
+            delivery.session().limits().maximum_describe_bytes,
+        ).expect("attach Changed signature");
+
+    let field = |name: &str| {
+        semantics
+            .entities
+            .iter()
+            .flat_map(|entity| &entity.fields)
+            .find(|field| field.field_name.eq_ignore_ascii_case(name))
+            .expect("generated entity field")
+            .field_name
+            .as_str()
+    };
+    let status = field("status");
+    let eq = match status {
+        "Status" => "Eq",
+        "STATUS" => "EQ",
+        _ => "eq",
+    };
+    let id = field("id");
+    let mut stream = Box::pin(schema.execute_stream(Request::new(format!(
+        r#"subscription {{ {root}({where_arg}: {{ {status}: {{ {eq}: "ready" }} }}) {{ {id} }} }}"#
+    )).data(AuthSubject::new("broker-changed-test"))));
+    poll_fn(|cx| match stream.poll_next_unpin(cx) {
+        Poll::Pending => Poll::Ready(()),
+        Poll::Ready(response) => panic!("direct subscription admission failed: {response:?}"),
+    })
+    .await;
+    for (record_id, state) in [("skip", "pending"), ("match", "ready")] {
+        BrokerChangedRecord::insert(
+            &fixture.database,
+            CreateBrokerChangedRecordInput {
+                id: record_id.to_owned(),
+                status: state.to_owned(),
+            },
+        )
+        .await
+        .expect("publish Changed event");
+    }
+    let response = tokio::time::timeout(std::time::Duration::from_secs(3), stream.next())
+        .await
+        .expect("matching Changed event arrives")
+        .expect("subscription remains open");
+    assert!(response.errors.is_empty(), "{response:?}");
+    assert_eq!(
+        response.data.into_json().expect("event data")[&root][id],
+        "match"
+    );
+
+    let signature = description.contract()["operations"][0]["signature"]
+        .as_str()
+        .expect("broker signature");
+    assert!(
+        !signature.contains(&format!("{where_arg}?:")),
+        "{signature}"
+    );
+    let mut tools = crate::AiToolCatalog::new();
+    tools
+        .register_subscription_capability_catalog(&catalog)
+        .expect("register Changed capability");
+    for arguments in [
+        json!([]),
+        json!([{"name": where_arg, "value": "ready"}]),
+        json!([{"name": format!("{where_arg}.{status}.{eq}"), "value": "ready"}]),
+    ] {
+        let execution = fixture
+            .broker
+            .authorize_broker_execution(
+                lease.principal_reference(),
+                &run,
+                delivery.session(),
+                &json!({
+                    "loadedReference": description.loaded_reference(),
+                    "arguments": arguments,
+                    "selections": [id],
+                    "observation": {"timeoutSeconds": 60, "maximumEvents": 2}
+                }),
+            )
+            .await
+            .expect("broker resolves Changed capability");
+        let compiled = tools.compile_subscription_capability(
+            execution.capability_id(),
+            execution.capability_fingerprint(),
+            execution.plan().clone(),
+        );
+        if arguments.as_array().expect("argument list").is_empty() {
+            assert!(compiled.is_ok(), "{compiled:?}");
+        } else {
+            assert!(matches!(compiled, Err(AiError::InvalidInput(message))
+                if message == "compact subscription plan does not match the capability schema"));
+        }
+    }
+}
+
 impl WaitFixture {
     /// A fixed-broker delivery over the fixture's subscription catalogue,
     /// compiled in process, with subscriptions brokered when `opted_in`.

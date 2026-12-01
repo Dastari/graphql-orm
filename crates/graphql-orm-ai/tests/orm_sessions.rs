@@ -1,3 +1,5 @@
+//! ORM-backed session lifecycle and scope enforcement.
+
 #![cfg(feature = "sqlite")]
 
 use std::sync::Arc;

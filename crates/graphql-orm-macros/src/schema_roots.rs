@@ -14,7 +14,7 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
     let query_custom_ops = &args.query_custom_ops;
     let entities = &args.entities;
     let backend = match resolve_backend(
-        args.backend.as_deref(),
+        args.backend.as_ref(),
         proc_macro2::Span::mixed_site(),
         "schema_roots!",
     ) {
@@ -1048,21 +1048,21 @@ fn emit_chunked_merged(
     let mut root_chunk_idents = Vec::new();
 
     // Custom ops chunk (Query only)
-    if let Some(ops) = custom_ops {
-        if !ops.is_empty() {
-            let chunk_name = syn::Ident::new(
-                &format!("{}RootCustomOpsChunk", name),
-                proc_macro2::Span::mixed_site(),
+    if let Some(ops) = custom_ops
+        && !ops.is_empty()
+    {
+        let chunk_name = syn::Ident::new(
+            &format!("{}RootCustomOpsChunk", name),
+            proc_macro2::Span::mixed_site(),
+        );
+        let def = quote! {
+            #[derive(#derive_macro, Default)]
+            pub struct #chunk_name(
+                #(#ops),*
             );
-            let def = quote! {
-                #[derive(#derive_macro, Default)]
-                pub struct #chunk_name(
-                    #(#ops),*
-                );
-            };
-            chunk_defs.push(def);
-            root_chunk_idents.push(chunk_name);
-        }
+        };
+        chunk_defs.push(def);
+        root_chunk_idents.push(chunk_name);
     }
 
     // Entity type chunks
@@ -1125,7 +1125,7 @@ fn select_schema_root(
 }
 
 struct SchemaRootsArgs {
-    backend: Option<String>,
+    backend: Option<syn::LitStr>,
     /// Force `enable_federation()` for a subgraph with no resolvable key.
     federation: bool,
     schema_policy: Option<String>,
@@ -1220,8 +1220,7 @@ impl Parse for SchemaRootsArgs {
             input.parse::<Token![:]>()?;
             if label == "backend" {
                 reject_duplicate(&backend, &label)?;
-                let lit: syn::LitStr = input.parse()?;
-                backend = Some(lit.value());
+                backend = Some(input.parse()?);
             } else if label == "federation" {
                 reject_duplicate(&federation, &label)?;
                 let lit: syn::LitBool = input.parse()?;

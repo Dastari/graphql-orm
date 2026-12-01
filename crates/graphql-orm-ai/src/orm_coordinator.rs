@@ -3006,6 +3006,31 @@ mod tests {
         }
     }
 
+    struct GatedTestProviderExecutor {
+        provider: TestProviderExecutor,
+        entered: tokio::sync::Notify,
+        release: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+    }
+
+    #[async_trait]
+    impl AiAgentProviderTurnExecutor for GatedTestProviderExecutor {
+        async fn execute_turn(
+            &self,
+            lease: &AiRunLease,
+            plan: AiProviderCallPlan,
+        ) -> Result<AiProviderCallResult, AiError> {
+            let release = self
+                .release
+                .lock()
+                .expect("test provider release lock should not be poisoned")
+                .take()
+                .expect("test provider should enter only once");
+            self.entered.notify_one();
+            release.await.expect("test provider release should be sent");
+            self.provider.execute_turn(lease, plan).await
+        }
+    }
+
     #[cfg(feature = "provider-codex-app-server")]
     #[async_trait]
     impl AiAgentProviderTurnExecutor for CanonicalDynamicProviderExecutor {
@@ -5314,14 +5339,20 @@ mod tests {
     async fn owner_cancellation_drops_active_provider_and_writes_no_later_output() {
         let lease = AiRunLease::test_running(principal_reference());
         let run = Arc::new(TestRunControl::new());
-        let provider = Arc::new(TestProviderExecutor {
-            responses: Mutex::new(VecDeque::from([Ok(AiProviderCallResult::test_result(
-                &lease,
-                None,
-                "response-cancelled-before-return",
-                Vec::new(),
-            ))])),
-            delay: Some(std::time::Duration::from_secs(5)),
+        // Hold the release sender open so only cancellation can end the turn.
+        let (release_provider, release) = tokio::sync::oneshot::channel();
+        let provider = Arc::new(GatedTestProviderExecutor {
+            provider: TestProviderExecutor {
+                responses: Mutex::new(VecDeque::from([Ok(AiProviderCallResult::test_result(
+                    &lease,
+                    None,
+                    "response-cancelled-before-return",
+                    Vec::new(),
+                ))])),
+                delay: None,
+            },
+            entered: tokio::sync::Notify::new(),
+            release: Mutex::new(Some(release)),
         });
         let planner = Arc::new(TestChatPlanner {
             scope: test_scope(),
@@ -5339,16 +5370,21 @@ mod tests {
             planner.clone(),
             limits(10),
         );
-        let cancel_run = run.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
-            cancel_run.cancelled.store(true, Ordering::SeqCst);
-        });
-
-        let outcome = coordinator
-            .execute_claimed(&lease)
+        let cancel_run = async {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                provider.entered.notified(),
+            )
             .await
-            .expect("durable cancellation should become the canonical outcome");
+            .expect("provider turn should start before cancellation");
+            run.cancelled.store(true, Ordering::SeqCst);
+        };
+        let (outcome, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::join!(coordinator.execute_claimed(&lease), cancel_run)
+        })
+        .await
+        .expect("coordinator should finish after cancellation");
+        let outcome = outcome.expect("durable cancellation should become the canonical outcome");
 
         assert!(matches!(
             outcome,
@@ -5357,7 +5393,11 @@ mod tests {
                 total_tool_calls: 0
             }
         ));
-        assert_eq!(provider.remaining_responses(), 1);
+        assert!(
+            release_provider.is_closed(),
+            "active provider future should be dropped"
+        );
+        assert_eq!(provider.provider.remaining_responses(), 1);
         assert_eq!(forbidden.tool_calls.load(Ordering::SeqCst), 0);
         assert_eq!(forbidden.provider_checkpoints.load(Ordering::SeqCst), 0);
         assert_eq!(forbidden.tool_batch_checkpoints.load(Ordering::SeqCst), 0);

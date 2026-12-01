@@ -1,3 +1,5 @@
+//! Project-neutrality checks for the reusable runtime.
+
 use std::fs;
 use std::path::{Path, PathBuf};
 

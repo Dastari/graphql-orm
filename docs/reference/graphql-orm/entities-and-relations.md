@@ -640,6 +640,59 @@ unsupported `dummy` filter is rejected. See the
 [0.45 migration](../../../MIGRATION.md#0441-to-0450-subscriptions-authorize-each-release)
 for host policy and prior-owner snapshot responsibilities.
 
+### Filtering Changed subscriptions
+
+Mark a persisted field with `#[subscription_filterable]` alongside its
+existing `#[filterable]` declaration to add the optional
+`where: ChangedWhereInput` argument to that entity's Changed subscription.
+Eligible fields are readable and subscribable strings, UUIDs, booleans,
+integers or decimals with the corresponding ordinary filter enabled.
+The argument description lists the allowed field names. This example uses
+`#[filterable(type = "uuid")]` and `#[subscription_filterable]` on `parent_id`.
+
+```graphql
+subscription ($parent: ChangedWhereInput) {
+  childChanged(filter: { actions: [CREATED, UPDATED] }, where: $parent) {
+    action
+    id
+  }
+}
+```
+
+Pass `{"parent":{"parentId":{"eq":"afbf4a1a-0418-454e-b9dc-a601d00a0a5e"}}}`
+as variables. The same object shape can appear inline. Use `in` with a list
+to match any of its values. Multiple fields and operators combine with AND.
+An empty list matches nothing. Each list is bounded by
+`Database::subscription_key_limit` (500 by default). Operands are non-null,
+and a null stored value never matches. Strings compare exactly, independent
+of database collation. `int64` fields also accept the canonical decimal strings
+used by `Signed64`.
+
+Decimal operands accept integer literals and integer JSON numbers within the
+signed or unsigned 64-bit range, as well as exact decimal strings such as
+`"9007199254740993.00"`. Use strings for fractional values. A decimal string
+uses an optional minus sign, an integer part without extra leading zeroes, and
+an optional decimal point followed by digits. Numeric fractions and exponents,
+exponents in strings, and values that cannot be represented exactly at the
+field's declared precision and scale return `INVALID_INPUT`. Use strings for
+integers outside the exact integer range of your client.
+
+The argument follows the configured argument naming mode, field names use
+their generated GraphQL names, and operators follow the configured field
+naming mode. In PascalCase use `Where: { ParentId: { Eq: "…" } }` or `In`.
+Unknown fields, unsupported operators and invalid operands return
+`INVALID_INPUT` at admission. The subscriber needs field read permission at
+admission, even when the response omits the field. Admission reads no rows.
+
+Events match the currently authorized row, including on replay and after any
+work to prepare the payload. Each delivery also checks access to the
+predicate fields on that row. A direct delete can match using its authorized
+preimage under the ordinary delete release rules. A stream with `where`
+requires a row to match and receives no key-only deletes. To resume a replay
+cursor, supply the same predicate fields and literal operands. The cursor
+binding ignores field and operator order, as well as order and duplicates
+within `in`. Action, key and scalar filters can be combined.
+
 ### Computed-field invalidations
 
 A trusted writer can signal that related state changed a computed value by

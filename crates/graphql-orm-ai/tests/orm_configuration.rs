@@ -1,3 +1,5 @@
+//! ORM-backed AI policy and provider configuration.
+
 #![cfg(feature = "sqlite")]
 
 use std::collections::BTreeSet;

@@ -128,7 +128,6 @@ async fn attempt_outcome(
 
 /// Never opens raw source/results. The immutable checkpoint metadata and already
 /// tombstoned call/candidate/approval graph are the retention authority.
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn validate(
     tx: &mut RetentionContext<'_, AiOrmBackend>,
     checkpoint: &AiRunCheckpointRetentionProjection,

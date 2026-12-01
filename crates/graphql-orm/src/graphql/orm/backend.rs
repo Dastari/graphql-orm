@@ -44,6 +44,10 @@ pub trait OrmBackend: Copy + Clone + Send + Sync + 'static {
         Self::fetch_rows(pool, sql, values)
     }
 
+    #[expect(
+        clippy::type_complexity,
+        reason = "maintain the public backend trait signature for paired reads"
+    )]
     fn fetch_rows_pair_with_auth<'a>(
         pool: &'a Self::Pool,
         first_sql: &'a str,

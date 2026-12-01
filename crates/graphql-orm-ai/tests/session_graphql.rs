@@ -1,3 +1,5 @@
+//! GraphQL session authorization and lifecycle.
+
 use std::sync::{Arc, Mutex};
 
 use agql_auth::{AccessTokenMetadata, AuthPrincipal, AuthUser, SessionContext};

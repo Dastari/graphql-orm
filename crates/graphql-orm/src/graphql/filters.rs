@@ -18,11 +18,20 @@ pub struct SimilarityInput {
 }
 
 #[derive(
-    async_graphql::Enum, serde::Serialize, serde::Deserialize, Copy, Clone, Debug, Eq, PartialEq,
+    async_graphql::Enum,
+    serde::Serialize,
+    serde::Deserialize,
+    Copy,
+    Clone,
+    Debug,
+    Default,
+    Eq,
+    PartialEq,
 )]
 /// Full-text search query interpretation used by generated search resolvers.
 pub enum SearchMode {
     /// Tokenize the query as plain words and require backend-default term matching.
+    #[default]
     Plain,
     /// Treat the query as a phrase where the backend supports phrase search.
     Phrase,
@@ -30,12 +39,6 @@ pub enum SearchMode {
     Web,
     /// Match sanitized query tokens as prefixes.
     Prefix,
-}
-
-impl Default for SearchMode {
-    fn default() -> Self {
-        Self::Plain
-    }
 }
 
 #[derive(async_graphql::InputObject, Clone, Debug)]
@@ -306,12 +309,12 @@ impl async_graphql::InputType for Int64Filter {
         if let Some(async_graphql::Value::Object(object)) = value.as_ref() {
             for operator in ["in_list", "not_in"] {
                 let name = semantic_filter_name(operator, true);
-                if let Some(async_graphql::Value::List(list)) = object.get(name.as_str()) {
-                    if list.len() > 256 {
-                        return Err(async_graphql::InputValueError::custom(
-                            "signed64 filter list exceeds 256 operands",
-                        ));
-                    }
+                if let Some(async_graphql::Value::List(list)) = object.get(name.as_str())
+                    && list.len() > 256
+                {
+                    return Err(async_graphql::InputValueError::custom(
+                        "signed64 filter list exceeds 256 operands",
+                    ));
                 }
             }
         }

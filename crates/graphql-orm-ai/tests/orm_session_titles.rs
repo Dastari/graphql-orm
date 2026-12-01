@@ -1,3 +1,5 @@
+//! Durable session title work and its state transitions.
+
 #![cfg(feature = "sqlite")]
 
 use std::sync::Arc;
@@ -9,70 +11,79 @@ use agql_auth::{
 };
 use async_trait::async_trait;
 use graphql_orm::graphql::orm::{ApplyOptions, OrmSchemaModule};
-use graphql_orm::prelude::{Database, Entity, RepositoryEntity, SqliteBackend};
+use graphql_orm::prelude::{Database, Entity, SqliteBackend};
 use graphql_orm_ai::*;
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
-#[derive(RepositoryEntity, Clone, Debug, serde::Serialize, serde::Deserialize)]
-#[repository_entity(
-    backend = "sqlite",
-    table = "graphql_orm_ai_sessions",
-    plural = "PreTitleLifecycleSessions",
-    default_sort = "last_activity_at DESC",
-    keyset = "last_activity_at desc, id desc"
-)]
-struct PreTitleLifecycleSession {
-    #[primary_key]
-    #[graphql_orm(auto_generated = false)]
-    id: Uuid,
-    owner_principal_kind: String,
-    owner_subject: String,
-    tenant_id: Option<String>,
-    scope_kind: String,
-    scope_id: String,
-    title: String,
-    state: String,
-    stream_head: i64,
-    message_head: i64,
-    last_activity_at: i64,
-    archived_at: Option<i64>,
-    deleted_at: Option<i64>,
-    #[graphql_orm(version, default = "0")]
-    row_version: i64,
+mod fixtures {
+    use graphql_orm::prelude::RepositoryEntity;
+    use uuid::Uuid;
+
+    #[derive(RepositoryEntity, Clone, Debug, serde::Serialize, serde::Deserialize)]
+    #[repository_entity(
+        backend = "sqlite",
+        table = "graphql_orm_ai_sessions",
+        plural = "PreTitleLifecycleSessions",
+        default_sort = "last_activity_at DESC",
+        keyset = "last_activity_at desc, id desc"
+    )]
+    pub(super) struct PreTitleLifecycleSession {
+        #[primary_key]
+        #[graphql_orm(auto_generated = false)]
+        id: Uuid,
+        owner_principal_kind: String,
+        owner_subject: String,
+        tenant_id: Option<String>,
+        scope_kind: String,
+        scope_id: String,
+        title: String,
+        state: String,
+        stream_head: i64,
+        message_head: i64,
+        last_activity_at: i64,
+        archived_at: Option<i64>,
+        deleted_at: Option<i64>,
+        #[graphql_orm(version, default = "0")]
+        row_version: i64,
+    }
+
+    #[derive(RepositoryEntity, Clone, Debug, serde::Serialize, serde::Deserialize)]
+    #[repository_entity(
+        backend = "sqlite",
+        table = "graphql_orm_ai_sessions",
+        plural = "CurrentTitleSessions",
+        default_sort = "last_activity_at DESC",
+        keyset = "last_activity_at desc, id desc"
+    )]
+    pub(super) struct CurrentTitleLifecycleSession {
+        #[primary_key]
+        #[graphql_orm(auto_generated = false)]
+        id: Uuid,
+        owner_principal_kind: String,
+        owner_subject: String,
+        tenant_id: Option<String>,
+        scope_kind: String,
+        scope_id: String,
+        pub(super) title: String,
+        #[graphql_orm(default = "0")]
+        pub(super) title_revision: i64,
+        #[graphql_orm(default = "'user'")]
+        pub(super) title_source: String,
+        state: String,
+        stream_head: i64,
+        message_head: i64,
+        last_activity_at: i64,
+        archived_at: Option<i64>,
+        deleted_at: Option<i64>,
+        #[graphql_orm(version, default = "0")]
+        row_version: i64,
+    }
 }
 
-#[derive(RepositoryEntity, Clone, Debug, serde::Serialize, serde::Deserialize)]
-#[repository_entity(
-    backend = "sqlite",
-    table = "graphql_orm_ai_sessions",
-    plural = "CurrentTitleSessions",
-    default_sort = "last_activity_at DESC",
-    keyset = "last_activity_at desc, id desc"
-)]
-struct CurrentTitleLifecycleSession {
-    #[primary_key]
-    #[graphql_orm(auto_generated = false)]
-    id: Uuid,
-    owner_principal_kind: String,
-    owner_subject: String,
-    tenant_id: Option<String>,
-    scope_kind: String,
-    scope_id: String,
-    title: String,
-    #[graphql_orm(default = "0")]
-    title_revision: i64,
-    #[graphql_orm(default = "'user'")]
-    title_source: String,
-    state: String,
-    stream_head: i64,
-    message_head: i64,
-    last_activity_at: i64,
-    archived_at: Option<i64>,
-    deleted_at: Option<i64>,
-    #[graphql_orm(version, default = "0")]
-    row_version: i64,
-}
+use fixtures::{
+    CreatePreTitleLifecycleSessionInput, CurrentTitleLifecycleSession, PreTitleLifecycleSession,
+};
 
 struct ToggleAccess {
     allowed: Arc<AtomicBool>,

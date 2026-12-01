@@ -14,7 +14,7 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
-## Unreleased - ORM/macros 0.247.0 (breaking release)
+## Unreleased - ORM/macros 0.260.0 (breaking release)
 
 - **Breaking (#768).** Chrono host integrations require the `chrono` feature.
   `TemporalKind` is payload-free, and calendar predicates take the ORM's
@@ -44,7 +44,7 @@ for historical context.
   `ReadSnapshot` variant runs the same policy-aware, read-only transaction
   as the dedicated snapshot methods. The general callback supports generated
   transaction keysets and refuses access to the underlying pool.
-  See the [migration guide](MIGRATION.md#breaking-release-unreleased-ormmacros-02470).
+  See the [migration guide](MIGRATION.md#breaking-release-unreleased).
 
 - **Breaking (#521):** SQL Server pools that opt into native temporal text
   binding refuse generated keyset orders on String-valued temporal fields.
@@ -55,6 +55,80 @@ for historical context.
   with a literal dot must be explicitly delimited as a single identifier.
   Generated DDL, reads, writes and row decoding use that column. Conditional
   indexes on literal dotted predicate columns round-trip on SQLite and PostgreSQL.
+
+## Unreleased - ORM/macros 0.259.0
+
+- **No action** (refs #1000). Owned SQLite migrations can opt one table into
+  tightening a legacy nullable `TEXT PRIMARY KEY` while preserving incoming
+  foreign keys, rowids, and original index definitions.
+  [Migration](MIGRATION.md#02590-opt-in-sqlite-text-primary-key-tightening)
+
+## Unreleased - ORM/macros 0.258.0
+
+- **No action** (refs #542). Point duplicate GraphQL ordering names and
+  generated Rust order-input field collisions at the `order_expression` name
+  literal. [Migration](MIGRATION.md#02580-order-expression-diagnostics)
+
+## Unreleased - ORM/macros 0.257.0
+
+- **No action** (#994). Generated Changed subscriptions can opt in to `eq` and
+  `in` on declared scalar fields. Delivery matches the authorized row and
+  checks field access even when the response omits the filter field.
+  [Migration](MIGRATION.md#02570-scalar-filters-on-changed-subscriptions)
+
+## Unreleased - ORM/macros 0.256.0
+
+- **No action** (refs #724). Ordinary generated single-row GraphQL updates
+  share one runtime pipeline for authorization, write, readback, and commit.
+  [Migration](MIGRATION.md#02560-ordinary-graphql-updates)
+
+## Unreleased - ORM/macros 0.255.0
+
+- **No action** (refs #545). Document the PostgreSQL default for schema diffs,
+  backend-specific comparison rules, and the steps from review to application.
+  [Migration](MIGRATION.md#02550-schema-diff-documentation)
+
+## Unreleased - ORM/macros 0.254.0
+
+- **No action** (refs #542). Unknown, non-persisted and non-unique upsert
+  conflict targets are reported at the `upsert` string.
+  [Migration](MIGRATION.md#02540-upsert-conflict-target-diagnostics)
+
+## Unreleased - ORM/macros 0.253.0
+
+- **No action** (refs #771). Group mutation lifecycle, related-write, and
+  deferred cleanup tests in the `mutation_lifecycle_contracts` harness.
+  [Testing guide](docs/development/testing.md#orm-integration-test-harnesses)
+
+## Unreleased - ORM/macros 0.252.0
+
+- **No action** (refs #724). Ordinary generated single-row GraphQL deletes
+  share one runtime pipeline for admission, hooks, and commit.
+  [Migration](MIGRATION.md#02520-ordinary-graphql-deletes)
+
+## Unreleased - ORM/macros 0.251.0
+
+- Order the generated-upsert test with the existing post-commit event
+  receipts (#545). [Migration](MIGRATION.md#02510-generated-upsert-test-ordering)
+
+## Unreleased - ORM/macros 0.250.0
+
+- **No action** (refs #771). Run SQLite closure SQL golden and collation
+  tests in one `sqlite_closure_contracts` harness.
+  [Testing guide](docs/development/testing.md#orm-integration-test-harnesses)
+
+## Unreleased - ORM/macros 0.249.0, operation catalogue 0.19.0
+
+- **No action** (refs #510, #545). Apply the workspace lint baseline to the
+  derive macros and operation catalogue. Forbid unsafe code in the ORM library
+  and replace crate-wide Clippy allowances with local fixes and exceptions.
+  [Migration](MIGRATION.md#02490-workspace-lints-operation-catalogue-0190)
+
+## Unreleased - ORM/macros 0.248.0
+
+- **No action** (refs #542). Point backend selection errors at the explicit
+  backend string when its name is unsupported or its feature is disabled.
+  [Migration](MIGRATION.md#02480-backend-selection-diagnostics)
 
 ## Unreleased - ORM/macros 0.246.0
 

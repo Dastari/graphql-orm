@@ -387,6 +387,14 @@ pub(super) fn binding(
     binding.0.finalize().into()
 }
 
+pub(super) fn bind_where(binding: [u8; 32], predicate: impl Hash) -> [u8; 32] {
+    let mut digest = BindingDigest(Sha256::new());
+    binding.hash(&mut digest);
+    "changed-where-v1".hash(&mut digest);
+    predicate.hash(&mut digest);
+    digest.0.finalize().into()
+}
+
 /// Heap allocation accounting for fields retained in a generated Changed
 /// witness. Custom owned field types must include all their owned allocations.
 #[doc(hidden)]

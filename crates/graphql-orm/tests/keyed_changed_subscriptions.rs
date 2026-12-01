@@ -96,6 +96,7 @@ struct KeyedChild {
     #[sortable]
     id: String,
     #[filterable(type = "string")]
+    #[subscription_filterable]
     parent_id: String,
     body: String,
     ticket_id: Option<String>,
@@ -203,6 +204,8 @@ struct KeyedTicket {
     #[sortable]
     id: String,
     owner: String,
+    #[filterable(type = "string")]
+    #[subscription_filterable]
     label: String,
 }
 
@@ -656,6 +659,58 @@ async fn propagated_parent_events_match_the_parents_key(db: &Database) -> TestRe
     let event = next_event(&mut stream, parent_changed()).await;
     assert_eq!(id_of(&event), "p1");
     assert_eq!(event[field_name("changeKind")], "PROPAGATED");
+    Ok(())
+}
+
+async fn scalar_where_selects_the_requested_parent(db: &Database) -> TestResult {
+    parent(db, "a", "alice").await?;
+    parent(db, "b", "alice").await?;
+    let changed = resolver_name("keyedChildChanged");
+    let where_arg = argument_name("where");
+    let parent_field = field_name("parentId");
+    let eq = field_name("eq");
+    let inclusion = field_name("in");
+    let id = field_name("id");
+    let mut by_eq = open(
+        db,
+        format!(
+            r#"subscription {{ {changed}({where_arg}: {{ {parent_field}: {{ {eq}: "a" }} }}) {{ {id} }} }}"#
+        ),
+        "alice",
+    );
+    let mut by_in = open(
+        db,
+        format!(
+            r#"subscription {{ {changed}({where_arg}: {{ {parent_field}: {{ {inclusion}: ["a", "also-a"] }} }}) {{ {id} }} }}"#
+        ),
+        "alice",
+    );
+    let mut by_empty_in = open(
+        db,
+        format!(
+            r#"subscription {{ {changed}({where_arg}: {{ {parent_field}: {{ {inclusion}: [] }} }}) {{ {id} }} }}"#
+        ),
+        "alice",
+    );
+    for stream in [&mut by_eq, &mut by_in, &mut by_empty_in] {
+        admitted(stream).await;
+    }
+    for (id, parent_id) in [("child-b", "b"), ("child-a", "a")] {
+        KeyedChild::insert(
+            db,
+            CreateKeyedChildInput {
+                id: id.to_string(),
+                parent_id: parent_id.to_string(),
+                body: "child".to_owned(),
+                ticket_id: None,
+            },
+        )
+        .await?;
+    }
+    for stream in [&mut by_eq, &mut by_in] {
+        assert_eq!(id_of(&next_event(stream, changed).await), "child-a");
+    }
+    quiet(&mut by_empty_in, "empty inclusion").await;
     Ok(())
 }
 
@@ -1114,11 +1169,20 @@ async fn key_only_deletes_reach_exact_key_subscribers_only(db: &Database) -> Tes
     );
     let mut other_key = open(db, ticket_subscription(&keys_argument(&["t2"])), "alice");
     let mut unkeyed = open(db, ticket_subscription(""), "alice");
+    let (where_arg, eq) = (argument_name("where"), field_name("eq"));
+    let mut by_key_and_where = open(
+        db,
+        ticket_subscription(&format!(
+            r#"({key}: "t1", {where_arg}: {{ {label}: {{ {eq}: "created" }} }})"#
+        )),
+        "alice",
+    );
     // Not opted in: a keyed subscriber of a deleted parent gets nothing.
     let mut not_opted_in = open(db, parent_subscription(&keys_argument(&["p1"])), "alice");
     for stream in [
         &mut by_keys,
         &mut by_key,
+        &mut by_key_and_where,
         &mut other_key,
         &mut unkeyed,
         &mut not_opted_in,
@@ -1154,6 +1218,11 @@ async fn key_only_deletes_reach_exact_key_subscribers_only(db: &Database) -> Tes
             "{name}: {event}"
         );
     }
+    quiet(
+        &mut by_key_and_where,
+        "key-only delete cannot prove a Where predicate",
+    )
+    .await;
     quiet(&mut other_key, "another key").await;
     quiet(&mut unkeyed, "unkeyed").await;
     quiet(&mut not_opted_in, "entity without key_only_deletes").await;
@@ -1719,6 +1788,58 @@ async fn replay_refuses_cursors_from_another_handle_or_action_filter(db: &Databa
     Ok(())
 }
 
+async fn replay_binds_and_reapplies_scalar_where(db: &Database) -> TestResult {
+    use graphql_orm::graphql::subscriptions::SUBSCRIPTION_REPLAY_RESET;
+
+    let db = db
+        .clone()
+        .with_subscription_authority_recheck_interval(Duration::from_secs(1));
+    let root = resolver_name("keyedTicketChanged");
+    let where_arg = argument_name("where");
+    let after_arg = argument_name("after");
+    let label = field_name("label");
+    let eq = field_name("eq");
+    let id = field_name("id");
+    let started = field_name("started");
+    let cursor_field = field_name("cursor");
+    let query = |value: &str, after: Option<&str>| {
+        let after = after
+            .map(|after| format!(r#", {after_arg}: "{after}""#))
+            .unwrap_or_default();
+        format!(
+            r#"subscription {{ {root}({where_arg}: {{ {label}: {{ {eq}: "{value}" }} }}{after}) {{ {id} {started} {cursor_field} }} }}"#
+        )
+    };
+
+    let mut stream = open(&db, query("visible", None), "alice");
+    admitted(&mut stream).await;
+    replay_ticket(&db, "scalar-checkpoint", "alice").await?;
+    let checkpoint = next_event(&mut stream, root).await;
+    let cursor = checkpoint[cursor_field].as_str().expect("opaque cursor");
+    drop(stream);
+
+    let mut changed_filter = open(&db, query("other", Some(cursor)), "alice");
+    ends_with(&mut changed_filter, SUBSCRIPTION_REPLAY_RESET).await;
+    replay_ticket(&db, "scalar-moved", "alice").await?;
+    KeyedTicket::update_by_id(
+        &db,
+        &"scalar-moved".into(),
+        UpdateKeyedTicketInput {
+            label: Some("other".into()),
+            ..Default::default()
+        },
+    )
+    .await?;
+    replay_ticket(&db, "scalar-matches", "alice").await?;
+    let mut resumed = open(&db, query("visible", Some(cursor)), "alice");
+    assert_eq!(
+        id_of(&next_event(&mut resumed, root).await),
+        "scalar-matches"
+    );
+    assert_eq!(next_event(&mut resumed, root).await[started], true);
+    Ok(())
+}
+
 async fn replay_rechecks_entity_access_at_the_tick(db: &Database) -> TestResult {
     use std::sync::{
         Arc,
@@ -1990,6 +2111,7 @@ scenarios![
     key_and_keys_together_are_refused,
     an_unreadable_key_is_indistinguishable_from_a_missing_one,
     propagated_parent_events_match_the_parents_key,
+    scalar_where_selects_the_requested_parent,
     composite_keys_match_on_the_complete_key,
     unkeyed_subscriptions_are_unchanged,
     a_lagging_subscriber_gets_one_continuity_error_whatever_it_filters,
@@ -2002,6 +2124,7 @@ scenarios![
     replay_preserves_the_exact_key_delete_rule,
     replay_and_live_visibility_and_reset_ticks_match,
     replay_refuses_cursors_from_another_handle_or_action_filter,
+    replay_binds_and_reapplies_scalar_where,
     replay_rechecks_entity_access_at_the_tick,
     replay_resets_an_age_expired_cursor_immediately,
     eviction_during_replay_ends_with_continuity_lost,

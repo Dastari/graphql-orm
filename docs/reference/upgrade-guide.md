@@ -109,7 +109,110 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.246.0**; **`graphql-orm-macros` 0.246.0**; `graphql-orm-operation-catalog` 0.18.0; `graphql-orm-storage` 0.20.0; `graphql-orm-backup` 0.33.0; `graphql-orm-ai-tool-profiles` 0.32.0; `graphql-orm-ai` 0.169.0; `graphql-orm-router-protocol` 0.4.0; `graphql-orm-router` 0.22.0.
+Versions on main (bold where they differ from the latest release): `graphql-orm` 0.259.0; `graphql-orm-macros` 0.259.0; `graphql-orm-operation-catalog` 0.19.0; `graphql-orm-storage` 0.21.0; `graphql-orm-backup` 0.33.0; `graphql-orm-ai-tool-profiles` 0.33.0; `graphql-orm-ai` 0.177.0; `graphql-orm-router-protocol` 0.4.0; `graphql-orm-router` 0.23.0.
+
+### workspace-2026.12.01.1
+
+Commit `c06cf0873c93` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.01.1)
+
+Packages (changed in bold): **`graphql-orm` 0.259.0**; **`graphql-orm-macros` 0.259.0**; `graphql-orm-operation-catalog` 0.19.0; `graphql-orm-storage` 0.21.0; `graphql-orm-backup` 0.33.0; `graphql-orm-ai-tool-profiles` 0.33.0; **`graphql-orm-ai` 0.177.0**; `graphql-orm-router-protocol` 0.4.0; `graphql-orm-router` 0.23.0.
+
+- **No action** — ORM/macros 0.259.0 adds opt-in SQLite text-primary-key
+  tightening for owned migrations (#1000).
+  [Migration](../../MIGRATION.md#02590-opt-in-sqlite-text-primary-key-tightening)
+
+- **No action** — AI 0.177.0 lists the usage exports explicitly and moves the
+  SQLite ORM usage tests while preserving their selectors (#506).
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01760-to-01770-usage-exports)
+
+- **No action** — ORM/macros 0.258.0 points ordering name conflicts at the
+  `order_expression` name literal (#542).
+  [Migration](../../MIGRATION.md#02580-order-expression-diagnostics)
+
+- **No action** — AI 0.176.0 synchronizes the durable epoch-rotation parity
+  test with the competing lease request (#545).
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01750-to-01760-durable-epoch-rotation-test)
+
+- **No action** — ORM/macros 0.257.0 adds opt-in scalar Changed filters (#994).
+  [Migration](../../MIGRATION.md#02570-scalar-filters-on-changed-subscriptions)
+
+- **No action** — ORM/macros 0.256.0 runs ordinary single-row GraphQL updates
+  through the shared runtime pipeline (#724).
+  [Migration](../../MIGRATION.md#02560-ordinary-graphql-updates)
+
+- **No action** — ORM/macros 0.255.0 documents schema diff backend selection
+  and migration planning (#545).
+  [Migration](../../MIGRATION.md#02550-schema-diff-documentation)
+
+- **No action** — ORM/macros 0.254.0 reports invalid upsert conflict targets
+  at the declaration string (#542). [Migration](../../MIGRATION.md#02540-upsert-conflict-target-diagnostics)
+
+- **No action** — AI 0.175.0 shares principal-kind formatting for ORM pricing
+  and rule writes (#506).
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01740-to-01750-pricing-and-rule-principal-kinds)
+
+- **No action** — AI 0.174.0 separates ORM inbox pruning and relocates the ORM
+  read-bounds and egress audit unit tests (#506).
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01730-to-01740-orm-inbox-pruning)
+
+- **No action** — Workspace builds on stable meet the dated exception for
+  `curve25519-dalek` 4.1.3. Downstream builds on nightly must select the serial
+  backend. [Migration](../../MIGRATION.md#workspace-dependency-audit-exception-for-rustsec-2026-0620)
+
+- **No action** — ORM/macros 0.253.0 groups mutation lifecycle tests into one
+  harness (#771). [Migration](../../MIGRATION.md#02530-mutation-lifecycle-tests)
+
+- **No action** — AI 0.173.0 lists operational telemetry and live provider delta
+  reexports explicitly. Existing imports and feature selections work as before
+  (#506). [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01720-to-01730-telemetry-and-live-delta-exports)
+
+### workspace-2026.11.29.1
+
+Commit `8a8d40543017` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.11.29.1)
+
+Packages (changed in bold): **`graphql-orm` 0.252.0**; **`graphql-orm-macros` 0.252.0**; `graphql-orm-operation-catalog` 0.19.0; **`graphql-orm-storage` 0.21.0**; `graphql-orm-backup` 0.33.0; **`graphql-orm-ai-tool-profiles` 0.33.0**; **`graphql-orm-ai` 0.172.0**; `graphql-orm-router-protocol` 0.4.0; **`graphql-orm-router` 0.23.0**.
+
+- **No action** — ORM/macros 0.252.0 moves ordinary generated single-row GraphQL
+  deletes into a shared runtime pipeline (#724).
+  [Migration](../../MIGRATION.md#02520-ordinary-graphql-deletes)
+
+- **No action** — AI 0.172.0 synchronizes the owner-cancellation test with
+  provider entry (#545).
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01720-owner-cancellation-test)
+
+- **No action** — ORM/macros 0.251.0 uses post-commit event receipt to order
+  the generated-upsert test (#545).
+  [Migration](../../MIGRATION.md#02510-generated-upsert-test-ordering)
+
+- **No action** — AI 0.171.0 and AI tool profiles 0.33.0 inherit the workspace
+  lints across their targets (#510).
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01700-to-01710-workspace-lints) ·
+  [Tool profiles migration](../../crates/graphql-orm-ai-tool-profiles/MIGRATION.md#0330-workspace-lints)
+
+- **No action** — Router 0.23.0 and storage 0.21.0 apply unsafe-code lints
+  across their build targets (#510).
+  [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0220-to-0230-workspace-lints) ·
+  [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0200-to-0210-workspace-lints)
+
+- **No action** — AI 0.170.0 reorganizes live provider delta batching and
+  preserves the coalescer and persistence APIs (#506).
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01690-to-01700-live-provider-deltas)
+
+- **No action** — ORM/macros 0.250.0 groups SQLite closure tests into one harness
+  (#771). [Migration](../../MIGRATION.md#02500-sqlite-closure-tests)
+
+### workspace-2026.11.28.3
+
+Commit `1438b284a3d7` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.11.28.3)
+
+Packages (changed in bold): **`graphql-orm` 0.249.0**; **`graphql-orm-macros` 0.249.0**; **`graphql-orm-operation-catalog` 0.19.0**; `graphql-orm-storage` 0.20.0; `graphql-orm-backup` 0.33.0; `graphql-orm-ai-tool-profiles` 0.32.0; `graphql-orm-ai` 0.169.0; `graphql-orm-router-protocol` 0.4.0; `graphql-orm-router` 0.22.0.
+
+- **No action** — ORM/macros 0.249.0 and operation catalogue 0.19.0 extend
+  workspace lint coverage (#510, #545).
+  [Migration](../../MIGRATION.md#02490-workspace-lints-operation-catalogue-0190)
+
+- **No action** — ORM/macros 0.248.0 point unknown or disabled backend errors
+  to the explicit backend value (#542). [Migration](../../MIGRATION.md#02480-backend-selection-diagnostics)
 
 - **No action** — ORM/macros 0.246.0 groups the SQLite Federation subgraph
   tests (#771, #545). [Migration](../../MIGRATION.md#02460-sqlite-federation-subgraph-tests)

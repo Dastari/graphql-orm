@@ -10,6 +10,46 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.259.0 adds opt-in tightening of a legacy inline `TEXT PRIMARY KEY`
+through the owned SQLite migration API.
+[Migration](../../MIGRATION.md#02590-opt-in-sqlite-text-primary-key-tightening).
+
+Version 0.258.0 points order expression name conflicts at the declared name.
+[Migration](../../MIGRATION.md#02580-order-expression-diagnostics).
+
+Version 0.257.0 adds opt-in scalar filters to generated Changed subscriptions.
+[Migration](../../MIGRATION.md#02570-scalar-filters-on-changed-subscriptions).
+
+Version 0.256.0 runs ordinary generated single-row GraphQL updates through a
+shared runtime pipeline for authorization, write, readback, and commit.
+[Migration](../../MIGRATION.md#02560-ordinary-graphql-updates).
+
+Version 0.255.0 documents backend selection and planning for schema diffs.
+[Migration](../../MIGRATION.md#02550-schema-diff-documentation).
+
+Version 0.254.0 reports invalid upsert conflict targets at the `upsert` string.
+[Migration](../../MIGRATION.md#02540-upsert-conflict-target-diagnostics).
+
+Version 0.253.0 groups mutation lifecycle tests in the
+[`mutation_lifecycle_contracts` harness](../../docs/development/testing.md#orm-integration-test-harnesses).
+
+Version 0.252.0 runs ordinary generated single-row GraphQL deletes through a
+shared runtime pipeline that preserves authorization, hook, and commit order.
+[Migration](../../MIGRATION.md#02520-ordinary-graphql-deletes).
+
+Version 0.251.0 uses post-commit event receipt to order the generated-upsert
+test. [Migration](../../MIGRATION.md#02510-generated-upsert-test-ordering).
+
+Version 0.250.0 groups SQLite closure SQL golden and collation tests in the
+[`sqlite_closure_contracts` harness](../../docs/development/testing.md#orm-integration-test-harnesses).
+
+Version 0.249.0 forbids unsafe code in the ORM library and narrows Clippy
+exceptions to the affected items. Two integration fixtures retain scoped
+unsafe-code exceptions.
+
+Version 0.248.0 reports unknown or disabled backends at the backend string.
+[Migration](../../MIGRATION.md#02480-backend-selection-diagnostics).
+
 Version 0.245.0 shares forward and bidirectional transaction keyset execution.
 [Migration](../../MIGRATION.md#02450-shared-transaction-keyset-pagination).
 
@@ -43,11 +83,11 @@ See the [migration guide](../../MIGRATION.md#10-validate-default-sorts-against-p
 
 SQL Server index introspection and migration plans distinguish covering
 indexes from their plain-key equivalents.
-See the [migration guide](../../MIGRATION.md#breaking-release-unreleased-ormmacros-02470).
+See the [migration guide](../../MIGRATION.md#breaking-release-unreleased).
 
 In the next breaking ORM/macros release, SQL Server pools with native temporal
 text binding enabled reject generated keyset orders on String-valued temporal
-fields. See the [migration guide](../../MIGRATION.md#breaking-release-unreleased-ormmacros-02470).
+fields. See the [migration guide](../../MIGRATION.md#breaking-release-unreleased).
 
 Version 0.235.0 preserves authorized direct queries for generated
 relations without a compatible registered loader. See

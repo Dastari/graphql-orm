@@ -191,14 +191,14 @@ impl SchemaModuleCatalog {
                 &backup_descriptors_from_entities(module_entities),
                 module_restore_hooks,
             );
-            if let Some(expected) = descriptor.expected_fingerprint {
-                if expected != fingerprint {
-                    return Err(SchemaModuleError::FingerprintMismatch {
-                        module_id: descriptor.module_id.to_owned(),
-                        expected: expected.to_owned(),
-                        actual: fingerprint,
-                    });
-                }
+            if let Some(expected) = descriptor.expected_fingerprint
+                && expected != fingerprint
+            {
+                return Err(SchemaModuleError::FingerprintMismatch {
+                    module_id: descriptor.module_id.to_owned(),
+                    expected: expected.to_owned(),
+                    actual: fingerprint,
+                });
             }
 
             let mut restore_hooks = module_restore_hooks

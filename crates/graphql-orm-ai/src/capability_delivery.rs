@@ -800,7 +800,6 @@ impl AiProviderCapabilitySessionBinding {
     /// Rejects missing, unbounded, or control-character-bearing values and more
     /// than 128 static bootstrap fingerprints. Provider-specific definition and
     /// byte limits still apply independently to the complete projected surface.
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         delivery_mode: AiCapabilityDeliveryMode,
         capability_index_fingerprint: impl Into<String>,

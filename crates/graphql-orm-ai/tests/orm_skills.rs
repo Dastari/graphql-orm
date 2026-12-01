@@ -1,3 +1,5 @@
+//! ORM-backed skill publication and versioning.
+
 #![cfg(feature = "sqlite")]
 
 use std::sync::Arc;

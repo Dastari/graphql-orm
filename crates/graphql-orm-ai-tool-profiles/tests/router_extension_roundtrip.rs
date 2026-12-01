@@ -1,3 +1,5 @@
+//! Tool profile manifest round trip through the router protocol.
+
 use graphql_orm_ai_tool_profiles::{
     AI_GRAPHQL_TOOL_MANIFEST_EXTENSION_NAME, AI_GRAPHQL_TOOL_MANIFEST_VERSION, AiDisclosureRule,
     AiDisclosureSchema, AiDisclosureShape, AiGraphqlArgumentPlan, AiGraphqlArgumentValue,

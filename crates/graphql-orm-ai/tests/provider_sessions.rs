@@ -1,3 +1,5 @@
+//! Durable provider session binding, resume, and cleanup.
+
 #![cfg(feature = "sqlite")]
 
 use std::collections::BTreeMap;

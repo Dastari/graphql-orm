@@ -3644,13 +3644,14 @@ fn render_select_query_locked(
         );
     }
 
-    if !query.count_only && !mssql_empty_page {
-        if let Some(page) = &query.pagination {
-            if dialect == DatabaseBackend::Mssql && query.sorts.is_empty() {
-                sql.push_str(" ORDER BY (SELECT 1)");
-            }
-            sql.push_str(&dialect.render_pagination(page.limit, page.offset));
+    if !query.count_only
+        && !mssql_empty_page
+        && let Some(page) = &query.pagination
+    {
+        if dialect == DatabaseBackend::Mssql && query.sorts.is_empty() {
+            sql.push_str(" ORDER BY (SELECT 1)");
         }
+        sql.push_str(&dialect.render_pagination(page.limit, page.offset));
     }
 
     if write_decision && dialect == DatabaseBackend::Postgres {
@@ -5688,6 +5689,10 @@ where
     B: OrmBackend,
     T: DatabaseEntity + FromSqlRow<B> + Clone + Send + Sync + 'static,
 {
+    #[expect(
+        clippy::new_without_default,
+        reason = "preserve the existing explicit constructor API"
+    )]
     pub fn new() -> Self {
         Self {
             where_clauses: Vec::new(),

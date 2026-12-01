@@ -58,6 +58,8 @@ supersedes: []
 
 ## Unreleased - 0.35.0 (breaking release)
 
+- Brokered Changed roots omit the opt-in scalar `where` filter from capability signatures and reject it in plans.
+
 - A capability index tracks whether its mutation catalogue was compiled
   against the finished SDL in this process. The fixed broker uses that check
   to exclude mutations that could accept a transient argument.
@@ -104,6 +106,11 @@ supersedes: []
   of a compiled page redacts the cursor. Existing capability, catalogue,
   index and plan fingerprints, documents and plan schemas are unchanged.
   [Migration](MIGRATION.md#0320-continuable-keyset-pages)
+
+## Unreleased - 0.33.0
+
+- Inherit the workspace Rust and Clippy lints across all tool-profile targets
+  and remove redundant argument-count suppressions (#510).
 
 ## Unreleased - 0.32.0
 

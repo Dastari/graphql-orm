@@ -625,7 +625,7 @@ impl AiQueryRoot {
         #[graphql(default)] filter: AiUsageFilterInput,
         #[graphql(default)] page: KeysetConnectionInput,
     ) -> async_graphql::Result<AiUsageConnection> {
-        crate::usage::resolve_usage(context, scope, filter, page).await
+        crate::resolve_usage(context, scope, filter, page).await
     }
 
     /// Returns bounded session shells.

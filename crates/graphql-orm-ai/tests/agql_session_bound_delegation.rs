@@ -1,3 +1,5 @@
+//! Session-bound delegation through the agql-auth integration.
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 

@@ -66,6 +66,8 @@ grouping list before closed-plan validation. No data migration is needed.
 **Action needed** for fixed-broker hosts, and for hosts whose rules list
 subscription fingerprints. This completes the #551 broker scope.
 
+Brokered Changed roots omit the opt-in scalar `where` filter. Use it through direct GraphQL subscriptions. No data migration is needed.
+
 1. **Rebind (same release as broker version 3).** The discover definition's
    `kind` enum adds `generated_subscription`, and the discover and execute
    definitions change (execute gains an optional `observation` argument), so
@@ -523,6 +525,50 @@ before.
 Client-deferred discovery is unchanged: it keeps `version: 2`,
 `indexFingerprint` and `candidateFingerprint` under its version 2 contract.
 No GraphQL SDL, AI schema-module or data migration is needed.
+
+## 0.176.0 to 0.177.0 usage exports
+
+**No action.** Usage imports, feature selections, access behavior, and test
+selectors are unchanged. No schema or data migration is needed.
+
+## 0.175.0 to 0.176.0 durable epoch rotation test
+
+**No action.** Only the durable backend parity test changes. No schema or data
+migration is needed.
+
+## 0.174.0 to 0.175.0 pricing and rule principal kinds
+
+**No action.** Pricing and rule writes use the shared principal-kind formatter
+with the same stored values and authorization checks. No schema or data
+migration is needed.
+
+## 0.173.0 to 0.174.0 ORM inbox pruning
+
+**No action.** The inbox pruning service and limits retain their existing API
+and behavior. The ORM read-bounds and egress audit unit-test selectors still
+work. No schema or data migration is needed.
+
+## 0.172.0 to 0.173.0 telemetry and live delta exports
+
+**No action.** Existing telemetry and live delta imports, feature selections,
+and behavior are unchanged. No schema or data migration is needed.
+
+## 0.172.0 owner cancellation test
+
+**No action.** The owner-cancellation test now synchronizes with the provider
+future. Host APIs and behavior stay the same. No schema or data migration is
+needed.
+
+## 0.170.0 to 0.171.0 workspace lints
+
+**No action.** Workspace lint inheritance applies during repository builds.
+No schema or data migration is needed.
+
+## 0.169.0 to 0.170.0 live provider deltas
+
+**No action.** The live delta coalescer and persistence sink retain their
+existing API, ordering, and batching behavior. No schema or data migration
+is needed.
 
 ## 0.168.0 to 0.169.0 operational telemetry
 

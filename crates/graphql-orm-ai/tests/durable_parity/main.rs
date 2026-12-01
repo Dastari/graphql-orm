@@ -1,3 +1,5 @@
+//! Durable AI runtime contracts on repository-owned databases.
+
 #![cfg(any(feature = "postgres", feature = "mssql"))]
 
 use std::sync::Arc;
@@ -15,18 +17,28 @@ use graphql_orm::graphql::orm::{ApplyOptions, Entity};
 use graphql_orm::graphql::pagination::KeysetConnectionInput;
 #[cfg(any(feature = "postgres", feature = "provider-openai-core"))]
 use graphql_orm::prelude::Database;
-use graphql_orm::prelude::{GraphQLEntity, GraphQLOperations};
 use graphql_orm_ai::*;
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 #[path = "../support/durable_database.rs"]
 mod durable_database;
+mod fixtures;
 #[cfg(feature = "mssql")]
 mod mssql_run_candidates;
 #[cfg(feature = "postgres")]
 use durable_database::OwnedPostgres;
 use durable_database::{apply_parity_migration, owned_database};
+#[cfg(feature = "postgres")]
+use fixtures::{
+    CreateLegacyAiRunRecordInput, LegacyAiRunRecord, LegacyAiRuntimeRecoveryRecord,
+    LegacyProviderBackgroundSubmissionRecord, LegacyProviderWebhookReceiptRecord,
+};
+use fixtures::{
+    CreatePostgresRestoreAttachmentArtifactSeedInput, CreatePostgresRestoreAttachmentSeedInput,
+    CreatePostgresRestoreAttachmentSessionSeedInput, PostgresRestoreAttachmentArtifactSeed,
+    PostgresRestoreAttachmentSeed, PostgresRestoreAttachmentSessionSeed,
+};
 
 #[cfg(feature = "provider-openai-core")]
 use base64::Engine;
@@ -42,224 +54,6 @@ use sha2::Sha256;
 #[path = "../support/broker_entity_parity.rs"]
 #[cfg(feature = "postgres")]
 mod broker_entity_parity;
-
-#[derive(
-    GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
-)]
-#[cfg_attr(
-    feature = "postgres",
-    graphql_entity(
-        table = "graphql_orm_ai_sessions",
-        plural = "PostgresRestoreAttachmentSeedSessions",
-        default_sort = "id ASC"
-    )
-)]
-#[cfg_attr(
-    feature = "mssql",
-    graphql_entity(
-        table = "graphql_orm_ai_sessions",
-        plural = "PostgresRestoreAttachmentSeedSessions",
-        default_sort = "id ASC",
-        schema_policy = "external_writable"
-    )
-)]
-struct PostgresRestoreAttachmentSessionSeed {
-    #[primary_key]
-    #[graphql_orm(auto_generated = false)]
-    #[filterable(type = "uuid")]
-    #[sortable]
-    id: graphql_orm::uuid::Uuid,
-    owner_principal_kind: String,
-    owner_subject: String,
-    tenant_id: Option<String>,
-    scope_kind: String,
-    scope_id: String,
-    title: String,
-    state: String,
-    stream_head: i64,
-    message_head: i64,
-    last_activity_at: i64,
-    archived_at: Option<i64>,
-    deleted_at: Option<i64>,
-}
-
-#[derive(
-    GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
-)]
-#[cfg_attr(
-    feature = "postgres",
-    graphql_entity(
-        table = "graphql_orm_ai_attachments",
-        plural = "PostgresRestoreAttachmentSeeds",
-        default_sort = "id ASC"
-    )
-)]
-#[cfg_attr(
-    feature = "mssql",
-    graphql_entity(
-        table = "graphql_orm_ai_attachments",
-        plural = "PostgresRestoreAttachmentSeeds",
-        default_sort = "id ASC",
-        schema_policy = "external_writable"
-    )
-)]
-struct PostgresRestoreAttachmentSeed {
-    #[primary_key]
-    #[graphql_orm(auto_generated = false)]
-    #[filterable(type = "uuid")]
-    #[sortable]
-    id: graphql_orm::uuid::Uuid,
-    owner_principal_kind: String,
-    owner_subject: String,
-    session_id: graphql_orm::uuid::Uuid,
-    blob_reference: Option<String>,
-    safe_filename: String,
-    declared_mime: Option<String>,
-    detected_mime: Option<String>,
-    expected_byte_count: Option<i64>,
-    byte_count: Option<i64>,
-    sha256: Option<String>,
-    upload_expires_at: Option<i64>,
-    quarantine_state: String,
-    scan_state: String,
-    processing_state: String,
-    scanner_version: Option<String>,
-    acceptance_policy_version: Option<String>,
-    finalized_at: Option<i64>,
-}
-
-#[derive(
-    GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
-)]
-#[cfg_attr(
-    feature = "postgres",
-    graphql_entity(
-        table = "graphql_orm_ai_attachment_artifacts",
-        plural = "PostgresRestoreAttachmentArtifactSeeds",
-        default_sort = "id ASC"
-    )
-)]
-#[cfg_attr(
-    feature = "mssql",
-    graphql_entity(
-        table = "graphql_orm_ai_attachment_artifacts",
-        plural = "PostgresRestoreAttachmentArtifactSeeds",
-        default_sort = "id ASC",
-        schema_policy = "external_writable"
-    )
-)]
-struct PostgresRestoreAttachmentArtifactSeed {
-    #[primary_key]
-    #[graphql_orm(auto_generated = false)]
-    #[filterable(type = "uuid")]
-    #[sortable]
-    id: graphql_orm::uuid::Uuid,
-    attachment_id: graphql_orm::uuid::Uuid,
-    artifact_kind: String,
-    blob_reference: Option<String>,
-    detected_mime: Option<String>,
-    byte_count: i64,
-    sha256: Option<String>,
-}
-
-#[cfg(feature = "postgres")]
-#[derive(
-    GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
-)]
-#[cfg_attr(
-    feature = "postgres",
-    graphql_entity(
-        table = "graphql_orm_ai_provider_background_submissions",
-        plural = "LegacyGraphqlOrmAiProviderBackgroundSubmissions",
-        default_sort = "created_at ASC"
-    )
-)]
-struct LegacyProviderBackgroundSubmissionRecord {
-    #[primary_key]
-    #[graphql_orm(auto_generated = false)]
-    #[filterable(type = "uuid")]
-    id: graphql_orm::uuid::Uuid,
-    #[unique]
-    submission_key: String,
-    #[filterable(type = "uuid")]
-    session_id: graphql_orm::uuid::Uuid,
-    #[filterable(type = "uuid")]
-    run_id: graphql_orm::uuid::Uuid,
-    #[unique]
-    #[filterable(type = "uuid")]
-    attempt_id: graphql_orm::uuid::Uuid,
-    lease_generation: i64,
-    provider_kind: String,
-    provider_profile_id: String,
-    provider_model: String,
-    maximum_output_tokens: i64,
-    provider_store: Option<bool>,
-    request_hash: String,
-    #[unique]
-    budget_reservation_id: graphql_orm::uuid::Uuid,
-    egress_decision_id: graphql_orm::uuid::Uuid,
-    egress_manifest_hash: String,
-    #[unique]
-    provider_response_id: Option<String>,
-    provider_status: Option<String>,
-    #[filterable(type = "string")]
-    state: String,
-    safe_error_code: Option<String>,
-    #[sortable]
-    created_at: i64,
-    provider_created_at: Option<i64>,
-    submitted_at: Option<i64>,
-    #[graphql_orm(version, default = "0")]
-    row_version: i64,
-}
-
-#[cfg(feature = "postgres")]
-#[derive(
-    GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
-)]
-#[cfg_attr(
-    feature = "postgres",
-    graphql_entity(
-        table = "graphql_orm_ai_provider_webhook_receipts",
-        plural = "LegacyGraphqlOrmAiProviderWebhookReceipts",
-        default_sort = "received_at DESC",
-        repository_mutations = true
-    )
-)]
-struct LegacyProviderWebhookReceiptRecord {
-    #[primary_key]
-    #[graphql_orm(auto_generated = false)]
-    #[filterable(type = "uuid")]
-    #[sortable]
-    id: graphql_orm::uuid::Uuid,
-    receipt_key: String,
-    #[primary_key]
-    #[graphql_orm(auto_generated = false)]
-    #[filterable(type = "string")]
-    provider_kind: String,
-    #[filterable(type = "string")]
-    provider_profile_id: String,
-    #[filterable(type = "string")]
-    #[sortable]
-    provider_event_id: String,
-    provider_event_kind: String,
-    provider_created_at: i64,
-    #[filterable(type = "string")]
-    provider_response_id: Option<String>,
-    #[filterable(type = "uuid")]
-    run_id: Option<graphql_orm::uuid::Uuid>,
-    #[filterable(type = "uuid")]
-    attempt_id: Option<graphql_orm::uuid::Uuid>,
-    signature_verified: bool,
-    #[filterable(type = "string")]
-    state: String,
-    safe_error_code: Option<String>,
-    #[sortable]
-    received_at: i64,
-    processed_at: Option<i64>,
-    #[graphql_orm(version, default = "0")]
-    row_version: i64,
-}
 
 struct AllowAll;
 
@@ -1467,77 +1261,6 @@ async fn owned_database_runs_generated_migration_sessions_skills_rules_and_fenci
     drop(container);
 }
 
-/// The 0.127.0 shape of the run table, before `recovery_epoch_id`.
-#[cfg(feature = "postgres")]
-#[derive(
-    GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
-)]
-#[graphql_entity(
-    table = "graphql_orm_ai_runs",
-    plural = "LegacyGraphqlOrmAiRuns",
-    default_sort = "created_at ASC"
-)]
-struct LegacyAiRunRecord {
-    pub execution_selection: Option<String>,
-    #[primary_key]
-    #[graphql_orm(auto_generated = false)]
-    #[filterable(type = "uuid")]
-    pub id: graphql_orm::uuid::Uuid,
-    #[filterable(type = "uuid")]
-    pub session_id: graphql_orm::uuid::Uuid,
-    #[filterable(type = "uuid")]
-    pub input_message_id: graphql_orm::uuid::Uuid,
-    #[graphql_orm(json, read = false, filter = false, order = false, subscribe = false)]
-    pub principal_reference: serde_json::Value,
-    #[filterable(type = "string")]
-    pub state: String,
-    pub attempt_id: Option<graphql_orm::uuid::Uuid>,
-    pub lease_owner: Option<String>,
-    pub lease_generation: i64,
-    pub lease_expires_at: Option<i64>,
-    pub lease_heartbeat_at: Option<i64>,
-    pub retry_count: i64,
-    pub next_attempt_at: Option<i64>,
-    pub error_code: Option<String>,
-    pub latest_checkpoint_id: Option<graphql_orm::uuid::Uuid>,
-    pub cancellation_request_id: Option<graphql_orm::uuid::Uuid>,
-    pub cancellation_requested_at: Option<i64>,
-    #[sortable]
-    pub created_at: i64,
-    #[graphql_orm(version, default = "0")]
-    pub row_version: i64,
-}
-
-/// The 0.127.0 shape of the recovery table, which that release never wrote.
-#[cfg(feature = "postgres")]
-#[derive(
-    GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
-)]
-#[graphql_entity(
-    table = "graphql_orm_ai_runtime_recovery",
-    plural = "LegacyGraphqlOrmAiRuntimeRecovery",
-    default_sort = "created_at DESC"
-)]
-struct LegacyAiRuntimeRecoveryRecord {
-    #[primary_key]
-    #[filterable(type = "uuid")]
-    pub id: graphql_orm::uuid::Uuid,
-    pub module_version: String,
-    pub module_fingerprint: String,
-    pub state: String,
-    pub start_gate_open: bool,
-    pub fatal_issue_count: i64,
-    pub warning_count: i64,
-    #[graphql_orm(json, read = false, filter = false, order = false, subscribe = false)]
-    pub action_counts: serde_json::Value,
-    pub operator_subject: Option<String>,
-    #[sortable]
-    pub created_at: i64,
-    pub completed_at: Option<i64>,
-    #[graphql_orm(version, default = "0")]
-    pub row_version: i64,
-}
-
 /// A 0.127.0 store with runs upgrades the recovery ledger and run epoch
 /// columns in place, re-plans empty, and opens its first epoch.
 #[cfg(feature = "postgres")]
@@ -2100,7 +1823,7 @@ async fn owned_database_epoch_anchor_rotates_and_refuses_a_generation_it_does_no
 struct GatedParityAnchor {
     value: std::sync::Mutex<Option<AiRuntimeEpochAnchor>>,
     rotation: Arc<tokio::sync::Mutex<()>>,
-    lease_requests: std::sync::atomic::AtomicUsize,
+    lease_requested: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<bool>>>,
     gate: std::sync::Mutex<
         Option<(
             tokio::sync::oneshot::Sender<()>,
@@ -2126,8 +1849,9 @@ impl AiRuntimeEpochAnchorStore for GatedParityAnchor {
     }
 
     async fn lock_rotation(&self) -> Result<Box<dyn Send>, AiError> {
-        self.lease_requests
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if let Some(requested) = self.lease_requested.lock().expect("lease signal").take() {
+            let _ = requested.send(self.rotation.try_lock().is_err());
+        }
         Ok(Box::new(self.rotation.clone().lock_owned().await))
     }
 
@@ -2158,8 +1882,6 @@ impl AiRuntimeEpochAnchorStore for GatedParityAnchor {
 /// open succeeds. Without the lease, A's late write strands the store.
 #[tokio::test]
 async fn owned_database_rotation_held_after_commit_cannot_strand_a_later_rotation() {
-    use std::sync::atomic::Ordering::SeqCst;
-
     let Some((container, database)) = owned_database().await else {
         return;
     };
@@ -2192,8 +1914,10 @@ async fn owned_database_rotation_held_after_commit_cannot_strand_a_later_rotatio
         let recovery = recovery(&anchor);
         async move { recovery.readiness_proof().await }
     });
-    reached
+    let deadline = tokio::time::Instant::now() + StdDuration::from_secs(30);
+    tokio::time::timeout_at(deadline, reached)
         .await
+        .expect("racer A should reach the final anchor write before the deadline")
         .expect("racer A commits and reaches its final anchor write");
     let committed_by_a = anchor
         .held()
@@ -2201,28 +1925,43 @@ async fn owned_database_rotation_held_after_commit_cannot_strand_a_later_rotatio
         .map(str::to_owned)
         .expect("racer A staged its generation");
 
-    let leases_before_b = anchor.lease_requests.load(SeqCst);
-    let racer_b = tokio::spawn({
-        let recovery = recovery(&anchor);
-        async move { recovery.readiness_proof().await }
-    });
+    let (lease_requested, lease_request) = tokio::sync::oneshot::channel();
+    *anchor.lease_requested.lock().expect("lease signal") = Some(lease_requested);
+    let recovery_b = recovery(&anchor);
+    let racer_b = recovery_b.readiness_proof();
+    tokio::pin!(racer_b);
+
     // Let B run until it either finishes a whole rotation or waits on the
     // lease racer A still holds.
-    let b_rotated_while_a_was_held = loop {
-        if racer_b.is_finished() {
-            break true;
+    let early_b = tokio::time::timeout_at(deadline, async {
+        tokio::select! {
+            biased;
+            result = &mut racer_b => Some(result),
+            request = lease_request => {
+                if request.expect("racer B signals whether the lease is contended") {
+                    None
+                } else {
+                    Some(racer_b.as_mut().await)
+                }
+            }
         }
-        if anchor.lease_requests.load(SeqCst) > leases_before_b
-            && anchor.rotation.try_lock().is_err()
-        {
-            break false;
-        }
-        tokio::time::sleep(StdDuration::from_millis(5)).await;
-    };
+    })
+    .await
+    .expect("racer B should request the lease or finish before the deadline");
 
+    let b_rotated_while_a_was_held = early_b.is_some();
     release.send(()).expect("racer A is still held");
-    let a = racer_a.await.expect("racer A task");
-    let b = racer_b.await.expect("racer B task");
+    let (a, b) = tokio::time::timeout_at(deadline, async {
+        tokio::join!(racer_a, async {
+            match early_b {
+                Some(result) => result,
+                None => racer_b.await,
+            }
+        })
+    })
+    .await
+    .expect("both racers should finish before the deadline");
+    let a = a.expect("racer A task");
     assert!(
         matches!(a, Ok(_) | Err(AiError::Conflict)),
         "racer A either finishes or refuses cleanly: {a:?}"
@@ -2236,9 +1975,9 @@ async fn owned_database_rotation_held_after_commit_cannot_strand_a_later_rotatio
     );
     assert_eq!(anchor.held().pending_generation(), None);
     assert_eq!(
-        recovery(&anchor)
-            .readiness_proof()
+        tokio::time::timeout_at(deadline, recovery(&anchor).readiness_proof())
             .await
+            .expect("the fresh open should finish before the deadline")
             .expect("a fresh open succeeds after both rotations")
             .epoch_id(),
         epoch
