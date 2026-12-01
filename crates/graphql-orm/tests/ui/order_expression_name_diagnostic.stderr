@@ -1,0 +1,11 @@
+error: duplicate generated ordering field `LabelLength`
+ --> tests/ui/order_expression_name_diagnostic.rs:7:29
+  |
+7 |     order_expression(name = "LabelLength", expression = "length(id)"),
+  |                             ^^^^^^^^^^^^^
+
+error: ordering field `SortRank` conflicts with another generated Rust order-input field
+  --> tests/ui/order_expression_name_diagnostic.rs:17:39
+   |
+17 | #[graphql_orm(order_expression(name = "SortRank", expression = "length(id)"))]
+   |                                       ^^^^^^^^^^

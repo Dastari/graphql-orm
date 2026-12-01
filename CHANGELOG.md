@@ -14,6 +14,12 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.258.0
+
+- **No action** (refs #542). Point duplicate GraphQL ordering names and
+  generated Rust order-input field collisions at the `order_expression` name
+  literal. [Migration](MIGRATION.md#02580-order-expression-diagnostics)
+
 ## Unreleased - ORM/macros 0.257.0
 
 - **No action** (#994). Generated Changed subscriptions can opt in to `eq` and
