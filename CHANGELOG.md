@@ -14,6 +14,13 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.257.0
+
+- **No action** (#994). Generated Changed subscriptions can opt in to `eq` and
+  `in` on declared scalar fields. Delivery matches the authorized row and
+  checks field access even when the response omits the filter field.
+  [Migration](MIGRATION.md#02570-scalar-filters-on-changed-subscriptions)
+
 ## Unreleased - ORM/macros 0.256.0
 
 - **No action** (refs #724). Ordinary generated single-row GraphQL updates
