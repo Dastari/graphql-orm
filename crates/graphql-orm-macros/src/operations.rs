@@ -4149,6 +4149,11 @@ fn generate_graphql_operations_unfiltered(
 
             // Generate update field check
             let update_policy_check = {
+                let current = if entity_meta.dependent_deletes {
+                    quote! { &current_entity }
+                } else {
+                    quote! { __gom_current_entity }
+                };
                 quote! {
                     let __gom_field_write_allowed = if let ::std::option::Option::Some(val) = &input.#field_name {
                         db.check_field_write(
@@ -4156,7 +4161,7 @@ fn generate_graphql_operations_unfiltered(
                             #entity_name_lit,
                             #graphql_name,
                             #write_policy_key,
-                            ::std::option::Option::Some(&current_entity as &(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync)),
+                            ::std::option::Option::Some(#current as &(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync)),
                             ::std::option::Option::Some(val as &(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync)),
                         ).await.map_err(::graphql_orm::graphql::errors::graphql_error_from_callback)?
                     } else {
@@ -9065,7 +9070,7 @@ fn generate_graphql_operations_unfiltered(
         });
     }
 
-    let (graphql_update_input_definition, update_graphql_method, update_many_graphql_method) =
+    let (update_input_definition, update_method, update_many_method, update_adapter) =
         mutations::update::update(mutations::update::UpdateInput {
             dependent_deletes: entity_meta.dependent_deletes,
             update_input_str: &update_input_str,
@@ -9091,6 +9096,7 @@ fn generate_graphql_operations_unfiltered(
             backend_marker: &backend_marker,
             entity_name_lit: &entity_name_lit,
             struct_name,
+            mutations_struct: &mutations_struct,
             update_client_supplied: &update_client_supplied,
             unsigned_checks: &graphql_unsigned_checks(&update_unsigned_checks),
             sql_dialect: &sql_dialect,
@@ -9102,6 +9108,7 @@ fn generate_graphql_operations_unfiltered(
             // The `Before` event names the locked row, as `After` does.
             pk_id_for_current: &pk_id_for_current,
             sql_table_name: &sql_table_name,
+            write_read_lock_suffix: &write_read_lock_suffix,
             graphql_post_image_check: &graphql_post_image_check,
             pk_id_for_entity: &pk_id_for_entity,
             notify_on_updated: &notify_on_updated,
@@ -9118,6 +9125,12 @@ fn generate_graphql_operations_unfiltered(
             notify_bulk_updated: &notify_bulk_updated,
             generates_public_update: mutations_disabled.is_none() && generates_public_update,
         });
+
+    let update_adapter = if disabled_mutation_fields.contains(&update_mutation_name.as_str()) {
+        proc_macro2::TokenStream::new()
+    } else {
+        update_adapter
+    };
 
     let result_object = if mutations_disabled.is_some() {
         quote! {}
@@ -9342,6 +9355,7 @@ fn generate_graphql_operations_unfiltered(
     } else {
         quote! {
         #delete_adapter
+        #update_adapter
 
         /// Generated mutations for this entity
         #[derive(Default)]
@@ -9353,10 +9367,10 @@ fn generate_graphql_operations_unfiltered(
 
             #upsert_graphql_method
 
-            #update_graphql_method
+            #update_method
 
             #delete_graphql_method
-            #update_many_graphql_method
+            #update_many_method
 
             #delete_many_graphql_method
 
@@ -9399,7 +9413,7 @@ fn generate_graphql_operations_unfiltered(
         #nested_child_definition
         #shared_create_field_descriptor
 
-        #graphql_update_input_definition
+        #update_input_definition
 
         #result_object
 
@@ -9549,8 +9563,18 @@ fn generate_graphql_operations_unfiltered(
                 id: &#pk_type_ty,
                 lock_suffix: &str,
             ) -> ::graphql_orm::Result<::std::option::Option<Self>> {
-                use ::graphql_orm::graphql::orm::{DatabaseEntity, FromSqlRow, SqlValue};
+                use ::graphql_orm::graphql::orm::SqlValue;
 
+                Self::__gom_fetch_by_bound_id(hook_ctx, #pk_bind_value_ref, lock_suffix).await
+            }
+
+            #[doc(hidden)]
+            async fn __gom_fetch_by_bound_id(
+                hook_ctx: &mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
+                key: ::graphql_orm::graphql::orm::SqlValue,
+                lock_suffix: &str,
+            ) -> ::graphql_orm::Result<::std::option::Option<Self>> {
+                use ::graphql_orm::graphql::orm::{DatabaseEntity, FromSqlRow};
                 let sql = Self::__gom_rebind_sql(
                     &::std::format!(
                         "SELECT {} FROM {}{} WHERE {} = ?{}",
@@ -9562,7 +9586,7 @@ fn generate_graphql_operations_unfiltered(
                     ),
                     1,
                 );
-                let values = [#pk_bind_value_ref];
+                let values = [key];
                 let rows = hook_ctx.fetch_rows(&sql, &values).await?;
                 rows.first()
                     .map(<Self as ::graphql_orm::graphql::orm::FromSqlRow<#backend_marker>>::from_row)
@@ -11323,7 +11347,7 @@ mod update_assignment_tests {
             ),
             4
         );
-        // The GraphQL resolver sanitizes an error from the shared helper.
+        // The GraphQL update adapter sanitizes an error from the shared helper.
         assert_eq!(
             count(
                 &generated,
@@ -11333,8 +11357,8 @@ mod update_assignment_tests {
         );
     }
 
-    /// A fallible conversion names its error type, so the GraphQL resolver
-    /// keeps a copy that fails with `async_graphql::Error` as before.
+    /// A fallible conversion names its error type, so the GraphQL update
+    /// adapter uses a helper that fails with `async_graphql::Error`.
     #[test]
     fn fallible_assignments_keep_a_graphql_typed_copy() {
         let writable = super::writable_fixture_arguments();
@@ -11394,18 +11418,20 @@ mod update_assignment_tests {
         let helper_call = ":: __gom_push_update_assignments (";
 
         let resolver = body_of("async fn update (");
-        let field_check = resolver
+        assert!(resolver.contains("__run_generated_update ::"));
+        let adapter = body_of("async fn __gom_prepare_update <");
+        let field_check = adapter
             .find("check_field_write (")
-            .expect("the GraphQL update resolver checks the field write policy");
-        assert!(resolver.contains("\"fixture.title.write\""));
-        let assignments = resolver
+            .expect("the GraphQL update adapter checks the field write policy");
+        assert!(adapter.contains("\"fixture.title.write\""));
+        let assignments = adapter
             .find(helper_call)
-            .expect("the GraphQL update resolver calls the assignment helper");
+            .expect("the GraphQL update adapter calls the assignment helper");
         assert!(
             field_check < assignments,
-            "the field write check precedes the assignments in the GraphQL update resolver"
+            "the field write check precedes the assignments in the GraphQL update adapter"
         );
-        assert_eq!(count(resolver, helper_call), 1);
+        assert_eq!(count(adapter, helper_call), 1);
 
         let repository = body_of("pub async fn update_by_id (");
         let field_checks = repository

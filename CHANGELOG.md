@@ -14,6 +14,12 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.256.0
+
+- **No action** (refs #724). Ordinary generated single-row GraphQL updates
+  share one runtime pipeline for authorization, write, readback, and commit.
+  [Migration](MIGRATION.md#02560-ordinary-graphql-updates)
+
 ## Unreleased - ORM/macros 0.255.0
 
 - **No action** (refs #545). Document the PostgreSQL default for schema diffs,
