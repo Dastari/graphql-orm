@@ -1,7 +1,7 @@
 [package]
 rust-version = "1.97.1"
 name = "graphql-orm-operation-catalog"
-version = "0.18.0"
+version = "0.20.0"
 edition = "2024"
 authors = ["Toby Martin <toby@dastari.net>"]
 description = "Backend-neutral generated GraphQL operation metadata for graphql-orm"
@@ -13,6 +13,9 @@ readme = "README.md"
 keywords = ["graphql", "metadata", "schema", "orm"]
 categories = ["web-programming", "data-structures"]
 publish = false
+
+[lints]
+workspace = true
 
 [package.metadata.distribution]
 method = "git-full-revision"

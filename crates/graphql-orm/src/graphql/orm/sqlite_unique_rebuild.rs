@@ -1,5 +1,8 @@
 //! Conservative live-DDL rebuilds. No model-only DDL fallback.
-use super::{DatabaseBackend, SQLITE_UNIQUE_REBUILD_PREFIX, SqlDialect, unique_identifier};
+use super::{
+    DatabaseBackend, SQLITE_TABLE_REBUILD_PREFIX, SQLITE_TEXT_PRIMARY_KEY_REBUILD_PREFIX,
+    SQLITE_UNIQUE_REBUILD_PREFIX, unique_identifier,
+};
 use crate::sqlx::{self, Row};
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -14,6 +17,7 @@ pub(crate) struct Directive {
     after: Keys,
     mixed: bool,
     ddl: Option<(String, String)>,
+    pub(crate) tighten_text_primary_key: bool,
 }
 pub(crate) fn unsupported() -> sqlx::Error {
     sqlx::Error::Protocol(
@@ -23,7 +27,11 @@ pub(crate) fn unsupported() -> sqlx::Error {
 pub(crate) fn directive(sql: &str) -> Option<Result<Directive, sqlx::Error>> {
     let sql = sql.trim();
     let sql = sql.strip_suffix(';').unwrap_or(sql).trim_end();
-    if let Some(body) = sql.strip_prefix("SELECT graphql_orm_rebuild_table('") {
+    let tighten_text_primary_key = sql.starts_with(SQLITE_TEXT_PRIMARY_KEY_REBUILD_PREFIX);
+    if let Some(body) = sql
+        .strip_prefix(SQLITE_TABLE_REBUILD_PREFIX)
+        .or_else(|| sql.strip_prefix(SQLITE_TEXT_PRIMARY_KEY_REBUILD_PREFIX))
+    {
         return Some((|| {
             let body = body.strip_suffix("')").ok_or_else(unsupported)?;
             let (table, before, after): (String, String, String) =
@@ -34,6 +42,7 @@ pub(crate) fn directive(sql: &str) -> Option<Result<Directive, sqlx::Error>> {
                 after: vec![],
                 mixed: false,
                 ddl: Some((before, after)),
+                tighten_text_primary_key,
             })
         })());
     }
@@ -48,6 +57,7 @@ pub(crate) fn directive(sql: &str) -> Option<Result<Directive, sqlx::Error>> {
             after,
             mixed,
             ddl: None,
+            tighten_text_primary_key: false,
         })
     })())
 }
@@ -292,10 +302,10 @@ fn rewrite(sql: &str, temporary: &str, before: &Keys, after: &Keys) -> Result<St
                 return Err(unsupported());
             }
             let columns = key(sql, &ts[begin..i])?;
-            if let Some(ref columns) = columns {
-                if columns.len() > 1 {
-                    found.insert(columns.clone());
-                }
+            if let Some(ref columns) = columns
+                && columns.len() > 1
+            {
+                found.insert(columns.clone());
             }
             let removed = columns
                 .as_ref()
@@ -339,7 +349,7 @@ fn rewrite(sql: &str, temporary: &str, before: &Keys, after: &Keys) -> Result<St
     }
     Ok(format!(
         "CREATE TABLE main.{} ({}){}",
-        DatabaseBackend::Sqlite.quote_identifier(temporary),
+        DatabaseBackend::Sqlite.delimit_raw_identifier(temporary),
         parts.join(","),
         sql[ts[close].span.start..]
             .strip_prefix(')')
@@ -510,9 +520,109 @@ fn rewrite_table(
     }
     Ok(format!(
         "CREATE TABLE main.{} ({}){}",
-        DatabaseBackend::Sqlite.quote_identifier(temporary),
+        DatabaseBackend::Sqlite.delimit_raw_identifier(temporary),
         live.join(","),
         tail
+    ))
+}
+
+// The first token is a column identifier. Keep the quoting and case of
+// everything else, especially strings that can appear in default expressions.
+fn column_clause_signature(sql: &str) -> Result<Vec<String>, sqlx::Error> {
+    let mut sig = signature(sql)?;
+    let name = tokens(sql)?
+        .into_iter()
+        .next()
+        .and_then(|token| token.ident)
+        .ok_or_else(unsupported)?;
+    sig[0] = name.to_ascii_lowercase();
+    Ok(sig)
+}
+
+async fn rewrite_text_primary_key(
+    conn: &mut sqlx::SqliteConnection,
+    table: &str,
+    temporary: &str,
+    sql: &str,
+    old: &str,
+    new: &str,
+) -> Result<String, sqlx::Error> {
+    // Reuse the live CREATE validation and retain all untouched clause bytes.
+    rewrite(sql, temporary, &vec![], &vec![])?;
+    let (mut live, tail) = clauses(sql)?;
+    let (old, _) = clauses(old)?;
+    let (new, _) = clauses(new)?;
+    if old.len() != new.len() || !tail.trim().is_empty() {
+        return Err(unsupported());
+    }
+
+    let mut key = None;
+    for (before, after) in old
+        .iter()
+        .zip(&new)
+        .filter(|(before, after)| before != after)
+    {
+        let before = column_clause_signature(before)?;
+        let after_sig = column_clause_signature(after)?;
+        match (before.as_slice(), after_sig.as_slice()) {
+            ([name, ty, primary, pk], [_, _, not, null, _, _])
+                if ty == "text"
+                    && primary == "primary"
+                    && pk == "key"
+                    && not == "not"
+                    && null == "null"
+                    && before[..2] == after_sig[..2]
+                    && before[2..] == after_sig[4..]
+                    && key.is_none() =>
+            {
+                key = Some(name.clone());
+            }
+            ([_, _, not, null, default, _, ..], [_, _, _, _])
+                if before[..4] == after_sig
+                    && not == "not"
+                    && null == "null"
+                    && default == "default" => {}
+            _ => return Err(unsupported()),
+        }
+        let mut matches = live.iter_mut().filter(|part| {
+            column_clause_signature(part).is_ok_and(|signature| signature == before)
+        });
+        let matching = matches.next().ok_or_else(unsupported)?;
+        if matches.next().is_some() {
+            return Err(unsupported());
+        }
+        *matching = after.clone();
+    }
+    let key = key.ok_or_else(unsupported)?;
+    let columns: Vec<(String, String, i64, i64)> = sqlx::query_as(
+        r#"SELECT name, type, "notnull", pk FROM pragma_table_xinfo(?, 'main') WHERE pk > 0"#,
+    )
+    .bind(table)
+    .fetch_all(&mut *conn)
+    .await?;
+    let [(name, ty, 0, 1)] = columns.as_slice() else {
+        return Err(unsupported());
+    };
+    if !name.eq_ignore_ascii_case(&key) || !ty.eq_ignore_ascii_case("TEXT") {
+        return Err(unsupported());
+    }
+    let quote = |s: &str| DatabaseBackend::Sqlite.delimit_raw_identifier(s);
+    let has_null_key: bool = sqlx::query_scalar(&format!(
+        "SELECT EXISTS(SELECT 1 FROM main.{} WHERE {} IS NULL)",
+        quote(table),
+        quote(name),
+    ))
+    .fetch_one(&mut *conn)
+    .await?;
+    if has_null_key {
+        return Err(sqlx::Error::Protocol(
+            "SQLite primary-key tightening refused: existing rows have null keys".into(),
+        ));
+    }
+    Ok(format!(
+        "CREATE TABLE main.{} ({})",
+        quote(temporary),
+        live.join(",")
     ))
 }
 
@@ -651,6 +761,7 @@ pub(crate) struct Prepared {
     before: Keys,
     expected: Keys,
     sequence: Option<Option<i64>>,
+    tighten_text_primary_key: bool,
 }
 pub(crate) async fn preflight<S: AsRef<str>>(
     pool: &sqlx::SqlitePool,
@@ -662,7 +773,7 @@ pub(crate) async fn preflight<S: AsRef<str>>(
     }
     let mut connection = pool.acquire().await?;
     let mut tx = connection.begin().await?;
-    prepare_all(&mut tx, statements).await?;
+    prepare_all(&mut tx, statements, false).await?;
     tx.rollback().await?;
     Ok(())
 }
@@ -678,14 +789,20 @@ pub(crate) async fn preflight<S: AsRef<str>>(
 pub(crate) async fn prepare_all<S: AsRef<str>>(
     conn: &mut sqlx::SqliteConnection,
     statements: &[S],
+    owned: bool,
 ) -> Result<std::collections::BTreeMap<usize, Prepared>, sqlx::Error> {
     let mut prepared = std::collections::BTreeMap::new();
     let mut scheduled = Vec::new();
     for (index, statement) in statements.iter().enumerate() {
         if let Some(input) = directive(statement.as_ref()) {
-            let rebuild = prepare_scheduled(conn, input?, &scheduled)
+            let input = input?;
+            if input.tighten_text_primary_key && !owned {
+                return Err(unsupported());
+            }
+            let scoped = input.tighten_text_primary_key;
+            let rebuild = prepare_scheduled(conn, input, &scheduled)
                 .await
-                .map_err(|_| unsupported())?;
+                .map_err(|error| if scoped { error } else { unsupported() })?;
             scheduled.push(rebuild.scheduled_foreign_keys(conn).await?);
             prepared.insert(index, rebuild);
         }
@@ -713,6 +830,7 @@ async fn prepare_scheduled(
         mut after,
         mixed,
         ddl,
+        tighten_text_primary_key,
     } = input;
     if mixed || unique_identifier(&table).1 {
         return Err(unsupported());
@@ -745,24 +863,28 @@ async fn prepare_scheduled(
         before = physical_keys(conn, &table).await?.into_iter().collect();
         after = before.clone();
         let primary_change = primary_clauses(old)? != primary_clauses(new)?;
-        if primary_change {
-            // Empty is evidence about live data, never an inference from the
-            // model or a reserved name. Recheck inside the apply transaction.
-            let populated: bool = sqlx::query_scalar(&format!(
-                "SELECT EXISTS(SELECT 1 FROM main.{})",
-                DatabaseBackend::Sqlite.delimit_raw_identifier(&table)
-            ))
-            .fetch_one(&mut *conn)
-            .await?;
-            let incoming: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM main.sqlite_master m JOIN pragma_foreign_key_list(m.name, 'main') f WHERE m.type='table' AND f."table"=? COLLATE NOCASE"#).bind(&table).fetch_one(&mut *conn).await?;
-            if populated
-                || incoming != 0
-                || tokens(&sql)?.iter().any(|t| t.keyword("autoincrement"))
-            {
-                return Err(unsupported());
+        if tighten_text_primary_key {
+            rewrite_text_primary_key(conn, &table, &temporary, &sql, old, new).await?
+        } else {
+            if primary_change {
+                // Empty is evidence about live data, never an inference from the
+                // model or a reserved name. Recheck inside the apply transaction.
+                let populated: bool = sqlx::query_scalar(&format!(
+                    "SELECT EXISTS(SELECT 1 FROM main.{})",
+                    DatabaseBackend::Sqlite.delimit_raw_identifier(&table)
+                ))
+                .fetch_one(&mut *conn)
+                .await?;
+                let incoming: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM main.sqlite_master m JOIN pragma_foreign_key_list(m.name, 'main') f WHERE m.type='table' AND f."table"=? COLLATE NOCASE"#).bind(&table).fetch_one(&mut *conn).await?;
+                if populated
+                    || incoming != 0
+                    || tokens(&sql)?.iter().any(|t| t.keyword("autoincrement"))
+                {
+                    return Err(unsupported());
+                }
             }
+            rewrite_table(&sql, &temporary, old, new, primary_change)?
         }
-        rewrite_table(&sql, &temporary, old, new, primary_change)?
     } else {
         rewrite(&sql, &temporary, &before, &after)?
     };
@@ -869,6 +991,7 @@ async fn prepare_scheduled(
         before,
         expected: after,
         sequence,
+        tighten_text_primary_key,
     })
 }
 async fn physical_keys(
@@ -907,6 +1030,21 @@ async fn physical_keys(
     }
     Ok(keys)
 }
+// SQLite's rename can rewrite references to the temporary name in other
+// schema objects. Compare their catalog definitions under the write lock.
+pub(crate) async fn other_schema_objects(
+    conn: &mut sqlx::SqliteConnection,
+    table: &str,
+) -> Result<Vec<(String, String, String, String)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT type, name, tbl_name, sql FROM main.sqlite_schema
+         WHERE tbl_name <> ? AND sql IS NOT NULL ORDER BY type, name",
+    )
+    .bind(table)
+    .fetch_all(conn)
+    .await
+}
+
 impl Prepared {
     /// The foreign keys this table will declare once it is rebuilt.
     ///
@@ -966,6 +1104,17 @@ impl Prepared {
             .chain(self.writable.iter().map(|s| quote(s)))
             .collect::<Vec<_>>()
             .join(", ");
+        let preserved_catalog = if self.tighten_text_primary_key {
+            let foreign_keys: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
+                .fetch_one(&mut *conn)
+                .await?;
+            if foreign_keys != 0 {
+                return Err(unsupported());
+            }
+            Some(other_schema_objects(conn, &self.table).await?)
+        } else {
+            None
+        };
         sqlx::query(&self.create).execute(&mut *conn).await?;
         sqlx::query(&format!(
             "INSERT INTO {temporary} ({columns}) SELECT {columns} FROM {table}"
@@ -1016,8 +1165,30 @@ impl Prepared {
                     .await?;
             }
         }
-        for sql in self.schema_objects {
-            sqlx::query(&sql).execute(&mut *conn).await?;
+        for sql in &self.schema_objects {
+            sqlx::query(sql).execute(&mut *conn).await?;
+        }
+        if let Some(expected) = preserved_catalog {
+            let rebuilt_sql: String = sqlx::query_scalar(
+                "SELECT sql FROM main.sqlite_schema WHERE type='table' AND name=?",
+            )
+            .bind(&self.table)
+            .fetch_one(&mut *conn)
+            .await?;
+            let restored_objects: Vec<String> = sqlx::query_scalar(
+                "SELECT sql FROM main.sqlite_schema
+                 WHERE tbl_name=? AND type IN ('index','trigger') AND sql IS NOT NULL
+                 ORDER BY type,name",
+            )
+            .bind(&self.table)
+            .fetch_all(&mut *conn)
+            .await?;
+            if clauses(&rebuilt_sql)? != clauses(&self.create)?
+                || restored_objects != self.schema_objects
+                || other_schema_objects(conn, &self.table).await? != expected
+            {
+                return Err(unsupported());
+            }
         }
         if physical_keys(conn, &self.table).await? != self.expected.into_iter().collect() {
             return Err(unsupported());
@@ -1067,6 +1238,7 @@ mod recovery_tests {
             after: vec![vec!["id".into(), r#""a.b""#.into()]],
             mixed: false,
             ddl: None,
+            tighten_text_primary_key: false,
         };
         prepare(&mut connection, input)
             .await?
@@ -1110,6 +1282,7 @@ mod recovery_tests {
                 after: vec![],
                 mixed: false,
                 ddl: Some((old.into(), new.into())),
+                tighten_text_primary_key: false,
             };
             let (ready, applied) = tokio::sync::oneshot::channel();
             let task_pool = pool.clone();

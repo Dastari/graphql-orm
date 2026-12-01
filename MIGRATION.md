@@ -10,9 +10,9 @@ supersedes: []
 
 # Migration Guide
 
-## Breaking release (unreleased, ORM/macros 0.247.0)
+## Breaking release (unreleased)
 
-Upgrade ORM and macros together to 0.247.0.
+Upgrade ORM and macros together to 0.260.0.
 
 ### Opt into chrono host fields (#768)
 
@@ -229,6 +229,111 @@ that does not reach a loaded reference's family gets `selection_stale`.
 This completes the #551 broker scope. See the
 [AI migration guide](crates/graphql-orm-ai/MIGRATION.md#generated-subscriptions-through-the-capability-broker-551).
 No schema or data migration is needed.
+
+## Unreleased
+
+### Workspace dependency audit exception for RUSTSEC-2026-0620
+
+**No action.** Stable builds already meet the conditions of the dated
+`curve25519-dalek` 4.1.3 exception. Downstream builders using nightly must
+select the serial backend while the exception is in effect.
+[Build guidance](docs/reference/dependency-security-disposition.md#curve25519-dalek-avx-512-exception)
+
+## 0.259.0: Opt-in SQLite text primary key tightening
+
+**No action.** Upgrade ORM and macros together. To migrate an owned SQLite
+rowid table from a single inline `TEXT PRIMARY KEY` to `TEXT NOT NULL PRIMARY KEY`,
+plan with `SchemaManager::plan_owned_sqlite_text_primary_key_tightening` and name
+the table in your managed set. Apply the plan with `apply_owned_migration` under
+`SchemaPolicy::Managed`. The plan can also remove defaults from ordinary
+non-null columns on that table and include ordinary indexes and independent
+new tables.
+
+Application checks the live DDL and rejects null keys before copying any rows.
+The rebuild preserves rowids, original index definitions and incoming foreign
+keys, including `ON DELETE CASCADE`, and verifies the result before committing.
+Dependent views, temporary schema objects, unsupported table or history
+definitions, and other structural changes cause refusal. Replan against the
+same target and version at startup. Correct any null IDs before retrying.
+For in-memory databases, use `Database::connect_sqlite` or
+`Database::connect_sqlite_with_options` so an ORM-owned keeper preserves the
+database if migration cancellation discards the leased connection.
+
+The executor checks `PRAGMA main.journal_mode` on the acquired migration
+connection before suspending foreign keys or writing and refuses `OFF`.
+The host must prevent journal-mode changes on every connection to the same
+database from before application starts through commit or rollback and
+connection cleanup, including cleanup after cancellation. This fence must
+cover other pools, connections sharing the SQLite pager, and custom pool
+hooks. Configure replacement connections to enable foreign-key enforcement.
+
+## 0.258.0: Order expression diagnostics
+
+**No action.** Upgrade ORM and macros together. When an `order_expression`
+duplicates a GraphQL ordering name or maps to an existing Rust order-input
+field, the diagnostic points to its `name` string. Valid expressions keep
+their generated schema and ordering behavior.
+
+## 0.257.0: Scalar filters on Changed subscriptions
+
+**No action.** Upgrade ORM and macros together. To expose a `where` argument on
+a generated Changed field, add `#[subscription_filterable]` to an eligible
+`#[filterable]` field. Existing subscriptions and action filters keep working.
+[Subscription filters](docs/reference/graphql-orm/entities-and-relations.md#filtering-changed-subscriptions)
+
+## 0.256.0: Ordinary GraphQL updates
+
+**No action.** Upgrade ORM and macros together. Ordinary generated single-row
+GraphQL updates keep the same schema, authorization, hooks, and commit effects.
+No data migration is needed.
+
+## 0.255.0: Schema diff documentation
+
+**No action.** Upgrade ORM and macros together. The Rustdoc for
+`diff_schema_models` and `diff_schema_models_for_backend` explains backend
+selection and where schema comparison fits in migration planning.
+
+## 0.254.0: Upsert conflict target diagnostics
+
+**No action.** Upgrade ORM and macros together. Invalid conflict target errors
+point to the `upsert` string. Existing declarations generate the same SQL,
+GraphQL schema and catalogue fingerprints. No data migration is needed.
+
+## 0.253.0: Mutation lifecycle tests
+
+**No action.** Upgrade ORM and macros together. Repository contributors can
+run the grouped SQLite tests with
+`cargo test -p graphql-orm --test mutation_lifecycle_contracts`.
+[Testing guide](docs/development/testing.md#orm-integration-test-harnesses)
+
+## 0.252.0: Ordinary GraphQL deletes
+
+**No action.** Upgrade ORM and macros together. Ordinary generated single-row
+GraphQL deletes retain their schema, authorization, and hook behavior.
+
+## 0.251.0: Generated upsert test ordering
+
+**No action.** Upgrade ORM and macros together. The generated-upsert test uses
+the existing post-commit event receipts. No schema or data migration is needed.
+
+## 0.250.0: SQLite closure tests
+
+**No action.** Upgrade ORM and macros together. Repository contributors can
+run the grouped tests with `cargo test -p graphql-orm --test sqlite_closure_contracts`.
+[Testing guide](docs/development/testing.md#orm-integration-test-harnesses)
+
+## 0.249.0: Workspace lints (operation catalogue 0.19.0)
+
+**No action.** Upgrade ORM and macros together. The lint changes apply to
+workspace packages. Existing backend features, generated APIs, and resolver
+catalogue fingerprints remain compatible.
+
+## 0.248.0: Backend selection diagnostics
+
+**No action.** Upgrade ORM and macros together. Errors for unknown or disabled
+backends point to the explicit backend string in entity declarations and
+`schema_roots!`. Existing backend names, aliases and feature selection keep
+their current behavior.
 
 ## 0.246.0: SQLite Federation subgraph tests
 

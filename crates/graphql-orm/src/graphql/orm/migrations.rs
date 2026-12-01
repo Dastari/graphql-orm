@@ -1803,12 +1803,12 @@ pub(super) fn validate_migration_step_capabilities<'a>(
     }
     if backend == DatabaseBackend::Postgres {
         for step in &steps {
-            if let StepRef::AlterColumn { before, after, .. } = step {
-                if !postgres_alter_metadata_supported(before, after) {
-                    return Err(sqlx::Error::Protocol(
-                        "unsupported PostgreSQL column metadata alteration".into(),
-                    ));
-                }
+            if let StepRef::AlterColumn { before, after, .. } = step
+                && !postgres_alter_metadata_supported(before, after)
+            {
+                return Err(sqlx::Error::Protocol(
+                    "unsupported PostgreSQL column metadata alteration".into(),
+                ));
             }
         }
         if let Some(overlong) = postgres_overlong_identifier(&steps) {
@@ -2107,10 +2107,72 @@ fn canonical_unique_key(
         .collect()
 }
 
+/// Compare the current and desired schema models using PostgreSQL rules.
+///
+/// This is equivalent to calling [`diff_schema_models_for_backend`] with
+/// [`DatabaseBackend::Postgres`], regardless of which database features are
+/// enabled. Use the explicit backend variant for SQLite or SQL Server.
+///
+/// The returned [`SchemaDiff`] contains proposed changes for review. Computing
+/// it only reads the supplied models.
+///
+/// # Examples
+///
+/// ```
+/// use graphql_orm::graphql::orm::{MigrationStep, SchemaModel, diff_schema_models};
+///
+/// let current = SchemaModel {
+///     extensions: vec![],
+///     tables: vec![],
+/// };
+/// let target = SchemaModel {
+///     extensions: vec!["pgcrypto".into()],
+///     tables: vec![],
+/// };
+///
+/// let diff = diff_schema_models(&current, &target);
+/// assert!(matches!(
+///     diff.steps.as_slice(),
+///     [MigrationStep::EnableExtension { name }] if name == "pgcrypto"
+/// ));
+/// ```
 pub fn diff_schema_models(current: &SchemaModel, target: &SchemaModel) -> SchemaDiff {
     diff_schema_models_for_backend(DatabaseBackend::Postgres, current, target)
 }
 
+/// Compare the current and desired schema models using the selected backend's rules.
+///
+/// The backend affects which column types and defaults compare as equivalent,
+/// how composite unique keys are compared, and how foreign-key changes are
+/// ordered. For example, PostgreSQL and SQLite treat a composite unique key
+/// identical to the ordered primary key as redundant. SQL Server treats it
+/// as a separate constraint.
+///
+/// This in-memory comparison returns proposed [`MigrationStep`]s. Use
+/// [`build_migration_plan`] with the same backend and models to render SQL.
+/// A diff alone provides no live schema or data checks and executes no SQL.
+/// For managed runtime migrations, use
+/// [`SchemaManager::plan_owned_migration`](super::SchemaManager::plan_owned_migration)
+/// followed by the separate, guarded
+/// [`SchemaManager::apply_owned_migration`](super::SchemaManager::apply_owned_migration)
+/// on a supported backend.
+///
+/// # Examples
+///
+/// ```
+/// use graphql_orm::graphql::orm::{
+///     DatabaseBackend, SchemaModel, diff_schema_models_for_backend,
+/// };
+///
+/// let current = SchemaModel {
+///     extensions: vec![],
+///     tables: vec![],
+/// };
+/// let target = current.clone();
+///
+/// let diff = diff_schema_models_for_backend(DatabaseBackend::Sqlite, &current, &target);
+/// assert!(diff.steps.is_empty());
+/// ```
 pub fn diff_schema_models_for_backend(
     backend: DatabaseBackend,
     current: &SchemaModel,
@@ -2575,14 +2637,13 @@ fn order_foreign_key_phases(
                         .indexes
                         .iter()
                         .find(|index| index.name == index_name.as_str())
-                }) {
-                    if index.is_unique {
-                        changes
-                            .entry(table_name.clone())
-                            .or_default()
-                            .removed_keys
-                            .push(dependency_key(index.columns.iter().copied()));
-                    }
+                }) && index.is_unique
+                {
+                    changes
+                        .entry(table_name.clone())
+                        .or_default()
+                        .removed_keys
+                        .push(dependency_key(index.columns.iter().copied()));
                 }
             }
             OwnedMigrationStep::SetCompositeUniques {
@@ -2603,12 +2664,12 @@ fn order_foreign_key_phases(
                 after,
             } => {
                 let entry = changes.entry(table_name.clone()).or_default();
-                if before.is_primary_key != after.is_primary_key {
-                    if let Some(table) = current_tables.get(table_name) {
-                        entry.removed_keys.push(dependency_key(
-                            table.primary_keys().iter().map(String::as_str),
-                        ));
-                    }
+                if before.is_primary_key != after.is_primary_key
+                    && let Some(table) = current_tables.get(table_name)
+                {
+                    entry.removed_keys.push(dependency_key(
+                        table.primary_keys().iter().map(String::as_str),
+                    ));
                 }
                 if before.is_unique && !after.is_unique {
                     entry
@@ -4024,6 +4085,9 @@ fn attach_search_indexes(tables: &mut [OwnedTableModel], search_indexes: Vec<Sea
 // expands this directive from sqlite_master in the migration transaction.
 pub(super) const SQLITE_UNIQUE_REBUILD_PREFIX: &str =
     "SELECT graphql_orm_rebuild_composite_unique('";
+pub(super) const SQLITE_TABLE_REBUILD_PREFIX: &str = "SELECT graphql_orm_rebuild_table('";
+pub(super) const SQLITE_TEXT_PRIMARY_KEY_REBUILD_PREFIX: &str =
+    "SELECT graphql_orm_tighten_text_primary_key('";
 
 fn sqlite_unique_rebuild_directive(
     table: &str,
@@ -4066,7 +4130,7 @@ fn render_sqlite_table_rebuild_statements(
     let json = serde_json::to_string(&(target_table.table_name, before, after))
         .expect("string tuple is serializable");
     vec![format!(
-        "SELECT graphql_orm_rebuild_table('{}')",
+        "{SQLITE_TABLE_REBUILD_PREFIX}{}')",
         json.replace('\'', "''")
     )]
 }
@@ -4779,52 +4843,49 @@ pub(super) fn render_owned_plan_steps(
 
             for step in steps {
                 let table_name = migration_step_table_name(&StepRef::from(step));
-                if let Some(table_name) = table_name {
-                    if rebuild_tables.contains(table_name) {
-                        if rebuilt_tables.insert(table_name.to_string()) {
-                            if let (Some(current_table), Some(target_table)) = (
-                                current_tables.get(table_name),
-                                target_tables.get(table_name),
-                            ) {
-                                if let Some((before, after)) =
-                                    steps.iter().find_map(|step| match step {
-                                        OwnedMigrationStep::SetCompositeUniques {
-                                            table_name: name,
-                                            before,
-                                            after,
-                                        } if name == table_name => Some((before, after)),
-                                        _ => None,
-                                    })
-                                {
-                                    let mixed = steps.iter().any(|step| {
-                                        migration_step_table_name(&StepRef::from(step))
-                                            == Some(table_name)
-                                            && !matches!(
-                                                step,
-                                                OwnedMigrationStep::SetCompositeUniques { .. }
-                                            )
-                                    });
-                                    statements.push(sqlite_unique_rebuild_directive(
-                                        table_name, before, after, mixed,
-                                    ));
-                                } else {
-                                    statements.extend(render_sqlite_table_rebuild_statements(
-                                        current_table,
-                                        target_table,
-                                    ));
-                                }
-                            }
+                if let Some(table_name) = table_name
+                    && rebuild_tables.contains(table_name)
+                {
+                    if rebuilt_tables.insert(table_name.to_string())
+                        && let (Some(current_table), Some(target_table)) = (
+                            current_tables.get(table_name),
+                            target_tables.get(table_name),
+                        )
+                    {
+                        if let Some((before, after)) = steps.iter().find_map(|step| match step {
+                            OwnedMigrationStep::SetCompositeUniques {
+                                table_name: name,
+                                before,
+                                after,
+                            } if name == table_name => Some((before, after)),
+                            _ => None,
+                        }) {
+                            let mixed = steps.iter().any(|step| {
+                                migration_step_table_name(&StepRef::from(step)) == Some(table_name)
+                                    && !matches!(
+                                        step,
+                                        OwnedMigrationStep::SetCompositeUniques { .. }
+                                    )
+                            });
+                            statements.push(sqlite_unique_rebuild_directive(
+                                table_name, before, after, mixed,
+                            ));
+                        } else {
+                            statements.extend(render_sqlite_table_rebuild_statements(
+                                current_table,
+                                target_table,
+                            ));
                         }
-                        if matches!(
-                            step,
-                            OwnedMigrationStep::CreateIndex { .. }
-                                | OwnedMigrationStep::DropIndex { .. }
-                        ) {
-                            statements
-                                .extend(render_migration_step_view(backend, &StepRef::from(step)));
-                        }
-                        continue;
                     }
+                    if matches!(
+                        step,
+                        OwnedMigrationStep::CreateIndex { .. }
+                            | OwnedMigrationStep::DropIndex { .. }
+                    ) {
+                        statements
+                            .extend(render_migration_step_view(backend, &StepRef::from(step)));
+                    }
+                    continue;
                 }
                 statements.extend(render_migration_step_view(backend, &StepRef::from(step)));
             }

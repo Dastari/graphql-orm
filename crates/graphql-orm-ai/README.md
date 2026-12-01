@@ -56,6 +56,31 @@ the wait answers the provider's broker call.
 [Generated subscriptions through the broker](docs/capability-discovery-and-execution.md#generated-subscriptions-through-the-fixed-broker) ·
 [migration](MIGRATION.md#generated-subscriptions-through-the-capability-broker-551)
 
+AI 0.177.0 lists the usage and ORM usage reexports explicitly and preserves
+the existing import paths. See the
+[migration guide](MIGRATION.md#01760-to-01770-usage-exports).
+
+AI 0.176.0 synchronizes the durable epoch-rotation parity test with the competing
+lease request. See the [migration guide](MIGRATION.md#01750-to-01760-durable-epoch-rotation-test).
+
+AI 0.175.0 shares principal-kind formatting for pricing and rule writes.
+See the [migration guide](MIGRATION.md#01740-to-01750-pricing-and-rule-principal-kinds).
+
+AI 0.174.0 reorganizes ORM inbox pruning internally. Existing hosts can
+continue using `AiInboxPruningLimits` and `OrmAiInboxPruningService`.
+See the [migration guide](MIGRATION.md#01730-to-01740-orm-inbox-pruning).
+
+AI 0.173.0 lists operational telemetry and live provider delta reexports
+explicitly while preserving existing import paths. See the
+[migration guide](MIGRATION.md#01720-to-01730-telemetry-and-live-delta-exports).
+
+AI 0.172.0 synchronizes the coordinator's owner-cancellation test with
+provider entry. See the [migration guide](MIGRATION.md#01720-owner-cancellation-test).
+
+AI 0.170.0 reorganizes live provider delta batching while preserving the
+coalescer and persistence APIs. See the
+[migration guide](MIGRATION.md#01690-to-01700-live-provider-deltas).
+
 AI 0.169.0 reorganizes the operational telemetry implementation and preserves
 the existing exporter API. See the
 [migration guide](MIGRATION.md#01680-to-01690-operational-telemetry).
@@ -437,6 +462,8 @@ Find the package manifest in the
 [workspace package inventory](../../docs/reference/workspace-packages.md)
 and the released version and source revision in the
 [workspace release manifest](../../docs/operations/release/process.md#release-identities).
+
+This package inherits the [workspace lint policy](../../docs/development/testing.md#workspace-lint-coverage).
 
 This active pre-release is Git-only. Pin one reviewed full monorepo revision
 for AI, ORM, storage, backup, and tool-profile packages:

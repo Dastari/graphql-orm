@@ -1,0 +1,5 @@
+error: graphql-orm backend `postgres` was requested for graphql_entity, but the `postgres` feature is not enabled
+ --> tests/ui/backend_disabled_diagnostic.rs:4:47
+  |
+4 | #[graphql_entity(table = "records", backend = "postgresql")]
+  |                                               ^^^^^^^^^^^^

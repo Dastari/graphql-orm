@@ -12,7 +12,7 @@ use syn::spanned::Spanned;
 #[derive(Default)]
 pub(crate) struct EntityMetadata {
     pub(crate) stable_type_id: Option<String>,
-    pub(crate) backend: Option<String>,
+    pub(crate) backend: Option<syn::LitStr>,
     pub(crate) table_name: Option<String>,
     pub(crate) plural_name: Option<syn::LitStr>,
     pub(crate) description: Option<String>,
@@ -52,7 +52,7 @@ pub(crate) struct EntityMetadata {
     pub(crate) notify_report_errors: bool,
     /// `mutation_error_codes`: generated single-row results carry `ErrorCode`.
     pub(crate) mutation_error_codes: bool,
-    pub(crate) upsert: Option<Vec<String>>,
+    pub(crate) upsert: Option<UpsertTargetMetadata>,
     pub(crate) unique_composite: Vec<Vec<String>>,
     pub(crate) indexes: Vec<OrdinaryIndexMetadata>,
     pub(crate) conditional_indexes: Vec<ConditionalIndexMetadata>,
@@ -99,6 +99,12 @@ pub(crate) struct EntityMetadata {
     /// `upsert_acknowledge = true`: the generated GraphQL upsert's `Before`
     /// hook may acknowledge a request without writing (#908).
     pub(crate) upsert_acknowledge: Option<proc_macro2::Span>,
+}
+
+pub(crate) struct UpsertTargetMetadata {
+    pub(crate) columns: Vec<String>,
+    /// The string literal containing the comma-separated target columns.
+    pub(crate) span: proc_macro2::Span,
 }
 
 /// A declared principal-bound upsert conflict key.
@@ -179,6 +185,7 @@ pub(crate) struct FederationKeyMetadata {
 #[derive(Clone)]
 pub(crate) struct OrderExpressionMetadata {
     pub(crate) name: String,
+    pub(crate) name_span: proc_macro2::Span,
     pub(crate) expression: String,
     pub(crate) parameter_provider: Option<syn::Path>,
     pub(crate) parameter_names: Vec<String>,
@@ -298,9 +305,7 @@ pub(crate) fn parse_entity_metadata(attrs: &[syn::Attribute]) -> syn::Result<Ent
                     let lit: syn::LitStr = value.parse()?;
                     metadata.table_name = Some(lit.value());
                 } else if meta.path.is_ident("backend") {
-                    let value = meta.value()?;
-                    let lit: syn::LitStr = value.parse()?;
-                    metadata.backend = Some(lit.value());
+                    metadata.backend = Some(meta.value()?.parse()?);
                 } else if meta.path.is_ident("plural") {
                     metadata.plural_name = Some(meta.value()?.parse()?);
                 } else if meta.path.is_ident("description") {
@@ -811,7 +816,10 @@ pub(crate) fn parse_entity_metadata(attrs: &[syn::Attribute]) -> syn::Result<Ent
                             "upsert must include at least one column",
                         ));
                     }
-                    metadata.upsert = Some(cols);
+                    metadata.upsert = Some(UpsertTargetMetadata {
+                        columns: cols,
+                        span: lit.span(),
+                    });
                 } else if meta.path.is_ident("key_only_deletes") {
                     if attribute_name == "repository_entity" {
                         return Err(syn::Error::new(
@@ -1040,7 +1048,7 @@ pub(crate) fn parse_entity_metadata(attrs: &[syn::Attribute]) -> syn::Result<Ent
                             let value = option.value()?;
                             let lit: syn::LitStr = value.parse()?;
                             validate_graphql_order_name(&lit.value(), lit.span())?;
-                            name = Some(lit.value());
+                            name = Some(lit);
                         } else if option.path.is_ident("expression") {
                             let value = option.value()?;
                             let lit: syn::LitStr = value.parse()?;
@@ -1092,7 +1100,8 @@ pub(crate) fn parse_entity_metadata(attrs: &[syn::Attribute]) -> syn::Result<Ent
                         ));
                     }
                     metadata.order_expressions.push(OrderExpressionMetadata {
-                        name,
+                        name: name.value(),
+                        name_span: name.span(),
                         expression,
                         parameter_provider,
                         parameter_names,
@@ -2391,6 +2400,7 @@ pub(crate) struct FieldMetadata {
     pub(crate) classification: Option<String>,
     pub(crate) non_exportable: bool,
     pub(crate) filterable: Option<String>,
+    pub(crate) subscription_filterable: bool,
     pub(crate) sortable: bool,
     pub(crate) unique: bool,
     pub(crate) is_primary_key: bool,
@@ -2593,6 +2603,7 @@ impl Default for FieldMetadata {
             classification: None,
             non_exportable: false,
             filterable: None,
+            subscription_filterable: false,
             sortable: false,
             unique: false,
             is_primary_key: false,
@@ -3526,6 +3537,15 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
                         meta.filterable = Some("string".to_string());
                     }
                 }
+                "subscription_filterable" => {
+                    if !matches!(attr.meta, Meta::Path(_)) {
+                        return Err(syn::Error::new_spanned(
+                            attr,
+                            "expected #[subscription_filterable]",
+                        ));
+                    }
+                    meta.subscription_filterable = true;
+                }
                 "sortable" => {
                     meta.sortable = true;
                 }
@@ -3533,15 +3553,14 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
                     meta.unique = true;
                 }
                 "db_column" => {
-                    if let Meta::NameValue(nv) = &attr.meta {
-                        if let syn::Expr::Lit(syn::ExprLit {
+                    if let Meta::NameValue(nv) = &attr.meta
+                        && let syn::Expr::Lit(syn::ExprLit {
                             lit: syn::Lit::Str(lit),
                             ..
                         }) = &nv.value
-                        {
-                            meta.db_column = Some(lit.value());
-                            meta.db_column_span = Some(lit.span());
-                        }
+                    {
+                        meta.db_column = Some(lit.value());
+                        meta.db_column_span = Some(lit.span());
                     }
                 }
                 "relation" => {
@@ -4630,7 +4649,7 @@ fn generate_entity_tokens(
         quote::quote! {}
     };
     let backend = resolve_backend(
-        entity_meta.backend.as_deref(),
+        entity_meta.backend.as_ref(),
         struct_name.span(),
         "graphql_entity",
     )?;
@@ -6256,15 +6275,14 @@ fn generate_entity_tokens(
                 "one_of currently requires String or Option<String>",
             ));
         }
-        if let (Some(minimum), Some(maximum)) = (&field_meta.minimum, &field_meta.maximum) {
-            if minimum
+        if let (Some(minimum), Some(maximum)) = (&field_meta.minimum, &field_meta.maximum)
+            && minimum
                 .parse::<f64>()
                 .ok()
                 .zip(maximum.parse::<f64>().ok())
                 .is_some_and(|(minimum, maximum)| minimum > maximum)
-            {
-                return Err(syn::Error::new(field.span(), "min must not exceed max"));
-            }
+        {
+            return Err(syn::Error::new(field.span(), "min must not exceed max"));
         }
         if field_meta.minimum.is_some() && field_meta.exclusive_minimum.is_some() {
             return Err(syn::Error::new(
@@ -6742,22 +6760,17 @@ fn generate_entity_tokens(
         }
 
         // Generate WhereInput field for filterable fields
-        if field_meta.filter {
-            if let Some(ref filter_type) = field_meta.filterable {
-                let filter_field_name =
-                    rust_ident_from_graphql_name(&graphql_name, field_name.span());
-                filter_referenced_field_checks.push(quote! {
-                    if self.#filter_field_name.is_some() {
-                        fields.push(#graphql_name);
-                    }
-                });
-                let (
-                    input_field,
-                    sql_gen,
-                    entity_match_gen,
-                    is_empty_check,
-                    contains_spatial_check,
-                ) = generate_filter_field(
+        if field_meta.filter
+            && let Some(ref filter_type) = field_meta.filterable
+        {
+            let filter_field_name = rust_ident_from_graphql_name(&graphql_name, field_name.span());
+            filter_referenced_field_checks.push(quote! {
+                if self.#filter_field_name.is_some() {
+                    fields.push(#graphql_name);
+                }
+            });
+            let (input_field, sql_gen, entity_match_gen, is_empty_check, contains_spatial_check) =
+                generate_filter_field(
                     backend,
                     struct_name,
                     field_name,
@@ -6769,28 +6782,24 @@ fn generate_entity_tokens(
                     entity_meta.exact_string_filters,
                     mssql_bin2_unicode,
                 )?;
-                where_input_fields.push(input_field);
-                // Unqualified, or `row.<column>` for the row `_gom_table`
-                // names, the column delimited as generated DDL and DML
-                // address it (#796).
-                let (bind_start, bind_types) = match &field_meta.mssql_type {
-                    Some(sql_type)
-                        if matches!(sql_type.as_str(), "TINYINT" | "SMALLINT" | "INT") =>
-                    {
-                        (
-                            quote! { let bind_start = values.len(); },
-                            quote! {
-                                for value in &mut values[bind_start..] {
-                                    *value = ::std::mem::replace(
-                                        value, ::graphql_orm::graphql::orm::SqlValue::Null
-                                    ).with_mssql_type(#sql_type);
-                                }
-                            },
-                        )
-                    }
-                    _ => (quote! {}, quote! {}),
-                };
-                filter_to_sql.push(quote! {
+            where_input_fields.push(input_field);
+            // Unqualified, or `row.<column>` for the row `_gom_table`
+            // names, the column delimited as generated DDL and DML
+            // address it (#796).
+            let (bind_start, bind_types) = match &field_meta.mssql_type {
+                Some(sql_type) if matches!(sql_type.as_str(), "TINYINT" | "SMALLINT" | "INT") => (
+                    quote! { let bind_start = values.len(); },
+                    quote! {
+                        for value in &mut values[bind_start..] {
+                            *value = ::std::mem::replace(
+                                value, ::graphql_orm::graphql::orm::SqlValue::Null
+                            ).with_mssql_type(#sql_type);
+                        }
+                    },
+                ),
+                _ => (quote! {}, quote! {}),
+            };
+            filter_to_sql.push(quote! {
                     {
                         let __gom_bound_column;
                         let __gom_column: &str = match _gom_table {
@@ -6806,33 +6815,32 @@ fn generate_entity_tokens(
                         #bind_types
                     }
                 });
-                filter_to_entity_match.push(entity_match_gen);
-                filter_is_empty_checks.push(is_empty_check);
-                filter_contains_spatial_checks.push(contains_spatial_check);
-                if filter_type == "date" {
-                    closure_stability_checks.push(quote! {
+            filter_to_entity_match.push(entity_match_gen);
+            filter_is_empty_checks.push(is_empty_check);
+            filter_contains_spatial_checks.push(contains_spatial_check);
+            if filter_type == "date" {
+                closure_stability_checks.push(quote! {
                         self.#filter_field_name.as_ref().is_none_or(|filter| !filter.has_calendar_predicate())
                     });
-                }
-                // Each of these filters bounds its own operands (#455).
-                if matches!(
-                    filter_type.as_str(),
-                    "date" | "int64" | "string" | "number" | "uuid" | "bytes"
-                ) {
-                    let validate = if filter_type == "date"
-                        && backend == BackendKind::Postgres
-                        && field_meta.time_offset_datetime
-                    {
-                        quote! { filter.validate_postgres_offset_datetime()?; }
-                    } else {
-                        quote! { filter.validate()?; }
-                    };
-                    filter_validation_checks.push(quote! {
-                        if let Some(filter) = &self.#filter_field_name {
-                            #validate
-                        }
-                    });
-                }
+            }
+            // Each of these filters bounds its own operands (#455).
+            if matches!(
+                filter_type.as_str(),
+                "date" | "int64" | "string" | "number" | "uuid" | "bytes"
+            ) {
+                let validate = if filter_type == "date"
+                    && backend == BackendKind::Postgres
+                    && field_meta.time_offset_datetime
+                {
+                    quote! { filter.validate_postgres_offset_datetime()?; }
+                } else {
+                    quote! { filter.validate()?; }
+                };
+                filter_validation_checks.push(quote! {
+                    if let Some(filter) = &self.#filter_field_name {
+                        #validate
+                    }
+                });
             }
         }
 
@@ -7006,20 +7014,17 @@ fn generate_entity_tokens(
     }
 
     for order_expression in &entity_meta.order_expressions {
-        if !order_by_graphql_names.insert(order_expression.name.clone()) {
+        let graphql_name = &order_expression.name;
+        if !order_by_graphql_names.insert(graphql_name.clone()) {
             return Err(syn::Error::new(
-                struct_name.span(),
-                format!(
-                    "duplicate generated ordering field `{}`",
-                    order_expression.name
-                ),
+                order_expression.name_span,
+                format!("duplicate generated ordering field `{graphql_name}`"),
             ));
         }
-        let graphql_name = &order_expression.name;
         let order_field_name = rust_ident_from_graphql_name(graphql_name, struct_name.span());
         if !order_by_rust_names.insert(order_field_name.to_string()) {
             return Err(syn::Error::new(
-                struct_name.span(),
+                order_expression.name_span,
                 format!(
                     "ordering field `{graphql_name}` conflicts with another generated Rust order-input field"
                 ),
@@ -9766,69 +9771,69 @@ fn generate_row_field_assignment(
     }
 
     // Check type and generate appropriate code
-    if let syn::Type::Path(type_path) = field_type {
-        if let Some(segment) = type_path.path.segments.last() {
-            let type_name = segment.ident.to_string();
+    if let syn::Type::Path(type_path) = field_type
+        && let Some(segment) = type_path.path.segments.last()
+    {
+        let type_name = segment.ident.to_string();
 
-            match type_name.as_str() {
-                "String" => {
-                    let raw_expr = quote! { row.try_get::<String, _>(#db_col)? };
-                    let expr = maybe_wrap_read_transform(raw_expr, &meta.transform_read);
-                    return Ok(quote! {
-                        #field_name: #expr,
-                    });
-                }
-                "i32" | "i64" => {
-                    return Ok(quote! {
-                        #field_name: row.try_get(#db_col)?,
-                    });
-                }
-                "f32" | "f64" => {
-                    return Ok(quote! {
-                        #field_name: row.try_get(#db_col)?,
-                    });
-                }
-                "Decimal" => unreachable!("Decimal fields require validated decimal metadata"),
-                "bool" => {
-                    return Ok(quote! {
-                        #field_name: #bool_expr,
-                    });
-                }
-                "Uuid" => {
-                    return Ok(quote! {
-                        #field_name: #uuid_expr,
-                    });
-                }
-                "Option" => {
-                    if let syn::PathArguments::AngleBracketed(args) = &segment.arguments {
-                        if let Some(syn::GenericArgument::Type(inner_type)) = args.args.first() {
-                            return generate_option_row_field_assignment(
-                                backend, field_name, inner_type, db_col, meta,
-                            );
-                        }
-                    }
-                }
-                "Vec" => {
-                    if is_byte_vec_type(field_type) {
-                        return Ok(quote! {
-                            #field_name: row.try_get(#db_col)?,
-                        });
-                    }
-                    // JSON array field
-                    return Ok(quote! {
-                        #field_name: {
-                            let s: String = row.try_get(#db_col)?;
-                            json_to_vec(&s)
-                        },
-                    });
-                }
-                "DateTime" => {
-                    return Ok(quote! {
-                        #field_name: #datetime_expr,
-                    });
-                }
-                _ => {}
+        match type_name.as_str() {
+            "String" => {
+                let raw_expr = quote! { row.try_get::<String, _>(#db_col)? };
+                let expr = maybe_wrap_read_transform(raw_expr, &meta.transform_read);
+                return Ok(quote! {
+                    #field_name: #expr,
+                });
             }
+            "i32" | "i64" => {
+                return Ok(quote! {
+                    #field_name: row.try_get(#db_col)?,
+                });
+            }
+            "f32" | "f64" => {
+                return Ok(quote! {
+                    #field_name: row.try_get(#db_col)?,
+                });
+            }
+            "Decimal" => unreachable!("Decimal fields require validated decimal metadata"),
+            "bool" => {
+                return Ok(quote! {
+                    #field_name: #bool_expr,
+                });
+            }
+            "Uuid" => {
+                return Ok(quote! {
+                    #field_name: #uuid_expr,
+                });
+            }
+            "Option" => {
+                if let syn::PathArguments::AngleBracketed(args) = &segment.arguments
+                    && let Some(syn::GenericArgument::Type(inner_type)) = args.args.first()
+                {
+                    return generate_option_row_field_assignment(
+                        backend, field_name, inner_type, db_col, meta,
+                    );
+                }
+            }
+            "Vec" => {
+                if is_byte_vec_type(field_type) {
+                    return Ok(quote! {
+                        #field_name: row.try_get(#db_col)?,
+                    });
+                }
+                // JSON array field
+                return Ok(quote! {
+                    #field_name: {
+                        let s: String = row.try_get(#db_col)?;
+                        json_to_vec(&s)
+                    },
+                });
+            }
+            "DateTime" => {
+                return Ok(quote! {
+                    #field_name: #datetime_expr,
+                });
+            }
+            _ => {}
         }
     }
 
@@ -9894,87 +9899,87 @@ fn generate_option_row_field_assignment(
         };
         return Ok(quote! { #field_name: #value, });
     }
-    if let syn::Type::Path(inner_path) = inner_type {
-        if let Some(segment) = inner_path.path.segments.last() {
-            let inner_name = segment.ident.to_string();
+    if let syn::Type::Path(inner_path) = inner_type
+        && let Some(segment) = inner_path.path.segments.last()
+    {
+        let inner_name = segment.ident.to_string();
 
-            if meta.is_json_field {
-                let json_expr = if backend == BackendKind::Postgres {
-                    quote! {{
-                        let value: Option<::graphql_orm::sqlx::types::Json<::graphql_orm::serde_json::Value>> =
-                            row.try_get(#db_col)?;
-                        value.map(|json| json_from_value(json.0)).transpose()?
-                    }}
-                } else {
-                    quote! {{
-                        let s: Option<String> = row.try_get(#db_col)?;
-                        match s.as_deref() {
-                            Some("") | None => None,
-                            Some(value) => Some(json_from_str(value)?),
-                        }
-                    }}
-                };
-                return Ok(quote! {
-                    #field_name: #json_expr,
-                });
-            }
+        if meta.is_json_field {
+            let json_expr = if backend == BackendKind::Postgres {
+                quote! {{
+                    let value: Option<::graphql_orm::sqlx::types::Json<::graphql_orm::serde_json::Value>> =
+                        row.try_get(#db_col)?;
+                    value.map(|json| json_from_value(json.0)).transpose()?
+                }}
+            } else {
+                quote! {{
+                    let s: Option<String> = row.try_get(#db_col)?;
+                    match s.as_deref() {
+                        Some("") | None => None,
+                        Some(value) => Some(json_from_str(value)?),
+                    }
+                }}
+            };
+            return Ok(quote! {
+                #field_name: #json_expr,
+            });
+        }
 
-            match inner_name.as_str() {
-                "String" => {
-                    if let Some(transform_read) = &meta.transform_read {
-                        let transform_path: syn::Path = syn::parse_str(transform_read)
-                            .unwrap_or_else(|_| syn::parse_str("unknown_transform").unwrap());
-                        return Ok(quote! {
-                            #field_name: {
-                                let v: Option<String> = row.try_get(#db_col)?;
-                                v.map(|s| #transform_path(s))
-                            },
-                        });
-                    }
-                    return Ok(quote! {
-                        #field_name: row.try_get(#db_col)?,
-                    });
-                }
-                "i32" | "i64" => {
-                    return Ok(quote! {
-                        #field_name: row.try_get(#db_col)?,
-                    });
-                }
-                "f32" | "f64" => {
-                    return Ok(quote! {
-                        #field_name: row.try_get(#db_col)?,
-                    });
-                }
-                "bool" => {
-                    return Ok(quote! {
-                        #field_name: #optional_bool_expr,
-                    });
-                }
-                "Uuid" => {
-                    return Ok(quote! {
-                        #field_name: #optional_uuid_expr,
-                    });
-                }
-                "DateTime" => {
-                    return Ok(quote! {
-                        #field_name: #optional_datetime_expr,
-                    });
-                }
-                "Vec" => {
-                    if is_byte_vec_type(inner_type) {
-                        return Ok(quote! {
-                            #field_name: row.try_get(#db_col)?,
-                        });
-                    }
+        match inner_name.as_str() {
+            "String" => {
+                if let Some(transform_read) = &meta.transform_read {
+                    let transform_path: syn::Path = syn::parse_str(transform_read)
+                        .unwrap_or_else(|_| syn::parse_str("unknown_transform").unwrap());
                     return Ok(quote! {
                         #field_name: {
-                            let s: Option<String> = row.try_get(#db_col)?;
-                            s.map(|s| json_to_vec(&s))
+                            let v: Option<String> = row.try_get(#db_col)?;
+                            v.map(|s| #transform_path(s))
                         },
                     });
                 }
-                _ => {}
+                return Ok(quote! {
+                    #field_name: row.try_get(#db_col)?,
+                });
             }
+            "i32" | "i64" => {
+                return Ok(quote! {
+                    #field_name: row.try_get(#db_col)?,
+                });
+            }
+            "f32" | "f64" => {
+                return Ok(quote! {
+                    #field_name: row.try_get(#db_col)?,
+                });
+            }
+            "bool" => {
+                return Ok(quote! {
+                    #field_name: #optional_bool_expr,
+                });
+            }
+            "Uuid" => {
+                return Ok(quote! {
+                    #field_name: #optional_uuid_expr,
+                });
+            }
+            "DateTime" => {
+                return Ok(quote! {
+                    #field_name: #optional_datetime_expr,
+                });
+            }
+            "Vec" => {
+                if is_byte_vec_type(inner_type) {
+                    return Ok(quote! {
+                        #field_name: row.try_get(#db_col)?,
+                    });
+                }
+                return Ok(quote! {
+                    #field_name: {
+                        let s: Option<String> = row.try_get(#db_col)?;
+                        s.map(|s| json_to_vec(&s))
+                    },
+                });
+            }
+            _ => {}
         }
     }
 
@@ -9984,32 +9989,30 @@ fn generate_option_row_field_assignment(
 }
 
 pub(crate) fn is_vec_type(ty: &syn::Type) -> bool {
-    if let syn::Type::Path(type_path) = ty {
-        if let Some(segment) = type_path.path.segments.last() {
-            return segment.ident == "Vec";
-        }
+    if let syn::Type::Path(type_path) = ty
+        && let Some(segment) = type_path.path.segments.last()
+    {
+        return segment.ident == "Vec";
     }
     false
 }
 
 pub(crate) fn is_byte_vec_type(ty: &syn::Type) -> bool {
-    if let syn::Type::Path(type_path) = ty {
-        if let Some(segment) = type_path.path.segments.last() {
-            if segment.ident != "Vec" {
-                return false;
-            }
+    if let syn::Type::Path(type_path) = ty
+        && let Some(segment) = type_path.path.segments.last()
+    {
+        if segment.ident != "Vec" {
+            return false;
+        }
 
-            if let syn::PathArguments::AngleBracketed(args) = &segment.arguments {
-                if let Some(syn::GenericArgument::Type(syn::Type::Path(inner_path))) =
-                    args.args.first()
-                {
-                    return inner_path
-                        .path
-                        .segments
-                        .last()
-                        .is_some_and(|inner| inner.ident == "u8");
-                }
-            }
+        if let syn::PathArguments::AngleBracketed(args) = &segment.arguments
+            && let Some(syn::GenericArgument::Type(syn::Type::Path(inner_path))) = args.args.first()
+        {
+            return inner_path
+                .path
+                .segments
+                .last()
+                .is_some_and(|inner| inner.ident == "u8");
         }
     }
 
@@ -10017,31 +10020,20 @@ pub(crate) fn is_byte_vec_type(ty: &syn::Type) -> bool {
 }
 
 pub(crate) fn is_option_type(ty: &syn::Type) -> bool {
-    if let syn::Type::Path(type_path) = ty {
-        if let Some(segment) = type_path.path.segments.last() {
-            return segment.ident == "Option";
-        }
+    if let syn::Type::Path(type_path) = ty
+        && let Some(segment) = type_path.path.segments.last()
+    {
+        return segment.ident == "Option";
     }
     false
 }
 
 pub(crate) fn is_bool_type(ty: &syn::Type) -> bool {
-    if let syn::Type::Path(type_path) = ty {
-        if let Some(segment) = type_path.path.segments.last() {
-            if segment.ident == "bool" {
-                return true;
-            }
-            // Check for Option<bool>
-            if segment.ident == "Option" {
-                if let syn::PathArguments::AngleBracketed(args) = &segment.arguments {
-                    if let Some(syn::GenericArgument::Type(inner)) = args.args.first() {
-                        return is_bool_type(inner);
-                    }
-                }
-            }
-        }
+    if type_path_last_ident(ty).is_some_and(|ident| ident == "bool") {
+        return true;
     }
-    false
+
+    option_inner_type(ty).is_some_and(is_bool_type)
 }
 
 pub(crate) fn is_string_type(ty: &syn::Type) -> bool {
@@ -10061,16 +10053,13 @@ pub(crate) fn type_path_last_ident(ty: &syn::Type) -> Option<&syn::Ident> {
 }
 
 pub(crate) fn option_inner_type(ty: &syn::Type) -> Option<&syn::Type> {
-    if let syn::Type::Path(type_path) = ty {
-        if let Some(segment) = type_path.path.segments.last() {
-            if segment.ident == "Option" {
-                if let syn::PathArguments::AngleBracketed(args) = &segment.arguments {
-                    if let Some(syn::GenericArgument::Type(inner)) = args.args.first() {
-                        return Some(inner);
-                    }
-                }
-            }
-        }
+    if let syn::Type::Path(type_path) = ty
+        && let Some(segment) = type_path.path.segments.last()
+        && segment.ident == "Option"
+        && let syn::PathArguments::AngleBracketed(args) = &segment.arguments
+        && let Some(syn::GenericArgument::Type(inner)) = args.args.first()
+    {
+        return Some(inner);
     }
 
     None
@@ -10294,79 +10283,79 @@ pub(crate) fn rust_type_to_sql_type(
     }
 
     // Infer from Rust type first (so f64 becomes REAL not INTEGER for "number" filter)
-    if let syn::Type::Path(type_path) = inner_type {
-        if let Some(segment) = type_path.path.segments.last() {
-            let type_name = segment.ident.to_string();
-            match type_name.as_str() {
-                "String" | "str" => {
-                    return if backend == BackendKind::Mssql {
-                        "NVARCHAR(MAX)"
-                    } else {
-                        "TEXT"
-                    }
-                    .to_string();
+    if let syn::Type::Path(type_path) = inner_type
+        && let Some(segment) = type_path.path.segments.last()
+    {
+        let type_name = segment.ident.to_string();
+        match type_name.as_str() {
+            "String" | "str" => {
+                return if backend == BackendKind::Mssql {
+                    "NVARCHAR(MAX)"
+                } else {
+                    "TEXT"
                 }
-                "i8" | "i16" | "i32" | "i64" | "isize" | "u8" | "u16" | "u32" | "u64" | "usize" => {
-                    return match backend {
-                        BackendKind::Postgres => "BIGINT",
-                        BackendKind::Mssql => "BIGINT",
-                        BackendKind::Sqlite => "INTEGER",
-                    }
-                    .to_string();
-                }
-                "f32" | "f64" => {
-                    return match backend {
-                        BackendKind::Postgres => "DOUBLE PRECISION",
-                        BackendKind::Mssql => "FLOAT",
-                        BackendKind::Sqlite => "REAL",
-                    }
-                    .to_string();
-                }
-                "bool" => {
-                    return match backend {
-                        BackendKind::Postgres => "BOOLEAN",
-                        BackendKind::Mssql => "BIT",
-                        BackendKind::Sqlite => "INTEGER",
-                    }
-                    .to_string();
-                }
-                "Vec" => {
-                    if is_byte_vec_type(inner_type) {
-                        return match backend {
-                            BackendKind::Postgres => "BYTEA",
-                            BackendKind::Mssql => "VARBINARY(MAX)",
-                            BackendKind::Sqlite => "BLOB",
-                        }
-                        .to_string();
-                    }
-                    return match backend {
-                        BackendKind::Postgres => "JSONB",
-                        BackendKind::Mssql => "NVARCHAR(MAX)",
-                        BackendKind::Sqlite => "TEXT",
-                    }
-                    .to_string();
-                }
-                "Uuid" => {
-                    return match backend {
-                        BackendKind::Postgres => "UUID",
-                        BackendKind::Mssql => "UNIQUEIDENTIFIER",
-                        BackendKind::Sqlite => "TEXT",
-                    }
-                    .to_string();
-                }
-                "DateTime" => {
-                    return match backend {
-                        BackendKind::Postgres => "TIMESTAMPTZ",
-                        BackendKind::Mssql => "DATETIME2",
-                        BackendKind::Sqlite => "TEXT",
-                    }
-                    .to_string();
-                }
-                // `TEXT` is a deprecated SQL Server type that cannot be
-                // compared or sorted.
-                _ if backend == BackendKind::Mssql => return "NVARCHAR(MAX)".to_string(),
-                _ => return "TEXT".to_string(),
+                .to_string();
             }
+            "i8" | "i16" | "i32" | "i64" | "isize" | "u8" | "u16" | "u32" | "u64" | "usize" => {
+                return match backend {
+                    BackendKind::Postgres => "BIGINT",
+                    BackendKind::Mssql => "BIGINT",
+                    BackendKind::Sqlite => "INTEGER",
+                }
+                .to_string();
+            }
+            "f32" | "f64" => {
+                return match backend {
+                    BackendKind::Postgres => "DOUBLE PRECISION",
+                    BackendKind::Mssql => "FLOAT",
+                    BackendKind::Sqlite => "REAL",
+                }
+                .to_string();
+            }
+            "bool" => {
+                return match backend {
+                    BackendKind::Postgres => "BOOLEAN",
+                    BackendKind::Mssql => "BIT",
+                    BackendKind::Sqlite => "INTEGER",
+                }
+                .to_string();
+            }
+            "Vec" => {
+                if is_byte_vec_type(inner_type) {
+                    return match backend {
+                        BackendKind::Postgres => "BYTEA",
+                        BackendKind::Mssql => "VARBINARY(MAX)",
+                        BackendKind::Sqlite => "BLOB",
+                    }
+                    .to_string();
+                }
+                return match backend {
+                    BackendKind::Postgres => "JSONB",
+                    BackendKind::Mssql => "NVARCHAR(MAX)",
+                    BackendKind::Sqlite => "TEXT",
+                }
+                .to_string();
+            }
+            "Uuid" => {
+                return match backend {
+                    BackendKind::Postgres => "UUID",
+                    BackendKind::Mssql => "UNIQUEIDENTIFIER",
+                    BackendKind::Sqlite => "TEXT",
+                }
+                .to_string();
+            }
+            "DateTime" => {
+                return match backend {
+                    BackendKind::Postgres => "TIMESTAMPTZ",
+                    BackendKind::Mssql => "DATETIME2",
+                    BackendKind::Sqlite => "TEXT",
+                }
+                .to_string();
+            }
+            // `TEXT` is a deprecated SQL Server type that cannot be
+            // compared or sorted.
+            _ if backend == BackendKind::Mssql => return "NVARCHAR(MAX)".to_string(),
+            _ => return "TEXT".to_string(),
         }
     }
 

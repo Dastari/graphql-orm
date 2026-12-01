@@ -423,7 +423,6 @@ pub struct AiGraphqlToolProfile {
 impl AiGraphqlToolProfile {
     /// Creates a read-only query profile. Nothing is selected or exposed until
     /// explicit inputs, arguments, projection, and disclosure are supplied.
-    #[allow(clippy::too_many_arguments)]
     pub fn read_only(
         profile_id: impl Into<String>,
         field_name: impl Into<String>,
@@ -1569,7 +1568,6 @@ impl FinishedSchema {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn render_projection(
         &self,
         graphql_type: &str,

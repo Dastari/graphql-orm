@@ -1,3 +1,5 @@
+//! Generated application operation metadata and AI classification.
+
 #![cfg(feature = "sqlite")]
 
 use graphql_orm::prelude::*;

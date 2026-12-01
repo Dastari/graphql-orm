@@ -5,9 +5,6 @@
 //! executes through the host's authenticated GraphQL context, and external
 //! data egress requires a separate explicit decision.
 
-#![forbid(unsafe_code)]
-#![warn(missing_docs)]
-
 #[cfg(not(any(feature = "sqlite", feature = "postgres", feature = "mssql")))]
 compile_error!("enable one graphql-orm-ai persistence backend");
 
@@ -163,7 +160,10 @@ pub use graphql_orm_ai_tool_profiles::*;
 // Disambiguate the public helper from the crate-private ORM wrapper.
 pub use graphql_orm_ai_tool_profiles::canonical_json_hash;
 pub use inbox::*;
-pub use live_delta::*;
+pub use live_delta::{
+    AiLiveDeltaBatch, AiLiveDeltaCoalescer, AiLiveDeltaCoalescerLimits, AiLiveDeltaKind,
+    AiLiveDeltaPersistenceContext, AiLiveDeltaSink,
+};
 #[cfg(feature = "local-harness")]
 pub use local_harness::*;
 pub use orm_approvals::*;
@@ -205,7 +205,7 @@ pub use orm_supervised_coordinator::*;
 pub use orm_tool_result_preview::*;
 pub use orm_tools::*;
 pub use orm_ui_intents::*;
-pub use orm_usage::*;
+pub use orm_usage::OrmAiUsageService;
 #[cfg(feature = "provider-openai-core")]
 pub use orm_webhooks::*;
 pub use persistence::{
@@ -240,12 +240,22 @@ pub use sessions::*;
 pub use skills::*;
 pub use subscription_waits::*;
 pub use subscriptions::*;
-pub use telemetry::*;
+pub use telemetry::{
+    AI_OPERATIONAL_TELEMETRY_SCHEMA_VERSION, AiOperationalTelemetry, AiOperationalTelemetryEvent,
+    AiOperationalTelemetrySink, AiProviderCallTelemetry, AiProviderTelemetryPhase,
+    AiRestorePlanTelemetry, AiRestoreReadinessTelemetry, AiRetentionTelemetry,
+    AiRunRecoveryTelemetry, AiRunTransitionTelemetry, AiTelemetryOperationId, AiTelemetryOutcome,
+    AiToolCallTelemetry, AiToolTelemetryPhase, NoopAiOperationalTelemetrySink,
+};
 pub use tool_media::*;
 pub use tool_result_preview::*;
 pub use tools::*;
 pub use ui_intents::*;
-pub use usage::*;
+pub(crate) use usage::resolve_usage;
+pub use usage::{
+    AiUsageAccessPolicy, AiUsageConnection, AiUsageEdge, AiUsageFilter, AiUsageFilterInput,
+    AiUsageQueryRoot, AiUsageReadAccess, AiUsageService, AiUsageView,
+};
 
 /// Common imports for host integrations.
 pub mod prelude {

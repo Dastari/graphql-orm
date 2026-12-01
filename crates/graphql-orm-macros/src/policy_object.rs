@@ -13,28 +13,28 @@ fn guard(attributes: &[Attribute]) -> syn::Result<Option<Expr>> {
     {
         let options = attribute.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)?;
         for option in options {
-            if let Meta::NameValue(value) = option {
-                if value.path.is_ident("guard") {
-                    let Expr::Lit(literal) = &value.value else {
-                        return Err(syn::Error::new_spanned(
-                            &value.value,
-                            "guard requires a string expression",
-                        ));
-                    };
-                    let Lit::Str(value) = &literal.lit else {
-                        return Err(syn::Error::new_spanned(
-                            &literal.lit,
-                            "guard requires a string expression",
-                        ));
-                    };
-                    if result.is_some() {
-                        return Err(syn::Error::new_spanned(
-                            value,
-                            "guard may only be declared once",
-                        ));
-                    }
-                    result = Some(value.parse()?);
+            if let Meta::NameValue(value) = option
+                && value.path.is_ident("guard")
+            {
+                let Expr::Lit(literal) = &value.value else {
+                    return Err(syn::Error::new_spanned(
+                        &value.value,
+                        "guard requires a string expression",
+                    ));
+                };
+                let Lit::Str(value) = &literal.lit else {
+                    return Err(syn::Error::new_spanned(
+                        &literal.lit,
+                        "guard requires a string expression",
+                    ));
+                };
+                if result.is_some() {
+                    return Err(syn::Error::new_spanned(
+                        value,
+                        "guard may only be declared once",
+                    ));
                 }
+                result = Some(value.parse()?);
             }
         }
     }
@@ -107,7 +107,7 @@ pub(crate) fn expand(mut input: ItemStruct) -> syn::Result<proc_macro2::TokenStr
     }
     let metadata = parse_entity_metadata(&input.attrs)?;
     let backend = resolve_backend(
-        metadata.backend.as_deref(),
+        metadata.backend.as_ref(),
         input.ident.span(),
         "graphql_policy_object",
     )?;

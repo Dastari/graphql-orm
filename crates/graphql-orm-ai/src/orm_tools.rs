@@ -3578,7 +3578,6 @@ impl OrmAiConsequentialToolCallService {
     }
 
     /// Creates a supervised consequential tool service.
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         run_service: OrmAiRunService,
         runtime: Arc<AiRuntime>,

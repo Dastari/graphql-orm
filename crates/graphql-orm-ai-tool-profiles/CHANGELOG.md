@@ -105,6 +105,11 @@ supersedes: []
   index and plan fingerprints, documents and plan schemas are unchanged.
   [Migration](MIGRATION.md#0320-continuable-keyset-pages)
 
+## Unreleased - 0.33.0
+
+- Inherit the workspace Rust and Clippy lints across all tool-profile targets
+  and remove redundant argument-count suppressions (#510).
+
 ## Unreleased - 0.32.0
 
 - **No action (graphql-orm #908).** An argument declared `@transientInput` in

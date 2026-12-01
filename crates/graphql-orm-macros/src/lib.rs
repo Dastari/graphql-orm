@@ -1,5 +1,3 @@
-#![allow(clippy::collapsible_if, clippy::if_same_then_else)]
-
 //! Procedural macros for `graphql-orm`.
 //!
 //! Applications normally depend on `graphql-orm` and use these macros through
@@ -307,6 +305,7 @@ pub fn backend_selected_graphql_entity(args: TokenStream, input: TokenStream) ->
         serde,
         primary_key,
         filterable,
+        subscription_filterable,
         sortable,
         unique,
         db_column,
@@ -365,6 +364,7 @@ pub fn derive_graphql_entity(input: TokenStream) -> TokenStream {
         serde,
         primary_key,
         filterable,
+        subscription_filterable,
         sortable,
         unique,
         db_column,
@@ -421,6 +421,7 @@ pub fn derive_repository_entity(input: TokenStream) -> TokenStream {
         serde,
         primary_key,
         filterable,
+        subscription_filterable,
         sortable,
         unique,
         db_column,

@@ -10,6 +10,10 @@ supersedes: []
 
 # graphql-orm-storage
 
+Version 0.21.0 denies unsafe code across storage build targets and keeps the
+scoped Windows local rename exception. See
+[workspace lint coverage](../../docs/development/testing.md#workspace-lint-coverage).
+
 Version 0.20.0 gives the discarded-stream warning from
 `StorageByteStream::into_inner` an explicit message for Rust 1.99 Clippy
 compatibility.

@@ -828,7 +828,6 @@ impl AiResolvedRuleSet {
     /// A `true` result grants no provider or disclosure authority. The caller
     /// must still prove current principal, route, egress, budget reservation,
     /// profile, attachment, and provider-specific requirements.
-    #[allow(clippy::too_many_arguments)]
     pub fn permits_provider_request(
         &self,
         provider_kind: &ProviderKind,

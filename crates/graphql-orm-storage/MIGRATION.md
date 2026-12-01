@@ -10,6 +10,11 @@ supersedes: []
 
 # Migration Guide
 
+## 0.20.0 to 0.21.0 workspace lints
+
+**No action.** Storage denies unsafe code across its repository build targets.
+The Windows local atomic rename keeps its scoped lint expectation.
+
 ## 0.19.0 to 0.20.0
 
 **No action.** The discarded-stream warning from

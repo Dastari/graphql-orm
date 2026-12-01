@@ -1,5 +1,5 @@
 error: graphql-orm backend `postgres` was requested for graphql_entity, but the `postgres` feature is not enabled
- --> tests/ui/projection_wrong_backend.rs:6:8
+ --> tests/ui/projection_wrong_backend.rs:4:28
   |
-6 | struct Item {
-  |        ^^^^
+4 | #[graphql_entity(backend = "postgres", table = "projection_backend", plural = "ProjectionBackend")]
+  |                            ^^^^^^^^^^

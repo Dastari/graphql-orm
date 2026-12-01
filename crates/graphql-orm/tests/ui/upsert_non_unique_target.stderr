@@ -1,5 +1,5 @@
 error: graphql_entity upsert target 'slug' must match a unique field, primary key, unique_index, or unique_composite declaration
- --> tests/ui/upsert_non_unique_target.rs:9:8
+ --> tests/ui/upsert_non_unique_target.rs:7:14
   |
-9 | struct UpsertNonUniqueExample {
-  |        ^^^^^^^^^^^^^^^^^^^^^^
+7 |     upsert = "slug"
+  |              ^^^^^^

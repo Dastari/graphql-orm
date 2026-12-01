@@ -193,6 +193,8 @@ Find the package manifest in the
 and the released version and source revision in the
 [workspace release manifest](../../docs/operations/release/process.md#release-identities).
 
+This package inherits the [workspace lint policy](../../docs/development/testing.md#workspace-lint-coverage).
+
 ```toml
 [dependencies]
 graphql-orm-ai-tool-profiles = { git = "https://github.com/Dastari/graphql-orm.git", rev = "<reviewed-full-40-character-commit-sha>" }
