@@ -230,6 +230,8 @@ This completes the #551 broker scope. See the
 [AI migration guide](crates/graphql-orm-ai/MIGRATION.md#generated-subscriptions-through-the-capability-broker-551).
 No schema or data migration is needed.
 
+Use the opt-in scalar Changed `where` filter through direct GraphQL subscriptions. Brokered waits omit it from their contracts and refuse plans that supply it.
+
 ## 0.259.0: Opt-in SQLite text primary key tightening
 
 **No action.** Upgrade ORM and macros together. To migrate an owned SQLite

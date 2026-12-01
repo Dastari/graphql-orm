@@ -66,6 +66,8 @@ grouping list before closed-plan validation. No data migration is needed.
 **Action needed** for fixed-broker hosts, and for hosts whose rules list
 subscription fingerprints. This completes the #551 broker scope.
 
+Brokered Changed roots omit the opt-in scalar `where` filter. Use it through direct GraphQL subscriptions. No data migration is needed.
+
 1. **Rebind (same release as broker version 3).** The discover definition's
    `kind` enum adds `generated_subscription`, and the discover and execute
    definitions change (execute gains an optional `observation` argument), so

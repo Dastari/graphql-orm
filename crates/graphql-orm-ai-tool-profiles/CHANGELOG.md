@@ -58,6 +58,8 @@ supersedes: []
 
 ## Unreleased - 0.35.0 (breaking release)
 
+- Brokered Changed roots omit the opt-in scalar `where` filter from capability signatures and reject it in plans.
+
 - A capability index tracks whether its mutation catalogue was compiled
   against the finished SDL in this process. The fixed broker uses that check
   to exclude mutations that could accept a transient argument.

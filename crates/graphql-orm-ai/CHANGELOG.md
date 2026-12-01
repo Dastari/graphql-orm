@@ -12,6 +12,8 @@ supersedes: []
 
 ## Unreleased - 0.179.0 (breaking release)
 
+- Brokered Changed roots omit the opt-in scalar `where` filter. Direct GraphQL subscriptions still support it.
+
 - Discovery presizes policy batches and processes contiguous ranked slices,
   reducing temporary allocations before applying the result limit (#551).
 

@@ -4471,7 +4471,7 @@ fn aggregate_output(
     })
 }
 
-fn build_plan_schema(
+fn root_plan_argument_schema(
     schema: &FinishedSchema,
     catalog: &GraphqlSemanticCatalog,
     operation: &GraphqlSemanticOperationDescriptor,
@@ -4490,17 +4490,36 @@ fn build_plan_schema(
             )
         })
         .collect::<BTreeMap<_, _>>();
-    let mut ancestry = Vec::new();
-    let arguments = input_object_schema(
+    // ChangedWhereInput accepts an object through GraphQL scalar coercion.
+    // Until the plan compiler can describe its exact fields and operators,
+    // leave it out of both closed subscription plan schemas.
+    let generated_changed = operation.kind == GraphqlOperationKind::Subscription
+        && operation.generated_category == Some(GeneratedGraphqlOperationCategory::Subscription);
+    let arguments = root.arguments.iter().filter(|(name, field)| {
+        !(generated_changed
+            && name.eq_ignore_ascii_case("where")
+            && field.ty == "ChangedWhereInput")
+    });
+    input_object_schema(
         schema,
         catalog,
-        &root.arguments,
+        arguments,
         &argument_descriptions,
         limits,
         0,
-        &mut ancestry,
+        &mut Vec::new(),
         inject_root_bound,
-    )?;
+    )
+}
+
+fn build_plan_schema(
+    schema: &FinishedSchema,
+    catalog: &GraphqlSemanticCatalog,
+    operation: &GraphqlSemanticOperationDescriptor,
+    output: &QueryOutput,
+    limits: AiGraphqlQueryCapabilityLimits,
+) -> Result<Value, AiError> {
+    let arguments = root_plan_argument_schema(schema, catalog, operation, output, limits)?;
     let mut properties = Map::from_iter([("arguments".to_owned(), arguments)]);
     let mut required = vec![Value::String("arguments".to_owned())];
     match output {
@@ -4592,28 +4611,7 @@ fn build_compact_plan_schema(
     limits: AiGraphqlQueryCapabilityLimits,
     options: &AiGraphqlQueryCapabilityOptions,
 ) -> Result<Value, AiError> {
-    let root = schema.operation_root_field(operation.kind, &operation.field_name)?;
-    let inject_root_bound = root_bound_argument(schema, root, output)?;
-    let argument_descriptions = operation
-        .arguments
-        .iter()
-        .map(|argument| {
-            (
-                argument.graphql_name.as_str(),
-                argument.description.as_str(),
-            )
-        })
-        .collect::<BTreeMap<_, _>>();
-    let arguments = input_object_schema(
-        schema,
-        catalog,
-        &root.arguments,
-        &argument_descriptions,
-        limits,
-        0,
-        &mut Vec::new(),
-        inject_root_bound,
-    )?;
+    let arguments = root_plan_argument_schema(schema, catalog, operation, output, limits)?;
     let mut selection_paths = Vec::new();
     let mut relationship_schemas = Vec::new();
     if let QueryOutput::Entity { entity, .. } = output {
@@ -5253,10 +5251,10 @@ fn selection_schema(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn input_object_schema(
+fn input_object_schema<'a>(
     schema: &FinishedSchema,
     catalog: &GraphqlSemanticCatalog,
-    fields: &BTreeMap<String, SchemaInput>,
+    fields: impl IntoIterator<Item = (&'a String, &'a SchemaInput)>,
     descriptions: &BTreeMap<&str, &str>,
     limits: AiGraphqlQueryCapabilityLimits,
     depth: u8,
