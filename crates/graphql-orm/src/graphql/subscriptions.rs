@@ -11,11 +11,14 @@ use futures::future::BoxFuture;
 use std::sync::Arc;
 
 mod changed;
+mod changed_where;
 #[doc(hidden)]
 pub use changed::{
     ChangedEventView, ChangedSubscriptionAdapter, open_generated_changed,
-    open_generated_changed_after,
+    open_generated_changed_after, open_generated_changed_filtered,
 };
+#[doc(hidden)]
+pub use changed_where::{ChangedWhereField, ChangedWhereInput, ChangedWhereOperands};
 
 pub(crate) mod replay;
 pub use replay::SUBSCRIPTION_REPLAY_RESET;

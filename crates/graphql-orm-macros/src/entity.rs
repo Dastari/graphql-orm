@@ -2398,6 +2398,7 @@ pub(crate) struct FieldMetadata {
     pub(crate) classification: Option<String>,
     pub(crate) non_exportable: bool,
     pub(crate) filterable: Option<String>,
+    pub(crate) subscription_filterable: bool,
     pub(crate) sortable: bool,
     pub(crate) unique: bool,
     pub(crate) is_primary_key: bool,
@@ -2598,6 +2599,7 @@ impl Default for FieldMetadata {
             classification: None,
             non_exportable: false,
             filterable: None,
+            subscription_filterable: false,
             sortable: false,
             unique: false,
             is_primary_key: false,
@@ -3526,6 +3528,15 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
                     } else {
                         meta.filterable = Some("string".to_string());
                     }
+                }
+                "subscription_filterable" => {
+                    if !matches!(attr.meta, Meta::Path(_)) {
+                        return Err(syn::Error::new_spanned(
+                            attr,
+                            "expected #[subscription_filterable]",
+                        ));
+                    }
+                    meta.subscription_filterable = true;
                 }
                 "sortable" => {
                     meta.sortable = true;
