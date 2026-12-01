@@ -111,6 +111,19 @@ it immediately. Keep the raw unsuppressed audit finding; the exact-version CI
 disposition below does not suppress raw reports. Follow up upstream on a JWT aws_lc_rs
 backend or a release adopting the corrected RustCrypto owners.
 
+## Curve25519-Dalek AVX-512 exception
+
+The maintainer approved an exception for `curve25519-dalek` 4.1.3 on
+2026-12-01, with review due 2026-12-31. Version 4.1.3 selects the affected
+backend only when built with a nightly compiler and run on a CPU that
+supports AVX-512 IFMA and VL. Repository CI and release builds use stable
+Rust 1.97.1.
+[RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620.html)
+
+While the exception is in effect, downstream builders must use a stable
+toolchain or set `--cfg curve25519_dalek_backend="serial"` on nightly, for
+example via `RUSTFLAGS='--cfg curve25519_dalek_backend="serial"'`.
+
 ## TLS certificate distrust patches
 
 The maintained workspace and affected fixture locks select published
