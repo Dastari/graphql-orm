@@ -10,6 +10,15 @@ supersedes: []
 
 # Migration Guide
 
+## Unreleased
+
+### Workspace dependency audit exception for RUSTSEC-2026-0620
+
+**No action.** Stable builds already meet the conditions of the dated
+`curve25519-dalek` 4.1.3 exception. Downstream builders using nightly must
+select the serial backend while the exception is in effect.
+[Build guidance](docs/reference/dependency-security-disposition.md#curve25519-dalek-avx-512-exception)
+
 ## 0.253.0: Mutation lifecycle tests
 
 **No action.** Upgrade ORM and macros together. Repository contributors can
