@@ -19,6 +19,12 @@ supersedes: []
 select the serial backend while the exception is in effect.
 [Build guidance](docs/reference/dependency-security-disposition.md#curve25519-dalek-avx-512-exception)
 
+## 0.255.0: Schema diff documentation
+
+**No action.** Upgrade ORM and macros together. The Rustdoc for
+`diff_schema_models` and `diff_schema_models_for_backend` explains backend
+selection and where schema comparison fits in migration planning.
+
 ## 0.254.0: Upsert conflict target diagnostics
 
 **No action.** Upgrade ORM and macros together. Invalid conflict target errors
