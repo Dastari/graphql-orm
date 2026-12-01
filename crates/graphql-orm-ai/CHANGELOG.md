@@ -10,6 +10,12 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.174.0
+
+- Move ORM inbox pruning into a private module and move the ORM read-bounds
+  and egress audit unit tests into dedicated files (#506).
+  [Migration](MIGRATION.md#01730-to-01740-orm-inbox-pruning)
+
 ## Unreleased - 0.173.0
 
 - List operational telemetry and live provider delta reexports explicitly at
