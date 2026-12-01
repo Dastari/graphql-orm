@@ -72,6 +72,11 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.259.0; `graphql-orm-macros` 0.259.0; `graphql-orm-operation-catalog` 0.19.0; `graphql-orm-storage` 0.21.0; `graphql-orm-backup` 0.33.0; `graphql-orm-ai-tool-profiles` 0.33.0; `graphql-orm-ai` 0.177.0; `graphql-orm-router-protocol` 0.4.0; `graphql-orm-router` 0.23.0.
 
+- **No action** — AI 0.178.0 gives test and benchmark fixtures explicit
+  backends for builds with SQLite AI persistence and SQL Server ORM support
+  (#545).
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01770-to-01780-mixed-backend-test-fixtures)
+
 ### workspace-2026.12.01.1
 
 Commit `c06cf0873c93` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.01.1)

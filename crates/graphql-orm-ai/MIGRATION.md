@@ -10,6 +10,12 @@ supersedes: []
 
 # Migration Guide
 
+## 0.177.0 to 0.178.0 mixed-backend test fixtures
+
+**No action.** The test and benchmark fixtures select their ORM backends
+explicitly. Continue selecting one AI persistence backend. No schema or data
+migration is needed.
+
 ## 0.176.0 to 0.177.0 usage exports
 
 **No action.** Usage imports, feature selections, access behavior, and test
