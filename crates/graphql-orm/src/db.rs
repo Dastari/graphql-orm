@@ -2557,17 +2557,21 @@ impl Database<crate::graphql::orm::SqliteBackend> {
             // A dedicated keeper is never lent to callers or subject to pool
             // retirement/release pings. Every replacement opens the same database.
             connect_options = connect_options.shared_cache(true);
-            // Share internally with the keeper, while isolating pools unless
-            // the caller explicitly opted into a shared named memory database.
-            if !shared_cache_requested || connect_options.get_filename().as_os_str().is_empty() {
-                connect_options = connect_options
-                    .filename(format!("file:graphql-orm-memory-{}", uuid::Uuid::new_v4()));
-            }
-            // SQLite shares named memory databases only with URI filenames.
-            // Escape every name, including existing file: names, so literal
-            // '?'/'#' in decoded filenames cannot override the memory/cache flags.
+            // Preserve explicit shared names. A bare file: URI has an empty
+            // effective name, which SQLite opens as a private temporary database.
             let filename = connect_options.get_filename().to_string_lossy();
             let name = filename.strip_prefix("file:").unwrap_or(&filename);
+            if name.contains('\0') {
+                return Err(sqlx::Error::Protocol(
+                    "SQLite memory database name contains a NUL byte".into(),
+                ));
+            }
+            let name = if shared_cache_requested && !name.is_empty() {
+                std::borrow::Cow::Borrowed(name)
+            } else {
+                std::borrow::Cow::Owned(format!("graphql-orm-memory-{}", uuid::Uuid::new_v4()))
+            };
+            // Escape each byte so a decoded name cannot change URI flags.
             let mut encoded = String::new();
             for byte in name.as_bytes() {
                 use std::fmt::Write as _;

@@ -3249,6 +3249,53 @@ async fn sqlite_text_key_review_refuses_raw_memory_pool() -> Result<(), Box<dyn 
 }
 
 #[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn sqlite_text_key_review_refuses_raw_file_lease_with_journal_off()
+-> Result<(), Box<dyn std::error::Error>> {
+    let path = std::env::temp_dir().join(format!(
+        "graphql-orm-no-journal-{}.sqlite",
+        graphql_orm::uuid::Uuid::new_v4()
+    ));
+    let url = format!("sqlite://{}?mode=rwc", path.display());
+    let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect(&url)
+        .await?;
+    let db = Database::<SqliteBackend>::new(pool);
+    sqlx::raw_sql(
+        "CREATE TABLE __graphql_orm_migrations (
+            version TEXT PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            description TEXT NOT NULL
+         );
+         INSERT INTO __graphql_orm_migrations VALUES ('prior', 'prior-time', 'prior plan');",
+    )
+    .execute(db.pool())
+    .await?;
+    let journal: String = sqlx::query_scalar("PRAGMA main.journal_mode = OFF")
+        .fetch_one(db.pool())
+        .await?;
+    assert_eq!(journal, "off");
+    assert_sqlite_text_key_review_refusal(&db, "journal_mode=OFF").await?;
+    assert_eq!(
+        sqlx::query_as::<_, (String, String, String)>(
+            "SELECT version, applied_at, description FROM __graphql_orm_migrations",
+        )
+        .fetch_all(db.pool())
+        .await?,
+        [("prior".into(), "prior-time".into(), "prior plan".into())],
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("PRAGMA main.journal_mode")
+            .fetch_one(db.pool())
+            .await?,
+        "off",
+    );
+    db.pool().close().await;
+    std::fs::remove_file(path)?;
+    Ok(())
+}
+
+#[cfg(feature = "sqlite")]
 async fn assert_sqlite_text_key_review_refusal(
     db: &Database<SqliteBackend>,
     expected: &str,

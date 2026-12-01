@@ -982,6 +982,19 @@ where
             .into());
         }
     }
+    if text_key_plan.is_some() {
+        // The check must use the lease that will rebuild the table. SQLite
+        // cannot roll back an interrupted write with journaling disabled.
+        let journal: String = sqlx::query_scalar("PRAGMA main.journal_mode")
+            .fetch_one(&mut *conn)
+            .await?;
+        if journal.eq_ignore_ascii_case("off") {
+            return Err(sqlx::Error::Protocol(
+                "SQLite primary-key tightening refuses journal_mode=OFF".into(),
+            )
+            .into());
+        }
+    }
     let suspend_foreign_keys = statements.iter().any(|statement| {
         super::migrations::sqlite_unique_rebuild::directive(statement.as_ref()).is_some()
             || statement
@@ -1841,12 +1854,40 @@ mod sqlite_migration_connection_tests {
     }
 
     #[tokio::test]
-    async fn canceled_fk_suspension_does_not_return_disabled_enforcement_to_pool() {
-        let db =
-            crate::db::Database::<super::super::SqliteBackend>::connect_sqlite("sqlite::memory:")
+    async fn canceled_fk_suspension_preserves_owned_memory_and_file_databases() {
+        use crate::{db::Database, graphql::orm::SqliteBackend};
+
+        for url in ["sqlite::memory:", "sqlite:file:?mode=memory&cache=shared"] {
+            let db = Database::<SqliteBackend>::connect_sqlite(url)
                 .await
                 .unwrap();
-        let pool = db.pool();
+            assert_canceled_fk_suspension_preserves_rows(db.pool()).await;
+            db.pool().close().await;
+        }
+
+        let nul_name = Database::<SqliteBackend>::connect_sqlite(
+            "sqlite:file:%00hidden?mode=memory&cache=shared",
+        )
+        .await;
+        assert!(matches!(nul_name, Err(sqlx::Error::Protocol(message)) if message.contains("NUL")));
+
+        let path = std::env::temp_dir().join(format!(
+            "graphql-orm-canceled-rebuild-{}.sqlite",
+            crate::uuid::Uuid::new_v4()
+        ));
+        let url = format!("sqlite://{}?mode=rwc", path.display());
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect(&url)
+            .await
+            .unwrap();
+        let db = Database::<SqliteBackend>::new(pool);
+        assert_canceled_fk_suspension_preserves_rows(db.pool()).await;
+        db.pool().close().await;
+        std::fs::remove_file(path).unwrap();
+    }
+
+    async fn assert_canceled_fk_suspension_preserves_rows(pool: &sqlx::SqlitePool) {
         sqlx::raw_sql(
             "CREATE TABLE parent (id TEXT PRIMARY KEY);
              CREATE TABLE child (parent_id TEXT REFERENCES parent(id) ON DELETE CASCADE);
@@ -1869,6 +1910,10 @@ mod sqlite_migration_connection_tests {
                 .unwrap();
             use sqlx::Connection;
             let mut tx = guard.begin_with("BEGIN IMMEDIATE").await.unwrap();
+            sqlx::query("CREATE TABLE in_flight (value TEXT)")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
             sqlx::query("DELETE FROM parent")
                 .execute(&mut *tx)
                 .await
@@ -1896,6 +1941,21 @@ mod sqlite_migration_connection_tests {
             .unwrap(),
             ("kept".into(), "kept".into()),
         );
-        pool.close().await;
+        assert!(
+            !sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name='in_flight')",
+            )
+            .fetch_one(pool)
+            .await
+            .unwrap()
+        );
+        assert!(
+            sqlx::query("INSERT INTO child VALUES ('missing')")
+                .execute(pool)
+                .await
+                .unwrap_err()
+                .as_database_error()
+                .is_some_and(|error| error.is_foreign_key_violation())
+        );
     }
 }
