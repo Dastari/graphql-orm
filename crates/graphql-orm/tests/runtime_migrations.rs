@@ -2897,13 +2897,19 @@ async fn sqlite_owned_text_primary_key_tightening_preserves_incoming_cascade()
         graphql_orm::uuid::Uuid::new_v4()
     ));
     let url = format!("sqlite://{}?mode=rwc", path.display());
-    let db = Database::<SqliteBackend>::connect_sqlite(&url).await?;
+    let pool = sqlx::sqlite::SqlitePoolOptions::new().connect(&url).await?;
+    let db = Database::<SqliteBackend>::new(pool);
     sqlx::raw_sql(
         "CREATE TABLE parent (\"id\" TEXT PRIMARY KEY, active INTEGER NOT NULL DEFAULT 0);
          CREATE TABLE child (parent_id TEXT NOT NULL REFERENCES parent(id) ON DELETE CASCADE);
          CREATE INDEX original_parent_active ON parent (active DESC);
          INSERT INTO parent (rowid, id) VALUES (42, 'kept');
-         INSERT INTO child VALUES ('kept');",
+         INSERT INTO child VALUES ('kept');
+         CREATE TABLE __graphql_orm_migrations (
+             version TEXT PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+             description TEXT NOT NULL
+         );
+         INSERT INTO __graphql_orm_migrations (version, description) VALUES ('prior', 'prior plan');",
     )
     .execute(db.pool())
     .await?;
@@ -2958,6 +2964,17 @@ async fn sqlite_owned_text_primary_key_tightening_preserves_incoming_cascade()
     assert!(sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name='added_parent_id' AND tbl_name='parent')",
     ).fetch_one(db.pool()).await?);
+    assert_eq!(
+        sqlx::query_as::<_, (String, String)>(
+            "SELECT version, description FROM __graphql_orm_migrations ORDER BY version",
+        )
+        .fetch_all(db.pool())
+        .await?,
+        [
+            ("prior".into(), "prior plan".into()),
+            ("tighten-key".into(), "require a parent key".into()),
+        ],
+    );
     sqlx::query("INSERT INTO independent VALUES ('new', 1)")
         .execute(db.pool())
         .await?;
@@ -3164,5 +3181,134 @@ async fn sqlite_owned_text_primary_key_tightening_refuses_and_rolls_back()
                 .is_err()
         );
     }
+    Ok(())
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn sqlite_text_key_review_refuses_history_conflict_policies()
+-> Result<(), Box<dyn std::error::Error>> {
+    for conflict in ["REPLACE", "IGNORE"] {
+        let db = sqlite().await;
+        sqlx::raw_sql(&format!(
+            "CREATE TABLE __graphql_orm_migrations (
+                version TEXT PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                description TEXT NOT NULL UNIQUE ON CONFLICT {conflict}
+             );
+             INSERT INTO __graphql_orm_migrations VALUES ('prior', 'prior-time', 'require a parent key');"
+        ))
+        .execute(db.pool())
+        .await?;
+        assert_sqlite_text_key_review_refusal(&db, "SQLite live rebuild cannot preserve").await?;
+        assert_eq!(
+            sqlx::query_as::<_, (String, String, String)>(
+                "SELECT version, applied_at, description FROM __graphql_orm_migrations",
+            )
+            .fetch_all(db.pool())
+            .await?,
+            [(
+                "prior".into(),
+                "prior-time".into(),
+                "require a parent key".into()
+            )],
+            "{conflict}",
+        );
+    }
+    Ok(())
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn sqlite_text_key_review_refuses_raw_memory_pool() -> Result<(), Box<dyn std::error::Error>>
+{
+    for url in [
+        "sqlite::memory:",
+        "sqlite:file:raw-text-key-review?mode=memory&cache=shared",
+    ] {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect(url)
+            .await?;
+        let db = Database::<SqliteBackend>::new(pool);
+        sqlx::raw_sql(
+            "CREATE TABLE pragma_database_list (name TEXT, file TEXT);
+             INSERT INTO pragma_database_list VALUES ('main', 'not-a-file');",
+        )
+        .execute(db.pool())
+        .await?;
+        assert_sqlite_text_key_review_refusal(&db, "SQLite memory pool has no ORM-owned keeper")
+            .await?;
+        db.pool().close().await;
+    }
+    let db = sqlite().await;
+    let pool = db.pool();
+    pool.set_connect_options((*pool.connect_options()).clone());
+    assert_sqlite_text_key_review_refusal(&db, "SQLite memory pool has no ORM-owned keeper")
+        .await?;
+    Ok(())
+}
+
+#[cfg(feature = "sqlite")]
+async fn assert_sqlite_text_key_review_refusal(
+    db: &Database<SqliteBackend>,
+    expected: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    sqlx::raw_sql(
+        "CREATE TABLE parent (id TEXT PRIMARY KEY, active INTEGER NOT NULL DEFAULT 0);
+         CREATE TABLE child (parent_id TEXT NOT NULL REFERENCES parent(id) ON DELETE CASCADE);
+         CREATE INDEX original_parent_active ON parent (active DESC);
+         INSERT INTO parent (rowid,id,active) VALUES (42,'kept',7);
+         INSERT INTO child VALUES ('kept');",
+    )
+    .execute(db.pool())
+    .await?;
+    let (target, ownership) = sqlite_text_primary_key_target(db).await?;
+    let catalog = "SELECT name, sql FROM main.sqlite_schema ORDER BY type, name";
+    let before = sqlx::query_as::<_, (String, Option<String>)>(catalog)
+        .fetch_all(db.pool())
+        .await?;
+    let manager = db.schema();
+    let plan = manager
+        .plan_owned_sqlite_text_primary_key_tightening(
+            "tighten-key",
+            "require a parent key",
+            &target,
+            &ownership,
+            PlanOptions::managed_tables_only(),
+            "parent",
+        )
+        .await?;
+    let error = manager
+        .apply_owned_migration(&plan, ApplyOptions::default())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&error, RuntimeMigrationError::Database(source) if source.to_string().contains(expected)),
+        "{error:?}"
+    );
+    assert_eq!(
+        sqlx::query_as::<_, (String, Option<String>)>(catalog)
+            .fetch_all(db.pool())
+            .await?,
+        before
+    );
+    assert_eq!(
+        sqlx::query_as::<_, (i64, String, i64)>("SELECT rowid,id,active FROM parent")
+            .fetch_all(db.pool())
+            .await?,
+        [(42, "kept".into(), 7)],
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT parent_id FROM child")
+            .fetch_all(db.pool())
+            .await?,
+        ["kept"]
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("PRAGMA foreign_keys")
+            .fetch_one(db.pool())
+            .await?,
+        1
+    );
     Ok(())
 }

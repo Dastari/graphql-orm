@@ -35,6 +35,9 @@ keys, including `ON DELETE CASCADE`, and verifies the result before committing.
 Dependent views, temporary schema objects, unsupported table or history
 definitions, and other structural changes cause refusal. Replan against the
 same target and version at startup. Correct any null IDs before retrying.
+For in-memory databases, use `Database::connect_sqlite` or
+`Database::connect_sqlite_with_options` so an ORM-owned keeper preserves the
+database if migration cancellation discards the leased connection.
 
 ## 0.254.0: Upsert conflict target diagnostics
 

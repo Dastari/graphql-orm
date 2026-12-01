@@ -151,6 +151,9 @@ pub struct Database<B: OrmBackend = DefaultBackend> {
     /// Assigned at construction and by `Clone`; never copied.
     identity: HandleIdentity,
     pool: B::Pool,
+    // Identity of the connection options backed by the ORM's memory keeper.
+    #[cfg(feature = "sqlite")]
+    sqlite_keeper_options: Option<Arc<sqlx::sqlite::SqliteConnectOptions>>,
     mutation_hook: Option<Arc<dyn Any + Send + Sync>>,
     entity_policy: Option<Arc<dyn crate::graphql::orm::EntityPolicy<B>>>,
     field_policy: Option<Arc<dyn crate::graphql::orm::FieldPolicy<B>>>,
@@ -193,6 +196,8 @@ impl<B: OrmBackend> Clone for Database<B> {
         Self {
             identity: HandleIdentity::fresh(),
             pool: self.pool.clone(),
+            #[cfg(feature = "sqlite")]
+            sqlite_keeper_options: self.sqlite_keeper_options.clone(),
             mutation_hook: self.mutation_hook.clone(),
             entity_policy: self.entity_policy.clone(),
             field_policy: self.field_policy.clone(),
@@ -278,6 +283,8 @@ impl<B: OrmBackend> Database<B> {
     fn base(pool: B::Pool, schema_policy: SchemaPolicy) -> Self {
         Self {
             pool,
+            #[cfg(feature = "sqlite")]
+            sqlite_keeper_options: None,
             mutation_hook: None,
             entity_policy: None,
             field_policy: None,
@@ -319,6 +326,8 @@ impl<B: OrmBackend> Database<B> {
         let hook: Arc<dyn crate::graphql::orm::MutationHook<B>> = Arc::new(hook);
         Self {
             pool,
+            #[cfg(feature = "sqlite")]
+            sqlite_keeper_options: None,
             mutation_hook: Some(Arc::new(hook)),
             entity_policy: None,
             field_policy: None,
@@ -357,6 +366,8 @@ impl<B: OrmBackend> Database<B> {
     {
         Self {
             pool,
+            #[cfg(feature = "sqlite")]
+            sqlite_keeper_options: None,
             mutation_hook: None,
             entity_policy: Some(Arc::new(policy)),
             field_policy: None,
@@ -395,6 +406,8 @@ impl<B: OrmBackend> Database<B> {
     {
         Self {
             pool,
+            #[cfg(feature = "sqlite")]
+            sqlite_keeper_options: None,
             mutation_hook: None,
             entity_policy: None,
             field_policy: Some(Arc::new(policy)),
@@ -433,6 +446,8 @@ impl<B: OrmBackend> Database<B> {
     {
         Self {
             pool,
+            #[cfg(feature = "sqlite")]
+            sqlite_keeper_options: None,
             mutation_hook: None,
             entity_policy: None,
             field_policy: None,
@@ -474,6 +489,8 @@ impl<B: OrmBackend> Database<B> {
         let transform: Arc<dyn crate::graphql::orm::WriteInputTransform<B>> = Arc::new(transform);
         Self {
             pool,
+            #[cfg(feature = "sqlite")]
+            sqlite_keeper_options: None,
             mutation_hook: None,
             entity_policy: None,
             field_policy: None,
@@ -522,6 +539,8 @@ impl<B: OrmBackend> Database<B> {
         let mutation_hook: Arc<dyn crate::graphql::orm::MutationHook<B>> = Arc::new(mutation_hook);
         Self {
             pool,
+            #[cfg(feature = "sqlite")]
+            sqlite_keeper_options: None,
             mutation_hook: Some(Arc::new(mutation_hook)),
             entity_policy: Some(Arc::new(entity_policy)),
             field_policy: Some(Arc::new(field_policy)),
@@ -2569,7 +2588,14 @@ impl Database<crate::graphql::orm::SqliteBackend> {
                 });
         }
         let pool = pool_options.connect_with(connect_options).await?;
-        Ok(Self::new(pool))
+        let keeper_options = in_memory.then(|| pool.connect_options());
+        let mut database = Self::new(pool);
+        database.sqlite_keeper_options = keeper_options;
+        Ok(database)
+    }
+
+    pub(crate) fn sqlite_keeper_options(&self) -> Option<&Arc<sqlx::sqlite::SqliteConnectOptions>> {
+        self.sqlite_keeper_options.as_ref()
     }
 
     pub fn builder(

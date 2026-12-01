@@ -1252,6 +1252,18 @@ pub trait RuntimeMigrationBackend: OrmBackend {
         let _ = (pool, plan, options);
         Err(rejection(RuntimeMigrationDiagnosticCode::UnsupportedBackend).into())
     }
+    /// Apply with access to guarantees provided by the database constructor.
+    #[doc(hidden)]
+    async fn apply_owned_from_database(
+        database: &crate::db::Database<Self>,
+        plan: &OwnedPlannedMigration,
+        options: &ApplyOptions,
+    ) -> Result<AppliedMigrationReport, RuntimeMigrationError>
+    where
+        Self: Sized,
+    {
+        Self::apply_owned(database.pool(), plan, options).await
+    }
 }
 #[cfg(feature = "mssql")]
 impl RuntimeMigrationBackend for super::MssqlBackend {}
@@ -1310,7 +1322,20 @@ impl RuntimeMigrationBackend for super::SqliteBackend {
         plan: &OwnedPlannedMigration,
         options: &ApplyOptions,
     ) -> Result<AppliedMigrationReport, RuntimeMigrationError> {
-        super::execution::apply_owned_sqlite_migration(pool, plan, options).await
+        super::execution::apply_owned_sqlite_migration(pool, plan, options, None).await
+    }
+    async fn apply_owned_from_database(
+        database: &crate::db::Database<Self>,
+        plan: &OwnedPlannedMigration,
+        options: &ApplyOptions,
+    ) -> Result<AppliedMigrationReport, RuntimeMigrationError> {
+        super::execution::apply_owned_sqlite_migration(
+            database.pool(),
+            plan,
+            options,
+            database.sqlite_keeper_options(),
+        )
+        .await
     }
 }
 #[cfg(feature = "postgres")]
@@ -1721,7 +1746,7 @@ impl<'db, B: RuntimeMigrationBackend> SchemaManager<'db, B> {
         {
             return Err(search_helper_conflict(conflict));
         }
-        B::apply_owned(self.database.pool(), plan, &options).await
+        B::apply_owned_from_database(self.database, plan, &options).await
     }
     /// Refuse, before any DDL is planned, a runtime search declaration whose
     /// PostgreSQL text search configuration does not exist.
