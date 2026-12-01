@@ -10,6 +10,10 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.177.0 lists the usage and ORM usage reexports explicitly and preserves
+the existing import paths. See the
+[migration guide](MIGRATION.md#01760-to-01770-usage-exports).
+
 AI 0.176.0 synchronizes the durable epoch-rotation parity test with the competing
 lease request. See the [migration guide](MIGRATION.md#01750-to-01760-durable-epoch-rotation-test).
 

@@ -10,6 +10,12 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.177.0
+
+- List usage and ORM usage reexports explicitly at the crate root and move
+  four SQLite usage tests to `tests/orm_usage/unit.rs` (#506).
+  [Migration](MIGRATION.md#01760-to-01770-usage-exports)
+
 ## Unreleased - 0.176.0
 
 - Synchronize the durable epoch-rotation parity test with a notification when
