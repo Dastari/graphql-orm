@@ -1096,6 +1096,37 @@ impl OwnedPlannedMigration {
             .flatten()
     }
     #[cfg(feature = "sqlite")]
+    pub(super) fn sqlite_text_primary_key_table(&self) -> Option<String> {
+        self.statements
+            .iter()
+            .filter_map(|sql| super::migrations::sqlite_unique_rebuild::directive(sql))
+            .filter_map(Result::ok)
+            .find(|directive| directive.tighten_text_primary_key)
+            .map(|directive| directive.table)
+    }
+    #[cfg(feature = "sqlite")]
+    pub(super) fn check_sqlite_text_primary_key_target(
+        &self,
+        current: &OwnedSchemaModel,
+    ) -> Result<(), RuntimeMigrationError> {
+        let scoped = scoped_current(
+            current,
+            &self.ownership,
+            PlanOptions::managed_tables_only(),
+            &self.target,
+        );
+        let remaining = super::migrations::diff_schema_views_with(
+            DatabaseBackend::Sqlite,
+            &scoped.borrowed(),
+            &self.target.borrowed(),
+            self.equivalence,
+        );
+        if !remaining.is_empty() {
+            return Err(rejection(RuntimeMigrationDiagnosticCode::InvalidPhysicalContract).into());
+        }
+        Ok(())
+    }
+    #[cfg(feature = "sqlite")]
     pub(super) fn rebuilt_sqlite_tables(&self) -> impl Iterator<Item = &str> {
         self.ownership.tables().filter(|table| {
             let temporary = format!("__graphql_orm_{table}_new");
@@ -1162,7 +1193,9 @@ impl OwnedPlannedMigration {
             &self.ownership,
             self.equivalence,
             #[cfg(feature = "sqlite")]
-            self.sqlite_column_drop().map(|(table, _)| table),
+            self.sqlite_column_drop()
+                .map(|(table, _)| table)
+                .or(self.sqlite_text_primary_key_table().as_deref()),
             #[cfg(not(feature = "sqlite"))]
             None,
         )
@@ -1218,6 +1251,18 @@ pub trait RuntimeMigrationBackend: OrmBackend {
     ) -> Result<AppliedMigrationReport, RuntimeMigrationError> {
         let _ = (pool, plan, options);
         Err(rejection(RuntimeMigrationDiagnosticCode::UnsupportedBackend).into())
+    }
+    /// Apply with access to guarantees provided by the database constructor.
+    #[doc(hidden)]
+    async fn apply_owned_from_database(
+        database: &crate::db::Database<Self>,
+        plan: &OwnedPlannedMigration,
+        options: &ApplyOptions,
+    ) -> Result<AppliedMigrationReport, RuntimeMigrationError>
+    where
+        Self: Sized,
+    {
+        Self::apply_owned(database.pool(), plan, options).await
     }
 }
 #[cfg(feature = "mssql")]
@@ -1277,7 +1322,20 @@ impl RuntimeMigrationBackend for super::SqliteBackend {
         plan: &OwnedPlannedMigration,
         options: &ApplyOptions,
     ) -> Result<AppliedMigrationReport, RuntimeMigrationError> {
-        super::execution::apply_owned_sqlite_migration(pool, plan, options).await
+        super::execution::apply_owned_sqlite_migration(pool, plan, options, None).await
+    }
+    async fn apply_owned_from_database(
+        database: &crate::db::Database<Self>,
+        plan: &OwnedPlannedMigration,
+        options: &ApplyOptions,
+    ) -> Result<AppliedMigrationReport, RuntimeMigrationError> {
+        super::execution::apply_owned_sqlite_migration(
+            database.pool(),
+            plan,
+            options,
+            database.sqlite_keeper_options(),
+        )
+        .await
     }
 }
 #[cfg(feature = "postgres")]
@@ -1325,6 +1383,106 @@ impl RuntimeMigrationBackend for super::PostgresBackend {
     }
 }
 
+#[cfg(feature = "sqlite")]
+impl SchemaManager<'_, super::SqliteBackend> {
+    /// Plan an owned migration that explicitly opts one SQLite table into
+    /// tightening its single inline `TEXT PRIMARY KEY` to `NOT NULL`.
+    ///
+    /// The same table may also remove defaults from ordinary non-null columns.
+    /// The plan may include ordinary index creation and independent new tables.
+    /// Apply via [`Self::apply_owned_migration`] under managed schema policy.
+    /// Application verifies the live DDL and rejects existing null keys.
+    /// Replan against the same target and version on restart.
+    ///
+    /// Application checks the acquired connection's main journal mode before
+    /// suspending foreign keys and refuses `OFF`. The host must prevent every
+    /// connection and pool hook from changing journal mode for the same
+    /// database throughout application and cleanup, including after cancellation.
+    pub async fn plan_owned_sqlite_text_primary_key_tightening(
+        &self,
+        version: impl Into<String>,
+        description: impl Into<String>,
+        target: &OwnedSchemaModel,
+        ownership: &ManagedTableSet,
+        options: PlanOptions,
+        table: &str,
+    ) -> Result<OwnedPlannedMigration, RuntimeMigrationError> {
+        self.plan_owned_migration_inner(
+            version.into(),
+            description.into(),
+            target,
+            ownership,
+            options,
+            Some(table),
+        )
+        .await
+    }
+}
+
+// The only covered non-additive edits are the one nullable TEXT key and
+// removing defaults from ordinary non-null columns on its table.
+fn sqlite_text_primary_key_tightening(
+    steps: &[OwnedMigrationStep],
+    table: &str,
+) -> Result<bool, RuntimeMigrationDiagnostics> {
+    if steps.is_empty() {
+        return Ok(false);
+    }
+    let mut found_key = false;
+    for step in steps {
+        match step {
+            OwnedMigrationStep::AlterColumn {
+                table_name,
+                before,
+                after,
+            } if table_name == table => {
+                let mut expected = before.clone();
+                if before.is_primary_key
+                    && before.nullable
+                    && before.sql_type.eq_ignore_ascii_case("TEXT")
+                    && before.default.is_none()
+                    && !found_key
+                {
+                    expected.nullable = false;
+                    found_key = true;
+                } else if !before.is_primary_key
+                    && !before.is_unique
+                    && !before.nullable
+                    && before.default.is_some()
+                {
+                    expected.default = None;
+                } else {
+                    return Err(rejection(
+                        RuntimeMigrationDiagnosticCode::InvalidPhysicalContract,
+                    ));
+                }
+                if expected != *after {
+                    return Err(rejection(
+                        RuntimeMigrationDiagnosticCode::InvalidPhysicalContract,
+                    ));
+                }
+            }
+            OwnedMigrationStep::CreateTable(new)
+                if new.foreign_keys.is_empty()
+                    && new.search_indexes.is_empty()
+                    && !new.append_only => {}
+            OwnedMigrationStep::CreateIndex { index, .. }
+                if !index.is_unique && !index.is_spatial && index.predicate.is_none() => {}
+            _ => {
+                return Err(rejection(
+                    RuntimeMigrationDiagnosticCode::InvalidPhysicalContract,
+                ));
+            }
+        }
+    }
+    if !found_key {
+        return Err(rejection(
+            RuntimeMigrationDiagnosticCode::InvalidPhysicalContract,
+        ));
+    }
+    Ok(true)
+}
+
 impl<'db, B: RuntimeMigrationBackend> SchemaManager<'db, B> {
     /// Read-only live validation within explicit table ownership.
     pub async fn validate_owned_schema(
@@ -1367,6 +1525,26 @@ impl<'db, B: RuntimeMigrationBackend> SchemaManager<'db, B> {
         ownership: &ManagedTableSet,
         options: PlanOptions,
     ) -> Result<OwnedPlannedMigration, RuntimeMigrationError> {
+        self.plan_owned_migration_inner(
+            version.into(),
+            description.into(),
+            target,
+            ownership,
+            options,
+            None,
+        )
+        .await
+    }
+
+    async fn plan_owned_migration_inner(
+        &self,
+        version: String,
+        description: String,
+        target: &OwnedSchemaModel,
+        ownership: &ManagedTableSet,
+        options: PlanOptions,
+        sqlite_text_key_table: Option<&str>,
+    ) -> Result<OwnedPlannedMigration, RuntimeMigrationError> {
         supported::<B>()?;
         if !self.policy().allows_planning() {
             return Err(rejection(RuntimeMigrationDiagnosticCode::PolicyDenied).into());
@@ -1383,8 +1561,6 @@ impl<'db, B: RuntimeMigrationBackend> SchemaManager<'db, B> {
         target
             .validate_physical_contract()
             .map_err(|_| rejection(RuntimeMigrationDiagnosticCode::InvalidPhysicalContract))?;
-        let version = version.into();
-        let description = description.into();
         if version.trim().is_empty() || version.len() > 256 || description.len() > 4096 {
             return Err(rejection(RuntimeMigrationDiagnosticCode::LimitExceeded).into());
         }
@@ -1409,6 +1585,14 @@ impl<'db, B: RuntimeMigrationBackend> SchemaManager<'db, B> {
             &target.borrowed(),
             DefaultEquivalence::TypedLiteralsV1,
         );
+        let sqlite_text_key_table = if let Some(table) = sqlite_text_key_table {
+            if !ownership.contains(table) {
+                return Err(rejection(RuntimeMigrationDiagnosticCode::OwnershipMismatch).into());
+            }
+            sqlite_text_primary_key_tightening(&physical.steps, table)?.then_some(table)
+        } else {
+            None
+        };
         let column_drop = isolated_sqlite_drop(B::DIALECT, &physical.steps);
         if column_drop.is_none() {
             dependencies?;
@@ -1419,7 +1603,9 @@ impl<'db, B: RuntimeMigrationBackend> SchemaManager<'db, B> {
             target,
             ownership,
             DefaultEquivalence::TypedLiteralsV1,
-            column_drop.map(|(table, _)| table),
+            column_drop
+                .map(|(table, _)| table)
+                .or(sqlite_text_key_table),
         )?;
         if let Some((table, column)) = column_drop {
             let sqlite = DatabaseBackend::Sqlite;
@@ -1428,6 +1614,27 @@ impl<'db, B: RuntimeMigrationBackend> SchemaManager<'db, B> {
                 sqlite.delimit_raw_identifier(table),
                 sqlite.delimit_raw_identifier(column),
             )];
+        }
+        if sqlite_text_key_table.is_some() {
+            use super::migrations::{
+                SQLITE_TABLE_REBUILD_PREFIX, SQLITE_TEXT_PRIMARY_KEY_REBUILD_PREFIX,
+            };
+            let mut rebuilds = physical.statements.iter_mut().filter_map(|sql| {
+                let payload = sql.strip_prefix(SQLITE_TABLE_REBUILD_PREFIX)?;
+                let directive = format!("{SQLITE_TEXT_PRIMARY_KEY_REBUILD_PREFIX}{payload}");
+                Some((sql, directive))
+            });
+            let Some((statement, directive)) = rebuilds.next() else {
+                return Err(
+                    rejection(RuntimeMigrationDiagnosticCode::InvalidPhysicalContract).into(),
+                );
+            };
+            if rebuilds.next().is_some() {
+                return Err(
+                    rejection(RuntimeMigrationDiagnosticCode::InvalidPhysicalContract).into(),
+                );
+            }
+            *statement = directive;
         }
         if B::DIALECT == DatabaseBackend::Postgres {
             let steps = physical.steps.iter().map(StepRef::from).collect::<Vec<_>>();
@@ -1544,7 +1751,7 @@ impl<'db, B: RuntimeMigrationBackend> SchemaManager<'db, B> {
         {
             return Err(search_helper_conflict(conflict));
         }
-        B::apply_owned(self.database.pool(), plan, &options).await
+        B::apply_owned_from_database(self.database, plan, &options).await
     }
     /// Refuse, before any DDL is planned, a runtime search declaration whose
     /// PostgreSQL text search configuration does not exist.
@@ -1770,7 +1977,7 @@ fn validate_owned_effects(
     target: &OwnedSchemaModel,
     ownership: &ManagedTableSet,
     equivalence: DefaultEquivalence,
-    isolated_sqlite_drop_table: Option<&str>,
+    verified_sqlite_rebuild_table: Option<&str>,
 ) -> Result<(), RuntimeMigrationDiagnostics> {
     if target
         .tables
@@ -1826,7 +2033,7 @@ fn validate_owned_effects(
         if !ownership.contains(&table.table_name) {
             for foreign_key in &table.foreign_keys {
                 if ownership.contains(&foreign_key.target_table)
-                    && isolated_sqlite_drop_table != Some(foreign_key.target_table.as_str())
+                    && verified_sqlite_rebuild_table != Some(foreign_key.target_table.as_str())
                 {
                     let unchanged = current
                         .tables

@@ -4026,6 +4026,9 @@ fn attach_search_indexes(tables: &mut [OwnedTableModel], search_indexes: Vec<Sea
 // expands this directive from sqlite_master in the migration transaction.
 pub(super) const SQLITE_UNIQUE_REBUILD_PREFIX: &str =
     "SELECT graphql_orm_rebuild_composite_unique('";
+pub(super) const SQLITE_TABLE_REBUILD_PREFIX: &str = "SELECT graphql_orm_rebuild_table('";
+pub(super) const SQLITE_TEXT_PRIMARY_KEY_REBUILD_PREFIX: &str =
+    "SELECT graphql_orm_tighten_text_primary_key('";
 
 fn sqlite_unique_rebuild_directive(
     table: &str,
@@ -4068,7 +4071,7 @@ fn render_sqlite_table_rebuild_statements(
     let json = serde_json::to_string(&(target_table.table_name, before, after))
         .expect("string tuple is serializable");
     vec![format!(
-        "SELECT graphql_orm_rebuild_table('{}')",
+        "{SQLITE_TABLE_REBUILD_PREFIX}{}')",
         json.replace('\'', "''")
     )]
 }

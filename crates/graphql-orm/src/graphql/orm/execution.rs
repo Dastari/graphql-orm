@@ -925,6 +925,12 @@ impl Drop for SqliteMigrationConnection {
 }
 
 #[cfg(feature = "sqlite")]
+struct OwnedSqliteApplication<'a> {
+    plan: &'a OwnedPlannedMigration,
+    keeper_options: Option<&'a std::sync::Arc<sqlx::sqlite::SqliteConnectOptions>>,
+}
+
+#[cfg(feature = "sqlite")]
 async fn apply_sqlite_migration_statements_transactionally<S>(
     pool: &sqlx::SqlitePool,
     version: &str,
@@ -932,7 +938,7 @@ async fn apply_sqlite_migration_statements_transactionally<S>(
     statements: &[S],
     metadata: Option<&MigrationApplicationMetadata>,
     record_history: bool,
-    owned: Option<&OwnedPlannedMigration>,
+    owned: Option<OwnedSqliteApplication<'_>>,
 ) -> Result<Option<super::AppliedMigrationReport>, RuntimeMigrationError>
 where
     S: AsRef<str>,
@@ -946,10 +952,49 @@ where
     let live_unique = statements
         .iter()
         .any(|sql| super::migrations::sqlite_unique_rebuild::directive(sql.as_ref()).is_some());
+    let keeper_options = owned
+        .as_ref()
+        .and_then(|application| application.keeper_options);
+    let owned = owned.map(|application| application.plan);
+    let text_key_plan = owned.filter(|plan| plan.sqlite_text_primary_key_table().is_some());
     let mut conn = SqliteMigrationConnection {
         connection: pool.acquire().await?,
         close_if_unrestored: false,
     };
+    // A caller can replace a pool's connection options. Prove keeper
+    // coverage after acquiring the lease, using the original options identity.
+    if text_key_plan.is_some()
+        && !keeper_options
+            .is_some_and(|options| std::sync::Arc::ptr_eq(options, &pool.connect_options()))
+    {
+        // SQLite reports an empty filename for memory and temporary databases.
+        // Discarding their last connection after cancellation would erase them.
+        let databases: Vec<(i64, String, String)> = sqlx::query_as("PRAGMA database_list")
+            .fetch_all(&mut *conn)
+            .await?;
+        if !databases
+            .iter()
+            .any(|(_, name, file)| name == "main" && !file.is_empty())
+        {
+            return Err(sqlx::Error::Protocol(
+                "SQLite memory pool has no ORM-owned keeper for primary-key tightening".into(),
+            )
+            .into());
+        }
+    }
+    if text_key_plan.is_some() {
+        // Check the rebuild lease before FK suspension. The host must fence
+        // journal-mode changes by other connections through migration cleanup.
+        let journal: String = sqlx::query_scalar("PRAGMA main.journal_mode")
+            .fetch_one(&mut *conn)
+            .await?;
+        if journal.eq_ignore_ascii_case("off") {
+            return Err(sqlx::Error::Protocol(
+                "SQLite primary-key tightening refuses journal_mode=OFF".into(),
+            )
+            .into());
+        }
+    }
     let suspend_foreign_keys = statements.iter().any(|statement| {
         super::migrations::sqlite_unique_rebuild::directive(statement.as_ref()).is_some()
             || statement
@@ -1002,6 +1047,37 @@ where
             None
         };
 
+        if text_key_plan.is_some() {
+            use super::migrations::sqlite_unique_rebuild::{other_schema_objects, unsupported};
+            // History is written with FK enforcement suspended. Refuse
+            // shadow objects and history objects an upgrade could affect.
+            let unsafe_history: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM temp.sqlite_schema)
+                     OR EXISTS(SELECT 1 FROM main.sqlite_schema
+                               WHERE tbl_name=?1 COLLATE NOCASE
+                                 AND type='trigger')
+                     OR EXISTS(SELECT 1 FROM main.sqlite_schema
+                               WHERE name=?1 COLLATE NOCASE AND (name<>?1 OR type<>'table'))
+                     OR EXISTS(
+                         SELECT 1 FROM main.sqlite_schema AS history
+                         WHERE history.name=?1 AND history.type='table'
+                           AND (SELECT count(*) = 1 AND min(origin) = 'pk'
+                                FROM pragma_index_list(history.name, 'main')) IS NOT TRUE
+                     )",
+            )
+            .bind(MIGRATION_HISTORY_TABLE)
+            .fetch_one(&mut *tx)
+            .await?;
+            if unsafe_history {
+                return Err(unsupported().into());
+            }
+            let catalog = other_schema_objects(&mut tx, MIGRATION_HISTORY_TABLE).await?;
+            ensure_sqlite_migration_history(&mut tx).await?;
+            if other_schema_objects(&mut tx, MIGRATION_HISTORY_TABLE).await? != catalog {
+                return Err(unsupported().into());
+            }
+        }
+
         if let Some(plan) = owned {
             let recorded: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {MIGRATION_HISTORY_TABLE} WHERE version = ?"))
                 .bind(version).fetch_one(&mut *tx).await?;
@@ -1018,7 +1094,7 @@ where
         }
 
         let mut unique_rebuilds =
-            super::migrations::sqlite_unique_rebuild::prepare_all(&mut tx, statements).await?;
+            super::migrations::sqlite_unique_rebuild::prepare_all(&mut tx, statements, owned.is_some()).await?;
 
         // A legacy rebuild must retain host triggers as well as modeled indexes.
         // Owned plans continue to reject unmodeled triggers before this point.
@@ -1075,6 +1151,9 @@ where
             }
         }
 
+        if text_key_plan.is_some() && record_history {
+            insert_sqlite_history_row(&mut tx, version, description, metadata, true).await?;
+        }
         if suspend_foreign_keys {
             let violations: Vec<sqlx::sqlite::SqliteRow> = sqlx::query("PRAGMA foreign_key_check")
                 .fetch_all(&mut *tx)
@@ -1086,8 +1165,12 @@ where
             }
         }
 
-        if record_history {
-            insert_sqlite_history_row(&mut tx, version, description, metadata).await?;
+        if let Some(plan) = text_key_plan {
+            let current = super::migrations::introspect_owned_sqlite_connection(&mut tx).await?;
+            plan.check_sqlite_text_primary_key_target(&current)?;
+        }
+        if text_key_plan.is_none() && record_history {
+            insert_sqlite_history_row(&mut tx, version, description, metadata, false).await?;
         }
 
         Ok::<_, RuntimeMigrationError>(None)
@@ -1147,10 +1230,11 @@ pub(super) async fn apply_owned_sqlite_migration(
     pool: &sqlx::SqlitePool,
     plan: &OwnedPlannedMigration,
     options: &super::ApplyOptions,
+    keeper_options: Option<&std::sync::Arc<sqlx::sqlite::SqliteConnectOptions>>,
 ) -> Result<super::AppliedMigrationReport, RuntimeMigrationError> {
     let current = super::migrations::introspect_owned_sqlite_schema(pool).await?;
     plan.check_baseline(&current)?;
-    if plan.sqlite_column_drop().is_none() {
+    if plan.sqlite_column_drop().is_none() && plan.sqlite_text_primary_key_table().is_none() {
         super::migrations::sqlite_unique_rebuild::preflight(pool, plan.statements()).await?;
         ensure_sqlite_migration_history_table(pool).await?;
     }
@@ -1162,7 +1246,10 @@ pub(super) async fn apply_owned_sqlite_migration(
         plan.statements(),
         Some(&metadata),
         options.record_history,
-        Some(plan),
+        Some(OwnedSqliteApplication {
+            plan,
+            keeper_options,
+        }),
     )
     .await?
     {
@@ -1213,9 +1300,11 @@ async fn insert_sqlite_history_row(
     version: &str,
     description: &str,
     metadata: Option<&MigrationApplicationMetadata>,
+    scoped: bool,
 ) -> crate::Result<()> {
-    sqlx::query(&format!(
-        "INSERT INTO {} (
+    let conflict = if scoped { " OR ABORT" } else { "" };
+    let result = sqlx::query(&format!(
+        "INSERT{conflict} INTO {} (
             version, description, backend, graphql_orm_version, source_schema_hash,
             target_schema_hash, plan_hash, policy
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -1231,6 +1320,11 @@ async fn insert_sqlite_history_row(
     .bind(metadata.map(|metadata| metadata.policy.as_str()))
     .execute(&mut **tx)
     .await?;
+    if scoped && result.rows_affected() != 1 {
+        return Err(invalid_migration_history(
+            "expected exactly one inserted row",
+        ));
+    }
     Ok(())
 }
 
@@ -1719,12 +1813,90 @@ mod sqlite_migration_connection_tests {
     use super::SqliteMigrationConnection;
 
     #[tokio::test]
-    async fn canceled_fk_suspension_does_not_return_disabled_enforcement_to_pool() {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
+    async fn scoped_history_insert_aborts_conflicts_instead_of_replacing_or_ignoring() {
+        for policy in ["REPLACE", "IGNORE"] {
+            let pool = sqlx::sqlite::SqlitePoolOptions::new()
+                .max_connections(1)
+                .connect("sqlite::memory:")
+                .await
+                .unwrap();
+            sqlx::raw_sql(&format!(
+                "CREATE TABLE __graphql_orm_migrations (
+                    version TEXT PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    description TEXT NOT NULL UNIQUE ON CONFLICT {policy}
+                 );
+                 INSERT INTO __graphql_orm_migrations (version, description) VALUES ('prior', 'same');"
+            ))
+            .execute(&pool)
             .await
             .unwrap();
+            let mut tx = pool.begin().await.unwrap();
+            super::ensure_sqlite_migration_history(&mut tx)
+                .await
+                .unwrap();
+            let error = super::insert_sqlite_history_row(&mut tx, "new", "same", None, true)
+                .await
+                .unwrap_err();
+            assert!(
+                error
+                    .as_database_error()
+                    .is_some_and(|error| error.is_unique_violation()),
+                "{policy}: {error}"
+            );
+            let versions: Vec<String> =
+                sqlx::query_scalar("SELECT version FROM __graphql_orm_migrations")
+                    .fetch_all(&mut *tx)
+                    .await
+                    .unwrap();
+            assert_eq!(versions, ["prior"], "{policy}");
+            tx.rollback().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn canceled_fk_suspension_preserves_owned_memory_and_file_databases() {
+        use crate::{db::Database, graphql::orm::SqliteBackend};
+
+        for url in ["sqlite::memory:", "sqlite:file:?mode=memory&cache=shared"] {
+            let db = Database::<SqliteBackend>::connect_sqlite(url)
+                .await
+                .unwrap();
+            assert_canceled_fk_suspension_preserves_rows(db.pool()).await;
+            db.pool().close().await;
+        }
+
+        let nul_name = Database::<SqliteBackend>::connect_sqlite(
+            "sqlite:file:%00hidden?mode=memory&cache=shared",
+        )
+        .await;
+        assert!(matches!(nul_name, Err(sqlx::Error::Protocol(message)) if message.contains("NUL")));
+
+        let path = std::env::temp_dir().join(format!(
+            "graphql-orm-canceled-rebuild-{}.sqlite",
+            crate::uuid::Uuid::new_v4()
+        ));
+        let url = format!("sqlite://{}?mode=rwc", path.display());
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect(&url)
+            .await
+            .unwrap();
+        let db = Database::<SqliteBackend>::new(pool);
+        assert_canceled_fk_suspension_preserves_rows(db.pool()).await;
+        db.pool().close().await;
+        std::fs::remove_file(path).unwrap();
+    }
+
+    async fn assert_canceled_fk_suspension_preserves_rows(pool: &sqlx::SqlitePool) {
+        sqlx::raw_sql(
+            "CREATE TABLE parent (id TEXT PRIMARY KEY);
+             CREATE TABLE child (parent_id TEXT REFERENCES parent(id) ON DELETE CASCADE);
+             INSERT INTO parent VALUES ('kept');
+             INSERT INTO child VALUES ('kept');",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
         let (staged_tx, staged_rx) = tokio::sync::oneshot::channel();
         let task_pool = pool.clone();
         let task = tokio::spawn(async move {
@@ -1736,6 +1908,16 @@ mod sqlite_migration_connection_tests {
                 .execute(&mut *guard)
                 .await
                 .unwrap();
+            use sqlx::Connection;
+            let mut tx = guard.begin_with("BEGIN IMMEDIATE").await.unwrap();
+            sqlx::query("CREATE TABLE in_flight (value TEXT)")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            sqlx::query("DELETE FROM parent")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
             staged_tx.send(()).unwrap();
             std::future::pending::<()>().await;
         });
@@ -1743,13 +1925,37 @@ mod sqlite_migration_connection_tests {
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
         let enabled: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
-            .fetch_one(&pool)
+            .fetch_one(pool)
             .await
             .unwrap();
         assert_eq!(
             enabled, 1,
             "canceled suspended connections must be discarded"
         );
-        pool.close().await;
+        assert_eq!(
+            sqlx::query_as::<_, (String, String)>(
+                "SELECT parent.id, child.parent_id FROM parent JOIN child ON child.parent_id=parent.id",
+            )
+            .fetch_one(pool)
+            .await
+            .unwrap(),
+            ("kept".into(), "kept".into()),
+        );
+        assert!(
+            !sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE name='in_flight')",
+            )
+            .fetch_one(pool)
+            .await
+            .unwrap()
+        );
+        assert!(
+            sqlx::query("INSERT INTO child VALUES ('missing')")
+                .execute(pool)
+                .await
+                .unwrap_err()
+                .as_database_error()
+                .is_some_and(|error| error.is_foreign_key_violation())
+        );
     }
 }

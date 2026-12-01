@@ -70,7 +70,11 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.258.0**; **`graphql-orm-macros` 0.258.0**; `graphql-orm-operation-catalog` 0.19.0; `graphql-orm-storage` 0.21.0; `graphql-orm-backup` 0.33.0; `graphql-orm-ai-tool-profiles` 0.33.0; **`graphql-orm-ai` 0.177.0**; `graphql-orm-router-protocol` 0.4.0; `graphql-orm-router` 0.23.0.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.259.0**; **`graphql-orm-macros` 0.259.0**; `graphql-orm-operation-catalog` 0.19.0; `graphql-orm-storage` 0.21.0; `graphql-orm-backup` 0.33.0; `graphql-orm-ai-tool-profiles` 0.33.0; **`graphql-orm-ai` 0.177.0**; `graphql-orm-router-protocol` 0.4.0; `graphql-orm-router` 0.23.0.
+
+- **No action** — ORM/macros 0.259.0 adds opt-in SQLite text-primary-key
+  tightening for owned migrations (#1000).
+  [Migration](../../MIGRATION.md#02590-opt-in-sqlite-text-primary-key-tightening)
 
 - **No action** — AI 0.177.0 lists the usage exports explicitly and moves the
   SQLite ORM usage tests while preserving their selectors (#506).

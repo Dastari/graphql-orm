@@ -10,6 +10,34 @@ supersedes: []
 
 # Migration Guide
 
+## 0.259.0: Opt-in SQLite text primary key tightening
+
+**No action.** Upgrade ORM and macros together. To migrate an owned SQLite
+rowid table from a single inline `TEXT PRIMARY KEY` to `TEXT NOT NULL PRIMARY KEY`,
+plan with `SchemaManager::plan_owned_sqlite_text_primary_key_tightening` and name
+the table in your managed set. Apply the plan with `apply_owned_migration` under
+`SchemaPolicy::Managed`. The plan can also remove defaults from ordinary
+non-null columns on that table and include ordinary indexes and independent
+new tables.
+
+Application checks the live DDL and rejects null keys before copying any rows.
+The rebuild preserves rowids, original index definitions and incoming foreign
+keys, including `ON DELETE CASCADE`, and verifies the result before committing.
+Dependent views, temporary schema objects, unsupported table or history
+definitions, and other structural changes cause refusal. Replan against the
+same target and version at startup. Correct any null IDs before retrying.
+For in-memory databases, use `Database::connect_sqlite` or
+`Database::connect_sqlite_with_options` so an ORM-owned keeper preserves the
+database if migration cancellation discards the leased connection.
+
+The executor checks `PRAGMA main.journal_mode` on the acquired migration
+connection before suspending foreign keys or writing and refuses `OFF`.
+The host must prevent journal-mode changes on every connection to the same
+database from before application starts through commit or rollback and
+connection cleanup, including cleanup after cancellation. This fence must
+cover other pools, connections sharing the SQLite pager, and custom pool
+hooks. Configure replacement connections to enable foreign-key enforcement.
+
 ## 0.258.0: Order expression diagnostics
 
 **No action.** Upgrade ORM and macros together. When an `order_expression`

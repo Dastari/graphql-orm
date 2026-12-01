@@ -10,6 +10,10 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.259.0 adds opt-in tightening of a legacy inline `TEXT PRIMARY KEY`
+through the owned SQLite migration API.
+[Migration](../../MIGRATION.md#02590-opt-in-sqlite-text-primary-key-tightening).
+
 Version 0.258.0 points order expression name conflicts at the declared name.
 [Migration](../../MIGRATION.md#02580-order-expression-diagnostics).
 

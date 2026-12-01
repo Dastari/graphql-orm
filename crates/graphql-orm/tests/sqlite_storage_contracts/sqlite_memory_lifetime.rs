@@ -151,3 +151,84 @@ async fn explicit_shared_memory_preserves_sharing_between_pools() {
         assert_eq!(value, 42);
     }
 }
+
+#[tokio::test]
+async fn nameless_memory_uri_authorities_get_independent_keepers() {
+    for url in [
+        "sqlite:file://?mode=memory&cache=shared",
+        "sqlite://file://?mode=memory&cache=shared",
+        "sqlite:file://localhost?mode=memory&cache=shared",
+        "sqlite://file://localhost?mode=memory&cache=shared",
+    ] {
+        let first = Database::<SqliteBackend>::connect_sqlite(url)
+            .await
+            .unwrap();
+        let second = Database::<SqliteBackend>::connect_sqlite(url)
+            .await
+            .unwrap();
+        for (db, value) in [(&first, 11_i64), (&second, 22)] {
+            sqlx::query("CREATE TABLE authority_proof (value INTEGER)")
+                .execute(db.pool())
+                .await
+                .unwrap_or_else(|error| panic!("isolating {url}: {error}"));
+            sqlx::query("INSERT INTO authority_proof VALUES (?)")
+                .bind(value)
+                .execute(db.pool())
+                .await
+                .unwrap();
+        }
+        for (db, value) in [(&first, 11_i64), (&second, 22)] {
+            db.pool().acquire().await.unwrap().close().await.unwrap();
+            let values: Vec<i64> = sqlx::query_scalar("SELECT value FROM authority_proof")
+                .fetch_all(db.pool())
+                .await
+                .unwrap_or_else(|error| panic!("replacement for {url}: {error}"));
+            assert_eq!(values, [value], "{url}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn local_authority_named_memory_uris_share_by_path() {
+    let first = Database::<SqliteBackend>::connect_sqlite(
+        "sqlite:file://localhost/authority-shared-proof?mode=memory&cache=shared",
+    )
+    .await
+    .unwrap();
+    sqlx::query("CREATE TABLE named_authority_proof (value INTEGER)")
+        .execute(first.pool())
+        .await
+        .unwrap();
+    for url in [
+        "sqlite:file:/authority-shared-proof?mode=memory&cache=shared",
+        "sqlite:file:///authority-shared-proof?mode=memory&cache=shared",
+    ] {
+        let shared = Database::<SqliteBackend>::connect_sqlite(url)
+            .await
+            .unwrap();
+        assert!(
+            sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='named_authority_proof')",
+            )
+            .fetch_one(shared.pool())
+            .await
+            .unwrap(),
+            "{url}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn memory_uri_rejects_unsupported_authorities() {
+    for url in [
+        "sqlite:file://remote/authority-proof?mode=memory&cache=shared",
+        "sqlite://file://LOCALHOST?mode=memory",
+        "sqlite:file://%6cocalhost?mode=memory&cache=shared",
+    ] {
+        let result = Database::<SqliteBackend>::connect_sqlite(url).await;
+        assert!(
+            matches!(result, Err(graphql_orm::sqlx::Error::Protocol(message)) if message.contains("SQLite URI authority")),
+            "{url}"
+        );
+    }
+}
