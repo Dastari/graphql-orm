@@ -230,15 +230,6 @@ This completes the #551 broker scope. See the
 [AI migration guide](crates/graphql-orm-ai/MIGRATION.md#generated-subscriptions-through-the-capability-broker-551).
 No schema or data migration is needed.
 
-## Unreleased
-
-### Workspace dependency audit exception for RUSTSEC-2026-0620
-
-**No action.** Stable builds already meet the conditions of the dated
-`curve25519-dalek` 4.1.3 exception. Downstream builders using nightly must
-select the serial backend while the exception is in effect.
-[Build guidance](docs/reference/dependency-security-disposition.md#curve25519-dalek-avx-512-exception)
-
 ## 0.259.0: Opt-in SQLite text primary key tightening
 
 **No action.** Upgrade ORM and macros together. To migrate an owned SQLite
@@ -286,6 +277,13 @@ a generated Changed field, add `#[subscription_filterable]` to an eligible
 **No action.** Upgrade ORM and macros together. Ordinary generated single-row
 GraphQL updates keep the same schema, authorization, hooks, and commit effects.
 No data migration is needed.
+
+## Workspace dependency audit exception for RUSTSEC-2026-0620
+
+**No action.** Stable builds already meet the conditions of the dated
+`curve25519-dalek` 4.1.3 exception. Downstream builders using nightly must
+select the serial backend while the exception is in effect.
+[Build guidance](docs/reference/dependency-security-disposition.md#curve25519-dalek-avx-512-exception)
 
 ## 0.255.0: Schema diff documentation
 
