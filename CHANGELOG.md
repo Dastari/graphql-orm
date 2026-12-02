@@ -25,6 +25,11 @@ for historical context.
   history tests and SQL Server federation tests. Synchronize selected
   integration tests on observable events.
 
+- **No action** (refs #542). Generated code qualifies standard-library and
+  Serde paths, reports several declaration errors at the offending literal,
+  and returns a sanitized `INTERNAL_ERROR` when a resolver needs a missing
+  database registration. [Migration](MIGRATION.md#02610-generated-code-hygiene)
+
 ## Unreleased - ORM/macros 0.260.0
 
 - **No action** (refs #771). Group SQLite tests for generated root descriptions,

@@ -4,8 +4,6 @@ use graphql_orm::graphql::input_validation::GeneratedInputValidation;
 use graphql_orm::prelude::*;
 use sqlx::Row;
 
-pub(super) const DATABASE_ERROR: &str = "graphql-orm Database runtime not registered; build the schema with schema_builder(database) or add Database to schema data";
-
 #[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[graphql_entity(table = "records", auth = "none", upsert = "id")]
 struct Record {
@@ -85,7 +83,7 @@ async fn assert_missing_database(document: &str, path: &[&str]) {
     let response = schema.execute(document).await;
     assert_eq!(response.errors.len(), 1, "{document}: {response:?}");
     let error = &response.errors[0];
-    assert_eq!(error.message, DATABASE_ERROR, "{document}: {error:?}");
+    super::assert_sanitized_database_error(error);
     assert_eq!(
         error.path,
         path.iter()

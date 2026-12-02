@@ -83,6 +83,16 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   integration tests on observable events (#545).
   [Migration](../../MIGRATION.md#02610-integration-test-harnesses)
 
+- **No action** — ORM/macros 0.261.0 qualifies generated standard-library and
+  Serde paths (#542).
+  [Migration](../../MIGRATION.md#02610-generated-code-hygiene)
+- **No action** — ORM/macros 0.261.0 points declaration diagnostics at
+  offending literals (#542).
+  [Migration](../../MIGRATION.md#02610-generated-code-hygiene)
+- **No action** — ORM/macros 0.261.0 returns a sanitized `INTERNAL_ERROR`
+  when a generated resolver's database registration is missing (#542).
+  [Migration](../../MIGRATION.md#02610-generated-code-hygiene)
+
 - **No action** — ORM/macros 0.260.0 groups the SQLite generated root
   description, error sanitization and field visibility tests into one
   harness (#771).

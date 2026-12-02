@@ -22,6 +22,15 @@ select the tests with `--test migration_apply_contracts` or
 `--test mssql_federation_contracts`.
 [Testing guide](docs/development/testing.md#orm-integration-test-harnesses)
 
+## 0.261.0: Generated code hygiene
+
+**No action.** Upgrade ORM and macros together. Generated types and resolvers
+resolve standard-library names and Serde through qualified paths. Declaration
+errors for table and column names, relation targets, ordering names,
+projections, and notification paths point to their literals. Generated
+resolvers report a missing database registration as `INTERNAL_ERROR`, with
+setup details available through the ORM's opt-in internal error logging.
+
 ## 0.260.0: SQLite generated root tests
 
 **No action.** Upgrade ORM and macros together. Repository contributors can
