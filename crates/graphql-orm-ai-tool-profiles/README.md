@@ -324,6 +324,13 @@ variables, disclosure contract and all schema/catalogue/operation/plan
 fingerprints. This package does not maintain subscriptions, persist waiters,
 or resume an agent.
 
+Generated Changed roots can also project a typed `where` argument from their
+finished SDL. Both plan formats expose the opted-in, exportable fields and the
+exact casing of `eq` and `in`. An inclusion list is capped at the smaller of
+the target metadata's default and the compiler's list ceiling. See
+[typed Changed filters](MIGRATION.md#0340-typed-changed-subscription-filters)
+for deployments that lower the resolver's limit.
+
 ## Building blocks and limits
 
 | Type / builder | Contract |

@@ -10,6 +10,12 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.179.0
+
+- Compile and deliver bounded, typed `where` predicates on eligible generated
+  Changed subscription roots (#1004).
+  [Migration](MIGRATION.md#01780-to-01790-typed-changed-subscription-filters)
+
 ## Unreleased - 0.178.0
 
 - Select explicit ORM backends for test and benchmark fixtures so all AI
