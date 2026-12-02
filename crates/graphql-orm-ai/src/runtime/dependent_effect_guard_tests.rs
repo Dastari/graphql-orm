@@ -49,6 +49,7 @@ mod orm {
         GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug,
     )]
     #[graphql_entity(
+        backend = "sqlite",
         dependent_deletes,
         table = "delete_parents",
         plural = "DeleteParents",
@@ -67,6 +68,7 @@ mod orm {
         GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug,
     )]
     #[graphql_entity(
+        backend = "sqlite",
         dependent_deletes,
         table = "delete_children",
         plural = "DeleteChildren",
@@ -92,6 +94,7 @@ mod orm {
         GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug,
     )]
     #[graphql_entity(
+        backend = "sqlite",
         dependent_deletes,
         table = "delete_leaves",
         plural = "DeleteLeaves",
@@ -117,6 +120,7 @@ mod orm {
         GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug,
     )]
     #[graphql_entity(
+        backend = "sqlite",
         dependent_deletes,
         table = "delete_nulls",
         plural = "DeleteNulls",
@@ -139,6 +143,8 @@ mod orm {
     }
 
     schema_roots! {
+        backend: "sqlite",
+        schema_policy: "managed",
         entities: [DeleteParent, DeleteChild, DeleteLeaf, DeleteNull],
     }
 
@@ -148,7 +154,7 @@ mod orm {
     /// set-null dependent, the graph of the ORM's dependent-delete fixture.
     /// The schema comes from the entities' own migration, so the physical
     /// foreign keys are the ones the relations declare.
-    pub async fn fixture() -> (Database, Schema) {
+    pub async fn fixture() -> (Database<SqliteBackend>, Schema) {
         let database = Database::connect_sqlite("sqlite::memory:")
             .await
             .expect("in-memory SQLite should open");
@@ -207,7 +213,7 @@ mod orm {
         )
         .await
         .expect("set-null row");
-        let registry = StaticDependentDeletes::<DefaultBackend>::new(
+        let registry = StaticDependentDeletes::<SqliteBackend>::new(
             RuntimeDependentLimits::new(10, 10).expect("limits"),
         )
         .register::<DeleteParent>()
@@ -227,7 +233,7 @@ mod orm {
 
     /// Rows left in each fixture table, and whether the set-null dependent
     /// still references the parent.
-    pub async fn remaining(database: &Database) -> ([i64; 4], bool) {
+    pub async fn remaining(database: &Database<SqliteBackend>) -> ([i64; 4], bool) {
         let count = |result: graphql_orm::Result<i64>| result.expect("count");
         let counts = [
             count(DeleteParent::query(database.pool()).count().await),

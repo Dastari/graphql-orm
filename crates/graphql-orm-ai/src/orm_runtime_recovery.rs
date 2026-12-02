@@ -1778,6 +1778,7 @@ mod tests {
         PartialEq,
     )]
     #[graphql_entity(
+        backend = "sqlite",
         table = "graphql_orm_ai_runs",
         plural = "LegacyGraphqlOrmAiRuns",
         default_sort = "created_at ASC"
@@ -1824,6 +1825,7 @@ mod tests {
         PartialEq,
     )]
     #[graphql_entity(
+        backend = "sqlite",
         table = "graphql_orm_ai_runtime_recovery",
         plural = "LegacyGraphqlOrmAiRuntimeRecovery",
         default_sort = "created_at DESC"
