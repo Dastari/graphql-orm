@@ -235,6 +235,8 @@ the lane.
 | `consumer_fixtures` | `backend_coexistence_fixture`, `migration_api_compatibility_fixture`, `relationship_capability_fixture`, `repository_aggregate_consumer_fixture` |
 | `core_contracts` | `bidirectional_keyset_input`, `canonical_json_properties`, `fenced_leases`, `rls_policy_sql` |
 | `cross_crate_fixtures` | `cross_crate_relations_fixture`, `federation_end_to_end_fixture` |
+| `migration_apply_contracts` | `legacy_migration_history`, `migration_apply` |
+| `mssql_federation_contracts` | `federation_entity_keys_mssql`, `federation_operation_roots_mssql` |
 | `mssql_owned_connections` | `mssql_notifications`, `mssql_tls`, `mssql_transport` |
 | `mssql_owned_queries` | `mssql_correctness`, `mssql_integration` |
 | `mssql_owned_writes` | `mssql_restore_marker`, `mssql_trigger_writes`, `mssql_writes` |
