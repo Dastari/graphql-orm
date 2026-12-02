@@ -14,6 +14,7 @@ mod generated_surface {
         GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug,
     )]
     #[graphql_entity(
+        backend = "sqlite",
         table = "profile_test_records",
         plural = "ProfileTestRecords",
         description = "A visible record available for reviewed application workflows"
@@ -33,6 +34,8 @@ mod generated_surface {
     }
 
     schema_roots! {
+        backend: "sqlite",
+        schema_policy: "managed",
         entities: [ProfileTestRecord],
     }
 }

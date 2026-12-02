@@ -254,6 +254,7 @@ the lane.
 | `sqlite_append_only` | `append_only`, `append_only_composite`, `append_only_create_authorization` |
 | `sqlite_closure_contracts` | `closure_sqlite_collation`, `closure_sqlite_goldens` |
 | `sqlite_federation_subgraphs` | `federation_shareable_aggregate_results`, `federation_shareable_page_info`, `federation_stub_only_subgraph` |
+| `sqlite_generated_root_contracts` | `recheck386_descriptions`, `review386_error_probes`, `review386_hidden_probes` |
 | `sqlite_input_disclosure` | `custom_input_disclosure_roots`, `generated_input_disclosure` |
 | `sqlite_keyset_authority` | `keyset_cursor_binding`, `keyset_residual_policy` |
 | `sqlite_migration_rebuilds` | `migration_sqlite_prefix`, `migration_sqlite_rebuild_preservation`, `migration_sqlite_unique_preservation` |

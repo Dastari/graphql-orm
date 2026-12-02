@@ -34,11 +34,11 @@ impl DenyEveryRepositoryField {
         Box::pin(async { Ok(false) })
     }
 }
-impl FieldPolicy for DenyEveryRepositoryField {
+impl FieldPolicy<SqliteBackend> for DenyEveryRepositoryField {
     fn can_read_field<'a>(
         &'a self,
         _: &'a async_graphql::Context<'_>,
-        _: &'a Database,
+        _: &'a Database<SqliteBackend>,
         _: &'static str,
         _: &'static str,
         _: Option<&'static str>,
@@ -49,7 +49,7 @@ impl FieldPolicy for DenyEveryRepositoryField {
     fn can_write_field<'a>(
         &'a self,
         _: &'a async_graphql::Context<'_>,
-        _: &'a Database,
+        _: &'a Database<SqliteBackend>,
         _: &'static str,
         _: &'static str,
         _: Option<&'static str>,
@@ -61,7 +61,7 @@ impl FieldPolicy for DenyEveryRepositoryField {
     fn can_read_repository_field<'a>(
         &'a self,
         access: Option<AccessContext<'a>>,
-        _: &'a Database,
+        _: &'a Database<SqliteBackend>,
         entity: &'static str,
         _: &'static str,
         _: Option<&'static str>,
@@ -73,7 +73,7 @@ impl FieldPolicy for DenyEveryRepositoryField {
     fn can_write_repository_field<'a>(
         &'a self,
         access: Option<AccessContext<'a>>,
-        _: &'a Database,
+        _: &'a Database<SqliteBackend>,
         entity: &'static str,
         _: &'static str,
         _: Option<&'static str>,
