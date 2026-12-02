@@ -36,6 +36,7 @@ mod distractor {
         Debug,
     )]
     #[graphql_entity(
+        backend = "sqlite",
         table = "archive_records",
         plural = "Zqxwides",
         default_sort = "id ASC",
@@ -50,6 +51,8 @@ mod distractor {
     }
 
     schema_roots! {
+        backend: "sqlite",
+        schema_policy: "managed",
         entities: [Zqxwide],
     }
 }
@@ -1227,6 +1230,13 @@ mod tests {
             trial.discover(scoped_query()).await?["candidates"],
             json!([])
         );
+        policy.0.store(0, Ordering::Relaxed);
+        let regranted = trial.discover(scoped_query()).await?;
+        assert_eq!(regranted["candidates"][0]["operations"], json!(metadata));
+        let inline = &regranted["candidates"][0]["inlineDescription"];
+        assert_eq!(inline["operations"].as_array().unwrap().len(), 2);
+        execute["loadedReference"] = inline["loadedReference"].clone();
+        assert!(trial.execute(&execute).await.is_ok());
         Ok(())
     }
 }

@@ -68,6 +68,10 @@ changelog to decide.
 
 ### Unreleased
 
+- **Action needed** (AI 0.182.0 and tool profiles 0.45.0, #551). Convert
+  scalar, relationship and aggregate fields when constructing capability
+  entries and use copy-on-write for edits. [Migration](../../MIGRATION.md#share-ai-capability-entry-metadata-551)
+
 - **No action** (AI 0.181.0, #934). Broker metadata and failure replies fit
   both output limits. Operations browse supports single-root describe. [Migration](../../crates/graphql-orm-ai/MIGRATION.md#pin-a-reviewed-ai-query-resolver-export-934)
 

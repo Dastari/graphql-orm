@@ -10,6 +10,14 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.45.0 (breaking release)
+
+- **Breaking (#551).** `AiCapabilityIndexEntry` exposes shared scalar and
+  relationship slices and shared aggregate features. Entity and exact
+  grouped-root entries share these allocations. Serialization and
+  fingerprints are unchanged.
+  [Migration](MIGRATION.md#0450-shared-capability-entry-metadata)
+
 ## Unreleased - 0.44.0
 
 - Pinned discovery indexes omit relationships without a selectable leaf

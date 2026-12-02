@@ -12,6 +12,60 @@ supersedes: []
 
 ## Breaking release (unreleased)
 
+### Share AI capability entry metadata (#551)
+
+**Action needed** for hosts that construct or mutate
+`AiCapabilityIndexEntry`. The `scalar_fields` and `relationships` fields
+are shared slices (`Arc<[T]>`), and `aggregate_features` is an
+`Arc<AiCapabilityAggregateFeatures>`. The entity entry and the exact root
+entries returned by lookup and passed to policy share these summaries.
+
+When constructing an entry, convert each existing vector and the aggregate
+value with `.into()`. Iterators can also collect directly into `Arc<[T]>`.
+
+Previously, entries owned and directly mutated their summaries.
+
+```rust,ignore
+let mut entry = AiCapabilityIndexEntry {
+    scalar_fields,
+    relationships,
+    aggregate_features,
+    ..template
+};
+entry.scalar_fields.push(field);
+entry.relationships.retain(|relation| relation.to_many);
+entry.aggregate_features.count = true;
+```
+
+Convert the fields at construction and use copy-on-write for edits.
+
+```rust,ignore
+use std::sync::Arc;
+
+let mut entry = AiCapabilityIndexEntry {
+    scalar_fields: scalar_fields.into(),
+    relationships: relationships.into(),
+    aggregate_features: aggregate_features.into(),
+    ..template
+};
+let mut fields = entry.scalar_fields.to_vec();
+fields.push(field);
+entry.scalar_fields = fields.into();
+entry.relationships = entry.relationships.iter()
+    .filter(|relation| relation.to_many)
+    .cloned()
+    .collect();
+Arc::make_mut(&mut entry.aggregate_features).count = true;
+```
+
+Borrow summary slices with `.as_ref()` and use `.iter()` in loops. Use
+`Arc::make_mut(&mut entry.scalar_fields)` or the corresponding relationship
+slice to edit elements without changing the slice length. Prepare changes
+before publishing a new index with current fingerprints.
+
+Serialized entries and fingerprints retain their existing representation.
+No data migration or provider session rebind is needed for this change.
+
 ### Pin a reviewed AI query resolver export (#934)
 
 **No action** for broker hosts. Discovery, browse, describe and type

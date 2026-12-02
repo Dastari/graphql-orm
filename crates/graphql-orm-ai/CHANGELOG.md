@@ -10,6 +10,13 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.182.0 (breaking release)
+
+- **Breaking (#551).** Capability entries expose shared scalar and
+  relationship slices and shared aggregate features. Grouped roots reuse
+  the entity's summaries in the eager lookup cache and during policy
+  evaluation. [Migration](MIGRATION.md#share-ai-capability-entry-metadata-551)
+
 ## Unreleased - 0.181.0 (breaking release)
 
 - Broker metadata uses the lower of the session and application-tool byte

@@ -1012,7 +1012,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm"
-version = "0.260.0"
+version = "0.261.0"
 dependencies = [
  "async-graphql",
  "base64",
@@ -1043,7 +1043,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-ai-tool-profiles"
-version = "0.44.0"
+version = "0.45.0"
 dependencies = [
  "async-graphql",
  "async-graphql-parser",
@@ -1058,7 +1058,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-macros"
-version = "0.260.0"
+version = "0.261.0"
 dependencies = [
  "Inflector",
  "convert_case",
