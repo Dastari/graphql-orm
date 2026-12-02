@@ -266,33 +266,33 @@ fn repository_write_authorizers(
         let policy = field_meta
             .write_policy
             .as_deref()
-            .map(|policy| quote! { Some(#policy) })
-            .unwrap_or_else(|| quote! { None });
+            .map(|policy| quote! { ::core::option::Option::Some(#policy) })
+            .unwrap_or_else(|| quote! { ::core::option::Option::None });
         let timestamp = field_meta.timestamp_behavior(&rust_name).exclude_input;
         let include_create =
             (!field_meta.is_primary_key || !auto_generated_pk) && !timestamp && field_meta.write;
         if include_create {
             create_checks.push(quote! {
                 db.ensure_repository_writable_field(
-                    None,
+                    ::core::option::Option::None,
                     #entity_name,
                     #api_name,
                     #policy,
-                    None,
-                    Some(&input.#ident as &(dyn ::std::any::Any + Send + Sync)),
+                    ::core::option::Option::None,
+                    ::core::option::Option::Some(&input.#ident as &(dyn ::std::any::Any + Send + Sync)),
                 ).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_public)?;
             });
         }
         if !field_meta.is_primary_key && !timestamp && field_meta.write {
             update_checks.push(quote! {
-                if let Some(value) = input.#ident.as_ref() {
+                if let ::core::option::Option::Some(value) = input.#ident.as_ref() {
                     db.ensure_repository_writable_field(
-                        None,
+                        ::core::option::Option::None,
                         #entity_name,
                         #api_name,
                         #policy,
                         existing,
-                        Some(value as &(dyn ::std::any::Any + Send + Sync)),
+                        ::core::option::Option::Some(value as &(dyn ::std::any::Any + Send + Sync)),
                     ).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_public)?;
                 }
             });
@@ -303,31 +303,31 @@ fn repository_write_authorizers(
             db: &'a ::graphql_orm::db::Database<B>,
             input: &'a (dyn ::std::any::Any + Send + Sync),
         ) -> ::graphql_orm::futures::future::BoxFuture<'a, ::graphql_orm::Result<()>> {
-            Box::pin(async move {
+            ::std::boxed::Box::pin(async move {
                 let input = input.downcast_ref::<#create_input>().ok_or_else(|| {
                     ::graphql_orm::sqlx::Error::Protocol(
                         concat!("repository create input type mismatch for ", stringify!(#entity)).to_string()
                     )
                 })?;
                 #(#create_checks)*
-                Ok(())
+                ::core::result::Result::Ok(())
             })
         }
     };
     let update_authorizer = update_available.then(|| parse_quote! {
         fn authorize_repository_update_fields<'a, B: ::graphql_orm::graphql::orm::OrmBackend>(
             db: &'a ::graphql_orm::db::Database<B>,
-            existing: Option<&'a (dyn ::std::any::Any + Send + Sync)>,
+            existing: ::core::option::Option<&'a (dyn ::std::any::Any + Send + Sync)>,
             input: &'a (dyn ::std::any::Any + Send + Sync),
         ) -> ::graphql_orm::futures::future::BoxFuture<'a, ::graphql_orm::Result<()>> {
-            Box::pin(async move {
+            ::std::boxed::Box::pin(async move {
                 let input = input.downcast_ref::<#update_input>().ok_or_else(|| {
                     ::graphql_orm::sqlx::Error::Protocol(
                         concat!("repository update input type mismatch for ", stringify!(#entity)).to_string()
                     )
                 })?;
                 #(#update_checks)*
-                Ok(())
+                ::core::result::Result::Ok(())
             })
         }
     });
@@ -551,7 +551,8 @@ fn has_sensitive_primary_key(input: &DeriveInput) -> syn::Result<bool> {
 
 fn sanitize_plain_struct(item: &mut ItemStruct, default: bool, manual_debug: bool) {
     item.attrs.retain(|attribute| {
-        !attribute.path().is_ident("derive") && !attribute.path().is_ident("graphql")
+        let path = attribute.path();
+        !path.is_ident("derive") && !path.is_ident("graphql") && !path.is_ident("serde")
     });
     item.attrs.push(if default {
         if manual_debug {

@@ -10,6 +10,10 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.261.0 sanitizes errors from generated resolvers when the schema
+is missing the database registration.
+[Migration](../../MIGRATION.md#02610-generated-code-hygiene).
+
 Version 0.260.0 groups SQLite generated root tests in the
 [`sqlite_generated_root_contracts` harness](../../docs/development/testing.md#orm-integration-test-harnesses).
 

@@ -4,6 +4,14 @@ error: cannot find macro `__gom_object_fields_Record` in this scope
 16 | impl Record {
    |      ^^^^^^
 
+warning: unused import: `graphql_orm::async_graphql::Result`
+ --> tests/ui/object_fields_without_opt_in.rs:3:5
+  |
+3 | use graphql_orm::async_graphql::Result;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
 error[E0277]: `#[graphql_object_fields]` requires `#[graphql_orm(object_fields)]` on `Record`
   --> tests/ui/object_fields_without_opt_in.rs:16:6
    |

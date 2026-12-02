@@ -313,6 +313,8 @@ pub use chrono;
 pub use futures;
 pub use graphql_orm_macros::*;
 pub use rust_decimal;
+#[doc(hidden)]
+pub use serde;
 pub use serde_json;
 pub use sqlx;
 #[cfg(feature = "mssql")]

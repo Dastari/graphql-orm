@@ -122,7 +122,7 @@ pub fn request_database<'ctx, B: OrmBackend>(
     ctx: &async_graphql::Context<'ctx>,
 ) -> async_graphql::Result<&'ctx Database<B>> {
     ctx.data_opt::<Database<B>>().ok_or_else(|| {
-        async_graphql::Error::new(
+        crate::graphql::errors::graphql_internal_error(
             "graphql-orm Database runtime not registered; build the schema with schema_builder(database) or add Database to schema data",
         )
     })

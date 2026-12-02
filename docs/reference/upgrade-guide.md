@@ -72,6 +72,16 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` **0.260.0**; `graphql-orm-macros` **0.260.0**; `graphql-orm-operation-catalog` 0.19.0; `graphql-orm-storage` 0.21.0; `graphql-orm-backup` 0.33.0; `graphql-orm-ai-tool-profiles` 0.33.0; `graphql-orm-ai` **0.178.0**; `graphql-orm-router-protocol` 0.4.0; `graphql-orm-router` 0.23.0.
 
+- **No action** — ORM/macros 0.261.0 qualifies generated standard-library and
+  Serde paths (#542).
+  [Migration](../../MIGRATION.md#02610-generated-code-hygiene)
+- **No action** — ORM/macros 0.261.0 points declaration diagnostics at
+  offending literals (#542).
+  [Migration](../../MIGRATION.md#02610-generated-code-hygiene)
+- **No action** — ORM/macros 0.261.0 returns a sanitized `INTERNAL_ERROR`
+  when a generated resolver's database registration is missing (#542).
+  [Migration](../../MIGRATION.md#02610-generated-code-hygiene)
+
 - **No action** — ORM/macros 0.260.0 groups the SQLite generated root
   description, error sanitization and field visibility tests into one
   harness (#771).
