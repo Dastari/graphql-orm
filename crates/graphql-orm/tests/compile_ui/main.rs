@@ -21,6 +21,7 @@ mod generated_mutation_exposure_postgres_ui;
 mod generated_mutation_exposure_ui;
 mod generated_root_opt_out_ui;
 mod host_timestamp_ui;
+mod mssql_temporal_column_ui;
 mod mssql_write_unavailable_ui;
 mod mutation_shapes_ui;
 mod nested_create_ui;

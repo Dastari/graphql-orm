@@ -14,6 +14,14 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.261.0 (breaking release)
+
+- **Breaking (#521).** Generated SQL Server insert, update and upsert bind
+  declared temporal columns natively on every pool. Date-annotated writable
+  String fields require a physical `mssql_type` declaration. Declared text
+  columns preserve the original input spelling.
+  [Migration](MIGRATION.md#declare-sql-server-temporal-storage-521)
+
 ## Unreleased - ORM/macros 0.260.0 (breaking release)
 
 - **Breaking (#768).** Chrono host integrations require the `chrono` feature.

@@ -68,6 +68,10 @@ changelog to decide.
 
 ### Unreleased
 
+- **Action needed** (ORM/macros 0.261.0, #521). Declare the deployed type on
+  writable SQL Server date-annotated String fields.
+  [Migration](../../MIGRATION.md#declare-sql-server-temporal-storage-521)
+
 - **No action** (AI 0.181.0, #934). Broker metadata and failure replies fit
   both output limits. Operations browse supports single-root describe. [Migration](../../crates/graphql-orm-ai/MIGRATION.md#pin-a-reviewed-ai-query-resolver-export-934)
 

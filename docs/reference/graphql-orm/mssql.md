@@ -377,7 +377,7 @@ certificate settings checked.
 | `health_check_after_idle` | 30 s | A connection idle this long is reset and checked before reuse. |
 | `transport` | `verified()` | See above. |
 | `typed_parameters` | `false` | Enable [typed column parameters](#typed-column-parameters). |
-| `typed_temporal_parameters` | `false` | Enable [native parameters for temporal text](#native-temporal-parameters). |
+| `typed_temporal_parameters` | `false` | Enable [native parameters for temporal text operands](#native-temporal-parameters). |
 
 A statement timeout has two caveats. First, the outcome of a timed-out
 autocommit write is indeterminate: the server can still finish and commit the
@@ -885,14 +885,28 @@ metadata and DDL use the corresponding types.
 - `chrono::NaiveDateTime` and `chrono::DateTime<Utc>` bind as `datetime2`.
 - `chrono::DateTime<FixedOffset>` binds as `datetimeoffset`.
 
-Generated date filters, writes and projection lookups for string fields
-marked `#[date_field]` or `#[filterable(type = "date")]` send text by default.
-Pass `MssqlPoolOptions::new().typed_temporal_parameters(true)` to
-`MssqlPool::connect_ado_with` or `MssqlPool::connect_ado_external_writable_with`
-to bind ISO dates and timestamps as `date`, `datetime2` or `datetimeoffset`.
-When including a time, supply seconds, such as `2026-04-09T12:34:00`.
-Native binding rejects minute-only values such as `2026-04-09T12:34`. Use ISO 8601 with a `T` when writing a timestamp as text to legacy
-`datetime` columns.
+Declare the physical type on writable `String` or `Option<String>` fields
+marked `#[date_field]` or `#[filterable(type = "date")]`. For example,
+`#[graphql_orm(mssql_type = "DATETIME")]` describes a legacy temporal column,
+and `#[graphql_orm(mssql_type = "NVARCHAR(64)")]` describes text storage.
+The declaration is also available on plain String fields. Supported
+temporal column types are `DATE`, `TIME`, `SMALLDATETIME`, `DATETIME`,
+`DATETIME2` and `DATETIMEOFFSET`. Use the deployed precision for `TIME`,
+`DATETIME2` and `DATETIMEOFFSET`.
+
+Generated insert, update and upsert assignments use native parameters for
+physical temporal columns and write exact input text to declared text
+columns. For temporal columns, supply an ISO date, a timestamp with
+seconds, or a clock time with seconds. A date-only timestamp uses midnight.
+For `DATETIMEOFFSET`, an omitted offset uses UTC. For offset-free columns,
+a timestamp with an offset supplies its local calendar and clock values.
+
+Generated date filters and projection lookups retain text binding on a
+default pool. Pass `MssqlPoolOptions::new().typed_temporal_parameters(true)`
+to `MssqlPool::connect_ado_with` or
+`MssqlPool::connect_ado_external_writable_with` to use native temporal
+parameters for those operands and for raw `SqlValue::temporal_text`
+parameters. Include seconds when supplying a timestamp.
 
 With native temporal text binding enabled, generated keyset pages,
 connections and scans refuse an order that includes an annotated temporal
@@ -906,10 +920,9 @@ text columns.
 Native parameters avoid interpreting input using session language and
 `DATEFORMAT`. Review these effects before opting in.
 
-- On a date-filterable `String` field stored as `NVARCHAR(MAX)`, a write can
-  store SQL Server's spelling of the value. Filters convert column values
-  to the temporal parameter type and compare temporally instead of
-  lexically. One row with non-ISO text that SQL Server cannot convert can
+- On a date-filterable `String` field stored as `NVARCHAR(MAX)`, filters
+  convert column values to the temporal parameter type and compare
+  temporally. One row with non-ISO text that SQL Server cannot convert can
   fail the entire query.
 - When a filter operand has an offset and the column is `datetime2` or
   `datetime`, SQL Server treats the column as UTC and compares instants.

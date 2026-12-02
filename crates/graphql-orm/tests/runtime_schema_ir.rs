@@ -61,6 +61,7 @@ pub struct Customer {
     pub avatar: Option<Vec<u8>>,
 
     #[date_field]
+    #[cfg_attr(feature = "mssql", graphql_orm(mssql_type = "DATETIME2"))]
     #[sortable]
     // A representable datetime declaration has no legacy integer epoch default.
     #[graphql_orm(default = false)]

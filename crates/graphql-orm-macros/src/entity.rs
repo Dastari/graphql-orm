@@ -3803,7 +3803,12 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
     }
     if let Some(sql_type) = &meta.mssql_type {
         let field_kind = type_path_last_ident(field_type).map(|name| name.to_string());
-        let compatible = if sql_type.contains("VARCHAR(") {
+        let is_text = matches!(
+            sql_type.split('(').next().unwrap_or_default(),
+            "CHAR" | "NCHAR" | "VARCHAR" | "NVARCHAR" | "TEXT" | "NTEXT"
+        );
+        let is_temporal = is_mssql_temporal_type(sql_type);
+        let compatible = if is_text || is_temporal {
             field_kind.as_deref() == Some("String")
         } else {
             matches!(
@@ -3818,13 +3823,12 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
             || meta.is_relation
             || meta.is_boolean_field
             || meta.is_json_field
-            || meta.is_date_field
-            || meta.filterable.as_deref() == Some("date")
+            || (!is_text && !is_temporal && is_temporal_annotation(&meta))
             || meta.spatial.is_some()
         {
             return Err(syn::Error::new_spanned(
                 field,
-                "mssql_type requires a persisted String for VARCHAR/NVARCHAR or an integer for TINYINT/SMALLINT/INT/BIGINT",
+                "mssql_type requires a persisted String for text or temporal columns, or an integer for TINYINT/SMALLINT/INT/BIGINT",
             ));
         }
     }
@@ -4746,10 +4750,12 @@ fn generate_entity_tokens(
         }
     }
 
+    let parsed_fields = collect_parsed_fields(fields.iter())?;
     // Generated updates target the physical updated_at column, including aliases.
-    let current_updated_at_runtime = fields.iter().find_map(|field| {
+    let current_updated_at_runtime = parsed_fields.iter().find_map(|parsed| {
+        let field = &parsed.field;
         let ident = field.ident.as_ref()?;
-        let meta = parse_field_metadata(field).ok()?;
+        let meta = &parsed.meta;
         if !meta
             .timestamp_behavior(&ident.to_string())
             .update_updated_at
@@ -4759,7 +4765,10 @@ fn generate_entity_tokens(
         if meta.time_offset_datetime {
             Some(backend_current_offset_datetime_expr(backend))
         } else if is_string_type(&field.ty) {
-            Some(backend_current_timestamp_expr(backend, meta.is_date_field))
+            Some(backend_current_timestamp_expr(
+                backend,
+                native_timestamp_column(meta),
+            ))
         } else {
             None
         }
@@ -4768,9 +4777,10 @@ fn generate_entity_tokens(
         current_updated_at_runtime.unwrap_or_else(|| backend_current_epoch_expr(backend));
 
     let entity_name_lit = struct_name.to_string();
-    if backend != BackendKind::Mssql {
-        for field in fields {
-            let meta = parse_field_metadata(field)?;
+    for parsed in &parsed_fields {
+        let field = &parsed.field;
+        let meta = &parsed.meta;
+        if backend != BackendKind::Mssql {
             if meta.mssql_type.is_some() {
                 return Err(syn::Error::new_spanned(
                     field,
@@ -4783,6 +4793,18 @@ fn generate_entity_tokens(
                     "mssql_money requires backend = \"mssql\"",
                 ));
             }
+        } else if is_string_type(&field.ty)
+            && is_temporal_annotation(meta)
+            && meta.write
+            && !meta.skip_db
+            && !meta.is_relation
+            && entity_meta.schema_policy.as_deref() != Some("external_read_only")
+            && meta.mssql_type.is_none()
+        {
+            return Err(syn::Error::new_spanned(
+                field,
+                "SQL Server temporal String field needs its physical column type. Add #[graphql_orm(mssql_type = \"DATETIME2\")] or the actual temporal type, or #[graphql_orm(mssql_type = \"NVARCHAR(MAX)\")] for text storage",
+            ));
         }
     }
     let schema_only = schema_only_override || entity_meta.schema_only;
@@ -5235,7 +5257,6 @@ fn generate_entity_tokens(
     let mut semantic_lifetime: Option<proc_macro2::TokenStream> = None;
     let mut aggregate_field_variants = Vec::new();
     let mut aggregate_field_match_arms = Vec::new();
-    let parsed_fields = collect_parsed_fields(fields.iter())?;
     if let Some(table) = entity_meta.table_name.as_deref() {
         crate::backend::validate_declared_identifier_path(
             backend,
@@ -6696,7 +6717,10 @@ fn generate_entity_tokens(
                     if field_meta.time_offset_datetime {
                         backend_current_offset_datetime_expr(backend)
                     } else if is_string_type(field_type) {
-                        backend_current_timestamp_expr(backend, field_meta.is_date_field)
+                        backend_current_timestamp_expr(
+                            backend,
+                            native_timestamp_column(&field_meta),
+                        )
                     } else {
                         backend_current_epoch_expr(backend)
                     }
@@ -8891,7 +8915,7 @@ pub(crate) fn scalar_text_bind_tokens(
     let inner = option_inner_type(ty).unwrap_or(ty);
     if meta.time_offset_datetime || chrono_temporal_type(inner).is_some() {
         quote! { ::graphql_orm::graphql::orm::SqlValue::from(*#value) }
-    } else if meta.is_date_field || meta.filterable.as_deref() == Some("date") {
+    } else if is_temporal_annotation(meta) {
         quote! { ::graphql_orm::graphql::orm::SqlValue::temporal_text((#value).to_string()) }
     } else {
         quote! { ::graphql_orm::graphql::orm::SqlValue::String((#value).to_string()) }
@@ -10157,11 +10181,44 @@ fn is_plain_string_type(ty: &syn::Type) -> bool {
         if path.path.segments.last().is_some_and(|segment| segment.ident == "String"))
 }
 
-/// Convert Rust type to the configured backend SQL type string
+fn is_temporal_annotation(meta: &FieldMetadata) -> bool {
+    meta.is_date_field || meta.filterable.as_deref() == Some("date")
+}
+
+fn native_timestamp_column(meta: &FieldMetadata) -> bool {
+    meta.is_date_field
+        || meta
+            .mssql_type
+            .as_deref()
+            .is_some_and(is_mssql_temporal_type)
+}
+
+pub(crate) fn is_mssql_temporal_type(sql_type: &str) -> bool {
+    matches!(
+        sql_type.split('(').next().unwrap_or_default(),
+        "DATE" | "TIME" | "DATETIME" | "SMALLDATETIME" | "DATETIME2" | "DATETIMEOFFSET"
+    )
+}
+
+/// Parse and canonicalize a physical SQL Server type declaration.
 fn parse_mssql_type(lit: &syn::LitStr) -> syn::Result<String> {
     let value = lit.value();
     let value = value.trim().to_ascii_uppercase();
-    if matches!(value.as_str(), "BIGINT" | "INT" | "SMALLINT" | "TINYINT") {
+    if matches!(
+        value.as_str(),
+        "BIGINT"
+            | "INT"
+            | "SMALLINT"
+            | "TINYINT"
+            | "TEXT"
+            | "NTEXT"
+            | "DATE"
+            | "TIME"
+            | "DATETIME"
+            | "SMALLDATETIME"
+            | "DATETIME2"
+            | "DATETIMEOFFSET"
+    ) {
         return Ok(value);
     }
     if let Some((base, length)) = value.split_once('(')
@@ -10169,13 +10226,19 @@ fn parse_mssql_type(lit: &syn::LitStr) -> syn::Result<String> {
     {
         let base = base.trim();
         let maximum = match base {
-            "VARCHAR" => 8000,
-            "NVARCHAR" => 4000,
+            "CHAR" | "VARCHAR" => 8000,
+            "NCHAR" | "NVARCHAR" => 4000,
             _ => 0,
         };
         let length = length.trim();
+        if matches!(base, "TIME" | "DATETIME2" | "DATETIMEOFFSET")
+            && let Ok(scale) = length.parse::<u8>()
+            && scale <= 7
+        {
+            return Ok(format!("{base}({scale})"));
+        }
         if maximum != 0 {
-            if length == "MAX" {
+            if length == "MAX" && matches!(base, "VARCHAR" | "NVARCHAR") {
                 return Ok(format!("{base}(MAX)"));
             }
             if let Ok(length) = length.parse::<u16>()
@@ -10187,7 +10250,7 @@ fn parse_mssql_type(lit: &syn::LitStr) -> syn::Result<String> {
     }
     Err(syn::Error::new_spanned(
         lit,
-        "expected TINYINT, SMALLINT, INT, BIGINT, VARCHAR(n|MAX), or NVARCHAR(n|MAX)",
+        "expected an integer type, CHAR(n), NCHAR(n), VARCHAR(n|MAX), NVARCHAR(n|MAX), TEXT, NTEXT, DATE, TIME, DATETIME, SMALLDATETIME, DATETIME2, or DATETIMEOFFSET (scale 0–7 where supported)",
     ))
 }
 

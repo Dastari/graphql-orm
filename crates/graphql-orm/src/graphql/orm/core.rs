@@ -84,6 +84,19 @@ pub(crate) enum MssqlParameterType {
     SmallInt,
     TinyInt,
     UnsignedOverflow,
+    #[cfg(feature = "mssql")]
+    Temporal(MssqlTemporalType),
+    #[cfg(feature = "mssql")]
+    TemporalText,
+}
+
+#[cfg(feature = "mssql")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum MssqlTemporalType {
+    Date,
+    DateTime,
+    DateTimeOffset,
+    Time,
 }
 
 impl MssqlTypedValue {
@@ -117,6 +130,31 @@ impl SqlValue {
             }),
             None => self,
         }
+    }
+
+    /// Apply a physical SQL Server column declaration to an assignment value.
+    #[cfg(feature = "mssql")]
+    #[doc(hidden)]
+    pub fn with_mssql_write_type(self, sql_type: &str) -> Self {
+        use MssqlParameterType::{Temporal, TemporalText};
+
+        let base = sql_type.split('(').next().unwrap_or_default();
+        let parameter_type = match base {
+            "DATE" => Temporal(MssqlTemporalType::Date),
+            "DATETIME" | "SMALLDATETIME" | "DATETIME2" => Temporal(MssqlTemporalType::DateTime),
+            "DATETIMEOFFSET" => Temporal(MssqlTemporalType::DateTimeOffset),
+            "TIME" => Temporal(MssqlTemporalType::Time),
+            "CHAR" | "NCHAR" | "VARCHAR" | "NVARCHAR" | "TEXT" | "NTEXT"
+                if matches!(&self, Self::Temporal(_)) =>
+            {
+                TemporalText
+            }
+            _ => return self.with_mssql_type(sql_type),
+        };
+        Self::MssqlTyped(MssqlTypedValue {
+            value: Box::new(self),
+            parameter_type,
+        })
     }
 
     /// Convert an unsigned SQL Server operand without wrapping through BIGINT.
@@ -306,25 +344,30 @@ impl SqlValue {
     /// The original text is retained. SQL Server native binding requires an
     /// ISO date or an ISO timestamp with seconds and an optional offset.
     pub fn temporal_text(text: String) -> Self {
+        Self::Temporal(TemporalValue {
+            parameter: TemporalParameter::from_text(&text),
+            text: TemporalText::Input(text),
+        })
+    }
+}
+
+impl TemporalParameter {
+    pub(crate) fn from_text(text: &str) -> Self {
         use crate::temporal;
 
         let value = text.trim();
         let naive = value.strip_suffix(" UTC").unwrap_or(value);
-        let parameter = if let Some(date) = temporal::parse_legacy_date(value, true) {
-            TemporalParameter::Date(date)
+        if let Some(date) = temporal::parse_legacy_date(value, true) {
+            Self::Date(date)
         } else if let Ok(stamp) = temporal::parse_relaxed_timestamp(value) {
-            TemporalParameter::DateTimeOffset(stamp)
+            Self::DateTimeOffset(stamp)
         } else if let Some((stamp, leap)) = temporal::parse_naive(naive, 'T', true)
             .or_else(|| temporal::parse_naive(naive, ' ', false))
         {
-            TemporalParameter::DateTime(stamp, leap)
+            Self::DateTime(stamp, leap)
         } else {
-            TemporalParameter::Unparsed
-        };
-        Self::Temporal(TemporalValue {
-            parameter,
-            text: TemporalText::Input(text),
-        })
+            Self::Unparsed
+        }
     }
 }
 
@@ -5182,9 +5225,25 @@ pub fn mutation_changes(fields: &[&str], values: &[SqlValue]) -> Vec<MutationFie
     fields
         .iter()
         .zip(values.iter())
-        .map(|(field, value)| MutationFieldValue {
-            field: (*field).to_string(),
-            value: value.clone(),
+        .map(|(field, value)| {
+            // Assignment hints affect transport only, not the logical value
+            // reported to mutation hooks.
+            #[cfg(feature = "mssql")]
+            let value = match value {
+                SqlValue::MssqlTyped(typed)
+                    if matches!(
+                        typed.parameter_type(),
+                        MssqlParameterType::Temporal(_) | MssqlParameterType::TemporalText
+                    ) =>
+                {
+                    typed.value()
+                }
+                value => value,
+            };
+            MutationFieldValue {
+                field: (*field).to_string(),
+                value: value.clone(),
+            }
         })
         .collect()
 }

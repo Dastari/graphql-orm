@@ -11,7 +11,8 @@ pub use notifications::{
 pub use transport::MssqlTransportPolicy;
 
 use crate::graphql::orm::{
-    BackupRestoreExternallyManaged, MssqlParameterType, SqlValue, TemporalParameter, TemporalValue,
+    BackupRestoreExternallyManaged, MssqlParameterType, MssqlTemporalType, SqlValue,
+    TemporalParameter,
 };
 use crate::temporal;
 use std::borrow::Cow;
@@ -175,11 +176,13 @@ impl MssqlPoolOptions {
 
     /// Bind temporal text values as native SQL Server parameters for this pool.
     ///
-    /// Typed Rust temporal values always bind natively. The default sends
-    /// temporal text as written. Native date, datetime2 and datetimeoffset parameters avoid
-    /// session-dependent text conversion. Legacy datetime columns can round
-    /// and compare differently. While enabled, generated keysets refuse orders
-    /// containing String-valued temporal fields. Chrono values always bind natively.
+    /// The default sends temporal text operands as written. This option affects
+    /// date filters, projection lookups and raw temporal text binds. While
+    /// enabled, generated keysets refuse orders containing String-valued
+    /// temporal fields. Native comparisons can differ from text comparisons.
+    ///
+    /// Generated assignments with a physical column declaration and typed Rust
+    /// temporal values choose their binding independently of this option.
     pub fn typed_temporal_parameters(mut self, enabled: bool) -> Self {
         self.typed_temporal_parameters = enabled;
         self
@@ -2190,7 +2193,7 @@ impl MssqlParamValue {
         Ok(match value {
             SqlValue::String(value) => Self::String(value.clone()),
             SqlValue::Temporal(value) if options.typed_temporal_parameters || value.is_typed() => {
-                Self::Native(encode_temporal(value)?)
+                Self::Native(encode_temporal(value.parameter())?)
             }
             SqlValue::Temporal(value) => Self::String(value.as_text().to_owned()),
             #[cfg(feature = "time")]
@@ -2214,10 +2217,22 @@ impl MssqlParamValue {
             SqlValue::BoolNull => Self::NullBool,
             SqlValue::Null => Self::NullString,
             SqlValue::MssqlTyped(typed) => {
-                if typed.parameter_type() == MssqlParameterType::UnsignedOverflow {
-                    return Err(SqlValue::mssql_unsigned_overflow());
-                }
                 let value = typed.value();
+                match typed.parameter_type() {
+                    MssqlParameterType::UnsignedOverflow => {
+                        return Err(SqlValue::mssql_unsigned_overflow());
+                    }
+                    MssqlParameterType::Temporal(kind) => {
+                        return Ok(Self::Native(encode_temporal_assignment(kind, value)?));
+                    }
+                    MssqlParameterType::TemporalText => {
+                        let SqlValue::Temporal(value) = value else {
+                            unreachable!("only annotated temporal text gets this bind hint")
+                        };
+                        return Ok(Self::String(value.as_text().to_owned()));
+                    }
+                    _ => {}
+                }
                 if options.typed_parameters {
                     let integer = match value {
                         SqlValue::Int(value) => Some(*value),
@@ -2242,7 +2257,9 @@ impl MssqlParamValue {
                             .transpose()
                             .ok()
                             .map(ColumnData::U8),
-                        MssqlParameterType::UnsignedOverflow => None,
+                        MssqlParameterType::UnsignedOverflow
+                        | MssqlParameterType::Temporal(_)
+                        | MssqlParameterType::TemporalText => None,
                     };
                     if let Some(narrowed) = narrowed {
                         return Ok(Self::Native(narrowed));
@@ -2254,13 +2271,13 @@ impl MssqlParamValue {
     }
 }
 
-fn encode_temporal(value: &TemporalValue) -> crate::Result<ColumnData<'static>> {
+fn encode_temporal(parameter: TemporalParameter) -> crate::Result<ColumnData<'static>> {
     use tiberius::ToSql;
 
     let valid_date = |date: Date| (1..=9999).contains(&date.year());
     let date_error =
         || sqlx::Error::Encode("value is outside the SQL Server date or datetime2 range".into());
-    match value.parameter() {
+    match parameter {
         TemporalParameter::Date(date) => date
             .to_time()
             .filter(|date| valid_date(*date))
@@ -2295,11 +2312,71 @@ fn encode_temporal(value: &TemporalValue) -> crate::Result<ColumnData<'static>> 
     }
 }
 
-// The driver's time codecs expose ToSql rather than IntoSql. All three
+fn encode_temporal_assignment(
+    kind: MssqlTemporalType,
+    value: &SqlValue,
+) -> crate::Result<ColumnData<'static>> {
+    use MssqlTemporalType as Kind;
+    use TemporalParameter as Parameter;
+    use tiberius::ToSql;
+
+    let invalid = || {
+        sqlx::Error::Encode(
+            format!(
+                "SQL Server {kind:?} assignment requires a compatible ISO date, timestamp, or time"
+            )
+            .into(),
+        )
+    };
+    let text = match value {
+        SqlValue::StringNull | SqlValue::Null => {
+            return Ok(match kind {
+                Kind::Date => ColumnData::Date(None),
+                Kind::DateTime => ColumnData::DateTime2(None),
+                Kind::DateTimeOffset => ColumnData::DateTimeOffset(None),
+                Kind::Time => ColumnData::Time(None),
+            });
+        }
+        SqlValue::String(text) => text.as_str(),
+        SqlValue::Temporal(value) => value.as_text(),
+        _ => return Err(invalid()),
+    };
+    if kind == Kind::Time {
+        return temporal::parse_clock(text.trim())
+            .map(|clock| owned_temporal_column(clock.to_sql()))
+            .ok_or_else(invalid);
+    }
+
+    let parameter = match value {
+        SqlValue::Temporal(value) => value.parameter(),
+        _ => Parameter::from_text(text),
+    };
+    let local_datetime = || match parameter {
+        Parameter::Date(date) => Some(date.with_time(Time::MIDNIGHT)),
+        Parameter::DateTime(stamp, false) => Some(stamp),
+        Parameter::DateTimeOffset(stamp) if !stamp.leap_second => stamp.utc.checked_add(
+            time::Duration::seconds(i64::from(stamp.offset.whole_seconds())),
+        ),
+        _ => None,
+    };
+    let parameter = match (kind, parameter) {
+        (Kind::Date, _) => Parameter::Date(local_datetime().ok_or_else(invalid)?.date),
+        (Kind::DateTime, _) => Parameter::DateTime(local_datetime().ok_or_else(invalid)?, false),
+        (Kind::DateTimeOffset, Parameter::DateTimeOffset(_)) => parameter,
+        (Kind::DateTimeOffset, _) => Parameter::DateTimeOffset(temporal::Timestamp::from_utc(
+            local_datetime().ok_or_else(invalid)?,
+        )),
+        (Kind::Time, _) => unreachable!("time assignment was handled before date parsing"),
+    };
+    encode_temporal(parameter)
+}
+
+// The driver's time codecs expose ToSql rather than IntoSql. These
 // temporal variants contain only owned data.
 fn owned_temporal_column(data: ColumnData<'_>) -> ColumnData<'static> {
     match data {
         ColumnData::Date(value) => ColumnData::Date(value),
+        ColumnData::Time(value) => ColumnData::Time(value),
         ColumnData::DateTime2(value) => ColumnData::DateTime2(value),
         ColumnData::DateTimeOffset(value) => ColumnData::DateTimeOffset(value),
         _ => unreachable!("time codecs return native temporal data"),
@@ -2468,6 +2545,56 @@ mod tests {
             "server=tcp:127.0.0.1,1433;database=test;user id=test;password=test;TrustServerCertificate=true",
         )
         .expect("test ADO configuration should parse")
+    }
+
+    #[test]
+    fn declared_temporal_assignments_choose_native_wire_types() {
+        let options = MssqlPoolOptions::new();
+        let bind = |sql_type, text: &str| {
+            let value = SqlValue::temporal_text(text.into()).with_mssql_write_type(sql_type);
+            MssqlParamValue::from_value(&value, &options).unwrap()
+        };
+        assert!(matches!(
+            bind("DATETIME", "2026-04-09"),
+            MssqlParamValue::Native(ColumnData::DateTime2(Some(_)))
+        ));
+        assert!(matches!(
+            bind("DATETIME2(7)", "2026-04-09T12:34:56"),
+            MssqlParamValue::Native(ColumnData::DateTime2(Some(_)))
+        ));
+        assert!(matches!(
+            bind("DATETIMEOFFSET(7)", "2026-04-09T12:34:56+05:30"),
+            MssqlParamValue::Native(ColumnData::DateTimeOffset(Some(_)))
+        ));
+        assert!(matches!(
+            bind("DATE", "2026-04-09"),
+            MssqlParamValue::Native(ColumnData::Date(Some(_)))
+        ));
+        assert!(matches!(
+            bind("TIME(7)", "12:34:56.1234567"),
+            MssqlParamValue::Native(ColumnData::Time(Some(_)))
+        ));
+        assert!(matches!(
+            MssqlParamValue::from_value(
+                &SqlValue::StringNull.with_mssql_write_type("TIME"),
+                &options,
+            ),
+            Ok(MssqlParamValue::Native(ColumnData::Time(None)))
+        ));
+        let text = "2026-04-09 12:34:56.123456700 +00:00";
+        assert!(matches!(
+            MssqlParamValue::from_value(
+                &SqlValue::temporal_text(text.into()).with_mssql_write_type("NVARCHAR(64)"),
+                &options.typed_temporal_parameters(true),
+            ),
+            Ok(MssqlParamValue::String(value)) if value == text
+        ));
+        let malformed =
+            SqlValue::temporal_text("04/09/2026".into()).with_mssql_write_type("DATETIME");
+        assert!(matches!(
+            MssqlParamValue::from_value(&malformed, &MssqlPoolOptions::new()),
+            Err(sqlx::Error::Encode(_))
+        ));
     }
 
     #[test]
@@ -3242,7 +3369,11 @@ mod tests {
                 unreachable!();
             };
             let expected = chrono_parameter(text).expect("valid SQL Server temporal parameter");
-            assert_eq!(encode_temporal(&value).unwrap(), expected, "{text}");
+            assert_eq!(
+                encode_temporal(value.parameter()).unwrap(),
+                expected,
+                "{text}"
+            );
         }
 
         for year in [
@@ -3260,7 +3391,7 @@ mod tests {
                     unreachable!();
                 };
                 let expected = chrono_parameter(&text);
-                assert_eq!(encode_temporal(&value).ok(), expected, "{text}");
+                assert_eq!(encode_temporal(value.parameter()).ok(), expected, "{text}");
             }
         }
     }
@@ -3293,7 +3424,10 @@ mod tests {
                 unreachable!();
             };
             assert!(
-                matches!(encode_temporal(&value), Err(sqlx::Error::Encode(_))),
+                matches!(
+                    encode_temporal(value.parameter()),
+                    Err(sqlx::Error::Encode(_))
+                ),
                 "{}",
                 value.as_text()
             );

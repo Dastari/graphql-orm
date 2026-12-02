@@ -12,6 +12,44 @@ supersedes: []
 
 ## Breaking release (unreleased)
 
+### Declare SQL Server temporal storage (#521)
+
+**Action needed.** Before upgrading ORM and macros together to 0.261.0,
+inspect the deployed column types for writable SQL Server `String` and
+`Option<String>` fields marked `#[date_field]` or `#[filterable(type = "date")]`.
+The derive requires `mssql_type` for these fields because a date annotation
+can describe either temporal or text storage.
+
+```rust
+#[graphql_orm(mssql_type = "DATETIME")]
+#[filterable(type = "date")]
+occurred_at: String,
+
+#[graphql_orm(mssql_type = "NVARCHAR(64)")]
+#[filterable(type = "date")]
+source_timestamp: Option<String>,
+```
+
+Use the existing column's type and precision, for example `DATETIME2(7)`,
+`DATETIMEOFFSET(3)`, `DATE`, or `TIME(7)`. You can also declare the type on
+a plain String field that represents a temporal column. The declaration
+updates generated schema metadata and DDL. Applying a declaration that
+matches the deployed column requires no DDL or data migration.
+
+Generated insert, update and upsert assignments send native SQL Server
+parameters for declared temporal columns, including legacy `datetime`.
+Supply ISO dates, timestamps, or clock times. Include seconds when
+supplying a time. Use an explicit offset when the stored offset matters.
+Declared text columns store the original input spelling even on pools
+with `typed_temporal_parameters(true)`. That option still controls
+temporal text operands in date filters, projection lookups and raw SQL.
+
+Verify on a disposable copy using fresh MDY and DMY login sessions.
+Insert, update and upsert an ambiguous date such as `2026-04-09` and read
+the physical value back. Compare text-stored values to the exact input.
+Review historical rows separately if a deployment used date-sensitive
+text conversion. Upgrading changes future writes only.
+
 ### Pin a reviewed AI query resolver export (#934)
 
 **Action needed** for hosts who enable this opt-in. Provision the reviewed v1
@@ -21,7 +59,7 @@ export change, the provider must discover and describe the target again in
 its current session. No data migration is needed.
 [AI setup](crates/graphql-orm-ai/docs/capability-discovery-and-execution.md#pin-a-reviewed-query-resolver-catalogue)
 
-Upgrade ORM and macros together to 0.260.0.
+Upgrade ORM and macros together to 0.261.0.
 
 ### Opt into chrono host fields (#768)
 

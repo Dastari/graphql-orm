@@ -10,6 +10,12 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.182.0
+
+- Carry main's explicit test and benchmark backend selection into the
+  breaking branch, including mixed SQLite AI persistence and SQL Server
+  ORM builds (#545).
+
 ## Unreleased - 0.181.0 (breaking release)
 
 - Broker metadata uses the lower of the session and application-tool byte

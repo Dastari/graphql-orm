@@ -10,6 +10,10 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.261.0 binds generated SQL Server writes to declared physical
+temporal columns natively by default.
+[Field migration](MIGRATION.md#declare-sql-server-temporal-storage-521).
+
 Version 0.260.0 groups SQLite generated root tests in the
 [`sqlite_generated_root_contracts` harness](../../docs/development/testing.md#orm-integration-test-harnesses).
 

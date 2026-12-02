@@ -1,0 +1,6 @@
+error: SQL Server temporal String field needs its physical column type. Add #[graphql_orm(mssql_type = "DATETIME2")] or the actual temporal type, or #[graphql_orm(mssql_type = "NVARCHAR(MAX)")] for text storage
+ --> tests/ui/mssql_temporal_column_ambiguous.rs:8:5
+  |
+8 | /     #[filterable(type = "date")]
+9 | |     stamp: Option<String>,
+  | |_________________________^

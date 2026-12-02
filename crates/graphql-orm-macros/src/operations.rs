@@ -9,10 +9,11 @@ use crate::backend::{
     backend_render_identifier_path, resolve_backend,
 };
 use crate::entity::{
-    FieldMetadata, decimal_definition_tokens, is_bool_type, is_byte_vec_type, is_option_type,
-    is_serde_json_value_or_option, is_string_type, is_uuid_type, is_vec_type, option_inner_type,
-    parse_entity_metadata, parse_field_metadata, resolver_auth_mode_tokens,
-    scalar_text_bind_tokens, spatial_geometry_type_tokens, type_path_last_ident,
+    FieldMetadata, decimal_definition_tokens, is_bool_type, is_byte_vec_type,
+    is_mssql_temporal_type, is_option_type, is_serde_json_value_or_option, is_string_type,
+    is_uuid_type, is_vec_type, option_inner_type, parse_entity_metadata, parse_field_metadata,
+    resolver_auth_mode_tokens, scalar_text_bind_tokens, spatial_geometry_type_tokens,
+    type_path_last_ident,
 };
 use crate::naming::{
     apply_graphql_case, graphql_field_name, selected_argument_case, selected_field_case,
@@ -1479,6 +1480,11 @@ fn scalar_null_bind_tokens(meta: &FieldMetadata) -> proc_macro2::TokenStream {
     }
 }
 
+enum FieldBind {
+    Lookup,
+    Write,
+}
+
 fn push_create_input_sql_value_tokens(
     backend: BackendKind,
     struct_name: &syn::Ident,
@@ -1486,6 +1492,7 @@ fn push_create_input_sql_value_tokens(
     field_type: &syn::Type,
     meta: &FieldMetadata,
     error_ty: proc_macro2::TokenStream,
+    purpose: FieldBind,
 ) -> proc_macro2::TokenStream {
     let push = if meta.decimal.is_some() {
         let definition = decimal_definition_tokens(meta);
@@ -1661,11 +1668,17 @@ fn push_create_input_sql_value_tokens(
         }
     };
     match &meta.mssql_type {
-        Some(sql_type) => quote! {{
-            #push
-            let value = bind_values.pop().expect("one generated field bind");
-            bind_values.push(value.with_mssql_type(#sql_type));
-        }},
+        Some(sql_type) => {
+            let method = match purpose {
+                FieldBind::Lookup => quote::format_ident!("with_mssql_type"),
+                FieldBind::Write => quote::format_ident!("with_mssql_write_type"),
+            };
+            quote! {{
+                #push
+                let value = bind_values.pop().expect("one generated field bind");
+                bind_values.push(value.#method(#sql_type));
+            }}
+        }
         None => push,
     }
 }
@@ -3244,6 +3257,7 @@ fn generate_graphql_operations_unfiltered(
                     &field.field_type,
                     &field.meta,
                     quote! { ::graphql_orm::sqlx::Error },
+                    FieldBind::Lookup,
                 )
             })
             .collect::<Vec<_>>()
@@ -3255,6 +3269,7 @@ fn generate_graphql_operations_unfiltered(
             &pk_type_ty,
             &first_primary_key.meta,
             quote! { ::graphql_orm::sqlx::Error },
+            FieldBind::Lookup,
         )]
     };
     let key_condition_method = quote! {
@@ -3294,6 +3309,7 @@ fn generate_graphql_operations_unfiltered(
                 &field.field_type,
                 &field.meta,
                 quote! { ::graphql_orm::sqlx::Error },
+                FieldBind::Lookup,
             )
         })
         .collect::<Vec<_>>();
@@ -3515,7 +3531,7 @@ fn generate_graphql_operations_unfiltered(
                 source_names.push(field.to_string());
                 if is_option_type(ty) { optional_checks.push(quote! { entity.#field.is_some() }); }
                 value_tokens.push(push_create_input_sql_value_tokens(backend, struct_name,
-                    quote! { entity.#field.clone() }, ty, metadata, quote! { ::graphql_orm::sqlx::Error }));
+                    quote! { entity.#field.clone() }, ty, metadata, quote! { ::graphql_orm::sqlx::Error }, FieldBind::Lookup));
             }
             Ok(quote! {
                 if true #(&& #optional_checks)* {
@@ -3937,6 +3953,7 @@ fn generate_graphql_operations_unfiltered(
                         field_type,
                         &meta,
                         quote! { ::graphql_orm::async_graphql::Error },
+                        FieldBind::Write,
                     ));
                     upsert_change_binds_repo.push(push_create_input_sql_value_tokens(
                         backend,
@@ -3945,6 +3962,7 @@ fn generate_graphql_operations_unfiltered(
                         field_type,
                         &meta,
                         quote! { ::graphql_orm::sqlx::Error },
+                        FieldBind::Write,
                     ));
                 }
             }
@@ -3974,6 +3992,7 @@ fn generate_graphql_operations_unfiltered(
                     field_type,
                     &meta,
                     quote! { ::graphql_orm::async_graphql::Error },
+                    FieldBind::Write,
                 ));
                 insert_binds_repo.push(push_create_input_sql_value_tokens(
                     backend,
@@ -3982,6 +4001,7 @@ fn generate_graphql_operations_unfiltered(
                     field_type,
                     &meta,
                     quote! { ::graphql_orm::sqlx::Error },
+                    FieldBind::Write,
                 ));
             } else if meta.is_boolean_field || is_bool_type(field_type) {
                 if is_option_type(field_type) {
@@ -4657,7 +4677,7 @@ fn generate_graphql_operations_unfiltered(
                             for value in &mut values[bind_start..] {
                                 *value = ::std::mem::replace(
                                     value, ::graphql_orm::graphql::orm::SqlValue::Null
-                                ).with_mssql_type(#sql_type);
+                                ).with_mssql_write_type(#sql_type);
                             }
                         }};
                     }
@@ -4933,9 +4953,26 @@ fn generate_graphql_operations_unfiltered(
             )
         })
         .collect();
+    // Match the stored precision of a temporal conflict key in SQL Server's
+    // staged upsert source. The lock read below uses the same conversion.
+    let temporal_conflict_types: HashMap<&str, &str> = upsert_config
+        .iter()
+        .flat_map(|config| &config.fields)
+        .filter_map(|field| {
+            let sql_type = field.meta.mssql_type.as_deref()?;
+            is_mssql_temporal_type(sql_type).then_some((field.db_column.as_str(), sql_type))
+        })
+        .collect();
     let upsert_insert_value_literals: Vec<syn::LitStr> = upsert_insert_values
         .iter()
-        .map(|field| syn::LitStr::new(field, struct_name.span()))
+        .zip(&upsert_insert_columns)
+        .map(|(value, column)| {
+            if let Some(sql_type) = temporal_conflict_types.get(column.as_str()) {
+                syn::LitStr::new(&format!("CAST({value} AS {sql_type})"), struct_name.span())
+            } else {
+                syn::LitStr::new(value, struct_name.span())
+            }
+        })
         .collect();
     let upsert_conflict_column_literals: Vec<syn::LitStr> = upsert_config
         .as_ref()
@@ -5561,12 +5598,19 @@ fn generate_graphql_operations_unfiltered(
                 .map(|(index, field)| {
                     let db_column = &field.db_column;
                     let bind_index = index + 1;
+                    let placeholder = quote! { Self::__gom_placeholder(#bind_index) };
+                    let operand = match temporal_conflict_types.get(db_column.as_str()) {
+                        Some(sql_type) => {
+                            quote! { ::std::format!("CAST({} AS {})", #placeholder, #sql_type) }
+                        }
+                        None => placeholder,
+                    };
                     quote! {
                         ::std::format!(
                             "{} = {}",
                             <#backend_marker as ::graphql_orm::graphql::orm::OrmBackend>::DIALECT
                                 .quote_identifier(#db_column),
-                            Self::__gom_placeholder(#bind_index),
+                            #operand,
                         )
                     }
                 })
@@ -5598,6 +5642,7 @@ fn generate_graphql_operations_unfiltered(
                         &field.field_type,
                         &field.meta,
                         quote! { ::graphql_orm::sqlx::Error },
+                        FieldBind::Write,
                     )
                 })
                 .collect::<Vec<_>>()
@@ -6700,6 +6745,7 @@ fn generate_graphql_operations_unfiltered(
                 &field.field_type,
                 &field.meta,
                 quote! { ::graphql_orm::sqlx::Error },
+                FieldBind::Lookup,
             )
         })
         .collect::<Vec<_>>();
