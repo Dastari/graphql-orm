@@ -241,6 +241,13 @@ No schema or data migration is needed.
 
 Use the opt-in scalar Changed `where` filter through direct GraphQL subscriptions. Brokered waits omit it from their contracts and refuse plans that supply it.
 
+## 0.260.0: SQLite generated root tests
+
+**No action.** Upgrade ORM and macros together. Repository contributors can
+run the grouped tests with
+`cargo test -p graphql-orm --test sqlite_generated_root_contracts`.
+[Testing guide](docs/development/testing.md#orm-integration-test-harnesses)
+
 ## 0.259.0: Opt-in SQLite text primary key tightening
 
 **No action.** Upgrade ORM and macros together. To migrate an owned SQLite
