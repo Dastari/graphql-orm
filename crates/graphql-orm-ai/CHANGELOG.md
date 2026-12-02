@@ -10,6 +10,12 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.179.0
+
+- List provider activity reexports explicitly at the crate root and move four
+  public API tests to the provider activity integration target (#506).
+  [Migration](MIGRATION.md#01780-to-01790-provider-activity-exports)
+
 ## Unreleased - 0.178.0
 
 - Select explicit ORM backends for test and benchmark fixtures so all AI

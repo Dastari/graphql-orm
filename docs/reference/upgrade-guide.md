@@ -93,6 +93,10 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   when a generated resolver's database registration is missing (#542).
   [Migration](../../MIGRATION.md#02610-generated-code-hygiene)
 
+- **No action** — AI 0.179.0 lists the provider activity exports explicitly
+  and moves four public API tests into the integration suite (#506).
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01780-to-01790-provider-activity-exports)
+
 - **No action** — ORM/macros 0.260.0 groups the SQLite generated root
   description, error sanitization and field visibility tests into one
   harness (#771).
