@@ -56,6 +56,12 @@ for historical context.
   Generated DDL, reads, writes and row decoding use that column. Conditional
   indexes on literal dotted predicate columns round-trip on SQLite and PostgreSQL.
 
+## Unreleased - ORM/macros 0.260.0
+
+- **No action** (refs #771). Group SQLite tests for generated root descriptions,
+  error sanitization, and field visibility in the `sqlite_generated_root_contracts`
+  harness. [Testing guide](docs/development/testing.md#orm-integration-test-harnesses)
+
 ## Unreleased - ORM/macros 0.259.0
 
 - **No action** (refs #1000). Owned SQLite migrations can opt one table into

@@ -22,32 +22,44 @@ use uuid::Uuid;
 pub mod surface {
     use graphql_orm::prelude::*;
 
-    #[derive(
-        GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug,
-    )]
-    #[graphql_entity(
-        table = "broker_parity_records",
-        plural = "BrokerParityRecords",
-        default_sort = "id ASC",
-        keyset = "id asc",
-        aggregate = true,
-        description = "A reviewed record reached through the capability broker"
-    )]
-    pub struct BrokerParityRecord {
-        #[primary_key]
-        #[graphql_orm(auto_generated = false, description = "Stable record identity")]
-        #[filterable(type = "string")]
-        #[sortable]
-        pub id: String,
-        #[filterable(type = "string")]
-        #[sortable]
-        #[graphql_orm(description = "Reviewed record subject")]
-        pub subject: String,
+    macro_rules! define_surface {
+        ($backend:tt) => {
+            #[derive(
+                GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug,
+            )]
+            #[graphql_entity(
+                backend = $backend,
+                table = "broker_parity_records",
+                plural = "BrokerParityRecords",
+                default_sort = "id ASC",
+                keyset = "id asc",
+                aggregate = true,
+                description = "A reviewed record reached through the capability broker"
+            )]
+            pub struct BrokerParityRecord {
+                #[primary_key]
+                #[graphql_orm(auto_generated = false, description = "Stable record identity")]
+                #[filterable(type = "string")]
+                #[sortable]
+                pub id: String,
+                #[filterable(type = "string")]
+                #[sortable]
+                #[graphql_orm(description = "Reviewed record subject")]
+                pub subject: String,
+            }
+
+            schema_roots! {
+                backend: $backend,
+                schema_policy: "managed",
+                entities: [BrokerParityRecord],
+            }
+        };
     }
 
-    schema_roots! {
-        entities: [BrokerParityRecord],
-    }
+    #[cfg(feature = "sqlite")]
+    define_surface!("sqlite");
+    #[cfg(feature = "postgres")]
+    define_surface!("postgres");
 }
 
 struct Resolver(AuthPrincipal);
