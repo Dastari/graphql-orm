@@ -26,7 +26,11 @@ fn principal_bound_upserts_refuse_unsafe_declarations() {
     cases.compile_fail("tests/ui/principal_upserts/bound_with_create_selected.rs");
     cases.compile_fail("tests/ui/principal_upserts/bound_with_nested_create.rs");
     cases.compile_fail("tests/ui/principal_upserts/bound_without_upsert.rs");
-    cases.compile_fail("tests/ui/principal_upserts/bound_wrong_key_type.rs");
+    // Rust 1.99 elides the source excerpt from the note about Clone::clone.
+    crate::compile_fail_with_rust_199_snapshot(
+        &cases,
+        "tests/ui/principal_upserts/bound_wrong_key_type.rs",
+    );
     cases.compile_fail("tests/ui/principal_upserts/transient_duplicate.rs");
     cases.compile_fail("tests/ui/principal_upserts/transient_missing_on.rs");
     cases.compile_fail("tests/ui/principal_upserts/transient_named_input.rs");

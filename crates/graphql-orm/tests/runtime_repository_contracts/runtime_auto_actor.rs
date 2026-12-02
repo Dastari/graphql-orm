@@ -431,7 +431,7 @@ impl Fixture {
         &self,
         request: RuntimeMutationRequest,
         authority: Authority,
-    ) -> Result<RuntimeMutationEffect, TransactionError> {
+    ) -> Result<RuntimeMutationEffect, Box<TransactionError>> {
         let environment = self.environment.clone();
         self.db
             .transaction(TransactionMode::StateMachine, move |tx| {
@@ -442,6 +442,7 @@ impl Fixture {
                 })
             })
             .await
+            .map_err(Box::new)
     }
     fn authority(&self) -> Authority {
         Authority {
@@ -627,11 +628,8 @@ fn value_of(record: &RuntimeRecord, field: &RuntimeFieldHandle) -> RuntimeValue 
 fn uuid() -> RuntimeValue {
     RuntimeValue::Uuid(graphql_orm::uuid::Uuid::new_v4())
 }
-fn code(error: TransactionError) -> Option<String> {
-    error
-        .public_error()
-        .runtime_mutation_code()
-        .map(str::to_owned)
+fn code(error: &TransactionError) -> Option<&'static str> {
+    error.public_error().runtime_mutation_code()
 }
 fn principal_sql(value: &RuntimeValue) -> String {
     let RuntimeValue::Uuid(id) = value else {
@@ -693,7 +691,7 @@ async fn create_stamps_the_grant_actor_into_every_unsupplied_actor_field() {
         )
         .await
         .unwrap_err();
-    assert_eq!(code(error).as_deref(), Some("invalid_input"));
+    assert_eq!(code(&error), Some("invalid_input"));
     assert_eq!(f.count("SELECT COUNT(*) AS n FROM aac_docs").await, 3);
 
     // A String stamp takes a String actor; a Uuid actor does not fit it.
@@ -722,7 +720,7 @@ async fn create_stamps_the_grant_actor_into_every_unsupplied_actor_field() {
         .run(entry(2), f.authority().acting(uuid()))
         .await
         .unwrap_err();
-    assert_eq!(code(error).as_deref(), Some("invalid_input"));
+    assert_eq!(code(&error), Some("invalid_input"));
     assert_eq!(f.count("SELECT COUNT(*) AS n FROM aac_entrys").await, 1);
     f.finish().await;
 }
@@ -741,7 +739,7 @@ async fn supplied_actors_without_assignment_are_field_denied_before_any_write() 
             )
             .await
             .unwrap_err();
-        assert_eq!(code(error).as_deref(), Some("field_denied"));
+        assert_eq!(code(&error), Some("field_denied"));
     }
     assert_eq!(f.count("SELECT COUNT(*) AS n FROM aac_docs").await, 0);
 
@@ -764,7 +762,7 @@ async fn supplied_actors_without_assignment_are_field_denied_before_any_write() 
             )
             .await
             .unwrap_err();
-        assert_eq!(code(error).as_deref(), Some("field_denied"));
+        assert_eq!(code(&error), Some("field_denied"));
     }
     // Nothing was written: the title and the stamp are unchanged.
     let effect = f

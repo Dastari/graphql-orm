@@ -72,6 +72,14 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` **0.260.0**; `graphql-orm-macros` **0.260.0**; `graphql-orm-operation-catalog` 0.19.0; `graphql-orm-storage` 0.21.0; `graphql-orm-backup` 0.33.0; `graphql-orm-ai-tool-profiles` 0.33.0; `graphql-orm-ai` **0.178.0**; `graphql-orm-router-protocol` 0.4.0; `graphql-orm-router` 0.23.0.
 
+- **No action** — ORM/macros 0.261.0, AI 0.179.0 and storage 0.22.0 preserve
+  existing error types under Rust 1.99 Clippy (#980). AI 0.179.0, storage 0.22.0
+  and backup 0.34.0 exclude repository agent tooling from Cargo packages (#545).
+  [ORM migration](../../MIGRATION.md#02610-rust-199-clippy-compatibility),
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01780-to-01790-rust-199-clippy-and-package-contents),
+  [storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0210-to-0220-rust-199-clippy-and-package-contents),
+  [backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0330-to-0340-cargo-package-contents).
+
 - **No action** — ORM/macros 0.260.0 groups the SQLite generated root
   description, error sanitization and field visibility tests into one
   harness (#771).

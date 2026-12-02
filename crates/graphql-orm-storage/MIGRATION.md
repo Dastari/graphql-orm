@@ -10,6 +10,11 @@ supersedes: []
 
 # Migration Guide
 
+## 0.21.0 to 0.22.0 Rust 1.99 Clippy and package contents
+
+**No action.** The SMB temporary-file sweep error retains its partial progress report.
+The Cargo package excludes repository agent tooling. No data migration is needed.
+
 ## 0.20.0 to 0.21.0 workspace lints
 
 **No action.** Storage denies unsafe code across its repository build targets.

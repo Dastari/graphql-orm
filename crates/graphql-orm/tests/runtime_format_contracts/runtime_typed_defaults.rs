@@ -364,7 +364,7 @@ async fn create(
     environment: &Arc<RuntimeMutationEnvironment>,
     request: RuntimeMutationRequest,
     authority: Allow,
-) -> Result<RuntimeMutationEffect, TransactionError> {
+) -> Result<RuntimeMutationEffect, Box<TransactionError>> {
     let environment = environment.clone();
     db.transaction(TransactionMode::StateMachine, move |tx| {
         Box::pin(async move {
@@ -374,6 +374,7 @@ async fn create(
         })
     })
     .await
+    .map_err(Box::new)
 }
 
 #[tokio::test]

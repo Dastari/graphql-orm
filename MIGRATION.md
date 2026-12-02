@@ -10,6 +10,11 @@ supersedes: []
 
 # Migration Guide
 
+## 0.261.0: Rust 1.99 Clippy compatibility
+
+**No action.** Upgrade ORM and macros together. Read snapshot errors retain
+their existing variants and payloads. No schema or data migration is needed.
+
 ## 0.260.0: SQLite generated root tests
 
 **No action.** Upgrade ORM and macros together. Repository contributors can

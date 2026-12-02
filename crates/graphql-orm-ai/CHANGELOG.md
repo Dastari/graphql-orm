@@ -10,6 +10,13 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.179.0
+
+- Preserve the error types used by ORM-backed operations under Rust 1.99
+  Clippy (#980).
+- Exclude repository-only `.agents` files from the Cargo package (#545).
+  [Migration](MIGRATION.md#01780-to-01790-rust-199-clippy-and-package-contents)
+
 ## Unreleased - 0.178.0
 
 - Select explicit ORM backends for test and benchmark fixtures so all AI

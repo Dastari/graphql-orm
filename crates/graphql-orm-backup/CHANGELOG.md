@@ -10,6 +10,11 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.34.0
+
+- Exclude repository-only `.agents` files from the Cargo package (#545).
+  [Migration](MIGRATION.md#0330-to-0340-cargo-package-contents)
+
 ## Unreleased - 0.33.0
 
 - Inherit the workspace lint baseline, forbid unsafe Rust in crate targets,

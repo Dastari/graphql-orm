@@ -10,6 +10,10 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.179.0 preserves ORM-backed error types under Rust 1.99 Clippy and
+omits repository agent tooling from the Cargo package.
+[Migration](MIGRATION.md#01780-to-01790-rust-199-clippy-and-package-contents).
+
 AI 0.178.0 gives the SQLite test and benchmark fixtures explicit backends
 so they compile when the host also enables SQL Server support in the ORM.
 See the [migration guide](MIGRATION.md#01770-to-01780-mixed-backend-test-fixtures).
