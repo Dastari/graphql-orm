@@ -14,6 +14,12 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.261.0
+
+- **No action** (#1004). Generated Changed subscriptions publish the exact
+  opted-in scalar filter grammar in finished SDL for typed AI plans.
+  [Migration](MIGRATION.md#02610-changed-filter-metadata)
+
 ## Unreleased - ORM/macros 0.260.0
 
 - **No action** (refs #771). Group SQLite tests for generated root descriptions,

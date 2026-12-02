@@ -10,6 +10,14 @@ supersedes: []
 
 # Migration Guide
 
+## 0.178.0 to 0.179.0 typed Changed subscription filters
+
+**No action.** Recompile affected subscription capabilities and refresh their
+fingerprint allowlists after upgrading the target SDL. The replay source and
+resolver authorization still govern execution. No data migration is needed.
+See [typed Changed filters](../graphql-orm-ai-tool-profiles/MIGRATION.md#0340-typed-changed-subscription-filters)
+for compiler limit configuration.
+
 ## 0.177.0 to 0.178.0 mixed-backend test fixtures
 
 **No action.** The test and benchmark fixtures select their ORM backends

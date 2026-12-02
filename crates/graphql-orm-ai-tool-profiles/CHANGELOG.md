@@ -10,6 +10,12 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.34.0
+
+- Project generated Changed predicates as closed, typed inputs in both
+  subscription plan formats (#1004).
+  [Migration](MIGRATION.md#0340-typed-changed-subscription-filters)
+
 ## Unreleased - 0.33.0
 
 - Inherit the workspace Rust and Clippy lints across all tool-profile targets

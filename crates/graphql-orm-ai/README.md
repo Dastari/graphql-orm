@@ -572,6 +572,12 @@ direct subscription wait, the rule's `allowed_tool_fingerprints` allowlist
 matches the registered subscription capability fingerprint. See
 [durable bounded subscription waits](docs/durable-subscription-waits.md).
 
+Eligible generated Changed subscriptions can carry a typed `where` argument
+for opted-in scalar fields. The compiler checks the field, operator and
+operand before producing a request. The resolver checks field access before
+matching events. See
+[typed Changed filters](MIGRATION.md#01780-to-01790-typed-changed-subscription-filters).
+
 ## Actionable application refusals
 
 The authenticated bridge distinguishes trusted exact pre-execution refusals

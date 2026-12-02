@@ -10,6 +10,17 @@ supersedes: []
 
 # Migration Guide
 
+## 0.34.0: Typed Changed subscription filters
+
+**No action.** Recompile affected subscription capability catalogues from
+finished SDL containing the generated `@changedWhere` metadata and refresh any
+pinned capability fingerprints. A target without the metadata offers no
+`where` input for its generated Changed root. For a database that lowers
+`subscription_key_limit` below the broker's list ceiling, set
+`AiGraphqlSubscriptionCapabilityLimits::query.maximum_list_items` at or below
+the target's configured limit so the plan compiler refuses oversized lists
+locally. No data migration is needed.
+
 ## 0.33.0 workspace lints
 
 **No action.** Workspace lint inheritance applies during repository builds.

@@ -12,6 +12,12 @@ use crate::{
 };
 use async_graphql::{Context, InputType, InputValueResult, Result, Value};
 
+/// Describes the opted-in operand grammar on a generated Changed root's SDL.
+#[doc(hidden)]
+#[async_graphql::TypeDirective(name = "changedWhere", location = "FieldDefinition")]
+pub fn changed_where_directive(fields: Vec<String>, eq: String, inclusion: String, max_items: u32) {
+}
+
 /// An object of declared Changed field predicates, validated at admission.
 #[doc(hidden)]
 pub struct ChangedWhereInput(Value);

@@ -4,6 +4,10 @@
 //! typed plan; this module validates it and emits one exact server-owned
 //! GraphQL document, variables object, disclosure schema, and drift binding.
 
+mod changed_where;
+
+use changed_where::ChangedWhere;
+
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     panic::AssertUnwindSafe,
@@ -791,7 +795,7 @@ struct CompiledVariableSchema {
 
 // The compiler supplies these keys from the finished SDL and admitted
 // semantic metadata. Each cache shares one schema, catalogue and limits.
-type VariableSchemaKey = (String, Option<String>, bool);
+type VariableSchemaKey = (String, Option<String>, bool, bool);
 type VariableSchemaCache = BTreeMap<VariableSchemaKey, Arc<CompiledVariableSchema>>;
 
 #[derive(Clone, Default)]
@@ -840,6 +844,7 @@ impl AiGraphqlQueryCapability {
         graphql_type: &str,
         description: Option<&str>,
         server_keyset_page: bool,
+        changed_where_schema: Option<&Value>,
     ) -> Result<Arc<CompiledVariableSchema>, AiError> {
         const MAXIMUM_CACHED_VARIABLE_SCHEMAS: usize = 128;
 
@@ -847,6 +852,7 @@ impl AiGraphqlQueryCapability {
             graphql_type.to_owned(),
             description.map(str::to_owned),
             server_keyset_page,
+            changed_where_schema.is_some(),
         );
         let mut cache = self
             .variable_schemas
@@ -856,7 +862,9 @@ impl AiGraphqlQueryCapability {
         if let Some(compiled) = cache.get(&key) {
             return Ok(Arc::clone(compiled));
         }
-        let value = if server_keyset_page {
+        let value = if let Some(projected) = changed_where_schema {
+            projected.clone()
+        } else if server_keyset_page {
             // The compiler supplies only a limit. The resolver applies its
             // page cap and the schema supplies the other input defaults.
             let maximum = self
@@ -1212,6 +1220,8 @@ impl AiGraphqlQueryCapability {
             self.output.requires_root_bound(),
             inject_root_bound,
             generated_keyset_page_argument(&self.schema, &self.operation),
+            generated_changed_argument(root_field, &self.operation)
+                .zip(root_field.changed_where.as_deref()),
         )?;
 
         let (projection, disclosure) = match &self.output {
@@ -3406,6 +3416,7 @@ enum SchemaType {
 struct SchemaField {
     ty: String,
     arguments: BTreeMap<String, SchemaInput>,
+    changed_where: Option<Box<ChangedWhere>>,
 }
 
 #[derive(Clone, Debug)]
@@ -3457,6 +3468,7 @@ impl FinishedSchema {
                 continue;
             };
             let name = definition.node.name.node.to_string();
+            let is_subscription = subscription_root.as_deref().unwrap_or("Subscription") == name;
             use async_graphql_parser::types::TypeKind;
             let converted = match definition.node.kind {
                 TypeKind::Scalar => SchemaType::Scalar,
@@ -3472,6 +3484,18 @@ impl FinishedSchema {
                         .fields
                         .into_iter()
                         .map(|field| {
+                            let mut metadata = field.node.directives.iter().filter(|directive| {
+                                is_subscription && directive.node.name.node == "changedWhere"
+                            });
+                            let changed_where = metadata
+                                .next()
+                                .map(|directive| ChangedWhere::parse(&directive.node).map(Box::new))
+                                .transpose()?;
+                            if metadata.next().is_some() {
+                                return Err(configuration_error(
+                                    "generated Changed Where metadata is repeated",
+                                ));
+                            }
                             let arguments = field
                                 .node
                                 .arguments
@@ -3495,15 +3519,16 @@ impl FinishedSchema {
                                     )
                                 })
                                 .collect();
-                            (
+                            Ok((
                                 field.node.name.node.to_string(),
                                 SchemaField {
                                     ty: field.node.ty.node.to_string(),
                                     arguments,
+                                    changed_where,
                                 },
-                            )
+                            ))
                         })
-                        .collect(),
+                        .collect::<Result<_, AiError>>()?,
                 ),
                 TypeKind::InputObject(value) => SchemaType::InputObject(
                     value
@@ -3977,7 +4002,24 @@ fn aggregate_output(
     })
 }
 
-fn build_plan_schema(
+fn generated_changed_argument<'a>(
+    root: &'a SchemaField,
+    operation: &GraphqlSemanticOperationDescriptor,
+) -> Option<&'a str> {
+    if operation.kind != GraphqlOperationKind::Subscription
+        || operation.generated_category != Some(GeneratedGraphqlOperationCategory::Subscription)
+    {
+        return None;
+    }
+    root.arguments
+        .iter()
+        .find(|(name, argument)| {
+            name.eq_ignore_ascii_case("where") && argument.ty == "ChangedWhereInput"
+        })
+        .map(|(name, _)| name.as_str())
+}
+
+fn root_plan_argument_schema(
     schema: &FinishedSchema,
     catalog: &GraphqlSemanticCatalog,
     operation: &GraphqlSemanticOperationDescriptor,
@@ -3996,17 +4038,52 @@ fn build_plan_schema(
             )
         })
         .collect::<BTreeMap<_, _>>();
-    let mut ancestry = Vec::new();
-    let arguments = input_object_schema(
+    let changed_argument = generated_changed_argument(root, operation);
+    let mut arguments = input_object_schema(
         schema,
         catalog,
-        &root.arguments,
+        root.arguments
+            .iter()
+            .filter(|(name, _)| changed_argument != Some(name.as_str())),
         &argument_descriptions,
         limits,
         0,
-        &mut ancestry,
+        &mut Vec::new(),
         inject_root_bound,
     )?;
+    if let (Some(name), Some(metadata)) = (changed_argument, &root.changed_where) {
+        let entity = semantic_entity(
+            catalog,
+            operation.generated_entity_name.as_deref().ok_or_else(|| {
+                configuration_error("generated Changed entity metadata is missing")
+            })?,
+        )?;
+        if limits.maximum_input_depth >= 3
+            && let Some(mut projected) = metadata.schema(limits, |name| {
+                entity
+                    .fields
+                    .iter()
+                    .any(|field| field.field_name == name && selectable_exportable_scalar(field))
+            })
+        {
+            insert_description(
+                &mut projected,
+                Some("Restrict delivery to events matching all predicates."),
+            )?;
+            arguments["properties"][name] = projected;
+        }
+    }
+    Ok(arguments)
+}
+
+fn build_plan_schema(
+    schema: &FinishedSchema,
+    catalog: &GraphqlSemanticCatalog,
+    operation: &GraphqlSemanticOperationDescriptor,
+    output: &QueryOutput,
+    limits: AiGraphqlQueryCapabilityLimits,
+) -> Result<Value, AiError> {
+    let arguments = root_plan_argument_schema(schema, catalog, operation, output, limits)?;
     let mut properties = Map::from_iter([("arguments".to_owned(), arguments)]);
     let mut required = vec![Value::String("arguments".to_owned())];
     match output {
@@ -4098,28 +4175,7 @@ fn build_compact_plan_schema(
     limits: AiGraphqlQueryCapabilityLimits,
     options: &AiGraphqlQueryCapabilityOptions,
 ) -> Result<Value, AiError> {
-    let root = schema.operation_root_field(operation.kind, &operation.field_name)?;
-    let inject_root_bound = root_bound_argument(schema, root, output)?;
-    let argument_descriptions = operation
-        .arguments
-        .iter()
-        .map(|argument| {
-            (
-                argument.graphql_name.as_str(),
-                argument.description.as_str(),
-            )
-        })
-        .collect::<BTreeMap<_, _>>();
-    let arguments = input_object_schema(
-        schema,
-        catalog,
-        &root.arguments,
-        &argument_descriptions,
-        limits,
-        0,
-        &mut Vec::new(),
-        inject_root_bound,
-    )?;
+    let arguments = root_plan_argument_schema(schema, catalog, operation, output, limits)?;
     let mut selection_paths = Vec::new();
     let mut relationship_schemas = Vec::new();
     if let QueryOutput::Entity { entity, .. } = output {
@@ -4759,10 +4815,10 @@ fn selection_schema(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn input_object_schema(
+fn input_object_schema<'a>(
     schema: &FinishedSchema,
     catalog: &GraphqlSemanticCatalog,
-    fields: &BTreeMap<String, SchemaInput>,
+    fields: impl IntoIterator<Item = (&'a String, &'a SchemaInput)>,
     descriptions: &BTreeMap<&str, &str>,
     limits: AiGraphqlQueryCapabilityLimits,
     depth: u8,
@@ -6398,6 +6454,7 @@ impl<'a> CompileContext<'a> {
         expect_bound: bool,
         inject_bound: bool,
         server_keyset_page: Option<&str>,
+        changed_where: Option<(&str, &ChangedWhere)>,
     ) -> Result<Vec<String>, AiError> {
         if expect_bound != maximum_items.is_some() {
             return Err(input_error(
@@ -6454,15 +6511,29 @@ impl<'a> CompileContext<'a> {
                 .get(name.as_str())
                 .map(|field| field.description.as_str())
                 .or(schema.description.as_deref());
+            let changed_where = changed_where.filter(|(argument, _)| *argument == name);
+            let projected = changed_where
+                .map(|_| {
+                    self.capability.argument_schema()["properties"]["arguments"]["properties"]
+                        .get(name)
+                        .ok_or_else(|| {
+                            input_error("Changed Where is not offered for this operation")
+                        })
+                })
+                .transpose()?;
             let compiled = self.capability.variable_schema(
                 &schema.ty,
                 description,
                 server_keyset_page == Some(name.as_str()),
+                projected,
             )?;
             if !compiled.validator.is_valid(&value) {
                 return Err(input_error(
                     "query argument does not match its GraphQL type",
                 ));
+            }
+            if let Some((_, metadata)) = changed_where {
+                metadata.validate_operands(&value, self.capability.limits)?;
             }
             let variable = format!("v{}", self.variables.len());
             self.variables.insert(variable.clone(), value);
@@ -6557,6 +6628,7 @@ impl<'a> CompileContext<'a> {
                 relationship_plan.maximum_items,
                 collection.is_some_and(GraphqlSemanticCollectionBound::model_may_select_maximum),
                 collection.is_some_and(GraphqlSemanticCollectionBound::model_may_select_maximum),
+                None,
                 None,
             )?;
             ancestry.push(relationship.target.clone());
@@ -10101,7 +10173,8 @@ mod tests {
                     None,
                     false,
                     false,
-                    None
+                    None,
+                    None,
                 )
                 .is_ok(),
             accepted
@@ -10127,21 +10200,21 @@ mod tests {
         ));
 
         let integer = capability
-            .variable_schema("Int!", Some("integer"), false)
+            .variable_schema("Int!", Some("integer"), false, None)
             .unwrap();
         let reused = cloned
-            .variable_schema("Int!", Some("integer"), false)
+            .variable_schema("Int!", Some("integer"), false, None)
             .unwrap();
         assert!(Arc::ptr_eq(&integer, &reused));
         assert!(reused.validator.is_valid(&json!(42)));
         assert!(!reused.validator.is_valid(&json!("42")));
 
         let text = cloned
-            .variable_schema("String!", Some("integer"), false)
+            .variable_schema("String!", Some("integer"), false, None)
             .unwrap();
         assert!(text.validator.is_valid(&json!("42")));
         let renamed = cloned
-            .variable_schema("Int!", Some("renamed"), false)
+            .variable_schema("Int!", Some("renamed"), false, None)
             .unwrap();
         assert_eq!(renamed.value["description"], "renamed");
     }
@@ -10720,7 +10793,8 @@ mod tests {
                         None,
                         false,
                         false,
-                        None
+                        None,
+                        None,
                     )
                     .is_err()
             );

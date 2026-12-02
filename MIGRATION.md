@@ -10,6 +10,15 @@ supersedes: []
 
 # Migration Guide
 
+## 0.261.0: Changed filter metadata
+
+**No action.** Upgrade ORM and macros together. The generated SDL for Changed
+roots with `#[subscription_filterable]` includes a `@changedWhere` field
+directive. It describes the opted-in members, exact operand types, operator
+names and default inclusion limit. Regenerate and review pinned SDL and
+capability fingerprints for affected targets. Direct GraphQL clients continue
+to use the same `ChangedWhereInput` wire argument. No data migration is needed.
+
 ## 0.260.0: SQLite generated root tests
 
 **No action.** Upgrade ORM and macros together. Repository contributors can
