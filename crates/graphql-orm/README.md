@@ -10,6 +10,10 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.261.0 runs standalone generated single-row GraphQL creates through a
+shared runtime pipeline for authorization, insert, readback, and commit.
+[Migration](../../MIGRATION.md#02610-standalone-graphql-creates).
+
 Version 0.260.0 groups SQLite generated root tests in the
 [`sqlite_generated_root_contracts` harness](../../docs/development/testing.md#orm-integration-test-harnesses).
 

@@ -31,7 +31,8 @@ use tokio::sync::Notify;
         auth = "required",
         notify_with = "notify_write",
         mutation_error_codes,
-        mutation_shapes = "delete,update"
+        write_policy = "ordinary.write",
+        mutation_shapes = "create,delete,update"
     )
 )]
 #[cfg_attr(
@@ -43,15 +44,18 @@ use tokio::sync::Notify;
         auth = "required",
         notify_with = "notify_write",
         mutation_error_codes,
-        mutation_shapes = "delete,update"
+        write_policy = "ordinary.write",
+        mutation_shapes = "create,delete,update"
     )
 )]
+#[graphql_orm(operation_authorization(categories = ["create"], all_scopes = ["records.create"]))]
 struct OrdinaryWriteRecord {
     #[primary_key]
     #[sortable]
     #[filterable(type = "string")]
     #[graphql_orm(auto_generated = false)]
     id: String,
+    #[graphql_orm(write_policy = "ordinary.label")]
     label: String,
     #[graphql_orm(version = "managed", default = "0")]
     version: i64,
@@ -70,11 +74,16 @@ schema_roots! {
 }
 
 const TARGET: &str = "SELECT id, label, version FROM ordinary_write_records WHERE id = 'target'";
+const CREATED: &str = "SELECT id, label, version FROM ordinary_write_records WHERE id = 'created'";
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Commit,
+    RefuseAssurance,
+    RefuseEntity,
+    RefuseTransform,
+    RefuseField,
     RefuseBefore,
     RefuseAfter,
     RefuseWrittenRow,
@@ -107,7 +116,105 @@ impl Drop for ReportDrop<'_> {
     }
 }
 
+#[derive(Debug)]
 struct Policy;
+impl EntityPolicy for Policy {
+    fn can_access_entity<'a>(
+        &'a self,
+        ctx: Option<&'a async_graphql::Context<'_>>,
+        _: &'a Database,
+        _: &'static str,
+        _: Option<&'static str>,
+        kind: EntityAccessKind,
+        surface: EntityAccessSurface,
+    ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+        Box::pin(async move {
+            if let Some(ctx) = ctx
+                && ctx.item.node.name.node.as_str() == "createOrdinaryWriteRecord"
+                && kind == EntityAccessKind::Write
+                && surface == EntityAccessSurface::GraphqlMutation
+            {
+                ctx.data_unchecked::<Arc<Probe>>().record("entity");
+                return Ok(ctx.data_opt::<Mode>() != Some(&Mode::RefuseEntity));
+            }
+            Ok(true)
+        })
+    }
+}
+
+impl FieldPolicy for Policy {
+    fn can_read_field<'a>(
+        &'a self,
+        _: &'a async_graphql::Context<'_>,
+        _: &'a Database,
+        _: &'static str,
+        _: &'static str,
+        _: Option<&'static str>,
+        _: Option<&'a (dyn Any + Send + Sync)>,
+    ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+        Box::pin(async { Ok(true) })
+    }
+
+    fn can_write_field<'a>(
+        &'a self,
+        ctx: &'a async_graphql::Context<'_>,
+        _: &'a Database,
+        _: &'static str,
+        field: &'static str,
+        _: Option<&'static str>,
+        record: Option<&'a (dyn Any + Send + Sync)>,
+        value: Option<&'a (dyn Any + Send + Sync)>,
+    ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+        Box::pin(async move {
+            if ctx.item.node.name.node.as_str() == "createOrdinaryWriteRecord" && field == "label" {
+                assert!(record.is_none());
+                assert_eq!(value.unwrap().downcast_ref::<String>().unwrap(), "changed");
+                ctx.data_unchecked::<Arc<Probe>>().record("field");
+                return Ok(ctx.data_opt::<Mode>() != Some(&Mode::RefuseField));
+            }
+            Ok(true)
+        })
+    }
+}
+
+impl WriteInputTransform for Policy {
+    fn before_create_with_context<'a>(
+        &'a self,
+        ctx: &'a mut WriteInputContext<'_, '_>,
+        input: &'a mut (dyn Any + Send + Sync),
+    ) -> BoxFuture<'a, async_graphql::Result<()>> {
+        Box::pin(async move {
+            let ctx = ctx.graphql_ctx().unwrap();
+            ctx.data_unchecked::<Arc<Probe>>().record("transform");
+            if ctx.data_opt::<Mode>() == Some(&Mode::RefuseTransform) {
+                return Err(async_graphql::Error::new("transform refused")
+                    .extend_with(|_, ext| ext.set("code", "CREATE_TRANSFORM_REFUSED")));
+            }
+            input
+                .downcast_mut::<CreateOrdinaryWriteRecordInput>()
+                .unwrap()
+                .label = "changed".into();
+            Ok(())
+        })
+    }
+}
+
+impl AssuranceRequirementEvaluator for Policy {
+    fn enforce(
+        &self,
+        check: &AssuranceCheck<'_>,
+        _: AssuranceActorClass,
+        _: &str,
+    ) -> async_graphql::Result<()> {
+        check.data_opt::<Arc<Probe>>().unwrap().record("assurance");
+        if check.data_opt::<Mode>() == Some(&Mode::RefuseAssurance) {
+            return Err(async_graphql::Error::new("assurance refused")
+                .extend_with(|_, ext| ext.set("code", "STEP_UP_REQUIRED")));
+        }
+        Ok(())
+    }
+}
+
 impl RowPolicy for Policy {
     fn can_read_row<'a>(
         &'a self,
@@ -131,8 +238,16 @@ impl RowPolicy for Policy {
         row: &'a (dyn Any + Send + Sync),
     ) -> BoxFuture<'a, async_graphql::Result<bool>> {
         Box::pin(async move {
+            let record = row.downcast_ref::<OrdinaryWriteRecord>().unwrap();
+            if record.id == "created" {
+                assert_eq!(record.label, "changed");
+                assert_eq!(record.version, 0);
+                ctx.unwrap()
+                    .data_unchecked::<Arc<Probe>>()
+                    .record("written-row");
+            }
             if ctx.and_then(|ctx| ctx.data_opt::<Mode>()) == Some(&Mode::RefuseWrittenRow)
-                && row.downcast_ref::<OrdinaryWriteRecord>().unwrap().label == "changed"
+                && record.label == "changed"
             {
                 return Ok(false);
             }
@@ -153,11 +268,17 @@ impl MutationHook for Policy {
             let ctx = ctx.unwrap();
             let probe = ctx.data_unchecked::<Arc<Probe>>();
             let mode = *ctx.data_unchecked::<Mode>();
-            assert_eq!(event.id, "target");
-            assert!(event.before_state.is_some());
+            let created = event.action == ChangeAction::Created;
+            assert_eq!(event.id, if created { "created" } else { "target" });
+            assert_eq!(event.before_state.is_some(), !created);
             let after = matches!(event.phase, MutationPhase::After);
-            let rows = tx.fetch_rows(TARGET, &[]).await.unwrap();
+            let sql = if created { CREATED } else { TARGET };
+            let rows = tx.fetch_rows(sql, &[]).await.unwrap();
             match event.action {
+                ChangeAction::Created => {
+                    assert_eq!(event.after_state.is_some(), after);
+                    assert_eq!(rows.len(), usize::from(after));
+                }
                 ChangeAction::Deleted => {
                     assert!(event.after_state.is_none());
                     assert_eq!(
@@ -178,7 +299,6 @@ impl MutationHook for Policy {
                         if after { 8 } else { 7 }
                     );
                 }
-                other => panic!("unexpected action: {other:?}"),
             }
             let phase = if after { "after" } else { "before" };
             probe.record(phase);
@@ -203,6 +323,7 @@ impl MutationHook for Policy {
                 (false, Mode::RefuseBefore) | (true, Mode::RefuseAfter)
             ) {
                 let code = match event.action {
+                    ChangeAction::Created => "CREATE_HOOK_REFUSED",
                     ChangeAction::Deleted => "DELETE_HOOK_REFUSED",
                     _ => "UPDATE_HOOK_REFUSED",
                 };
@@ -228,9 +349,16 @@ async fn notify_write(
     row: &OrdinaryWriteRecord,
     action: ChangeAction,
 ) -> async_graphql::Result<()> {
-    assert_eq!(row.id, "target");
-    let rows = DefaultBackend::fetch_rows(pool, TARGET, &[]).await.unwrap();
+    let created = action == ChangeAction::Created;
+    assert_eq!(row.id, if created { "created" } else { "target" });
+    let sql = if created { CREATED } else { TARGET };
+    let rows = DefaultBackend::fetch_rows(pool, sql, &[]).await.unwrap();
     match action {
+        ChangeAction::Created => {
+            assert_eq!(row.version, 0);
+            assert_eq!(row.label, "changed");
+            assert_eq!(rows.len(), 1);
+        }
         ChangeAction::Deleted => {
             assert_eq!(row.version, 7);
             assert!(rows.is_empty());
@@ -244,7 +372,6 @@ async fn notify_write(
                 row.label
             );
         }
-        other => panic!("unexpected action: {other:?}"),
     }
     ctx.data_unchecked::<Arc<Probe>>().record("notify");
     Ok(())
@@ -336,7 +463,9 @@ async fn database() -> Fixture {
     #[cfg(all(feature = "change-journal", not(feature = "mssql")))]
     let db = db.with_change_journal();
     let mut db = db.with_request_authority_propagated_to_hooks(true);
-    db.set_row_policy(Policy);
+    db.set_entity_policy(Policy);
+    db.set_field_policy(Policy);
+    db.set_write_input_transform(Policy);
     db.set_mutation_hook(Policy);
     #[cfg(all(feature = "change-journal", not(feature = "mssql")))]
     db.ensure_change_journal_recorder(&graphql_orm_entity_metadata())
@@ -357,7 +486,8 @@ async fn database() -> Fixture {
 )]
 async fn ordinary_delete_refusal_and_cancellation_roll_back() {
     let fixture = database().await;
-    let db = fixture.db;
+    let mut db = fixture.db;
+    db.set_row_policy(Policy);
     let mut events = db
         .ensure_event_sender::<OrdinaryWriteRecordChangedEvent>()
         .subscribe();
@@ -497,7 +627,8 @@ async fn ordinary_delete_refusal_and_cancellation_roll_back() {
 )]
 async fn ordinary_update_refusal_and_cancellation_roll_back() {
     let fixture = database().await;
-    let db = fixture.db;
+    let mut db = fixture.db;
+    db.set_row_policy(Policy);
     let mut events = db
         .ensure_event_sender::<OrdinaryWriteRecordChangedEvent>()
         .subscribe();
@@ -612,6 +743,178 @@ async fn ordinary_update_refusal_and_cancellation_roll_back() {
         assert_eq!(
             entries[0].action,
             graphql_orm::graphql::orm::BackupChangeAction::Update
+        );
+    }
+}
+
+#[tokio::test]
+#[cfg_attr(
+    any(feature = "postgres", feature = "mssql"),
+    ignore = "requires a test-owned backend container"
+)]
+async fn ordinary_create_refusal_and_cancellation_roll_back() {
+    let fixture = database().await;
+    let mut db = fixture.db;
+    let probe = Arc::new(Probe::default());
+    let mut assurance = OperationAssuranceRegistry::builder(
+        graphql_orm_operation_catalog(),
+        AssuranceSchemaConfig::legacy(),
+    );
+    assurance
+        .require(
+            GraphqlOperationKind::Mutation,
+            "createOrdinaryWriteRecord",
+            "create.assured",
+        )
+        .unwrap();
+    let assurance = Arc::new(assurance.build().unwrap());
+    let schema = |db: Database| {
+        schema_builder(db)
+            .data(Arc::clone(&probe))
+            .data(AssuranceEnforcement::new(
+                Arc::clone(&assurance),
+                Arc::new(Policy),
+            ))
+            .finish()
+    };
+    let request = |mode, subject: Option<AuthSubject>| {
+        let request = async_graphql::Request::new(
+            r#"mutation { createOrdinaryWriteRecord(input: { id: "created", label: "original" }) { success error errorCode ordinaryWriteRecord { label } } }"#,
+        )
+        .data(mode);
+        if let Some(subject) = subject {
+            request.data(subject)
+        } else {
+            request
+        }
+    };
+    let authorized = || {
+        Some(
+            AuthSubject::builder("create-test")
+                .scopes(vec!["records.create".to_owned()])
+                .build(),
+        )
+    };
+    assert_error(
+        schema(db.clone())
+            .execute(request(Mode::Commit, authorized()))
+            .await,
+        "AUTHORIZATION_MISCONFIGURED",
+    );
+    assert_eq!(probe.take_calls(), ["assurance", "entity"]);
+
+    db.set_row_policy(Policy);
+    let schema = schema(db.clone());
+    let mut events = db
+        .ensure_event_sender::<OrdinaryWriteRecordChangedEvent>()
+        .subscribe();
+    assert_error(
+        schema.execute(request(Mode::Commit, None)).await,
+        "UNAUTHENTICATED",
+    );
+    assert_error(
+        schema
+            .execute(request(Mode::Commit, Some(AuthSubject::new("create-test"))))
+            .await,
+        "FORBIDDEN",
+    );
+    assert!(probe.take_calls().is_empty());
+
+    let prepare = ["assurance", "entity", "transform", "field"];
+    let before = [
+        "assurance",
+        "entity",
+        "transform",
+        "field",
+        "entity",
+        "before",
+    ];
+    let written = [
+        "assurance",
+        "entity",
+        "transform",
+        "field",
+        "entity",
+        "before",
+        "written-row",
+    ];
+    let after = [
+        "assurance",
+        "entity",
+        "transform",
+        "field",
+        "entity",
+        "before",
+        "written-row",
+        "entity",
+        "after",
+    ];
+    for (mode, code, calls) in [
+        (Mode::RefuseAssurance, "STEP_UP_REQUIRED", &prepare[..1]),
+        (Mode::RefuseEntity, "FORBIDDEN", &prepare[..2]),
+        (
+            Mode::RefuseTransform,
+            "CREATE_TRANSFORM_REFUSED",
+            &prepare[..3],
+        ),
+        (Mode::RefuseField, "FORBIDDEN", &prepare[..]),
+        (Mode::RefuseBefore, "CREATE_HOOK_REFUSED", &before[..]),
+        (Mode::RefuseWrittenRow, "FORBIDDEN", &written[..]),
+        (Mode::RefuseAfter, "CREATE_HOOK_REFUSED", &after[..]),
+        (Mode::CancelAfter, "", &after[..]),
+    ] {
+        if mode == Mode::CancelAfter {
+            {
+                let execution = schema.execute(request(mode, authorized()));
+                tokio::pin!(execution);
+                tokio::select! {
+                    response = &mut execution => panic!("create completed early: {response:?}"),
+                    entered = tokio::time::timeout(TIMEOUT, probe.entered_after.notified()) => entered.unwrap(),
+                }
+                assert!(events.try_recv().is_err());
+            }
+            tokio::time::timeout(TIMEOUT, probe.dropped_after.notified())
+                .await
+                .unwrap();
+        } else {
+            assert_error(schema.execute(request(mode, authorized())).await, code);
+        }
+        let persisted =
+            tokio::time::timeout(TIMEOUT, DefaultBackend::fetch_rows(db.pool(), CREATED, &[]))
+                .await
+                .unwrap()
+                .unwrap();
+        assert!(persisted.is_empty());
+        assert!(events.try_recv().is_err());
+        assert_eq!(probe.take_calls(), calls);
+        #[cfg(all(feature = "change-journal", not(feature = "mssql")))]
+        assert!(journal(&db).await.is_empty());
+    }
+
+    let response = schema.execute(request(Mode::Commit, authorized())).await;
+    assert!(response.errors.is_empty(), "{response:?}");
+    assert_eq!(
+        response.data.into_json().unwrap()["createOrdinaryWriteRecord"],
+        serde_json::json!({"success": true, "error": null, "errorCode": null, "ordinaryWriteRecord": {"label": "changed"}})
+    );
+    assert_eq!(events.try_recv().unwrap().action, ChangeAction::Created);
+    assert!(events.try_recv().is_err());
+    assert_eq!(
+        probe.take_calls(),
+        [
+            after.as_slice(),
+            &["deferred-before", "deferred-after", "notify"]
+        ]
+        .concat()
+    );
+    #[cfg(all(feature = "change-journal", not(feature = "mssql")))]
+    {
+        let entries = journal(&db).await;
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].primary_key, "created");
+        assert_eq!(
+            entries[0].action,
+            graphql_orm::graphql::orm::BackupChangeAction::Create
         );
     }
 }

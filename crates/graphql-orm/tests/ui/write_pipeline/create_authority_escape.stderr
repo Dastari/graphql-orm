@@ -1,0 +1,14 @@
+error[E0308]: mismatched types
+  --> tests/ui/write_pipeline/create_authority_escape.rs:21:9
+   |
+21 |       let (_, _, authority) = __run_generated_create::<Widget, graphql_orm::SqliteBackend>(
+   |  _________^^^^^^^^^^^^^^^^^___-
+   | |         |
+   | |         expected a tuple with 2 elements, found one with 3 elements
+22 | |         ctx, &[], || input, &tracker,
+23 | |     )
+24 | |     .await?;
+   | |___________- this expression has type `(Widget, &graphql_orm::db::Database)`
+   |
+   = note: expected tuple `(Widget, &graphql_orm::db::Database)`
+              found tuple `(_, _, _)`

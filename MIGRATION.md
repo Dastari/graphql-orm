@@ -10,6 +10,13 @@ supersedes: []
 
 # Migration Guide
 
+## 0.261.0: Standalone GraphQL creates
+
+**No action.** Upgrade ORM and macros together. Standalone generated create
+mutations use the shared runtime pipeline through commit. Authorization,
+input transformation, hooks, change recording, and notifications run in the
+same order.
+
 ## 0.260.0: SQLite generated root tests
 
 **No action.** Upgrade ORM and macros together. Repository contributors can
