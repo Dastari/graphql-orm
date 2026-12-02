@@ -6,6 +6,8 @@
 //! provider validation and generated status-entity subscriptions. This module
 //! never contacts a provider or grants access to data.
 
+#![deny(missing_docs)]
+
 use crate::db::Database;
 use crate::graphql::errors::{OrmErrorCode, OrmPublicError};
 use crate::graphql::orm::{

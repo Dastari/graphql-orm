@@ -1,5 +1,7 @@
 //! Request principal and authorization-mode helpers for generated resolvers.
 
+#![deny(missing_docs)]
+
 use std::fmt;
 
 /// Backend-neutral authentication assurance accepted by the host application.
