@@ -10,6 +10,10 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.261.0 groups migration apply and history tests and SQL Server
+federation tests.
+[Testing guide](../../docs/development/testing.md#orm-integration-test-harnesses)
+
 Version 0.260.0 groups SQLite generated root tests in the
 [`sqlite_generated_root_contracts` harness](../../docs/development/testing.md#orm-integration-test-harnesses).
 

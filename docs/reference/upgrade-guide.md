@@ -78,6 +78,11 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   [ORM migration](../../MIGRATION.md#02610-public-api-documentation) ·
   [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0330-to-0340-public-api-documentation-lint)
 
+- **No action** — ORM/macros 0.261.0 groups migration apply and history
+  tests and SQL Server federation tests (#771), and synchronizes selected
+  integration tests on observable events (#545).
+  [Migration](../../MIGRATION.md#02610-integration-test-harnesses)
+
 - **No action** — ORM/macros 0.260.0 groups the SQLite generated root
   description, error sanitization and field visibility tests into one
   harness (#771).

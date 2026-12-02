@@ -21,6 +21,10 @@ for historical context.
   completed modules and in the procedural macro library.
   [Migration](MIGRATION.md#02610-public-api-documentation)
 
+- **No action** (refs #771 and #545). Group migration application and
+  history tests and SQL Server federation tests. Synchronize selected
+  integration tests on observable events.
+
 ## Unreleased - ORM/macros 0.260.0
 
 - **No action** (refs #771). Group SQLite tests for generated root descriptions,
