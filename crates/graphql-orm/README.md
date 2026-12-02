@@ -1354,6 +1354,11 @@ enforce row/field/database limits appropriate to the application.
 
 ## Documentation
 
+The Rust API reference documents the database handle and builder in `db`
+and the backend contracts in `graphql::orm`. Enable the backend you use when
+building the reference locally, for example
+`cargo doc -p graphql-orm --no-default-features --features sqlite --no-deps`.
+
 - [Core reference index](../../docs/reference/graphql-orm/README.md)
 - [Macro and attribute reference](../../docs/reference/graphql-orm/macros-and-attributes.md)
 - [Backends and multi-backend workspaces](../../docs/reference/graphql-orm/backends.md)

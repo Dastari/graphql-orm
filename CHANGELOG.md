@@ -14,6 +14,13 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.261.0
+
+- **No action** (refs #545). Document the runtime database handle, builder,
+  backend traits, and public modules. Require public API documentation in the
+  completed modules and in the procedural macro library.
+  [Migration](MIGRATION.md#02610-public-api-documentation)
+
 ## Unreleased - ORM/macros 0.260.0
 
 - **No action** (refs #771). Group SQLite tests for generated root descriptions,

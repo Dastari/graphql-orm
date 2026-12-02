@@ -10,6 +10,11 @@ supersedes: []
 
 # Migration Guide
 
+## 0.261.0: Public API documentation
+
+**No action.** Upgrade ORM and macros together. This release adds Rust API
+documentation and enforces it in the completed modules and the macro library.
+
 ## 0.260.0: SQLite generated root tests
 
 **No action.** Upgrade ORM and macros together. Repository contributors can

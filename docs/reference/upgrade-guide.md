@@ -72,6 +72,12 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` **0.260.0**; `graphql-orm-macros` **0.260.0**; `graphql-orm-operation-catalog` 0.19.0; `graphql-orm-storage` 0.21.0; `graphql-orm-backup` 0.33.0; `graphql-orm-ai-tool-profiles` 0.33.0; `graphql-orm-ai` **0.178.0**; `graphql-orm-router-protocol` 0.4.0; `graphql-orm-router` 0.23.0.
 
+- **No action** — ORM/macros 0.261.0 documents the runtime database and backend
+  APIs and requires documentation for exported macros. Backup 0.34.0 requires
+  documentation for its public API, including the optional ORM adapters (#545).
+  [ORM migration](../../MIGRATION.md#02610-public-api-documentation) ·
+  [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0330-to-0340-public-api-documentation-lint)
+
 - **No action** — ORM/macros 0.260.0 groups the SQLite generated root
   description, error sanitization and field visibility tests into one
   harness (#771).

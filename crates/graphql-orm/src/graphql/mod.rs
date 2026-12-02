@@ -4,9 +4,13 @@ pub mod auth;
 pub mod auth_agql;
 pub mod errors;
 pub mod federation;
+/// GraphQL filter inputs and their conversion to ORM predicates.
 pub mod filters;
+/// Relation batching and selection handling for generated resolvers.
 pub mod loaders;
+/// Database backends, query and write APIs, schema management, and entity metadata.
 pub mod orm;
+/// Connection results and helpers for offset and keyset pagination.
 pub mod pagination;
 /// Compile-time witness for `#[graphql_orm::graphql_policy_object]`.
 ///

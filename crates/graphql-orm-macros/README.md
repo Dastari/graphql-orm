@@ -1038,6 +1038,9 @@ not connect to a database, run migrations, host GraphQL, or authorize requests.
 
 ## Public macros
 
+The proc-macro library requires Rustdoc for exported macros. Its Rust API
+reference covers expansion behavior and the attributes each macro accepts.
+
 | Item | Purpose |
 | --- | --- |
 | `GraphQLEntity` | GraphQL object/filter/order/input types, row decoding, metadata, and query helpers |
