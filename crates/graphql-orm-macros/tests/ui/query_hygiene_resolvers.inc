@@ -647,121 +647,17 @@ impl RecordMutations {
     ) -> ::graphql_orm::async_graphql::Result<RecordResult> {
         let __gom_outcome = ::graphql_orm::graphql::errors::MutationOutcomeTracker::new();
         let __gom_result: ::graphql_orm::async_graphql::Result<RecordResult> = async {
-            ::graphql_orm::graphql::input_validation::require_generated_input_validation(ctx)?;
-            use ::graphql_orm::graphql::orm::{DatabaseEntity, EntityQuery, FromSqlRow, SqlValue};
-            let __gom_entity = ::graphql_orm::graphql::orm::GeneratedWriteEntity::of::<Record>();
-            let __gom_request =
-                ::graphql_orm::graphql::orm::__admit_generated_write_request::<Record>(
-                    ctx,
-                    ::graphql_orm::graphql::orm::GeneratedWriteKind::Create,
-                    &[],
-                )?;
-            let __gom_write = __gom_request.__admit_entity(ctx).await?;
-            let __gom_authority = __gom_write.authority();
-            let db = __gom_write.db();
-            let pool = db.pool();
-            let mut input: CreateRecordInput = input.into();
-            let __gom_client_supplied: ::std::collections::HashSet<&'static str> = {
-                let input = &input;
-                let fields: &[::std::option::Option<&'static str>] = &[];
-                fields.iter().flatten().copied().collect()
-            };
-            db.run_before_create(
-                ::std::option::Option::Some(ctx),
-                "Record",
-                &mut input
-                    as &mut (dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync),
-            )
-            .await
-            .map_err(::graphql_orm::graphql::errors::graphql_error_from_callback)?;
-            let created_pk = input.id.clone();
-            let sql = Record::__gom_rebind_sql("INSERT INTO records (id, title) VALUES (?, ?)", 1);
-            let mut bind_values: ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue> =
-                ::std::vec::Vec::new();
-            ::graphql_orm::graphql::orm::__apply_generated_create_fields(
-                db,
+            let (entity, db) = ::graphql_orm::graphql::orm::__run_generated_create::<
+                Record,
+                ::graphql_orm::SqliteBackend,
+            >(
                 ctx,
-                "Record",
-                &mut input,
-                &__gom_client_supplied,
-                Record::__GOM_CREATE_FIELDS,
-                ::graphql_orm::graphql::orm::GeneratedCreateFieldMode::Create { nested: false },
+                &[],
+                || ::std::convert::Into::into(input),
+                &__gom_outcome,
             )
             .await?;
-            bind_values.push(::graphql_orm::graphql::orm::SqlValue::String(
-                (&input.id).to_string(),
-            ));
-            bind_values.push(::graphql_orm::graphql::orm::SqlValue::String(
-                (&input.title).to_string(),
-            ));
-            let mutation_fields = ["id", "title"];
-            let mutation_changes =
-                ::graphql_orm::graphql::orm::mutation_changes(&mutation_fields, &bind_values);
-            let mut hook_ctx = __gom_write
-                .begin(::graphql_orm::graphql::orm::TransactionMode::Default)
-                .await?;
-            hook_ctx
-                .__run_generated_write_hook(
-                    &__gom_entity,
-                    ::std::option::Option::Some((ctx, __gom_authority)),
-                    ::graphql_orm::graphql::orm::MutationPhase::Before,
-                    ::graphql_orm::graphql::orm::ChangeAction::Created,
-                    created_pk.to_string(),
-                    mutation_changes.clone(),
-                    ::std::option::Option::None,
-                    ::std::option::Option::None,
-                )
-                .await
-                .map_err(::graphql_orm::graphql::errors::graphql_error_from_callback)?;
-            __gom_outcome.write_attempted();
-            hook_ctx
-                .execute(&sql, &bind_values)
-                .await
-                .map_err(::graphql_orm::graphql::errors::graphql_error_from_sqlx)?;
-            let entity = Record::__gom_fetch_created_by_id_on(&mut hook_ctx, &created_pk)
-                .await
-                .map_err(::graphql_orm::graphql::errors::graphql_error_from_sqlx)?
-                .ok_or_else(|| {
-                    ::graphql_orm::async_graphql::Error::new("Entity not found after creation")
-                })?;
-            hook_ctx
-                .__ensure_written_row(
-                    ::std::option::Option::Some(ctx),
-                    "Record",
-                    <Record as ::graphql_orm::graphql::orm::Entity>::metadata().write_policy,
-                    ::graphql_orm::graphql::orm::EntityAccessSurface::GraphqlMutation,
-                    &entity as &(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync),
-                )
-                .await
-                .map_err(::graphql_orm::graphql::errors::graphql_error_from_callback)?;
-            let after_state = ::std::option::Option::Some(
-                ::graphql_orm::graphql::orm::entity_state(&entity)
-                    .map_err(::graphql_orm::graphql::errors::graphql_error_from_sqlx)?,
-            );
-            hook_ctx
-                .__run_generated_write_hook(
-                    &__gom_entity,
-                    ::std::option::Option::Some((ctx, __gom_authority)),
-                    ::graphql_orm::graphql::orm::MutationPhase::After,
-                    ::graphql_orm::graphql::orm::ChangeAction::Created,
-                    entity.id.to_string(),
-                    mutation_changes.clone(),
-                    ::std::option::Option::None,
-                    after_state,
-                )
-                .await
-                .map_err(::graphql_orm::graphql::errors::graphql_error_from_callback)?;
-            Record::__gom_queue_changed_event(
-                &mut hook_ctx,
-                ::graphql_orm::graphql::orm::ChangeAction::Created,
-                ::std::option::Option::Some(&entity),
-            )
-            .await
-            .map_err(::graphql_orm::graphql::errors::graphql_error_from_sqlx)?;
-            hook_ctx
-                .commit_and_emit_tracked(::std::option::Option::Some(&__gom_outcome))
-                .await
-                .map_err(::graphql_orm::graphql::errors::graphql_error_from_sqlx)?;
+            let pool = db.pool();
             let result = {
                 let entity = db
                     .__release_graphql_mutation_output(

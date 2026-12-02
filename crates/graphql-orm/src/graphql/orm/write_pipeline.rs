@@ -35,13 +35,12 @@
 //!    dispatch, and the entity write decision is asked once more before each
 //!    invocation that attaches it.
 //!
-//! Generated GraphQL upsert and its entity's create mutation share the field
-//! policy walk. Their resolver bodies retain the placement of the field
-//! checks, input transforms, value binding and statements.
-//!
-//! Ordinary single-row deletes run from request admission through commit in
-//! [`__run_generated_delete`]. A dependent-delete plan owns the transaction
-//! shared by its prepared rows.
+//! Ordinary single-row creates, updates and deletes run from request
+//! admission through commit in [`__run_generated_create`],
+//! [`__run_generated_update`] and [`__run_generated_delete`]. Nested create
+//! and dependent-delete plans coordinate the transactions shared by their rows.
+//! Create and upsert share the generated field-policy descriptors when both
+//! operations are available.
 //!
 //! # The authority
 //!
@@ -360,6 +359,143 @@ where
         hook_ctx: &'a mut MutationContext<'tx, Self::Backend>,
         input: &'a Self::Input,
     ) -> futures::future::BoxFuture<'a, crate::Result<UpsertLookup<Self>>>;
+}
+
+/// The statement and bound values for an ordinary generated create.
+#[doc(hidden)]
+pub struct GeneratedCreateInsert<K> {
+    pub key: K,
+    pub sql: String,
+    pub values: Vec<SqlValue>,
+}
+
+/// Entity-specific input, insert, and readback for an ordinary generated create.
+#[doc(hidden)]
+pub trait GeneratedCreate: GeneratedWriteConfig + Sized
+where
+    Self::Backend: WriteBackend,
+{
+    type Input: Send + Sync + 'static;
+    type Key: Send + Sync;
+
+    const __GOM_CREATE_MUTATION_FIELDS: &'static [&'static str];
+
+    fn __gom_create_client_supplied(input: &Self::Input) -> HashSet<&'static str>;
+
+    fn __gom_prepare_create<'a>(
+        ctx: &'a async_graphql::Context<'_>,
+        db: &'a Database<Self::Backend>,
+        input: Self::Input,
+        client_supplied: HashSet<&'static str>,
+    ) -> impl Future<Output = async_graphql::Result<GeneratedCreateInsert<Self::Key>>> + Send + 'a;
+
+    fn __gom_create_input_key_id(key: &Self::Key) -> String;
+
+    fn __gom_created_row_key_id(&self) -> String;
+
+    fn __gom_read_created_row<'a>(
+        tx: &'a mut MutationContext<'_, Self::Backend>,
+        key: &'a Self::Key,
+    ) -> impl Future<Output = crate::Result<Option<Self>>> + Send + 'a;
+
+    fn __gom_queue_create_event<'a>(
+        &'a self,
+        tx: &'a mut MutationContext<'_, Self::Backend>,
+    ) -> impl Future<Output = crate::Result<()>> + Send + 'a;
+}
+
+/// Run an ordinary generated create through commit. The resolver releases
+/// the committed row for GraphQL output and calls its notification afterward.
+#[doc(hidden)]
+pub async fn __run_generated_create<'ctx, T, B>(
+    ctx: &async_graphql::Context<'ctx>,
+    scope_arguments: &[(&str, &str)],
+    make_input: impl FnOnce() -> T::Input + Send,
+    outcome: &MutationOutcomeTracker,
+) -> async_graphql::Result<(T, &'ctx Database<B>)>
+where
+    B: WriteBackend,
+    T: DatabaseRls
+        + Entity
+        + GeneratedCreate<Backend = B>
+        + serde::Serialize
+        + Clone
+        + Send
+        + Sync
+        + 'static,
+{
+    crate::graphql::input_validation::require_generated_input_validation(ctx)?;
+    let request =
+        __admit_generated_write_request::<T>(ctx, GeneratedWriteKind::Create, scope_arguments)?;
+    let write = request.__admit_entity(ctx).await?;
+    let db = write.db();
+    let entity = GeneratedWriteEntity::of::<T>();
+    let mut input = make_input();
+    let client_supplied = T::__gom_create_client_supplied(&input);
+    db.run_before_create(Some(ctx), entity.entity_name(), &mut input)
+        .await
+        .map_err(graphql_error_from_callback)?;
+    let GeneratedCreateInsert { key, sql, values } =
+        T::__gom_prepare_create(ctx, db, input, client_supplied).await?;
+    let changes = mutation_changes(T::__GOM_CREATE_MUTATION_FIELDS, &values);
+
+    // A create has no pre-existing target to admit or lock. Its authority is
+    // tied to this admission and the transaction it starts.
+    let mut tx = write.begin(TransactionMode::Default).await?;
+    let authority = Some((ctx, write.authority()));
+    let action = ChangeAction::Created;
+    tx.__run_generated_write_hook(
+        &entity,
+        authority,
+        MutationPhase::Before,
+        action,
+        T::__gom_create_input_key_id(&key),
+        changes.clone(),
+        None,
+        None,
+    )
+    .await
+    .map_err(graphql_error_from_callback)?;
+
+    outcome.write_attempted();
+    tx.execute(&sql, &values)
+        .await
+        .map_err(graphql_error_from_sqlx)?;
+
+    let row = T::__gom_read_created_row(&mut tx, &key)
+        .await
+        .map_err(graphql_error_from_sqlx)?
+        .ok_or_else(|| async_graphql::Error::new("Entity not found after creation"))?;
+    tx.__ensure_written_row(
+        Some(ctx),
+        entity.entity_name(),
+        entity.write_policy(),
+        EntityAccessSurface::GraphqlMutation,
+        &row,
+    )
+    .await
+    .map_err(graphql_error_from_callback)?;
+    let after = entity_state(&row).map_err(graphql_error_from_sqlx)?;
+    tx.__run_generated_write_hook(
+        &entity,
+        authority,
+        MutationPhase::After,
+        action,
+        row.__gom_created_row_key_id(),
+        changes,
+        None,
+        Some(after),
+    )
+    .await
+    .map_err(graphql_error_from_callback)?;
+
+    row.__gom_queue_create_event(&mut tx)
+        .await
+        .map_err(graphql_error_from_sqlx)?;
+    tx.commit_and_emit_tracked(Some(outcome))
+        .await
+        .map_err(graphql_error_from_sqlx)?;
+    Ok((row, db))
 }
 
 /// Entity-specific parts of an ordinary single-row generated delete.
