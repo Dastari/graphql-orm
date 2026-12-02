@@ -1,27 +1,28 @@
 //! Completing a generated create returns the committed row and database,
 //! while the pipeline retains the admission used to dispatch its hooks.
 use graphql_orm::graphql::errors::MutationOutcomeTracker;
-use graphql_orm::graphql::orm::{GeneratedWriteAuthority, __run_generated_create};
-use graphql_orm::prelude::*;
+use graphql_orm::graphql::orm::{
+    DatabaseRls, Entity, GeneratedCreate, GeneratedWriteAuthority, WriteBackend,
+    __run_generated_create,
+};
 
-#[derive(GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug)]
-#[graphql_entity(backend = "sqlite", table = "widgets", plural = "Widgets")]
-struct Widget {
-    #[primary_key]
-    #[sortable]
-    id: String,
-    name: String,
-}
-
-async fn extract_authority(
+async fn extract_authority<T, B>(
     ctx: &graphql_orm::async_graphql::Context<'_>,
-    input: CreateWidgetInput,
-) -> graphql_orm::async_graphql::Result<GeneratedWriteAuthority> {
+    input: T::Input,
+) -> graphql_orm::async_graphql::Result<GeneratedWriteAuthority>
+where
+    B: WriteBackend,
+    T: DatabaseRls
+        + Entity
+        + GeneratedCreate<Backend = B>
+        + serde::Serialize
+        + Clone
+        + Send
+        + Sync
+        + 'static,
+{
     let tracker = MutationOutcomeTracker::new();
-    let (_, _, authority) = __run_generated_create::<Widget, graphql_orm::SqliteBackend>(
-        ctx, &[], || input, &tracker,
-    )
-    .await?;
+    let (_, _, authority) = __run_generated_create::<T, B>(ctx, &[], || input, &tracker).await?;
     Ok(authority)
 }
 
