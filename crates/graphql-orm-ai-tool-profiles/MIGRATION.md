@@ -12,6 +12,70 @@ supersedes: []
 
 ## Breaking release (unreleased)
 
+### Validate AI tools against finished SDL (#912)
+
+**Action needed** in tool profiles 0.45.0. Manifest decoding and registration require the owning schema. No wire or data migration is needed.
+
+Before
+
+```rust
+let manifest = AiGraphqlToolManifest::from_extension_payload(payload)?;
+manifest.register_into(&mut tools, operation_catalog, operation_policy)?;
+```
+
+After
+
+```rust
+let manifest = AiGraphqlToolManifest::from_extension_payload(payload, finished_sdl)?;
+manifest.register_into(finished_sdl, &mut tools, operation_catalog, operation_policy)?;
+```
+
+Use the owning subgraph's exact finished SDL. Registration through
+`register_into_with_finished_schema` accepts the same arguments as before.
+Federated hosts continue to pass active subgraph SDL to
+`AiGraphqlToolManifestSet::aggregate` before registering the set.
+
+Implementations of `AiGraphqlToolManifestCatalog` now receive a borrowed
+`AiValidatedGraphqlToolManifestEntry`. Use `validated.entry()` to read the
+descriptor and disclosure schema.
+
+```rust
+// Before
+fn register_generated_manifest_entry(
+    &mut self,
+    descriptor: AiToolDescriptor,
+    disclosure: AiDisclosureSchema,
+    operations: &GraphqlOperationCatalog,
+    policy: &dyn AiGeneratedGraphqlOperationPolicy,
+) -> Result<(), AiError>;
+fn register_custom_manifest_entry(
+    &mut self,
+    descriptor: AiToolDescriptor,
+    disclosure: AiDisclosureSchema,
+) -> Result<(), AiError>;
+fn register_aggregated_manifest_entry(
+    &mut self,
+    descriptor: AiToolDescriptor,
+    disclosure: AiDisclosureSchema,
+) -> Result<(), AiError>;
+
+// After
+fn register_generated_manifest_entry(
+    &mut self,
+    validated: AiValidatedGraphqlToolManifestEntry<'_>,
+    operations: &GraphqlOperationCatalog,
+    policy: &dyn AiGeneratedGraphqlOperationPolicy,
+) -> Result<(), AiError>;
+fn register_custom_manifest_entry(
+    &mut self,
+    validated: AiValidatedGraphqlToolManifestEntry<'_>,
+) -> Result<(), AiError>;
+fn register_aggregated_manifest_entry(
+    &mut self,
+    validated: AiValidatedGraphqlToolManifestEntry<'_>,
+) -> Result<(), AiError>;
+```
+
 ### 0.44.0 pinned query resolver catalogues
 
 Pinned discovery and both plan formats omit relationships without selectable

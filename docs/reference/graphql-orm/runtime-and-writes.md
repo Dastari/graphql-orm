@@ -842,11 +842,9 @@ let proof = hook_ctx.transient_input::<SnapshotProof>();
   - The tool-profile compiler refuses any argument plan that maps such an argument. An upsert with
     a required transient input therefore has no profile; with an optional one, a profile never
     sends it.
-  - A loaded manifest is checked again against the owning subgraph's SDL
-    (`validate_against_finished_schema`, `AiGraphqlToolManifestSet::aggregate`,
-    `register_into_with_finished_schema`), so one written by an older compiler cannot map it.
-    `AiGraphqlToolManifest::register_into` and `from_extension_payload` do not see the SDL: a
-    manifest that this process did not compile must go through one of the three checks first.
+  - Manifest decoding, local registration and federated aggregation check the owning
+    subgraph's exact finished SDL. This also applies to manifests built by older compilers
+    and standalone GraphQL descriptors registered directly with the AI tool catalog.
   - The typed mutation capability catalogue fails to compile when a mutation classified for AI
     execution (`ai_mutations(upsert = "automatic" | "approval_required")`) takes one. Leave such
     an upsert prohibited, which is the default.

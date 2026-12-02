@@ -10,6 +10,12 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.182.0 (breaking release)
+
+- **Breaking (#912).** Static GraphQL tool registration requires the exact
+  finished SDL and refuses mapped transient arguments before catalog admission.
+  [Migration](MIGRATION.md#validate-ai-tools-against-finished-sdl-912)
+
 ## Unreleased - 0.181.0 (breaking release)
 
 - Broker metadata uses the lower of the session and application-tool byte

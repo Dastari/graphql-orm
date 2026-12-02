@@ -10,6 +10,12 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.45.0 (breaking release)
+
+- **Breaking (#912).** Manifest decoding and direct registration require the
+  owning subgraph SDL. Manifest catalog callbacks take schema-validated entries.
+  [Migration](MIGRATION.md#validate-ai-tools-against-finished-sdl-912)
+
 ## Unreleased - 0.44.0
 
 - Pinned discovery indexes omit relationships without a selectable leaf

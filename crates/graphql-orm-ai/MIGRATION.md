@@ -12,6 +12,62 @@ supersedes: []
 
 ## Breaking release (unreleased)
 
+### Validate AI tools against finished SDL (#912)
+
+**Action needed** in AI 0.182.0. Supply the owning SDL before a manifest entry or standalone GraphQL descriptor enters the catalog. No AI schema-module or data migration is needed.
+
+Before
+
+```rust
+let manifest = AiGraphqlToolManifest::from_extension_payload(payload)?;
+manifest.register_into(&mut tools, operation_catalog, operation_policy)?;
+```
+
+After
+
+```rust
+let manifest = AiGraphqlToolManifest::from_extension_payload(payload, finished_sdl)?;
+manifest.register_into(finished_sdl, &mut tools, operation_catalog, operation_policy)?;
+```
+
+Use the owning subgraph's exact finished SDL. Registration through
+`register_into_with_finished_schema` accepts the same arguments as before.
+Federated hosts continue to pass active subgraph SDL to
+`AiGraphqlToolManifestSet::aggregate` before registering the set.
+
+For direct descriptor registration, bind the operation contract's schema
+fingerprint with `finished_schema_fingerprint(finished_sdl)` and pass the
+owning SDL to the catalog. Both methods refuse documents that map arguments
+marked `@transientInput`.
+
+```rust
+// Before
+tools.register_with_disclosure(descriptor, disclosure)?;
+tools.register_generated_with_disclosure(descriptor, disclosure, operations, policy)?;
+
+// After
+tools.register_with_disclosure(finished_sdl, descriptor, disclosure)?;
+tools.register_generated_with_disclosure(finished_sdl, descriptor, disclosure, operations, policy)?;
+```
+
+In custom implementations of `AiGraphqlToolManifestCatalog`, update the
+three callbacks to accept the validation token instead of separate descriptor
+and disclosure arguments.
+
+```rust
+// Before, callback calls used a descriptor and disclosure.
+catalog.register_custom_manifest_entry(descriptor, disclosure)?;
+catalog.register_generated_manifest_entry(descriptor, disclosure, operations, policy)?;
+catalog.register_aggregated_manifest_entry(descriptor, disclosure)?;
+
+// After, callbacks receive the entry supplied by the manifest or manifest set.
+catalog.register_custom_manifest_entry(validated)?;
+catalog.register_generated_manifest_entry(validated, operations, policy)?;
+catalog.register_aggregated_manifest_entry(validated)?;
+```
+
+See the [catalog callback migration](../graphql-orm-ai-tool-profiles/MIGRATION.md#validate-ai-tools-against-finished-sdl-912).
+
 ### Pin a reviewed AI query resolver export (#934)
 
 **No action** for broker hosts. Discovery, browse, describe and type

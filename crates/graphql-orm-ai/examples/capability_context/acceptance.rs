@@ -36,6 +36,7 @@ mod distractor {
         Debug,
     )]
     #[graphql_entity(
+        backend = "sqlite",
         table = "archive_records",
         plural = "Zqxwides",
         default_sort = "id ASC",
@@ -50,6 +51,8 @@ mod distractor {
     }
 
     schema_roots! {
+        backend: "sqlite",
+        schema_policy: "managed",
         entities: [Zqxwide],
     }
 }

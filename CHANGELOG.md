@@ -14,7 +14,11 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
-## Unreleased - ORM/macros 0.260.0 (breaking release)
+## Unreleased - ORM/macros 0.261.0 (breaking release)
+
+- **Breaking (#912).** AI 0.182.0 and tool profiles 0.45.0 require the
+  owning subgraph SDL for GraphQL tool manifest decoding and registration.
+  [Migration](MIGRATION.md#validate-ai-tools-against-finished-sdl-912)
 
 - **Breaking (#768).** Chrono host integrations require the `chrono` feature.
   `TemporalKind` is payload-free, and calendar predicates take the ORM's

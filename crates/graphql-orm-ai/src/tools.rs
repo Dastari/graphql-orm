@@ -23,8 +23,9 @@ use crate::{
     AiGraphqlMutationCapabilityCatalog, AiGraphqlQueryCapability, AiGraphqlQueryCapabilityCatalog,
     AiGraphqlSubscriptionCapability, AiGraphqlSubscriptionCapabilityCatalog,
     AiGraphqlToolManifestCatalog, AiScope, AiToolDescriptor, AiToolId, AiToolOperationDomain,
-    AiToolOperationKind, DataClassification, GraphqlExecutionTargetId, ToolGraphqlRequest,
-    ToolMaturity,
+    AiToolOperationKind, AiValidatedGraphqlToolManifestEntry, DataClassification,
+    GraphqlExecutionTargetId, ToolGraphqlRequest, ToolMaturity,
+    validate_graphql_tool_against_finished_schema,
 };
 
 const JSON_SCHEMA_2020_12: &str = "https://json-schema.org/draft/2020-12/schema";
@@ -495,13 +496,26 @@ impl AiToolCatalog {
     /// Registers a GraphQL tool with its exact static disclosure schema.
     /// Registration remains discovery only and does not enable the tool.
     ///
+    /// Pass the exact finished SDL of the target that owns the document. Its
+    /// SHA-256 fingerprint must match the descriptor's operation contract.
+    ///
     /// # Errors
     ///
     /// Returns a safe error for duplicate IDs, forbidden operation domains,
     /// introspection/AI-control-plane documents, a document that does not
     /// contain exactly one operation of the declared kind and contract name,
-    /// or stale contract bindings.
+    /// stale contract bindings, or mapped transient arguments.
     pub fn register_with_disclosure(
+        &mut self,
+        finished_sdl: &str,
+        descriptor: AiToolDescriptor,
+        disclosure_schema: AiDisclosureSchema,
+    ) -> Result<(), AiError> {
+        validate_graphql_tool_against_finished_schema(&descriptor, finished_sdl)?;
+        self.register_validated_custom(descriptor, disclosure_schema)
+    }
+
+    fn register_validated_custom(
         &mut self,
         descriptor: AiToolDescriptor,
         disclosure_schema: AiDisclosureSchema,
@@ -533,9 +547,26 @@ impl AiToolCatalog {
     ///
     /// Returns a safe configuration error for a stale/hidden/ambiguous
     /// generated resolver, document or operation-kind drift, a denied host
-    /// classification, subscriptions, or any ordinary disclosure/catalog
-    /// validation failure.
+    /// classification, subscriptions, mapped transient arguments, or other
+    /// disclosure or catalog validation failures.
     pub fn register_generated_with_disclosure(
+        &mut self,
+        finished_sdl: &str,
+        descriptor: AiToolDescriptor,
+        disclosure_schema: AiDisclosureSchema,
+        operation_catalog: &GraphqlOperationCatalog,
+        operation_policy: &dyn AiGeneratedGraphqlOperationPolicy,
+    ) -> Result<(), AiError> {
+        validate_graphql_tool_against_finished_schema(&descriptor, finished_sdl)?;
+        self.register_validated_generated(
+            descriptor,
+            disclosure_schema,
+            operation_catalog,
+            operation_policy,
+        )
+    }
+
+    fn register_validated_generated(
         &mut self,
         descriptor: AiToolDescriptor,
         disclosure_schema: AiDisclosureSchema,
@@ -610,14 +641,6 @@ impl AiToolCatalog {
             ));
         }
         self.register_validated(descriptor, Some(disclosure_schema))
-    }
-
-    pub(crate) fn register_compiled_manifest_entry(
-        &mut self,
-        descriptor: AiToolDescriptor,
-        disclosure_schema: AiDisclosureSchema,
-    ) -> Result<(), AiError> {
-        self.register_disclosed(descriptor, disclosure_schema)
     }
 
     fn register_validated(
@@ -1345,14 +1368,14 @@ fn normalize_broker_ungrouped_count(plan: &mut Value, schema: &Value) {
 impl AiGraphqlToolManifestCatalog for AiToolCatalog {
     fn register_generated_manifest_entry(
         &mut self,
-        descriptor: AiToolDescriptor,
-        disclosure_schema: AiDisclosureSchema,
+        validated: AiValidatedGraphqlToolManifestEntry<'_>,
         operation_catalog: &GraphqlOperationCatalog,
         operation_policy: &dyn AiGeneratedGraphqlOperationPolicy,
     ) -> Result<(), AiError> {
-        self.register_generated_with_disclosure(
-            descriptor,
-            disclosure_schema,
+        let entry = validated.entry();
+        self.register_validated_generated(
+            entry.descriptor.clone(),
+            entry.disclosure_schema.clone(),
             operation_catalog,
             operation_policy,
         )
@@ -1360,18 +1383,18 @@ impl AiGraphqlToolManifestCatalog for AiToolCatalog {
 
     fn register_custom_manifest_entry(
         &mut self,
-        descriptor: AiToolDescriptor,
-        disclosure_schema: AiDisclosureSchema,
+        validated: AiValidatedGraphqlToolManifestEntry<'_>,
     ) -> Result<(), AiError> {
-        self.register_with_disclosure(descriptor, disclosure_schema)
+        let entry = validated.entry();
+        self.register_validated_custom(entry.descriptor.clone(), entry.disclosure_schema.clone())
     }
 
     fn register_aggregated_manifest_entry(
         &mut self,
-        descriptor: AiToolDescriptor,
-        disclosure_schema: AiDisclosureSchema,
+        validated: AiValidatedGraphqlToolManifestEntry<'_>,
     ) -> Result<(), AiError> {
-        self.register_compiled_manifest_entry(descriptor, disclosure_schema)
+        let entry = validated.entry();
+        self.register_disclosed(entry.descriptor.clone(), entry.disclosure_schema.clone())
     }
 }
 

@@ -60,8 +60,9 @@ and applied restore is available.
 exposure-resolved operation catalog. `GraphqlOperationContract` can bind one
 current catalog fingerprint, one exposed operation fingerprint/kind/category,
 and one server-authored document containing exactly one named operation and
-one unaliased generated root. `register_generated_with_disclosure` re-resolves
-that binding against the current catalog and then requires an explicit
+one unaliased generated root. `register_generated_with_disclosure` checks the
+finished SDL for transient inputs, re-resolves the operation catalog binding,
+and requires an explicit
 `AiGeneratedGraphqlOperationPolicy`. The provided policy denies all by
 default.
 

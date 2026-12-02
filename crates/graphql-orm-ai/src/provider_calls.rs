@@ -7582,6 +7582,12 @@ mod tests {
         .await
     }
 
+    const STATIC_TOOL_SDL: &str = r#"
+type Query { record(id: ID!): Record }
+type Mutation { updateRecord(id: ID!): Record! }
+type Record { recordId: ID!, subject: String! }
+"#;
+
     async fn fixture_with_tools_and_egress(
         mock: MockProvider,
         access_policy: Arc<dyn AiAccessPolicy>,
@@ -7788,7 +7794,7 @@ mod tests {
         .expect("tool disclosure should validate");
         let contract = GraphqlOperationContract::new(
             GraphqlExecutionTargetId::parse("local-application").expect("target ID should parse"),
-            "schema-v1",
+            crate::finished_schema_fingerprint(STATIC_TOOL_SDL),
             "Record",
             document,
             "record-projection-v1",
@@ -7818,7 +7824,7 @@ mod tests {
         let mut tool_catalog = AiToolCatalog::new();
         if include_static_tools {
             tool_catalog
-                .register_with_disclosure(descriptor, disclosure)
+                .register_with_disclosure(STATIC_TOOL_SDL, descriptor, disclosure)
                 .expect("tool should register");
         }
         let write_document = "mutation UpdateRecord($recordId: ID!) { updateRecord(id: $recordId) { recordId subject } }";
@@ -7851,7 +7857,7 @@ mod tests {
         .expect("write disclosure should validate");
         let write_contract = GraphqlOperationContract::new(
             GraphqlExecutionTargetId::parse("local-application").expect("target ID should parse"),
-            "schema-v1",
+            crate::finished_schema_fingerprint(STATIC_TOOL_SDL),
             "UpdateRecord",
             write_document,
             "record-update-projection-v1",
@@ -7883,12 +7889,12 @@ mod tests {
                 .with_maturity(ToolMaturity::AutonomousWrite)
                 .with_risk(AiToolRisk::NonIdempotentWrite, AiApprovalRule::None);
             tool_catalog
-                .register_with_disclosure(automatic, write_disclosure.clone())
+                .register_with_disclosure(STATIC_TOOL_SDL, automatic, write_disclosure.clone())
                 .unwrap();
         }
         if include_static_tools {
             tool_catalog
-                .register_with_disclosure(write_descriptor, write_disclosure)
+                .register_with_disclosure(STATIC_TOOL_SDL, write_descriptor, write_disclosure)
                 .expect("supervised write should register");
         }
         let mut generated_target_policy = AiGeneratedGraphqlTargetPolicySet::new();
@@ -7962,7 +7968,7 @@ mod tests {
                 audience: None,
                 resource_type: None,
                 resource_id: None,
-                schema_fingerprint: "schema-v1".to_owned(),
+                schema_fingerprint: crate::finished_schema_fingerprint(STATIC_TOOL_SDL),
             })
             .expect("target should register");
         if let Some(schema_fingerprint) = automatic_schema_fingerprint {
@@ -8506,6 +8512,128 @@ mod tests {
                 .is_err()
         );
         assert_eq!(fixture.completed_executions.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn refused_transient_manifest_never_creates_a_run_tool_call_record() {
+        // A previously compiled profile treats the update argument as a
+        // normal tool input. The current owning SDL declares it transient.
+        let marked_sdl = STATIC_TOOL_SDL.replace(
+            "updateRecord(id: ID!)",
+            "updateRecord(id: ID! @transientInput)",
+        );
+        let rule = crate::AiDisclosureRule::exportable(DataClassification::Internal);
+        let disclosure = AiDisclosureSchema::new(
+            "record-update-v1",
+            AiDisclosureShape::object(
+                rule,
+                [(
+                    "updateRecord".to_owned(),
+                    AiDisclosureShape::object(
+                        rule,
+                        [("recordId".to_owned(), AiDisclosureShape::scalar(rule))],
+                    ),
+                )],
+            ),
+        )
+        .unwrap();
+        let profile = crate::AiGraphqlToolProfile::automatic_mutation(
+            "reviewed-update",
+            "updateRecord",
+            "Update one reviewed record",
+            vec![crate::AiGraphqlSelection::scalar("recordId")],
+            disclosure,
+            4_096,
+            1,
+            AiToolRisk::NonIdempotentWrite,
+            false,
+        )
+        .unwrap()
+        .with_inputs([crate::AiGraphqlProfileInput::string(
+            "RecordId",
+            "Record identifier",
+            true,
+            1,
+            64,
+        )])
+        .with_arguments([crate::AiGraphqlArgumentPlan::new(
+            "id",
+            crate::AiGraphqlArgumentValue::input("RecordId"),
+        )]);
+        let mut builder = crate::AiGraphqlToolManifestBuilder::new(
+            "records",
+            GraphqlExecutionTargetId::parse("local-application").unwrap(),
+            STATIC_TOOL_SDL,
+        )
+        .unwrap();
+        builder.add_custom_profile(profile).unwrap();
+        let mut manifest = builder.build().unwrap();
+        manifest.finished_schema_fingerprint = crate::finished_schema_fingerprint(&marked_sdl);
+        let entry = &mut manifest.entries[0];
+        let mut contract = entry.descriptor.graphql_contract.clone().unwrap();
+        contract.schema_fingerprint = manifest.finished_schema_fingerprint.clone();
+        entry.descriptor = entry.descriptor.clone().with_graphql_contract(contract);
+        let id = entry.descriptor.id.clone();
+        let fingerprint = entry.descriptor.fingerprint.clone();
+        manifest.fingerprint = crate::canonical_json_hash(&json!({
+            "format": "graphql-orm-ai-graphql-tool-manifest-v1",
+            "version": manifest.version,
+            "subgraph_id": manifest.subgraph_id,
+            "finished_schema_fingerprint": manifest.finished_schema_fingerprint,
+            "entries": manifest.entries,
+        }));
+
+        let mut tools = AiToolCatalog::new();
+        assert!(matches!(
+            manifest.register_into(
+                &marked_sdl,
+                &mut tools,
+                &GraphqlOperationCatalog::compose(std::iter::empty()),
+                &crate::DenyAllAiGeneratedGraphqlOperationPolicy,
+            ),
+            Err(AiError::InvalidConfiguration(message))
+                if message == "GraphQL tool document maps a transient argument at Mutation.updateRecord"
+        ));
+        let fixture = fixture_with_tools_and_egress(
+            MockProvider::new(Vec::new()),
+            Arc::new(AllowAccess),
+            None,
+            None,
+            false,
+            true,
+            Some((tools, Arc::new(AllowEgress))),
+        )
+        .await;
+        let mut result = AiProviderCallResult::test_result(
+            &fixture.lease,
+            None,
+            "transient-response",
+            vec![(
+                "transient-call",
+                id.as_str(),
+                json!({"RecordId": "request-only-value"}),
+            )],
+        );
+        result.tool_calls[0].tool_fingerprint = fingerprint;
+        let service = automatic_mutation_service(&fixture, fixture.audit.clone());
+        let outcome = service
+            .execute_automatic_mutation(
+                &fixture.lease,
+                &result,
+                automatic_mutation_context(&fixture),
+                automatic_mutation_route(),
+            )
+            .await;
+        assert!(matches!(outcome, Err(AiError::Forbidden)), "{outcome:?}");
+        assert_eq!(fixture.completed_executions.load(Ordering::SeqCst), 0);
+        assert!(
+            AiToolCallRecord::query(fixture.database.pool())
+                .limit(10)
+                .fetch_all()
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[tokio::test]
@@ -12120,7 +12248,7 @@ mod tests {
         );
         let mut colliding_catalog = AiToolCatalog::new();
         colliding_catalog
-            .register_with_disclosure(colliding, disclosure)
+            .register_with_disclosure(STATIC_TOOL_SDL, colliding, disclosure)
             .expect("first colliding kind should register");
         assert!(matches!(
             colliding_catalog.register_query_capability_catalog(&query_catalog),
@@ -14558,7 +14686,7 @@ mod tests {
             AiCapabilityIndex::compile(
                 GraphqlExecutionTargetId::parse("local-application")
                     .expect("static target should validate"),
-                "schema-v1",
+                crate::finished_schema_fingerprint(STATIC_TOOL_SDL),
                 &semantics,
                 None,
                 None,

@@ -40,8 +40,7 @@ pub trait AiGraphqlToolManifestCatalog {
     /// Registers one generated entry after current operation-catalog admission.
     fn register_generated_manifest_entry(
         &mut self,
-        descriptor: AiToolDescriptor,
-        disclosure_schema: AiDisclosureSchema,
+        entry: AiValidatedGraphqlToolManifestEntry<'_>,
         operation_catalog: &GraphqlOperationCatalog,
         operation_policy: &dyn AiGeneratedGraphqlOperationPolicy,
     ) -> Result<(), AiError>;
@@ -49,16 +48,35 @@ pub trait AiGraphqlToolManifestCatalog {
     /// Registers one finished-schema-validated custom entry.
     fn register_custom_manifest_entry(
         &mut self,
-        descriptor: AiToolDescriptor,
-        disclosure_schema: AiDisclosureSchema,
+        entry: AiValidatedGraphqlToolManifestEntry<'_>,
     ) -> Result<(), AiError>;
 
     /// Registers one entry already validated by an aggregated active manifest set.
     fn register_aggregated_manifest_entry(
         &mut self,
-        descriptor: AiToolDescriptor,
-        disclosure_schema: AiDisclosureSchema,
+        entry: AiValidatedGraphqlToolManifestEntry<'_>,
     ) -> Result<(), AiError>;
+}
+
+/// Borrowed manifest entry whose document passed validation against the
+/// owning subgraph's finished SDL.
+///
+/// ```compile_fail
+/// use graphql_orm_ai_tool_profiles::{AiGraphqlToolManifestEntry, AiValidatedGraphqlToolManifestEntry};
+///
+/// fn unvalidated(entry: &AiGraphqlToolManifestEntry) -> AiValidatedGraphqlToolManifestEntry<'_> {
+///     AiValidatedGraphqlToolManifestEntry { entry }
+/// }
+/// ```
+pub struct AiValidatedGraphqlToolManifestEntry<'a> {
+    entry: &'a AiGraphqlToolManifestEntry,
+}
+
+impl<'a> AiValidatedGraphqlToolManifestEntry<'a> {
+    /// Returns the validated descriptor and disclosure contract.
+    pub fn entry(&self) -> &'a AiGraphqlToolManifestEntry {
+        self.entry
+    }
 }
 
 /// GraphQL operation root used by a tool profile.
@@ -636,6 +654,11 @@ pub struct AiGraphqlToolManifest {
 impl AiGraphqlToolManifest {
     /// Validates the manifest version, canonical fingerprint, and current
     /// finished schema without performing introspection.
+    ///
+    /// # Errors
+    ///
+    /// Returns a configuration error for stale bindings, invalid manifests or
+    /// SDL, or any mapped transient argument.
     pub fn validate_against_finished_schema(&self, finished_sdl: &str) -> Result<(), AiError> {
         if self.version != AI_GRAPHQL_TOOL_MANIFEST_VERSION
             || self.finished_schema_fingerprint != finished_schema_fingerprint(finished_sdl)
@@ -656,19 +679,15 @@ impl AiGraphqlToolManifest {
         Ok(())
     }
 
-    /// Validates this manifest against its owning subgraph's finished SDL,
-    /// then registers it as [`Self::register_into`] does.
-    ///
-    /// Prefer this over [`Self::register_into`] whenever the manifest was not
-    /// compiled in this process from the same SDL: only schema-aware
-    /// validation can refuse a document that maps a `@transientInput`
-    /// argument.
+    /// Validates and registers this manifest against its owning subgraph's
+    /// finished SDL. Generated entries are also revalidated against the
+    /// current operation catalogue and host classification.
     ///
     /// # Errors
     ///
-    /// Returns an error if the manifest is stale for `finished_sdl`, maps a
-    /// transient argument, or fails registration.
-    pub fn register_into_with_finished_schema<C>(
+    /// Returns an error for a stale or invalid manifest, a mapped transient
+    /// argument, or a catalog refusal.
+    pub fn register_into<C>(
         &self,
         finished_sdl: &str,
         catalog: &mut C,
@@ -679,19 +698,28 @@ impl AiGraphqlToolManifest {
         C: AiGraphqlToolManifestCatalog,
     {
         self.validate_against_finished_schema(finished_sdl)?;
-        self.register_into(catalog, operation_catalog, operation_policy)
+        for entry in &self.entries {
+            let validated = AiValidatedGraphqlToolManifestEntry { entry };
+            match entry.source {
+                AiGraphqlToolSource::Generated => catalog.register_generated_manifest_entry(
+                    validated,
+                    operation_catalog,
+                    operation_policy,
+                )?,
+                AiGraphqlToolSource::Custom => catalog.register_custom_manifest_entry(validated)?,
+            }
+        }
+        Ok(())
     }
 
-    /// Registers every compiled entry. Generated entries are revalidated
-    /// against the current ORM operation catalog and host classification;
-    /// custom roots remain bound to the same finished-schema fingerprint.
+    /// Registers a manifest against its owning subgraph's finished SDL.
     ///
-    /// This method does not see the finished SDL. A manifest that was loaded
-    /// rather than compiled here must first pass
-    /// [`Self::validate_against_finished_schema`], or be registered with
-    /// [`Self::register_into_with_finished_schema`].
-    pub fn register_into<C>(
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Self::register_into`].
+    pub fn register_into_with_finished_schema<C>(
         &self,
+        finished_sdl: &str,
         catalog: &mut C,
         operation_catalog: &GraphqlOperationCatalog,
         operation_policy: &dyn AiGeneratedGraphqlOperationPolicy,
@@ -699,27 +727,7 @@ impl AiGraphqlToolManifest {
     where
         C: AiGraphqlToolManifestCatalog,
     {
-        if self.version != AI_GRAPHQL_TOOL_MANIFEST_VERSION
-            || self.fingerprint != self.compute_fingerprint()
-        {
-            return Err(configuration_error("GraphQL tool manifest is invalid"));
-        }
-        self.validate_entries()?;
-        for entry in &self.entries {
-            match entry.source {
-                AiGraphqlToolSource::Generated => catalog.register_generated_manifest_entry(
-                    entry.descriptor.clone(),
-                    entry.disclosure_schema.clone(),
-                    operation_catalog,
-                    operation_policy,
-                )?,
-                AiGraphqlToolSource::Custom => catalog.register_custom_manifest_entry(
-                    entry.descriptor.clone(),
-                    entry.disclosure_schema.clone(),
-                )?,
-            }
-        }
-        Ok(())
+        self.register_into(finished_sdl, catalog, operation_catalog, operation_policy)
     }
 
     /// Returns a versioned JSON payload suitable for an optional generic
@@ -734,19 +742,17 @@ impl AiGraphqlToolManifest {
         serde_json::to_value(self).map_err(|_| configuration_error("manifest encoding failed"))
     }
 
-    /// Decodes an optional router-extension payload and rejects incomplete or
-    /// unsupported versions.
-    pub fn from_extension_payload(value: Value) -> Result<Self, AiError> {
+    /// Decodes and validates a router-extension payload against the exact
+    /// finished SDL of its owning subgraph.
+    ///
+    /// # Errors
+    ///
+    /// Returns a configuration error for malformed, unsupported or stale
+    /// payloads, invalid SDL, or mapped transient arguments.
+    pub fn from_extension_payload(value: Value, finished_sdl: &str) -> Result<Self, AiError> {
         let manifest: Self = serde_json::from_value(value)
             .map_err(|_| configuration_error("GraphQL tool manifest payload is incomplete"))?;
-        if manifest.version != AI_GRAPHQL_TOOL_MANIFEST_VERSION
-            || manifest.fingerprint != manifest.compute_fingerprint()
-        {
-            return Err(configuration_error(
-                "GraphQL tool manifest payload is unsupported or stale",
-            ));
-        }
-        manifest.validate_entries()?;
+        manifest.validate_against_finished_schema(finished_sdl)?;
         Ok(manifest)
     }
 
@@ -805,6 +811,36 @@ impl AiGraphqlToolManifest {
         }
         Ok(())
     }
+}
+
+/// Validates a standalone GraphQL tool's schema binding and refuses any
+/// document that maps a transient argument.
+///
+/// # Errors
+///
+/// Returns a configuration error for a missing or stale schema binding,
+/// invalid SDL, or a document whose argument uses cannot be shown to exclude
+/// transient input.
+pub fn validate_graphql_tool_against_finished_schema(
+    descriptor: &AiToolDescriptor,
+    finished_sdl: &str,
+) -> Result<(), AiError> {
+    if descriptor.graphql_contract.as_ref().is_none_or(|contract| {
+        contract.schema_fingerprint != finished_schema_fingerprint(finished_sdl)
+    }) {
+        return Err(configuration_error("GraphQL tool schema binding is stale"));
+    }
+    let schema = FinishedSchema::parse(finished_sdl)?;
+    // Without any marked arguments, keep the ordinary static tool document
+    // validation in charge of fragments, introspection and operation shape.
+    if !schema.types.values().any(|ty| {
+        matches!(ty, SchemaType::Object(fields) if fields.values().any(|field| {
+            field.arguments.values().any(|argument| argument.transient)
+        }))
+    }) {
+        return Ok(());
+    }
+    schema.check_document(descriptor.operation_kind, &descriptor.document, true)
 }
 
 /// Aggregated active manifests with duplicate-root and schema-drift checks.
@@ -881,11 +917,9 @@ impl AiGraphqlToolManifestSet {
         C: AiGraphqlToolManifestCatalog,
     {
         for manifest in &self.manifests {
-            manifest.validate_entries()?;
             for entry in &manifest.entries {
                 catalog.register_aggregated_manifest_entry(
-                    entry.descriptor.clone(),
-                    entry.disclosure_schema.clone(),
+                    AiValidatedGraphqlToolManifestEntry { entry },
                 )?;
             }
         }
@@ -1160,6 +1194,7 @@ impl AiGraphqlToolManifestBuilder {
 #[derive(Clone, Debug)]
 struct FinishedSchema {
     roots: BTreeMap<AiGraphqlRootType, String>,
+    subscription_root: Option<String>,
     types: BTreeMap<String, SchemaType>,
 }
 
@@ -1200,9 +1235,15 @@ impl FinishedSchema {
         let document = parse_schema(sdl)
             .map_err(|_| configuration_error("finished GraphQL SDL is invalid"))?;
         let mut roots = BTreeMap::new();
+        let mut subscription_root = None;
         let mut types = BTreeMap::new();
         for definition in &document.definitions {
             if let TypeSystemDefinition::Schema(schema) = definition {
+                if let Some(root) = &schema.node.subscription
+                    && subscription_root.replace(root.node.to_string()).is_some()
+                {
+                    return Err(configuration_error("finished schema repeats a root type"));
+                }
                 for (kind, root) in [
                     (AiGraphqlRootType::Query, schema.node.query.as_ref()),
                     (AiGraphqlRootType::Mutation, schema.node.mutation.as_ref()),
@@ -1230,41 +1271,40 @@ impl FinishedSchema {
                         .map(|value| value.node.value.node.to_string())
                         .collect(),
                 ),
-                TypeKind::Object(value) => SchemaType::Object(
-                    value
-                        .fields
-                        .into_iter()
-                        .map(|field| {
-                            let arguments = field
-                                .node
-                                .arguments
-                                .into_iter()
-                                .map(|argument| {
-                                    (
-                                        argument.node.name.node.to_string(),
-                                        SchemaInput {
-                                            ty: argument.node.ty.node.to_string(),
-                                            has_default: argument.node.default_value.is_some(),
-                                            transient: argument.node.directives.iter().any(
-                                                |directive| {
-                                                    directive.node.name.node
-                                                        == TRANSIENT_INPUT_DIRECTIVE
-                                                },
-                                            ),
-                                        },
-                                    )
-                                })
-                                .collect();
-                            (
-                                field.node.name.node.to_string(),
-                                SchemaField {
-                                    ty: field.node.ty.node.to_string(),
-                                    arguments,
-                                },
-                            )
-                        })
-                        .collect(),
-                ),
+                TypeKind::Object(value) => {
+                    let mut fields = BTreeMap::new();
+                    for field in value.fields {
+                        let mut arguments = BTreeMap::new();
+                        for argument in field.node.arguments {
+                            let input = SchemaInput {
+                                ty: argument.node.ty.node.to_string(),
+                                has_default: argument.node.default_value.is_some(),
+                                transient: argument.node.directives.iter().any(|directive| {
+                                    directive.node.name.node == TRANSIENT_INPUT_DIRECTIVE
+                                }),
+                            };
+                            if arguments
+                                .insert(argument.node.name.node.to_string(), input)
+                                .is_some()
+                            {
+                                return Err(configuration_error(
+                                    "finished schema repeats an argument",
+                                ));
+                            }
+                        }
+                        let schema_field = SchemaField {
+                            ty: field.node.ty.node.to_string(),
+                            arguments,
+                        };
+                        if fields
+                            .insert(field.node.name.node.to_string(), schema_field)
+                            .is_some()
+                        {
+                            return Err(configuration_error("finished schema repeats a field"));
+                        }
+                    }
+                    SchemaType::Object(fields)
+                }
                 TypeKind::InputObject(value) => SchemaType::InputObject(
                     value
                         .fields
@@ -1297,7 +1337,11 @@ impl FinishedSchema {
         if !roots.contains_key(&AiGraphqlRootType::Query) {
             return Err(configuration_error("finished schema has no query root"));
         }
-        Ok(Self { roots, types })
+        Ok(Self {
+            roots,
+            subscription_root,
+            types,
+        })
     }
 
     /// Refuse an executable document that passes any argument the schema
@@ -1307,11 +1351,23 @@ impl FinishedSchema {
         root: AiGraphqlRootType,
         document: &str,
     ) -> Result<(), AiError> {
-        use async_graphql_parser::types::{Selection, SelectionSet};
+        self.check_document(root.operation_kind(), document, false)
+    }
+
+    fn check_document(
+        &self,
+        kind: AiToolOperationKind,
+        document: &str,
+        allow_named_fragments: bool,
+    ) -> Result<(), AiError> {
+        use async_graphql_parser::types::{
+            ExecutableDocument, OperationType, Selection, SelectionSet,
+        };
         fn walk(
             schema: &FinishedSchema,
             parent: &str,
             selections: &SelectionSet,
+            fragments: Option<&ExecutableDocument>,
         ) -> Result<(), AiError> {
             for selection in &selections.items {
                 match &selection.node {
@@ -1327,9 +1383,9 @@ impl FinishedSchema {
                                 .get(argument.node.as_str())
                                 .is_some_and(|input| input.transient)
                             {
-                                return Err(configuration_error(
-                                    "GraphQL tool document maps a transient mutation argument",
-                                ));
+                                return Err(configuration_error(format!(
+                                    "GraphQL tool document maps a transient argument at {parent}.{name}"
+                                )));
                             }
                         }
                         if !field.node.selection_set.node.items.is_empty() {
@@ -1338,7 +1394,7 @@ impl FinishedSchema {
                             let inner = schema_field.ty.trim_matches(|c: char| {
                                 matches!(c, '[' | ']' | '!') || c.is_whitespace()
                             });
-                            walk(schema, inner, &field.node.selection_set.node)?;
+                            walk(schema, inner, &field.node.selection_set.node, fragments)?;
                         }
                     }
                     Selection::InlineFragment(fragment) => {
@@ -1347,9 +1403,16 @@ impl FinishedSchema {
                             .type_condition
                             .as_ref()
                             .map_or(parent, |condition| condition.node.on.node.as_str());
-                        walk(schema, parent, &fragment.node.selection_set.node)?;
+                        walk(schema, parent, &fragment.node.selection_set.node, fragments)?;
                     }
-                    // Compiled tool documents are self-contained.
+                    // Checked independently below so repeated or cyclic
+                    // references cannot expand the walk.
+                    Selection::FragmentSpread(spread)
+                        if fragments.is_some_and(|document| {
+                            document
+                                .fragments
+                                .contains_key(&spread.node.fragment_name.node)
+                        }) => {}
                     Selection::FragmentSpread(_) => {
                         return Err(configuration_error(
                             "GraphQL tool document uses a fragment spread",
@@ -1361,26 +1424,35 @@ impl FinishedSchema {
         }
         let document = async_graphql_parser::parse_query(document)
             .map_err(|_| configuration_error("GraphQL tool document is invalid"))?;
+        let fragments = allow_named_fragments.then_some(&document);
         for (_, operation) in document.operations.iter() {
-            // Walk from the root the document actually executes on. An entry
-            // that claims another root would otherwise be checked against
-            // the wrong type's fields.
-            use async_graphql_parser::types::OperationType;
-            let executes_on = match operation.node.ty {
-                OperationType::Query => Some(AiGraphqlRootType::Query),
-                OperationType::Mutation => Some(AiGraphqlRootType::Mutation),
-                OperationType::Subscription => None,
+            let root = match (operation.node.ty, kind) {
+                (OperationType::Query, AiToolOperationKind::Query) => {
+                    self.root_name(AiGraphqlRootType::Query)
+                }
+                (OperationType::Mutation, AiToolOperationKind::Mutation) => {
+                    self.root_name(AiGraphqlRootType::Mutation)
+                }
+                (OperationType::Subscription, AiToolOperationKind::Subscription) => {
+                    self.subscription_root.as_deref().unwrap_or("Subscription")
+                }
+                _ => {
+                    return Err(configuration_error(
+                        "GraphQL tool document does not execute on its declared root type",
+                    ));
+                }
             };
-            if executes_on != Some(root) {
-                return Err(configuration_error(
-                    "GraphQL tool document does not execute on its entry's root type",
-                ));
+            walk(self, root, &operation.node.selection_set.node, fragments)?;
+        }
+        if allow_named_fragments {
+            for fragment in document.fragments.values() {
+                walk(
+                    self,
+                    fragment.node.type_condition.node.on.node.as_str(),
+                    &fragment.node.selection_set.node,
+                    fragments,
+                )?;
             }
-            walk(
-                self,
-                self.root_name(root),
-                &operation.node.selection_set.node,
-            )?;
         }
         Ok(())
     }
@@ -2082,7 +2154,8 @@ fn list_item_type(graphql_type: &str) -> Option<&str> {
     value.strip_prefix('[')?.strip_suffix(']').map(str::trim)
 }
 
-fn finished_schema_fingerprint(sdl: &str) -> String {
+/// Returns the lowercase SHA-256 fingerprint of the exact finished SDL bytes.
+pub fn finished_schema_fingerprint(sdl: &str) -> String {
     hex::encode(Sha256::digest(sdl.as_bytes()))
 }
 
@@ -2356,14 +2429,17 @@ mod transient_admission_tests {
         manifest
             .validate_entries()
             .expect("the manifest is internally consistent");
-        let reloaded =
-            AiGraphqlToolManifest::from_extension_payload(manifest.extension_payload().unwrap())
-                .expect("loading alone does not see the schema");
+        let payload = manifest.extension_payload().unwrap();
+        let error = AiGraphqlToolManifest::from_extension_payload(payload, MARKED_SDL)
+            .expect_err("extension decoding must refuse a transient argument");
+        assert!(
+            matches!(error, AiError::InvalidConfiguration(message) if message.contains("transient"))
+        );
 
         let refusal = |error: AiError| error.to_string();
         assert!(
             refusal(
-                reloaded
+                manifest
                     .validate_against_finished_schema(MARKED_SDL)
                     .unwrap_err()
             )
@@ -2372,7 +2448,7 @@ mod transient_admission_tests {
         assert!(
             refusal(
                 AiGraphqlToolManifestSet::aggregate(
-                    [reloaded],
+                    [manifest],
                     &BTreeMap::from([("records-service".to_owned(), MARKED_SDL.to_owned())]),
                 )
                 .unwrap_err()

@@ -38,11 +38,21 @@ fn disclosure_schema() -> AiDisclosureSchema {
     .expect("disclosure schema should validate")
 }
 
+const STATIC_TOOL_SDL: &str = r#"
+type Query { records: [Record!]! }
+type Mutation { updateRecord(id: ID!): Record! }
+type Record { id: ID! }
+"#;
+
 fn register(kind: AiToolOperationKind, document: &str) -> Result<(), AiError> {
+    register_against(STATIC_TOOL_SDL, kind, document)
+}
+
+fn register_against(sdl: &str, kind: AiToolOperationKind, document: &str) -> Result<(), AiError> {
     let disclosure = disclosure_schema();
     let contract = GraphqlOperationContract::new(
         GraphqlExecutionTargetId::parse("application").expect("target ID"),
-        "schema-v1",
+        finished_schema_fingerprint(sdl),
         "Search",
         document,
         "records-projection-v1",
@@ -62,7 +72,7 @@ fn register(kind: AiToolOperationKind, document: &str) -> Result<(), AiError> {
     .expect("descriptor construction is separate from catalog admission")
     .with_result_projection("records-projection-v1")
     .with_graphql_contract(contract);
-    AiToolCatalog::new().register_with_disclosure(descriptor, disclosure)
+    AiToolCatalog::new().register_with_disclosure(sdl, descriptor, disclosure)
 }
 
 #[test]
@@ -109,6 +119,22 @@ fn static_registration_requires_one_operation_of_the_declared_kind_and_name() {
             "{kind:?} {document}"
         );
     }
+}
+
+#[test]
+fn standalone_registration_refuses_transient_arguments_in_named_fragments() {
+    let document = "mutation Search($id: ID!) { ...Change } fragment Change on Mutation { alias: updateRecord(id: $id) { id } }";
+    register(AiToolOperationKind::Mutation, document).unwrap();
+    let marked = STATIC_TOOL_SDL.replace(
+        "updateRecord(id: ID!)",
+        "updateRecord(id: ID! @transientInput)",
+    );
+    let result = register_against(&marked, AiToolOperationKind::Mutation, document);
+    assert!(matches!(
+        result,
+        Err(AiError::InvalidConfiguration(message))
+            if message == "GraphQL tool document maps a transient argument at Mutation.updateRecord"
+    ));
 }
 
 const KNOWN_CONTROL_PLANE_ROOTS: &[&str] = &[

@@ -566,6 +566,12 @@ async fn media_fixture_resolution(
         ),
     )
     .unwrap();
+    const STATIC_TOOL_SDL: &str = r#"
+type Query { Preview: Preview! }
+type Mutation { Preview: Preview! }
+type Preview { Reference: String, Sha256: String, Mime: String, Width: Int, Height: Int, CapturedAtMs: Int, RetainedUntilMs: Int, ActionExpiresAtMs: Int }
+"#;
+
     let document = if supervised {
         "mutation Preview { Preview { Reference Sha256 Mime Width Height CapturedAtMs RetainedUntilMs ActionExpiresAtMs } }"
     } else {
@@ -573,7 +579,7 @@ async fn media_fixture_resolution(
     };
     let contract = GraphqlOperationContract::new(
         GraphqlExecutionTargetId::parse("local-application").unwrap(),
-        "schema-v1",
+        crate::finished_schema_fingerprint(STATIC_TOOL_SDL),
         "Preview",
         document,
         "preview-projection-v1",
@@ -629,7 +635,7 @@ async fn media_fixture_resolution(
     .unwrap();
     let mut catalog = AiToolCatalog::new();
     catalog
-        .register_with_disclosure(descriptor, disclosure)
+        .register_with_disclosure(STATIC_TOOL_SDL, descriptor, disclosure)
         .unwrap();
     let mut targets = GraphqlExecutionTargetRegistry::new();
     targets
@@ -639,7 +645,7 @@ async fn media_fixture_resolution(
             audience: None,
             resource_type: None,
             resource_id: None,
-            schema_fingerprint: "schema-v1".into(),
+            schema_fingerprint: crate::finished_schema_fingerprint(STATIC_TOOL_SDL),
         })
         .unwrap();
     let builder = AiRuntime::builder()

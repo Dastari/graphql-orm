@@ -228,6 +228,12 @@ fn runtime_with_policy(policy: Arc<dyn AiToolAuthorizationPolicy>) -> AiRuntime 
     )
 }
 
+const STATIC_TOOL_SDL: &str = r#"
+type Query { current: Current! }
+type Mutation { current: Current! }
+type Current { scopes: [String!]! }
+"#;
+
 fn runtime_with_operation(
     policy: Arc<dyn AiToolAuthorizationPolicy>,
     kind: AiToolOperationKind,
@@ -259,7 +265,7 @@ fn runtime_with_operation(
     .expect("disclosure schema should validate");
     let contract = GraphqlOperationContract::new(
         GraphqlExecutionTargetId::parse("local-app").expect("target ID"),
-        "schema-v1",
+        finished_schema_fingerprint(STATIC_TOOL_SDL),
         "Current",
         document,
         "projection-v1",
@@ -293,7 +299,7 @@ fn runtime_with_operation(
     .with_graphql_contract(contract);
     let mut tool_catalog = AiToolCatalog::new();
     tool_catalog
-        .register_with_disclosure(descriptor, disclosure)
+        .register_with_disclosure(STATIC_TOOL_SDL, descriptor, disclosure)
         .expect("tool should register");
     let mut targets = GraphqlExecutionTargetRegistry::new();
     targets
@@ -303,7 +309,7 @@ fn runtime_with_operation(
             audience: None,
             resource_type: None,
             resource_id: None,
-            schema_fingerprint: "schema-v1".to_owned(),
+            schema_fingerprint: finished_schema_fingerprint(STATIC_TOOL_SDL),
         })
         .expect("target should register");
     AiRuntime::builder()
@@ -345,7 +351,7 @@ fn current_request(runtime: &AiRuntime, variables: serde_json::Value) -> ToolGra
         operation_name: "Current".to_owned(),
         contract: GraphqlOperationContract::new(
             GraphqlExecutionTargetId::parse("local-app").expect("target ID"),
-            "schema-v1",
+            finished_schema_fingerprint(STATIC_TOOL_SDL),
             "Current",
             document,
             "projection-v1",
