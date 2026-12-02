@@ -10,12 +10,10 @@ supersedes: []
 
 # `graphql-orm-macros`
 
-Version 0.261.0 aligns with
-[ORM 0.261.0](../../MIGRATION.md#02610-integration-test-harnesses).
-
-Version 0.261.0 qualifies generated standard-library and Serde paths and
-improves declaration diagnostics.
-[Migration](../../MIGRATION.md#02610-generated-code-hygiene).
+Version 0.261.0 qualifies generated standard-library and Serde paths,
+improves declaration diagnostics, and requires Rustdoc for exported macros.
+It aligns with ORM 0.261.0.
+[Migration](../../MIGRATION.md#02610-generated-code-hygiene)
 
 Version 0.260.0 aligns with
 [ORM 0.260.0](../../MIGRATION.md#02600-sqlite-generated-root-tests).

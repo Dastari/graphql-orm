@@ -10,13 +10,11 @@ supersedes: []
 
 # `graphql-orm`
 
-Version 0.261.0 groups migration apply and history tests and SQL Server
-federation tests.
-[Testing guide](../../docs/development/testing.md#orm-integration-test-harnesses)
-
 Version 0.261.0 sanitizes errors from generated resolvers when the schema
-is missing the database registration.
-[Migration](../../MIGRATION.md#02610-generated-code-hygiene).
+is missing the database registration, documents the runtime database and
+backend APIs, and groups migration apply and SQL Server federation tests.
+[Migration](../../MIGRATION.md#02610-generated-code-hygiene) ·
+[Testing guide](../../docs/development/testing.md#orm-integration-test-harnesses)
 
 Version 0.260.0 groups SQLite generated root tests in the
 [`sqlite_generated_root_contracts` harness](../../docs/development/testing.md#orm-integration-test-harnesses).
