@@ -10,6 +10,15 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.44.0
+
+- Pinned discovery indexes omit relationships without a selectable leaf
+  within the plan depth and cycle limits (#934).
+
+- Compile opt-in generated query targets against a pinned resolver catalogue.
+  The same validated relationship view drives indexing, schemas, and plan
+  compilation (#934). [Migration](MIGRATION.md#0440-pinned-query-resolver-catalogues)
+
 ## Unreleased - 0.42.0
 
 - Canonically encode the closed and compact schemas once per capability and

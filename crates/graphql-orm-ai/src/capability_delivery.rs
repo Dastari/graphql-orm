@@ -120,7 +120,8 @@ pub struct AiCapabilityDeliveryLimits {
     /// Maximum short-lived loaded bindings retained per fenced run.
     #[serde(default = "default_maximum_loaded_bindings")]
     pub maximum_loaded_bindings: u16,
-    /// Maximum canonical bytes in one describe planning contract.
+    /// Maximum serialized bytes of one discovery, browse, describe, or type page.
+    /// Application-tool dispatch also applies the host's output byte limit.
     #[serde(default = "default_maximum_describe_bytes")]
     pub maximum_describe_bytes: u32,
 }
@@ -960,6 +961,27 @@ pub const AI_CAPABILITY_DISCOVERY_AUTHORIZATION_CONCURRENCY: usize = 16;
 /// entries match, permitted or not, and is decided before any policy call.
 pub const AI_CAPABILITY_DISCOVERY_TOO_BROAD: &str =
     "capability discovery query matches too many capabilities; narrow the query";
+
+pub(crate) const DISCOVERY_BYTES_EXCEEDED: &str =
+    "capability discovery response exceeds its byte limit";
+pub(crate) const BROWSE_BYTES_EXCEEDED: &str = "capability browse page exceeds its byte limit";
+pub(crate) const DESCRIBE_BYTES_EXCEEDED: &str = "capability description exceeds its byte limit";
+pub(crate) const DESCRIPTION_SIGNATURES_BYTES_EXCEEDED: &str =
+    "capability planning contract exceeds its deployment bound";
+pub(crate) const TYPE_PAGE_BYTES_EXCEEDED: &str =
+    "broker capability type page exceeds its bound; request a smaller limit";
+
+pub(crate) fn bound_metadata(
+    value: &serde_json::Value,
+    limit: usize,
+    error: &str,
+) -> Result<(), AiError> {
+    if serde_json::to_vec(value).is_ok_and(|encoded| encoded.len() <= limit) {
+        Ok(())
+    } else {
+        Err(AiError::InvalidInput(error.to_owned()))
+    }
+}
 
 /// Current host discovery decision bound to the exact ranked entry it decides.
 ///
@@ -1968,6 +1990,21 @@ impl AiCapabilityDiscoveryBroker {
         snapshot: &LoadedOperationSnapshot,
         operation: Option<&str>,
     ) -> Result<LoadedTarget, AiError> {
+        let (target, current) = self
+            .prepare_loaded_operation(principal_reference, run, session, snapshot, operation)
+            .await?;
+        session.replace_loaded(current);
+        Ok(target)
+    }
+
+    async fn prepare_loaded_operation(
+        &self,
+        principal_reference: &PrincipalReference,
+        run: &AiCapabilityRunBinding,
+        session: &AiCapabilityBrokerSession,
+        snapshot: &LoadedOperationSnapshot,
+        operation: Option<&str>,
+    ) -> Result<(LoadedTarget, AiLoadedCapabilityBinding), AiError> {
         let LoadedOperationSnapshot { indexes, loaded } = snapshot;
         let (index, entry) = indexes
             .entry(&loaded.capability_id)
@@ -2050,8 +2087,7 @@ impl AiCapabilityDiscoveryBroker {
         current.nonce = loaded.nonce;
         current.reference.clone_from(&loaded.reference);
         current.expires_at = loaded.expires_at;
-        session.replace_loaded(current);
-        Ok(target)
+        Ok((target, current))
     }
 
     async fn rehydrate(
@@ -2711,8 +2747,8 @@ impl AiCapabilityBrokerSession {
             || self.brokers_subscription_entry(index, entry)
     }
 
-    /// Exact bounds applied to retained searches, loaded bindings, and one
-    /// describe planning contract.
+    /// Exact bounds applied to retained searches, loaded bindings, and each
+    /// serialized metadata response.
     pub const fn limits(&self) -> AiCapabilityDeliveryLimits {
         self.limits
     }
@@ -3619,7 +3655,7 @@ impl AiCapabilityDescription {
         }
         if !fits(&contract) {
             return Err(AiError::InvalidConfiguration(
-                "capability planning contract exceeds its deployment bound".to_owned(),
+                DESCRIPTION_SIGNATURES_BYTES_EXCEEDED.to_owned(),
             ));
         }
         self.contract = contract;
@@ -3667,7 +3703,7 @@ impl AiCapabilityDescription {
             .map_or(true, |encoded| encoded.len() > maximum_bytes as usize)
         {
             return Err(AiError::InvalidConfiguration(
-                "capability planning contract exceeds its deployment bound".to_owned(),
+                DESCRIPTION_SIGNATURES_BYTES_EXCEEDED.to_owned(),
             ));
         }
         Ok(self)
@@ -4230,6 +4266,7 @@ pub struct AiCapabilityTypeRequest {
     type_name: String,
     offset: u32,
     limit: u16,
+    maximum_bytes: u32,
     /// Index descriptions of the capability's top-level scalar fields and
     /// relationships, added to the root selection page.
     field_descriptions: BTreeMap<String, String>,
@@ -4264,7 +4301,8 @@ impl AiCapabilityTypeRequest {
     /// # Errors
     ///
     /// Returns [`AiError::InvalidInput`] carrying
-    /// [`AI_CAPABILITY_TYPE_UNKNOWN`] when the signature defines no such type.
+    /// [`AI_CAPABILITY_TYPE_UNKNOWN`] when the signature defines no such type,
+    /// or a bounded retry error when the serialized page exceeds the session limit.
     pub fn render(
         &self,
         signature: &crate::AiCapabilitySignature,
@@ -4292,6 +4330,7 @@ impl AiCapabilityTypeRequest {
         if let Some(object) = page.as_object_mut() {
             object.insert("operation".to_owned(), json!(self.operation.operation_name));
         }
+        bound_metadata(&page, self.maximum_bytes as usize, TYPE_PAGE_BYTES_EXCEEDED)?;
         Ok(page)
     }
 }
@@ -4318,7 +4357,8 @@ impl AiCapabilityDiscoveryBroker {
     ///
     /// # Errors
     ///
-    /// Returns [`AiError::InvalidInput`] for malformed broker arguments and
+    /// Returns [`AiError::InvalidInput`] for malformed broker arguments or a response
+    /// above the session byte cap, and
     /// fails closed on rehydration, index, or policy failure.
     pub async fn dispatch_discover(
         &self,
@@ -4327,6 +4367,27 @@ impl AiCapabilityDiscoveryBroker {
         session: &AiCapabilityBrokerSession,
         arguments: &serde_json::Value,
     ) -> Result<serde_json::Value, AiError> {
+        let (value, issued) = self
+            .prepare_discovery(
+                principal_reference,
+                run,
+                session,
+                arguments,
+                session.limits().maximum_describe_bytes as usize,
+            )
+            .await?;
+        self.publish_discovery(session, issued);
+        Ok(value)
+    }
+
+    async fn prepare_discovery(
+        &self,
+        principal_reference: &PrincipalReference,
+        run: &AiCapabilityRunBinding,
+        session: &AiCapabilityBrokerSession,
+        arguments: &serde_json::Value,
+        maximum_bytes: usize,
+    ) -> Result<(serde_json::Value, IssuedSearch), AiError> {
         let parsed: BrokerDiscoverArguments =
             serde_json::from_value(arguments.clone()).map_err(|_| malformed_broker_arguments())?;
         let brokers_static = !session.brokered_static_tools.is_empty();
@@ -4391,14 +4452,20 @@ impl AiCapabilityDiscoveryBroker {
                 .map(|(candidate, reference)| fixed_candidate_value(candidate, reference, true))
                 .collect::<Vec<_>>(),
         });
-        let issued = IssuedSearch {
-            fence,
-            search: Arc::new(result),
-            references,
-        };
+        bound_metadata(&value, maximum_bytes, DISCOVERY_BYTES_EXCEEDED)?;
+        Ok((
+            value,
+            IssuedSearch {
+                fence,
+                search: Arc::new(result),
+                references,
+            },
+        ))
+    }
+
+    fn publish_discovery(&self, session: &AiCapabilityBrokerSession, issued: IssuedSearch) {
         self.cache_discovery(&issued);
         session.record_search(issued);
-        Ok(value)
     }
 
     /// Dispatches fixed-broker discovery with the registered query catalog.
@@ -4428,75 +4495,67 @@ impl AiCapabilityDiscoveryBroker {
         maximum_output_bytes: usize,
     ) -> Result<serde_json::Value, AiError> {
         const MAXIMUM_INLINE_DISCOVERY_BYTES: usize = 8 * 1024;
-        let mut result = self
-            .dispatch_discover(principal_reference, run, session, arguments)
+        let maximum_bytes =
+            maximum_output_bytes.min(session.limits().maximum_describe_bytes as usize);
+        let (mut result, issued) = self
+            .prepare_discovery(principal_reference, run, session, arguments, maximum_bytes)
             .await?;
-        if !session.scoped_discovery_descriptions
-            || session.uses_inline_describe_schema()
-            || arguments["kind"] != "generated_entity"
-            || arguments["maximumResults"]
+        let mut inline_loaded = None;
+        if session.scoped_discovery_descriptions
+            && !session.uses_inline_describe_schema()
+            && arguments["kind"] == "generated_entity"
+            && arguments["maximumResults"]
                 .as_u64()
-                .is_none_or(|limit| limit < 2)
+                .is_some_and(|limit| limit >= 2)
+            && let (Some(namespace), Some(entity)) = (
+                arguments["namespace"].as_str(),
+                arguments["entityOrClass"].as_str(),
+            )
+            && let ([candidate], [reference]) = (
+                issued.search.candidates.as_slice(),
+                issued.references.as_slice(),
+            )
+            && candidate.namespace == namespace
+            && candidate.entity_name.as_deref() == Some(entity)
+            && let Ok((description, mut loaded)) = self
+                .describe_candidate(
+                    principal_reference,
+                    run,
+                    session,
+                    candidate,
+                    &reference.visible_fingerprint,
+                )
+                .await
+            && let Some(description) =
+                description.for_inline_id_reads(catalog, maximum_bytes as u32)
         {
-            return Ok(result);
-        }
-        let (Some(namespace), Some(entity)) = (
-            arguments["namespace"].as_str(),
-            arguments["entityOrClass"].as_str(),
-        ) else {
-            return Ok(result);
-        };
-        let Some([candidate]) = result["candidates"].as_array().map(Vec::as_slice) else {
-            return Ok(result);
-        };
-        if candidate["namespace"] != namespace || candidate["entity"] != entity {
-            return Ok(result);
-        }
-        let (Some(capability_id), Some(candidate_reference)) = (
-            candidate["capabilityId"].as_str(),
-            candidate["candidateReference"].as_str(),
-        ) else {
-            return Ok(result);
-        };
-        // Re-admit the exact held candidate as describe would. A failed load
-        // leaves the already-admitted discovery response intact.
-        let parsed = BrokerDescribeArguments {
-            capability_id: capability_id.to_owned(),
-            candidate_reference: Some(candidate_reference.to_owned()),
-        };
-        let Ok((description, mut loaded)) = self
-            .prepare_description(principal_reference, run, session, parsed)
-            .await
-        else {
-            return Ok(result);
-        };
-        let Some(description) =
-            description.for_inline_id_reads(catalog, session.limits().maximum_describe_bytes)
-        else {
-            return Ok(result);
-        };
-        let candidate = result["candidates"][0]
-            .as_object_mut()
-            .expect("candidate is an object");
-        loaded.operations.retain(|operation| {
-            description
-                .operations()
-                .iter()
-                .any(|described| described.capability_id() == &operation.capability_id)
-        });
-        loaded.described_roots_only = true;
-        candidate.insert(
-            "inlineDescription".to_owned(),
-            description.into_model_result(),
-        );
-        let limit = maximum_output_bytes.min(MAXIMUM_INLINE_DISCOVERY_BYTES);
-        if serde_json::to_vec(&result).is_ok_and(|bytes| bytes.len() <= limit) {
-            session.record_loaded(loaded, false);
-        } else {
-            result["candidates"][0]
+            loaded.operations.retain(|operation| {
+                description
+                    .operations()
+                    .iter()
+                    .any(|described| described.capability_id() == &operation.capability_id)
+            });
+            loaded.described_roots_only = true;
+            let candidate = result["candidates"][0]
                 .as_object_mut()
-                .expect("candidate is an object")
-                .remove("inlineDescription");
+                .expect("candidate is an object");
+            candidate.insert(
+                "inlineDescription".to_owned(),
+                description.into_model_result(),
+            );
+            let limit = maximum_bytes.min(MAXIMUM_INLINE_DISCOVERY_BYTES);
+            if serde_json::to_vec(&result).is_ok_and(|bytes| bytes.len() <= limit) {
+                inline_loaded = Some(loaded);
+            } else {
+                result["candidates"][0]
+                    .as_object_mut()
+                    .expect("candidate is an object")
+                    .remove("inlineDescription");
+            }
+        }
+        self.publish_discovery(session, issued);
+        if let Some(loaded) = inline_loaded {
+            session.record_loaded(loaded, false);
         }
         Ok(result)
     }
@@ -4518,9 +4577,9 @@ impl AiCapabilityDiscoveryBroker {
     /// [`Self::with_maximum_discovery_authorizations`], and browsing stops
     /// once the requested page is decided, so hidden entries change how much
     /// policy work is done, never the response. Listed capabilities are
-    /// retained, with their references, like discovery candidates, so
-    /// describe accepts them;
-    /// browsing grants no load or execution authority.
+    /// retained, with their references, like discovery candidates. Each
+    /// operation also has its own capability ID and reference for a
+    /// single-operation description. Describe reapplies current policy.
     ///
     /// # Errors
     ///
@@ -4533,6 +4592,24 @@ impl AiCapabilityDiscoveryBroker {
         run: &AiCapabilityRunBinding,
         session: &AiCapabilityBrokerSession,
         arguments: &serde_json::Value,
+    ) -> Result<serde_json::Value, AiError> {
+        self.dispatch_bounded_browse(
+            principal_reference,
+            run,
+            session,
+            arguments,
+            session.limits().maximum_describe_bytes as usize,
+        )
+        .await
+    }
+
+    pub(crate) async fn dispatch_bounded_browse(
+        &self,
+        principal_reference: &PrincipalReference,
+        run: &AiCapabilityRunBinding,
+        session: &AiCapabilityBrokerSession,
+        arguments: &serde_json::Value,
+        maximum_bytes: usize,
     ) -> Result<serde_json::Value, AiError> {
         let parsed: BrokerBrowseArguments =
             serde_json::from_value(arguments.clone()).map_err(|_| malformed_broker_arguments())?;
@@ -4680,6 +4757,7 @@ impl AiCapabilityDiscoveryBroker {
                 let (candidate, admitted) = match kept.as_slice() {
                     // An unknown entity and one policy denies look the same.
                     [] => {
+                        bound_metadata(&value, maximum_bytes, BROWSE_BYTES_EXCEEDED)?;
                         session.record_browse(None);
                         return Ok(value);
                     }
@@ -4687,10 +4765,8 @@ impl AiCapabilityDiscoveryBroker {
                     _ => return Err(malformed_broker_arguments()),
                 };
                 let operations = candidate
-                    .entry()
-                    .operations
-                    .iter()
-                    .filter(|member| admitted.contains(&member.capability_id))
+                    .iter_grouped_roots()
+                    .filter(|root| admitted.contains(&root.entry().id))
                     .collect::<Vec<_>>();
                 let (range, next) = page(operations.len());
                 let summary = candidate.admitted_candidate(admitted);
@@ -4704,24 +4780,31 @@ impl AiCapabilityDiscoveryBroker {
                         false,
                     ),
                 );
+                retained.push(summary);
                 object.insert("nextOffset".to_owned(), json!(next));
                 object.insert(
                     "operations".to_owned(),
                     operations[range]
                         .iter()
-                        .map(|member| {
+                        .map(|root| {
+                            let root_summary = root.candidate();
+                            let root = root.entry();
+                            let reference = reference_for(&root_summary, root, &BTreeSet::new());
+                            retained.push(root_summary);
                             json!({
-                                "operation": member.operation_name,
-                                "shape": member.operation_shape,
-                                "description": member.description,
-                                "resultDescription": member.result_description,
+                                "operation": root.operation_name,
+                                "shape": root.operation_shape,
+                                "description": root.description,
+                                "resultDescription": root.result_description,
+                                "capabilityId": root.id,
+                                "candidateReference": reference.reference,
                             })
                         })
                         .collect(),
                 );
-                retained.push(summary);
             }
         }
+        bound_metadata(&value, maximum_bytes, BROWSE_BYTES_EXCEEDED)?;
         let issued = (!retained.is_empty()).then(|| IssuedSearch {
             fence,
             search: Arc::new(AiCapabilityIndexSetSearchResult {
@@ -4748,6 +4831,7 @@ impl AiCapabilityDiscoveryBroker {
         run: &AiCapabilityRunBinding,
         session: &AiCapabilityBrokerSession,
         arguments: &serde_json::Value,
+        maximum_bytes: usize,
     ) -> Result<serde_json::Value, AiError> {
         let parsed: BrokerDiscoverArguments =
             serde_json::from_value(arguments.clone()).map_err(|_| malformed_broker_arguments())?;
@@ -4775,13 +4859,6 @@ impl AiCapabilityDiscoveryBroker {
                 "deferred discovery exceeded its exact definition bound".to_owned(),
             ));
         }
-        let mut loaded = Vec::with_capacity(result.candidates.len());
-        for candidate in &result.candidates {
-            let binding = self
-                .load(principal_reference, run, &result, &candidate.id)
-                .await?;
-            loaded.push((binding.audit_reference(), binding));
-        }
         // Client-deferred delivery keeps its version 2 response: its
         // definition, session binding and disclosure contract are unchanged
         // by broker version 3.
@@ -4803,6 +4880,14 @@ impl AiCapabilityDiscoveryBroker {
                 })
                 .collect::<Vec<_>>(),
         });
+        bound_metadata(&value, maximum_bytes, DISCOVERY_BYTES_EXCEEDED)?;
+        let mut loaded = Vec::with_capacity(result.candidates.len());
+        for candidate in &result.candidates {
+            let binding = self
+                .load(principal_reference, run, &result, &candidate.id)
+                .await?;
+            loaded.push((binding.audit_reference(), binding));
+        }
         session.record_deferred_search(result, loaded);
         Ok(value)
     }
@@ -4841,6 +4926,18 @@ impl AiCapabilityDiscoveryBroker {
         session: &AiCapabilityBrokerSession,
         arguments: &serde_json::Value,
     ) -> Result<AiCapabilityDescription, AiError> {
+        self.dispatch_rendered_describe(principal_reference, run, session, arguments, Ok)
+            .await
+    }
+
+    pub(crate) async fn dispatch_rendered_describe<T>(
+        &self,
+        principal_reference: &PrincipalReference,
+        run: &AiCapabilityRunBinding,
+        session: &AiCapabilityBrokerSession,
+        arguments: &serde_json::Value,
+        render: impl FnOnce(AiCapabilityDescription) -> Result<T, AiError>,
+    ) -> Result<T, AiError> {
         // Earlier broker contracts named a discover candidate by its entry
         // fingerprint. A replayed call holds no selection, whatever the value
         // of that member or any other: it is answered before the arguments
@@ -4856,8 +4953,9 @@ impl AiCapabilityDiscoveryBroker {
         let (description, loaded) = self
             .prepare_description(principal_reference, run, session, parsed)
             .await?;
+        let output = render(description)?;
         session.record_loaded(loaded, true);
-        Ok(description)
+        Ok(output)
     }
 
     async fn prepare_description(
@@ -4885,6 +4983,19 @@ impl AiCapabilityDiscoveryBroker {
             .iter()
             .find(|candidate| candidate.id == capability_id)
             .ok_or_else(stale_selection)?;
+        self.describe_candidate(principal_reference, run, session, candidate, &shown)
+            .await
+    }
+
+    async fn describe_candidate(
+        &self,
+        principal_reference: &PrincipalReference,
+        run: &AiCapabilityRunBinding,
+        session: &AiCapabilityBrokerSession,
+        candidate: &crate::AiCapabilitySearchCandidate,
+        shown: &str,
+    ) -> Result<(AiCapabilityDescription, AiLoadedCapabilityBinding), AiError> {
+        let capability_id = &candidate.id;
         // Admission is decided from the held candidate first: a candidate
         // this run's rules or brokered tools do not reach is a stale
         // selection, never a distinguishable catalogue-drift outcome.
@@ -4895,7 +5006,7 @@ impl AiCapabilityDiscoveryBroker {
         let indexes = self.current_indexes.current_index_set(run)?;
         // The run holds this exact candidate, so reporting catalogue drift
         // discloses nothing the principal was not already shown.
-        let (index, entry) = indexes.entry(&capability_id).ok_or_else(stale_capability)?;
+        let (index, entry) = indexes.entry(capability_id).ok_or_else(stale_capability)?;
         // A static tool is loadable only while this run brokers its exact
         // fingerprint. A cached discovery from a run that did, or any other
         // capability family, is the same stale selection as an unknown ID.
@@ -4920,6 +5031,11 @@ impl AiCapabilityDiscoveryBroker {
             .whole_seconds()
             .max(0);
         let contract = planning_contract(entry, &loaded, &loaded_reference, expires_in_seconds);
+        bound_metadata(
+            &contract,
+            session.limits().maximum_describe_bytes as usize,
+            DESCRIBE_BYTES_EXCEEDED,
+        )?;
         let operations = if loaded.capability_kind == AiCapabilityKind::GeneratedEntity {
             loaded
                 .operations
@@ -4972,6 +5088,26 @@ impl AiCapabilityDiscoveryBroker {
         session: &AiCapabilityBrokerSession,
         arguments: &serde_json::Value,
     ) -> Result<AiCapabilityTypeRequest, AiError> {
+        self.dispatch_rendered_describe_type(
+            principal_reference,
+            run,
+            session,
+            arguments,
+            session.limits().maximum_describe_bytes,
+            Ok,
+        )
+        .await
+    }
+
+    pub(crate) async fn dispatch_rendered_describe_type<T>(
+        &self,
+        principal_reference: &PrincipalReference,
+        run: &AiCapabilityRunBinding,
+        session: &AiCapabilityBrokerSession,
+        arguments: &serde_json::Value,
+        maximum_bytes: u32,
+        render: impl FnOnce(AiCapabilityTypeRequest) -> Result<T, AiError>,
+    ) -> Result<T, AiError> {
         let parsed: BrokerDescribeTypeArguments =
             serde_json::from_value(arguments.clone()).map_err(|_| malformed_broker_arguments())?;
         if !crate::valid_sha256(&parsed.loaded_reference)
@@ -4991,8 +5127,8 @@ impl AiCapabilityDiscoveryBroker {
         }
         let snapshot = self.loaded_operation_snapshot(run, session, &parsed.loaded_reference)?;
         let loaded = &snapshot.loaded;
-        let target = self
-            .authorize_loaded_operation(
+        let (target, current) = self
+            .prepare_loaded_operation(
                 principal_reference,
                 run,
                 session,
@@ -5014,9 +5150,9 @@ impl AiCapabilityDiscoveryBroker {
                     .collect()
             })
             .unwrap_or_default();
-        session.record_describe_type();
-        Ok(AiCapabilityTypeRequest {
+        let output = render(AiCapabilityTypeRequest {
             field_descriptions,
+            maximum_bytes,
             operation: AiCapabilityDescribedOperation {
                 operation_name: target.operation_name,
                 capability_id: target.capability_id,
@@ -5028,7 +5164,10 @@ impl AiCapabilityDiscoveryBroker {
             limit: parsed
                 .limit
                 .unwrap_or(crate::AI_CAPABILITY_TYPE_PAGE_DEFAULT),
-        })
+        })?;
+        session.replace_loaded(current);
+        session.record_describe_type();
+        Ok(output)
     }
 
     /// Retains the next page of one executed continuable page and returns its
@@ -5907,6 +6046,8 @@ mod tests {
     };
 
     use super::*;
+
+    mod pinned_resolver_catalog;
 
     #[test]
     fn discovery_optional_filters_match_the_broker_contract() {
@@ -7544,6 +7685,7 @@ mod tests {
                     "kind": "generated_query",
                     "maximumResults": 1
                 }),
+                session.limits().maximum_describe_bytes as usize,
             )
             .await
             .expect("bounded generated discovery");
@@ -7592,6 +7734,7 @@ mod tests {
                     "kind": "generated_query",
                     "maximumResults": 1
                 }),
+                session.limits().maximum_describe_bytes as usize,
             )
             .await
             .expect("an empty currently-authorized search is valid");
@@ -7619,6 +7762,7 @@ mod tests {
                         "kind": "reviewed_static",
                         "maximumResults": 1
                     }),
+                    session.limits().maximum_describe_bytes as usize,
                 )
                 .await,
             Err(AiError::InvalidInput(_))
@@ -7633,6 +7777,7 @@ mod tests {
                         "text": "record",
                         "maximumResults": limits.maximum_deferred_definitions + 1
                     }),
+                    session.limits().maximum_describe_bytes as usize,
                 )
                 .await,
             Err(AiError::InvalidInput(_))
@@ -11012,6 +11157,7 @@ mod tests {
                         &fixture.run,
                         &session,
                         &json!({"text": "reviewed application record", "maximumResults": 4}),
+                        session.limits().maximum_describe_bytes as usize,
                     )
                     .await
                     .map(|value| (value, session))
@@ -11295,6 +11441,18 @@ mod tests {
             for path in ["/capability", "/capabilities/0"] {
                 if let Some(object) = page.pointer_mut(path).and_then(|v| v.as_object_mut()) {
                     object.remove("candidateReference");
+                }
+            }
+            if let Some(operations) = page["operations"].as_array_mut() {
+                for operation in operations {
+                    let reference = operation
+                        .as_object_mut()
+                        .expect("operation object")
+                        .remove("candidateReference")
+                        .expect("operation reference");
+                    assert!(crate::valid_sha256(
+                        reference.as_str().expect("reference string")
+                    ));
                 }
             }
             page

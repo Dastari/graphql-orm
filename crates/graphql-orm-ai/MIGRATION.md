@@ -12,6 +12,25 @@ supersedes: []
 
 ## Breaking release (unreleased)
 
+### Pin a reviewed AI query resolver export (#934)
+
+**No action** for broker hosts. Discovery, browse, describe and type
+expansion fit the lower of the session and application-tool output limits.
+This includes client-deferred discovery and pre-dispatch failures. If a
+failure envelope exceeds the cap, the durable call records the rejection
+and withholds the result from the provider. Request fewer results or a
+smaller page after a size correction. When the entity's operation signatures
+exceed the cap, browse its operations and pass the selected operation's
+`capabilityId` and `candidateReference` to describe. No data migration is
+needed.
+
+**Action needed** for hosts enabling the pinned target. Compile and register
+the reviewed query catalogue and publish the matching index. Changing the
+reviewed export makes held selections stale. Keep the current provider
+session and discover and describe again. No data migration is needed.
+[Configuration](docs/capability-discovery-and-execution.md#pin-a-reviewed-query-resolver-catalogue)
+
+
 ### Internal discovery batching (#551)
 
 **No action.** Discovery uses presized buffers for the same ordered policy

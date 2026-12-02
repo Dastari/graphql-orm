@@ -10,6 +10,10 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.181.0 lets generated read targets opt in to a reviewed resolver
+catalogue. Broker discovery and metadata replies use the effective provider
+output cap. [Migration guide](MIGRATION.md#pin-a-reviewed-ai-query-resolver-export-934)
+
 The next breaking graphql-orm-ai release changes the Codex app-server process
 trait to a consuming turn dispatch. The local harness, Grok ACP and Codex
 app-server support per-registration opt-in for resolved entity references
@@ -455,6 +459,8 @@ Classified native turns can retain the crate-owned capability broker through
 turn's `with_capability_delivery` binding. Broker operations remain read-only;
 reviewed static bootstrap mutations retain current policy, one-shot approval
 where required, and ordinary resolver authorization.
+
+For opt-in generated queries, see [reviewed resolver catalogues](docs/capability-discovery-and-execution.md#pin-a-reviewed-query-resolver-catalogue).
 
 ## Install
 

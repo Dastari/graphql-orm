@@ -512,6 +512,21 @@ def check_owned_postgres(root, fail):
             fail(action, 'shared action is missing an owned PostgreSQL family')
 
 
+def test_image_literals(file, text):
+    # Cargo's explicit optional dependency feature syntax resembles an
+    # image tag. Limit the exception to the manifest's [features] table.
+    features = (
+        re.search(r"(?ms)^[ \t]*\[features\][ \t]*(?:#[^\n]*)?\n(.*?)(?=^[ \t]*\[|\Z)", text)
+        if file.name == "Cargo.toml" else None
+    )
+    for match in re.finditer(r"""["']([^"'\n]+)["']""", text):
+        literal = match[1]
+        if (features and features.start(1) <= match.start() < features.end(1)
+                and re.fullmatch(r"dep:[A-Za-z0-9_-]+", literal)):
+            continue
+        yield literal
+
+
 def check(root):
     fail = Failures()
     files = sorted((root / ".github/workflows").glob("*.y*ml"))
@@ -532,7 +547,7 @@ def check(root):
         for image in literal_run_images(text):
             if not IMAGE_DIGEST.search(image) and not re.fullmatch(r'sha256:[0-9a-f]{64}', image):
                 fail(path, f"container run image is not pinned by digest: {image}")
-        for literal in re.findall(r'''["']([^"'\n]+)["']''', file.read_text()):
+        for literal in test_image_literals(file, text):
             if (TEST_IMAGE.fullmatch(literal) and not IMAGE_DIGEST.search(literal)
                     and literal not in NON_IMAGE_TEST_LITERALS.get(path, [])):
                 fail(path, f"Rust test image is not pinned by digest: {literal}")

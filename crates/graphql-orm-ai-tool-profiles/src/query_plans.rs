@@ -13,7 +13,8 @@ use std::{
 use async_graphql_parser::{parse_schema, types::TypeSystemDefinition};
 use graphql_orm_operation_catalog::{
     AiMutationExecutionPolicy, GeneratedGraphqlOperationCategory, GraphqlAggregateOperator,
-    GraphqlOperationKind, GraphqlSemanticCatalog, GraphqlSemanticClassification,
+    GraphqlOperationKind, GraphqlResolverAuthorization, GraphqlResolverCatalog,
+    GraphqlResolverCatalogBindingV1, GraphqlSemanticCatalog, GraphqlSemanticClassification,
     GraphqlSemanticCollectionBound, GraphqlSemanticExport, GraphqlSemanticFieldMetadata,
     GraphqlSemanticOperationDescriptor, GraphqlSemanticOperationSource,
     GraphqlSemanticRelationshipCardinality, GraphqlSemanticRelationshipDescriptor,
@@ -1029,13 +1030,20 @@ impl AiGraphqlQueryCapability {
     ///
     /// Returns an error when the compact schema cannot be rendered.
     pub fn capability_signature(&self) -> Result<crate::AiCapabilitySignature, AiError> {
-        crate::AiCapabilitySignature::compile(
+        let mut signature = crate::AiCapabilitySignature::compile(
             self.field_name(),
             AiSharedTypePlanSchema::compile_named(
                 self.compact_argument_schema(),
                 &self.input_type_names(),
             )?,
-        )
+        )?;
+        if let (Some(visibility), QueryOutput::Entity { entity, .. }) =
+            (&self.schema.resolver_visibility, &self.output)
+        {
+            signature
+                .bind_relationship_targets(entity.clone(), Arc::clone(&visibility.relationships));
+        }
+        Ok(signature)
     }
 
     /// GraphQL input-type names of the compact schema's subschemas, keyed for
@@ -1077,6 +1085,33 @@ impl AiGraphqlQueryCapability {
         } else {
             BTreeMap::new()
         }
+    }
+
+    pub(crate) fn field_visible(&self, entity: &str, field: &GraphqlSemanticFieldMetadata) -> bool {
+        self.schema.field_visible(entity, field)
+    }
+
+    pub(crate) fn indexes_field(
+        &self,
+        entity: &str,
+        field: &GraphqlSemanticFieldMetadata,
+    ) -> Result<bool, AiError> {
+        if self.schema.resolver_visibility.is_none() {
+            return Ok(true);
+        }
+        if field.relationship.is_none() {
+            return Ok(self.field_visible(entity, field));
+        }
+        Ok(selectable_relationship(
+            &self.schema,
+            &self.semantic_catalog,
+            entity,
+            field,
+            self.limits,
+            0,
+            &[entity.to_owned()],
+        )?
+        .is_some())
     }
 
     /// Returns the complete capability fingerprint.
@@ -1456,6 +1491,7 @@ impl AiGraphqlQueryCapability {
                 (
                     projection.clone(),
                     exact_aggregate_disclosure(
+                        &self.schema,
                         &self.semantic_catalog,
                         entity,
                         groups_field,
@@ -1679,7 +1715,9 @@ struct ServerPage<'a> {
     after: Option<&'a str>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn exact_aggregate_disclosure(
+    schema: &FinishedSchema,
     catalog: &GraphqlSemanticCatalog,
     entity_name: &str,
     groups_field: &str,
@@ -1701,7 +1739,7 @@ fn exact_aggregate_disclosure(
         if !field.groupable {
             return Err(input_error("aggregate grouping field is unavailable"));
         }
-        ensure_aggregate_field_exportable(field)?;
+        ensure_aggregate_field_exportable(schema, &entity.entity_name, field)?;
         group_classification = Some(
             group_classification
                 .unwrap_or(DataClassification::Public)
@@ -1728,7 +1766,7 @@ fn exact_aggregate_disclosure(
                     .as_str()
                     .ok_or_else(|| input_error("aggregate metric field is invalid"))?;
                 let field = aggregate_semantic_field(entity, selected)?;
-                ensure_aggregate_field_exportable(field)?;
+                ensure_aggregate_field_exportable(schema, &entity.entity_name, field)?;
                 if !field.aggregate_operators.contains(&operator) {
                     return Err(input_error("aggregate metric operator is unavailable"));
                 }
@@ -1862,8 +1900,13 @@ fn aggregate_semantic_field<'a>(
         .ok_or_else(|| input_error("aggregate selected an unknown field"))
 }
 
-fn ensure_aggregate_field_exportable(field: &GraphqlSemanticFieldMetadata) -> Result<(), AiError> {
-    if field.export != GraphqlSemanticExport::Exportable
+fn ensure_aggregate_field_exportable(
+    schema: &FinishedSchema,
+    entity: &str,
+    field: &GraphqlSemanticFieldMetadata,
+) -> Result<(), AiError> {
+    if !schema.field_visible(entity, field)
+        || field.export != GraphqlSemanticExport::Exportable
         || field.classification == GraphqlSemanticClassification::Secret
     {
         return Err(input_error("aggregate selected a hidden field"));
@@ -1913,6 +1956,7 @@ fn aggregate_result_list(
 /// Complete finite capability set for one active finished schema.
 #[derive(Clone, Debug)]
 pub struct AiGraphqlQueryCapabilityCatalog {
+    strict_resolver_catalog: bool,
     diagnostics: Vec<AiGraphqlCapabilityDiagnostic>,
     excluded: Vec<AiGraphqlCapabilityExclusion>,
     semantic_catalog_fingerprint: String,
@@ -1985,6 +2029,76 @@ impl AiGraphqlQueryCapabilityCatalog {
         limits: AiGraphqlQueryCapabilityLimits,
         options: AiGraphqlQueryCapabilityOptions,
     ) -> Result<Self, AiError> {
+        Self::compile_inner(
+            subgraph_id,
+            target_id,
+            finished_sdl,
+            semantic_catalog,
+            limits,
+            options,
+            None,
+        )
+    }
+
+    /// Compiles one generated-query target with a reviewed resolver catalogue.
+    ///
+    /// Provision the receiver pin independently from the export JSON. The v1
+    /// decoder validates both the pin and the binding to the full semantic
+    /// catalogue. The reviewed export is descriptive evidence. Ordinary
+    /// resolver authorization and the broker's current caller policy still apply.
+    ///
+    /// A relationship must be present in the export and carry an unguarded
+    /// `SameAsRoot` reference to a public query root. This first slice has
+    /// no row-independent discovery authority for nonpublic relations or
+    /// policy-guarded fields, so it omits them for every caller.
+    ///
+    /// # Errors
+    ///
+    /// Fails the entire target on missing, invalid, unsupported, stale or
+    /// unpinned metadata, SDL drift, or an unavailable selected generated root.
+    #[allow(clippy::too_many_arguments)]
+    pub fn compile_with_resolver_catalog(
+        subgraph_id: &str,
+        target_id: GraphqlExecutionTargetId,
+        finished_sdl: &str,
+        semantic_catalog: &GraphqlSemanticCatalog,
+        limits: AiGraphqlQueryCapabilityLimits,
+        options: AiGraphqlQueryCapabilityOptions,
+        binding: &GraphqlResolverCatalogBindingV1,
+        resolver_export: &str,
+    ) -> Result<Self, AiError> {
+        if resolver_export.len() > limits.maximum_schema_bytes as usize {
+            return Err(configuration_error(
+                "resolver catalogue export is too large",
+            ));
+        }
+        let resolvers = binding
+            .decode_export_json(resolver_export, semantic_catalog)
+            .map_err(|_| configuration_error("reviewed resolver catalogue is invalid"))?;
+        Self::compile_inner(
+            subgraph_id,
+            target_id,
+            finished_sdl,
+            semantic_catalog,
+            limits,
+            options,
+            Some(&resolvers),
+        )
+    }
+
+    pub(crate) fn is_resolver_pinned(&self) -> bool {
+        self.strict_resolver_catalog
+    }
+
+    fn compile_inner(
+        subgraph_id: &str,
+        target_id: GraphqlExecutionTargetId,
+        finished_sdl: &str,
+        semantic_catalog: &GraphqlSemanticCatalog,
+        limits: AiGraphqlQueryCapabilityLimits,
+        options: AiGraphqlQueryCapabilityOptions,
+        resolver_catalog: Option<&GraphqlResolverCatalog>,
+    ) -> Result<Self, AiError> {
         validate_public_token(subgraph_id, "subgraph ID")?;
         let shared_semantic_catalog = ValidatedSemanticCatalog::new(semantic_catalog)
             .map_err(|_| configuration_error("semantic catalogue is invalid"))?;
@@ -1992,13 +2106,16 @@ impl AiGraphqlQueryCapabilityCatalog {
             return Err(configuration_error("finished GraphQL SDL is too large"));
         }
         validate_limits(limits)?;
-        let schema = Arc::new(
-            FinishedSchema::parse(finished_sdl)?.bind_custom_input_disclosure(
+        let mut schema = FinishedSchema::parse(finished_sdl)?;
+        validate_semantic_entities_against_schema(&schema, semantic_catalog)?;
+        if let Some(resolvers) = resolver_catalog {
+            schema.bind_resolver_catalog(semantic_catalog, resolvers)?;
+        }
+        let schema =
+            Arc::new(schema.bind_custom_input_disclosure(
                 options.custom_input_disclosure(),
                 semantic_catalog,
-            )?,
-        );
-        validate_semantic_entities_against_schema(&schema, semantic_catalog)?;
+            )?);
         let schema_query_roots = schema.query_root_fields()?;
         let semantic_query_roots = semantic_catalog
             .operations
@@ -2018,6 +2135,8 @@ impl AiGraphqlQueryCapabilityCatalog {
             .filter(|operation| {
                 operation.kind == GraphqlOperationKind::Query
                     && operation_result_is_provider_exportable(operation)
+                    && (resolver_catalog.is_none()
+                        || operation.source == GraphqlSemanticOperationSource::Generated)
             })
             .collect::<Vec<_>>();
         if let Some(strict_roots) = options.strict_query_roots() {
@@ -2040,6 +2159,11 @@ impl AiGraphqlQueryCapabilityCatalog {
         }
         let (operations, diagnostics) =
             admit_input_capabilities(&schema, semantic_catalog, operations, limits, &options)?;
+        if resolver_catalog.is_some() && (operations.is_empty() || !diagnostics.is_empty()) {
+            return Err(configuration_error(
+                "pinned query target has an unavailable root",
+            ));
+        }
         let expected_capabilities = operations.len();
         if operations.len() > limits.maximum_capabilities as usize {
             return Err(configuration_error(
@@ -2062,6 +2186,11 @@ impl AiGraphqlQueryCapabilityCatalog {
             )? {
                 CompiledCapability::Included(capability) => *capability,
                 CompiledCapability::Excluded(exclusion) => {
+                    if resolver_catalog.is_some() {
+                        return Err(configuration_error(
+                            "pinned query root exceeds provider capacity",
+                        ));
+                    }
                     excluded.push(exclusion);
                     continue;
                 }
@@ -2103,6 +2232,7 @@ impl AiGraphqlQueryCapabilityCatalog {
             })).collect::<Vec<_>>(),
         }));
         Ok(Self {
+            strict_resolver_catalog: resolver_catalog.is_some(),
             diagnostics,
             excluded,
             semantic_catalog_fingerprint: semantic_catalog.fingerprint.clone(),
@@ -3037,7 +3167,8 @@ fn admit_input_capabilities<'a>(
                 }
                 let entity = semantic_entity(catalog, &name)?;
                 for field in &entity.fields {
-                    if !field.selectable
+                    if !schema.field_visible(&name, field)
+                        || !field.selectable
                         || field.export != GraphqlSemanticExport::Exportable
                         || field.classification == GraphqlSemanticClassification::Secret
                     {
@@ -3100,7 +3231,8 @@ fn admit_input_capabilities<'a>(
                         && !field.has_default
                         && entity.fields.iter().any(|semantic| {
                             semantic.field_name == *name
-                                && (semantic.export != GraphqlSemanticExport::Exportable
+                                && (!schema.field_visible(&entity.entity_name, semantic)
+                                    || semantic.export != GraphqlSemanticExport::Exportable
                                     || semantic.classification
                                         == GraphqlSemanticClassification::Secret)
                         })
@@ -3816,6 +3948,13 @@ struct FinishedSchema {
     /// against this exact schema. Unbound schemas resolve an empty
     /// declaration on demand, which discloses no handwritten field.
     custom_inputs: Option<CustomInputBinding>,
+    resolver_visibility: Option<ResolverVisibility>,
+}
+
+#[derive(Clone, Debug)]
+struct ResolverVisibility {
+    fingerprint: String,
+    relationships: Arc<BTreeMap<String, BTreeMap<String, String>>>,
 }
 
 /// Declared exportable fields of handwritten input objects.
@@ -4014,6 +4153,69 @@ impl FinishedSchema {
             subscription_root,
             types,
             custom_inputs: None,
+            resolver_visibility: None,
+        })
+    }
+
+    fn bind_resolver_catalog(
+        &mut self,
+        semantic: &GraphqlSemanticCatalog,
+        resolvers: &GraphqlResolverCatalog,
+    ) -> Result<(), AiError> {
+        let query_roots = semantic
+            .operations
+            .iter()
+            .filter(|operation| operation.kind == GraphqlOperationKind::Query)
+            .map(|operation| (operation.field_name.as_str(), operation))
+            .collect::<BTreeMap<_, _>>();
+        let mut checked_roots = BTreeSet::new();
+        let mut relationships = BTreeMap::<String, BTreeMap<String, String>>::new();
+        for relation in &resolvers.relations {
+            // The plan compiler addresses objects by their semantic names.
+            // An aliased coordinate cannot be substituted for one it validated.
+            if relation.semantic_entity_name.is_some() || relation.semantic_target.is_some() {
+                return Err(configuration_error(
+                    "resolver relationship names differ from finished semantic names",
+                ));
+            }
+            self.object_field(&relation.type_name, &relation.field_name)?;
+            let GraphqlResolverAuthorization::SameAsRoot { field_name, .. } =
+                &relation.authorization
+            else {
+                continue;
+            };
+            let root = query_roots
+                .get(field_name.as_str())
+                .ok_or_else(|| configuration_error("resolver relationship root is missing"))?;
+            if checked_roots.insert(field_name) {
+                validate_operation_against_schema(
+                    root,
+                    self.root_query_field(field_name)?,
+                    GraphqlOperationKind::Query,
+                )?;
+            }
+            if !relation.has_field_policy && !root.has_authorization_policy {
+                relationships
+                    .entry(relation.type_name.clone())
+                    .or_default()
+                    .insert(relation.field_name.clone(), relation.target.clone());
+            }
+        }
+        self.resolver_visibility = Some(ResolverVisibility {
+            fingerprint: resolvers.fingerprint.clone(),
+            relationships: Arc::new(relationships),
+        });
+        Ok(())
+    }
+
+    fn field_visible(&self, entity: &str, field: &GraphqlSemanticFieldMetadata) -> bool {
+        self.resolver_visibility.as_ref().is_none_or(|visibility| {
+            !field.has_field_policy
+                && (field.relationship.is_none()
+                    || visibility
+                        .relationships
+                        .get(entity)
+                        .is_some_and(|fields| fields.contains_key(&field.field_name)))
         })
     }
 
@@ -4181,7 +4383,7 @@ fn compile_capability(
         _ => return Err(configuration_error("unsupported semantic operation kind")),
     })?;
     let schemas = CapabilitySchemaBytes::new(&argument_schema, &compact_argument_schema);
-    let fingerprint = schemas.fingerprint(json!({
+    let mut binding = json!({
         "version": match expected_kind {
             GraphqlOperationKind::Query => AI_GRAPHQL_QUERY_CAPABILITY_VERSION,
             GraphqlOperationKind::Mutation => AI_GRAPHQL_MUTATION_CAPABILITY_VERSION,
@@ -4194,11 +4396,15 @@ fn compile_capability(
         "semantic_catalog": semantic_catalog.fingerprint,
         "operation": operation.fingerprint,
         "limits": limits,
-    }));
+    });
+    if let Some(visibility) = &schema.resolver_visibility {
+        binding["resolver_catalog"] = json!(visibility.fingerprint);
+    }
+    let fingerprint = schemas.fingerprint(binding);
     // The model-facing contract alone: the catalogue-wide schema and
     // semantic fingerprints are left out, so an edit elsewhere in the
     // catalogue does not change it.
-    let contract_fingerprint = schemas.fingerprint(json!({
+    let mut contract_binding = json!({
         "version": 1,
         "kind": "contract",
         "capability_version": match expected_kind {
@@ -4224,7 +4430,11 @@ fn compile_capability(
             "endCursor": fields.end_cursor,
         })),
         "relationship_argument_depth": options.maximum_relationship_argument_depth(),
-    }));
+    });
+    if let Some(visibility) = &schema.resolver_visibility {
+        contract_binding["resolver_catalog"] = json!(visibility.fingerprint);
+    }
+    let contract_fingerprint = schemas.fingerprint(contract_binding);
     Ok(CompiledCapability::Included(Box::new(
         AiGraphqlQueryCapability {
             id,
@@ -4743,40 +4953,19 @@ fn collect_compact_selection_paths(
     relationships: &mut Vec<CompactRelationshipSchema>,
 ) -> Result<(), AiError> {
     let entity = semantic_entity(catalog, entity_name)?;
-    for field in entity
-        .fields
-        .iter()
-        .filter(|field| selectable_exportable_scalar(field))
-    {
+    for field in entity.fields.iter().filter(|field| {
+        schema.field_visible(entity_name, field) && selectable_exportable_scalar(field)
+    }) {
         schema.object_field(entity_name, &field.field_name)?;
         let path = join_selection_path(prefix, &field.field_name);
         selections.push(Value::String(path));
     }
-    if depth + 1 >= limits.maximum_depth {
-        return Ok(());
-    }
-    for field in entity.fields.iter().filter(|field| {
-        field.selectable
-            && field.export == GraphqlSemanticExport::Exportable
-            && field.classification != GraphqlSemanticClassification::Secret
-            && field.relationship.is_some()
-    }) {
-        let relationship = field
-            .relationship
-            .as_ref()
-            .ok_or_else(|| configuration_error("relationship semantics are missing"))?;
-        if ancestry.contains(&relationship.target) {
+    for field in entity.fields.iter() {
+        let Some(relationship) =
+            selectable_relationship(schema, catalog, entity_name, field, limits, depth, ancestry)?
+        else {
             continue;
-        }
-        if !entity_has_provider_selections(
-            catalog,
-            &relationship.target,
-            limits,
-            depth + 1,
-            ancestry,
-        )? {
-            continue;
-        }
+        };
         let actual = schema.object_field(entity_name, &field.field_name)?;
         let collection = collection_execution(relationship)?;
         validate_collection_sdl(schema, &actual.arguments, collection)?;
@@ -5067,7 +5256,40 @@ fn validate_subscription_condition(
 // Provider selections may omit a structurally closed relationship without
 // changing its GraphQL resolver or semantic catalogue. Malformed metadata is
 // still validated before any capability is admitted.
+fn selectable_relationship<'a>(
+    schema: &FinishedSchema,
+    catalog: &GraphqlSemanticCatalog,
+    entity: &str,
+    field: &'a GraphqlSemanticFieldMetadata,
+    limits: AiGraphqlQueryCapabilityLimits,
+    depth: u8,
+    ancestry: &[String],
+) -> Result<Option<&'a GraphqlSemanticRelationshipDescriptor>, AiError> {
+    let Some(relationship) = &field.relationship else {
+        return Ok(None);
+    };
+    if depth + 1 >= limits.maximum_depth
+        || !schema.field_visible(entity, field)
+        || !field.selectable
+        || field.export != GraphqlSemanticExport::Exportable
+        || field.classification == GraphqlSemanticClassification::Secret
+        || ancestry.contains(&relationship.target)
+        || !entity_has_provider_selections(
+            schema,
+            catalog,
+            &relationship.target,
+            limits,
+            depth + 1,
+            ancestry,
+        )?
+    {
+        return Ok(None);
+    }
+    Ok(Some(relationship))
+}
+
 fn entity_has_provider_selections(
+    schema: &FinishedSchema,
     catalog: &GraphqlSemanticCatalog,
     entity_name: &str,
     limits: AiGraphqlQueryCapabilityLimits,
@@ -5084,14 +5306,19 @@ fn entity_has_provider_selections(
         if entity.default_classification == GraphqlSemanticClassification::Secret {
             continue;
         }
-        if entity.fields.iter().any(selectable_exportable_scalar) {
+        if entity
+            .fields
+            .iter()
+            .any(|field| schema.field_visible(&name, field) && selectable_exportable_scalar(field))
+        {
             return Ok(true);
         }
         if depth + 1 >= limits.maximum_depth {
             continue;
         }
         for field in entity.fields.iter().filter(|field| {
-            field.selectable
+            schema.field_visible(&name, field)
+                && field.selectable
                 && field.export == GraphqlSemanticExport::Exportable
                 && field.classification != GraphqlSemanticClassification::Secret
         }) {
@@ -5121,7 +5348,9 @@ fn selection_schema(
     let scalar_fields = entity
         .fields
         .iter()
-        .filter(|field| selectable_exportable_scalar(field))
+        .filter(|field| {
+            schema.field_visible(entity_name, field) && selectable_exportable_scalar(field)
+        })
         .map(|field| {
             (
                 field.field_name.clone(),
@@ -5130,30 +5359,12 @@ fn selection_schema(
         })
         .collect::<Map<_, _>>();
     let mut relationship_properties = Map::new();
-    for field in entity.fields.iter().filter(|field| {
-        depth + 1 < limits.maximum_depth
-            && field.selectable
-            && field.export == GraphqlSemanticExport::Exportable
-            && field.classification != GraphqlSemanticClassification::Secret
-            && field.relationship.is_some()
-    }) {
-        let Some(relationship) = field.relationship.as_ref() else {
-            return Err(configuration_error(
-                "semantic relationship selection is missing relationship metadata",
-            ));
+    for field in entity.fields.iter() {
+        let Some(relationship) =
+            selectable_relationship(schema, catalog, entity_name, field, limits, depth, ancestry)?
+        else {
+            continue;
         };
-        if ancestry.iter().any(|name| name == &relationship.target) {
-            continue;
-        }
-        if !entity_has_provider_selections(
-            catalog,
-            &relationship.target,
-            limits,
-            depth + 1,
-            ancestry,
-        )? {
-            continue;
-        }
         let actual = schema.object_field(entity_name, &field.field_name)?;
         let argument_descriptions = relationship
             .arguments
@@ -5543,7 +5754,8 @@ fn restrict_input_fields(
             if matches!(kind, SemanticInputKind::Links) {
                 // Link changes follow the relation's own disclosure.
                 return entity.fields.iter().any(|field| {
-                    field.field_name == name.as_str()
+                    schema.field_visible(&entity.entity_name, field)
+                        && field.field_name == name.as_str()
                         && field.relationship.is_some()
                         && field.export == GraphqlSemanticExport::Exportable
                         && field.classification != GraphqlSemanticClassification::Secret
@@ -5554,7 +5766,8 @@ fn restrict_input_fields(
                 // particular, private Customer says nothing about CustomerId.
                 // Unknown relation-derived names are absent rather than being
                 // admitted by an equality-only deny-list.
-                field.field_name == name.as_str()
+                schema.field_visible(&entity.entity_name, field)
+                    && field.field_name == name.as_str()
                     && field.relationship.is_none()
                     && field.export == GraphqlSemanticExport::Exportable
                     && field.classification != GraphqlSemanticClassification::Secret
@@ -6273,6 +6486,7 @@ fn generated_shape_matches(
 /// exact exportable field of the owning entity that supports the operator,
 /// and only a row count may omit the field.
 fn validate_aggregate_metric_value(
+    schema: &FinishedSchema,
     entity: &graphql_orm_operation_catalog::GraphqlEntitySemanticMetadata,
     metric: &Map<String, Value>,
 ) -> Result<(), AiError> {
@@ -6286,7 +6500,7 @@ fn validate_aggregate_metric_value(
                 .as_str()
                 .ok_or_else(|| input_error("aggregate metric field is invalid"))?;
             let field = aggregate_semantic_field(entity, selected)?;
-            ensure_aggregate_field_exportable(field)?;
+            ensure_aggregate_field_exportable(schema, &entity.entity_name, field)?;
             if !field.aggregate_operators.contains(&operator) {
                 return Err(input_error("aggregate metric operator is unavailable"));
             }
@@ -6836,7 +7050,8 @@ fn restricted_enum_values(
         .filter(|value| {
             entity.fields.iter().any(|field| {
                 // Exact canonical names only, matching the semantic lookup.
-                field.field_name.as_str() == value.as_str()
+                schema.field_visible(&entity.entity_name, field)
+                    && field.field_name.as_str() == value.as_str()
                     && field.export == GraphqlSemanticExport::Exportable
                     && field.classification != GraphqlSemanticClassification::Secret
                     && field.relationship.is_none()
@@ -7008,7 +7223,9 @@ impl<'a> CompileContext<'a> {
         let mut disclosure_fields = BTreeMap::new();
         for field in &entity.fields {
             if supplied_fields.contains(&field.field_name) {
-                if !selectable_exportable_scalar(field) {
+                if !self.capability.field_visible(entity_name, field)
+                    || !selectable_exportable_scalar(field)
+                {
                     return Err(input_error("query selected a hidden or non-scalar field").into());
                 }
                 self.capability
@@ -7039,7 +7256,8 @@ impl<'a> CompileContext<'a> {
             let relationship = field.relationship.as_ref().ok_or_else(|| {
                 input_error("query relationship selection targets a scalar field")
             })?;
-            if !field.selectable
+            if !self.capability.field_visible(entity_name, field)
+                || !field.selectable
                 || field.export == GraphqlSemanticExport::NeverExport
                 || field.classification == GraphqlSemanticClassification::Secret
                 || ancestry.iter().any(|name| name == &relationship.target)
@@ -7846,7 +8064,7 @@ fn prevalidate_input_json(
         if let [(entity, SemanticInputKind::AggregateMetric)] =
             canonical_generated_owners(schema, catalog, &binding, name).as_slice()
         {
-            validate_aggregate_metric_value(entity, values)?;
+            validate_aggregate_metric_value(schema, entity, values)?;
         }
         let fields = restricted;
         ancestry.push(name.to_owned());
@@ -7903,7 +8121,9 @@ fn prevalidate_json_plan(
         let relation = entity
             .fields
             .iter()
-            .find(|field| field.field_name == name)
+            .find(|field| {
+                field.field_name == name && capability.field_visible(&entity.entity_name, field)
+            })
             .and_then(|field| field.relationship.as_ref())
             .ok_or_else(|| input_error("query relationship is unknown"))?;
         Ok((
@@ -8484,6 +8704,47 @@ mod tests {
             "        type Mutation {\n          CreateParent(input: ParentMutationInput!): Parent!\n          UpdateParent(input: ParentMutationInput!): Parent!\n          DeleteParent(id: ID!): Parent\n          HiddenMutation: String!\n        }\n",
             "",
         )
+    }
+
+    #[test]
+    fn pinned_query_catalogue_rejects_a_target_without_generated_roots() {
+        use graphql_orm_operation_catalog::{
+            GraphqlGeneratedResolverSource, GraphqlResolverCatalog, GraphqlServedField,
+            GraphqlServedObjects,
+        };
+
+        let semantic = semantic_catalog();
+        let export = GraphqlResolverCatalog::compose(
+            &semantic,
+            [GraphqlGeneratedResolverSource::new("Parent")
+                .with_relation_fields(vec!["children".into()])],
+            &GraphqlServedObjects::new()
+                .with_object(
+                    "Parent",
+                    [GraphqlServedField::new("children", "ChildConnection!")
+                        .with_argument("page", "PageInput")],
+                )
+                .with_object("Child", [])
+                .with_object(
+                    "ChildConnection",
+                    [GraphqlServedField::new("edges", "[ChildEdge!]!")],
+                )
+                .with_object("ChildEdge", [GraphqlServedField::new("node", "Child!")]),
+        )
+        .expect("resolver catalogue");
+        let binding = GraphqlResolverCatalogBindingV1::new(&export.fingerprint).unwrap();
+        let catalog = AiGraphqlQueryCapabilityCatalog::compile_with_resolver_catalog(
+            "inventory",
+            GraphqlExecutionTargetId::parse("inventory.graphql").unwrap(),
+            &query_sdl(),
+            &semantic,
+            AiGraphqlQueryCapabilityLimits::default(),
+            AiGraphqlQueryCapabilityOptions::default(),
+            &binding,
+            &export.export_json().unwrap(),
+        );
+        // This fixture has a handwritten query root, outside the strict target.
+        assert!(catalog.is_err());
     }
 
     #[test]

@@ -68,6 +68,14 @@ changelog to decide.
 
 ### Unreleased
 
+- **No action** (AI 0.181.0, #934). Broker metadata and failure replies fit
+  both output limits. Operations browse supports single-root describe. [Migration](../../crates/graphql-orm-ai/MIGRATION.md#pin-a-reviewed-ai-query-resolver-export-934)
+
+- **Action needed** for opt-in query targets (AI 0.181.0, tool profiles 0.44.0, #934). Provision a reviewed
+  resolver export and an independent pin. Rediscover the capability after
+  an export update. [Migration](../../MIGRATION.md#pin-a-reviewed-ai-query-resolver-export-934)
+
+
 - **No action** (AI tool profiles 0.42.0, #551). Capability catalogue compilation reuses canonical schema bytes while preserving both fingerprints. [Migration](../../crates/graphql-orm-ai-tool-profiles/MIGRATION.md#0420-capability-catalogue-startup)
 
 - **No action** (AI tool profiles 0.41.0, #551). Post-policy discovery reranking reuses query postings and per-entry root admission. [Migration](../../crates/graphql-orm-ai-tool-profiles/MIGRATION.md#0410-post-policy-discovery-ranking)

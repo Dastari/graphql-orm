@@ -12,6 +12,15 @@ supersedes: []
 
 ## Breaking release (unreleased)
 
+### Pin a reviewed AI query resolver export (#934)
+
+**Action needed** for hosts who enable this opt-in. Provision the reviewed v1
+resolver catalogue JSON and the independently configured expected fingerprint.
+Publish the generated-query registry and capability index together. After an
+export change, the provider must discover and describe the target again in
+its current session. No data migration is needed.
+[AI setup](crates/graphql-orm-ai/docs/capability-discovery-and-execution.md#pin-a-reviewed-query-resolver-catalogue)
+
 Upgrade ORM and macros together to 0.260.0.
 
 ### Opt into chrono host fields (#768)

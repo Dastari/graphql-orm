@@ -384,6 +384,61 @@ provider definitions, and the sampled broker describe and type results. It
 uses a fixed, equal-length value for the opaque loaded reference, which
 depends on the broker session.
 
+## Pin a reviewed query resolver catalogue
+
+Use `AiGraphqlQueryCapabilityCatalog::compile_with_resolver_catalog` for an
+opt-in generated read target. Supply the finished query SDL, its semantic
+catalogue, the reviewed v1 resolver export JSON, and a
+`GraphqlResolverCatalogBindingV1` from an independently provisioned expected
+fingerprint. For static roots, generate the export through
+`graphql_orm_resolver_catalog` or
+`graphql_orm_resolver_catalog_with_registrations` to include reviewed
+handwritten relationships. Review the fingerprint at approval time and carry
+it in deployment configuration apart from the received export. Pass
+`with_strict_query_roots` to choose which generated reads to offer. For the
+pinned compiler, a missing or invalid export or an unavailable selected root
+fails target compilation before registration.
+
+Build the index with the resulting query catalogue, and use the same
+catalogue to register the executable capabilities. Publish both together.
+The pinned index accepts generated queries only. The plan compiler requires
+matching served and semantic relationship type names. Discovery and both plan
+formats omit a relationship when no selectable leaf is reachable within the
+plan's depth and cycle limits.
+
+A selectable relationship requires a reviewed resolver entry and a
+`SameAsRoot` reference to a public generated read. Subgraph-only relations
+and fields with authoritative field policies are omitted. An authenticated
+target root alone supplies no row-independent visibility decision for its
+relations. The broker still rehydrates the caller and checks current
+capability policy at discovery, describe, and execute. Ordinary GraphQL
+resolver authorization still applies to the compiled data query.
+
+Use fixed-broker discovery to find the entity and obtain its reference.
+Describe the root and request its `select` page. A relationship such as
+`jobs` carries a `targetEntity` and a type reference such as `select.jobs`.
+Request that type with `describe_type` to see its selectable fields, and
+follow `nextOffset` as needed. The lower of the application tool's maximum
+output bytes and `AiCapabilityDeliveryLimits::maximum_describe_bytes` bounds
+serialized discovery, browse, describe, and type expansion. Discovery in
+client-deferred mode uses the same limit. The broker checks the finished reply
+before retaining newly issued references. The cap includes failures before
+broker dispatch. A failure envelope that exceeds the cap stays in durable
+storage and the provider receives no tool result. Any result that fits still
+requires egress approval. When discovery exceeds the cap, retry with fewer
+results or a narrower search. When an entity description with operation
+signatures exceeds the cap, browse `level: "operations"` with its namespace,
+entity and `limit: 1`. Pass the chosen operation's `capabilityId` and
+`candidateReference` to describe for a single-operation planning contract.
+Use `nextOffset` to continue browsing operations or describing types.
+
+Any reviewed export revision, including a change limited to hidden metadata,
+makes previously held candidate and loaded references stale. A stale call
+returns `capability_stale` before dispatch. Discover and describe again in the
+same fixed-broker provider session. The discovery cache checks a held candidate
+against the current export even when the session no longer retains that search.
+
+
 ## Discovery is not authority
 
 The built-in search uses bounded normalized lexical terms, optional exact
@@ -670,11 +725,13 @@ result-record costs plus whether the plan must choose a positive root bound;
 these values are planning metadata, not execution authority or observed row
 counts. The complete description, including its signatures, is bounded by
 `AiCapabilityDeliveryLimits::maximum_describe_bytes` (512 KiB by default and
-4 MiB at the compiled ceiling), and so is each `describe_type` page. Nothing
-is truncated or partially exposed: an inline `planSchema` that does not fit is
-dropped first, then the signatures, and the response sets
-`signaturesAvailable` to `false`; an oversized type page is refused so the
-model asks for a smaller `limit`.
+4 MiB at the compiled ceiling), and so is each `describe_type` page. The
+application tool's output limit also applies. Describe first omits an inline
+`planSchema` when space is limited. If the signatures still do not fit, a
+provider-facing entity description returns the operations-browse correction
+before retaining a loaded reference. Other descriptions can omit signatures
+and set `signaturesAvailable` to `false`. An oversized type page returns a
+correction to request a smaller `limit`.
 
 ### Scoped discovery descriptions
 
@@ -758,7 +815,10 @@ Nothing in a browse result depends on what the principal may not see:
   [Candidate references](#candidate-references)). Browse results are not
   shared through the discovery cache.
 - The `operations` header has no operation list, so `limit` bounds every
-  list the page returns.
+  list the page returns. Each operation's own `capabilityId` and
+  `candidateReference` select that root for describe. The broker checks
+  current policy for the root and its grouping entity, then binds the loaded
+  reference to that root.
 
 Browsing grants no load or execution authority.
 
@@ -1227,9 +1287,9 @@ Broker version 3 also versions the fixed-broker result contracts it
 changes: discover results carry disclosure contract
 `capability-broker-discover/v4` and describe results
 `capability-broker-describe/v4` (version 4 of each contract dropped the
-model-facing index and candidate fingerprints); browse is
-`capability-broker-browse/v1`,
-and a continuable execute result has a contract derived from its query's
+model-facing index and candidate fingerprints). Browse uses
+`capability-broker-browse/v2`, which adds per-operation references.
+A continuable execute result has a contract derived from its query's
 disclosure schema. Client-deferred discovery is unchanged: it still returns
 `version: 2` under the version 2 contract
 (`AI_CAPABILITY_CLIENT_DEFERRED_DISCOVERY_VERSION`).

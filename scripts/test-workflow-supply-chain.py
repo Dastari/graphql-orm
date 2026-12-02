@@ -148,6 +148,21 @@ class SupplyChainTests(unittest.TestCase):
             self.assertReported("Dockerfile image is not pinned by digest")
             path.unlink()
 
+    def test_cargo_feature_dependency_syntax_keeps_image_checks(self):
+        path = self.root / "crates/example/tests/fixtures/example/Cargo.toml"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        features = '''[features]
+default = [
+    "dep:graphql-orm-ai",
+]
+'''
+        path.write_text(features)
+        self.assertEqual(self.messages(), [])
+        path.write_text(features + 'redis = ["redis:7"]\n')
+        self.assertReported("test image is not pinned by digest: redis:7")
+        path.write_text(features + '[package.metadata.example]\nimage = "dep:graphql-orm-ai"\n')
+        self.assertReported("test image is not pinned by digest: dep:graphql-orm-ai")
+
     def test_manual_dispatch_is_separate_and_shares_the_postgres_action(self):
         ci = (self.root / '.github/workflows/ci.yml').read_text()
         self.assertNotIn('workflow_dispatch', ci)

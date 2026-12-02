@@ -10,6 +10,19 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.181.0 (breaking release)
+
+- Broker metadata uses the lower of the session and application-tool byte
+  limits before retaining references. An operations browse page supplies a
+  reference for describing one authorized root when the entity's operation
+  signatures exceed the limit. The cap also applies to metadata failures
+  rejected before broker dispatch (#934).
+
+- Generated read targets can opt in to a separately pinned v1 resolver
+  catalogue. Discovery exposes only eligible relationships and expands
+  their target types in bounded pages (#934).
+  [Migration](MIGRATION.md#pin-a-reviewed-ai-query-resolver-export-934)
+
 ## Unreleased - 0.179.0 (breaking release)
 
 - Brokered Changed roots omit the opt-in scalar `where` filter. Direct GraphQL subscriptions still support it.
