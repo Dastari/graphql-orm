@@ -89,6 +89,7 @@ jobs:
           python3 scripts/test-router-notices.py
           python3 scripts/check-workflow-supply-chain.py
           python3 scripts/test-workflow-supply-chain.py
+          python3 scripts/test-msrv-gate.py
           python3 scripts/test-release-workflow-contract.py
           python3 scripts/test-release-approval.py
           python3 scripts/test-reviewed-cargo-tool.py
@@ -575,8 +576,9 @@ jobs:
       - run: RUSTDOCFLAGS="-D warnings -D missing_docs" cargo doc -p graphql-orm-router --no-deps --locked --features auth-agql
 
   # Keep the existing check context while enforcing the workspace floor.
-  # Always verify MSRV metadata; run the full multi-lane check on main pushes
-  # and automatically on PRs whenever the primary toolchain advances past MSRV.
+  # Always verify MSRV metadata and the workspace-wide default `--all-targets`
+  # graph; run the full multi-lane check on main pushes and automatically on PRs
+  # whenever any primary CI toolchain pin or rust-toolchain.toml differs from MSRV.
   router-msrv:
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -585,25 +587,23 @@ jobs:
         with:
           persist-credentials: false
       - id: msrv-gate
-        name: Check whether MSRV differs from the primary CI toolchain
+        name: Check whether MSRV differs from the primary CI toolchain pins
         run: |
           set -euo pipefail
           python3 scripts/check-msrv.py
-          primary=$(python3 -c "import tomllib; from pathlib import Path; print(tomllib.loads(Path('rust-toolchain.toml').read_text())['toolchain']['channel'])")
-          if [[ "${GITHUB_EVENT_NAME}" == "push" || "${primary}" != "1.97.1" ]]; then
-            echo "run_full=true" >> "${GITHUB_OUTPUT}"
-          else
-            echo "run_full=false" >> "${GITHUB_OUTPUT}"
-            echo "router-msrv: skipping redundant workspace check on PR (primary CI already runs on ${primary})"
-          fi
-      - if: steps.msrv-gate.outputs.run_full == 'true'
-        uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
+          python3 scripts/check-msrv-gate.py --event "${GITHUB_EVENT_NAME}" --github-output "${GITHUB_OUTPUT}"
+      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
         with:
           toolchain: 1.97.1
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
       - if: steps.msrv-gate.outputs.run_full == 'true'
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-      - if: steps.msrv-gate.outputs.run_full == 'true'
+        name: Run full workspace MSRV check
         run: scripts/check-msrv.sh
+      - if: steps.msrv-gate.outputs.run_full != 'true'
+        name: Check workspace default --all-targets graph on PR
+        env:
+          CARGO_BUILD_JOBS: "2"
+        run: cargo check --workspace --all-targets --locked
 
   package-release-policy:
     if: github.event_name == 'pull_request'
@@ -633,6 +633,11 @@ jobs:
             cargo check -p graphql-orm -p graphql-orm-macros -p graphql-orm-ai --locked --no-default-features --features "$backend,runtime-graphql" --all-targets
             cargo clippy -p graphql-orm-ai --locked --no-default-features --features "$backend" --all-targets -- -D warnings
           done
+      - name: Check standalone library graphs without dev-dependency feature unification
+        run: |
+          cargo check -p graphql-orm-ai --no-default-features --features postgres,provider-openai --locked
+          cargo check -p graphql-orm-ai --no-default-features --features mssql --locked
+          cargo check -p graphql-orm-storage --no-default-features --features local,s3,smb,azure --locked
       - run: cargo check -p graphql-orm-ai -p graphql-orm --no-default-features --features graphql-orm-ai/sqlite,graphql-orm/mssql
       - run: cargo check -p graphql-orm-backup --no-default-features --features local,orm-postgres
       - name: Backup round trip on a test-owned PostgreSQL container
@@ -700,6 +705,8 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           key: semver-1.97.1
+          workspaces: |
+            . -> semver-checks/target
       - name: Create baseline worktree
         run: git worktree add ../graphql-orm-baseline "${BASE_SHA}"
       - name: Constrain the historical Hive telemetry dependency without changing its source or features

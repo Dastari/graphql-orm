@@ -167,8 +167,9 @@ The matrix also compiles and runs warnings-denied library Clippy with
 current-authority integration, not a claim of runtime parity for SQLite-only
 tests.
 
-Both jobs use one Cargo build worker and one test thread; the portable matrix
-admits one backend at a time and each job has a finite timeout. The shared
+Both jobs use one Cargo build worker and one test thread; CI runs the portable
+matrix concurrently across up to three backends while release validation admits
+one backend at a time, and each job has a finite timeout. The shared
 `scripts/run-security-test-targets.sh` executes each selected target separately
 and requires a nonzero passing-test count in its output, so a feature-gated
 zero-test binary cannot satisfy the security gate. Ordinary ignored benchmarks
