@@ -1424,7 +1424,9 @@ impl AiGraphqlQueryCapability {
     ) -> Option<DataClassification> {
         let argument = generated_changed_argument(root, &self.operation)?;
         let predicates = arguments.get(argument)?.as_object()?;
-        self.changed_where_entity()?.fields.iter()
+        self.changed_where_entity()?
+            .fields
+            .iter()
             .filter(|field| predicates.contains_key(&field.field_name))
             .map(|field| classification(field.classification))
             .max()
@@ -2919,21 +2921,24 @@ impl AiGraphqlSubscriptionCapability {
         ceiling: DataClassification,
     ) -> Result<(crate::AiCapabilitySignature, Value), AiError> {
         let mut compact = self.compact_argument_schema().clone();
-        let root = self.base.schema.operation_root_field(
-            GraphqlOperationKind::Subscription, self.field_name(),
-        )?;
+        let root = self
+            .base
+            .schema
+            .operation_root_field(GraphqlOperationKind::Subscription, self.field_name())?;
         let mut names = self.base.input_type_names().as_ref().clone();
         if let (Some(argument), Some(entity)) = (
             generated_changed_argument(root, &self.base.operation),
             self.base.changed_where_entity(),
-        )
-            && let Some(arguments) = compact["properties"]["arguments"]["properties"].as_object_mut()
+        ) && let Some(arguments) =
+            compact["properties"]["arguments"]["properties"].as_object_mut()
             && let Some(projected) = arguments.get_mut(argument)
             && let Some(fields) = projected["properties"].as_object_mut()
         {
-            fields.retain(|name, _| entity.fields.iter().any(|field| {
-                field.field_name == *name && classification(field.classification) <= ceiling
-            }));
+            fields.retain(|name, _| {
+                entity.fields.iter().any(|field| {
+                    field.field_name == *name && classification(field.classification) <= ceiling
+                })
+            });
             if fields.is_empty() {
                 arguments.remove(argument);
             } else {
@@ -2958,10 +2963,13 @@ impl AiGraphqlSubscriptionCapability {
         plan: &Value,
         ceiling: DataClassification,
     ) -> Result<(), AiError> {
-        let root = self.base.schema.operation_root_field(
-            GraphqlOperationKind::Subscription, self.field_name(),
-        )?;
-        if plan.get("arguments").and_then(Value::as_object)
+        let root = self
+            .base
+            .schema
+            .operation_root_field(GraphqlOperationKind::Subscription, self.field_name())?;
+        if plan
+            .get("arguments")
+            .and_then(Value::as_object)
             .and_then(|arguments| self.base.changed_where_classification(root, arguments))
             .is_some_and(|classification| classification > ceiling)
         {
@@ -4884,9 +4892,10 @@ fn root_plan_argument_schema(
     // SDL alone cannot establish that host authorization permits using a field
     // as a predicate, since the decision may depend on a principal or row.
     if !operation.has_authorization_policy
-        && operation.generated_entity_name.as_ref().is_some_and(|entity| {
-            schema.unguarded_changed_entities.contains(entity)
-        })
+        && operation
+            .generated_entity_name
+            .as_ref()
+            .is_some_and(|entity| schema.unguarded_changed_entities.contains(entity))
         && limits.maximum_input_depth >= 3
         && let (Some(name), Some(metadata)) = (changed_argument, &root.changed_where)
     {
@@ -4901,7 +4910,6 @@ fn root_plan_argument_schema(
                 entity.fields.iter().any(|field| {
                     field.field_name == name
                         && !field.has_field_policy
-                        && schema.field_visible(&entity.entity_name, field)
                         && selectable_exportable_scalar(field)
                 })
             })

@@ -225,9 +225,8 @@ impl Operand {
             },
             Self::Decimal { precision, scale } => exact_decimal(value, scale)
                 .is_some_and(|scaled| scaled.unsigned_abs() < 10_u128.pow(u32::from(precision))),
-            Self::Money => {
-                exact_decimal(value, MONEY_SCALE).is_some_and(|scaled| i64::try_from(scaled).is_ok())
-            }
+            Self::Money => exact_decimal(value, MONEY_SCALE)
+                .is_some_and(|scaled| i64::try_from(scaled).is_ok()),
         }
     }
 }

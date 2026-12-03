@@ -2440,7 +2440,7 @@ impl AiCapabilityBrokerSession {
             brokered_mutations: false,
             mutation_rules: None,
             brokered_subscriptions: false,
-            changed_where_ceiling: DataClassification::Internal,
+            changed_where_ceiling: DataClassification::Public,
         })
     }
 
@@ -2656,7 +2656,7 @@ impl AiCapabilityBrokerSession {
     }
 
     /// Sets the maximum classification of a Changed predicate the provider
-    /// may use in this broker turn. Defaults to Internal. Hosts must bind a
+    /// may use in this broker turn. Defaults to Public. Hosts must bind a
     /// ceiling no higher than the destination's current egress policy.
     /// Exact result egress authorization still applies to every outcome.
     #[must_use]

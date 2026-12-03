@@ -24,10 +24,10 @@ after changes to target authorization.
 
 For inclusion filters, supply `changed_where_target_maximum_items` from
 the target's effective database configuration. The fixed broker defaults
-to an Internal predicate ceiling. Set `with_changed_where_ceiling` on the
-broker turn if the destination's current egress policy requires a different
-ceiling. Wait results, including timeout and event limits, carry at least
-the highest classification of the selected and predicate fields. Drain
+to a Public predicate ceiling. Use `with_changed_where_ceiling` on the
+broker turn to allow higher classifications within the destination's
+current egress policy. Wait results, including timeout and event limits,
+carry at least the highest classification of the selected and predicate fields. Drain
 queued pre-upgrade outcomes whose old classifications are below their
 current plan's disclosure floor. No database schema or data migration is
 needed.

@@ -64,9 +64,11 @@ pub fn orm_subscription_capability_options<B: graphql_orm::graphql::orm::OrmBack
     let guarded = database.entity_policy().is_some()
         || database.row_policy().is_some()
         || database.field_policy().is_some()
-        || database.authorization_mode() == AuthorizationMode::ExplicitPolicyForAllExposedOperations;
+        || database.authorization_mode()
+            == AuthorizationMode::ExplicitPolicyForAllExposedOperations;
     options.with_unguarded_changed_entities(
-        entities.iter()
+        entities
+            .iter()
             .filter(|entity| !guarded && entity.read_policy.is_none())
             .map(|entity| entity.entity_name.to_owned()),
     )
@@ -753,7 +755,8 @@ impl OrmAiSubscriptionWaitService {
             )?;
         if broker_run.is_some() {
             let delivery = context.delivery.as_ref().ok_or(AiError::Forbidden)?;
-            self.runtime.tool_catalog()
+            self.runtime
+                .tool_catalog()
                 .subscription_capability(&resolved.tool_id)
                 .ok_or(AiError::Forbidden)?
                 .check_changed_where_ceiling(
@@ -1988,7 +1991,9 @@ impl OrmAiSubscriptionWaitService {
     ) -> Result<(), AiError> {
         // Every outcome reveals information about the compiled wait, even
         // when it contains only a runtime error code and no selected data.
-        source.classification = source.classification.max(opened.descriptor.maximum_classification);
+        source.classification = source
+            .classification
+            .max(opened.descriptor.maximum_classification);
         enforce_size(&output, self.limits.maximum_event_bytes)?;
         // Delivery re-proves the exact resolved subscription before any
         // outcome is protected or queued.
@@ -2732,12 +2737,13 @@ impl OrmAiSubscriptionWaitService {
             AiToolResultEgressRoute::from_checkpoint_value(request_payload.result_egress_route)?;
         if outcome.egress_manifest.maximum_classification() < descriptor.maximum_classification
             || !route.matches_manifest(
-            &outcome.egress_manifest,
-            lease,
-            &scope,
-            provider.provider_kind.as_str(),
-            &provider.provider_model,
-        ) {
+                &outcome.egress_manifest,
+                lease,
+                &scope,
+                provider.provider_kind.as_str(),
+                &provider.provider_model,
+            )
+        {
             return Err(AiError::Conflict);
         }
         // A queued outcome written by an older version may quote only the

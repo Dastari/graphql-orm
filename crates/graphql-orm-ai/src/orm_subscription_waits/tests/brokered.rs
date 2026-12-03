@@ -513,13 +513,34 @@ async fn check_brokered_changed_where(internal_only: bool) {
                 service.process_next("changed-timeout").await.unwrap(),
                 AiSubscriptionWaitWorkerOutcome::Queued { .. }
             ));
-            let manifests = audit.0.lock().unwrap();
-            assert_eq!(manifests.len(), 1);
-            assert_eq!(manifests[0].maximum_classification(), DataClassification::Confidential);
-            assert!(crate::provider_calls::replay_tool_source(&manifests[0]).is_some());
+            {
+                let manifests = audit.0.lock().unwrap();
+                assert_eq!(manifests.len(), 1);
+                assert_eq!(
+                    manifests[0].maximum_classification(),
+                    DataClassification::Confidential
+                );
+            }
+            let resumed = fixture.resume().await;
+            let adopted = service
+                .adopt_wait(&resumed, resumed.latest_checkpoint_id().unwrap())
+                .await
+                .expect("classified timeout can be adopted")
+                .expect("timeout continuation");
+            let [manifest] = adopted.continuation().transfers() else {
+                panic!("expected one timeout transfer");
+            };
+            assert_eq!(
+                manifest.maximum_classification(),
+                DataClassification::Confidential
+            );
+            assert!(crate::provider_calls::replay_tool_source(manifest).is_some());
         } else if annotated {
             assert_eq!(
-                (advertises_where, matches!(registered, Err(AiError::EgressDenied))),
+                (
+                    advertises_where,
+                    matches!(registered, Err(AiError::EgressDenied))
+                ),
                 (false, true),
                 "{signature}"
             );
@@ -594,10 +615,7 @@ impl WaitFixture {
         self.delivery_for_model(opted_in, "coordinator-test-model", Vec::new())
     }
 
-    fn delivery_for_changed_where(
-        &self,
-        ceiling: DataClassification,
-    ) -> AiCapabilityDeliveryTurn {
+    fn delivery_for_changed_where(&self, ceiling: DataClassification) -> AiCapabilityDeliveryTurn {
         self.delivery_for_model_with_ceiling(true, "coordinator-test-model", Vec::new(), ceiling)
     }
 
@@ -608,7 +626,10 @@ impl WaitFixture {
         static_tools: Vec<ModelToolDefinition>,
     ) -> AiCapabilityDeliveryTurn {
         self.delivery_for_model_with_ceiling(
-            opted_in, model, static_tools, DataClassification::Internal,
+            opted_in,
+            model,
+            static_tools,
+            DataClassification::Internal,
         )
     }
 
@@ -638,7 +659,9 @@ impl WaitFixture {
         let session = AiCapabilityBrokerSession::new(AiCapabilityDeliveryLimits::default())
             .expect("broker session");
         let session = if opted_in {
-            session.with_brokered_subscriptions().with_changed_where_ceiling(ceiling)
+            session
+                .with_brokered_subscriptions()
+                .with_changed_where_ceiling(ceiling)
         } else {
             session
         };

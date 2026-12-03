@@ -6,8 +6,8 @@
 use futures::{StreamExt, future::poll_fn};
 use graphql_orm::async_graphql::{Request, Variables};
 use graphql_orm::graphql::orm::{
-    FieldPolicy, GraphqlOperationKind, GraphqlSemanticCatalog, GraphqlSubscriptionObservationDescriptor,
-    GraphqlSubscriptionReplayMode,
+    FieldPolicy, GraphqlOperationKind, GraphqlSemanticCatalog,
+    GraphqlSubscriptionObservationDescriptor, GraphqlSubscriptionReplayMode,
 };
 use graphql_orm::prelude::*;
 use graphql_orm_ai::{
@@ -131,7 +131,9 @@ async fn public_changed_root_with_entity_read_policy_omits_predicate() {
     assert_changed_predicate_closed(
         &db,
         PolicyChangedRecord::metadata(),
-        &entity_policy_schema::schema_builder(db.clone()).finish().sdl(),
+        &entity_policy_schema::schema_builder(db.clone())
+            .finish()
+            .sdl(),
         entity_policy_schema::graphql_orm_semantic_catalog(),
     );
 }
@@ -142,24 +144,39 @@ fn assert_changed_predicate_closed(
     sdl: &str,
     generated: &GraphqlSemanticCatalog,
 ) {
-    let operation = generated.operations.iter().find(|op| {
-        op.kind == GraphqlOperationKind::Subscription
-            && op.generated_entity_name.as_deref() == Some(entity.entity_name)
-    }).unwrap();
+    let operation = generated
+        .operations
+        .iter()
+        .find(|op| {
+            op.kind == GraphqlOperationKind::Subscription
+                && op.generated_entity_name.as_deref() == Some(entity.entity_name)
+        })
+        .unwrap();
     assert!(!operation.has_authorization_policy);
-    let where_arg = &operation.arguments.iter().find(|arg| {
-        arg.graphql_name.eq_ignore_ascii_case("where")
-    }).unwrap().graphql_name;
+    let where_arg = &operation
+        .arguments
+        .iter()
+        .find(|arg| arg.graphql_name.eq_ignore_ascii_case("where"))
+        .unwrap()
+        .graphql_name;
     let semantics = GraphqlSemanticCatalog::compose_descriptors(
         generated.entities.iter().cloned(),
-        generated.operations.iter().filter(|op| op.kind == GraphqlOperationKind::Subscription)
-            .cloned().map(|op| op.with_subscription_observation(GraphqlSubscriptionObservationDescriptor {
-                replay_mode: GraphqlSubscriptionReplayMode::ReplayThenLive,
-                maximum_duration_seconds: Some(120),
-                maximum_events: Some(20),
-                condition_fields: Vec::new(),
-            }).unwrap())
-    ).unwrap();
+        generated
+            .operations
+            .iter()
+            .filter(|op| op.kind == GraphqlOperationKind::Subscription)
+            .cloned()
+            .map(|op| {
+                op.with_subscription_observation(GraphqlSubscriptionObservationDescriptor {
+                    replay_mode: GraphqlSubscriptionReplayMode::ReplayThenLive,
+                    maximum_duration_seconds: Some(120),
+                    maximum_events: Some(20),
+                    condition_fields: Vec::new(),
+                })
+                .unwrap()
+            }),
+    )
+    .unwrap();
     let catalog = AiGraphqlSubscriptionCapabilityCatalog::compile_with_options(
         "broker-changed",
         GraphqlExecutionTargetId::parse("broker.changed").unwrap(),
@@ -167,12 +184,24 @@ fn assert_changed_predicate_closed(
         &semantics,
         AiGraphqlSubscriptionCapabilityLimits::default(),
         graphql_orm_ai::orm_subscription_capability_options(db, &[entity], Default::default()),
-    ).unwrap();
-    let capability = catalog.capabilities().find(|capability| {
-        capability.field_name() == operation.field_name
-    }).unwrap();
-    let entity = semantics.entities.iter().find(|e| e.entity_name == entity.entity_name).unwrap();
-    let field = |name: &str| entity.fields.iter().find(|f| f.field_name.eq_ignore_ascii_case(name)).unwrap();
+    )
+    .unwrap();
+    let capability = catalog
+        .capabilities()
+        .find(|capability| capability.field_name() == operation.field_name)
+        .unwrap();
+    let entity = semantics
+        .entities
+        .iter()
+        .find(|e| e.entity_name == entity.entity_name)
+        .unwrap();
+    let field = |name: &str| {
+        entity
+            .fields
+            .iter()
+            .find(|f| f.field_name.eq_ignore_ascii_case(name))
+            .unwrap()
+    };
     let status = field("status");
     assert!(!status.has_field_policy);
     let eq = match status.field_name.as_str() {
@@ -180,14 +209,19 @@ fn assert_changed_predicate_closed(
         "STATUS" => "EQ",
         _ => "eq",
     };
-    let advertises_where = capability.compact_argument_schema()["properties"]["arguments"]["properties"]
-        .get(where_arg).is_some();
-    let refuses_where = matches!(capability.compile_compact(json!({
-        "arguments": {(where_arg): {(&status.field_name): {(eq): "ready"}}},
-        "selections": [&field("id").field_name],
-        "relationshipArguments": {}, "relationshipMaximumItems": {},
-        "timeoutSeconds": 60, "maximumEvents": 2
-    })), Err(AiError::InvalidInput(_)));
+    let advertises_where =
+        capability.compact_argument_schema()["properties"]["arguments"]["properties"]
+            .get(where_arg)
+            .is_some();
+    let refuses_where = matches!(
+        capability.compile_compact(json!({
+            "arguments": {(where_arg): {(&status.field_name): {(eq): "ready"}}},
+            "selections": [&field("id").field_name],
+            "relationshipArguments": {}, "relationshipMaximumItems": {},
+            "timeoutSeconds": 60, "maximumEvents": 2
+        })),
+        Err(AiError::InvalidInput(_))
+    );
     assert_eq!((advertises_where, refuses_where), (false, true));
 }
 
@@ -291,7 +325,10 @@ async fn changed_where_capability_projects_only_admitted_predicates() {
         limits,
         graphql_orm_ai::orm_subscription_capability_options(
             &db,
-            &[BrokerChangedRecord::metadata(), SubgraphOnlyRecord::metadata()],
+            &[
+                BrokerChangedRecord::metadata(),
+                SubgraphOnlyRecord::metadata(),
+            ],
             Default::default(),
         ),
     )
