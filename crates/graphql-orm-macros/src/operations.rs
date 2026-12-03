@@ -6773,15 +6773,14 @@ fn generate_graphql_operations_unfiltered(
     };
     let (create_hook_input_key_id, create_hook_row_key_id) = if has_composite_primary_key {
         let input_id = quote! {
-            let __gom_key_values = #struct_name::__gom_key_values(created_pk);
-            let __gom_hook_id = ::graphql_orm::graphql::orm::composite_key_id(&__gom_key_values);
-            (__gom_hook_id, __gom_key_values)
+            ::graphql_orm::graphql::orm::__generated_create_composite_hook_id(
+                (), |_| #struct_name::__gom_key_values(created_pk),
+            )
         };
         let row_id = quote! {
-            let __gom_row_key = #propagation_entity_key;
-            let __gom_key_values = #struct_name::__gom_key_values(&__gom_row_key);
-            let __gom_hook_id = ::graphql_orm::graphql::orm::composite_key_id(&__gom_key_values);
-            (__gom_hook_id, (__gom_key_values, __gom_row_key))
+            ::graphql_orm::graphql::orm::__generated_create_composite_hook_id(
+                #propagation_entity_key, #struct_name::__gom_key_values,
+            )
         };
         (input_id, row_id)
     } else {
@@ -6830,7 +6829,7 @@ fn generate_graphql_operations_unfiltered(
     } else {
         quote! { #(#create_policy_checks)* }
     };
-    let (create_input_definition, create_method, nested_child_definition, create_adapter) =
+    let (create_input_definition, create_method, nested_child_definition) =
         mutations::create::create(mutations::create::CreateInput {
             create_input_str: &create_input_str,
             field_case_rule,
@@ -6884,16 +6883,6 @@ fn generate_graphql_operations_unfiltered(
                 owner: nested_create.child_owner,
             }),
         });
-
-    let create_adapter = if entity_meta
-        .mutation_shapes
-        .as_ref()
-        .is_some_and(|selected| !selected.iter().any(|shape| shape == "create"))
-    {
-        quote! {}
-    } else {
-        create_adapter
-    };
 
     let generated_subscription_surface = if subscriptions_disabled.is_some() {
         omitted_subscription_root.clone()
@@ -7163,7 +7152,6 @@ fn generate_graphql_operations_unfiltered(
             pub struct #create_input { #(#create_input_fields)* }
 
             #create_input_definition
-            #create_adapter
 
             #result_object
 
@@ -9574,7 +9562,6 @@ fn generate_graphql_operations_unfiltered(
         #update_assignment_helpers
 
         #create_input_definition
-        #create_adapter
         #nested_child_definition
         #shared_create_field_descriptor
 

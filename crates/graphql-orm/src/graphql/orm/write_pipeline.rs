@@ -369,6 +369,17 @@ pub struct GeneratedCreateInsert<K> {
     pub values: Vec<SqlValue>,
 }
 
+/// Formats a composite create hook ID and keeps its key values and any owned
+/// key alive for the hook dispatch.
+#[doc(hidden)]
+pub fn __generated_create_composite_hook_id<K>(
+    key: K,
+    key_values: impl FnOnce(&K) -> Vec<SqlValue>,
+) -> (String, (Vec<SqlValue>, K)) {
+    let values = key_values(&key);
+    (super::composite_key_id(&values), (values, key))
+}
+
 /// Entity-specific input, insert, and readback for an ordinary generated create.
 #[doc(hidden)]
 pub trait GeneratedCreate<B: WriteBackend> {

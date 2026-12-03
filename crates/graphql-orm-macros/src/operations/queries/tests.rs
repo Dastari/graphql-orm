@@ -316,7 +316,6 @@ fn query_hygiene_trybuild_fixture_matches_the_generator() {
                         | "RecordKeysetOrderByInput"
                         | "RecordMutations"
                         | "RecordSubscriptions"
-                        | "__GomRecordCreateAdapter"
                 )
             }
             Item::Impl(implementation) => {
@@ -324,7 +323,6 @@ fn query_hygiene_trybuild_fixture_matches_the_generator() {
                     || targets(implementation, "RecordKeysetOrderByInput")
                     || targets(implementation, "RecordMutations")
                     || targets(implementation, "RecordSubscriptions")
-                    || targets(implementation, "__GomRecordCreateAdapter")
             }
             _ => false,
         })

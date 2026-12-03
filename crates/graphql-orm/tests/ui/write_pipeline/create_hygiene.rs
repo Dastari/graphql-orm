@@ -1,3 +1,5 @@
+//! Host items with the names standalone create generation introduces.
+//! Single-key and composite-key entities both derive in this module.
 #![allow(dead_code, non_camel_case_types, non_upper_case_globals)]
 
 use graphql_orm::prelude::*;

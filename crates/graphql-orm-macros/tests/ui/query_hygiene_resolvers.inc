@@ -1,92 +1,3 @@
-struct __GomRecordCreateAdapter;
-impl ::graphql_orm::graphql::orm::GeneratedCreate<::graphql_orm::SqliteBackend>
-    for __GomRecordCreateAdapter
-{
-    type Row = Record;
-    type Input = CreateRecordInput;
-    type Key = RecordKey;
-    const __GOM_CREATE_MUTATION_FIELDS: &'static [&'static str] = &["id", "title"];
-    #[allow(unused_variables)]
-    fn __gom_create_client_supplied(
-        input: &Self::Input,
-    ) -> ::std::collections::HashSet<&'static str> {
-        let __gom_client_supplied: ::std::collections::HashSet<&'static str> = {
-            let input = &input;
-            let fields: &[::std::option::Option<&'static str>] = &[];
-            fields.iter().flatten().copied().collect()
-        };
-        __gom_client_supplied
-    }
-    #[allow(unused_mut, unused_variables, unused_imports)]
-    async fn __gom_prepare_create<'a>(
-        ctx: &'a ::graphql_orm::async_graphql::Context<'_>,
-        db: &'a ::graphql_orm::db::Database<::graphql_orm::SqliteBackend>,
-        mut input: &'a mut Self::Input,
-        __gom_client_supplied: &'a ::std::collections::HashSet<&'static str>,
-    ) -> ::graphql_orm::async_graphql::Result<
-        ::graphql_orm::graphql::orm::GeneratedCreateInsert<Self::Key>,
-    > {
-        use ::graphql_orm::graphql::orm::SqlValue;
-        let created_pk = input.id.clone();
-        let sql = Record::__gom_rebind_sql("INSERT INTO records (id, title) VALUES (?, ?)", 1);
-        let mut bind_values: ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue> =
-            ::std::vec::Vec::new();
-        ::graphql_orm::graphql::orm::__apply_generated_create_fields::<_, CreateRecordInput>(
-            db,
-            ctx,
-            "Record",
-            &mut input,
-            __gom_client_supplied,
-            Record::__GOM_CREATE_FIELDS,
-            ::graphql_orm::graphql::orm::GeneratedCreateFieldMode::Create { nested: false },
-        )
-        .await?;
-        bind_values.push(::graphql_orm::graphql::orm::SqlValue::String(
-            (&input.id).to_string(),
-        ));
-        bind_values.push(::graphql_orm::graphql::orm::SqlValue::String(
-            (&input.title).to_string(),
-        ));
-        ::std::result::Result::Ok(::graphql_orm::graphql::orm::GeneratedCreateInsert {
-            key: created_pk,
-            sql,
-            values: bind_values,
-        })
-    }
-    fn __gom_create_input_key_id(
-        created_pk: &Self::Key,
-    ) -> (::std::string::String, impl ::std::marker::Send) {
-        ((*created_pk).to_string(), ())
-    }
-    fn __gom_created_row_key_id(
-        entity: &Self::Row,
-    ) -> (::std::string::String, impl ::std::marker::Send) {
-        (entity.id.to_string(), ())
-    }
-    async fn __gom_read_created_row<'a>(
-        __gom_tx: &'a mut ::graphql_orm::graphql::orm::MutationContext<
-            '_,
-            ::graphql_orm::SqliteBackend,
-        >,
-        __gom_key: &'a Self::Key,
-    ) -> ::graphql_orm::Result<::std::option::Option<Self::Row>> {
-        Record::__gom_fetch_created_by_id_on(__gom_tx, __gom_key).await
-    }
-    async fn __gom_queue_create_event<'a>(
-        entity: &'a Self::Row,
-        __gom_tx: &'a mut ::graphql_orm::graphql::orm::MutationContext<
-            '_,
-            ::graphql_orm::SqliteBackend,
-        >,
-    ) -> ::graphql_orm::Result<()> {
-        Record::__gom_queue_changed_event(
-            __gom_tx,
-            ::graphql_orm::graphql::orm::ChangeAction::Created,
-            ::std::option::Option::Some(&entity),
-        )
-        .await
-    }
-}
 #[doc = r" Scalar-only runtime keyset order. Each list entry must select"]
 #[doc = r" exactly one field; NULL values sort last in either direction."]
 #[derive(:: graphql_orm :: async_graphql :: InputObject, Default, Clone, Debug)]
@@ -736,7 +647,110 @@ impl RecordMutations {
     ) -> ::graphql_orm::async_graphql::Result<RecordResult> {
         let __gom_outcome = ::graphql_orm::graphql::errors::MutationOutcomeTracker::new();
         let __gom_result: ::graphql_orm::async_graphql::Result<RecordResult> = async {
-            let (__gom_create_state, entity, db) =
+            let (__gom_write, entity, db) = {
+                enum __GomRecordCreateAdapter {}
+                #[allow(unused_imports)]
+                use ::std::convert::{identity as __gom_tx, identity as __gom_key};
+                impl ::graphql_orm::graphql::orm::GeneratedCreate<::graphql_orm::SqliteBackend>
+                    for __GomRecordCreateAdapter
+                {
+                    type Row = Record;
+                    type Input = CreateRecordInput;
+                    type Key = RecordKey;
+                    const __GOM_CREATE_MUTATION_FIELDS: &'static [&'static str] = &["id", "title"];
+                    #[allow(unused_variables)]
+                    fn __gom_create_client_supplied(
+                        input: &Self::Input,
+                    ) -> ::std::collections::HashSet<&'static str> {
+                        let __gom_client_supplied: ::std::collections::HashSet<&'static str> = {
+                            let input = &input;
+                            let fields: &[::std::option::Option<&'static str>] = &[];
+                            fields.iter().flatten().copied().collect()
+                        };
+                        __gom_client_supplied
+                    }
+                    #[allow(unused_mut, unused_variables, unused_imports)]
+                    async fn __gom_prepare_create<'a>(
+                        ctx: &'a ::graphql_orm::async_graphql::Context<'_>,
+                        db: &'a ::graphql_orm::db::Database<::graphql_orm::SqliteBackend>,
+                        mut input: &'a mut Self::Input,
+                        __gom_client_supplied: &'a ::std::collections::HashSet<&'static str>,
+                    ) -> ::graphql_orm::async_graphql::Result<
+                        ::graphql_orm::graphql::orm::GeneratedCreateInsert<Self::Key>,
+                    > {
+                        use ::graphql_orm::graphql::orm::SqlValue;
+                        let created_pk = input.id.clone();
+                        let sql = Record::__gom_rebind_sql(
+                            "INSERT INTO records (id, title) VALUES (?, ?)",
+                            1,
+                        );
+                        let mut bind_values: ::std::vec::Vec<
+                            ::graphql_orm::graphql::orm::SqlValue,
+                        > = ::std::vec::Vec::new();
+                        ::graphql_orm::graphql::orm::__apply_generated_create_fields::<
+                            _,
+                            CreateRecordInput,
+                        >(
+                            db,
+                            ctx,
+                            "Record",
+                            &mut input,
+                            __gom_client_supplied,
+                            Record::__GOM_CREATE_FIELDS,
+                            ::graphql_orm::graphql::orm::GeneratedCreateFieldMode::Create {
+                                nested: false,
+                            },
+                        )
+                        .await?;
+                        bind_values.push(::graphql_orm::graphql::orm::SqlValue::String(
+                            (&input.id).to_string(),
+                        ));
+                        bind_values.push(::graphql_orm::graphql::orm::SqlValue::String(
+                            (&input.title).to_string(),
+                        ));
+                        ::std::result::Result::Ok(
+                            ::graphql_orm::graphql::orm::GeneratedCreateInsert {
+                                key: created_pk,
+                                sql,
+                                values: bind_values,
+                            },
+                        )
+                    }
+                    fn __gom_create_input_key_id(
+                        created_pk: &Self::Key,
+                    ) -> (::std::string::String, impl ::std::marker::Send) {
+                        ((*created_pk).to_string(), ())
+                    }
+                    fn __gom_created_row_key_id(
+                        entity: &Self::Row,
+                    ) -> (::std::string::String, impl ::std::marker::Send) {
+                        (entity.id.to_string(), ())
+                    }
+                    async fn __gom_read_created_row<'a>(
+                        __gom_tx: &'a mut ::graphql_orm::graphql::orm::MutationContext<
+                            '_,
+                            ::graphql_orm::SqliteBackend,
+                        >,
+                        __gom_key: &'a Self::Key,
+                    ) -> ::graphql_orm::Result<::std::option::Option<Self::Row>>
+                    {
+                        Record::__gom_fetch_created_by_id_on(__gom_tx, __gom_key).await
+                    }
+                    async fn __gom_queue_create_event<'a>(
+                        entity: &'a Self::Row,
+                        __gom_tx: &'a mut ::graphql_orm::graphql::orm::MutationContext<
+                            '_,
+                            ::graphql_orm::SqliteBackend,
+                        >,
+                    ) -> ::graphql_orm::Result<()> {
+                        Record::__gom_queue_changed_event(
+                            __gom_tx,
+                            ::graphql_orm::graphql::orm::ChangeAction::Created,
+                            ::std::option::Option::Some(&entity),
+                        )
+                        .await
+                    }
+                }
                 ::graphql_orm::graphql::orm::__run_generated_create::<
                     __GomRecordCreateAdapter,
                     ::graphql_orm::SqliteBackend,
@@ -746,7 +760,8 @@ impl RecordMutations {
                     || ::std::convert::Into::into(input),
                     &__gom_outcome,
                 )
-                .await?;
+                .await?
+            };
             let pool = db.pool();
             let result = {
                 let entity = db
