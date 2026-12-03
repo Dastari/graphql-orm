@@ -101,6 +101,7 @@ schema/search metadata.
 | --- | --- | --- |
 | `search` | `(index = bool, language = "…", tokenizer = "…", min_token_len = integer, fallback = "enabled" | "disabled")` | defaults are supplied by the runtime; only these keys are accepted |
 | `order_expression` | `(name = "GraphQLField", expression = "trusted SQL expression", parameters = "server_function_path")` | repeatable; `parameters` is required only when the expression contains `:named` binds; the client supplies only `ASC` or `DESC`; raw placeholders, comments, and statement separators are rejected |
+| `derived_scalar` | `(name = "field", enum_type = "EnumPath", variants = [V1, V2, …], expression = "CASE WHEN … THEN … ELSE … END", graphql_name = "…", filterable = bool, sortable = bool, read_policy = "…", description = "…")` | repeatable; read-only, server-evaluated scalar over the entity's own persisted columns plus optional `:now` (`PolicyClock`); portable `CASE` grammar only; excluded from write inputs, bulk-write filters, migrations, backup, and `Changed` subscriptions. See [server-derived scalars](#server-derived-scalars) |
 | `compose_complex_object` | marker | use with `#[graphql(complex)]` and `#[graphql_complex_object]` on the handwritten inherent impl; `GraphQLRelations` is needed only for relation fields |
 | `object_fields` | marker | the generated object also hosts the resolvers of one `#[graphql_object_fields]` impl; not with `#[graphql(complex)]`, `schema_only` or `RepositoryEntity`. See [handwritten fields on a generated object](#handwritten-fields-on-a-generated-object) |
 | `conditional_index` | `(name = "…", columns = ["…"], unique = bool, predicate_field = "…", predicate_values = ["…"])` | `columns`, `predicate_field`, and nonempty `predicate_values` are required |
@@ -303,6 +304,105 @@ into another entity's table does not apply that entity's access or row
 visibility policy; use `order_aggregate` for related-row counts instead. Entity and relation pagination append any missing primary-key
 columns as ascending tie-breakers so equal computed values have stable
 limit/offset windows.
+
+### Server-derived scalars
+
+Use entity-level `#[graphql_orm(derived_scalar(...))]` when a read-only computed
+scalar must participate in generated `where` filters, `orderBy`, counts, and
+keyset pagination before page slicing:
+
+```rust,ignore
+#[derive(graphql_orm::async_graphql::Enum, Copy, Clone, Debug, Eq, PartialEq)]
+pub enum DeliveryWindowState {
+    Cancelled,
+    Expired,
+    Open,
+}
+
+#[derive(GraphQLEntity, GraphQLOperations)]
+#[graphql_entity(table = "delivery_windows", keyset = "state asc, id asc")]
+#[graphql_orm(derived_scalar(
+    name = "state",
+    enum_type = "DeliveryWindowState",
+    variants = [Cancelled, Expired, Open],
+    expression = "CASE WHEN cancelled_at IS NOT NULL THEN Cancelled WHEN expires_at <= :now THEN Expired ELSE Open END",
+    description = "Current server-derived delivery window state",
+))]
+pub struct DeliveryWindow {
+    #[primary_key]
+    pub id: String,
+    pub expires_at: i64,
+    pub cancelled_at: Option<i64>,
+}
+```
+
+**Options.**
+
+- `name` (required): Rust identifier for the derived field (`eval_<name>` method,
+  generated `where` field, `orderBy` field, and keyset term).
+- `expression` (required): compile-time portable `CASE WHEN <pred> THEN <result> ... ELSE <result> END`
+  expression over the entity's own persisted columns and the bounded server
+  clock parameter `:now`.
+- `enum_type` (optional): GraphQL `Enum` Rust type returned by the field and its
+  filter input. When omitted, the derived scalar returns `String`.
+- `variants` (optional, with `enum_type`): explicit variant ordering used for
+  SQL `ORDER BY` and keyset comparison ranks (`0, 1, 2, ...`). When omitted,
+  ranks follow first-appearance order in `expression`. Enum comparisons and
+  ordering use integer ranks in SQL so SQLite, PostgreSQL, and SQL Server never
+  diverge on string collation.
+- `graphql_name` (optional): overrides the derived GraphQL field name.
+- `filterable` / `sortable` (optional, default `true`): controls whether the
+  derived scalar appears in generated `WhereInput` (`eq`, `ne`, `inList`,
+  `notIn`) and `OrderByInput` / `OrderField`.
+- `read_policy` (optional): additional field-policy key checked on top of every
+  referenced source column's own `read_policy`.
+- `description` (optional): GraphQL schema description for the derived field.
+
+**Server clock (`PolicyClock`).**
+
+- `:now` is a server-supplied bound parameter, never client input. Attach one
+  consistent `PolicyClock` to each GraphQL request's context data (or pass it
+  to `EntityQuery::with_policy_clock` / `AuthorizedPageRequest::with_pinned_clock`
+  / `AuthorizedPageRequest::with_exact_clock`).
+- If a request filters, orders, keyset-pages, or reads a `:now`-dependent
+  derived scalar without a `PolicyClock` in scope, the ORM fails closed with
+  `AUTHORIZATION_MISCONFIGURED`.
+- Keyset cursors (`gomk1`) include the `PolicyClock` timestamp in their order
+  fingerprint, so presenting a cursor under a different clock is refused with
+  `CURSOR_INVALID`. For signed cursor-pinned pagination across advancing wall
+  clocks, use `EntityQuery::fetch_authorized_page_with_clock` (`gomp2`).
+
+**Policy and safety guarantees.**
+
+- **No filter/order oracle over guarded columns.** Filtering, ordering, keyset
+  paging, or reading a derived scalar authorizes both the derived scalar's own
+  `read_policy` and every referenced source column's `read_policy`. Referencing
+  a `private`, `skip_graphql`, `input_only`, relation, `skip_db`, or
+  `transform_read` column is rejected at compile time.
+- **Row policy composition.** Derived predicates and orders compose inside the
+  same SQL query as row visibility predicates before pagination and counts.
+- **Read-only surface.** Derived scalars are excluded from `CreateInput`,
+  `UpdateInput`, persisted `columns()`, owned migrations, backup, and `Changed`
+  subscriptions. Bulk-write mutations (`updateMany` / `deleteMany`) refuse
+  filters containing derived scalar predicates. Declaring `write`, `writable`,
+  `input`, `subscribe`, or `subscription_filterable` inside `derived_scalar` is
+  a compile error; use a host `ComputedFieldTopic` for invalidation.
+
+**Documented limits.**
+
+- Expressions must use the portable `CASE WHEN ... THEN ... ELSE ... END`
+  grammar over the entity's own persisted columns, string/integer/boolean
+  literals, `IS [NOT] NULL`, `=`, `<>`/`!=`, `<`, `<=`, `>`, `>=`, `AND`, `OR`,
+  `NOT`, parentheses, and `:now`. Raw SQL placeholders (`?`, `$1`, `@P1`),
+  comments, semicolons, subqueries, table qualifiers, backend-specific
+  functions (such as `NOW()` or `GETDATE()`), and unknown `:param` bindings are
+  rejected at compile time.
+- `:now` comparisons are supported against integer Unix-epoch (`i64`) columns
+  and UTC/RFC 3339 temporal columns (`chrono::DateTime<Utc>`,
+  `time::OffsetDateTime`, or ISO-8601 `DateText` strings).
+- Generated filters support `eq`, `ne`, `inList`, and `notIn` (with bounded
+  list size). Derived scalars are not groupable or aggregatable and are not
+  indexed automatically by owned migrations.
 
 ### Relations and foreign keys
 

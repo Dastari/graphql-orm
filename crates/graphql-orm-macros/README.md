@@ -10,6 +10,12 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.262.0 adds compile-time parsing, portability validation, and code
+generation for opt-in `#[graphql_orm(derived_scalar(...))]` server-derived
+scalars across SQLite, PostgreSQL, and SQL Server. It aligns with ORM 0.262.0.
+[Migration](../../MIGRATION.md#02620-server-derived-scalar-filters-and-keyset-ordering) ·
+[Macros reference](../../docs/reference/graphql-orm/macros-and-attributes.md#server-derived-scalars)
+
 Version 0.261.0 qualifies generated standard-library and Serde paths,
 improves declaration diagnostics, and requires Rustdoc for exported macros.
 It aligns with ORM 0.261.0.

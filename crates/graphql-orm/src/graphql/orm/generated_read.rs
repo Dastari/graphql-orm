@@ -33,13 +33,16 @@ where
 {
     Box::pin(async move {
         let mut query = EntityQuery::<T, B>::new();
+        if let Some(clock) = ctx.data_opt::<super::PolicyClock>().copied() {
+            query = query.with_policy_clock(clock);
+        }
         if let Some(filter) = filter {
             query = query.filter_with_entity_matching(filter);
         }
         for order in orders {
             query = query.order_by_with_context(order, ctx)?;
         }
-        if query.order_clauses.is_empty() {
+        if !query.has_explicit_order() {
             query = query.default_order();
         }
 

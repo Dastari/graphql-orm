@@ -14,6 +14,20 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.262.0
+
+- **No action** (refs #1026). Add opt-in entity-level
+  `#[graphql_orm(derived_scalar(...))]` declarations for compile-time,
+  backend-portable computed read scalars over an entity's persisted columns and
+  a bounded server-supplied request clock (`PolicyClock`, `:now`). Generated
+  `where` filters (`eq`, `ne`, `inList`, `notIn`), `orderBy`, keyset cursors,
+  and signed clock-pinned authorized pages (`fetch_authorized_page_with_clock`,
+  `AuthorizedPageClock`, `gomp2`) evaluate the derived scalar before pagination
+  and counts, compose with row and source-column field policies, and refuse
+  incompatible clock bounds. Derived scalars are excluded from write inputs,
+  bulk-write filters, `Changed` subscriptions, migrations, and backup.
+  [Migration](MIGRATION.md#02620-server-derived-scalar-filters-and-keyset-ordering)
+
 ## Unreleased - ORM/macros 0.261.0
 
 - **No action** (refs #545). Document the runtime database handle, builder,

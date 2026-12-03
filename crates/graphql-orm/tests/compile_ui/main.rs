@@ -13,6 +13,7 @@ mod composite_write_unavailable_ui;
 mod conditional_index_ui;
 mod contract_removals_ui;
 mod dependent_delete_ui;
+mod derived_scalar_ui;
 mod empty_order_ui;
 mod federation_entity_keys_ui;
 mod final386_ui;

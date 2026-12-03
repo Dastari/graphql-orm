@@ -922,6 +922,22 @@ order, filter and key:
 | --- | --- | --- |
 | `AUTHORIZED_PAGE_CURSOR_EXPIRED` | Authenticated under the current binding, past its lifetime | Restart from the first page |
 | `AUTHORIZED_PAGE_CURSOR_KEY_UNAVAILABLE` | Names a key identifier this service does not accept | Restart from the first page |
+| `AUTHORIZED_PAGE_CURSOR_CLOCK_INCOMPATIBLE` | Authenticated under the current binding, but the cursor's pinned `PolicyClock` does not match the caller's `AuthorizedPageClock::Exact` bound | Restart from the first page |
+
+**Clock-pinned authorized pages (`gomp2`, 0.262.0).** Queries that filter or
+order on a clock-dependent `derived_scalar` can use
+`EntityQuery::fetch_authorized_page_with_clock` with
+`AuthorizedPageRequest::with_pinned_clock(now)` or
+`AuthorizedPageRequest::with_exact_clock(now)`. This seals an additive
+`gomp2.<key id>.<sealed bytes>` cursor carrying the request's `PolicyClock`
+alongside its issuance timestamp and scan position. In `Pinned` mode,
+continuations reuse the cursor's pinned `PolicyClock` while enforcing cursor
+TTL against the current request clock and re-checking entity, row, and field
+authorization fresh on every page. In `Exact` mode, continuations refuse any
+clock mismatch before reading rows with `CURSOR_INVALID` and
+`reason: "AUTHORIZED_PAGE_CURSOR_CLOCK_INCOMPATIBLE"`. Existing `gomp1` cursors
+remain valid for `fetch_authorized_page` and are never accepted by `gomp2`
+endpoints.
 
 Errors carry the default message for their code and never the cursor, the
 binding, a position value or key material.

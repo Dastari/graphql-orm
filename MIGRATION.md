@@ -10,6 +10,36 @@ supersedes: []
 
 # Migration Guide
 
+## 0.262.0: Server-derived scalar filters and keyset ordering
+
+**No action.** Upgrade ORM and macros together. Existing entities and cursors
+are unaffected.
+
+Entities that need generated `where` filters (`eq`, `ne`, `inList`, `notIn`),
+`orderBy`, counts, and keyset cursors over a read-only server-computed scalar
+(such as a lifecycle state derived from timestamp columns and the request clock)
+can opt in with `#[graphql_orm(derived_scalar(...))]`.
+
+- Supply one consistent `PolicyClock` per request in GraphQL request data (or
+  via `EntityQuery::with_policy_clock` / `AuthorizedPageRequest::with_pinned_clock`
+  / `AuthorizedPageRequest::with_exact_clock`) when filtering, ordering, or
+  reading a clock-dependent derived scalar. Requests that omit `PolicyClock`
+  fail closed with `AUTHORIZATION_MISCONFIGURED`.
+- Keyset cursors (`gomk1`) bind the clock in the cursor fingerprint and refuse
+  continuation under a different clock with `CURSOR_INVALID`.
+- Signed authorized pages (`EntityQuery::fetch_authorized_page_with_clock`) use
+  the additive `gomp2` AEAD codec to pin the server clock across pages within
+  the cursor TTL (or require an exact match with `AuthorizedPageClock::Exact`),
+  refusing incompatible clocks with `CURSOR_INVALID` and
+  `reason: "AUTHORIZED_PAGE_CURSOR_CLOCK_INCOMPATIBLE"`.
+- Derived scalars are read-only: they are omitted from create/update inputs,
+  migrations, backup, and `Changed` subscriptions, refused in bulk-write
+  filters, and require read authority on every referenced source column as well
+  as their own optional `read_policy`.
+
+See [Server-derived scalars](docs/reference/graphql-orm/macros-and-attributes.md#server-derived-scalars)
+and [context-bound authorized pages](docs/reference/graphql-orm/pagination-migration.md#context-bound-authorized-pages-for-handwritten-resolvers-01620).
+
 ## 0.261.0: Public API documentation
 
 **No action.** Upgrade ORM and macros together. This release adds Rust API
