@@ -7275,6 +7275,12 @@ mod tests {
     }
 
     fn generated_query_catalog() -> (GraphqlSemanticCatalog, AiGraphqlQueryCapabilityCatalog) {
+        generated_query_catalog_for_sdl(GENERATED_QUERY_SDL)
+    }
+
+    fn generated_query_catalog_for_sdl(
+        finished_sdl: &str,
+    ) -> (GraphqlSemanticCatalog, AiGraphqlQueryCapabilityCatalog) {
         let scalar = |field_name: &str, scalar_name: &str| GraphqlSemanticFieldMetadata {
             field_name: field_name.to_owned(),
             description: format!("Reviewed public {field_name}."),
@@ -7331,7 +7337,7 @@ mod tests {
             "generated-read",
             GraphqlExecutionTargetId::parse("generated-read-application")
                 .expect("generated read target should validate"),
-            GENERATED_QUERY_SDL,
+            finished_sdl,
             &semantics,
             AiGraphqlQueryCapabilityLimits::default(),
         )
@@ -8014,6 +8020,42 @@ type Record { recordId: ID!, subject: String! }
         });
         let (tool_catalog, egress_policy) =
             custom_tools_and_egress.unwrap_or_else(|| (tool_catalog, Arc::new(AllowEgress)));
+        // A replacement catalog may name a logical target the static fixture
+        // did not register. Pin each one to the SDL its capabilities compiled.
+        for (target_id, schema_fingerprint) in tool_catalog
+            .query_capabilities()
+            .map(|capability| {
+                (
+                    capability.target_id(),
+                    capability.finished_schema_fingerprint(),
+                )
+            })
+            .chain(tool_catalog.mutation_capabilities().map(|capability| {
+                (
+                    capability.target_id(),
+                    capability.finished_schema_fingerprint(),
+                )
+            }))
+            .chain(tool_catalog.subscription_capabilities().map(|capability| {
+                (
+                    capability.target_id(),
+                    capability.finished_schema_fingerprint(),
+                )
+            }))
+        {
+            if targets.target(target_id).is_none() {
+                targets
+                    .register(GraphqlExecutionTarget {
+                        id: target_id.clone(),
+                        class: GraphqlExecutionTargetClass::Local,
+                        audience: None,
+                        resource_type: None,
+                        resource_id: None,
+                        schema_fingerprint: schema_fingerprint.to_owned(),
+                    })
+                    .expect("custom capability target should register");
+            }
+        }
         let runtime = AiRuntime::builder()
             .principal_resolver(Arc::new(CountingResolver {
                 principal: principal.clone(),
@@ -14365,8 +14407,19 @@ type Record { recordId: ID!, subject: String! }
 
     #[tokio::test]
     async fn fixed_broker_round_trip_is_durable_and_executes_through_the_ordinary_resolver() {
+        fixed_broker_round_trip(GENERATED_QUERY_SDL).await;
+    }
+
+    #[tokio::test]
+    async fn fixed_broker_refuses_to_send_discovery_from_a_stale_typed_index() {
+        let stale_sdl =
+            GENERATED_QUERY_SDL.replace("subject: String!", "subject: String!, version: Int");
+        fixed_broker_round_trip(&stale_sdl).await;
+    }
+
+    async fn fixed_broker_round_trip(index_sdl: &str) {
         let fixture = fixture(Vec::new()).await;
-        let (semantics, query_catalog) = generated_query_catalog();
+        let (semantics, query_catalog) = generated_query_catalog_for_sdl(index_sdl);
         let capability_index = Arc::new(
             AiCapabilityIndex::compile(
                 GraphqlExecutionTargetId::parse("generated-read-application")
@@ -14516,6 +14569,44 @@ type Record { recordId: ID!, subject: String! }
         let (discover_call, lease) = broker_turns
             .persist_and_execute(&mut guard, &fixture.lease, &discover, &[&discover])
             .await;
+        if index_sdl != GENERATED_QUERY_SDL {
+            let output = broker_output(&discover_call);
+            assert_eq!(output["code"], "capability_stale");
+            assert!(output.get("candidates").is_none());
+            assert!(output.get("signature").is_none());
+            assert!(output.get("signatures").is_none());
+            let execute = commit_broker_provider_budget(
+                &fixture,
+                broker_provider_result(
+                    &lease,
+                    Some("broker-response-1".to_owned()),
+                    "broker-response-2",
+                    "broker-execute-call",
+                    execute_definition,
+                    json!({
+                        "loadedReference": "f".repeat(64),
+                        "arguments": [{"name": "recordId", "value": "record-42"}],
+                        "selections": ["recordId", "subject"],
+                        "relationshipArguments": [],
+                        "relationshipMaximumItems": [],
+                        "maximumItems": null
+                    }),
+                ),
+            )
+            .await;
+            let (execute_call, _lease) = broker_turns
+                .persist_and_execute(&mut guard, &lease, &execute, &[&discover, &execute])
+                .await;
+            let execute_output = broker_output(&execute_call);
+            assert!(execute_output.get("data").is_none());
+            assert!(
+                execute_output["code"]
+                    .as_str()
+                    .is_some_and(|code| code.contains("stale"))
+            );
+            assert_eq!(fixture.completed_executions.load(Ordering::SeqCst), 0);
+            return;
+        }
         let candidate = &broker_output(&discover_call)["candidates"][0];
         // Broker version 2 discovers the entity; its one operation is the
         // registered generated root, which execute resolves without naming.
