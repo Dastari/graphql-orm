@@ -3,7 +3,7 @@ title: graphql-orm-router operations runbook
 kind: runbook
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-11-19
+last_reviewed: 2026-12-03
 review_by: 2027-02-07
 supersedes: []
 ---
@@ -54,8 +54,9 @@ than merely raising defaults.
 | WebSocket attempts | 128/s, one-second burst | HTTP 429 and `router_websocket_rejections_total` |
 | Operations per WebSocket | 32 | operation limit errors |
 | Subscription fan-out / upstream buffers | 32 / 1024 | Hive lagged/dropped counters |
-| Client WebSocket message | 64 KiB | close code 4400 below the hard codec ceiling; transport disconnect at the ceiling |
+| Client WebSocket message | 64 KiB | enforced in the frame codec before payload buffering; close code 4400 |
 | Connection-init deadline | 3 s | close code 4408 |
+| WebSocket idle / ping watchdog | 60 s idle / 30 s ping | server `Ping`; close code 4408 when unresponsive |
 | Graceful drain | 10 s | shutdown duration and listener release |
 | Byte route response size | 64 MiB per route | 502 `BYTE_ROUTE_RESPONSE_TOO_LARGE` and `router_byte_route_aborted_total` |
 | Byte route concurrency / rate | 16 / 32 per second per route | 503 `BYTE_ROUTE_BUSY`, 429 `BYTE_ROUTE_RATE_LIMITED`, `router_byte_route_active_requests` |
@@ -142,8 +143,11 @@ Clients use `graphql-transport-ws` and place one bearer in
 in-place token replacement. Legacy `subscriptions-transport-ws` (`graphql-ws`)
 is not supported; requests without the supported subprotocol close with 4406.
 
-- `4401`: obtain a valid token and open a new connection.
-- `4408`: send `connection_init` within the configured deadline and reconnect.
+- `4401`: credential expired, invalid, or revoked after key rotation; obtain a
+  valid token and open a new connection.
+- `4408`: `connection_init` deadline or idle watchdog elapsed; send
+  `connection_init` within the configured deadline, answer server `Ping` frames
+  with `Pong`, and reconnect.
 - `4406`: request the `graphql-transport-ws` subprotocol.
 - `4409`: do not reuse an active operation ID. Duplicate-ID detection precedes
   payload validation; the connection closes and all its operations are retired.

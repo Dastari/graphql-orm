@@ -24,15 +24,11 @@ const DEFAULT_GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_PUBLIC_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const DEFAULT_SUBGRAPH_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_WEBSOCKET_MESSAGE_BYTES: usize = 64 * 1024;
+const DEFAULT_WEBSOCKET_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+const MAX_WEBSOCKET_IDLE_TIMEOUT: Duration = Duration::from_secs(3_600);
 /// Safety ceiling for every subscription count. Values above it are refused
 /// rather than reaching allocation or channel construction.
 const MAX_SUBSCRIPTION_LIMIT: usize = 1 << 20;
-const RESERVED_PUBLIC_HEADERS: &[&str] = &[
-    "authorization",
-    "cookie",
-    "proxy-authorization",
-    "set-cookie",
-];
 const HOP_BY_HOP_HEADERS: &[&str] = &[
     "connection",
     "keep-alive",
@@ -228,8 +224,9 @@ impl RouterConfig {
 
     /// Allows one non-sensitive incoming header to be copied to subgraphs.
     ///
-    /// Bearer credentials and cookies have a separate authenticated forwarding
-    /// path and cannot be enabled through this development allowlist.
+    /// Credential, cookie, hop-by-hop, transport, caller-identity, and
+    /// router-internal headers (and names containing `_`) are refused at
+    /// startup validation.
     #[must_use]
     pub fn forward_header(mut self, name: impl Into<String>) -> Self {
         self.forwarded_headers.insert(name.into());
@@ -443,7 +440,11 @@ impl RouterConfig {
                     "administrative endpoints require a resource-server authentication provider",
                 ));
             };
-            validate_admin_authentication(public, admin.authentication.as_ref())?;
+            validate_admin_authentication(
+                public,
+                admin.authentication.as_ref(),
+                admin.allow_unverified_audience_separation,
+            )?;
             admin.validate(self.listener, &self.subgraphs, self.allow_plaintext_http)?;
         }
         self.telemetry.validate(
@@ -600,12 +601,25 @@ impl RouterConfig {
                 )
             })?;
             let name = parsed.as_str().to_owned();
+            // Underscores can alias hyphenated identity/internal headers on
+            // CGI-style upstreams, matching the byte-route policy.
+            if name.contains('_') {
+                return Err(RouterError::new(
+                    RouterErrorKind::InvalidConfiguration,
+                    format!("downstream header `{name}` must not contain `_`"),
+                ));
+            }
             if HOP_BY_HOP_HEADERS.contains(&name.as_str())
-                || RESERVED_PUBLIC_HEADERS.contains(&name.as_str())
+                || crate::byte_route::DENIED_REQUEST_HEADERS.contains(&name.as_str())
+                || crate::byte_route::DENIED_REQUEST_HEADER_PREFIXES
+                    .iter()
+                    .any(|prefix| name.starts_with(prefix))
             {
                 return Err(RouterError::new(
                     RouterErrorKind::InvalidConfiguration,
-                    format!("downstream header `{name}` is reserved or security-sensitive"),
+                    format!(
+                        "downstream header `{name}` is reserved or security-sensitive and cannot be forwarded"
+                    ),
                 ));
             }
             normalized.insert(name);
@@ -744,6 +758,8 @@ pub struct SubscriptionConfig {
     pub(crate) subgraph_buffer_capacity: usize,
     pub(crate) max_client_message_bytes: usize,
     pub(crate) connection_init_timeout: Duration,
+    pub(crate) idle_timeout: Duration,
+    pub(crate) ping_interval: Option<Duration>,
 }
 
 impl SubscriptionConfig {
@@ -843,8 +859,8 @@ impl SubscriptionConfig {
 
     /// Sets the maximum accepted client WebSocket message size.
     ///
-    /// Ntex applies a hard 64 KiB frame bound; smaller configured limits are
-    /// additionally enforced by the router protocol gateway.
+    /// Enforced by the WebSocket frame codec before buffering the frame payload,
+    /// up to the 64 KiB ceiling.
     #[must_use]
     pub fn with_max_client_message_bytes(mut self, value: usize) -> Self {
         self.max_client_message_bytes = value;
@@ -860,6 +876,42 @@ impl SubscriptionConfig {
     pub fn with_connection_init_timeout(mut self, value: Duration) -> Self {
         self.connection_init_timeout = value;
         self
+    }
+
+    /// Sets how long an authenticated WebSocket connection may remain without
+    /// any incoming client frame (including protocol `Pong`) before the router
+    /// closes it with code `4408`.
+    ///
+    /// Defaults to 60 seconds and must be greater than zero and at most 3600
+    /// seconds.
+    #[must_use]
+    pub fn with_idle_timeout(mut self, value: Duration) -> Self {
+        self.idle_timeout = value;
+        self
+    }
+
+    /// Sets how often the router sends a protocol WebSocket `Ping` frame to
+    /// check liveness on quiet authenticated connections.
+    ///
+    /// When unset, defaults to half of [`with_idle_timeout`](Self::with_idle_timeout)
+    /// (30 seconds by default). When set, it must be greater than zero and
+    /// strictly less than the idle timeout.
+    #[must_use]
+    pub fn with_ping_interval(mut self, value: Duration) -> Self {
+        self.ping_interval = Some(value);
+        self
+    }
+
+    /// Effective keepalive ping interval for an authenticated WebSocket.
+    pub(crate) fn effective_ping_interval(&self) -> Duration {
+        self.ping_interval.unwrap_or_else(|| {
+            let half = self.idle_timeout / 2;
+            if half.is_zero() {
+                Duration::from_millis(1)
+            } else {
+                half
+            }
+        })
     }
 
     fn validate(&self) -> Result<(), RouterError> {
@@ -914,6 +966,20 @@ impl SubscriptionConfig {
                 "WebSocket connection-init timeout must be between zero and 60 seconds",
             ));
         }
+        if self.idle_timeout.is_zero() || self.idle_timeout > MAX_WEBSOCKET_IDLE_TIMEOUT {
+            return Err(RouterError::new(
+                RouterErrorKind::InvalidConfiguration,
+                "WebSocket idle timeout must be greater than zero and at most 3600 seconds",
+            ));
+        }
+        if let Some(ping_interval) = self.ping_interval
+            && (ping_interval.is_zero() || ping_interval >= self.idle_timeout)
+        {
+            return Err(RouterError::new(
+                RouterErrorKind::InvalidConfiguration,
+                "WebSocket ping interval must be greater than zero and less than the idle timeout",
+            ));
+        }
         Ok(())
     }
 }
@@ -929,6 +995,8 @@ impl Default for SubscriptionConfig {
             subgraph_buffer_capacity: 1_024,
             max_client_message_bytes: MAX_WEBSOCKET_MESSAGE_BYTES,
             connection_init_timeout: Duration::from_secs(3),
+            idle_timeout: DEFAULT_WEBSOCKET_IDLE_TIMEOUT,
+            ping_interval: None,
         }
     }
 }
@@ -1220,6 +1288,7 @@ pub struct AdminConfig {
     pub(crate) removal_scope: String,
     pub(crate) metrics_scope: String,
     pub(crate) max_request_body_bytes: usize,
+    pub(crate) allow_unverified_audience_separation: bool,
 }
 
 impl AdminConfig {
@@ -1236,6 +1305,7 @@ impl AdminConfig {
             removal_scope: "router.remove".to_owned(),
             metrics_scope: "router.metrics".to_owned(),
             max_request_body_bytes: 16 * 1024,
+            allow_unverified_audience_separation: false,
         }
     }
 
@@ -1245,19 +1315,38 @@ impl AdminConfig {
     /// It must accept a token audience that public GraphQL bearers do not
     /// carry, so a token issued for the public API cannot administer the
     /// router even when it holds an administrative scope. Validation refuses
-    /// the public provider itself, and refuses overlapping audiences when
-    /// both providers state them through
-    /// [`AuthenticationProvider::accepted_audiences`]. Providers that cannot
-    /// state them, including the `auth-agql` adapter, are not compared, so
-    /// their validators must be configured with distinct audiences. A token
-    /// whose `aud` lists both audiences is accepted by both providers, so
-    /// issuers must never mint one.
+    /// the public provider itself and refuses overlapping audiences. It also
+    /// fails closed when either the public or this provider reports no
+    /// audiences through [`AuthenticationProvider::accepted_audiences`]:
+    /// `JwksAuthenticationProvider` reports its configured audiences, the
+    /// `auth-agql` adapter reports them once
+    /// `AgqlAuthenticationProvider::with_accepted_audiences` is called, and
+    /// custom providers must implement `accepted_audiences`. Hosts that keep
+    /// the audiences distinct outside the provider interface may opt out with
+    /// [`allow_unverified_audience_separation`](Self::allow_unverified_audience_separation).
+    /// A token whose `aud` lists both audiences is accepted by both providers,
+    /// so issuers must never mint one.
     #[must_use]
     pub fn with_authentication_provider(
         mut self,
         provider: Arc<dyn AuthenticationProvider>,
     ) -> Self {
         self.authentication = Some(provider);
+        self
+    }
+
+    /// Accepts a public or administrative provider that reports no accepted
+    /// audiences. Disabled by default.
+    ///
+    /// Validation normally refuses an administrative listener unless both
+    /// providers report their audiences, so it can prove that no public token
+    /// audience is accepted here. Enable this only when the two providers'
+    /// validators are configured with distinct audiences outside the provider
+    /// interface. Reusing the public provider instance and overlapping
+    /// reported audiences remain refused.
+    #[must_use]
+    pub fn allow_unverified_audience_separation(mut self, allow: bool) -> Self {
+        self.allow_unverified_audience_separation = allow;
         self
     }
 
@@ -1387,6 +1476,10 @@ impl fmt::Debug for AdminConfig {
             .field("removal_scope", &self.removal_scope)
             .field("metrics_scope", &self.metrics_scope)
             .field("max_request_body_bytes", &self.max_request_body_bytes)
+            .field(
+                "allow_unverified_audience_separation",
+                &self.allow_unverified_audience_separation,
+            )
             .finish()
     }
 }
@@ -1545,6 +1638,7 @@ fn validate_http_url(value: &str, field: &str) -> Result<Url, RouterError> {
 fn validate_admin_authentication(
     public: &Arc<dyn AuthenticationProvider>,
     admin: Option<&Arc<dyn AuthenticationProvider>>,
+    allow_unverified_audience_separation: bool,
 ) -> Result<(), RouterError> {
     let Some(admin) = admin else {
         return Err(RouterError::new(
@@ -1553,7 +1647,14 @@ fn validate_admin_authentication(
         ));
     };
     let same_provider = std::ptr::addr_eq(Arc::as_ptr(public), Arc::as_ptr(admin));
-    let shared_audience = match (public.accepted_audiences(), admin.accepted_audiences()) {
+    fn reported(audiences: Option<&[String]>) -> Option<&[String]> {
+        audiences.filter(|values| !values.is_empty())
+    }
+    let (public_audiences, admin_audiences) = (
+        reported(public.accepted_audiences()),
+        reported(admin.accepted_audiences()),
+    );
+    let shared_audience = match (public_audiences, admin_audiences) {
         (Some(public), Some(admin)) => admin.iter().any(|audience| public.contains(audience)),
         _ => false,
     };
@@ -1561,6 +1662,14 @@ fn validate_admin_authentication(
         return Err(RouterError::new(
             RouterErrorKind::InvalidConfiguration,
             "the administrative authentication provider must not accept a public token audience",
+        ));
+    }
+    if (public_audiences.is_none() || admin_audiences.is_none())
+        && !allow_unverified_audience_separation
+    {
+        return Err(RouterError::new(
+            RouterErrorKind::InvalidConfiguration,
+            "administrative endpoints require the public and administrative authentication providers to report their accepted audiences, so the router can verify they are disjoint; declare them (for example with `AgqlAuthenticationProvider::with_accepted_audiences`) or explicitly allow unverified audience separation",
         ));
     }
     Ok(())
@@ -1657,6 +1766,29 @@ mod tests {
             _token: &str,
         ) -> Result<crate::AuthenticatedPrincipal, crate::AuthenticationError> {
             Err(crate::AuthenticationError::invalid_credential("rejected"))
+        }
+    }
+
+    /// Rejects every credential but reports its accepted audiences.
+    #[derive(Debug)]
+    struct AudienceProvider(Vec<String>);
+
+    impl AudienceProvider {
+        fn declaring(audience: &str) -> Arc<dyn AuthenticationProvider> {
+            Arc::new(Self(vec![audience.to_owned()]))
+        }
+    }
+
+    impl AuthenticationProvider for AudienceProvider {
+        fn authenticate_bearer(
+            &self,
+            _token: &str,
+        ) -> Result<crate::AuthenticatedPrincipal, crate::AuthenticationError> {
+            Err(crate::AuthenticationError::invalid_credential("rejected"))
+        }
+
+        fn accepted_audiences(&self) -> Option<&[String]> {
+            Some(&self.0)
         }
     }
 
@@ -1886,6 +2018,114 @@ mod tests {
             .validate()
             .unwrap_err();
         assert_eq!(error.kind(), RouterErrorKind::InvalidConfiguration);
+    }
+
+    #[test]
+    fn forward_header_rejects_identity_internal_and_transport_headers() {
+        for name in [
+            "authorization",
+            "Authorization",
+            "proxy-authorization",
+            "proxy-authenticate",
+            "cookie",
+            "set-cookie",
+            "set-cookie2",
+            "host",
+            "content-length",
+            "content-type",
+            "content-encoding",
+            "transfer-encoding",
+            "expect",
+            "connection",
+            "keep-alive",
+            "proxy-connection",
+            "te",
+            "trailer",
+            "upgrade",
+            "forwarded",
+            "via",
+            "x-forwarded-for",
+            "X-Forwarded-User",
+            "x-original-url",
+            "x-real-ip",
+            "x-client-ip",
+            "true-client-ip",
+            "cf-connecting-ip",
+            "x-cluster-client-ip",
+            "fastly-client-ip",
+            "x-remote-user",
+            "remote-user",
+            "x-user",
+            "x-user-id",
+            "x-auth-request-user",
+            "x-authenticated-userid",
+            "x-envoy-original-path",
+            "x-amzn-oidc-data",
+            "x-ms-client-principal",
+            "x-consumer-username",
+            "x-ssl-client-dn",
+            "x-client-cert",
+            "x-forwarded-client-cert",
+            "x-goog-iap-jwt-assertion",
+            "cf-access-jwt-assertion",
+            "x-jwt-assertion",
+            "x-http-method-override",
+            "x-http-method",
+            "x-method-override",
+            "x-rewrite-url",
+            "x-host",
+            "x-graphql-orm-router-internal",
+            "graphql-orm-router-error",
+            "x_forwarded_for",
+            "x_custom",
+        ] {
+            let error = base()
+                .forward_header(name)
+                .validate()
+                .expect_err(&format!("downstream header `{name}` must be refused"));
+            assert_eq!(
+                error.kind(),
+                RouterErrorKind::InvalidConfiguration,
+                "downstream header `{name}`"
+            );
+        }
+        for allowed in ["x-request-id", "x-correlation-id", "accept-language"] {
+            assert!(
+                base().forward_header(allowed).validate().is_ok(),
+                "downstream header `{allowed}` should remain allowed"
+            );
+        }
+    }
+
+    #[test]
+    fn subscription_idle_and_ping_timeouts_are_bounded() {
+        for invalid in [
+            SubscriptionConfig::new().with_idle_timeout(Duration::ZERO),
+            SubscriptionConfig::new().with_idle_timeout(Duration::from_secs(3_601)),
+            SubscriptionConfig::new().with_ping_interval(Duration::ZERO),
+            SubscriptionConfig::new()
+                .with_idle_timeout(Duration::from_secs(10))
+                .with_ping_interval(Duration::from_secs(10)),
+            SubscriptionConfig::new()
+                .with_idle_timeout(Duration::from_secs(10))
+                .with_ping_interval(Duration::from_secs(15)),
+        ] {
+            assert_eq!(
+                invalid.validate().unwrap_err().kind(),
+                RouterErrorKind::InvalidConfiguration
+            );
+        }
+        let valid = SubscriptionConfig::new()
+            .with_idle_timeout(Duration::from_secs(30))
+            .with_ping_interval(Duration::from_secs(10));
+        assert!(valid.validate().is_ok());
+        assert_eq!(valid.effective_ping_interval(), Duration::from_secs(10));
+        assert_eq!(
+            SubscriptionConfig::new()
+                .with_idle_timeout(Duration::from_secs(20))
+                .effective_ping_interval(),
+            Duration::from_secs(10)
+        );
     }
 
     #[test]
@@ -2155,7 +2395,7 @@ mod tests {
 
         let authenticated = RouterConfig::new("127.0.0.1:4000".parse().unwrap())
             .allow_plaintext_http(true)
-            .with_authentication_provider(Arc::new(RejectingProvider))
+            .with_authentication_provider(AudienceProvider::declaring("graphql-router"))
             .with_subgraph(
                 StaticSubgraph::new(
                     "products",
@@ -2166,7 +2406,7 @@ mod tests {
             )
             .with_admin(
                 AdminConfig::new("127.0.0.1:4001".parse().unwrap(), policy)
-                    .with_authentication_provider(Arc::new(RejectingProvider))
+                    .with_authentication_provider(AudienceProvider::declaring("router-admin"))
                     .trust_subgraph(trusted),
             );
         assert!(authenticated.validate().is_ok());
@@ -2174,13 +2414,13 @@ mod tests {
 
     fn authenticated_with_admin(admin: AdminConfig) -> RouterConfig {
         let admin = if admin.authentication.is_none() {
-            admin.with_authentication_provider(Arc::new(RejectingProvider))
+            admin.with_authentication_provider(AudienceProvider::declaring("router-admin"))
         } else {
             admin
         };
         RouterConfig::new("127.0.0.1:4000".parse().unwrap())
             .allow_plaintext_http(true)
-            .with_authentication_provider(Arc::new(RejectingProvider))
+            .with_authentication_provider(AudienceProvider::declaring("graphql-router"))
             .with_subgraph(
                 StaticSubgraph::new(
                     "products",
@@ -2271,19 +2511,77 @@ mod tests {
             "{error}"
         );
 
+        // Disjoint declared audiences pass.
         router(
             jwks(&["graphql-router"]),
             admin().with_authentication_provider(jwks(&["router-admin"])),
         )
         .validate()
         .unwrap();
-        // A provider that cannot state its audiences is the operator's to keep distinct.
+
+        // Separation that cannot be verified fails closed: a custom provider
+        // reporting no audiences is refused on either side.
+        for (public, admin_provider) in [
+            (
+                Arc::new(RejectingProvider) as Arc<dyn AuthenticationProvider>,
+                Arc::new(RejectingProvider) as Arc<dyn AuthenticationProvider>,
+            ),
+            (jwks(&["graphql-router"]), Arc::new(RejectingProvider)),
+            (Arc::new(RejectingProvider), jwks(&["router-admin"])),
+            (
+                Arc::new(AudienceProvider(Vec::new())),
+                jwks(&["router-admin"]),
+            ),
+        ] {
+            let error = router(public, admin().with_authentication_provider(admin_provider))
+                .validate()
+                .unwrap_err();
+            assert_eq!(error.kind(), RouterErrorKind::InvalidConfiguration);
+            assert!(
+                error
+                    .to_string()
+                    .contains("report their accepted audiences"),
+                "{error}"
+            );
+        }
+
+        // The explicit opt-out accepts providers that cannot report audiences,
+        // but still refuses the public provider itself and overlapping
+        // reported audiences.
+        let opted_out = || admin().allow_unverified_audience_separation(true);
         router(
             Arc::new(RejectingProvider),
-            admin().with_authentication_provider(Arc::new(RejectingProvider)),
+            opted_out().with_authentication_provider(Arc::new(RejectingProvider)),
         )
         .validate()
         .unwrap();
+        router(
+            jwks(&["graphql-router"]),
+            opted_out().with_authentication_provider(Arc::new(RejectingProvider)),
+        )
+        .validate()
+        .unwrap();
+        let public: Arc<dyn AuthenticationProvider> = Arc::new(RejectingProvider);
+        let error = router(
+            public.clone(),
+            opted_out().with_authentication_provider(public),
+        )
+        .validate()
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("public token audience"),
+            "{error}"
+        );
+        let error = router(
+            jwks(&["graphql-router"]),
+            opted_out().with_authentication_provider(jwks(&["graphql-router"])),
+        )
+        .validate()
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("public token audience"),
+            "{error}"
+        );
     }
 
     #[test]
