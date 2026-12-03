@@ -10,6 +10,10 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.180.0 preserves ORM-backed error types under Rust 1.99 Clippy and
+omits repository agent tooling from the Cargo package.
+[Migration](MIGRATION.md#01790-to-01800-rust-199-clippy-and-package-contents).
+
 AI 0.179.0 lists provider activity reexports explicitly at the crate root.
 See the [migration guide](MIGRATION.md#01780-to-01790-provider-activity-exports).
 

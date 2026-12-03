@@ -17,6 +17,9 @@ binding, and `gomp2` clock-pinned authorized pages (`PolicyClock`,
 [Migration](../../MIGRATION.md#02650-server-derived-scalar-filters-and-keyset-ordering) ·
 [Macros reference](../../docs/reference/graphql-orm/macros-and-attributes.md#server-derived-scalars)
 
+Version 0.263.0 preserves typed read snapshot errors under Rust 1.99 Clippy.
+[Migration](../../MIGRATION.md#02630-rust-199-clippy-compatibility).
+
 Version 0.262.0 converts portable SQL Server static metadata to the runtime
 schema IR. [Migration](../../MIGRATION.md#02620-sql-server-runtime-schema-conversion)
 

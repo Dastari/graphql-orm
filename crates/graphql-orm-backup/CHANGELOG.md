@@ -10,6 +10,11 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.35.0
+
+- Exclude repository-only `.agents` files from the Cargo package (#545).
+  [Migration](MIGRATION.md#0340-to-0350-cargo-package-contents)
+
 ## Unreleased - 0.34.0
 
 - **No action** (refs #545). Make missing public API documentation an error in
