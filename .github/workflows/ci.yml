@@ -311,6 +311,8 @@ jobs:
         run: cargo test -p graphql-orm --locked --no-default-features --features postgres --test host_timestamps -- --ignored --test-threads=1
       - name: Execute the private PostgreSQL host timestamp consumer
         run: cargo test --manifest-path crates/graphql-orm/tests/fixtures/repository-aggregate-consumer/Cargo.toml --target-dir target/fixtures --locked --no-default-features --features postgres --test host_timestamps -- --ignored --test-threads=1
+      - name: Check standalone MSSQL production graph without dev-dependency unification
+        run: cargo check -p graphql-orm --locked --no-default-features --features mssql
       - name: Execute MSSQL schema and query regressions without a database
         run: cargo test -p graphql-orm --locked --no-default-features --features mssql --test mssql_federation_contracts --test runtime_record_contracts --test composite_primary_keys --test zero_public_write_inputs_backends --test mssql_owned_connections --test mssql_owned_queries --test mssql_owned_writes
 
@@ -565,6 +567,8 @@ jobs:
       - run: cargo test -p graphql-orm-router-protocol --locked
       - run: cargo test -p graphql-orm-router --locked
       - run: cargo test -p graphql-orm-router --locked --features auth-agql
+      - name: Check standalone router production graph with auth-agql
+        run: cargo check -p graphql-orm-router --features auth-agql --locked
       - name: Validate a fresh standalone router consumer without an input lockfile
         run: bash scripts/check-router-fresh-consumer.sh
       - run: python3 scripts/test-router-semver-baseline.py
@@ -576,9 +580,10 @@ jobs:
       - run: RUSTDOCFLAGS="-D warnings -D missing_docs" cargo doc -p graphql-orm-router --no-deps --locked --features auth-agql
 
   # Keep the existing check context while enforcing the workspace floor.
-  # Always verify MSRV metadata and the workspace-wide default `--all-targets`
-  # graph; run the full multi-lane check on main pushes and automatically on PRs
-  # whenever any primary CI toolchain pin or rust-toolchain.toml differs from MSRV.
+  # Always verify MSRV metadata (scripts/check-msrv.py) and the workspace-wide
+  # default `--all-targets` graph; run the full multi-lane check on main pushes
+  # and on PRs whenever any PR build job's compiler differs from MSRV or cannot
+  # be resolved from recognized pins.
   router-msrv:
     runs-on: ubuntu-latest
     timeout-minutes: 90

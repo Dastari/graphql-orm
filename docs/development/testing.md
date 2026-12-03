@@ -16,8 +16,14 @@ backends are alternative configurations, so never use workspace
 
 Full release validation follows the stable compiler used by CI (Rust 1.97.1
 at the current release preparation). Compile-failure snapshots track that
-compiler's diagnostics. Rust 1.97.1 is the workspace minimum; the MSRV lane checks all workspace
-packages and explicit backend/provider graphs with 1.97.1.
+compiler's diagnostics. Rust 1.97.1 is the workspace minimum. On `main` pushes,
+release validation, and PRs where any PR build job's compiler differs from MSRV
+or cannot be resolved, `router-msrv` runs the full `scripts/check-msrv.sh`
+matrix across all workspace packages and explicit backend/provider graphs. On
+equal-pin PRs (where every PR build job already runs on the MSRV compiler),
+`router-msrv` checks the default workspace graph (`--workspace --all-targets`)
+while the explicit alternate backend, provider, storage, backup, and router
+`auth-agql` graphs run in the other CI jobs.
 
 The UI snapshot lane requires `rust-src` so standard-library panic excerpts
 match across local and CI runs. The repository toolchain and ORM CI jobs install

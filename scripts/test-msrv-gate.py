@@ -60,6 +60,170 @@ class MsrvGateTests(unittest.TestCase):
         )
         self.assertTrue(run_full)
 
+    def test_unmapped_sha_with_matching_input_fails_closed(self):
+        mutated = self.ci_text.replace(
+            "      - uses: dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1\n        with:\n          components: clippy,rust-src",
+            "      - uses: dtolnay/rust-toolchain@1111111111111111111111111111111111111111 # 1.99.0\n        with:\n          toolchain: 1.97.1\n          components: clippy,rust-src",
+            1,
+        )
+        self.assertNotEqual(mutated, self.ci_text)
+        run_full, _ = GATE.should_run_full_msrv(
+            mutated, self.toolchain_text, "pull_request"
+        )
+        self.assertTrue(run_full)
+
+        # Release-branch pins ignore `toolchain:`; reject unexpected inputs on them too.
+        mutated_release_pin = self.ci_text.replace(
+            "      - uses: dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1\n        with:\n          components: clippy,rust-src",
+            "      - uses: dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1\n        with:\n          toolchain: 1.97.1\n          components: clippy,rust-src",
+            1,
+        )
+        self.assertNotEqual(mutated_release_pin, self.ci_text)
+        run_full, _ = GATE.should_run_full_msrv(
+            mutated_release_pin, self.toolchain_text, "pull_request"
+        )
+        self.assertTrue(run_full)
+
+    def test_shell_selected_compiler_forces_full_msrv(self):
+        for shell_cmd in (
+            "rustup override set 1.99.0\n          cargo test -p graphql-orm-storage",
+            "rustup default 1.99.0\n          cargo test -p graphql-orm-storage",
+            "cargo +1.99.0 test -p graphql-orm-storage",
+            "RUSTUP_TOOLCHAIN=1.99.0 cargo test -p graphql-orm-storage",
+        ):
+            with self.subTest(shell_cmd=shell_cmd):
+                mutated = self.ci_text.replace(
+                    "cargo test -p graphql-orm-storage",
+                    shell_cmd,
+                    1,
+                )
+                self.assertNotEqual(mutated, self.ci_text)
+                run_full, _ = GATE.should_run_full_msrv(
+                    mutated, self.toolchain_text, "pull_request"
+                )
+                self.assertTrue(run_full)
+
+        # A Cargo job with no dtolnay/rust-toolchain step that relies on shell rustup.
+        shell_only_job = (
+            "\n  shell-toolchain-job:\n"
+            "    runs-on: ubuntu-latest\n"
+            "    timeout-minutes: 15\n"
+            "    steps:\n"
+            "      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5\n"
+            "        with:\n"
+            "          persist-credentials: false\n"
+            "      - run: |\n"
+            "          rustup override set 1.99.0\n"
+            "          cargo check -p graphql-orm --locked\n"
+        )
+        run_full, _ = GATE.should_run_full_msrv(
+            self.ci_text + shell_only_job, self.toolchain_text, "pull_request"
+        )
+        self.assertTrue(run_full)
+
+    def test_missing_toolchain_input_on_input_pin_forces_full_msrv(self):
+        mutated_primary = self.ci_text.replace(
+            "      - uses: dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1\n        with:\n          components: clippy,rust-src",
+            "      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master\n        with:\n          components: clippy,rust-src",
+            1,
+        )
+        self.assertNotEqual(mutated_primary, self.ci_text)
+        run_full, _ = GATE.should_run_full_msrv(
+            mutated_primary, self.toolchain_text, "pull_request"
+        )
+        self.assertTrue(run_full)
+
+        mutated_msrv = self.ci_text.replace(
+            "      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master\n        with:\n          toolchain: 1.97.1",
+            "      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master",
+            1,
+        )
+        self.assertNotEqual(mutated_msrv, self.ci_text)
+        run_full, _ = GATE.should_run_full_msrv(
+            mutated_msrv, self.toolchain_text, "pull_request"
+        )
+        self.assertTrue(run_full)
+
+    def test_renamed_primary_job_is_still_checked(self):
+        renamed_equal = self.ci_text.replace("\n  orm:\n", "\n  orm-core:\n", 1)
+        self.assertNotEqual(renamed_equal, self.ci_text)
+        run_full, _ = GATE.should_run_full_msrv(
+            renamed_equal, self.toolchain_text, "pull_request"
+        )
+        self.assertFalse(run_full)
+
+        # Renaming a primary job and switching its compiler must still force full MSRV.
+        renamed_mismatch = renamed_equal.replace(
+            "      - uses: dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1\n        with:\n          components: clippy,rust-src",
+            "      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master\n        with:\n          toolchain: 1.99.0\n          components: clippy,rust-src",
+            1,
+        )
+        run_full, _ = GATE.should_run_full_msrv(
+            renamed_mismatch, self.toolchain_text, "pull_request"
+        )
+        self.assertTrue(run_full)
+
+        # Renaming a primary job and dropping its toolchain pin must fail closed.
+        renamed_unpinned = renamed_equal.replace(
+            "      - uses: dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1\n        with:\n          components: clippy,rust-src\n",
+            "",
+            1,
+        )
+        run_full, _ = GATE.should_run_full_msrv(
+            renamed_unpinned, self.toolchain_text, "pull_request"
+        )
+        self.assertTrue(run_full)
+
+    def test_newly_added_primary_job_is_checked(self):
+        added_unpinned = (
+            "\n  new-primary-lane:\n"
+            "    runs-on: ubuntu-latest\n"
+            "    timeout-minutes: 15\n"
+            "    steps:\n"
+            "      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5\n"
+            "        with:\n"
+            "          persist-credentials: false\n"
+            "      - run: cargo check -p graphql-orm --locked\n"
+        )
+        run_full, _ = GATE.should_run_full_msrv(
+            self.ci_text + added_unpinned, self.toolchain_text, "pull_request"
+        )
+        self.assertTrue(run_full)
+
+        added_mismatched = (
+            "\n  new-primary-lane:\n"
+            "    runs-on: ubuntu-latest\n"
+            "    timeout-minutes: 15\n"
+            "    steps:\n"
+            "      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5\n"
+            "        with:\n"
+            "          persist-credentials: false\n"
+            "      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master\n"
+            "        with:\n"
+            "          toolchain: 1.99.0\n"
+            "      - run: cargo check -p graphql-orm --locked\n"
+        )
+        run_full, _ = GATE.should_run_full_msrv(
+            self.ci_text + added_mismatched, self.toolchain_text, "pull_request"
+        )
+        self.assertTrue(run_full)
+
+        added_equal = (
+            "\n  new-primary-lane:\n"
+            "    runs-on: ubuntu-latest\n"
+            "    timeout-minutes: 15\n"
+            "    steps:\n"
+            "      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5\n"
+            "        with:\n"
+            "          persist-credentials: false\n"
+            "      - uses: dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1\n"
+            "      - run: cargo check -p graphql-orm --locked\n"
+        )
+        run_full, _ = GATE.should_run_full_msrv(
+            self.ci_text + added_equal, self.toolchain_text, "pull_request"
+        )
+        self.assertFalse(run_full)
+
 
 if __name__ == "__main__":
     unittest.main()
