@@ -461,6 +461,12 @@ fn clock_prefix(text: &mut &str, relaxed: bool) -> Option<(Time, bool)> {
     Some((time, leap_second))
 }
 
+#[cfg(feature = "mssql")]
+pub(crate) fn parse_clock(mut text: &str) -> Option<Time> {
+    let (clock, leap_second) = clock_prefix(&mut text, true)?;
+    (text.is_empty() && !leap_second).then_some(clock)
+}
+
 fn offset_prefix(text: &mut &str, allow_missing_minutes: bool) -> Option<UtcOffset> {
     if let Some(rest) = text.strip_prefix(['Z', 'z']) {
         *text = rest;

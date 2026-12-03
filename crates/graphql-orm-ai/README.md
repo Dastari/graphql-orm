@@ -10,6 +10,10 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.183.0 carries main's explicit test backend selection into the breaking
+branch. See the
+[migration guide](MIGRATION.md#01820-to-01830-breaking-branch-test-backends).
+
 AI 0.182.0 shares capability field and aggregate summaries across grouped
 roots to reduce discovery index memory.
 [Migration guide](MIGRATION.md#share-ai-capability-entry-metadata-551)

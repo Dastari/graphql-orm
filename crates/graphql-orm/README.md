@@ -10,6 +10,10 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.262.0 binds generated SQL Server writes to declared physical
+temporal columns natively by default.
+[Field migration](MIGRATION.md#declare-sql-server-temporal-storage-521).
+
 Version 0.261.0 sanitizes errors from generated resolvers when the schema
 is missing the database registration, documents the runtime database and
 backend APIs, and groups migration apply and SQL Server federation tests.

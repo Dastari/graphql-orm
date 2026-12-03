@@ -10,6 +10,10 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.262.0 extends SQL Server `mssql_type` to temporal columns and
+requires it on ambiguous writable date-annotated String fields.
+[Field migration](../../MIGRATION.md#declare-sql-server-temporal-storage-521).
+
 Version 0.261.0 qualifies generated standard-library and Serde paths,
 improves declaration diagnostics, and requires Rustdoc for exported macros.
 It aligns with ORM 0.261.0.

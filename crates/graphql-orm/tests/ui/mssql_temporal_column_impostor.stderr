@@ -1,0 +1,5 @@
+error[E0308]: mismatched types
+  --> tests/ui/mssql_temporal_column_impostor.rs:15:12
+   |
+15 |     stamp: NaiveDateTime,
+   |            ^^^^^^^^^^^^^ expected `NaiveDateTime`, found `OffsetDateTime`

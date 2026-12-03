@@ -68,6 +68,10 @@ changelog to decide.
 
 ### Unreleased
 
+- **Action needed** (ORM/macros 0.262.0, #521). Declare the deployed type on
+  writable SQL Server date-annotated String fields.
+  [Migration](../../MIGRATION.md#declare-sql-server-temporal-storage-521)
+
 - **Action needed** (ORM/macros 0.261.0, AI 0.182.0, tool profiles 0.45.0, #1004).
   Refresh subgraph SDL pins, configure predicate projection with target
   authorization and provider egress limits, and drain or re-register

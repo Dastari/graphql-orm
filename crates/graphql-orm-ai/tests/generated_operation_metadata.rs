@@ -329,7 +329,12 @@ mod resolver_surface {
     #[derive(
         GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize,
     )]
-    #[graphql_entity(table = "pinned_items", plural = "PinnedItems", auth = "none")]
+    #[graphql_entity(
+        backend = "sqlite",
+        table = "pinned_items",
+        plural = "PinnedItems",
+        auth = "none"
+    )]
     pub struct PinnedItem {
         #[primary_key]
         #[sortable]
@@ -337,13 +342,15 @@ mod resolver_surface {
         pub title: String,
     }
 
-    impl BatchLoadEntity for PinnedItem {
+    impl BatchLoadEntity<SqliteBackend> for PinnedItem {
         fn batch_column() -> &'static str {
             "id"
         }
 
-        fn batch_key_from_row(row: &graphql_orm::DbRow) -> graphql_orm::Result<String> {
-            DefaultBackend::try_get_string(row, "id")
+        fn batch_key_from_row(
+            row: &graphql_orm::sqlx::sqlite::SqliteRow,
+        ) -> graphql_orm::Result<String> {
+            SqliteBackend::try_get_string(row, "id")
         }
     }
 
@@ -360,6 +367,7 @@ mod resolver_surface {
     #[graphql(complex)]
     #[cfg_attr(graphql_case_pascal, graphql(rename_fields = "PascalCase"))]
     #[graphql_entity(
+        backend = "sqlite",
         table = "pinned_generated",
         plural = "PinnedGeneratedRecords",
         auth = "required"
@@ -386,6 +394,7 @@ mod resolver_surface {
     #[graphql(complex)]
     #[cfg_attr(graphql_case_pascal, graphql(rename_fields = "PascalCase"))]
     #[graphql_entity(
+        backend = "sqlite",
         table = "pinned_handwritten",
         plural = "PinnedHandwrittenRecords",
         auth = "none"
@@ -410,6 +419,7 @@ mod resolver_surface {
 
     schema_roots! {
         backend: "sqlite",
+        schema_policy: "managed",
         entities: [PinnedItem, PinnedGeneratedRecord, PinnedHandwrittenRecord],
     }
 }

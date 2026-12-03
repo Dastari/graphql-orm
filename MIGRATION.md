@@ -12,6 +12,57 @@ supersedes: []
 
 ## Breaking release (unreleased)
 
+### Declare SQL Server temporal storage (#521)
+
+**Action needed.** Before upgrading ORM and macros together to 0.262.0,
+inspect the deployed column types for writable SQL Server fields marked
+`#[date_field]` or `#[filterable(type = "date")]`. Fields other than native
+chrono or explicitly mapped `time::OffsetDateTime` types require `mssql_type`.
+This includes `String` and `Option<String>` fields that use a Rust type alias.
+
+```rust
+#[graphql_orm(mssql_type = "DATETIME")]
+#[filterable(type = "date")]
+occurred_at: String,
+
+#[graphql_orm(mssql_type = "NVARCHAR(64)")]
+#[filterable(type = "date")]
+source_timestamp: Option<String>,
+```
+
+Use the existing column's type and precision, for example `DATETIME2(7)`,
+`DATETIMEOFFSET(3)`, `DATE`, or `TIME(7)`. You can also declare the type on
+a plain String field that represents a temporal column. The declaration
+updates generated schema metadata and DDL. Applying a declaration that
+matches the deployed column requires no DDL or data migration.
+
+Generated insert, update and upsert assignments send native SQL Server
+parameters for declared temporal columns. Generated write targets and
+readbacks use the declared precision to match the stored key.
+Supply ISO dates, timestamps, or clock times. Include seconds when supplying
+a time. `DATETIME` and `DATETIME2` store the local clock and decode it with a
+UTC label. For example, `2026-04-09T00:30:00+05:30` reads back as
+`2026-04-09T00:30:00Z`. To preserve the instant, normalize to UTC before
+writing or use `DATETIMEOFFSET`.
+
+SQL Server rounds `DATETIME` to 1/300-second (about 3.33 ms) ticks and
+`SMALLDATETIME` to minutes. Generated mutations validate the range after
+rounding and return `INVALID_INPUT` with the field name before mutation
+hooks run. A value that rounds past midnight on the last supported date
+is refused. In nested creates, child policies see the stored parent key
+before the write transaction begins, and the request is refused before
+writing if the child column cannot preserve it.
+
+Declared text columns store the original input spelling even on pools
+with `typed_temporal_parameters(true)`. That option still controls
+temporal text operands in date filters, projection lookups and raw SQL.
+
+Verify on a disposable copy using fresh MDY and DMY login sessions.
+Insert, update and upsert an ambiguous date such as `2026-04-09` and read
+the physical value back. Compare text-stored values to the exact input.
+Review historical rows separately if a deployment used date-sensitive
+text conversion. Upgrading changes future writes only.
+
 ### Refresh Changed subscription schema pins (#1004)
 
 **Action needed** for deployments with opted-in scalar Changed predicates.
@@ -47,7 +98,7 @@ export change, the provider must discover and describe the target again in
 its current session. No data migration is needed.
 [AI setup](crates/graphql-orm-ai/docs/capability-discovery-and-execution.md#pin-a-reviewed-query-resolver-catalogue)
 
-Upgrade ORM and macros together to 0.261.0.
+Upgrade ORM and macros together to 0.262.0.
 
 ### Opt into chrono host fields (#768)
 

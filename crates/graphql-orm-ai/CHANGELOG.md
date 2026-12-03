@@ -10,6 +10,13 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.183.0
+
+- Carry main's explicit test and benchmark backend selection into the
+  breaking branch, including mixed SQLite AI persistence and SQL Server
+  ORM builds (#545).
+  [Migration](MIGRATION.md#01820-to-01830-breaking-branch-test-backends)
+
 ## Unreleased - 0.182.0 (breaking release)
 
 - **Breaking (#1004).** The fixed broker describes and executes typed Changed

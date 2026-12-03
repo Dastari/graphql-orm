@@ -10,18 +10,34 @@ use quote::{format_ident, quote};
 use syn::{Field, Ident};
 
 pub(super) struct Declaration {
-    pub(super) keys: Vec<(Ident, syn::Type)>,
+    pub(super) keys: Vec<BindingField>,
     relations: Vec<Relation>,
     pub(super) child_columns: Vec<String>,
     pub(super) child_tenant: Option<usize>,
     pub(super) child_owner: Option<usize>,
 }
 
+pub(super) struct BindingField {
+    pub(super) name: Ident,
+    ty: syn::Type,
+    mssql_type: Option<String>,
+}
+
+impl BindingField {
+    fn new(field: &Field, meta: &FieldMetadata) -> Self {
+        Self {
+            name: field.ident.clone().expect("named field"),
+            ty: field.ty.clone(),
+            mssql_type: meta.mssql_type.clone(),
+        }
+    }
+}
+
 struct Relation {
     field: Ident,
     graphql_name: String,
     target: Ident,
-    from: Vec<Ident>,
+    from: Vec<BindingField>,
     to: Vec<String>,
     tenant_index: Option<usize>,
     owner_index: Option<usize>,
@@ -89,19 +105,20 @@ impl Declaration {
                         meta.db_column.as_deref().unwrap_or(name),
                         false,
                     ));
-                    Ok((field.ident.clone().expect("named field"), field.ty.clone()))
+                    Ok(BindingField::new(field, meta))
                 })
                 .collect::<syn::Result<Vec<_>>>()?
         } else {
             Vec::new()
         };
-        let binding_index = |fields: &[Ident],
+        let binding_index = |fields: &[BindingField],
                              column: Option<&str>|
          -> syn::Result<Option<usize>> {
             let Some(column) = column else {
                 return Ok(None);
             };
-            let index = fields.iter().position(|id| {
+            let index = fields.iter().position(|binding| {
+                let id = &binding.name;
                 parsed.iter().any(|(field, meta)| {
                     field.ident.as_ref() == Some(id)
                         && meta
@@ -166,7 +183,7 @@ impl Declaration {
                 .map(|name| {
                     let (source, meta) = find_field(name, field)?;
                     validate_binding(source, meta, true)?;
-                    Ok(source.ident.clone().expect("named field"))
+                    Ok(BindingField::new(source, meta))
                 })
                 .collect::<syn::Result<Vec<_>>>()?;
             let field = field.ident.clone().expect("named field");
@@ -185,11 +202,10 @@ impl Declaration {
         let (child_tenant, child_owner) = if key_fields.is_empty() {
             (None, None)
         } else {
-            let keys = key_fields
-                .iter()
-                .map(|(id, _)| id.clone())
-                .collect::<Vec<_>>();
-            (binding_index(&keys, tenant)?, binding_index(&keys, owner)?)
+            (
+                binding_index(&key_fields, tenant)?,
+                binding_index(&key_fields, owner)?,
+            )
         };
         if (!key_fields.is_empty() || !relations.is_empty())
             && (entity.schema_only || entity.append_only || entity.dependent_deletes)
@@ -272,16 +288,22 @@ impl Declaration {
             let nested = format_ident!("__gom_children_{}", field);
             let bind = format_ident!("__gom_binding_{}", field);
             let prepared = format_ident!("__gom_prepared_{}", field);
-            let from_values = from.iter().map(|field| {
+            let from_values = from.iter().map(|binding| {
+                let field = &binding.name;
                 if field == pk {
                     quote! { created_pk.clone() }
                 } else {
                     quote! { input.#field.clone() }
                 }
             });
-            let matches = from.iter().enumerate().map(|(idx, field)| {
+            let matches = from.iter().enumerate().map(|(idx, binding)| {
                 let idx = syn::Index::from(idx);
-                quote! { entity.#field != #bind.#idx }
+                let field = &binding.name;
+                super::mssql_temporal_identity_mismatch(
+                    binding.mssql_type.as_deref(),
+                    quote! { entity.#field },
+                    quote! { #bind.#idx },
+                )
             });
             let tenant = position(*tenant_index);
             let owner = position(*owner_index);
@@ -298,20 +320,55 @@ impl Declaration {
                 let #nested = input.#field.take().unwrap_or_default();
                 __gom_child_count = __gom_child_count.saturating_add(#nested.len());
             });
+            let has_temporal_parent = from.iter().any(|binding| {
+                binding
+                    .mssql_type
+                    .as_deref()
+                    .is_some_and(crate::entity::is_mssql_temporal_type)
+            });
+            let values = format_ident!("__gom_values_{}", field);
+            let resolve_temporal_binding = if has_temporal_parent {
+                // Derive the stored parent key value before opening the
+                // transaction so child admission, field policies, and
+                // before-create transforms never run while a parent row lock
+                // is held.
+                let parent_types = from.iter().map(|binding| {
+                    match binding
+                        .mssql_type
+                        .as_deref()
+                        .filter(|sql_type| crate::entity::is_mssql_temporal_type(sql_type))
+                    {
+                        Some(sql_type) => quote! { ::std::option::Option::Some(#sql_type) },
+                        None => quote! { ::std::option::Option::None },
+                    }
+                });
+                quote! {
+                    let #bind = if #nested.is_empty() {
+                        #bind
+                    } else {
+                        #target::__gom_nested_temporal_binding(
+                            db, #bind, &[#(#parent_types),*],
+                        ).await?
+                    };
+                }
+            } else {
+                TokenStream::new()
+            };
             parent.prepare.extend(quote! {
                 let #bind = (#(#from_values,)*);
-                let mut #prepared = ::std::vec::Vec::with_capacity(#nested.len());
-                let values = ::graphql_orm::graphql::input_validation::__nested_create_list(
+                let #values = ::graphql_orm::graphql::input_validation::__nested_create_list(
                     __gom_nested_values.shift_remove(#graphql_name),
                 );
-                if values.len() != #nested.len() {
+                if #values.len() != #nested.len() {
                     return ::std::result::Result::Err(
                         ::graphql_orm::graphql::errors::OrmPublicError::new(
                             ::graphql_orm::graphql::errors::OrmErrorCode::InvalidInput,
                         ).into_graphql_error()
                     );
                 }
-                for (child, values) in #nested.into_iter().zip(values) {
+                #resolve_temporal_binding
+                let mut #prepared = ::std::vec::Vec::with_capacity(#nested.len());
+                for (child, values) in #nested.into_iter().zip(#values) {
                     let row = #target::__gom_prepare_nested_create(ctx, &__gom_write, db, child, values, &#bind).await?;
                     let (supplied, prepared) = row.__gom_nested_create_keys();
                     let table = #target::__GOM_NESTED_CREATE_TABLE;
@@ -426,7 +483,8 @@ impl Parent {
 }
 
 pub(in crate::operations) struct Child<'a> {
-    pub(in crate::operations) keys: &'a [(syn::Ident, syn::Type)],
+    pub(in crate::operations) backend: BackendKind,
+    pub(in crate::operations) keys: &'a [BindingField],
     pub(in crate::operations) columns: &'a [String],
     pub(in crate::operations) context_bindings: &'a [TokenStream],
     pub(in crate::operations) supplied_pk: Option<&'a syn::Ident>,
@@ -475,6 +533,7 @@ impl Child<'_> {
             write_setup,
         } = pipeline;
         let Child {
+            backend,
             keys,
             columns,
             context_bindings,
@@ -488,7 +547,7 @@ impl Child<'_> {
         let nested_input = child_input(struct_name);
         let prepared_type = quote::format_ident!("__GomPreparedNestedCreate{}", struct_name);
         let graphql_name = nested_input.to_string();
-        let types = keys.iter().map(|(_, ty)| ty);
+        let types = keys.iter().map(|binding| &binding.ty);
         let binding_type = quote! { (#(#types,)*) };
         let supplied_key = supplied_pk.map_or_else(
             || quote! { ::std::option::Option::None },
@@ -503,11 +562,7 @@ impl Child<'_> {
         );
         let tenant = position(tenant);
         let owner = position(owner);
-        let verify_binding = |row: TokenStream| {
-            let matches = keys.iter().enumerate().map(|(index, (field, _))| {
-                let index = syn::Index::from(index);
-                quote! { #row.#field != binding.#index }
-            });
+        let reject_mismatch = |matches: Vec<TokenStream>| {
             quote! {
                 if #(#matches)||* {
                     return ::std::result::Result::Err(
@@ -516,8 +571,64 @@ impl Child<'_> {
                 }
             }
         };
-        let prepare_child = prepare_row(verify_binding(quote! { input }));
-        let write_child = write_row(verify_binding(quote! { entity }));
+        // Transforms must preserve the binding exactly before assignment.
+        // After assignment, compare the stored temporal representation.
+        let input_matches = keys.iter().enumerate().map(|(index, key)| {
+            let index = syn::Index::from(index);
+            let field = &key.name;
+            quote! { input.#field != binding.#index }
+        });
+        let stored_matches = keys.iter().enumerate().map(|(index, key)| {
+            let index = syn::Index::from(index);
+            let field = &key.name;
+            super::mssql_temporal_identity_mismatch(
+                key.mssql_type.as_deref(),
+                quote! { entity.#field },
+                quote! { binding.#index },
+            )
+        });
+        let temporal_binding = {
+            let checks = keys.iter().enumerate().filter_map(|(index, key)| {
+                if backend != BackendKind::Mssql {
+                    return None;
+                }
+                let child_type = key
+                    .mssql_type
+                    .as_deref()
+                    .filter(|sql_type| crate::entity::is_mssql_temporal_type(sql_type))
+                    .map(|sql_type| quote! { #sql_type })
+                    .or_else(|| {
+                        matches!(
+                            classify_relation_value_type(&key.ty),
+                            Some((crate::relations::RelationValueKind::String, false))
+                        )
+                        .then(|| quote! { parent_type })
+                    })?;
+                let tuple_index = syn::Index::from(index);
+                let column = &columns[index];
+                Some(quote! {
+                    if let ::std::option::Option::Some(parent_type) = _parent_types[#index] {
+                        binding.#tuple_index = ::graphql_orm::db::mssql::nested_temporal_binding(
+                            _db.pool(), &binding.#tuple_index, parent_type, #child_type, #column,
+                        ).await?;
+                    }
+                })
+            });
+            quote! {
+                #[doc(hidden)]
+                #[allow(unused_mut)]
+                pub async fn __gom_nested_temporal_binding(
+                    _db: &::graphql_orm::db::Database<#backend_marker>,
+                    mut binding: #binding_type,
+                    _parent_types: &[::std::option::Option<&str>],
+                ) -> ::graphql_orm::async_graphql::Result<#binding_type> {
+                    #(#checks)*
+                    ::std::result::Result::Ok(binding)
+                }
+            }
+        };
+        let prepare_child = prepare_row(reject_mismatch(input_matches.collect()));
+        let write_child = write_row(reject_mismatch(stored_matches.collect()));
 
         quote! {
             #[doc(hidden)]
@@ -546,6 +657,8 @@ impl Child<'_> {
             }
 
             impl #struct_name {
+                #temporal_binding
+
                 #[doc(hidden)]
                 pub const __GOM_NESTED_CREATE_TABLE: &'static str = #table_name;
 

@@ -14,6 +14,24 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.262.0 (breaking release)
+
+- **Breaking (#521).** Generated SQL Server insert, update and upsert bind
+  declared temporal columns natively on every pool. Date-annotated writable
+  String fields require a physical `mssql_type` declaration. Declared text
+  columns preserve the original input spelling.
+  The declaration applies to aliases as well. Generated write target and
+  readback lookups match the physical key precision, and upsert uses the
+  declared timestamp clock. Generated mutations report out-of-range temporal
+  inputs before mutation hooks run. Nested creates derive and preserve the
+  stored parent key before opening the transaction and refuse the write when
+  the child column would change it. Composite-key repository
+  `update_by_key`, `update_if`, `delete_by_key` and existing-row `upsert`
+  hooks report the stored key in both Before and After events. Insert
+  Before events report the supplied key, and After events report the stored
+  key.
+  [Migration](MIGRATION.md#declare-sql-server-temporal-storage-521)
+
 ## Unreleased - ORM/macros 0.261.0 (breaking release)
 
 - **Breaking (#1004).** ORM/macros 0.261.0 emit `@changedWhere` on generated
