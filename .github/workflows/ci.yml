@@ -582,8 +582,8 @@ jobs:
   # Keep the existing check context while enforcing the workspace floor.
   # Always verify MSRV metadata (scripts/check-msrv.py) and the workspace-wide
   # default `--all-targets` graph; run the full multi-lane check on main pushes
-  # and on PRs whenever any PR build job's compiler differs from MSRV or cannot
-  # be resolved from recognized pins.
+  # and on PRs that touch toolchain-affecting paths, have an unknown diff, or
+  # have a differing or unresolved toolchain pin in ci.yml.
   router-msrv:
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -591,12 +591,13 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+          fetch-depth: 0
       - id: msrv-gate
         name: Check whether MSRV differs from the primary CI toolchain pins
         run: |
           set -euo pipefail
           python3 scripts/check-msrv.py
-          python3 scripts/check-msrv-gate.py --event "${GITHUB_EVENT_NAME}" --github-output "${GITHUB_OUTPUT}"
+          python3 scripts/check-msrv-gate.py --event "${GITHUB_EVENT_NAME}" --base "${BASE_SHA}" --github-output "${GITHUB_OUTPUT}"
       - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
         with:
           toolchain: 1.97.1
@@ -644,7 +645,7 @@ jobs:
           cargo check -p graphql-orm-ai --no-default-features --features mssql --locked
           cargo check -p graphql-orm-storage --no-default-features --features local,s3,smb,azure --locked
       - run: cargo check -p graphql-orm-ai -p graphql-orm --no-default-features --features graphql-orm-ai/sqlite,graphql-orm/mssql
-      - run: cargo check -p graphql-orm-backup --no-default-features --features local,orm-postgres
+      - run: cargo check -p graphql-orm-backup --no-default-features --features local,orm-postgres --locked
       - name: Backup round trip on a test-owned PostgreSQL container
         run: bash scripts/run-owned-database-lanes.sh backup-postgres
       - run: cargo check -p graphql-orm-storage --no-default-features --features s3,azure --all-targets

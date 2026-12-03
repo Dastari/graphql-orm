@@ -16,16 +16,23 @@ class MsrvGateTests(unittest.TestCase):
     def setUp(self):
         self.ci_text = (ROOT / ".github/workflows/ci.yml").read_text()
         self.toolchain_text = (ROOT / "rust-toolchain.toml").read_text()
+        self.ordinary_pr_files = ["crates/graphql-orm/src/lib.rs"]
 
     def test_equal_pr_skips_redundant_msrv_lanes(self):
         run_full, _ = GATE.should_run_full_msrv(
-            self.ci_text, self.toolchain_text, "pull_request"
+            self.ci_text,
+            self.toolchain_text,
+            "pull_request",
+            changed_files=self.ordinary_pr_files,
         )
         self.assertFalse(run_full)
 
     def test_push_always_runs_full_msrv(self):
         run_full, _ = GATE.should_run_full_msrv(
-            self.ci_text, self.toolchain_text, "push"
+            self.ci_text,
+            self.toolchain_text,
+            "push",
+            changed_files=self.ordinary_pr_files,
         )
         self.assertTrue(run_full)
 
@@ -37,7 +44,10 @@ class MsrvGateTests(unittest.TestCase):
         )
         self.assertNotEqual(mutated, self.ci_text)
         run_full, _ = GATE.should_run_full_msrv(
-            mutated, self.toolchain_text, "pull_request"
+            mutated,
+            self.toolchain_text,
+            "pull_request",
+            changed_files=self.ordinary_pr_files,
         )
         self.assertTrue(run_full)
 
@@ -48,7 +58,10 @@ class MsrvGateTests(unittest.TestCase):
             1,
         )
         run_full, _ = GATE.should_run_full_msrv(
-            mutated, self.toolchain_text, "pull_request"
+            mutated,
+            self.toolchain_text,
+            "pull_request",
+            changed_files=self.ordinary_pr_files,
         )
         self.assertTrue(run_full)
 
@@ -56,7 +69,10 @@ class MsrvGateTests(unittest.TestCase):
         mutated_toml = self.toolchain_text.replace('channel = "1.97.1"', 'channel = "1.99.0"')
         self.assertNotEqual(mutated_toml, self.toolchain_text)
         run_full, _ = GATE.should_run_full_msrv(
-            self.ci_text, mutated_toml, "pull_request"
+            self.ci_text,
+            mutated_toml,
+            "pull_request",
+            changed_files=self.ordinary_pr_files,
         )
         self.assertTrue(run_full)
 
@@ -68,7 +84,10 @@ class MsrvGateTests(unittest.TestCase):
         )
         self.assertNotEqual(mutated, self.ci_text)
         run_full, _ = GATE.should_run_full_msrv(
-            mutated, self.toolchain_text, "pull_request"
+            mutated,
+            self.toolchain_text,
+            "pull_request",
+            changed_files=self.ordinary_pr_files,
         )
         self.assertTrue(run_full)
 
@@ -80,7 +99,10 @@ class MsrvGateTests(unittest.TestCase):
         )
         self.assertNotEqual(mutated_release_pin, self.ci_text)
         run_full, _ = GATE.should_run_full_msrv(
-            mutated_release_pin, self.toolchain_text, "pull_request"
+            mutated_release_pin,
+            self.toolchain_text,
+            "pull_request",
+            changed_files=self.ordinary_pr_files,
         )
         self.assertTrue(run_full)
 
@@ -99,7 +121,10 @@ class MsrvGateTests(unittest.TestCase):
                 )
                 self.assertNotEqual(mutated, self.ci_text)
                 run_full, _ = GATE.should_run_full_msrv(
-                    mutated, self.toolchain_text, "pull_request"
+                    mutated,
+                    self.toolchain_text,
+                    "pull_request",
+                    changed_files=self.ordinary_pr_files,
                 )
                 self.assertTrue(run_full)
 
@@ -117,7 +142,10 @@ class MsrvGateTests(unittest.TestCase):
             "          cargo check -p graphql-orm --locked\n"
         )
         run_full, _ = GATE.should_run_full_msrv(
-            self.ci_text + shell_only_job, self.toolchain_text, "pull_request"
+            self.ci_text + shell_only_job,
+            self.toolchain_text,
+            "pull_request",
+            changed_files=self.ordinary_pr_files,
         )
         self.assertTrue(run_full)
 
@@ -129,7 +157,10 @@ class MsrvGateTests(unittest.TestCase):
         )
         self.assertNotEqual(mutated_primary, self.ci_text)
         run_full, _ = GATE.should_run_full_msrv(
-            mutated_primary, self.toolchain_text, "pull_request"
+            mutated_primary,
+            self.toolchain_text,
+            "pull_request",
+            changed_files=self.ordinary_pr_files,
         )
         self.assertTrue(run_full)
 
@@ -140,7 +171,10 @@ class MsrvGateTests(unittest.TestCase):
         )
         self.assertNotEqual(mutated_msrv, self.ci_text)
         run_full, _ = GATE.should_run_full_msrv(
-            mutated_msrv, self.toolchain_text, "pull_request"
+            mutated_msrv,
+            self.toolchain_text,
+            "pull_request",
+            changed_files=self.ordinary_pr_files,
         )
         self.assertTrue(run_full)
 
@@ -148,7 +182,10 @@ class MsrvGateTests(unittest.TestCase):
         renamed_equal = self.ci_text.replace("\n  orm:\n", "\n  orm-core:\n", 1)
         self.assertNotEqual(renamed_equal, self.ci_text)
         run_full, _ = GATE.should_run_full_msrv(
-            renamed_equal, self.toolchain_text, "pull_request"
+            renamed_equal,
+            self.toolchain_text,
+            "pull_request",
+            changed_files=self.ordinary_pr_files,
         )
         self.assertFalse(run_full)
 
@@ -159,7 +196,10 @@ class MsrvGateTests(unittest.TestCase):
             1,
         )
         run_full, _ = GATE.should_run_full_msrv(
-            renamed_mismatch, self.toolchain_text, "pull_request"
+            renamed_mismatch,
+            self.toolchain_text,
+            "pull_request",
+            changed_files=self.ordinary_pr_files,
         )
         self.assertTrue(run_full)
 
@@ -170,7 +210,10 @@ class MsrvGateTests(unittest.TestCase):
             1,
         )
         run_full, _ = GATE.should_run_full_msrv(
-            renamed_unpinned, self.toolchain_text, "pull_request"
+            renamed_unpinned,
+            self.toolchain_text,
+            "pull_request",
+            changed_files=self.ordinary_pr_files,
         )
         self.assertTrue(run_full)
 
@@ -186,7 +229,10 @@ class MsrvGateTests(unittest.TestCase):
             "      - run: cargo check -p graphql-orm --locked\n"
         )
         run_full, _ = GATE.should_run_full_msrv(
-            self.ci_text + added_unpinned, self.toolchain_text, "pull_request"
+            self.ci_text + added_unpinned,
+            self.toolchain_text,
+            "pull_request",
+            changed_files=self.ordinary_pr_files,
         )
         self.assertTrue(run_full)
 
@@ -204,7 +250,10 @@ class MsrvGateTests(unittest.TestCase):
             "      - run: cargo check -p graphql-orm --locked\n"
         )
         run_full, _ = GATE.should_run_full_msrv(
-            self.ci_text + added_mismatched, self.toolchain_text, "pull_request"
+            self.ci_text + added_mismatched,
+            self.toolchain_text,
+            "pull_request",
+            changed_files=self.ordinary_pr_files,
         )
         self.assertTrue(run_full)
 
@@ -220,9 +269,63 @@ class MsrvGateTests(unittest.TestCase):
             "      - run: cargo check -p graphql-orm --locked\n"
         )
         run_full, _ = GATE.should_run_full_msrv(
-            self.ci_text + added_equal, self.toolchain_text, "pull_request"
+            self.ci_text + added_equal,
+            self.toolchain_text,
+            "pull_request",
+            changed_files=self.ordinary_pr_files,
         )
         self.assertFalse(run_full)
+
+    def test_unchanged_toolchain_paths_allow_short_lane(self):
+        for paths in (
+            [],
+            ["crates/graphql-orm/src/lib.rs", "docs/development/testing.md"],
+        ):
+            with self.subTest(paths=paths):
+                run_full, _ = GATE.should_run_full_msrv(
+                    self.ci_text,
+                    self.toolchain_text,
+                    "pull_request",
+                    changed_files=paths,
+                )
+                self.assertFalse(run_full)
+
+    def test_toolchain_affecting_paths_force_full_msrv(self):
+        for changed in (
+            ".github/workflows/ci.yml",
+            ".github/actions/owned-postgres-complete/action.yml",
+            "scripts/check-msrv.sh",
+            "rust-toolchain.toml",
+            "rust-toolchain",
+            "crates/graphql-orm/rust-toolchain.toml",
+            ".cargo/config.toml",
+            "crates/graphql-orm/.cargo/config.toml",
+        ):
+            with self.subTest(changed=changed):
+                run_full, _ = GATE.should_run_full_msrv(
+                    self.ci_text,
+                    self.toolchain_text,
+                    "pull_request",
+                    changed_files=["crates/graphql-orm/src/lib.rs", changed],
+                )
+                self.assertTrue(run_full)
+
+    def test_unknown_diff_forces_full_msrv(self):
+        run_full, _ = GATE.should_run_full_msrv(
+            self.ci_text,
+            self.toolchain_text,
+            "pull_request",
+            changed_files=None,
+        )
+        self.assertTrue(run_full)
+
+        # Missing or invalid git base commit also resolves to None (unknown diff).
+        self.assertIsNone(GATE.changed_files_since_base(ROOT, None))
+        self.assertIsNone(GATE.changed_files_since_base(ROOT, ""))
+        self.assertIsNone(
+            GATE.changed_files_since_base(ROOT, "0000000000000000000000000000000000000000")
+        )
+        self.assertEqual(GATE.changed_files_since_base(ROOT, "HEAD"), [])
 
 
 if __name__ == "__main__":

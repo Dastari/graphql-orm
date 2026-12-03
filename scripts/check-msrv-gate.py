@@ -1,18 +1,22 @@
 #!/usr/bin/env python3
 """Decide whether CI's router-msrv job must run the full scripts/check-msrv.sh.
 
-Compares the compiler version installed by every PR-eligible build job in
-`.github/workflows/ci.yml` (and `rust-toolchain.toml`) against `router-msrv`'s
-own recognized `dtolnay/rust-toolchain` pin + input combination. Fails closed
-(`run_full=true`) whenever any compiler differs, uses an unrecognized pin/input
-combination, selects or overrides a toolchain in shell/env, belongs to a build
-job without a resolved toolchain, or the event is not a pull request.
+Fails closed (`run_full=true`) when:
+- the event is not `pull_request`;
+- the PR's changed-file list against `--base` cannot be determined;
+- the PR modifies any toolchain-affecting path (`.github/**`, `rust-toolchain*`,
+  `.cargo/**`, or `scripts/**`); or
+- any PR build job in `.github/workflows/ci.yml` (or `rust-toolchain.toml`)
+  selects a different compiler than `router-msrv`'s recognized pin, uses an
+  unresolved pin/input combination, overrides the toolchain in shell/env, or
+  runs Rust/build work without a resolved toolchain pin.
 """
 
 import argparse
 import importlib.util
 from pathlib import Path
 import re
+import subprocess
 import tomllib
 
 # Reviewed `dtolnay/rust-toolchain` commits that accept an explicit numeric
@@ -52,6 +56,45 @@ def load_supply_chain_module():
 
 def clean_scalar(value):
     return value.split("#", 1)[0].strip().strip("'\"")
+
+
+def path_affects_toolchain(path):
+    """Return True when a repository-relative path can affect compiler/toolchain selection."""
+    normalized = path.replace("\\", "/")
+    while normalized.startswith("./"):
+        normalized = normalized[2:]
+    normalized = normalized.lstrip("/")
+    if not normalized:
+        return False
+    parts = [part for part in normalized.split("/") if part]
+    if not parts:
+        return False
+    if parts[0] in {".github", "scripts"}:
+        return True
+    if ".cargo" in parts:
+        return True
+    if any(part.startswith("rust-toolchain") for part in parts):
+        return True
+    return False
+
+
+def changed_files_since_base(root, base_sha):
+    """Return paths changed between the merge-base with `base_sha` and HEAD, or None."""
+    if not base_sha or not base_sha.strip():
+        return None
+    base = base_sha.strip()
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(root), "diff", "--name-only", "--no-renames", "-z", f"{base}...HEAD"],
+            check=False,
+            capture_output=True,
+        )
+    except OSError:
+        return None
+    if result.returncode != 0:
+        return None
+    raw = result.stdout.decode("utf-8", errors="surrogateescape")
+    return [entry for entry in raw.split("\0") if entry]
 
 
 def resolve_step_toolchain(step, supply_chain):
@@ -124,10 +167,19 @@ def job_needs_resolved_toolchain(job_text, supply_chain):
     return False
 
 
-def should_run_full_msrv(ci_text, toolchain_toml_text, event_name):
-    """Return `(run_full, reason)` for the given CI workflow and event."""
+def should_run_full_msrv(ci_text, toolchain_toml_text, event_name, changed_files=None):
+    """Return `(run_full, reason)` for the given CI workflow, event, and PR diff."""
     if event_name != "pull_request":
         return True, f"event is {event_name!r}, running full MSRV check"
+
+    if changed_files is None:
+        return True, "could not determine PR changed files"
+
+    toolchain_paths = sorted(path for path in changed_files if path_affects_toolchain(path))
+    if toolchain_paths:
+        preview = ", ".join(toolchain_paths[:5])
+        suffix = f" (+{len(toolchain_paths) - 5} more)" if len(toolchain_paths) > 5 else ""
+        return True, f"PR modifies toolchain-affecting paths: {preview}{suffix}"
 
     supply_chain = load_supply_chain_module()
     all_jobs = supply_chain.jobs(ci_text)
@@ -193,7 +245,7 @@ def should_run_full_msrv(ci_text, toolchain_toml_text, event_name):
         )
     return (
         False,
-        f"all PR build jobs and rust-toolchain.toml already run on MSRV {msrv_version}",
+        f"PR touches no toolchain-affecting paths and all checked ci.yml pins match MSRV {msrv_version}",
     )
 
 
@@ -201,12 +253,24 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--event", required=True, help="GitHub event name (e.g. pull_request, push)")
+    parser.add_argument(
+        "--base",
+        default=None,
+        help="PR base commit SHA or ref for computing changed paths (missing/invalid fails closed)",
+    )
     parser.add_argument("--github-output", type=Path, default=None)
     args = parser.parse_args()
 
     ci_text = (args.root / ".github/workflows/ci.yml").read_text()
     toolchain_text = (args.root / "rust-toolchain.toml").read_text()
-    run_full, reason = should_run_full_msrv(ci_text, toolchain_text, args.event)
+    changed_files = (
+        changed_files_since_base(args.root, args.base)
+        if args.event == "pull_request"
+        else []
+    )
+    run_full, reason = should_run_full_msrv(
+        ci_text, toolchain_text, args.event, changed_files=changed_files
+    )
     value = "true" if run_full else "false"
     print(f"msrv-gate: run_full={value} ({reason})")
     if args.github_output is not None:
