@@ -83,6 +83,9 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   entity-reference `write_deadline` freshness across all built-in HTTP
   providers, and rejects control characters in local-harness fixed arguments.
   [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01790-to-01800-disclosure-provider-and-harness-hardening)
+- **No action** — ORM/macros 0.262.0 fixes runtime schema conversion for
+  portable SQL Server entities.
+  [Migration](../../MIGRATION.md#02620-sql-server-runtime-schema-conversion)
 
 ### workspace-2026.12.03.1
 
