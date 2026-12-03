@@ -46,9 +46,11 @@ UTC label. For example, `2026-04-09T00:30:00+05:30` reads back as
 writing or use `DATETIMEOFFSET`.
 
 SQL Server rounds `DATETIME` to 1/300-second (about 3.33 ms) ticks and
-`SMALLDATETIME` to minutes. The binder refuses dates before 1753-01-01 for
-`DATETIME` and dates outside 1900-01-01 through 2079-06-06 for
-`SMALLDATETIME`, including inputs that could round into range.
+`SMALLDATETIME` to minutes. Generated mutations validate the range after
+rounding and return `INVALID_INPUT` with the field name before mutation
+hooks run. A value that rounds past midnight on the last supported date
+is refused. In nested creates, child policies see the stored parent key
+and the transaction rolls back if the child column cannot preserve it.
 
 Declared text columns store the original input spelling even on pools
 with `typed_temporal_parameters(true)`. That option still controls

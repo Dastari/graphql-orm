@@ -462,10 +462,25 @@ async fn declared_temporal_range_precision_and_local_clock()
             "2026-04-09T00:30:00+05:30",
         ),
         ("DATETIME", "1753-01-01", "1753-01-01T00:00:00Z"),
+        (
+            "DATETIME",
+            "1752-12-31T23:59:59.9999999",
+            "1753-01-01T00:00:00Z",
+        ),
+        (
+            "DATETIME",
+            "9999-12-31T23:59:59.997",
+            "9999-12-31T23:59:59.997Z",
+        ),
         ("SMALLDATETIME", "1900-01-01", "1900-01-01T00:00:00Z"),
         (
             "SMALLDATETIME",
-            "2079-06-06T23:59:00",
+            "1899-12-31T23:59:59",
+            "1900-01-01T00:00:00Z",
+        ),
+        (
+            "SMALLDATETIME",
+            "2079-06-06T23:59:29",
             "2079-06-06T23:59:00Z",
         ),
         ("DATETIME2", "1752-12-31", "1752-12-31T00:00:00Z"),
@@ -481,27 +496,12 @@ async fn declared_temporal_range_precision_and_local_clock()
 
     for (sql_type, input) in [
         ("DATETIME", "1752-12-31T12:00:00"),
-        ("DATETIME", "1752-12-31T23:59:59.9999999"),
-        ("SMALLDATETIME", "1899-12-31T23:59:59"),
+        ("DATETIME", "9999-12-31T23:59:59.999"),
+        ("SMALLDATETIME", "1899-12-31T23:59:29"),
+        ("SMALLDATETIME", "2079-06-06T23:59:30"),
         ("SMALLDATETIME", "2079-06-07T00:00:00"),
         ("SMALLDATETIME", "2080-01-01T00:00:00"),
     ] {
-        // Probe SQL Server's unguarded conversion from the same datetime2
-        // wire type, including inputs that could round into the valid range.
-        let unguarded = pool
-            .fetch_rows(
-                &format!("SELECT CAST(@P1 AS {sql_type}) AS stamp"),
-                &[SqlValue::temporal_text(input.into())],
-            )
-            .await;
-        match unguarded {
-            Ok(rows) => println!(
-                "{sql_type} {input}: SQL Server returned {}",
-                rows[0].try_get::<String, _>("stamp")?
-            ),
-            Err(error) => println!("{sql_type} {input}: SQL Server refused: {error}"),
-        }
-
         let value = SqlValue::String(input.into()).with_mssql_write_type(sql_type);
         let Err(error) = pool.fetch_rows("SELECT @P1 AS stamp", &[value]).await else {
             panic!("{sql_type} accepted out-of-range input {input}");

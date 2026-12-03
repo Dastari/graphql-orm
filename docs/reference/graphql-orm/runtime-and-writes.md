@@ -188,13 +188,18 @@ keep children in the parent's scope. `from` uses the parent's Rust field names.
 Declared INSERT RLS tenant and owner columns must participate, and where both
 entities declare a tenant or owner column the bindings must pair them.
 The ORM checks that input transforms and database writes preserve these
-bindings. The normal row policies still evaluate every written row.
+bindings. For declared SQL Server temporal parent keys, the ORM prepares
+the affected children with the parent's stored values after the parent
+write. It rolls back if a child column would change a temporal key, for
+example by rounding to a coarser precision. The normal row policies still
+evaluate every written row.
 
 There is a total limit of 50 child rows across the lists in a single create.
-Omitted, null and empty lists produce no child writes. Invalid typed input,
-a count over the limit, and repeated typed child primary keys for the same
-table fail before any row is written. The database also enforces its own
-constraints and collation rules inside the transaction.
+Omitted, null and empty lists produce no child writes. The ORM rejects
+a count over the limit and invalid GraphQL input before any row is written.
+It checks for repeated typed child primary keys for the same table before
+writing any child. The database also enforces its own constraints and
+collation rules inside the transaction.
 
 The ORM prepares the parent and then each child in relation declaration order
 and list order. Each row goes through its own generated create authentication,

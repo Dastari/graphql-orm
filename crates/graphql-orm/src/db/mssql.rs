@@ -2365,22 +2365,114 @@ fn encode_temporal(parameter: TemporalParameter) -> crate::Result<ColumnData<'st
     }
 }
 
+/// Check generated temporal inputs before a statement or mutation hook runs.
+#[doc(hidden)]
+pub fn validate_temporal_write(text: &str, sql_type: &str, field: &str) -> crate::Result<()> {
+    let kind = MssqlTemporalType::from_column_type(sql_type)
+        .expect("generated temporal fields have a supported SQL Server type");
+    encode_temporal_assignment_text(kind, text, || TemporalParameter::from_text(text))
+        .map(|_| ())
+        .map_err(|_| {
+            use crate::graphql::errors::{OrmErrorCode, OrmPublicError, sqlx_error_from_public};
+            sqlx_error_from_public(OrmPublicError::with_message(
+                OrmErrorCode::InvalidInput,
+                format!("invalid temporal value for field {field}"),
+            ))
+        })
+}
+
+/// Convert a stored parent key to the child's SQL Server type without losing identity.
+#[doc(hidden)]
+pub async fn nested_temporal_binding(
+    transaction: &mut crate::graphql::orm::MutationContext<'_, crate::graphql::orm::MssqlBackend>,
+    text: &str,
+    parent_type: &str,
+    child_type: &str,
+    field: &str,
+) -> async_graphql::Result<String> {
+    use crate::graphql::errors::{OrmErrorCode, OrmPublicError, graphql_error_from_sqlx};
+    use MssqlTemporalType as Kind;
+
+    let mismatch = || {
+        OrmPublicError::with_message(
+            OrmErrorCode::InvalidInput,
+            format!("parent temporal value cannot be stored identically in nested field {field}"),
+        )
+        .into_graphql_error()
+    };
+    let child = Kind::from_column_type(child_type).expect("generated child has a temporal type");
+    if parent_type.starts_with("TIME") != matches!(child, Kind::Time(_)) {
+        return Err(mismatch());
+    }
+    // Convert from the parent's native value, not its RFC 3339 label. For
+    // example, promoting DATETIME can expose sub-millisecond ticks that the
+    // driver's legacy display format omits.
+    let child_cast = match child {
+        Kind::Date => "DATE".into(),
+        Kind::LegacyDateTime => "DATETIME".into(),
+        Kind::SmallDateTime => "SMALLDATETIME".into(),
+        Kind::DateTime(scale) => format!("DATETIME2({})", scale.unwrap_or(7)),
+        Kind::DateTimeOffset(scale) => format!("DATETIMEOFFSET({})", scale.unwrap_or(7)),
+        Kind::Time(scale) => format!("TIME({})", scale.unwrap_or(7)),
+    };
+    let offset_check =
+        if parent_type.starts_with("DATETIMEOFFSET") || matches!(child, Kind::DateTimeOffset(_)) {
+            " AND DATEPART(TZOFFSET, CAST(@P1 AS DATETIMEOFFSET)) =
+              DATEPART(TZOFFSET, CAST(bound.stamp AS DATETIMEOFFSET))"
+        } else {
+            ""
+        };
+    let sql = format!(
+        "SELECT bound.stamp FROM (SELECT TRY_CONVERT({child_cast}, @P1) AS stamp) AS bound
+         WHERE @P1 = bound.stamp{offset_check}"
+    );
+    let values = [SqlValue::String(text.to_owned()).with_mssql_write_type(parent_type)];
+    let rows = transaction
+        .fetch_rows(&sql, &values)
+        .await
+        .map_err(graphql_error_from_sqlx)?;
+    rows.first()
+        .ok_or_else(mismatch)?
+        .try_get("stamp")
+        .map_err(graphql_error_from_sqlx)
+}
+
+fn rounded_datetime_date(
+    stamp: temporal::CivilDateTime,
+    kind: MssqlTemporalType,
+) -> Option<(i32, u32, u32)> {
+    use MssqlTemporalType as Kind;
+
+    let (hour, minute, second, nanos) = stamp.clock.as_hms_nano();
+    // The native parameter carries 100 ns units. Only a carry across
+    // midnight can change which side of a date bound the assignment hits.
+    let nanos = (nanos / 100) * 100;
+    let last_minute = hour == 23 && minute == 59;
+    let last_second = last_minute && second == 59;
+    let carries_day = match kind {
+        // A DATETIME day has 300 ticks per second. Round to the nearest tick.
+        Kind::LegacyDateTime => last_second && u64::from(nanos) * 300 >= 299_500_000_000,
+        // SQL Server rounds seconds from 29.999 up to the next minute.
+        Kind::SmallDateTime => {
+            last_minute && (second >= 30 || (second == 29 && nanos >= 999_000_000))
+        }
+        Kind::DateTime(Some(scale)) | Kind::DateTimeOffset(Some(scale)) if scale < 7 => {
+            last_second && nanos >= 1_000_000_000 - 10_u32.pow(9 - u32::from(scale)) / 2
+        }
+        _ => false,
+    };
+    if carries_day {
+        Some(stamp.checked_add(time::Duration::days(1))?.date.to_ymd())
+    } else {
+        Some(stamp.date.to_ymd())
+    }
+}
+
 fn encode_temporal_assignment(
     kind: MssqlTemporalType,
     value: &SqlValue,
 ) -> crate::Result<ColumnData<'static>> {
     use MssqlTemporalType as Kind;
-    use TemporalParameter as Parameter;
-    use tiberius::ToSql;
-
-    let invalid = || {
-        sqlx::Error::Encode(
-            format!(
-                "SQL Server {kind:?} assignment requires a compatible ISO date, timestamp, or time"
-            )
-            .into(),
-        )
-    };
     let text = match value {
         SqlValue::StringNull | SqlValue::Null => {
             return Ok(match kind {
@@ -2394,18 +2486,40 @@ fn encode_temporal_assignment(
         }
         SqlValue::String(text) => text.as_str(),
         SqlValue::Temporal(value) => value.as_text(),
-        _ => return Err(invalid()),
+        _ => return Err(invalid_temporal_assignment(kind)),
     };
+    encode_temporal_assignment_text(kind, text, || match value {
+        SqlValue::Temporal(value) => value.parameter(),
+        _ => TemporalParameter::from_text(text),
+    })
+}
+
+fn invalid_temporal_assignment(kind: MssqlTemporalType) -> sqlx::Error {
+    sqlx::Error::Encode(
+        format!(
+            "SQL Server {kind:?} assignment requires a compatible ISO date, timestamp, or time"
+        )
+        .into(),
+    )
+}
+
+fn encode_temporal_assignment_text(
+    kind: MssqlTemporalType,
+    text: &str,
+    parameter: impl FnOnce() -> TemporalParameter,
+) -> crate::Result<ColumnData<'static>> {
+    use MssqlTemporalType as Kind;
+    use TemporalParameter as Parameter;
+    use tiberius::ToSql;
+
+    let invalid = || invalid_temporal_assignment(kind);
     if matches!(kind, Kind::Time(_)) {
         return temporal::parse_clock(text.trim())
             .map(|clock| owned_temporal_column(clock.to_sql()))
             .ok_or_else(invalid);
     }
 
-    let parameter = match value {
-        SqlValue::Temporal(value) => value.parameter(),
-        _ => Parameter::from_text(text),
-    };
+    let parameter = parameter();
     let local_datetime = || match parameter {
         Parameter::Date(date) => Some(date.with_time(Time::MIDNIGHT)),
         Parameter::DateTime(stamp, false) => Some(stamp),
@@ -2414,27 +2528,54 @@ fn encode_temporal_assignment(
         ),
         _ => None,
     };
+    let outside_range = || {
+        sqlx::Error::Encode(format!("timestamp is outside the SQL Server {kind:?} range").into())
+    };
     let parameter = match (kind, parameter) {
         (Kind::Date, _) => Parameter::Date(local_datetime().ok_or_else(invalid)?.date),
         (Kind::DateTime(_) | Kind::LegacyDateTime | Kind::SmallDateTime, _) => {
             let stamp = local_datetime().ok_or_else(invalid)?;
-            let date = stamp.date.to_ymd();
-            let in_range = match kind {
-                Kind::LegacyDateTime => date >= (1753, 1, 1),
-                Kind::SmallDateTime => ((1900, 1, 1)..=(2079, 6, 6)).contains(&date),
-                _ => true,
+            let rounded = rounded_datetime_date(stamp, kind).ok_or_else(outside_range)?;
+            let min = match kind {
+                Kind::LegacyDateTime => (1753, 1, 1),
+                Kind::SmallDateTime => (1900, 1, 1),
+                _ => (1, 1, 1),
             };
-            if !in_range {
-                return Err(sqlx::Error::Encode(
-                    format!("timestamp is outside the SQL Server {kind:?} range").into(),
-                ));
+            let max = if kind == Kind::SmallDateTime {
+                (2079, 6, 6)
+            } else {
+                (9999, 12, 31)
+            };
+            if !(min..=max).contains(&rounded) {
+                return Err(outside_range());
             }
+            // At the lower edge, send the rounded midnight explicitly. The
+            // original date is outside the column range.
+            let stamp = if stamp.date.to_ymd() < min {
+                stamp
+                    .checked_add(time::Duration::days(1))
+                    .ok_or_else(outside_range)?
+                    .date
+                    .with_time(Time::MIDNIGHT)
+            } else {
+                stamp
+            };
             Parameter::DateTime(stamp, false)
         }
-        (Kind::DateTimeOffset(_), Parameter::DateTimeOffset(_)) => parameter,
-        (Kind::DateTimeOffset(_), _) => Parameter::DateTimeOffset(temporal::Timestamp::from_utc(
-            local_datetime().ok_or_else(invalid)?,
-        )),
+        (Kind::DateTimeOffset(_), _) => {
+            let local = local_datetime().ok_or_else(invalid)?;
+            let stamp = match parameter {
+                Parameter::DateTimeOffset(stamp) => stamp,
+                _ => temporal::Timestamp::from_utc(local),
+            };
+            for value in [stamp.utc, local] {
+                let rounded = rounded_datetime_date(value, kind).ok_or_else(outside_range)?;
+                if !((1, 1, 1)..=(9999, 12, 31)).contains(&rounded) {
+                    return Err(outside_range());
+                }
+            }
+            Parameter::DateTimeOffset(stamp)
+        }
         (Kind::Time(_), _) => unreachable!("time assignment was handled before date parsing"),
     };
     encode_temporal(parameter)

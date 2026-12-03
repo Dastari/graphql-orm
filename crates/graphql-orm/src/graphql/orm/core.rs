@@ -101,6 +101,32 @@ pub(crate) enum MssqlTemporalType {
     SmallDateTime,
 }
 
+#[cfg(feature = "mssql")]
+impl MssqlTemporalType {
+    pub(crate) fn from_column_type(sql_type: &str) -> Option<Self> {
+        let (base, scale) = sql_type
+            .split_once('(')
+            .map_or((sql_type, None), |(base, scale)| {
+                (
+                    base,
+                    scale
+                        .strip_suffix(')')
+                        .and_then(|scale| scale.parse::<u8>().ok())
+                        .filter(|scale| *scale <= 7),
+                )
+            });
+        match base {
+            "DATE" => Some(Self::Date),
+            "DATETIME" => Some(Self::LegacyDateTime),
+            "SMALLDATETIME" => Some(Self::SmallDateTime),
+            "DATETIME2" => Some(Self::DateTime(scale)),
+            "DATETIMEOFFSET" => Some(Self::DateTimeOffset(scale)),
+            "TIME" => Some(Self::Time(scale)),
+            _ => None,
+        }
+    }
+}
+
 impl MssqlTypedValue {
     pub(crate) fn value(&self) -> &SqlValue {
         &self.value
@@ -140,30 +166,17 @@ impl SqlValue {
     pub fn with_mssql_write_type(self, sql_type: &str) -> Self {
         use MssqlParameterType::{Temporal, TemporalText};
 
-        let (base, scale) = sql_type
-            .split_once('(')
-            .map_or((sql_type, None), |(base, scale)| {
-                (
-                    base,
-                    scale
-                        .strip_suffix(')')
-                        .and_then(|scale| scale.parse::<u8>().ok())
-                        .filter(|scale| *scale <= 7),
-                )
-            });
-        let parameter_type = match base {
-            "DATE" => Temporal(MssqlTemporalType::Date),
-            "DATETIME" => Temporal(MssqlTemporalType::LegacyDateTime),
-            "SMALLDATETIME" => Temporal(MssqlTemporalType::SmallDateTime),
-            "DATETIME2" => Temporal(MssqlTemporalType::DateTime(scale)),
-            "DATETIMEOFFSET" => Temporal(MssqlTemporalType::DateTimeOffset(scale)),
-            "TIME" => Temporal(MssqlTemporalType::Time(scale)),
-            "CHAR" | "NCHAR" | "VARCHAR" | "NVARCHAR" | "TEXT" | "NTEXT"
-                if matches!(&self, Self::Temporal(_)) =>
+        let parameter_type = match MssqlTemporalType::from_column_type(sql_type) {
+            Some(kind) => Temporal(kind),
+            None if matches!(&self, Self::Temporal(_))
+                && matches!(
+                    sql_type.split('(').next().unwrap_or_default(),
+                    "CHAR" | "NCHAR" | "VARCHAR" | "NVARCHAR" | "TEXT" | "NTEXT"
+                ) =>
             {
                 TemporalText
             }
-            _ => return self.with_mssql_type(sql_type),
+            None => return self.with_mssql_type(sql_type),
         };
         Self::MssqlTyped(MssqlTypedValue {
             value: Box::new(self),

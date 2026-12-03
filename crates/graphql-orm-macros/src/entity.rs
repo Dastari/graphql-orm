@@ -3778,6 +3778,7 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
         && !meta.is_relation
         && !meta.is_json_field
         && chrono_temporal_type(field_type).is_some()
+        && !meta.mssql_type.as_deref().is_some_and(is_mssql_string_type)
     {
         return Err(syn::Error::new_spanned(
             &field.ty,
@@ -4744,7 +4745,7 @@ fn generate_entity_tokens(
     }
 
     let parsed_fields = collect_parsed_fields(fields.iter())?;
-    let mut mssql_string_type_checks = Vec::new();
+    let mut mssql_resolved_type_checks = Vec::new();
     // Generated updates target the physical updated_at column, including aliases.
     let current_updated_at_runtime = parsed_fields.iter().find_map(|parsed| {
         let field = &parsed.field;
@@ -4791,23 +4792,44 @@ fn generate_entity_tokens(
             }
         } else if is_temporal_annotation(meta)
             && !meta.time_offset_datetime
-            && chrono_temporal_type(option_inner_type(&field.ty).unwrap_or(&field.ty)).is_none()
             && meta.write
             && !meta.skip_db
             && !meta.is_relation
             && entity_meta.schema_policy.as_deref() != Some("external_read_only")
             && meta.mssql_type.is_none()
         {
-            return Err(syn::Error::new_spanned(
-                field,
-                "SQL Server writable date-annotated field needs its physical column type. Add #[graphql_orm(mssql_type = \"DATETIME2\")] or the actual temporal type, or #[graphql_orm(mssql_type = \"NVARCHAR(MAX)\")] for text storage",
-            ));
+            let ty = option_inner_type(&field.ty).unwrap_or(&field.ty);
+            // A path name can nominate an inferred type. The generated
+            // function signature requires it to resolve to that exact type.
+            let expected = cfg!(feature = "chrono")
+                .then(|| chrono_temporal_type(ty))
+                .flatten()
+                .map(|sql_type| match sql_type {
+                    "DATE" => quote! { ::graphql_orm::__chrono::NaiveDate },
+                    "DATETIMEOFFSET" => quote! {
+                        ::graphql_orm::__chrono::DateTime<::graphql_orm::__chrono::FixedOffset>
+                    },
+                    _ if type_path_last_ident(ty).is_some_and(|name| name == "NaiveDateTime") => {
+                        quote! { ::graphql_orm::__chrono::NaiveDateTime }
+                    }
+                    _ => quote! { ::graphql_orm::__chrono::DateTime<::graphql_orm::__chrono::Utc> },
+                });
+            if let Some(expected) = expected {
+                mssql_resolved_type_checks.push(quote::quote_spanned! {ty.span()=>
+                    const _: fn(#ty) -> #expected = |value| value;
+                });
+            } else {
+                return Err(syn::Error::new_spanned(
+                    field,
+                    "SQL Server writable date-annotated field needs its physical column type. Add #[graphql_orm(mssql_type = \"DATETIME2\")] or the actual temporal type, or #[graphql_orm(mssql_type = \"NVARCHAR(MAX)\")] for text storage",
+                ));
+            }
         }
         if meta.mssql_type.as_deref().is_some_and(is_mssql_string_type) {
             let ty = option_inner_type(&field.ty).unwrap_or(&field.ty);
             // Rust resolves aliases after macro expansion. The function result
             // requires the declared text/temporal field to resolve to String.
-            mssql_string_type_checks.push(quote::quote_spanned! {ty.span()=>
+            mssql_resolved_type_checks.push(quote::quote_spanned! {ty.span()=>
                 const _: fn(#ty) -> ::std::string::String = |value| value;
             });
         }
@@ -7655,7 +7677,7 @@ fn generate_entity_tokens(
     });
     if schema_only {
         return Ok(quote! {
-            #(#mssql_string_type_checks)*
+            #(#mssql_resolved_type_checks)*
             #schema_entity_composed
             #identity_field_error
             #relation_readability_impl
@@ -7862,7 +7884,7 @@ fn generate_entity_tokens(
         quote! {}
     };
     Ok(quote! {
-        #(#mssql_string_type_checks)*
+        #(#mssql_resolved_type_checks)*
         #empty_order_diagnostic
         #relation_readability_impl
         #(#relation_target_checks)*
@@ -8925,7 +8947,10 @@ pub(crate) fn scalar_text_bind_tokens(
     value: proc_macro2::TokenStream,
 ) -> proc_macro2::TokenStream {
     let inner = option_inner_type(ty).unwrap_or(ty);
-    if meta.time_offset_datetime || chrono_temporal_type(inner).is_some() {
+    if meta.time_offset_datetime
+        || (chrono_temporal_type(inner).is_some()
+            && !meta.mssql_type.as_deref().is_some_and(is_mssql_string_type))
+    {
         quote! { ::graphql_orm::graphql::orm::SqlValue::from(*#value) }
     } else if is_temporal_annotation(meta) {
         quote! { ::graphql_orm::graphql::orm::SqlValue::temporal_text((#value).to_string()) }

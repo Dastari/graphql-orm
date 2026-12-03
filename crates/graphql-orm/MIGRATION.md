@@ -30,7 +30,8 @@ text column.
 `DATETIME` and `DATETIME2` store the local clock and read it back with a UTC
 label. To preserve the instant of an offset timestamp, normalize it to UTC
 before writing or use `DATETIMEOFFSET`. SQL Server rounds `DATETIME` to
-1/300-second ticks and `SMALLDATETIME` to minutes. Out-of-range legacy dates
-produce a bind error.
+1/300-second ticks and `SMALLDATETIME` to minutes. Generated mutations
+validate the rounded range before mutation hooks run and report an invalid
+field as `INVALID_INPUT`.
 
 [Workspace migration guide](../../MIGRATION.md#declare-sql-server-temporal-storage-521)
