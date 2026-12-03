@@ -34,5 +34,7 @@ unchanged and discoverable.
 
 - [ADR-0015: Router enforces composed authorization directives](ADR-0015-router-enforces-composed-authorization-directives.md)
 
+- [ADR-0016: AI harness control plane and usage rollups](ADR-0016-ai-harness-control-plane-and-usage-rollups.md) (draft)
+
 Use the [ADR template](../templates/adr.md) for a genuinely durable decision,
 not for feature chronology or implementation status.
