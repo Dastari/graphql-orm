@@ -2383,10 +2383,11 @@ pub(crate) fn validate_temporal_write(
         })
 }
 
-/// Convert a stored parent key to the child's SQL Server type without losing identity.
+/// Derive the child binding for a parent temporal key before opening the
+/// write transaction, verifying that conversion preserves identity.
 #[doc(hidden)]
 pub async fn nested_temporal_binding(
-    transaction: &mut crate::graphql::orm::MutationContext<'_, crate::graphql::orm::MssqlBackend>,
+    pool: &MssqlPool,
     text: &str,
     parent_type: &str,
     child_type: &str,
@@ -2402,34 +2403,42 @@ pub async fn nested_temporal_binding(
         )
         .into_graphql_error()
     };
+    let parent = Kind::from_column_type(parent_type).expect("generated parent has a temporal type");
     let child = Kind::from_column_type(child_type).expect("generated child has a temporal type");
-    if parent_type.starts_with("TIME") != matches!(child, Kind::Time(_)) {
+    if matches!(parent, Kind::Time(_)) != matches!(child, Kind::Time(_)) {
         return Err(mismatch());
     }
-    // Convert from the parent's native value, not its RFC 3339 label. For
-    // example, promoting DATETIME can expose sub-millisecond ticks that the
-    // driver's legacy display format omits.
-    let child_cast = match child {
-        Kind::Date => "DATE".into(),
-        Kind::LegacyDateTime => "DATETIME".into(),
-        Kind::SmallDateTime => "SMALLDATETIME".into(),
+    // The parent INSERT assigns this same native parameter to the parent
+    // column, so casting it to the declared parent type yields the stored
+    // value, including DATETIME tick and scale rounding. The executor applies
+    // the same cast to hinted parameters; spelling it out keeps this query
+    // correct on its own. Convert the stored value, never the raw input, to
+    // the child type, and require the result to equal it (and keep its
+    // offset) before any row is written.
+    let declared = |kind: Kind| match kind {
+        Kind::Date => "DATE".to_owned(),
+        Kind::LegacyDateTime => "DATETIME".to_owned(),
+        Kind::SmallDateTime => "SMALLDATETIME".to_owned(),
         Kind::DateTime(scale) => format!("DATETIME2({})", scale.unwrap_or(7)),
         Kind::DateTimeOffset(scale) => format!("DATETIMEOFFSET({})", scale.unwrap_or(7)),
         Kind::Time(scale) => format!("TIME({})", scale.unwrap_or(7)),
     };
+    let (parent_cast, child_cast) = (declared(parent), declared(child));
     let offset_check =
-        if parent_type.starts_with("DATETIMEOFFSET") || matches!(child, Kind::DateTimeOffset(_)) {
-            " AND DATEPART(TZOFFSET, CAST(@P1 AS DATETIMEOFFSET)) =
+        if matches!(parent, Kind::DateTimeOffset(_)) || matches!(child, Kind::DateTimeOffset(_)) {
+            " AND DATEPART(TZOFFSET, CAST(stored.stamp AS DATETIMEOFFSET)) =
               DATEPART(TZOFFSET, CAST(bound.stamp AS DATETIMEOFFSET))"
         } else {
             ""
         };
     let sql = format!(
-        "SELECT bound.stamp FROM (SELECT TRY_CONVERT({child_cast}, @P1) AS stamp) AS bound
-         WHERE @P1 = bound.stamp{offset_check}"
+        "SELECT bound.stamp
+         FROM (SELECT CAST(@P1 AS {parent_cast}) AS stamp) AS stored
+         CROSS APPLY (SELECT TRY_CONVERT({child_cast}, stored.stamp) AS stamp) AS bound
+         WHERE stored.stamp = bound.stamp{offset_check}"
     );
     let values = [SqlValue::String(text.to_owned()).with_mssql_write_type(parent_type)];
-    let rows = transaction
+    let rows = pool
         .fetch_rows(&sql, &values)
         .await
         .map_err(graphql_error_from_sqlx)?;

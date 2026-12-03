@@ -308,6 +308,383 @@ mod mixed_scale_nested {
         server.cleanup()?;
         Ok(())
     }
+
+    struct PolicyReadsParentTable(Arc<std::sync::Mutex<Vec<i32>>>);
+    impl EntityPolicy<MssqlBackend> for PolicyReadsParentTable {
+        fn can_access_entity<'a>(
+            &'a self,
+            _ctx: Option<&'a async_graphql::Context<'_>>,
+            db: &'a Database<MssqlBackend>,
+            entity_name: &'static str,
+            _policy_key: Option<&'static str>,
+            kind: EntityAccessKind,
+            _surface: EntityAccessSurface,
+        ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+            Box::pin(async move {
+                if entity_name == "TemporalChild" && kind == EntityAccessKind::Write {
+                    let rows = db
+                        .pool()
+                        .fetch_rows("SELECT COUNT(*) AS n FROM TemporalParents", &[])
+                        .await
+                        .map_err(|error| async_graphql::Error::new(error.to_string()))?;
+                    let count: i32 = rows[0]
+                        .try_get("n")
+                        .map_err(|error| async_graphql::Error::new(error.to_string()))?;
+                    self.0.lock().unwrap().push(count);
+                }
+                Ok(true)
+            })
+        }
+    }
+
+    struct TransformReadsParentTable(Arc<std::sync::Mutex<Vec<(i32, String)>>>);
+    impl graphql_orm::graphql::orm::WriteInputTransform<MssqlBackend> for TransformReadsParentTable {
+        fn before_create<'a>(
+            &'a self,
+            _ctx: Option<&'a async_graphql::Context<'_>>,
+            db: &'a Database<MssqlBackend>,
+            entity_name: &'static str,
+            input: &'a mut (dyn std::any::Any + Send + Sync),
+        ) -> BoxFuture<'a, async_graphql::Result<()>> {
+            Box::pin(async move {
+                if entity_name == "TemporalChild" {
+                    let child = input
+                        .downcast_ref::<CreateTemporalChildInput>()
+                        .expect("child create input");
+                    let parent_id = child.parent_id.clone();
+                    let rows = db
+                        .pool()
+                        .fetch_rows("SELECT COUNT(*) AS n FROM TemporalParents", &[])
+                        .await
+                        .map_err(|error| async_graphql::Error::new(error.to_string()))?;
+                    let count: i32 = rows[0]
+                        .try_get("n")
+                        .map_err(|error| async_graphql::Error::new(error.to_string()))?;
+                    self.0.lock().unwrap().push((count, parent_id));
+                }
+                Ok(())
+            })
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "starts disposable SQL Server"]
+    async fn nested_child_policy_reading_parent_table_completes_before_transaction()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut server = OwnedSqlServer::start().await?;
+        execute_batch(
+            &server.connection_string,
+            "CREATE TABLE TemporalParents (id datetime2(3) NOT NULL PRIMARY KEY);
+             CREATE TABLE TemporalChildren (
+                 id nvarchar(64) NOT NULL PRIMARY KEY,
+                 parent_id datetime2(7) NOT NULL
+             );
+             INSERT INTO TemporalParents VALUES ('2000-01-01');",
+        )
+        .await?;
+
+        // Default pool with short query timeout catches lock-wait against uncommitted parent insert.
+        let pool = MssqlPool::connect_ado_external_writable_with(
+            &server.connection_string,
+            MssqlPoolOptions::new().query_timeout(Some(std::time::Duration::from_secs(3))),
+        )
+        .await?;
+        let policy_counts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let transform_observations = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut database = Database::<MssqlBackend>::builder(pool.clone())
+            .schema_policy(SchemaPolicy::ExternalWritable)
+            .build();
+        database.set_entity_policy(PolicyReadsParentTable(policy_counts.clone()));
+        database
+            .set_write_input_transform(TransformReadsParentTable(transform_observations.clone()));
+        let response = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            schema_builder(database).finish().execute(
+                graphql_orm::async_graphql::Request::new(
+                    r#"mutation {
+                        createTemporalParent(input: {
+                            id: "2026-04-09T00:00:00.1235", children: [{ id: "child-1" }]
+                        }) {
+                            success temporalParent { id }
+                        }
+                    }"#,
+                )
+                .data(AuthSubject::new("temporal-nested-policy")),
+            ),
+        )
+        .await
+        .map_err(|_| "nested create timed out waiting on uncommitted parent row lock")?;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        let data = response.data.into_json()?;
+        assert_eq!(data["createTemporalParent"]["success"], true, "{data}");
+        assert_eq!(*policy_counts.lock().unwrap(), vec![1]);
+        assert_eq!(
+            *transform_observations.lock().unwrap(),
+            vec![(1, "2026-04-09T00:00:00.124Z".to_owned())]
+        );
+
+        // A one-connection pool must also complete without deadlocking on pool acquire.
+        let single_pool = MssqlPool::connect_ado_external_writable_with(
+            &server.connection_string,
+            MssqlPoolOptions::new()
+                .max_connections(1)
+                .acquire_timeout(std::time::Duration::from_secs(3))
+                .query_timeout(Some(std::time::Duration::from_secs(3))),
+        )
+        .await?;
+        let single_counts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut single_db = Database::<MssqlBackend>::builder(single_pool)
+            .schema_policy(SchemaPolicy::ExternalWritable)
+            .build();
+        single_db.set_entity_policy(PolicyReadsParentTable(single_counts.clone()));
+        let single_response = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            schema_builder(single_db).finish().execute(
+                graphql_orm::async_graphql::Request::new(
+                    r#"mutation {
+                        createTemporalParent(input: {
+                            id: "2026-04-10T00:00:00.1235", children: [{ id: "child-2" }]
+                        }) {
+                            success
+                        }
+                    }"#,
+                )
+                .data(AuthSubject::new("temporal-nested-single-conn")),
+            ),
+        )
+        .await
+        .map_err(|_| "nested create deadlocked on one-connection pool")?;
+        assert!(
+            single_response.errors.is_empty(),
+            "{:?}",
+            single_response.errors
+        );
+        assert_eq!(*single_counts.lock().unwrap(), vec![2]);
+
+        let joined = pool
+            .fetch_rows(
+                "SELECT child.id, child.parent_id FROM TemporalParents AS parent
+                 JOIN TemporalChildren AS child ON child.parent_id = parent.id
+                 ORDER BY child.id",
+                &[],
+            )
+            .await?;
+        assert_eq!(joined.len(), 2);
+        assert_eq!(
+            joined[0].try_get::<String, _>("parent_id")?,
+            "2026-04-09T00:00:00.124Z"
+        );
+        assert_eq!(
+            joined[1].try_get::<String, _>("parent_id")?,
+            "2026-04-10T00:00:00.124Z"
+        );
+        server.cleanup()?;
+        Ok(())
+    }
+}
+
+mod offset_and_time_nested {
+    use super::*;
+
+    #[derive(
+        GraphQLEntity,
+        GraphQLOperations,
+        GraphQLRelations,
+        graphql_orm::async_graphql::SimpleObject,
+        Clone,
+        Debug,
+        serde::Serialize,
+        serde::Deserialize,
+    )]
+    #[graphql_entity(
+        backend = "mssql",
+        table = "OffsetParents",
+        schema_policy = "external_writable"
+    )]
+    #[graphql(complex)]
+    struct OffsetParent {
+        #[primary_key]
+        #[sortable]
+        #[graphql_orm(auto_generated = false, mssql_type = "DATETIMEOFFSET(3)")]
+        id: String,
+        #[relation(
+            target = "OffsetChild",
+            from = "id",
+            to = "parent_id",
+            multiple,
+            nested_create
+        )]
+        #[graphql(skip)]
+        #[serde(default)]
+        children: Vec<OffsetChild>,
+    }
+
+    #[derive(
+        GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize,
+    )]
+    #[graphql_entity(
+        backend = "mssql",
+        table = "OffsetChildren",
+        schema_policy = "external_writable",
+        nested_create_keys = ["parent_id"]
+    )]
+    struct OffsetChild {
+        #[primary_key]
+        #[sortable]
+        #[graphql_orm(auto_generated = false)]
+        id: String,
+        #[graphql_orm(mssql_type = "DATETIMEOFFSET(7)")]
+        parent_id: String,
+    }
+
+    #[derive(
+        GraphQLEntity,
+        GraphQLOperations,
+        GraphQLRelations,
+        graphql_orm::async_graphql::SimpleObject,
+        Clone,
+        Debug,
+        serde::Serialize,
+        serde::Deserialize,
+    )]
+    #[graphql_entity(
+        backend = "mssql",
+        table = "TimeParents",
+        schema_policy = "external_writable"
+    )]
+    #[graphql(complex)]
+    struct TimeParent {
+        #[primary_key]
+        #[sortable]
+        #[graphql_orm(auto_generated = false, mssql_type = "TIME(3)")]
+        id: String,
+        #[relation(
+            target = "DateTimeChild",
+            from = "id",
+            to = "parent_id",
+            multiple,
+            nested_create
+        )]
+        #[graphql(skip)]
+        #[serde(default)]
+        children: Vec<DateTimeChild>,
+    }
+
+    #[derive(
+        GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize,
+    )]
+    #[graphql_entity(
+        backend = "mssql",
+        table = "DateTimeChildren",
+        schema_policy = "external_writable",
+        nested_create_keys = ["parent_id"]
+    )]
+    struct DateTimeChild {
+        #[primary_key]
+        #[sortable]
+        #[graphql_orm(auto_generated = false)]
+        id: String,
+        #[graphql_orm(mssql_type = "DATETIME2(3)")]
+        parent_id: String,
+    }
+
+    schema_roots! {
+        backend: "mssql", schema_policy: "external_writable",
+        query_custom_ops: [], entities: [OffsetParent, OffsetChild, TimeParent, DateTimeChild],
+    }
+
+    #[tokio::test]
+    #[ignore = "starts disposable SQL Server"]
+    async fn nested_temporal_preserves_offset_and_refuses_time_to_datetime()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut server = OwnedSqlServer::start().await?;
+        execute_batch(
+            &server.connection_string,
+            "CREATE TABLE OffsetParents (id datetimeoffset(3) NOT NULL PRIMARY KEY);
+             CREATE TABLE OffsetChildren (
+                 id nvarchar(64) NOT NULL PRIMARY KEY,
+                 parent_id datetimeoffset(7) NOT NULL
+             );
+             CREATE TABLE TimeParents (id time(3) NOT NULL PRIMARY KEY);
+             CREATE TABLE DateTimeChildren (
+                 id nvarchar(64) NOT NULL PRIMARY KEY,
+                 parent_id datetime2(3) NOT NULL
+             );",
+        )
+        .await?;
+        let pool = open_pool(&server).await?;
+        let database = Database::<MssqlBackend>::builder(pool.clone())
+            .schema_policy(SchemaPolicy::ExternalWritable)
+            .build();
+        let schema = schema_builder(database).finish();
+
+        let ok = schema
+            .execute(
+                graphql_orm::async_graphql::Request::new(
+                    r#"mutation {
+                        createOffsetParent(input: {
+                            id: "2026-04-09T00:00:00.1235+02:00",
+                            children: [{ id: "offset-child" }]
+                        }) {
+                            success offsetParent { id }
+                        }
+                    }"#,
+                )
+                .data(AuthSubject::new("temporal-offset")),
+            )
+            .await;
+        assert!(ok.errors.is_empty(), "{ok:?}");
+        let joined = pool
+            .fetch_rows(
+                "SELECT child.parent_id, DATEPART(TZOFFSET, child.parent_id) AS tz
+                 FROM OffsetParents AS parent
+                 JOIN OffsetChildren AS child ON child.parent_id = parent.id
+                 WHERE child.id = 'offset-child'",
+                &[],
+            )
+            .await?;
+        assert_eq!(joined.len(), 1);
+        assert_eq!(joined[0].try_get::<i32, _>("tz")?, 120);
+        assert_eq!(
+            joined[0].try_get::<String, _>("parent_id")?,
+            "2026-04-09T00:00:00.124+02:00"
+        );
+
+        let refused = schema
+            .execute(
+                graphql_orm::async_graphql::Request::new(
+                    r#"mutation {
+                        createTimeParent(input: {
+                            id: "12:34:56.123",
+                            children: [{ id: "bad-child" }]
+                        }) {
+                            success
+                        }
+                    }"#,
+                )
+                .data(AuthSubject::new("temporal-time")),
+            )
+            .await;
+        let error = refused
+            .errors
+            .first()
+            .unwrap_or_else(|| panic!("{refused:?}"));
+        assert_eq!(
+            error.extensions.as_ref().and_then(|ext| ext.get("code")),
+            Some(&async_graphql::Value::from("INVALID_INPUT")),
+            "{refused:?}"
+        );
+        for table in ["TimeParents", "DateTimeChildren"] {
+            assert!(
+                pool.fetch_rows(&format!("SELECT id FROM {table}"), &[])
+                    .await?
+                    .is_empty(),
+                "expected {table} to stay empty"
+            );
+        }
+        server.cleanup()?;
+        Ok(())
+    }
 }
 
 mod lower_scale_child {

@@ -50,7 +50,8 @@ SQL Server rounds `DATETIME` to 1/300-second (about 3.33 ms) ticks and
 rounding and return `INVALID_INPUT` with the field name before mutation
 hooks run. A value that rounds past midnight on the last supported date
 is refused. In nested creates, child policies see the stored parent key
-and the transaction rolls back if the child column cannot preserve it.
+before the write transaction begins, and the request is refused before
+writing if the child column cannot preserve it.
 
 Declared text columns store the original input spelling even on pools
 with `typed_temporal_parameters(true)`. That option still controls

@@ -91,7 +91,6 @@ pub(in crate::operations) fn create(
     let nested_assertions = nested_parent.map(Parent::assertions);
     let nested_extract = nested_parent.map(Parent::extract);
     let prepare_children = nested_parent.map(|parent| parent.prepare(input_arg_name));
-    let prepare_children_after_readback = nested_parent.map(Parent::prepare_after_readback);
     let write_children = nested_parent.map(Parent::write);
     let nested_child_only = (nested_child.is_some() && nested_parent.is_none()).then(|| {
         quote! {
@@ -224,7 +223,6 @@ pub(in crate::operations) fn create(
             }
             let __gom_write_result = async {
                 #write_parent
-                #prepare_children_after_readback
                 #write_children
                 ::std::result::Result::<_, ::graphql_orm::async_graphql::Error>::Ok(entity)
             }.await;

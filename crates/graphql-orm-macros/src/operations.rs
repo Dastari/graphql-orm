@@ -3630,7 +3630,6 @@ fn generate_graphql_operations_unfiltered(
     let mut update_input_checks = Vec::new();
     let mut upsert_unsigned_checks = Vec::new();
     let mut create_temporal_checks = Vec::new();
-    let mut nested_temporal_checks = Vec::new();
     let mut upsert_temporal_checks = Vec::new();
     let mut repository_create_temporal_checks = Vec::new();
     let mut repository_update_field_checks: Vec<proc_macro2::TokenStream> = Vec::new();
@@ -3764,9 +3763,6 @@ fn generate_graphql_operations_unfiltered(
                 };
                 if graphql_include_in_create {
                     create_temporal_checks.push(check.clone());
-                    if !nested_create.keys.iter().any(|key| key.name == *field_name) {
-                        nested_temporal_checks.push(check.clone());
-                    }
                     upsert_temporal_checks.push(check.clone());
                 } else if upsert_bound_keys
                     .iter()
@@ -6978,10 +6974,10 @@ fn generate_graphql_operations_unfiltered(
             generates_public_create: mutations_disabled.is_none() && generates_public_create,
             nested_parent: nested_parent.as_ref(),
             nested_child: (!nested_create.keys.is_empty()).then_some(nested_create::Child {
+                backend,
                 keys: &nested_create.keys,
                 columns: &nested_create.child_columns,
                 context_bindings: &nested_context_bindings,
-                client_temporal_checks: &nested_temporal_checks,
                 supplied_pk: (!auto_generated_pk
                     && (!first_primary_key.meta.skip_input || first_primary_key.meta.input_only))
                     .then_some(&pk_field),
