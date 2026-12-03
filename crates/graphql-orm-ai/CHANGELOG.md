@@ -29,7 +29,11 @@ supersedes: []
   LF) and Unicode format characters (General Category `Cf`, including
   bidirectional controls and zero-width format characters) in
   `AiLocalHarnessRegistration` executable paths, working directories, fixed
-  arguments, and executable versions at configuration time.
+  arguments, and executable versions at configuration time, and refuse
+  executable paths and working directories that are not valid UTF-8.
+- **Changed:** Anthropic `dispatch()` reports a request refused by
+  `prepare_dispatch` validation as `RejectedBeforeDispatch` rather than
+  `FailedAfterPossibleDispatch`, matching OpenAI and Chat Completions.
   [Migration](MIGRATION.md#01800-to-01810-disclosure-provider-and-harness-hardening)
 
 ## Unreleased - 0.179.0

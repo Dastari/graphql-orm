@@ -14,9 +14,10 @@ supersedes: []
 
 **Action needed** if a host supplies altered `AiDisclosureSchema` instances,
 resolves empty or whitespace-only provider credentials, dispatches resolved
-entity references over HTTP after more than 60 seconds, or passes control or
+entity references over HTTP after more than 60 seconds, passes control or
 Unicode format characters in `AiLocalHarnessRegistration` paths, fixed
-arguments, or executable versions.
+arguments, or executable versions, passes non-UTF-8 harness paths, or matches
+on the Anthropic dispatch outcome for invalid requests.
 
 - **Disclosure schema validation:** `AiToolCatalog` registration and execution
   now call `AiDisclosureSchema::validate()` (recomputing the canonical SHA-256
@@ -42,7 +43,12 @@ arguments, or executable versions.
   any Unicode format character (General Category `Cf`, including bidirectional
   controls and zero-width format characters) in `executable`,
   `working_directory`, fixed arguments, and `executable_version` with
-  `ProviderError::InvalidConfiguration`.
+  `ProviderError::InvalidConfiguration`. `executable` and `working_directory`
+  must also be valid UTF-8.
+- **Anthropic dispatch outcome:** an invalid request or credential is refused
+  in `prepare_dispatch`, so `dispatch()` reports `RejectedBeforeDispatch`
+  instead of `FailedAfterPossibleDispatch`, as OpenAI and Chat Completions
+  already do.
 
 No schema or data migration is needed.
 
