@@ -13,6 +13,7 @@ mod application_surface {
         GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug,
     )]
     #[graphql_entity(
+        backend = "sqlite",
         table = "generated_operation_test_records",
         plural = "GeneratedOperationTestRecords"
     )]
@@ -25,6 +26,8 @@ mod application_surface {
     }
 
     schema_roots! {
+        backend: "sqlite",
+        schema_policy: "managed",
         entities: [GeneratedOperationTestRecord],
     }
 }
@@ -36,6 +39,7 @@ mod hidden_mutation_surface {
         GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug,
     )]
     #[graphql_entity(
+        backend = "sqlite",
         table = "hidden_generated_operation_test_records",
         plural = "HiddenGeneratedOperationTestRecords"
     )]
@@ -47,6 +51,8 @@ mod hidden_mutation_surface {
     }
 
     schema_roots! {
+        backend: "sqlite",
+        schema_policy: "managed",
         generated_mutations: "none",
         entities: [HiddenGeneratedOperationTestRecord],
     }

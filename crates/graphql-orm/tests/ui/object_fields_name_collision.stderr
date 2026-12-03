@@ -9,3 +9,11 @@ error: handwritten field `RecordVersion` collides with the generated field `Reco
    |
 40 |     async fn handwritten_version(&self) -> Result<i64> {
    |              ^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `graphql_orm::async_graphql::Result`
+ --> tests/ui/object_fields_name_collision.rs:3:5
+  |
+3 | use graphql_orm::async_graphql::Result;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default

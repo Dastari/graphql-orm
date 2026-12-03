@@ -78,6 +78,7 @@ mod template {
         Debug,
     )]
     #[graphql_entity(
+        backend = "sqlite",
         table = "zqxwides",
         plural = "Zqxwides",
         default_sort = "id ASC",
@@ -266,6 +267,7 @@ mod template {
         Debug,
     )]
     #[graphql_entity(
+        backend = "sqlite",
         table = "zqxwide_parts_a",
         plural = "ZqxwidePartAs",
         default_sort = "id ASC",
@@ -308,6 +310,7 @@ mod template {
         Debug,
     )]
     #[graphql_entity(
+        backend = "sqlite",
         table = "zqxwide_parts_b",
         plural = "ZqxwidePartBs",
         default_sort = "id ASC",
@@ -350,6 +353,7 @@ mod template {
         Debug,
     )]
     #[graphql_entity(
+        backend = "sqlite",
         table = "zqxwide_parts_c",
         plural = "ZqxwidePartCs",
         default_sort = "id ASC",
@@ -392,6 +396,7 @@ mod template {
         Debug,
     )]
     #[graphql_entity(
+        backend = "sqlite",
         table = "zqxwide_parts_d",
         plural = "ZqxwidePartDs",
         default_sort = "id ASC",
@@ -434,6 +439,7 @@ mod template {
         Debug,
     )]
     #[graphql_entity(
+        backend = "sqlite",
         table = "zqxwide_parts_e",
         plural = "ZqxwidePartEs",
         default_sort = "id ASC",
@@ -466,6 +472,8 @@ mod template {
     }
 
     schema_roots! {
+        backend: "sqlite",
+        schema_policy: "managed",
         entities: [Zqxwide, ZqxwidePartA, ZqxwidePartB, ZqxwidePartC, ZqxwidePartD, ZqxwidePartE],
     }
 }

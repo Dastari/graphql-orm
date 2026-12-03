@@ -311,6 +311,8 @@ pub use async_graphql;
 pub use futures;
 pub use graphql_orm_macros::*;
 pub use rust_decimal;
+#[doc(hidden)]
+pub use serde;
 pub use serde_json;
 pub use sqlx;
 #[cfg(feature = "mssql")]
@@ -527,7 +529,7 @@ pub mod generated_api_absence_probes {}
 /// ```
 /// use graphql_orm::prelude::*;
 ///
-/// #[derive(GraphQLEntity, GraphQLOperations, Clone, Debug)]
+/// #[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize)]
 /// #[graphql_entity(backend = "mssql", table = "dbo.LegacyJobs", plural = "Jobs")]
 /// struct LegacyJob {
 ///     #[primary_key]
@@ -547,7 +549,7 @@ pub mod generated_api_absence_probes {}
 /// ```compile_fail
 /// use graphql_orm::prelude::*;
 ///
-/// #[derive(GraphQLEntity, GraphQLOperations, Clone, Debug)]
+/// #[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize)]
 /// #[graphql_entity(backend = "mssql", table = "dbo.LegacyJobs", plural = "Jobs")]
 /// struct LegacyJob {
 ///     #[primary_key]

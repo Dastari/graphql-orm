@@ -9,8 +9,7 @@
 use graphql_orm::prelude::*;
 
 #[cfg(feature = "postgres")]
-#[path = "support/owned_postgres.rs"]
-mod owned_postgres;
+use super::owned_postgres;
 
 #[derive(GraphQLSchemaEntity, Clone, Debug)]
 #[graphql_entity(table = "legacy_history_items", plural = "LegacyHistoryItems")]

@@ -78,6 +78,7 @@ fn expand(tokens: TokenStream) -> syn::Result<TokenStream> {
             }
             field_name = Some(value);
         }
+        // Wrapper expansion has already matched syn::Fields::Named.
         let field_ident = field.ident.clone().expect("named field");
         let field_name = field_name.unwrap_or_else(|| {
             let rust_name = syn::ext::IdentExt::unraw(&field_ident).to_string();

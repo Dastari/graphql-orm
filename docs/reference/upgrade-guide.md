@@ -68,6 +68,15 @@ changelog to decide.
 
 ### Unreleased
 
+- **Action needed** (ORM/macros 0.261.0, AI 0.182.0, tool profiles 0.45.0, #1004).
+  Refresh subgraph SDL pins, configure predicate projection with target
+  authorization and provider egress limits, and drain or re-register
+  affected durable Changed waits. [Migration](../../MIGRATION.md#refresh-changed-subscription-schema-pins-1004)
+
+- **Action needed** (AI 0.182.0 and tool profiles 0.45.0, #551). Convert
+  scalar, relationship and aggregate fields when constructing capability
+  entries and use copy-on-write for edits. [Migration](../../MIGRATION.md#share-ai-capability-entry-metadata-551)
+
 - **No action** (AI 0.181.0, #934). Broker metadata and failure replies fit
   both output limits. Operations browse supports single-root describe. [Migration](../../crates/graphql-orm-ai/MIGRATION.md#pin-a-reviewed-ai-query-resolver-export-934)
 
@@ -117,13 +126,58 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): `graphql-orm` 0.259.0; `graphql-orm-macros` 0.259.0; `graphql-orm-operation-catalog` 0.19.0; `graphql-orm-storage` 0.21.0; `graphql-orm-backup` 0.33.0; `graphql-orm-ai-tool-profiles` 0.33.0; `graphql-orm-ai` 0.177.0; `graphql-orm-router-protocol` 0.4.0; `graphql-orm-router` 0.23.0.
+Versions on main (bold where they differ from the latest release): `graphql-orm` 0.261.0; `graphql-orm-macros` 0.261.0; `graphql-orm-operation-catalog` 0.19.0; `graphql-orm-storage` 0.21.0; `graphql-orm-backup` 0.34.0; `graphql-orm-ai-tool-profiles` 0.33.0; `graphql-orm-ai` 0.179.0; `graphql-orm-router-protocol` 0.4.0; `graphql-orm-router` 0.23.0.
+
+### workspace-2026.12.03.1
+
+Commit `949547ca296b` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.03.1)
+
+Packages (changed in bold): **`graphql-orm` 0.261.0**; **`graphql-orm-macros` 0.261.0**; `graphql-orm-operation-catalog` 0.19.0; `graphql-orm-storage` 0.21.0; **`graphql-orm-backup` 0.34.0**; `graphql-orm-ai-tool-profiles` 0.33.0; **`graphql-orm-ai` 0.179.0**; `graphql-orm-router-protocol` 0.4.0; `graphql-orm-router` 0.23.0.
+
+- **No action** — ORM/macros 0.261.0 documents the runtime database and backend
+  APIs and requires documentation for exported macros. Backup 0.34.0 requires
+  documentation for its public API, including the optional ORM adapters (#545).
+  [ORM migration](../../MIGRATION.md#02610-public-api-documentation) ·
+  [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0330-to-0340-public-api-documentation-lint)
+
+- **No action** — ORM/macros 0.261.0 groups migration apply and history
+  tests and SQL Server federation tests (#771), and synchronizes selected
+  integration tests on observable events (#545).
+  [Migration](../../MIGRATION.md#02610-integration-test-harnesses)
+
+- **No action** — ORM/macros 0.261.0 qualifies generated standard-library and
+  Serde paths (#542).
+  [Migration](../../MIGRATION.md#02610-generated-code-hygiene)
+- **No action** — ORM/macros 0.261.0 points declaration diagnostics at
+  offending literals (#542).
+  [Migration](../../MIGRATION.md#02610-generated-code-hygiene)
+- **No action** — ORM/macros 0.261.0 returns a sanitized `INTERNAL_ERROR`
+  when a generated resolver's database registration is missing (#542).
+  [Migration](../../MIGRATION.md#02610-generated-code-hygiene)
+
+- **No action** — AI 0.179.0 lists the provider activity exports explicitly
+  and moves four public API tests into the integration suite (#506).
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01780-to-01790-provider-activity-exports)
+
+- **No action** — ORM/macros 0.260.0 groups the SQLite generated root
+  description, error sanitization and field visibility tests into one
+  harness (#771).
+  [Testing guide](../development/testing.md#orm-integration-test-harnesses)
+
+- **No action** — AI 0.178.0 gives test and benchmark fixtures explicit
+  backends for builds with SQLite AI persistence and SQL Server ORM support
+  (#545).
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01770-to-01780-mixed-backend-test-fixtures)
 
 ### workspace-2026.12.01.1
 
 Commit `c06cf0873c93` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.01.1)
 
 Packages (changed in bold): **`graphql-orm` 0.259.0**; **`graphql-orm-macros` 0.259.0**; `graphql-orm-operation-catalog` 0.19.0; `graphql-orm-storage` 0.21.0; `graphql-orm-backup` 0.33.0; `graphql-orm-ai-tool-profiles` 0.33.0; **`graphql-orm-ai` 0.177.0**; `graphql-orm-router-protocol` 0.4.0; `graphql-orm-router` 0.23.0.
+
+- **No action** — ORM/macros 0.260.0 groups SQLite generated root tests
+  into one harness (#771).
+  [Migration](../../MIGRATION.md#02600-sqlite-generated-root-tests)
 
 - **No action** — ORM/macros 0.259.0 adds opt-in SQLite text-primary-key
   tightening for owned migrations (#1000).

@@ -10,6 +10,14 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.261.0 qualifies generated standard-library and Serde paths,
+improves declaration diagnostics, and requires Rustdoc for exported macros.
+It aligns with ORM 0.261.0.
+[Migration](../../MIGRATION.md#02610-generated-code-hygiene)
+
+Version 0.260.0 aligns with
+[ORM 0.260.0](../../MIGRATION.md#02600-sqlite-generated-root-tests).
+
 Version 0.259.0 aligns with
 [ORM 0.259.0](../../MIGRATION.md#02590-opt-in-sqlite-text-primary-key-tightening).
 
@@ -136,6 +144,10 @@ declared SQL Server BIN2 Unicode key columns (#867).
 Version 0.222.0 adds the `upsert_bound_key`, `transient_input` and
 `upsert_acknowledge` entity options.
 See [principal-bound upserts](../../docs/reference/graphql-orm/runtime-and-writes.md#principal-bound-upserts).
+
+Version 0.261.0 emits `@changedWhere` in the finished SDL for generated Changed
+roots with opted-in scalar predicates. See
+[Changed filter metadata](../../MIGRATION.md#refresh-changed-subscription-schema-pins-1004).
 
 Version 0.221.0 adds `changed_replay = true` for generated Changed streams
 with `changed_started = true`. Clients can resume from an opaque cursor
@@ -1052,6 +1064,9 @@ consumer crate because generated code refers to `::graphql_orm`. The macros do
 not connect to a database, run migrations, host GraphQL, or authorize requests.
 
 ## Public macros
+
+The proc-macro library requires Rustdoc for exported macros. Its Rust API
+reference covers expansion behavior and the attributes each macro accepts.
 
 | Item | Purpose |
 | --- | --- |

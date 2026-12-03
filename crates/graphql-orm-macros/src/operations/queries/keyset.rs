@@ -99,6 +99,7 @@ pub(in crate::operations) fn keyset(
         let mut temporal_columns = Vec::new();
         for field in fields {
             let meta = parse_field_metadata(field)?;
+            // The operations derive passes only syn::Fields::Named.
             let ident = field.ident.as_ref().expect("named field");
             let is_primary_key = primary_key_fields
                 .iter()
@@ -151,7 +152,7 @@ pub(in crate::operations) fn keyset(
             // generated order-input fields.
             if meta.sortable && meta.order {
                 let variant = crate::entity::order_field_variant(
-                    &crate::entity::rust_ident_from_graphql_name(&graphql_name, ident.span()),
+                    &crate::entity::rust_ident_from_graphql_name(&graphql_name, ident.span())?,
                 );
                 runtime_ordered_arms.push(quote! {
                     #keyset_order_field::#variant => {
@@ -174,6 +175,7 @@ pub(in crate::operations) fn keyset(
             let source = fields
                 .iter()
                 .find(|candidate| candidate.ident.as_ref() == Some(field))
+                // parse_keyset_order resolves every term against supported_fields.
                 .expect("keyset field was resolved during parsing");
             let meta = parse_field_metadata(source)?;
             let api_name = graphql_field_name(

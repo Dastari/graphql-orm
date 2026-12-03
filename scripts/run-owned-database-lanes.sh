@@ -67,7 +67,7 @@ run_sqlite() {
   cargo test -p graphql-orm --locked --no-default-features --features sqlite,runtime-graphql \
     --lib --test runtime_graphql --test runtime_strings --test sqlite_runtime_queries \
     --test runtime_mutations --test runtime_migrations --test runtime_schema_ir --test runtime_migration_memory \
-    --test migration_planner --test migration_apply --test migration_safety --test legacy_migration_history \
+    --test migration_planner --test migration_apply_contracts --test migration_safety \
     --test runtime_format_contracts \
     --test runtime_graphql_formats \
     --test runtime_search_graphql --test runtime_search_writes --test runtime_search_ir --test runtime_search_long_tables \
@@ -131,7 +131,7 @@ run_postgres() {
   cargo test -p graphql-orm --locked --no-default-features --features postgres --test read_predicate --test read_predicate_closure --test read_predicate_closure_parity --test read_predicate_budget_shapes --test visible_row_pages --test like_escape_matrix --test loader_chunks_postgres --test query_loader_batch --test order_aggregate_visibility --test authorized_page_context_binding --test page_limit_contract --test bulk_write_filter_authority --test client_error_contract --test client_facing_metadata -- --include-ignored --test-threads=1
   cargo test -p graphql-orm --locked --no-default-features --features postgres,runtime-graphql \
     --lib --test runtime_graphql --test runtime_mutations --test runtime_migrations --test runtime_schema_ir --test runtime_migration_memory \
-    --test migration_planner --test migration_apply --test migration_safety --test legacy_migration_history \
+    --test migration_planner --test migration_apply_contracts --test migration_safety \
     --test runtime_format_contracts \
     --test runtime_graphql_formats \
     --test runtime_search_graphql --test runtime_search_writes --test runtime_search_ir --test runtime_search_long_tables \

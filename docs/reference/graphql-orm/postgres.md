@@ -450,6 +450,21 @@ the non-leakproof full-text operator `@@` behind the document policy. With
 broad visibility, searches can still scan the document table even when the
 term matches few rows. Tables without document RLS can still use GIN.
 
+The ORM does not work around this limit. Two approaches are common:
+
+- **Marking `ts_match_vq` as `LEAKPROOF`** lets PostgreSQL push `@@` below
+  the policy and use GIN again. It needs a superuser and changes the
+  function for every role in the database. PostgreSQL's leakproof rules
+  don't qualify full-text operators, so the ORM never does this and
+  doesn't recommend it.
+- **A host-owned `SECURITY DEFINER` search function** runs the GIN match
+  and the visibility check together and returns only keys and scores. A
+  host that needs index-bounded selective search on large RLS tables can
+  build one outside the ORM. It needs a non-superuser owner, forced RLS
+  on the base table, a pinned `search_path`, and policies that resolve
+  the caller correctly inside the function. It is security-sensitive, so
+  review it like any other privileged code.
+
 In an owned PostgreSQL 17 benchmark with 200,000 documents across ten
 tenants, both RLS policies were active. These are median execution times for
 four runs per query, with a 20-row page and a separate total-count query.

@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use agql_auth::{Clock, CurrentPrincipalResolver, PrincipalReference, ResolvedPrincipal};
 use async_trait::async_trait;
 use futures::StreamExt;
+use graphql_orm_ai_tool_profiles::AI_FIXED_BROKER_MAXIMUM_ARGUMENT_LEAVES;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -571,7 +572,7 @@ fn fixed_broker_definitions() -> Vec<ModelToolDefinition> {
                     "description": "Operation of an entity capability, from its describe result. Omit for a capability with one operation."
                 },
                 "arguments": {
-                    "type": "array", "maxItems": 64,
+                    "type": "array", "maxItems": AI_FIXED_BROKER_MAXIMUM_ARGUMENT_LEAVES,
                     "description": "Optional root arguments of the signature: one name/value entry per supplied scalar leaf, named by its dotted public path, for example where.status.eq.",
                     "items": {
                         "type": "object",
@@ -602,7 +603,7 @@ fn fixed_broker_definitions() -> Vec<ModelToolDefinition> {
                         "properties": {
                             "path": {"type": "string", "minLength": 1, "maxLength": 512},
                             "arguments": {
-                                "type": "array", "maxItems": 64,
+                                "type": "array", "maxItems": AI_FIXED_BROKER_MAXIMUM_ARGUMENT_LEAVES,
                                 "items": {
                                     "type": "object",
                                     "properties": {
@@ -2419,6 +2420,7 @@ pub struct AiCapabilityBrokerSession {
     /// read-only plan holds, never inherits another plan's rules.
     mutation_rules: Option<Arc<crate::AiResolvedRuleSet>>,
     brokered_subscriptions: bool,
+    changed_where_ceiling: DataClassification,
 }
 
 impl AiCapabilityBrokerSession {
@@ -2438,6 +2440,7 @@ impl AiCapabilityBrokerSession {
             brokered_mutations: false,
             mutation_rules: None,
             brokered_subscriptions: false,
+            changed_where_ceiling: DataClassification::Public,
         })
     }
 
@@ -2650,6 +2653,20 @@ impl AiCapabilityBrokerSession {
     pub fn with_brokered_subscriptions(mut self) -> Self {
         self.brokered_subscriptions = true;
         self
+    }
+
+    /// Sets the maximum classification of a Changed predicate the provider
+    /// may use in this broker turn. Defaults to Public. Hosts must bind a
+    /// ceiling no higher than the destination's current egress policy.
+    /// Exact result egress authorization still applies to every outcome.
+    #[must_use]
+    pub fn with_changed_where_ceiling(mut self, ceiling: DataClassification) -> Self {
+        self.changed_where_ceiling = ceiling;
+        self
+    }
+
+    pub(crate) fn changed_where_ceiling(&self) -> DataClassification {
+        self.changed_where_ceiling
     }
 
     /// Whether this session lets its fixed broker reach generated
@@ -3294,7 +3311,9 @@ fn insert_broker_argument(
         || segments.iter().any(|segment| {
             segment.is_empty()
                 || (!valid_graphql_name(segment)
-                    && segment.parse::<usize>().map_or(true, |index| index >= 64))
+                    && segment.parse::<usize>().map_or(true, |index| {
+                        index >= AI_FIXED_BROKER_MAXIMUM_ARGUMENT_LEAVES
+                    }))
         })
     {
         return Err(malformed_broker_arguments());
@@ -3336,7 +3355,7 @@ fn insert_broker_argument_segments(
             let index = segment
                 .parse::<usize>()
                 .ok()
-                .filter(|index| *index < 64)
+                .filter(|index| *index < AI_FIXED_BROKER_MAXIMUM_ARGUMENT_LEAVES)
                 .ok_or_else(malformed_broker_arguments)?;
             if array.len() <= index {
                 array.resize(index + 1, serde_json::Value::Null);
@@ -5334,7 +5353,7 @@ impl AiCapabilityDiscoveryBroker {
         {
             return Err(malformed_broker_arguments());
         }
-        if parsed.arguments.len() > 64
+        if parsed.arguments.len() > AI_FIXED_BROKER_MAXIMUM_ARGUMENT_LEAVES
             || parsed.selections.len() > 256
             || parsed
                 .selections
@@ -5366,7 +5385,7 @@ impl AiCapabilityDiscoveryBroker {
         let mut relationship_arguments = serde_json::Map::new();
         for relationship in parsed.relationship_arguments {
             if !valid_broker_selection_path(&relationship.path)
-                || relationship.arguments.len() > 64
+                || relationship.arguments.len() > AI_FIXED_BROKER_MAXIMUM_ARGUMENT_LEAVES
                 || relationship_arguments.contains_key(&relationship.path)
             {
                 return Err(malformed_broker_arguments());
@@ -8761,6 +8780,7 @@ mod tests {
             brokered_mutations: false,
             mutation_rules: None,
             brokered_subscriptions: false,
+            changed_where_ceiling: session.changed_where_ceiling,
         };
         assert!(matches!(
             broker
@@ -9241,6 +9261,7 @@ mod tests {
             brokered_mutations: true,
             mutation_rules: Some(Arc::new(mutation_rules(Some(BTreeSet::new())))),
             brokered_subscriptions: false,
+            changed_where_ceiling: session.changed_where_ceiling,
         };
         // An unbound clone sharing this run's broker state still describes
         // no mutation.
@@ -10925,6 +10946,27 @@ mod tests {
             matches: &[AiCapabilityRankedMatch<'_>],
             _run: &AiCapabilityRunBinding,
         ) -> Result<Vec<AiCapabilityDiscoveryDecision>, AiError> {
+            for candidate in matches {
+                let root = candidate.entry();
+                if root.kind == AiCapabilityKind::GeneratedQuery {
+                    let entity = candidate
+                        .index()
+                        .entries()
+                        .find(|entry| {
+                            entry
+                                .operations
+                                .iter()
+                                .any(|operation| operation.capability_id == root.id)
+                        })
+                        .expect("grouped entity");
+                    assert!(Arc::ptr_eq(&root.scalar_fields, &entity.scalar_fields));
+                    assert!(Arc::ptr_eq(&root.relationships, &entity.relationships));
+                    assert!(Arc::ptr_eq(
+                        &root.aggregate_features,
+                        &entity.aggregate_features
+                    ));
+                }
+            }
             let mut batches = self.batches.lock().expect("batches");
             batches.push(matches.iter().map(|item| item.entry().id.clone()).collect());
             let mut decisions = matches

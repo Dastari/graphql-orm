@@ -5443,6 +5443,7 @@ impl BrokerMetadataRequest<'_> {
                                 self.catalog,
                                 operation,
                                 self.session.uses_inline_describe_schema(),
+                                self.session.changed_where_ceiling(),
                             )?;
                             let mut summary = signature.summary();
                             if let Some(object) = summary.as_object_mut() {
@@ -5515,8 +5516,12 @@ impl BrokerMetadataRequest<'_> {
                     arguments,
                     maximum_bytes,
                     |request| {
-                        let (signature, _) =
-                            operation_signature(self.catalog, request.operation(), false)?;
+                        let (signature, _) = operation_signature(
+                            self.catalog,
+                            request.operation(),
+                            false,
+                            self.session.changed_where_ceiling(),
+                        )?;
                         let page = request.render(&signature)?;
                         BrokerCallOutput::metadata(page, broker_disclosure_fingerprint(operation))
                     },
@@ -5536,6 +5541,7 @@ fn operation_signature(
     catalog: &crate::AiToolCatalog,
     operation: &crate::AiCapabilityDescribedOperation,
     inline_schema: bool,
+    changed_where_ceiling: DataClassification,
 ) -> Result<(crate::AiCapabilitySignature, Option<serde_json::Value>), AiError> {
     if operation.capability_kind() == crate::AiCapabilityKind::ReviewedStatic {
         let descriptor = brokered_static_descriptor(
@@ -5554,15 +5560,14 @@ fn operation_signature(
         return Ok((signature, inline_schema.then_some(schema)));
     }
     if operation.capability_kind() == crate::AiCapabilityKind::GeneratedSubscription {
-        let definition = catalog.subscription_capability_model_definition(
-            operation.capability_id(),
-            crate::capability_provider_alias(operation.capability_id()),
-        )?;
-        if definition.fingerprint != operation.capability_fingerprint() {
+        let capability = catalog
+            .subscription_capability(operation.capability_id())
+            .ok_or(AiError::Forbidden)?;
+        if capability.fingerprint() != operation.capability_fingerprint() {
             return Err(AiError::Forbidden);
         }
-        let signature = catalog.subscription_capability_signature(operation.capability_id())?;
-        return Ok((signature, inline_schema.then_some(definition.parameters)));
+        let (signature, schema) = capability.broker_projection(changed_where_ceiling)?;
+        return Ok((signature, inline_schema.then_some(schema)));
     }
     let mutation = operation.capability_kind() == crate::AiCapabilityKind::GeneratedMutation;
     let definition = if mutation {

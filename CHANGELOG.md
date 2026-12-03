@@ -14,7 +14,17 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
-## Unreleased - ORM/macros 0.260.0 (breaking release)
+## Unreleased - ORM/macros 0.261.0 (breaking release)
+
+- **Breaking (#1004).** ORM/macros 0.261.0 emit `@changedWhere` on generated
+  Changed roots with opted-in scalar predicates, changing schema fingerprints.
+  Decimal Changed operands accept redundant fractional zeros within the
+  input byte bound, including at the SQL Server MONEY endpoints.
+  Operation catalogue 0.21.0 documents export from the owning subgraph.
+  [Migration](MIGRATION.md#refresh-changed-subscription-schema-pins-1004)
+
+- Integrate the grouped SQLite generated-root test harness into the breaking
+  release branch. [Migration](MIGRATION.md#02600-sqlite-generated-root-tests)
 
 - **Breaking (#768).** Chrono host integrations require the `chrono` feature.
   `TemporalKind` is payload-free, and calendar predicates take the ORM's
@@ -55,6 +65,28 @@ for historical context.
   with a literal dot must be explicitly delimited as a single identifier.
   Generated DDL, reads, writes and row decoding use that column. Conditional
   indexes on literal dotted predicate columns round-trip on SQLite and PostgreSQL.
+
+## Unreleased - ORM/macros 0.261.0
+
+- **No action** (refs #545). Document the runtime database handle, builder,
+  backend traits, and public modules. Require public API documentation in the
+  completed modules and in the procedural macro library.
+  [Migration](MIGRATION.md#02610-public-api-documentation)
+
+- **No action** (refs #771 and #545). Group migration application and
+  history tests and SQL Server federation tests. Synchronize selected
+  integration tests on observable events.
+
+- **No action** (refs #542). Generated code qualifies standard-library and
+  Serde paths, reports several declaration errors at the offending literal,
+  and returns a sanitized `INTERNAL_ERROR` when a resolver needs a missing
+  database registration. [Migration](MIGRATION.md#02610-generated-code-hygiene)
+
+## Unreleased - ORM/macros 0.260.0
+
+- **No action** (refs #771). Group SQLite tests for generated root descriptions,
+  error sanitization, and field visibility in the `sqlite_generated_root_contracts`
+  harness. [Testing guide](docs/development/testing.md#orm-integration-test-harnesses)
 
 ## Unreleased - ORM/macros 0.259.0
 

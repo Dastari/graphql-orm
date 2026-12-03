@@ -116,6 +116,7 @@ NON_IMAGE_TEST_LITERALS = {'crates/graphql-orm-ai/src/provider_calls/tests/stati
                                                       'beta:r1',
                                                       'tenant-alpha:revision-1'],
  'crates/graphql-orm/tests/contract_gaps.rs': ['create:created-by-transform', 'create:repo-managed'],
+ 'crates/graphql-orm/tests/fixtures/federation-end-to-end/federation-e2e/tests/catalog_descriptor.rs': ['slug:String'],
  'crates/graphql-orm/tests/fixtures/repository-aggregate-consumer/examples/complete_events.rs': ['verified-tenant-a:public-revision-1'],
  'crates/graphql-orm/tests/fixtures/repository-aggregate-consumer/examples/policy_projections.rs': ['verified-tenant-alpha:public-revision-1'],
  'crates/graphql-orm/tests/generated_error_sanitization.rs': ['graphql-orm-public:INTERNAL_ERROR'],

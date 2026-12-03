@@ -1144,6 +1144,35 @@ still decides the entry at discover, browse, describe and execute.
   plan (`AiCapabilityExecution::is_subscription_wait`); it is never
   continued.
 
+For generated Changed roots, use `compile_with_options` with the owning
+subgraph's finished SDL and `orm_subscription_capability_options` derived
+from the exact target database and generated entity metadata. The catalogue
+offers typed predicates for opted-in, exportable scalar fields on public
+roots with unconditional Changed read access. A registered entity, row,
+or field policy callback closes predicate projection for the target because
+its decision may depend on resolver context. A declared entity read policy
+closes predicate projection for that entity.
+
+The fixed broker defaults to a Public predicate ceiling. To allow higher
+classifications, set `AiCapabilityBrokerSession::with_changed_where_ceiling`
+when building the broker turn, using a ceiling permitted by the current
+destination's egress policy. Describe omits predicates above the ceiling and
+wait registration refuses plans that supply them. Every outcome, including
+timeouts and event limits, carries at least the highest classification of
+the predicate and selected fields. Result delivery still requires exact
+egress authorization.
+
+Execute accepts dotted argument paths such as `where.status.eq` or
+`where.status.in.0`, using the casing in the signature.
+Set `AiGraphqlSubscriptionCapabilityLimits::changed_where_target_maximum_items`
+from the target database's `subscription_key_limit()` to offer inclusion
+lists. The compiler clamps the SDL ceiling to this limit and the compiler's
+list ceiling and the broker's argument-leaf budget. An unset or zero target
+limit offers equality only. The resolver still
+checks predicate admission and field authority. Older SDL and Apollo's
+composed supergraph SDL omit the local directive, so their broker
+descriptions omit `where`.
+
 Opt in only when the host loop routes a brokered subscription to the wait
 service. For a provider turn whose one call is
 `graphql.capabilities.execute` and

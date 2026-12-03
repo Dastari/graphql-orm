@@ -10,6 +10,11 @@ supersedes: []
 
 # `graphql-orm-operation-catalog`
 
+For typed Changed subscription filters, export the owning subgraph's
+finished SDL alongside its operation catalogue. Apollo composition removes
+the local `@changedWhere` directive from the composed supergraph SDL.
+Capability compilers using that composed SDL omit the `where` argument.
+
 Version 0.19.0 inherits the workspace lint baseline, including unsafe-code
 and public-documentation checks.
 

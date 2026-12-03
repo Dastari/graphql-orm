@@ -1,3 +1,5 @@
+#![deny(missing_docs)]
+
 //! Backup and restore orchestration primitives for `graphql-orm` applications.
 //!
 //! This crate coordinates database export/import adapters, stored object indexes,
