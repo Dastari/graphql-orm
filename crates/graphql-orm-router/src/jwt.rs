@@ -849,6 +849,14 @@ impl JwksAuthenticationProvider {
     }
 
     fn cached_decoding_key(&self, kid: &str) -> Result<Option<DecodingKey>, AuthenticationError> {
+        self.with_fresh_cache(|cache| cache.keys.get(kid).cloned())
+    }
+
+    /// Runs `read` on the loaded key set while it is younger than `cache_ttl`.
+    fn with_fresh_cache<T>(
+        &self,
+        read: impl FnOnce(&JwksCache) -> T,
+    ) -> Result<T, AuthenticationError> {
         let now = self.config.clock.now();
         let cache = self
             .cache
@@ -863,7 +871,7 @@ impl JwksAuthenticationProvider {
         if age >= self.config.cache_ttl {
             return Err(AuthenticationError::unavailable("JWKS cache is stale"));
         }
-        Ok(cache.keys.get(kid).cloned())
+        Ok(read(cache))
     }
 
     /// Starts one background JWKS refresh after a bearer names an unknown key
@@ -1109,8 +1117,12 @@ impl AuthenticationProvider for JwksAuthenticationProvider {
             .then(|| self.role_scope_generation.load(Ordering::Acquire))
     }
 
+    /// Reports `None` while the key set cannot verify credentials (not yet
+    /// loaded, or older than `cache_ttl` after failed refreshes), so open
+    /// connections re-check instead of outliving the stale key set.
     fn verification_generation(&self) -> Option<u64> {
-        Some(self.key_generation.load(Ordering::Acquire))
+        self.with_fresh_cache(|_| self.key_generation.load(Ordering::Acquire))
+            .ok()
     }
 
     fn refresh_interval(&self) -> Option<Duration> {

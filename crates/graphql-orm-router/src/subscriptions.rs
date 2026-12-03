@@ -445,15 +445,25 @@ impl ConnectionState {
             return AuthorityCheck::Unchanged;
         }
         let current_verification = provider.verification_generation();
+        // A tracked key set that no longer reports a generation (for example,
+        // a JWKS cache past its TTL after failed refreshes) cannot confirm
+        // the retained credential, so the socket is closed like a revocation.
+        let verification_lost =
+            authority.verification_generation.is_some() && current_verification.is_none();
         let principal = match provider.authenticate_bearer(&authority.bearer) {
             Ok(principal) => principal,
-            Err(error) if error.kind() == AuthenticationErrorKind::InvalidCredential => {
+            Err(error)
+                if verification_lost
+                    || error.kind() == AuthenticationErrorKind::InvalidCredential =>
+            {
                 return AuthorityCheck::InvalidCredential;
             }
             Err(_) => return AuthorityCheck::Unavailable,
         };
         let changed = principal.scopes() != authority.scopes.as_slice();
         let bearer = std::mem::take(&mut authority.bearer);
+        // Keep watching key rotations if the key set recovered mid-check.
+        let current_verification = current_verification.or(authority.verification_generation);
         match ConnectionAuthority::from_principal(&bearer, &principal, current_verification) {
             Some(renewed) => *authority = renewed,
             None => self.authority = None,

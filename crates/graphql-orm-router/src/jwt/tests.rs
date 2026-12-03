@@ -1688,7 +1688,8 @@ fn jwks_key_rotation_advances_verification_generation() {
     let fixture = JwksFixture::start(jwks("key-a"));
     let clock = Arc::new(TestClock::at(2_000));
     let provider = provider(&fixture, clock, LegacyScopeClaims::Reject);
-    assert_eq!(provider.verification_generation(), Some(0));
+    // No key set is loaded yet, so there is no generation to verify against.
+    assert_eq!(provider.verification_generation(), None);
     initialize(&provider).unwrap();
     assert_eq!(provider.verification_generation(), Some(1));
 
@@ -1711,4 +1712,36 @@ fn jwks_key_rotation_advances_verification_generation() {
             .kind(),
         AuthenticationErrorKind::InvalidCredential
     );
+}
+
+#[test]
+fn jwks_stale_cache_signals_verification_recheck() {
+    let fixture = JwksFixture::start(jwks("key-a"));
+    let clock = Arc::new(TestClock::at(2_000));
+    let provider = provider(&fixture, clock.clone(), LegacyScopeClaims::Reject);
+    initialize(&provider).unwrap();
+    assert_eq!(provider.verification_generation(), Some(1));
+
+    let credential = token("key-a", claims(3_000));
+    assert!(provider.authenticate_bearer(&credential).is_ok());
+
+    // Reaching cache_ttl without a successful refresh makes the key set
+    // stale: verification_generation signals a re-check and authentication fails
+    // closed as unavailable until a refresh succeeds.
+    clock.set(2_009);
+    assert_eq!(provider.verification_generation(), Some(1));
+    clock.set(2_010);
+    assert_eq!(provider.verification_generation(), None);
+    assert_eq!(
+        provider
+            .authenticate_bearer(&credential)
+            .unwrap_err()
+            .kind(),
+        AuthenticationErrorKind::Unavailable
+    );
+
+    // A successful refresh with the same key set restores the generation.
+    refresh(&provider).unwrap();
+    assert_eq!(provider.verification_generation(), Some(1));
+    assert!(provider.authenticate_bearer(&credential).is_ok());
 }

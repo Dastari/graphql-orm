@@ -532,6 +532,7 @@ struct TestAuthority {
     stale: bool,
     revoked: bool,
     key_revoked: bool,
+    key_stale: bool,
     generation: u64,
     key_generation: u64,
     scopes: Vec<String>,
@@ -553,6 +554,7 @@ impl TestAuthority {
             stale: false,
             revoked: false,
             key_revoked: false,
+            key_stale: false,
             generation: 1,
             key_generation: 1,
             scopes: vec![
@@ -581,6 +583,7 @@ impl TestAuthority {
                     authority.key_generation = value.parse().unwrap();
                 }
                 Some(("key_revoked", value)) => authority.key_revoked = value == "true",
+                Some(("key_stale", value)) => authority.key_stale = value == "true",
                 Some(("scopes", value)) => {
                     authority.scopes = value.split_whitespace().map(str::to_owned).collect();
                 }
@@ -623,7 +626,8 @@ impl AuthenticationProvider for TestAuthenticationProvider {
     }
 
     fn verification_generation(&self) -> Option<u64> {
-        Some(TestAuthority::read().key_generation)
+        let authority = TestAuthority::read();
+        (!authority.key_stale).then_some(authority.key_generation)
     }
 
     fn authenticate_bearer(
@@ -669,10 +673,16 @@ impl AuthenticationProvider for TestAuthenticationProvider {
             }
             return Ok(principal);
         }
-        if token == "product-events" && TestAuthority::read().key_revoked {
-            return Err(AuthenticationError::invalid_credential(
-                "signing key rotated out of JWKS",
-            ));
+        if token == "product-events" {
+            let authority = TestAuthority::read();
+            if authority.key_revoked {
+                return Err(AuthenticationError::invalid_credential(
+                    "signing key rotated out of JWKS",
+                ));
+            }
+            if authority.key_stale {
+                return Err(AuthenticationError::unavailable("JWKS cache is stale"));
+            }
         }
         let (subject, scopes) = match token {
             "product-p1" => ("test-subject", vec!["products.p1.read"]),
@@ -3828,6 +3838,20 @@ fn websocket_revoked_credential_closes_with_4401() {
     assert_eq!(
         direct_code, 4401,
         "direct-scope socket must close with 4401 on signing key revocation"
+    );
+
+    // A key set that can no longer verify (stale after failed refreshes)
+    // must not leave an open socket running on the old verification.
+    publish_authority(&control, "key_generation=2\n");
+    let mut stale = TestWebSocket::connect_at(router.address, "/api/graphql");
+    stale.connection_init_bearer("product-events");
+    stale.subscribe("stale-held", p1);
+    stale.wait_for_operation_message("stale-held", "next");
+    publish_authority(&control, "key_generation=2\nkey_stale=true\n");
+    let stale_code = stale.wait_for_close_before(Instant::now() + Duration::from_secs(3));
+    assert_eq!(
+        stale_code, 4401,
+        "direct-scope socket must close with 4401 when keys cannot be confirmed"
     );
     router.stop();
 }

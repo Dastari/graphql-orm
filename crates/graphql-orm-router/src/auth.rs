@@ -243,6 +243,10 @@ pub trait AuthenticationProvider: Send + Sync + fmt::Debug + 'static {
     /// bearer credentials when this generation changes so key rotations and
     /// removals take effect on open connections before token expiry. `None`,
     /// the default, means the provider does not report key-set generations.
+    /// A provider that reported a generation may return `None` while its key
+    /// set cannot verify credentials, such as a key cache past its freshness
+    /// limit; open connections that tracked a generation then close with
+    /// `4401` unless the retained credential still authenticates.
     fn verification_generation(&self) -> Option<u64> {
         None
     }
