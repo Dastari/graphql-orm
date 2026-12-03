@@ -1,3 +1,5 @@
+#![deny(missing_docs)]
+
 use crate::graphql::auth::AuthorizationMode;
 use crate::graphql::errors::{OrmErrorCode, OrmPublicError};
 use crate::graphql::orm::{
@@ -11,6 +13,7 @@ use std::marker::PhantomData;
 use std::sync::{Arc, RwLock};
 
 #[cfg(feature = "mssql")]
+/// SQL Server connection pools, transport policy, and query notifications.
 pub mod mssql;
 
 #[derive(Default)]
@@ -101,12 +104,6 @@ impl ConnectionOptions {
     }
 }
 
-/// Runtime database handle used by generated resolvers and repository helpers.
-///
-/// `Database` stores the backend pool plus optional runtime policies, hooks,
-/// change-journal state, and schema ownership policy. Cloning a `Database`
-/// clones the pool handle and shared runtime state; it does not open a new
-/// database connection by itself.
 /// Default maximum length of the `Keys` list a generated `<Entity>Changed`
 /// subscription accepts. See [`Database::subscription_key_limit`].
 pub const DEFAULT_SUBSCRIPTION_KEY_LIMIT: usize = 500;
@@ -122,7 +119,7 @@ pub fn request_database<'ctx, B: OrmBackend>(
     ctx: &async_graphql::Context<'ctx>,
 ) -> async_graphql::Result<&'ctx Database<B>> {
     ctx.data_opt::<Database<B>>().ok_or_else(|| {
-        async_graphql::Error::new(
+        crate::graphql::errors::graphql_internal_error(
             "graphql-orm Database runtime not registered; build the schema with schema_builder(database) or add Database to schema data",
         )
     })
@@ -147,6 +144,12 @@ impl HandleIdentity {
     }
 }
 
+/// Runtime database handle used by generated resolvers and repository helpers.
+///
+/// `Database` stores the backend pool plus optional runtime policies, hooks,
+/// change-journal state, and schema ownership policy. Cloning a `Database`
+/// clones the pool handle and shared runtime state; it does not open a new
+/// database connection by itself.
 pub struct Database<B: OrmBackend = DefaultBackend> {
     /// Assigned at construction and by `Clone`; never copied.
     identity: HandleIdentity,
@@ -318,6 +321,7 @@ impl<B: OrmBackend> Database<B> {
     }
 
     #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    /// Wrap an existing pool with a mutation hook.
     pub fn with_mutation_hook<H>(pool: B::Pool, hook: H) -> Self
     where
         B: WriteBackend,
@@ -360,6 +364,7 @@ impl<B: OrmBackend> Database<B> {
         }
     }
 
+    /// Wrap an existing pool with an entity access policy.
     pub fn with_entity_policy<H>(pool: B::Pool, policy: H) -> Self
     where
         H: crate::graphql::orm::EntityPolicy<B> + 'static,
@@ -400,6 +405,7 @@ impl<B: OrmBackend> Database<B> {
         }
     }
 
+    /// Wrap an existing pool with a field access policy.
     pub fn with_field_policy<H>(pool: B::Pool, policy: H) -> Self
     where
         H: crate::graphql::orm::FieldPolicy<B> + 'static,
@@ -440,6 +446,7 @@ impl<B: OrmBackend> Database<B> {
         }
     }
 
+    /// Wrap an existing pool with a row access policy.
     pub fn with_row_policy<H>(pool: B::Pool, policy: H) -> Self
     where
         H: crate::graphql::orm::RowPolicy<B> + 'static,
@@ -481,6 +488,7 @@ impl<B: OrmBackend> Database<B> {
     }
 
     #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    /// Wrap an existing pool with a pre-write input transform.
     pub fn with_write_input_transform<H>(pool: B::Pool, transform: H) -> Self
     where
         B: WriteBackend,
@@ -524,6 +532,7 @@ impl<B: OrmBackend> Database<B> {
     }
 
     #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    /// Wrap an existing pool with mutation hooks plus entity and field access policies.
     pub fn with_hooks<M, E, F>(
         pool: B::Pool,
         mutation_hook: M,
@@ -881,20 +890,24 @@ impl<B: OrmBackend> Database<B> {
         SchemaManager::new(self)
     }
 
+    /// Enable change journal recording on supported generated write paths.
     pub fn with_change_journal(mut self) -> Self {
         self.change_journal_enabled = true;
         self
     }
 
+    /// Set whether supported generated write paths record to the change journal.
     pub fn set_change_journal_enabled(&mut self, enabled: bool) {
         self.change_journal_enabled = enabled;
     }
 
+    /// Return whether change journal recording is enabled on this handle.
     pub fn change_journal_enabled(&self) -> bool {
         self.change_journal_enabled
     }
 
     #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    /// Install or replace the mutation hook on this handle.
     pub fn set_mutation_hook<H>(&mut self, hook: H)
     where
         B: WriteBackend,
@@ -905,6 +918,7 @@ impl<B: OrmBackend> Database<B> {
     }
 
     #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    /// Return the installed mutation hook, if any.
     pub fn mutation_hook(&self) -> Option<&Arc<dyn crate::graphql::orm::MutationHook<B>>>
     where
         B: WriteBackend,
@@ -914,6 +928,7 @@ impl<B: OrmBackend> Database<B> {
             .and_then(|hook| hook.downcast_ref::<Arc<dyn crate::graphql::orm::MutationHook<B>>>())
     }
 
+    /// Install or replace the entity access policy on this handle.
     pub fn set_entity_policy<H>(&mut self, policy: H)
     where
         H: crate::graphql::orm::EntityPolicy<B> + 'static,
@@ -921,10 +936,12 @@ impl<B: OrmBackend> Database<B> {
         self.entity_policy = Some(Arc::new(policy));
     }
 
+    /// Return the installed entity access policy, if any.
     pub fn entity_policy(&self) -> Option<&Arc<dyn crate::graphql::orm::EntityPolicy<B>>> {
         self.entity_policy.as_ref()
     }
 
+    /// Install or replace the field access policy on this handle.
     pub fn set_field_policy<H>(&mut self, policy: H)
     where
         H: crate::graphql::orm::FieldPolicy<B> + 'static,
@@ -932,10 +949,12 @@ impl<B: OrmBackend> Database<B> {
         self.field_policy = Some(Arc::new(policy));
     }
 
+    /// Return the installed field access policy, if any.
     pub fn field_policy(&self) -> Option<&Arc<dyn crate::graphql::orm::FieldPolicy<B>>> {
         self.field_policy.as_ref()
     }
 
+    /// Install or replace the row access policy on this handle.
     pub fn set_row_policy<H>(&mut self, policy: H)
     where
         H: crate::graphql::orm::RowPolicy<B> + 'static,
@@ -996,11 +1015,13 @@ impl<B: OrmBackend> Database<B> {
         )
     }
 
+    /// Return the installed row access policy, if any.
     pub fn row_policy(&self) -> Option<&Arc<dyn crate::graphql::orm::RowPolicy<B>>> {
         self.row_policy.as_ref()
     }
 
     #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    /// Install or replace the pre-write input transform on this handle.
     pub fn set_write_input_transform<H>(&mut self, transform: H)
     where
         B: WriteBackend,
@@ -1011,6 +1032,7 @@ impl<B: OrmBackend> Database<B> {
     }
 
     #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    /// Return the installed pre-write input transform, if any.
     pub fn write_input_transform(
         &self,
     ) -> Option<&Arc<dyn crate::graphql::orm::WriteInputTransform<B>>>
@@ -1023,6 +1045,7 @@ impl<B: OrmBackend> Database<B> {
     }
 
     #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    /// Install or replace the handler for errors after a mutation commits.
     pub fn set_post_commit_error_handler<H>(&mut self, handler: H)
     where
         B: WriteBackend,
@@ -1033,6 +1056,7 @@ impl<B: OrmBackend> Database<B> {
     }
 
     #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    /// Return the installed post-commit error handler, if any.
     pub fn post_commit_error_handler(
         &self,
     ) -> Option<&Arc<dyn crate::graphql::orm::PostCommitErrorHandler<B>>>
@@ -1044,6 +1068,9 @@ impl<B: OrmBackend> Database<B> {
         })
     }
 
+    /// Register or replace the broadcast sender for event type `T`.
+    ///
+    /// Replacing the channel retires the existing Changed replay stream for that type.
     pub fn register_event_sender<T>(&self, sender: tokio::sync::broadcast::Sender<T>)
     where
         T: Clone + Send + Sync + 'static,
@@ -1071,6 +1098,7 @@ impl<B: OrmBackend> Database<B> {
         senders.insert(TypeId::of::<T>(), Box::new(sender));
     }
 
+    /// Return the broadcast sender for event type `T`, creating it if absent.
     pub fn ensure_event_sender<T>(&self) -> tokio::sync::broadcast::Sender<T>
     where
         T: Clone + Send + Sync + 'static,
@@ -1096,6 +1124,7 @@ impl<B: OrmBackend> Database<B> {
         sender
     }
 
+    /// Return the registered broadcast sender for event type `T`, if any.
     pub fn event_sender<T>(&self) -> Option<tokio::sync::broadcast::Sender<T>>
     where
         T: Clone + Send + Sync + 'static,
@@ -1139,6 +1168,7 @@ impl<B: OrmBackend> Database<B> {
         (stream, sender)
     }
 
+    /// Broadcast an event, creating the channel for its type if needed.
     pub fn emit_event<T>(&self, event: T)
     where
         T: Clone + Send + Sync + 'static,
@@ -1148,6 +1178,7 @@ impl<B: OrmBackend> Database<B> {
     }
 
     #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    /// Send a post-commit action failure to the configured handler or trace it at error level.
     pub async fn report_post_commit_error(&self, error: String)
     where
         B: WriteBackend,
@@ -1164,6 +1195,11 @@ impl<B: OrmBackend> Database<B> {
         }
     }
 
+    /// Check entity access for the given operation and surface under this handle's authority.
+    ///
+    /// # Errors
+    ///
+    /// Returns a policy error or an authorization configuration error when a required provider is missing.
     pub async fn can_access_entity(
         &self,
         ctx: Option<&async_graphql::Context<'_>>,
@@ -1229,6 +1265,11 @@ impl<B: OrmBackend> Database<B> {
         .map_err(OrmPublicError::into_graphql_error)
     }
 
+    /// Require entity access for the given operation and surface under this handle's authority.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for denied access, policy failure, or a write attempted inside a read snapshot.
     pub async fn ensure_entity_access(
         &self,
         ctx: Option<&async_graphql::Context<'_>>,
@@ -1275,6 +1316,11 @@ impl<B: OrmBackend> Database<B> {
         }
     }
 
+    /// Check whether a GraphQL request may read a field on the optional record.
+    ///
+    /// # Errors
+    ///
+    /// Returns a policy error or an authorization configuration error when a required provider is missing.
     pub async fn can_read_field(
         &self,
         ctx: &async_graphql::Context<'_>,
@@ -1294,6 +1340,11 @@ impl<B: OrmBackend> Database<B> {
         .map_err(OrmPublicError::into_graphql_error)
     }
 
+    /// Check whether a GraphQL request may write a field with the optional input value.
+    ///
+    /// # Errors
+    ///
+    /// Returns a policy error or an authorization configuration error when a required provider is missing.
     pub async fn can_write_field(
         &self,
         ctx: &async_graphql::Context<'_>,
@@ -1354,6 +1405,11 @@ impl<B: OrmBackend> Database<B> {
         }
     }
 
+    /// Require permission to read a field in a GraphQL request.
+    ///
+    /// # Errors
+    ///
+    /// Returns a forbidden error on denial or propagates the field access check's error.
     pub async fn ensure_readable_field(
         &self,
         ctx: &async_graphql::Context<'_>,
@@ -1372,6 +1428,11 @@ impl<B: OrmBackend> Database<B> {
         }
     }
 
+    /// Require permission to write the supplied field value in a GraphQL request.
+    ///
+    /// # Errors
+    ///
+    /// Returns a field-write-denied error on denial or propagates the field access check's error.
     pub async fn ensure_writable_field(
         &self,
         ctx: &async_graphql::Context<'_>,
@@ -1515,6 +1576,7 @@ impl<B: OrmBackend> Database<B> {
         self
     }
 
+    /// Return the bounded authorized scan configuration, if enabled.
     pub fn authorized_scan_config(&self) -> Option<&crate::graphql::orm::AuthorizedScanConfig> {
         self.scan_config.as_ref()
     }
@@ -1711,6 +1773,11 @@ impl<B: OrmBackend> Database<B> {
         Ok(visibility)
     }
 
+    /// Check row visibility on the given access surface under this handle's authority.
+    ///
+    /// # Errors
+    ///
+    /// Returns a policy error or an authorization configuration error when a required provider is missing.
     pub async fn can_read_row(
         &self,
         ctx: Option<&async_graphql::Context<'_>>,
@@ -1761,6 +1828,11 @@ impl<B: OrmBackend> Database<B> {
         .map_err(OrmPublicError::into_graphql_error)
     }
 
+    /// Check permission to write a row on the given access surface under this handle's authority.
+    ///
+    /// # Errors
+    ///
+    /// Returns a policy error or an authorization configuration error when a required provider is missing.
     pub async fn can_write_row(
         &self,
         ctx: Option<&async_graphql::Context<'_>>,
@@ -1814,6 +1886,11 @@ impl<B: OrmBackend> Database<B> {
         .map_err(OrmPublicError::into_graphql_error)
     }
 
+    /// Require permission to write a row on the given access surface.
+    ///
+    /// # Errors
+    ///
+    /// Returns a forbidden error on denial or propagates the row access check's error.
     pub async fn ensure_writable_row(
         &self,
         ctx: Option<&async_graphql::Context<'_>>,
@@ -2024,6 +2101,11 @@ impl<B: OrmBackend> Database<B> {
     }
 
     #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    /// Run the installed create input transform using a GraphQL context when provided, otherwise a repository context.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from the installed transform.
     pub async fn run_before_create(
         &self,
         ctx: Option<&async_graphql::Context<'_>>,
@@ -2043,6 +2125,11 @@ impl<B: OrmBackend> Database<B> {
     }
 
     #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    /// Run the installed create input transform using the supplied write context.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from the installed transform.
     pub async fn run_before_create_with_context(
         &self,
         write_ctx: &mut crate::graphql::orm::WriteInputContext<'_, '_, B>,
@@ -2059,6 +2146,11 @@ impl<B: OrmBackend> Database<B> {
     }
 
     #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    /// Run the installed update input transform using a GraphQL context when provided, otherwise a repository context. The transform also receives the existing row when available.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from the installed transform.
     pub async fn run_before_update(
         &self,
         ctx: Option<&async_graphql::Context<'_>>,
@@ -2079,6 +2171,11 @@ impl<B: OrmBackend> Database<B> {
     }
 
     #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    /// Run the installed update input transform using the supplied write context. The transform also receives the existing row when available.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from the installed transform.
     pub async fn run_before_update_with_context(
         &self,
         write_ctx: &mut crate::graphql::orm::WriteInputContext<'_, '_, B>,
@@ -2098,6 +2195,11 @@ impl<B: OrmBackend> Database<B> {
     }
 
     #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    /// Run the installed upsert input transform using a GraphQL context when provided, otherwise a repository context.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from the installed transform.
     pub async fn run_before_upsert(
         &self,
         ctx: Option<&async_graphql::Context<'_>>,
@@ -2117,6 +2219,11 @@ impl<B: OrmBackend> Database<B> {
     }
 
     #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    /// Run the installed upsert input transform using the supplied write context.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from the installed transform.
     pub async fn run_before_upsert_with_context(
         &self,
         write_ctx: &mut crate::graphql::orm::WriteInputContext<'_, '_, B>,
@@ -2503,6 +2610,7 @@ pub(crate) fn classify_read_snapshot_error<B: TransactionBackend>(
 
 #[cfg(feature = "sqlite")]
 impl Database<crate::graphql::orm::SqliteBackend> {
+    /// Wrap an existing SQLite pool with the managed schema policy.
     pub fn new(pool: <crate::graphql::orm::SqliteBackend as OrmBackend>::Pool) -> Self {
         Self::base(pool, Self::default_schema_policy())
     }
@@ -2514,11 +2622,19 @@ impl Database<crate::graphql::orm::SqliteBackend> {
     /// the helper uses one pooled connection so temporary schema/data are not
     /// split across independent in-memory databases. See [`ConnectionOptions`]
     /// for the shared-cache keeper and connection replacement guarantee.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the URL is invalid or the pool cannot connect.
     pub async fn connect_sqlite(database_url: impl AsRef<str>) -> crate::Result<Self> {
         Self::connect_sqlite_with_options(database_url, ConnectionOptions::default()).await
     }
 
     /// Open a SQLite database with ORM-owned connection options.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the URL is invalid or the pool cannot connect.
     pub async fn connect_sqlite_with_options(
         database_url: impl AsRef<str>,
         options: ConnectionOptions,
@@ -2623,6 +2739,7 @@ impl Database<crate::graphql::orm::SqliteBackend> {
         self.sqlite_keeper_options.as_ref()
     }
 
+    /// Start configuring a handle around an existing SQLite pool.
     pub fn builder(
         pool: <crate::graphql::orm::SqliteBackend as OrmBackend>::Pool,
     ) -> DatabaseBuilder<crate::graphql::orm::SqliteBackend> {
@@ -2634,6 +2751,7 @@ impl Database<crate::graphql::orm::SqliteBackend> {
 
 #[cfg(feature = "postgres")]
 impl Database<crate::graphql::orm::PostgresBackend> {
+    /// Wrap an existing PostgreSQL pool with the managed schema policy.
     pub fn new(pool: <crate::graphql::orm::PostgresBackend as OrmBackend>::Pool) -> Self {
         Self::base(pool, Self::default_schema_policy())
     }
@@ -2642,11 +2760,19 @@ impl Database<crate::graphql::orm::PostgresBackend> {
     ///
     /// This is the normal app-facing constructor when callers do not need raw
     /// SQLX pool customization.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the URL is invalid or the pool cannot connect.
     pub async fn connect_postgres(database_url: impl AsRef<str>) -> crate::Result<Self> {
         Self::connect_postgres_with_options(database_url, ConnectionOptions::default()).await
     }
 
     /// Open a PostgreSQL database with ORM-owned connection options.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the URL is invalid or the pool cannot connect.
     pub async fn connect_postgres_with_options(
         database_url: impl AsRef<str>,
         options: ConnectionOptions,
@@ -2659,6 +2785,7 @@ impl Database<crate::graphql::orm::PostgresBackend> {
         Ok(Self::new(pool))
     }
 
+    /// Start configuring a handle around an existing PostgreSQL pool.
     pub fn builder(
         pool: <crate::graphql::orm::PostgresBackend as OrmBackend>::Pool,
     ) -> DatabaseBuilder<crate::graphql::orm::PostgresBackend> {
@@ -2670,11 +2797,16 @@ impl Database<crate::graphql::orm::PostgresBackend> {
 
 #[cfg(feature = "mssql")]
 impl Database<crate::graphql::orm::MssqlBackend> {
+    /// Wrap an existing SQL Server pool with the external read-only schema policy.
     pub fn new(pool: <crate::graphql::orm::MssqlBackend as OrmBackend>::Pool) -> Self {
         Self::base(pool, Self::default_schema_policy())
     }
 
     /// Open a read-only SQL Server connection pool and wrap it in a [`Database`] handle.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the ADO connection string is invalid or the pool cannot connect.
     pub async fn connect_ado(connection_string: &str) -> crate::Result<Self> {
         let pool = crate::db::mssql::MssqlPool::connect_ado(connection_string).await?;
         Ok(Self::new(pool))
@@ -2682,12 +2814,17 @@ impl Database<crate::graphql::orm::MssqlBackend> {
 
     /// Open a deliberately writable SQL Server pool for entity DML against an
     /// externally managed schema.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the ADO connection string is invalid or the pool cannot connect.
     pub async fn connect_ado_external_writable(connection_string: &str) -> crate::Result<Self> {
         let pool =
             crate::db::mssql::MssqlPool::connect_ado_external_writable(connection_string).await?;
         Ok(Self::base(pool, SchemaPolicy::ExternalWritable))
     }
 
+    /// Start configuring a handle around an existing SQL Server pool.
     pub fn builder(
         pool: <crate::graphql::orm::MssqlBackend as OrmBackend>::Pool,
     ) -> DatabaseBuilder<crate::graphql::orm::MssqlBackend> {
@@ -2697,6 +2834,7 @@ impl Database<crate::graphql::orm::MssqlBackend> {
     }
 }
 
+/// Configures a database handle around an existing backend pool before use.
 pub struct DatabaseBuilder<B: OrmBackend = DefaultBackend> {
     database: Database<B>,
 }
@@ -2988,6 +3126,11 @@ impl<B: OrmBackend> DatabaseBuilder<B> {
 /// Conversions shared by every backend's generated row decoding. Each
 /// backend's helper module re-exports these, so they cannot drift apart.
 mod row_helpers {
+    /// Deserialize a JSON text column to the requested Rust type.
+    ///
+    /// # Errors
+    ///
+    /// Returns a database decode error for invalid or incompatible JSON.
     pub fn json_from_str<T>(value: &str) -> crate::Result<T>
     where
         T: serde::de::DeserializeOwned,
@@ -2995,18 +3138,26 @@ mod row_helpers {
         serde_json::from_str(value).map_err(|error| sqlx::Error::Decode(Box::new(error)))
     }
 
+    /// Format a UUID as hyphenated text.
     pub fn uuid_to_string(value: &uuid::Uuid) -> String {
         value.to_string()
     }
 
+    /// Interpret zero as false and any nonzero integer as true.
     pub fn int_to_bool(value: i32) -> bool {
         value != 0
     }
 
+    /// Parse a textual UUID.
+    ///
+    /// # Errors
+    ///
+    /// Returns the UUID parser's error for an invalid value.
     pub fn str_to_uuid(value: &str) -> Result<uuid::Uuid, uuid::Error> {
         uuid::Uuid::parse_str(value)
     }
 
+    /// Copy a text-backed datetime value into an owned string without parsing it.
     pub fn str_to_datetime(value: &str) -> Result<String, std::convert::Infallible> {
         Ok(value.to_string())
     }
@@ -3026,6 +3177,7 @@ mod row_helpers {
 }
 
 #[cfg(feature = "sqlite")]
+/// Row value conversions used by generated SQLite decoders.
 pub mod sqlite_helpers {
     pub use super::row_helpers::{
         int_to_bool, json_from_str, json_to_vec, str_to_datetime, str_to_uuid, uuid_to_string,
@@ -3033,11 +3185,17 @@ pub mod sqlite_helpers {
 }
 
 #[cfg(feature = "postgres")]
+/// Row value conversions used by generated PostgreSQL decoders.
 pub mod postgres_helpers {
     pub use super::row_helpers::{
         int_to_bool, json_to_vec, str_to_datetime, str_to_uuid, uuid_to_string,
     };
 
+    /// Deserialize a PostgreSQL JSON value to the requested Rust type.
+    ///
+    /// # Errors
+    ///
+    /// Returns a database decode error if the value cannot deserialize into that type.
     pub fn json_from_value<T>(value: serde_json::Value) -> crate::Result<T>
     where
         T: serde::de::DeserializeOwned,
@@ -3047,6 +3205,7 @@ pub mod postgres_helpers {
 }
 
 #[cfg(feature = "mssql")]
+/// Row value conversions used by generated SQL Server decoders.
 pub mod mssql_helpers {
     pub use super::row_helpers::{
         int_to_bool, json_from_str, json_to_vec, str_to_datetime, str_to_uuid, uuid_to_string,

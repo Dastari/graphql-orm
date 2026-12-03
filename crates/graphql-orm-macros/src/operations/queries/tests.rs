@@ -178,12 +178,36 @@ fn write_and_changed_resolvers_use_qualified_names() {
     }
     assert_resolver_on(&file, "RecordSubscriptions", "on_changed");
 
-    let event = file
+    let mut event = file
         .items
         .iter()
-        .find(|item| matches!(item, Item::Struct(item) if item.ident == "RecordChangedEvent"))
+        .find_map(|item| match item {
+            Item::Struct(item) if item.ident == "RecordChangedEvent" => Some(item.clone()),
+            _ => None,
+        })
         .expect("generated change event");
+    let serde = event
+        .attrs
+        .iter()
+        .position(|attr| attr.path().is_ident("serde"))
+        .expect("Serde derives must use the ORM re-export");
+    let serde = event.attrs.remove(serde);
+    assert_eq!(
+        serde.to_token_stream().to_string(),
+        quote::quote!(#[serde(crate = "::graphql_orm::serde")]).to_string(),
+    );
     assert_qualified(event.to_token_stream());
+}
+
+#[test]
+fn generated_query_catalogue_keeps_the_published_rust_type_spelling() {
+    let expansion = generated(false).to_token_stream().to_string();
+    for spelling in [
+        quote::quote!(stringify!(Option<Record>)),
+        quote::quote!(stringify!(Vec<RecordAggregateResultRow>)),
+    ] {
+        assert!(expansion.contains(&spelling.to_string()), "{spelling}");
+    }
 }
 
 fn targets(implementation: &syn::ItemImpl, name: &str) -> bool {

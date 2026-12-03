@@ -631,6 +631,7 @@ fn install_generated_guards(
     generated: &[String],
     root_guard: Option<&str>,
 ) -> syn::Result<String> {
+    // The caller always appends the declaration’s generated assurance guard.
     let compose = |host: Option<&str>| {
         let mut guards = generated.iter().map(String::as_str).chain(host).rev();
         let last = guards
@@ -778,6 +779,7 @@ fn watch_subscription_stream(
         ReturnType::Type(_, ty) => !std::ptr::eq(unwrap_result_type(ty), ty.as_ref()),
         ReturnType::Default => false,
     };
+    // The declaration’s generated assurance guard is always present.
     let generated_only = generated_guards
         .iter()
         .rev()
@@ -806,7 +808,7 @@ fn watch_subscription_stream(
     let watched: proc_macro2::TokenStream = if reads_resolver_state {
         generated_only
             .parse()
-            .expect("generated guards are valid expressions")
+            .map_err(|error| syn::Error::new_spanned(&method.sig.ident, error))?
     } else {
         installed
     };
@@ -1320,6 +1322,7 @@ pub(crate) fn expand(args: TokenStream, input: TokenStream) -> TokenStream {
         "subscription" => {
             quote! { ::graphql_orm::graphql::orm::GraphqlOperationKind::Subscription }
         }
+        // CustomRootArgs restricts kind to these three root kinds.
         _ => unreachable!(),
     };
     let observation = args.observation.as_deref().map(|mode| {
@@ -1334,9 +1337,9 @@ pub(crate) fn expand(args: TokenStream, input: TokenStream) -> TokenStream {
             .with_subscription_observation(
                 ::graphql_orm::graphql::orm::GraphqlSubscriptionObservationDescriptor {
                     replay_mode: #mode,
-                    maximum_duration_seconds: Some(#maximum_duration_seconds),
-                    maximum_events: Some(#maximum_events),
-                    condition_fields: Vec::new(),
+                    maximum_duration_seconds: ::core::option::Option::Some(#maximum_duration_seconds),
+                    maximum_events: ::core::option::Option::Some(#maximum_events),
+                    condition_fields: ::std::vec::Vec::new(),
                 }
             ).expect("custom subscription observation metadata must validate")
         }
@@ -1352,6 +1355,7 @@ pub(crate) fn expand(args: TokenStream, input: TokenStream) -> TokenStream {
             "prohibited" => quote! {
                 ::graphql_orm::graphql::orm::AiMutationExecutionPolicy::Prohibited
             },
+            // CustomRootArgs validates all AI execution policy names.
             _ => unreachable!(),
         };
         quote! {
@@ -1591,6 +1595,7 @@ pub(crate) fn expand(args: TokenStream, input: TokenStream) -> TokenStream {
                         ::graphql_orm::graphql::orm::GraphqlSemanticTypeKind::Enum
                     },
                     "object" => return None,
+                    // The resolver attribute parser accepts only these kinds.
                     _ => unreachable!(),
                 };
                 Some(quote! {
@@ -1619,6 +1624,7 @@ pub(crate) fn expand(args: TokenStream, input: TokenStream) -> TokenStream {
                 Some("never_export") | None => quote! {
                     ::graphql_orm::graphql::orm::GraphqlSemanticExport::NeverExport
                 },
+                // The resolver attribute parser validates the export mode.
                 Some(_) => unreachable!(),
             };
             let maximum = semantic_options.result_maximum_items.map(|maximum| {
@@ -1685,7 +1691,7 @@ pub(crate) fn expand(args: TokenStream, input: TokenStream) -> TokenStream {
             fn graphql_custom_operations(
             ) -> &'static [::graphql_orm::graphql::orm::GraphqlSemanticOperationDescriptor] {
                 static OPERATIONS: ::std::sync::OnceLock<
-                    Box<[::graphql_orm::graphql::orm::GraphqlSemanticOperationDescriptor]>
+                    ::std::boxed::Box<[::graphql_orm::graphql::orm::GraphqlSemanticOperationDescriptor]>
                 > = ::std::sync::OnceLock::new();
                 OPERATIONS.get_or_init(|| vec![#(#descriptors),*].into_boxed_slice())
             }
@@ -1693,7 +1699,7 @@ pub(crate) fn expand(args: TokenStream, input: TokenStream) -> TokenStream {
             fn graphql_custom_result_types(
             ) -> &'static [::graphql_orm::graphql::orm::GraphqlEntitySemanticMetadata] {
                 static TYPES: ::std::sync::OnceLock<
-                    Box<[::graphql_orm::graphql::orm::GraphqlEntitySemanticMetadata]>
+                    ::std::boxed::Box<[::graphql_orm::graphql::orm::GraphqlEntitySemanticMetadata]>
                 > = ::std::sync::OnceLock::new();
                 TYPES.get_or_init(|| {
                     <Self as ::graphql_orm::graphql::orm::GraphqlCustomOperationMetadata>

@@ -10,6 +10,11 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.34.0
+
+- **No action** (refs #545). Make missing public API documentation an error in
+  the backup library, including its optional ORM adapters.
+
 ## Unreleased - 0.33.0
 
 - Inherit the workspace lint baseline, forbid unsafe Rust in crate targets,

@@ -9,3 +9,11 @@ error: graphql_object_fields accepts only `allow`, `warn`, `deny`, `forbid`, `ex
    |
 38 | #[cfg_attr(all(), graphql_orm::graphql_complex_object)]
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: unused import: `graphql_orm::async_graphql::Result`
+ --> tests/ui/object_fields_stacked_attribute.rs:6:5
+  |
+6 | use graphql_orm::async_graphql::Result;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default

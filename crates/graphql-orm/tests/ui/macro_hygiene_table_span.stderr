@@ -1,0 +1,5 @@
+error: table `records\0` contains NUL, which no backend accepts in a name
+ --> tests/ui/macro_hygiene_table_span.rs:4:26
+  |
+4 | #[graphql_entity(table = "records\0", backend = "sqlite")]
+  |                          ^^^^^^^^^^^

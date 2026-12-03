@@ -23,6 +23,7 @@ use tokio::net::TcpStream;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
 
+/// Tiberius client over a Tokio TCP stream for SQL Server.
 pub type MssqlClient = tiberius::Client<Compat<TcpStream>>;
 
 /// Physical access mode of a SQL Server pool.
@@ -362,6 +363,7 @@ impl sqlx::error::DatabaseError for MssqlServerError {
 }
 
 #[derive(Clone)]
+/// Shared pool of SQL Server connections used by the ORM backend.
 pub struct MssqlPool {
     inner: Arc<MssqlPoolInner>,
     // The policy travels with the Database's pool handle. Other handles may
@@ -405,6 +407,7 @@ impl From<sqlx::Error> for StatementFailure {
     }
 }
 
+/// Driver row with ORM decoding by column name or ordinal.
 pub struct MssqlRow {
     inner: tiberius::Row,
 }
@@ -427,21 +430,40 @@ enum MssqlParamValue {
     NullDecimal,
 }
 
+/// A column selector understood by a SQL Server row.
 pub trait MssqlColumnIndex: Copy {
+    /// Look up a column and decode it through Tiberius, preserving SQL `NULL`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a driver error if the column cannot be looked up or decoded.
     fn try_get_raw<'a, T>(self, row: &'a tiberius::Row) -> tiberius::Result<Option<T>>
     where
         T: tiberius::FromSql<'a>;
 
+    /// Format the column selector for a decode error.
     fn display(self) -> String;
 }
 
+/// SQL Server scalar decoding that preserves SQL `NULL`.
 pub trait MssqlScalar: Sized {
+    /// Decode the selected column and return `None` for SQL `NULL`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the column is missing or its value cannot be decoded.
     fn try_get_optional<I>(row: &MssqlRow, index: I) -> crate::Result<Option<Self>>
     where
         I: MssqlColumnIndex;
 }
 
+/// Decode a SQL Server column into the requested Rust type.
 pub trait MssqlDecode: Sized {
+    /// Decode a column, using the target type's handling of SQL `NULL`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the column or its value is incompatible with the target type.
     fn try_get<I>(row: &MssqlRow, index: I) -> crate::Result<Self>
     where
         I: MssqlColumnIndex;
@@ -497,6 +519,7 @@ impl MssqlPool {
         Self::with_options(config, MssqlPoolOptions::default())
     }
 
+    /// Construct a read-only pool from a driver config and a connection limit.
     pub fn with_max_connections(config: Config, max_connections: usize) -> Self {
         Self::with_options(
             config,
@@ -1513,10 +1536,16 @@ impl std::fmt::Debug for MssqlPool {
 }
 
 impl MssqlRow {
+    /// Wrap a Tiberius row for ORM column decoding.
     pub fn new(inner: tiberius::Row) -> Self {
         Self { inner }
     }
 
+    /// Decode a column by name or ordinal into the requested Rust type.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the column or its value is incompatible with the target type.
     pub fn try_get<T, I>(&self, index: I) -> crate::Result<T>
     where
         T: MssqlDecode,
