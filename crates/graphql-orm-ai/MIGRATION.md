@@ -10,10 +10,17 @@ supersedes: []
 
 # Migration Guide
 
-## 0.178.0 to 0.179.0 Rust 1.99 Clippy and package contents
+## 0.179.0 to 0.180.0 Rust 1.99 Clippy and package contents
 
 **No action.** ORM-backed operations retain their existing error types.
 The Cargo package excludes repository agent tooling. No data migration is needed.
+
+## 0.178.0 to 0.179.0 provider activity exports
+
+**No action.** Existing provider activity imports and feature selections
+continue to work. No schema or data migration is needed. To run the four
+provider activity tests directly, use
+`cargo test -p graphql-orm-ai --test provider_activity`.
 
 ## 0.177.0 to 0.178.0 mixed-backend test fixtures
 

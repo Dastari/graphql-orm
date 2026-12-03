@@ -10,10 +10,14 @@ supersedes: []
 
 # Migration Guide
 
-## 0.33.0 to 0.34.0 Cargo package contents
+## 0.34.0 to 0.35.0 Cargo package contents
 
 **No action.** Backup and restore behavior stays the same.
 The Cargo package excludes repository agent tooling. No data migration is needed.
+
+## 0.33.0 to 0.34.0: Public API documentation lint
+
+**No action.** The library's public API documentation lint requires no host changes.
 
 ## 0.32.0 to 0.33.0
 

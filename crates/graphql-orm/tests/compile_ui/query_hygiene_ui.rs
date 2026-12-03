@@ -40,3 +40,16 @@ fn unknown_backend_diagnostics_point_to_the_backend_literal() {
 fn disabled_backend_diagnostic_points_to_the_backend_literal() {
     crate::ui::test_cases().compile_fail("tests/ui/backend_disabled_diagnostic.rs");
 }
+
+#[test]
+fn full_entity_derives_compile_with_shadowed_prelude_names() {
+    crate::ui::test_cases().pass("tests/ui/macro_hygiene_shadowed.rs");
+}
+
+#[test]
+fn malformed_declarations_point_to_the_offending_literals() {
+    let cases = crate::ui::test_cases();
+    cases.compile_fail("tests/ui/macro_hygiene_table_span.rs");
+    cases.compile_fail("tests/ui/macro_hygiene_bad_column.rs");
+    cases.compile_fail("tests/ui/macro_hygiene_bad_relation_target.rs");
+}

@@ -10,8 +10,14 @@ supersedes: []
 
 # `graphql-orm`
 
-Version 0.261.0 preserves typed read snapshot errors under Rust 1.99 Clippy.
-[Migration](../../MIGRATION.md#02610-rust-199-clippy-compatibility).
+Version 0.262.0 preserves typed read snapshot errors under Rust 1.99 Clippy.
+[Migration](../../MIGRATION.md#02620-rust-199-clippy-compatibility).
+
+Version 0.261.0 sanitizes errors from generated resolvers when the schema
+is missing the database registration, documents the runtime database and
+backend APIs, and groups migration apply and SQL Server federation tests.
+[Migration](../../MIGRATION.md#02610-generated-code-hygiene) ·
+[Testing guide](../../docs/development/testing.md#orm-integration-test-harnesses)
 
 Version 0.260.0 groups SQLite generated root tests in the
 [`sqlite_generated_root_contracts` harness](../../docs/development/testing.md#orm-integration-test-harnesses).
@@ -1356,6 +1362,11 @@ manifest as authorization. Install an `AuthSubject`/policy integration and
 enforce row/field/database limits appropriate to the application.
 
 ## Documentation
+
+The Rust API reference documents the database handle and builder in `db`
+and the backend contracts in `graphql::orm`. Enable the backend you use when
+building the reference locally, for example
+`cargo doc -p graphql-orm --no-default-features --features sqlite --no-deps`.
 
 - [Core reference index](../../docs/reference/graphql-orm/README.md)
 - [Macro and attribute reference](../../docs/reference/graphql-orm/macros-and-attributes.md)

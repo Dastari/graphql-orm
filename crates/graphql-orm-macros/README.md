@@ -10,8 +10,13 @@ supersedes: []
 
 # `graphql-orm-macros`
 
-Version 0.261.0 aligns with
-[ORM 0.261.0](../../MIGRATION.md#02610-rust-199-clippy-compatibility).
+Version 0.262.0 aligns with
+[ORM 0.262.0](../../MIGRATION.md#02620-rust-199-clippy-compatibility).
+
+Version 0.261.0 qualifies generated standard-library and Serde paths,
+improves declaration diagnostics, and requires Rustdoc for exported macros.
+It aligns with ORM 0.261.0.
+[Migration](../../MIGRATION.md#02610-generated-code-hygiene)
 
 Version 0.260.0 aligns with
 [ORM 0.260.0](../../MIGRATION.md#02600-sqlite-generated-root-tests).
@@ -1040,6 +1045,9 @@ consumer crate because generated code refers to `::graphql_orm`. The macros do
 not connect to a database, run migrations, host GraphQL, or authorize requests.
 
 ## Public macros
+
+The proc-macro library requires Rustdoc for exported macros. Its Rust API
+reference covers expansion behavior and the attributes each macro accepts.
 
 | Item | Purpose |
 | --- | --- |

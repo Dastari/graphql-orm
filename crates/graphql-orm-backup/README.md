@@ -10,8 +10,11 @@ supersedes: []
 
 # graphql-orm-backup
 
-Version 0.34.0 omits repository agent tooling from the Cargo package.
-[Migration](MIGRATION.md#0330-to-0340-cargo-package-contents).
+Version 0.35.0 omits repository agent tooling from the Cargo package.
+[Migration](MIGRATION.md#0340-to-0350-cargo-package-contents).
+
+The library requires Rustdoc for its public API. Build the API reference
+with `orm-sqlite` or `orm-postgres` to include the matching ORM adapter.
 
 Version 0.32.0 groups integration tests by lane. See the
 [migration guide](MIGRATION.md#0310-to-0320-integration-test-binaries).

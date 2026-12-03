@@ -2994,8 +2994,28 @@ async fn rls_enabled_during_delivery_authorization_ends_without_delivery() {
             task.await.unwrap_or_else(|error| panic!("{case}: {error}"));
             // After RLS was enabled the delivery locked the table and checked
             // it, and never read it.
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            let log = f._owned.logs().unwrap();
+            // PostgreSQL writes query logs before acknowledging a statement.
+            // Wait for Docker to expose a marker emitted after the delivery ended.
+            let marker = format!("gom_runtime_live_delivery_finished_{role}_{after_read}");
+            graphql_orm::sqlx::query(&format!("DO $$ BEGIN RAISE LOG '{marker}'; END $$"))
+                .execute(f.db.pool())
+                .await
+                .unwrap();
+            let log = timeout(Duration::from_secs(5), async {
+                let mut poll = tokio::time::interval(Duration::from_millis(20));
+                loop {
+                    poll.tick().await;
+                    let log = f._owned.logs().unwrap();
+                    if log.lines().any(|line| {
+                        line.split_once("LOG:")
+                            .is_some_and(|(_, message)| message.trim() == marker)
+                    }) {
+                        break log;
+                    }
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{case}: PostgreSQL log marker did not arrive"));
             let after = &log[log
                 .rfind("ENABLE ROW LEVEL SECURITY")
                 .unwrap_or_else(|| panic!("{case}: statement logging is off"))..];

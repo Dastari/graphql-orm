@@ -553,19 +553,25 @@ async fn a_failure_inside_a_batch_rolls_it_back_and_keeps_the_resume_point() {
 /// `pg_stat_activity`.
 #[cfg(feature = "postgres")]
 async fn wait_for_session(harness: &Harness, condition: &str) {
+    use std::time::Duration;
+
     let sql = format!(
         "SELECT COUNT(*) AS n FROM pg_stat_activity WHERE datname = current_database() AND {condition}"
     );
-    for _ in 0..500 {
-        let rows = Backend::fetch_rows(harness.db.pool(), &sql, &[])
-            .await
-            .unwrap();
-        if Backend::try_get_i64(&rows[0], "n").unwrap() > 0 {
-            return;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let mut poll = tokio::time::interval(Duration::from_millis(20));
+        loop {
+            poll.tick().await;
+            let rows = Backend::fetch_rows(harness.db.pool(), &sql, &[])
+                .await
+                .unwrap();
+            if Backend::try_get_i64(&rows[0], "n").unwrap() > 0 {
+                return;
+            }
         }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
-    panic!("no session matched {condition}");
+    })
+    .await
+    .unwrap_or_else(|_| panic!("no session matched {condition}"));
 }
 
 /// A writer that runs while a batch holds its rows waits for the batch instead
@@ -586,11 +592,16 @@ async fn a_writer_concurrent_with_a_running_batch_waits_and_leaves_no_stale_docu
         .migrate(definition(), RuntimeSearchApplyOptions::deferred())
         .await;
     // Hold the batch open after it has read and locked rows 1 to 3: it pauses
-    // while writing the first document.
+    // on the test's advisory lock while writing the first document.
+    let mut gate = harness.db.pool().begin().await.unwrap();
+    graphql_orm::sqlx::query("SELECT pg_advisory_xact_lock(42001)")
+        .execute(&mut *gate)
+        .await
+        .unwrap();
     harness
         .execute(
             "CREATE FUNCTION gom_test_pause() RETURNS trigger LANGUAGE plpgsql AS $$ \
-             BEGIN IF NEW.entity_pk = '1' THEN PERFORM pg_sleep(2); END IF; \
+             BEGIN IF NEW.entity_pk = '1' THEN PERFORM pg_advisory_xact_lock(42001); END IF; \
              RETURN NEW; END $$",
         )
         .await;
@@ -603,13 +614,25 @@ async fn a_writer_concurrent_with_a_running_batch_waits_and_leaves_no_stale_docu
 
     let backfill = harness.try_backfill(RuntimeSearchBackfillOptions::default());
     let writer = async {
-        // Start only once the batch is running, then require that the writer
-        // really waits on the batch's row lock.
-        wait_for_session(&harness, "wait_event = 'PgSleep'").await;
-        let (written, ()) = tokio::join!(
-            harness.try_retitle(2, "renamed two"),
-            wait_for_session(&harness, "wait_event_type = 'Lock'"),
-        );
+        wait_for_session(
+            &harness,
+            "wait_event_type = 'Lock' AND wait_event = 'advisory'",
+        )
+        .await;
+        let release = async {
+            // Release the batch only once the writer is blocked by it.
+            wait_for_session(
+                &harness,
+                "EXISTS (
+                    SELECT 1 FROM pg_stat_activity AS batch
+                    WHERE batch.pid = ANY(pg_blocking_pids(pg_stat_activity.pid))
+                      AND batch.wait_event_type = 'Lock' AND batch.wait_event = 'advisory'
+                )",
+            )
+            .await;
+            gate.commit().await.unwrap();
+        };
+        let (written, ()) = tokio::join!(harness.try_retitle(2, "renamed two"), release);
         written
     };
     let (progress, written) = tokio::join!(backfill, writer);

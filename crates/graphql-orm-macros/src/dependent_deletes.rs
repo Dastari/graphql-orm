@@ -152,7 +152,10 @@ pub(crate) fn generate(
     }
     let name = &input.ident;
     let marker = backend_marker_tokens(backend);
-    let pk = keys[0].ident.as_ref().unwrap();
+    let pk = keys[0]
+        .ident
+        .as_ref()
+        .ok_or_else(|| error("dependent_deletes requires a named primary-key field"))?;
     let pkty = &keys[0].ty;
     let mut parent_assertions = Vec::new();
     for field in &data.fields {
@@ -301,7 +304,7 @@ pub(crate) fn generate(
                 // Dependent field denials refuse, never silently discard nulls.
                 if matches!(expr,syn::Expr::Assign(a) if matches!(a.left.as_ref(),syn::Expr::Field(f) if matches!(f.base.as_ref(),syn::Expr::Path(p) if p.path.is_ident("input"))) && matches!(a.right.as_ref(),syn::Expr::Path(p) if p.path.segments.last().is_some_and(|segment| segment.ident == "None")))
                 {
-                    *expr = syn::parse_quote! { return Err(::graphql_orm::async_graphql::Error::new("Dependent delete refused")) };
+                    *expr = syn::parse_quote! { return ::core::result::Result::Err(::graphql_orm::async_graphql::Error::new("Dependent delete refused")) };
                 } else {
                     syn::visit_mut::visit_expr_mut(self, expr);
                 }
@@ -311,7 +314,7 @@ pub(crate) fn generate(
             handler: meta
                 .notify_handler
                 .as_ref()
-                .map(|path| syn::parse_str(path))
+                .map(|path| path.parse())
                 .transpose()?,
             notifications: Vec::new(),
         };
@@ -350,13 +353,14 @@ pub(crate) fn generate(
                             if matches!(call.func.as_ref(), syn::Expr::Path(path) if path.path.segments.last().is_some_and(|segment| segment.ident == "Ok")))
                     })
                 {
+                    // The predicate above only matches a return with a value.
                     let result = r.expr.take().unwrap();
                     let result_return = &self.0;
                     r.expr = Some(Box::new(syn::parse_quote! {{
                         let result: #result_return = #result;
                         match result {
-                            Ok(result) => {let code=result.__gom_error_code();Ok(::graphql_orm::graphql::orm::StaticWriteResult::Rejected(::graphql_orm::graphql::orm::StaticRejection::new(result.error.unwrap_or_default(),code)))}
-                            Err(error) => Err(error),
+                            ::core::result::Result::Ok(result) => {let code=result.__gom_error_code();::core::result::Result::Ok(::graphql_orm::graphql::orm::StaticWriteResult::Rejected(::graphql_orm::graphql::orm::StaticRejection::new(result.error.unwrap_or_default(),code)))}
+                            ::core::result::Result::Err(error) => ::core::result::Result::Err(error),
                         }
                     }}));
                 } else {
@@ -514,7 +518,7 @@ pub(crate) fn generate(
                 let registry=ctx.data::<::graphql_orm::graphql::orm::StaticDependentDeletes<#marker>>()?;
                 __gom_outcome.commit_started();
                 let __gom_root_rejection=registry.delete::<#name>(ctx,#name::__gom_key_values(&id).remove(0),__gom_expected_version).await?;
-                Ok(::std::default::Default::default())
+                ::core::result::Result::Ok(::std::default::Default::default())
             }};
         } else {
             let root = outcome_body_mut(&mut method.block)
@@ -531,24 +535,31 @@ pub(crate) fn generate(
     let syn::Type::Path(path) = result_return.as_ref() else {
         return Err(error("invalid mutation result type"));
     };
-    let syn::PathArguments::AngleBracketed(args) = &path.path.segments.last().unwrap().arguments
+    let Some(syn::PathArguments::AngleBracketed(args)) =
+        path.path.segments.last().map(|segment| &segment.arguments)
     else {
         return Err(error("invalid mutation result arguments"));
     };
-    let actual = args.args.first().unwrap();
+    let actual = args
+        .args
+        .first()
+        .ok_or_else(|| error("missing generated mutation result type argument"))?;
     for item in &mut implementation.items {
         if let syn::ImplItem::Fn(method) = item
             && method.sig.ident == "delete"
         {
             let root = outcome_body_mut(&mut method.block)
                 .ok_or_else(|| error("missing generated outcome boundary"))?;
-            let stmt = root.stmts.last_mut().unwrap();
+            let stmt = root
+                .stmts
+                .last_mut()
+                .ok_or_else(|| error("missing generated mutation outcome"))?;
             *stmt = syn::Stmt::Expr(
-                syn::parse_quote! { Ok(match __gom_root_rejection {
+                syn::parse_quote! { ::core::result::Result::Ok(match __gom_root_rejection {
                     // The root refusal keeps its code, as the direct
                     // delete's coded refusal does.
-                    Some(rejection) => #actual::__gom_rejected(rejection.message, rejection.code),
-                    None => #actual::__gom_deleted(),
+                    ::core::option::Option::Some(rejection) => #actual::__gom_rejected(rejection.message, rejection.code),
+                    ::core::option::Option::None => #actual::__gom_deleted(),
                 }) },
                 None,
             );
@@ -557,18 +568,20 @@ pub(crate) fn generate(
     let mut null_fields = Vec::new();
     for f in &data.fields {
         let m = parse_field_metadata(f)?;
+        let ident = f
+            .ident
+            .as_ref()
+            .ok_or_else(|| error("dependent_deletes requires named fields"))?;
         if m.is_relation
             || m.skip_db
             || m.is_primary_key
             || !is_option_type(&f.ty)
             || !m.write
-            || m.timestamp_behavior(&f.ident.as_ref().unwrap().to_string())
-                .exclude_input
+            || m.timestamp_behavior(&ident.to_string()).exclude_input
             || (m.skip_input && !m.input_only)
         {
             continue;
         }
-        let ident = f.ident.as_ref().unwrap();
         // Physical metadata owns column naming. Input members remain Rust names.
         let rust = ident.to_string();
         null_fields.push(quote!{

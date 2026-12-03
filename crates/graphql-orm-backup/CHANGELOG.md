@@ -10,10 +10,15 @@ supersedes: []
 
 # Changelog
 
-## Unreleased - 0.34.0
+## Unreleased - 0.35.0
 
 - Exclude repository-only `.agents` files from the Cargo package (#545).
-  [Migration](MIGRATION.md#0330-to-0340-cargo-package-contents)
+  [Migration](MIGRATION.md#0340-to-0350-cargo-package-contents)
+
+## Unreleased - 0.34.0
+
+- **No action** (refs #545). Make missing public API documentation an error in
+  the backup library, including its optional ORM adapters.
 
 ## Unreleased - 0.33.0
 
