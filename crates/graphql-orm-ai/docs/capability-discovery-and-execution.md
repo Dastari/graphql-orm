@@ -1144,6 +1144,20 @@ still decides the entry at discover, browse, describe and execute.
   plan (`AiCapabilityExecution::is_subscription_wait`); it is never
   continued.
 
+For generated Changed roots, compile the catalogue from the owning
+subgraph's finished SDL with `@changedWhere`. Describe offers typed
+predicates for exportable scalar fields with no field policy on public
+roots. Execute accepts those predicates as dotted argument paths such as
+`where.status.eq` or `where.status.in.0`, using the casing in the signature.
+Set `AiGraphqlSubscriptionCapabilityLimits::changed_where_target_maximum_items`
+from the target database's `subscription_key_limit()` to offer inclusion
+lists. The compiler clamps the SDL ceiling to this limit and the compiler's
+list ceiling and the broker's argument-leaf budget. An unset or zero target
+limit offers equality only. The resolver still
+checks predicate admission and field authority. Older SDL and Apollo's
+composed supergraph SDL omit the local directive, so their broker
+descriptions omit `where`.
+
 Opt in only when the host loop routes a brokered subscription to the wait
 service. For a provider turn whose one call is
 `graphql.capabilities.execute` and

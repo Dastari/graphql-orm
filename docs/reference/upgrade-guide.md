@@ -68,6 +68,10 @@ changelog to decide.
 
 ### Unreleased
 
+- **Action needed** (ORM/macros 0.261.0, AI 0.182.0, tool profiles 0.45.0, #1004).
+  Refresh subgraph SDL pins and drain or re-register affected durable Changed
+  waits. [Migration](../../MIGRATION.md#refresh-changed-subscription-schema-pins-1004)
+
 - **No action** (AI 0.181.0, #934). Broker metadata and failure replies fit
   both output limits. Operations browse supports single-root describe. [Migration](../../crates/graphql-orm-ai/MIGRATION.md#pin-a-reviewed-ai-query-resolver-export-934)
 

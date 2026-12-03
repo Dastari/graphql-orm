@@ -10,6 +10,12 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.182.0 (breaking release)
+
+- **Breaking (#1004).** The fixed broker describes and executes typed Changed
+  filters from annotated subgraph SDL. Refresh schema pins and drain affected
+  durable waits. [Migration](MIGRATION.md#refresh-subscriptions-with-changed-filters-1004)
+
 ## Unreleased - 0.181.0 (breaking release)
 
 - Broker metadata uses the lower of the session and application-tool byte

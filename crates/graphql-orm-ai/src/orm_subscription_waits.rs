@@ -4929,6 +4929,7 @@ mod tests {
             >,
         >,
         opened_positions: Arc<Mutex<Vec<String>>>,
+        captured_requests: Arc<Mutex<Vec<ToolGraphqlRequest>>>,
     }
 
     impl TestReplaySource {
@@ -4945,8 +4946,12 @@ mod tests {
         async fn capture_position(
             &self,
             _principal: &ResolvedPrincipal,
-            _request: &ToolGraphqlRequest,
+            request: &ToolGraphqlRequest,
         ) -> Result<AiSubscriptionReplayPosition, crate::AiSubscriptionSourceError> {
+            self.captured_requests
+                .lock()
+                .expect("captured requests lock")
+                .push(request.clone());
             AiSubscriptionReplayPosition::new(json!({"sequence": 0}), json!({"head": 0}))
         }
 
@@ -5294,6 +5299,7 @@ mod tests {
         let source = TestReplaySource {
             items: Arc::new(Mutex::new(VecDeque::new())),
             opened_positions: Arc::new(Mutex::new(Vec::new())),
+            captured_requests: Arc::new(Mutex::new(Vec::new())),
         };
         let source_descriptor = crate::AiReplayableSubscriptionSourceDescriptor::new(
             "subscription-test-source",

@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use agql_auth::{Clock, CurrentPrincipalResolver, PrincipalReference, ResolvedPrincipal};
 use async_trait::async_trait;
 use futures::StreamExt;
+use graphql_orm_ai_tool_profiles::AI_FIXED_BROKER_MAXIMUM_ARGUMENT_LEAVES;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -571,7 +572,7 @@ fn fixed_broker_definitions() -> Vec<ModelToolDefinition> {
                     "description": "Operation of an entity capability, from its describe result. Omit for a capability with one operation."
                 },
                 "arguments": {
-                    "type": "array", "maxItems": 64,
+                    "type": "array", "maxItems": AI_FIXED_BROKER_MAXIMUM_ARGUMENT_LEAVES,
                     "description": "Optional root arguments of the signature: one name/value entry per supplied scalar leaf, named by its dotted public path, for example where.status.eq.",
                     "items": {
                         "type": "object",
@@ -602,7 +603,7 @@ fn fixed_broker_definitions() -> Vec<ModelToolDefinition> {
                         "properties": {
                             "path": {"type": "string", "minLength": 1, "maxLength": 512},
                             "arguments": {
-                                "type": "array", "maxItems": 64,
+                                "type": "array", "maxItems": AI_FIXED_BROKER_MAXIMUM_ARGUMENT_LEAVES,
                                 "items": {
                                     "type": "object",
                                     "properties": {
@@ -3294,7 +3295,9 @@ fn insert_broker_argument(
         || segments.iter().any(|segment| {
             segment.is_empty()
                 || (!valid_graphql_name(segment)
-                    && segment.parse::<usize>().map_or(true, |index| index >= 64))
+                    && segment.parse::<usize>().map_or(true, |index| {
+                        index >= AI_FIXED_BROKER_MAXIMUM_ARGUMENT_LEAVES
+                    }))
         })
     {
         return Err(malformed_broker_arguments());
@@ -3336,7 +3339,7 @@ fn insert_broker_argument_segments(
             let index = segment
                 .parse::<usize>()
                 .ok()
-                .filter(|index| *index < 64)
+                .filter(|index| *index < AI_FIXED_BROKER_MAXIMUM_ARGUMENT_LEAVES)
                 .ok_or_else(malformed_broker_arguments)?;
             if array.len() <= index {
                 array.resize(index + 1, serde_json::Value::Null);
@@ -5334,7 +5337,7 @@ impl AiCapabilityDiscoveryBroker {
         {
             return Err(malformed_broker_arguments());
         }
-        if parsed.arguments.len() > 64
+        if parsed.arguments.len() > AI_FIXED_BROKER_MAXIMUM_ARGUMENT_LEAVES
             || parsed.selections.len() > 256
             || parsed
                 .selections
@@ -5366,7 +5369,7 @@ impl AiCapabilityDiscoveryBroker {
         let mut relationship_arguments = serde_json::Map::new();
         for relationship in parsed.relationship_arguments {
             if !valid_broker_selection_path(&relationship.path)
-                || relationship.arguments.len() > 64
+                || relationship.arguments.len() > AI_FIXED_BROKER_MAXIMUM_ARGUMENT_LEAVES
                 || relationship_arguments.contains_key(&relationship.path)
             {
                 return Err(malformed_broker_arguments());

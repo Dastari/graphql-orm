@@ -12,6 +12,15 @@ supersedes: []
 
 ## Breaking release (unreleased)
 
+### Refresh subscriptions with Changed filters (#1004)
+
+**Action needed.** See the [workspace migration](../../MIGRATION.md#refresh-changed-subscription-schema-pins-1004)
+for fingerprint pins and existing durable waits. For inclusion filters,
+supply `changed_where_target_maximum_items` in the subscription capability
+limits from the target's effective database configuration. Recompile after
+a configuration change that alters the projected bound. No database schema
+or data migration is needed.
+
 ### Pin a reviewed AI query resolver export (#934)
 
 **No action** for broker hosts. Discovery, browse, describe and type

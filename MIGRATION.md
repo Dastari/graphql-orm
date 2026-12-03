@@ -12,6 +12,21 @@ supersedes: []
 
 ## Breaking release (unreleased)
 
+### Refresh Changed subscription schema pins (#1004)
+
+**Action needed** for deployments with opted-in scalar Changed predicates.
+Generated subgraphs now emit `@changedWhere`, changing their SDL bytes and
+schema fingerprints. Re-export the finished subgraph SDL and regenerate the
+capability catalogue, index, and pinned descriptors. Update target schema
+pins and fingerprint-based rule or approval references together, then
+rediscover and describe the capabilities in active broker sessions.
+
+Drain or cancel affected durable waits before upgrading. A wait whose stored
+schema binding no longer matches can return `Conflict`. A removed or
+replaced broker capability can also close the wait as `capability_stale`.
+Re-register the observation against the updated target and a fresh cursor.
+No database schema or data migration is needed.
+
 ### Pin a reviewed AI query resolver export (#934)
 
 **Action needed** for hosts who enable this opt-in. Provision the reviewed v1

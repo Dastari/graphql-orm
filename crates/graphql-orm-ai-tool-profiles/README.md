@@ -358,6 +358,16 @@ variables, disclosure contract and all schema/catalogue/operation/plan
 fingerprints. This package does not maintain subscriptions, persist waiters,
 or resume an agent.
 
+Generated Changed roots can project a typed `where` argument from the owning
+subgraph's finished SDL. Both plan formats expose opted-in, exportable
+predicates on public roots and omit field-policy-guarded operands. To offer
+`in`, set `changed_where_target_maximum_items` from the target database
+configuration. The compiler applies the smallest of the target limit, the
+directive's ceiling, the compiler's list ceiling, and the broker's
+argument-leaf budget. With an unset or zero target limit, the compiler offers only `eq`. Apollo composition removes the local
+`@changedWhere` directive, so compiling from composed supergraph SDL omits
+the entire `where` argument.
+
 ## Building blocks and limits
 
 | Type / builder | Contract |

@@ -14,7 +14,12 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
-## Unreleased - ORM/macros 0.260.0 (breaking release)
+## Unreleased - ORM/macros 0.261.0 (breaking release)
+
+- **Breaking (#1004).** ORM/macros 0.261.0 emit `@changedWhere` on generated
+  Changed roots with opted-in scalar predicates, changing schema fingerprints.
+  Operation catalogue 0.21.0 documents export from the owning subgraph.
+  [Migration](MIGRATION.md#refresh-changed-subscription-schema-pins-1004)
 
 - **Breaking (#768).** Chrono host integrations require the `chrono` feature.
   `TemporalKind` is payload-free, and calendar predicates take the ORM's

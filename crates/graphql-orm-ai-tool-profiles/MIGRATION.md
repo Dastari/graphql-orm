@@ -12,6 +12,16 @@ supersedes: []
 
 ## Breaking release (unreleased)
 
+### 0.45.0 Changed predicate projection
+
+**Action needed** for catalogues compiled from subgraphs with opted-in
+Changed predicates. Regenerate the catalogue and pins as described in the
+[workspace migration](../../MIGRATION.md#refresh-changed-subscription-schema-pins-1004).
+Set `changed_where_target_maximum_items` to the target's effective
+database limit to offer `in`. Update explicit
+`AiGraphqlSubscriptionCapabilityLimits` literals to include this field
+or use `..Default::default()`. No data migration is needed.
+
 ### 0.44.0 pinned query resolver catalogues
 
 Pinned discovery and both plan formats omit relationships without selectable

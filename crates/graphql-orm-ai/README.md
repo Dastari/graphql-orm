@@ -632,6 +632,12 @@ dispatch. Stateless checkpoint adoption verifies each replayed tool turn
 against its original attempt, including when a later worker takes over.
 See [durable bounded subscription waits](docs/durable-subscription-waits.md).
 
+Eligible generated Changed subscriptions can carry a typed `where` argument
+for opted-in scalar fields. The compiler checks the field, operator and
+operand before producing a request. The resolver checks field access before
+matching events. See
+[typed Changed filters](MIGRATION.md#refresh-subscriptions-with-changed-filters-1004).
+
 ## Actionable application refusals
 
 The authenticated bridge distinguishes trusted exact pre-execution refusals

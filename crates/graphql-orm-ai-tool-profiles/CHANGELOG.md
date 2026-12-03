@@ -10,6 +10,13 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.45.0 (breaking release)
+
+- **Breaking (#1004).** Compile public Changed predicates into one closed
+  schema for descriptions and both subscription plan formats. Inclusion
+  lists use the effective target limit. Rebuild catalogues and pins.
+  [Migration](MIGRATION.md#0450-changed-predicate-projection)
+
 ## Unreleased - 0.44.0
 
 - Pinned discovery indexes omit relationships without a selectable leaf
