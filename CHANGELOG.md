@@ -25,8 +25,11 @@ for historical context.
   declared timestamp clock. Generated mutations report out-of-range temporal
   inputs before mutation hooks run. Nested creates derive and preserve the
   stored parent key before opening the transaction and refuse the write when
-  the child column would change it. Composite repository mutation hooks
-  report the stored key in both Before and After events.
+  the child column would change it. Composite-key repository
+  `update_by_key`, `update_if`, `delete_by_key` and existing-row `upsert`
+  hooks report the stored key in both Before and After events. Insert
+  Before events report the supplied key, and After events report the stored
+  key.
   [Migration](MIGRATION.md#declare-sql-server-temporal-storage-521)
 
 ## Unreleased - ORM/macros 0.260.0 (breaking release)

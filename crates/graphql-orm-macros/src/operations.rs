@@ -5763,6 +5763,13 @@ fn generate_graphql_operations_unfiltered(
     } else {
         pk_id_for_entity.clone()
     };
+    // An upsert that updates an existing row reports the loaded row's stored
+    // key in its Before event, matching the After event on SQL Server.
+    let repository_upsert_existing_before_id = if mssql_composite_writes {
+        quote! { Self::__gom_event_id(&Self::__gom_entity_key(entity)) }
+    } else {
+        pk_id_for_entity.clone()
+    };
     let upsert_helper_methods = if upsert_config.is_some() {
         quote! {
             #[doc(hidden)]
@@ -5849,7 +5856,7 @@ fn generate_graphql_operations_unfiltered(
                     .transpose()?;
                 let event_id = current_entity
                     .as_ref()
-                    .map(|entity| #pk_id_for_entity)
+                    .map(|entity| #repository_upsert_existing_before_id)
                     .unwrap_or_else(|| #created_pk_id_string);
                 let lookup_input = input.clone();
                 let change_input = input.clone();

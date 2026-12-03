@@ -1028,18 +1028,32 @@ async fn composite_repository_before_and_after_hook_ids_match_stored_temporal_ke
     .await?;
     assert!(matches!(predicate, PredicateUpdateOutcome::Updated(_)));
 
+    // Upsert of the supplied (unrounded) key updates the existing row.
+    let upserted = CompositeRecord::upsert(
+        &database,
+        CreateCompositeRecordInput {
+            group_id: supplied.group_id.clone(),
+            stamp: supplied.stamp.clone(),
+            label: "upserted".into(),
+        },
+    )
+    .await?;
+    assert_eq!(upserted.entity.stamp, created.stamp);
+
     assert!(CompositeRecord::delete_by_key(&database, &supplied).await?);
 
     let recorded = events.0.lock().unwrap().clone();
     // Insert (Before, After), update_by_key (Before, After),
-    // update_if (Before, After), delete_by_key (Before, After).
-    assert_eq!(recorded.len(), 8, "{recorded:?}");
+    // update_if (Before, After), upsert of an existing row (Before, After),
+    // delete_by_key (Before, After).
+    assert_eq!(recorded.len(), 10, "{recorded:?}");
     let stored_id = &recorded[1].2;
     assert!(!recorded[1].0, "expected After event at index 1");
     for (label, before, after) in [
         ("update_by_key", &recorded[2], &recorded[3]),
         ("update_if", &recorded[4], &recorded[5]),
-        ("delete_by_key", &recorded[6], &recorded[7]),
+        ("upsert", &recorded[6], &recorded[7]),
+        ("delete_by_key", &recorded[8], &recorded[9]),
     ] {
         assert!(before.0, "{label} expected Before: {recorded:?}");
         assert!(!after.0, "{label} expected After: {recorded:?}");
