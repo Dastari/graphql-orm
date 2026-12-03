@@ -61,12 +61,14 @@ pub struct SubgraphOnlyRecord {
     backend = "sqlite",
     table = "policy_changed_records",
     plural = "PolicyChangedRecords",
+    query_shapes = "single,list",
     auth = "none",
     read_policy = "record.read"
 )]
 pub struct PolicyChangedRecord {
     #[primary_key]
     #[graphql_orm(auto_generated = false)]
+    #[sortable]
     pub id: String,
     #[filterable(type = "string")]
     #[subscription_filterable]
@@ -138,7 +140,7 @@ fn assert_changed_predicate_closed(
     db: &Database<SqliteBackend>,
     entity: &graphql_orm::graphql::orm::EntityMetadata,
     sdl: &str,
-    generated: GraphqlSemanticCatalog,
+    generated: &GraphqlSemanticCatalog,
 ) {
     let operation = generated.operations.iter().find(|op| {
         op.kind == GraphqlOperationKind::Subscription

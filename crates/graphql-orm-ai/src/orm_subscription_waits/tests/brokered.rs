@@ -516,6 +516,7 @@ async fn check_brokered_changed_where(internal_only: bool) {
             let manifests = audit.0.lock().unwrap();
             assert_eq!(manifests.len(), 1);
             assert_eq!(manifests[0].maximum_classification(), DataClassification::Confidential);
+            assert!(crate::provider_calls::replay_tool_source(&manifests[0]).is_some());
         } else if annotated {
             assert_eq!(
                 (advertises_where, matches!(registered, Err(AiError::EgressDenied))),

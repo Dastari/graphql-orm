@@ -577,7 +577,7 @@ impl AiGraphqlQueryCapabilityOptions {
     /// Attests which exact generated entity names have unconditional read
     /// access on the target's Changed subscription surface.
     ///
-    /// This attestation is applied in Rust and is not serialized. Include an entity only if its
+    /// Rust callers supply this attestation directly. Include an entity only if its
     /// entity, row and field authorization layers are known to be unguarded.
     /// Rebuild the capability catalogue whenever the target's policies change.
     /// Without this attestation, no Changed predicates are offered. Declared
