@@ -21,8 +21,10 @@ for historical context.
   String fields require a physical `mssql_type` declaration. Declared text
   columns preserve the original input spelling.
   The declaration applies to aliases as well. Generated write target and
-  readback lookups match the physical key precision, upsert uses the declared
-  timestamp clock, and out-of-range legacy dates produce typed bind errors.
+  readback lookups match the physical key precision, and upsert uses the
+  declared timestamp clock. Generated mutations report out-of-range temporal
+  inputs before mutation hooks run. Nested creates preserve the stored parent
+  key or roll back when the child column would change it.
   [Migration](MIGRATION.md#declare-sql-server-temporal-storage-521)
 
 ## Unreleased - ORM/macros 0.260.0 (breaking release)
