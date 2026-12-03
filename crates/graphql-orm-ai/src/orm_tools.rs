@@ -5516,10 +5516,12 @@ impl BrokerMetadataRequest<'_> {
                     arguments,
                     maximum_bytes,
                     |request| {
-                        let (signature, _) =
-                            operation_signature(
-                                self.catalog, request.operation(), false, self.session.changed_where_ceiling(),
-                            )?;
+                        let (signature, _) = operation_signature(
+                            self.catalog,
+                            request.operation(),
+                            false,
+                            self.session.changed_where_ceiling(),
+                        )?;
                         let page = request.render(&signature)?;
                         BrokerCallOutput::metadata(page, broker_disclosure_fingerprint(operation))
                     },

@@ -225,9 +225,8 @@ impl Operand {
             },
             Self::Decimal { precision, scale } => exact_decimal(value, scale)
                 .is_some_and(|scaled| scaled.unsigned_abs() < 10_u128.pow(u32::from(precision))),
-            Self::Money => {
-                exact_decimal(value, MONEY_SCALE).is_some_and(|scaled| i64::try_from(scaled).is_ok())
-            }
+            Self::Money => exact_decimal(value, MONEY_SCALE)
+                .is_some_and(|scaled| i64::try_from(scaled).is_ok()),
         }
     }
 }
@@ -339,7 +338,11 @@ fn exact_decimal(value: &Value, scale: u8) -> Option<i128> {
     } else {
         significant.parse::<i128>().ok()? * 10_i128.pow(u32::from(scale) - significant.len() as u32)
     };
-    let scaled = whole.parse::<i128>().ok()? * factor + fraction;
+    let scaled = whole
+        .parse::<i128>()
+        .ok()?
+        .checked_mul(factor)?
+        .checked_add(fraction)?;
     Some(if text.starts_with('-') {
         -scaled
     } else {
