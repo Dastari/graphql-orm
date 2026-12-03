@@ -380,6 +380,20 @@ pub mod prelude;
 /// Shared scalar and input helper types used by generated GraphQL surfaces.
 pub mod types;
 
+/// Macro-facing runtime helpers reached by generated code through qualified
+/// paths only; never re-exported from `graphql::orm` or `prelude`.
+#[doc(hidden)]
+pub mod __private {
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[doc(hidden)]
+    pub mod write_pipeline {
+        pub use crate::graphql::orm::write_pipeline::standalone_create::{
+            GeneratedCreate, GeneratedCreateInsert, GeneratedCreateState,
+            __generated_create_composite_hook_id, __run_generated_create,
+        };
+    }
+}
+
 mod temporal;
 
 /// Compile-time probes proving that certain generated APIs are deliberately absent.
