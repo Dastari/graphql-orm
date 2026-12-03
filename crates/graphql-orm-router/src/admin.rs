@@ -61,12 +61,25 @@ impl AdminRuntime {
         request: &hive_router::ntex::web::HttpRequest,
         required_scope: &str,
     ) -> Result<AuthenticatedPrincipal, hive_router::ntex::web::HttpResponse> {
-        let Some(value) = request
+        let mut supplied = request
             .headers()
-            .get(hive_router::ntex::http::header::AUTHORIZATION)
-            // Non-text authorization headers are refused as invalid credentials.
-            .and_then(|value| value.to_str().ok())
-        else {
+            .get_all(hive_router::ntex::http::header::AUTHORIZATION);
+        let Some(first) = supplied.next() else {
+            return Err(admin_error(
+                hive_router::ntex::http::StatusCode::UNAUTHORIZED,
+                "UNAUTHENTICATED",
+                "valid administrative authentication is required",
+            ));
+        };
+        if supplied.next().is_some() {
+            return Err(admin_error(
+                hive_router::ntex::http::StatusCode::UNAUTHORIZED,
+                "UNAUTHENTICATED",
+                "valid administrative authentication is required",
+            ));
+        }
+        // Non-text authorization headers are refused as invalid credentials.
+        let Ok(value) = first.to_str() else {
             return Err(admin_error(
                 hive_router::ntex::http::StatusCode::UNAUTHORIZED,
                 "UNAUTHENTICATED",

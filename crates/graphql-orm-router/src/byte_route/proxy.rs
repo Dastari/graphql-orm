@@ -561,12 +561,10 @@ fn secure_response_headers(response: &mut HttpResponse, route: &CompiledRoute) {
         ntex_header::X_CONTENT_TYPE_OPTIONS,
         NtexHeaderValue::from_static("nosniff"),
     );
-    if !headers.contains_key(ntex_header::CONTENT_SECURITY_POLICY) {
-        headers.insert(
-            ntex_header::CONTENT_SECURITY_POLICY,
-            NtexHeaderValue::from_static(SANDBOX_POLICY),
-        );
-    }
+    headers.insert(
+        ntex_header::CONTENT_SECURITY_POLICY,
+        NtexHeaderValue::from_static(SANDBOX_POLICY),
+    );
     if !route.config.allow_range {
         headers.insert(
             ntex_header::ACCEPT_RANGES,
