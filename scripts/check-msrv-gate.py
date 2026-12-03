@@ -84,8 +84,28 @@ def changed_files_since_base(root, base_sha):
         return None
     base = base_sha.strip()
     try:
+        verify = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}"],
+            check=False,
+            capture_output=True,
+        )
+        if verify.returncode != 0:
+            return None
+        resolved_base = verify.stdout.decode("utf-8", errors="surrogateescape").strip()
+        if not resolved_base:
+            return None
         result = subprocess.run(
-            ["git", "-C", str(root), "diff", "--name-only", "--no-renames", "-z", f"{base}...HEAD"],
+            [
+                "git",
+                "-C",
+                str(root),
+                "diff",
+                "--name-only",
+                "--no-renames",
+                "-z",
+                f"{resolved_base}...HEAD",
+                "--",
+            ],
             check=False,
             capture_output=True,
         )

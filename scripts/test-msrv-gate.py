@@ -327,6 +327,20 @@ class MsrvGateTests(unittest.TestCase):
         )
         self.assertEqual(GATE.changed_files_since_base(ROOT, "HEAD"), [])
 
+    def test_tracked_filename_as_base_fails_closed(self):
+        for tracked in ("Cargo.toml", "README.md"):
+            with self.subTest(tracked=tracked):
+                self.assertTrue((ROOT / tracked).exists())
+                changed = GATE.changed_files_since_base(ROOT, tracked)
+                self.assertIsNone(changed)
+                run_full, _ = GATE.should_run_full_msrv(
+                    self.ci_text,
+                    self.toolchain_text,
+                    "pull_request",
+                    changed_files=changed,
+                )
+                self.assertTrue(run_full)
+
 
 if __name__ == "__main__":
     unittest.main()

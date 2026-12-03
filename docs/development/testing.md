@@ -16,14 +16,19 @@ backends are alternative configurations, so never use workspace
 
 Full release validation follows the stable compiler used by CI (Rust 1.97.1
 at the current release preparation). Compile-failure snapshots track that
-compiler's diagnostics. Rust 1.97.1 is the workspace minimum. On `main` pushes,
-release validation, and PRs that touch toolchain-affecting paths (`.github/**`,
-`rust-toolchain*`, `.cargo/**`, `scripts/**`), have an indeterminate diff, or
-have a differing or unresolved toolchain pin in `ci.yml`, `router-msrv` runs
-the full `scripts/check-msrv.sh` matrix across all workspace packages and
-explicit backend/provider graphs. On equal-pin PRs that do not touch those
-paths, `router-msrv` checks the default workspace graph
-(`--workspace --all-targets`) while the explicit alternate backend, provider,
+compiler's diagnostics. Rust 1.97.1 is the workspace minimum. `main` pushes and
+release validation always run the full `scripts/check-msrv.sh` matrix across
+all workspace packages and explicit backend/provider graphs. On PRs,
+`router-msrv` runs `scripts/check-msrv.py` first, so drift in the root
+`rust-toolchain.toml` channel fails before lane selection. `router-msrv` then
+runs the full `scripts/check-msrv.sh` matrix whenever a PR touches a guarded
+path (`.github/**`, `scripts/**`, or any `.cargo/` directory or
+`rust-toolchain*` file at any depth), has an indeterminate diff, or has a
+differing or unresolved toolchain pin in `ci.yml`. On equal-pin PRs that do not
+touch guarded paths, the short lane trusts the reviewed configuration already
+on `main` (pin resolution reflects `main`'s reviewed workflow rather than
+proving the effective compiler) and checks the default workspace graph
+(`--workspace --all-targets`), while the explicit alternate backend, provider,
 storage, backup, and router `auth-agql` graphs run in the other CI jobs.
 
 The UI snapshot lane requires `rust-src` so standard-library panic excerpts
