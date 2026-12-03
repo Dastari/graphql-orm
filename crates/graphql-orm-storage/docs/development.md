@@ -44,9 +44,13 @@ RUSTDOCFLAGS="-D warnings" cargo doc -p graphql-orm-storage --no-deps
 ## S3 Integration Tests
 
 The real-service round trip is opt-in: it returns without contacting a service
-unless `S3_TEST_ENDPOINT` and `S3_TEST_BUCKET` are set. The release-replay
-regression always creates an owned loopback HTTP listener and uses fixture
-credentials; it never reads application/cloud credentials.
+unless `S3_TEST_ENDPOINT` and `S3_TEST_BUCKET` are set. When `S3_TEST_ENDPOINT`
+uses `http://` (such as a local MinIO instance), this test harness enables
+`S3StorageBackend::with_allow_insecure_http(true)` for the test only; production
+`S3StorageBackend::new` callers refuse plaintext `http://` unless they opt in
+explicitly. The release-replay regression always creates an owned loopback HTTP
+listener and uses fixture credentials; it never reads application/cloud
+credentials.
 
 Example MinIO environment:
 
