@@ -10,23 +10,48 @@ supersedes: []
 
 # Changelog
 
-## Unreleased - 0.182.0 (breaking release)
+## Unreleased - 0.184.0 (breaking release)
 
 - **Breaking (#912).** Static GraphQL tool registration requires the exact
   finished SDL and refuses mapped transient inputs before catalog admission.
   Document admission, control-plane checks, and remote-execution document
   checks enforce the pre-parse syntactic delimiter nesting limit
-  (`AI_GRAPHQL_TOOL_DOCUMENT_MAXIMUM_NESTING_DEPTH = 128`). Internal
+  (`AI_GRAPHQL_TOOL_DOCUMENT_MAXIMUM_NESTING_DEPTH = 128`, sized for a thread
+  stack of at least 1 MiB in debug builds). Internal
   descriptors reject GraphQL documents and contracts. Runtime construction
   checks static and typed registrations against the active target schema pin.
   `AI_CAPABILITY_INDEX_VERSION` is bumped to `4`, refusing pre-version-4
   persisted indexes until recompiled. Provider offers, broker metadata, and
-  broker execution enforce both the active target schema pin and per-entry
-  capability-target ownership. Direct broker hosts can opt into the same guard
+  broker execution enforce the active target schema pin. Index entries whose
+  capability IDs are present in the bound tool catalog must belong to the
+  index's target. This guard does not check entries absent from that catalog,
+  and they cannot execute. `AiRuntime::bind_capability_broker` always binds
+  the runtime's full catalog. Direct broker hosts can opt into the same guard
   via `AiCapabilityDiscoveryBroker::with_active_targets`,
   `AiCapabilityDiscoveryBroker::with_active_tool_catalog`, and
-  `GraphqlExecutionTargetRegistry::matches_schema`.
+  `GraphqlExecutionTargetRegistry::matches_schema`, and should bind their
+  complete catalog with `with_active_tool_catalog`.
   [Migration](MIGRATION.md#validate-ai-tools-against-finished-sdl-912)
+
+## Unreleased - 0.183.0
+
+- Carry main's explicit test and benchmark backend selection into the
+  breaking branch, including mixed SQLite AI persistence and SQL Server
+  ORM builds (#545).
+  [Migration](MIGRATION.md#01820-to-01830-breaking-branch-test-backends)
+
+## Unreleased - 0.182.0 (breaking release)
+
+- **Breaking (#1004).** The fixed broker describes and executes typed Changed
+  filters from annotated subgraph SDL with unguarded target authorization.
+  The broker applies the provider's predicate ceiling, and wait outcomes
+  carry the classification of selected and predicate fields. Refresh schema
+  pins and drain affected durable waits. [Migration](MIGRATION.md#refresh-subscriptions-with-changed-filters-1004)
+
+- **Breaking (#551).** Capability entries expose shared scalar and
+  relationship slices and shared aggregate features. Grouped roots reuse
+  the entity's summaries in the eager lookup cache and during policy
+  evaluation. [Migration](MIGRATION.md#share-ai-capability-entry-metadata-551)
 
 ## Unreleased - 0.181.0 (breaking release)
 
@@ -43,7 +68,7 @@ supersedes: []
 
 ## Unreleased - 0.179.0 (breaking release)
 
-- Brokered Changed roots omit the opt-in scalar `where` filter. Direct GraphQL subscriptions still support it.
+- Eligible brokered Changed roots support the opt-in scalar `where` filter via the #1004 projection in this batch.
 
 - Discovery presizes policy batches and processes contiguous ranked slices,
   reducing temporary allocations before applying the result limit (#551).
@@ -296,6 +321,12 @@ supersedes: []
   triggers a forced tree kill, and attempted writes retire their request IDs.
   The protocol actor still allowlists lifecycle metadata in thread and turn
   snapshots and user-message echoes. No data migration is needed.
+
+## Unreleased - 0.179.0
+
+- List provider activity reexports explicitly at the crate root and move four
+  public API tests to the provider activity integration target (#506).
+  [Migration](MIGRATION.md#01780-to-01790-provider-activity-exports)
 
 ## Unreleased - 0.178.0
 

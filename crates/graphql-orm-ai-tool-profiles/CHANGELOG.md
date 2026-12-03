@@ -10,14 +10,15 @@ supersedes: []
 
 # Changelog
 
-## Unreleased - 0.45.0 (breaking release)
+## Unreleased - 0.46.0 (breaking release)
 
 - **Breaking (#912).** Manifest decoding and direct registration require the
   owning subgraph SDL. Manifest catalog callbacks take schema-validated entries.
   Admission applies an iterative pre-parse syntactic delimiter nesting limit
   (`AI_GRAPHQL_TOOL_DOCUMENT_MAXIMUM_NESTING_DEPTH = 128`, counting `[`, `{`,
   and `(` outside strings, block strings, and comments; exposed via
-  `validate_graphql_document_nesting_depth`) before calling the GraphQL parser,
+  `validate_graphql_document_nesting_depth`; sized for a thread stack of at
+  least 1 MiB in debug builds) before calling the GraphQL parser,
   and after parsing walks selections, named fragments, and inline input values
   iteratively in first-error-wins order. Admission walks nested input fields
   and reachable fragments, supports standalone interface and union selections,
@@ -29,6 +30,21 @@ supersedes: []
   pre-version-4 persisted indexes are refused on deserialization and index-set
   admission so hosts recompile them.
   [Migration](MIGRATION.md#validate-ai-tools-against-finished-sdl-912)
+
+## Unreleased - 0.45.0 (breaking release)
+
+- **Breaking (#1004).** Compile public Changed predicates into one closed
+  schema for descriptions and both subscription plan formats. Projection
+  requires unguarded target authorization. The compiler binds each predicate's
+  classification to the result disclosure and uses exact signed SQL Server
+  MONEY bounds. Inclusion lists use the effective target limit. Rebuild catalogues and pins.
+  [Migration](MIGRATION.md#0450-changed-predicate-projection)
+
+- **Breaking (#551).** `AiCapabilityIndexEntry` exposes shared scalar and
+  relationship slices and shared aggregate features. Entity and exact
+  grouped-root entries share these allocations. Serialization and
+  fingerprints are unchanged.
+  [Migration](MIGRATION.md#0450-shared-capability-entry-metadata)
 
 ## Unreleased - 0.44.0
 
@@ -87,7 +103,7 @@ supersedes: []
 
 ## Unreleased - 0.35.0 (breaking release)
 
-- Brokered Changed roots omit the opt-in scalar `where` filter from capability signatures and reject it in plans.
+- Eligible brokered Changed roots support the opt-in scalar `where` filter via the #1004 projection in this batch.
 
 - A capability index tracks whether its mutation catalogue was compiled
   against the finished SDL in this process. The fixed broker uses that check

@@ -25,7 +25,7 @@ fn changed_where_field(
     field: &syn::Field,
     meta: &FieldMetadata,
     graphql_name: &str,
-) -> syn::Result<(String, proc_macro2::TokenStream)> {
+) -> syn::Result<(String, String, proc_macro2::TokenStream)> {
     let inner = option_inner_type(&field.ty).unwrap_or(&field.ty);
     let kind = meta.filterable.as_deref();
     let scalar = match kind {
@@ -75,8 +75,24 @@ fn changed_where_field(
         }
         _ => quote! { operands.compile(#read) },
     };
+    let scalar = match kind {
+        Some("string") => "String".to_owned(),
+        Some("uuid") => "UUID".to_owned(),
+        Some("bool" | "boolean") => "Boolean".to_owned(),
+        Some("int64") => "Signed64".to_owned(),
+        Some("number") => type_path_last_ident(inner)
+            .expect("validated integer type")
+            .to_string(),
+        Some("decimal") => match meta.decimal {
+            _ if meta.mssql_money => "Money".to_owned(),
+            Some((precision, scale)) => format!("Decimal:{precision}:{scale}"),
+            None => unreachable!("validated decimal definition"),
+        },
+        _ => unreachable!("validated Changed filter scalar"),
+    };
     Ok((
         graphql_name.to_owned(),
+        format!("{graphql_name}:{scalar}"),
         quote! {
             ::graphql_orm::graphql::subscriptions::ChangedWhereField {
                 name: #graphql_name,
@@ -833,6 +849,7 @@ fn scope_enforcement_tokens(
             let rust_ident = argument
                 .rust_ident
                 .as_ref()
+                // The scalar constructor supplies both a Rust type and an identifier.
                 .expect("scalar template arguments have Rust identifiers");
             quote! {
                 let #value_ident = ::std::string::ToString::to_string(&#rust_ident);
@@ -892,6 +909,7 @@ fn write_scope_tokens(
             }
             FixedOperationAuthorization::AllScopeTemplates(_)
             | FixedOperationAuthorization::AnyScopeTemplates(_) => {
+                // template_alternatives returns Some for both template variants.
                 unreachable!("templates are handled above")
             }
         });
@@ -1103,6 +1121,7 @@ fn resolve_upsert_config(
         let mut resolved_fields = Vec::new();
 
         for field in fields {
+            // The caller has already restricted fields to syn::Fields::Named.
             let field_name = field.ident.clone().expect("named field");
             let meta = parse_field_metadata(field)?;
             let rust_name = field_name.to_string();
@@ -1306,6 +1325,7 @@ struct ResolvedUpsertBoundKey {
     field_name: syn::Ident,
     binding: syn::Type,
     db_column: String,
+    mssql_type: Option<String>,
 }
 
 /// Resolve `upsert_bound_key` declarations against the upsert conflict key.
@@ -1440,12 +1460,13 @@ fn resolve_upsert_bound_keys(
             field_name: field.field_name.clone(),
             binding: declared.binding.clone(),
             db_column: field.db_column.clone(),
+            mssql_type: field.meta.mssql_type.clone(),
         });
     }
     Ok(resolved)
 }
 
-fn graphql_unsigned_checks(checks: &[proc_macro2::TokenStream]) -> proc_macro2::TokenStream {
+fn graphql_input_checks(checks: &[proc_macro2::TokenStream]) -> proc_macro2::TokenStream {
     if checks.is_empty() {
         return quote! {};
     }
@@ -1479,7 +1500,35 @@ fn scalar_null_bind_tokens(meta: &FieldMetadata) -> proc_macro2::TokenStream {
     }
 }
 
-fn push_create_input_sql_value_tokens(
+// Compare temporal identity at the declared physical type. Text identity
+// retains exact Rust equality.
+fn mssql_temporal_identity_mismatch(
+    sql_type: Option<&str>,
+    stored: proc_macro2::TokenStream,
+    expected: proc_macro2::TokenStream,
+) -> proc_macro2::TokenStream {
+    let Some(sql_type) =
+        sql_type.filter(|sql_type| crate::entity::is_mssql_temporal_type(sql_type))
+    else {
+        return quote! { #stored != #expected };
+    };
+    let sql = if sql_type.starts_with("DATETIMEOFFSET") {
+        "SELECT 1 AS matched WHERE @P1 = @P2 AND DATEPART(TZOFFSET, @P1) = DATEPART(TZOFFSET, @P2)"
+    } else {
+        "SELECT 1 AS matched WHERE @P1 = @P2"
+    };
+    quote! {
+        hook_ctx.fetch_rows(
+            #sql,
+            &[
+                ::graphql_orm::graphql::orm::SqlValue::String(#stored.clone()).with_mssql_write_type(#sql_type),
+                ::graphql_orm::graphql::orm::SqlValue::String(#expected.clone()).with_mssql_write_type(#sql_type),
+            ],
+        ).await.map_err(::graphql_orm::graphql::errors::graphql_error_from_sqlx)?.is_empty()
+    }
+}
+
+fn push_field_sql_value_tokens(
     backend: BackendKind,
     struct_name: &syn::Ident,
     field_access: proc_macro2::TokenStream,
@@ -1511,6 +1560,7 @@ fn push_create_input_sql_value_tokens(
                 &spatial.geometry_type,
                 proc_macro2::Span::call_site(),
             )
+            // parse_field_metadata checked the geometry type when constructing the metadata.
             .expect("spatial metadata was already validated");
             let srid = spatial.srid;
             if is_option_type(field_type) {
@@ -1663,8 +1713,9 @@ fn push_create_input_sql_value_tokens(
     match &meta.mssql_type {
         Some(sql_type) => quote! {{
             #push
+            // Each successful generated bind above pushes exactly one value.
             let value = bind_values.pop().expect("one generated field bind");
-            bind_values.push(value.with_mssql_type(#sql_type));
+            bind_values.push(value.with_mssql_write_type(#sql_type));
         }},
         None => push,
     }
@@ -1681,6 +1732,7 @@ fn generated_resolver_schema_signature(
 ) -> syn::Result<String> {
     let mut field_signatures = Vec::new();
     for field in fields {
+        // The operations derive has already rejected non-named fields.
         let field_name = field.ident.as_ref().expect("named fields validated");
         let rust_name = field_name.to_string();
         let meta = parse_field_metadata(field)?;
@@ -2190,7 +2242,7 @@ fn generate_graphql_operations_unfiltered(
     crate::backend::validate_declared_identifier_path(
         backend,
         table_name,
-        struct_name.span(),
+        entity_meta.table_span.unwrap_or_else(|| struct_name.span()),
         "table",
     )?;
     // Generated DML names the table with the backend's rendered identifier;
@@ -2209,9 +2261,9 @@ fn generate_graphql_operations_unfiltered(
     // `async fn(&::graphql_orm::async_graphql::Context<'_>, &#pool_type, &#Entity, ChangeAction)
     //      -> ::graphql_orm::async_graphql::Result<()>`
     let notify_handler_path = if let Some(ref notify_handler) = entity_meta.notify_handler {
-        Some(syn::parse_str::<syn::Path>(notify_handler).map_err(|_| {
+        Some(notify_handler.parse::<syn::Path>().map_err(|_| {
             syn::Error::new(
-                struct_name.span(),
+                notify_handler.span(),
                 "graphql_entity notify/notify_with must be a valid Rust path string",
             )
         })?)
@@ -2466,6 +2518,7 @@ fn generate_graphql_operations_unfiltered(
     }
     let first_primary_key = primary_key_fields
         .first()
+        // The primary-key collection always emits an explicit or fallback key.
         .expect("primary key collection includes fallback id");
     let pk_field = first_primary_key.field_name.clone();
     let pk_column = first_primary_key
@@ -2519,6 +2572,7 @@ fn generate_graphql_operations_unfiltered(
         ));
     }
     let version_field = version_fields.first().map(|(field, meta)| {
+        // The operations derive reaches this loop only for syn::Fields::Named.
         let ident = field.ident.clone().expect("named entity field");
         let rust_name = ident.to_string();
         let column = meta.db_column.clone().unwrap_or(rust_name);
@@ -2846,6 +2900,7 @@ fn generate_graphql_operations_unfiltered(
             continue;
         }
 
+        // The operations derive reaches this loop only for syn::Fields::Named.
         let field_name = field.ident.clone().unwrap();
         let rust_name = field_name.to_string();
         let graphql_name =
@@ -2882,15 +2937,16 @@ fn generate_graphql_operations_unfiltered(
                 ));
             }
             source_fields.push((
+                // The lookup searches only the validated named entity fields.
                 candidate.ident.clone().expect("named field"),
                 candidate.ty.clone(),
                 metadata,
             ));
         }
-        let target_type = syn::Ident::new(
+        let target_type = crate::entity::relation_target_ident(
             meta.relation_target.as_deref().unwrap_or("Unknown"),
-            field.span(),
-        );
+            meta.relation_target_span.unwrap_or_else(|| field.span()),
+        )?;
         propagated_relations.push(PropagatedRelation {
             graphql_name,
             report_as_updated: meta.relation_propagate_as_updated,
@@ -2901,35 +2957,19 @@ fn generate_graphql_operations_unfiltered(
     }
 
     // Generate type names
-    let queries_struct = syn::Ident::new(&format!("{}Queries", struct_name), struct_name.span());
-    let mutations_struct =
-        syn::Ident::new(&format!("{}Mutations", struct_name), struct_name.span());
-    let subscriptions_struct =
-        syn::Ident::new(&format!("{}Subscriptions", struct_name), struct_name.span());
-    let where_input = syn::Ident::new(&format!("{}WhereInput", struct_name), struct_name.span());
-    let aggregate_field = syn::Ident::new(
-        &format!("{}AggregateField", struct_name),
-        struct_name.span(),
-    );
-    let aggregate_metric_input = syn::Ident::new(
-        &format!("{}AggregateMetricInput", struct_name),
-        struct_name.span(),
-    );
-    let order_by_input =
-        syn::Ident::new(&format!("{}OrderByInput", struct_name), struct_name.span());
-    let create_input = syn::Ident::new(&format!("Create{}Input", struct_name), struct_name.span());
-    let update_input = syn::Ident::new(&format!("Update{}Input", struct_name), struct_name.span());
-    let graphql_create_input = syn::Ident::new(
-        &format!("GraphQLCreate{}Input", struct_name),
-        struct_name.span(),
-    );
-    let graphql_update_input = syn::Ident::new(
-        &format!("GraphQLUpdate{}Input", struct_name),
-        struct_name.span(),
-    );
-    let result_type = syn::Ident::new(&format!("{}Result", struct_name), struct_name.span());
-    let changed_event =
-        syn::Ident::new(&format!("{}ChangedEvent", struct_name), struct_name.span());
+    let queries_struct = quote::format_ident!("{}Queries", struct_name);
+    let mutations_struct = quote::format_ident!("{}Mutations", struct_name);
+    let subscriptions_struct = quote::format_ident!("{}Subscriptions", struct_name);
+    let where_input = quote::format_ident!("{}WhereInput", struct_name);
+    let aggregate_field = quote::format_ident!("{}AggregateField", struct_name);
+    let aggregate_metric_input = quote::format_ident!("{}AggregateMetricInput", struct_name);
+    let order_by_input = quote::format_ident!("{}OrderByInput", struct_name);
+    let create_input = quote::format_ident!("Create{}Input", struct_name);
+    let update_input = quote::format_ident!("Update{}Input", struct_name);
+    let graphql_create_input = quote::format_ident!("GraphQLCreate{}Input", struct_name);
+    let graphql_update_input = quote::format_ident!("GraphQLUpdate{}Input", struct_name);
+    let result_type = quote::format_ident!("{}Result", struct_name);
+    let changed_event = quote::format_ident!("{}ChangedEvent", struct_name);
 
     // GraphQL type names remain PascalCase; public fields follow crate naming features.
     let resolver_case = selected_resolver_case();
@@ -3040,8 +3080,7 @@ fn generate_graphql_operations_unfiltered(
     let source_id_field_name = apply_graphql_case("sourceId", field_case);
     let deleted_count_field_name = apply_graphql_case("deletedCount", field_case);
     let affected_count_field_name = apply_graphql_case("affectedCount", field_case);
-    let upsert_result_type =
-        syn::Ident::new(&format!("Upsert{}Result", struct_name), struct_name.span());
+    let upsert_result_type = quote::format_ident!("Upsert{}Result", struct_name);
     let plural_span = entity_meta
         .plural_name
         .as_ref()
@@ -3069,7 +3108,7 @@ fn generate_graphql_operations_unfiltered(
     let subscription_keys_arg_description = format!(
         "Complete primary keys to observe, at most Database::subscription_key_limit (default 500); duplicates are ignored, an empty list matches nothing, and it cannot be combined with {subscription_key_arg_name}"
     );
-    let key_type = syn::Ident::new(&format!("{}Key", struct_name), struct_name.span());
+    let key_type = quote::format_ident!("{}Key", struct_name);
     let key_input_name = format!("{}KeyInput", struct_name);
     let key_type_definition = if has_composite_primary_key {
         let fields = primary_key_fields
@@ -3082,7 +3121,8 @@ fn generate_graphql_operations_unfiltered(
             })
             .collect::<Vec<_>>();
         quote! {
-            #[derive(Clone, Debug, PartialEq, ::serde::Serialize, ::serde::Deserialize, ::graphql_orm::async_graphql::SimpleObject, ::graphql_orm::async_graphql::InputObject)]
+            #[derive(Clone, Debug, PartialEq, ::graphql_orm::serde::Serialize, ::graphql_orm::serde::Deserialize, ::graphql_orm::async_graphql::SimpleObject, ::graphql_orm::async_graphql::InputObject)]
+            #[serde(crate = "::graphql_orm::serde")]
             #[graphql(input_name = #key_input_name)]
             pub struct #key_type {
                 #(#fields)*
@@ -3192,6 +3232,7 @@ fn generate_graphql_operations_unfiltered(
         "subscription" => {
             vec![ScopeTemplateArgumentSpec::complex(filter_arg_name.clone())]
         }
+        // The call sites use the known generated categories or parser-validated ones.
         _ => unreachable!("validated generated operation category"),
     };
     let scope_enforcement = |category: &str| {
@@ -3237,7 +3278,7 @@ fn generate_graphql_operations_unfiltered(
             .iter()
             .map(|field| {
                 let field_name = &field.field_name;
-                push_create_input_sql_value_tokens(
+                push_field_sql_value_tokens(
                     backend,
                     struct_name,
                     quote! { key.#field_name.clone() },
@@ -3248,7 +3289,7 @@ fn generate_graphql_operations_unfiltered(
             })
             .collect::<Vec<_>>()
     } else {
-        vec![push_create_input_sql_value_tokens(
+        vec![push_field_sql_value_tokens(
             backend,
             struct_name,
             quote! { key.clone() },
@@ -3272,7 +3313,7 @@ fn generate_graphql_operations_unfiltered(
                         dialect.placeholder(index + 1),
                     )
                 })
-                .collect::<Vec<_>>()
+                .collect::<::std::vec::Vec<_>>()
                 .join(" AND ")
         }
 
@@ -3287,7 +3328,7 @@ fn generate_graphql_operations_unfiltered(
         .iter()
         .map(|field| {
             let name = &field.field_name;
-            push_create_input_sql_value_tokens(
+            push_field_sql_value_tokens(
                 backend,
                 struct_name,
                 quote! { entity.#name.clone() },
@@ -3514,7 +3555,7 @@ fn generate_graphql_operations_unfiltered(
             for (field, ty, metadata) in &relation.source_fields {
                 source_names.push(field.to_string());
                 if is_option_type(ty) { optional_checks.push(quote! { entity.#field.is_some() }); }
-                value_tokens.push(push_create_input_sql_value_tokens(backend, struct_name,
+                value_tokens.push(push_field_sql_value_tokens(backend, struct_name,
                     quote! { entity.#field.clone() }, ty, metadata, quote! { ::graphql_orm::sqlx::Error }));
             }
             Ok(quote! {
@@ -3558,7 +3599,7 @@ fn generate_graphql_operations_unfiltered(
                         let dedupe_key = ::graphql_orm::serde_json::to_string(&(
                             <#target_type as ::graphql_orm::graphql::orm::Entity>::entity_name(),
                             parent_id_string, source_entity, source_id,
-                            next_provenance.iter().map(|source| source.propagation_identity()).collect::<Vec<_>>(),
+                            next_provenance.iter().map(|source| source.propagation_identity()).collect::<::std::vec::Vec<_>>(),
                         )).map_err(|error| ::graphql_orm::sqlx::Error::Protocol(error.to_string()))?;
                         if visited.insert(dedupe_key) {
                             <#target_type>::__gom_queue_propagated_changed_event(hook_ctx, #parent_action, action, parent_id,
@@ -3597,8 +3638,11 @@ fn generate_graphql_operations_unfiltered(
     // Field write decisions of the repository insert and update paths. A
     // `RepositoryEntity` asks them through its `Entity` hook instead.
     let mut repository_create_field_checks: Vec<proc_macro2::TokenStream> = Vec::new();
-    let mut update_unsigned_checks = Vec::new();
+    let mut update_input_checks = Vec::new();
     let mut upsert_unsigned_checks = Vec::new();
+    let mut create_temporal_checks = Vec::new();
+    let mut upsert_temporal_checks = Vec::new();
+    let mut repository_create_temporal_checks = Vec::new();
     let mut repository_update_field_checks: Vec<proc_macro2::TokenStream> = Vec::new();
     // Which key-less optional fields the GraphQL client supplied, recorded
     // before an input transform or hook can change the input. A GraphQL write
@@ -3626,6 +3670,7 @@ fn generate_graphql_operations_unfiltered(
 
     let mut changed_where_fields = Vec::new();
     for field in fields {
+        // The operations derive reaches this loop only for syn::Fields::Named.
         let field_name = field.ident.as_ref().unwrap();
         let field_type = &field.ty;
         let meta = parse_field_metadata(field)?;
@@ -3689,6 +3734,13 @@ fn generate_graphql_operations_unfiltered(
             let sql_type = meta.mssql_type.as_deref().unwrap_or("");
             quote! { ::graphql_orm::graphql::orm::SqlValue::validate_mssql_unsigned(value as u64, #sql_type)?; }
         });
+        let validate_temporal = meta
+            .mssql_type
+            .as_deref()
+            .filter(|sql_type| crate::entity::is_mssql_temporal_type(sql_type))
+            .map(|sql_type| quote! {
+                ::graphql_orm::graphql::orm::SqlValue::validate_mssql_temporal(value, #sql_type, #graphql_name)?;
+            });
         let input_field_start = graphql_create_input_fields.len();
         let conversion_start = create_input_from_graphql_fields.len();
         if include_in_create {
@@ -3708,6 +3760,39 @@ fn generate_graphql_operations_unfiltered(
                 upsert_unsigned_checks.push(check);
             }
             let graphql_include_in_create = !meta.skip_input || meta.input_only;
+            if let Some(validate) = &validate_temporal {
+                let check = if is_option_type(field_type) {
+                    quote! {
+                        if let ::std::option::Option::Some(value) = &input.#field_name {
+                            #validate
+                        }
+                    }
+                } else {
+                    quote! {{
+                        let value = &input.#field_name;
+                        #validate
+                    }}
+                };
+                if graphql_include_in_create {
+                    create_temporal_checks.push(check.clone());
+                    upsert_temporal_checks.push(check.clone());
+                } else if upsert_bound_keys
+                    .iter()
+                    .any(|key| key.field_name == *field_name)
+                {
+                    // A principal binding is server-only. Its refusal does
+                    // not disclose the bound column or the supplied value.
+                    upsert_temporal_checks.push(quote! {
+                        (|| -> ::graphql_orm::Result<()> {
+                            #check
+                            ::std::result::Result::Ok(())
+                        })().map_err(|_| ::graphql_orm::graphql::errors::sqlx_error_from_public(
+                            ::graphql_orm::graphql::errors::OrmPublicError::forbidden(),
+                        ))?;
+                    });
+                }
+                repository_create_temporal_checks.push(check);
+            }
             if supports_nested_create
                 && graphql_include_in_create
                 && !nested_graphql_input_names.insert(graphql_name.clone())
@@ -3863,7 +3948,7 @@ fn generate_graphql_operations_unfiltered(
                 if let Some(index) = nested_create
                     .keys
                     .iter()
-                    .position(|(name, _)| name == field_name)
+                    .position(|key| &key.name == field_name)
                 {
                     let index = syn::Index::from(index);
                     nested_input_conversion.push(quote! { #field_name: binding.#index.clone(), });
@@ -3930,7 +4015,7 @@ fn generate_graphql_operations_unfiltered(
                 if upsert_update_candidate {
                     upsert_update_columns.push(db_col.clone());
                     upsert_change_fields.push(db_col.clone());
-                    upsert_change_binds_graphql.push(push_create_input_sql_value_tokens(
+                    upsert_change_binds_graphql.push(push_field_sql_value_tokens(
                         backend,
                         struct_name,
                         quote! { input.#field_name.clone() },
@@ -3938,7 +4023,7 @@ fn generate_graphql_operations_unfiltered(
                         &meta,
                         quote! { ::graphql_orm::async_graphql::Error },
                     ));
-                    upsert_change_binds_repo.push(push_create_input_sql_value_tokens(
+                    upsert_change_binds_repo.push(push_field_sql_value_tokens(
                         backend,
                         struct_name,
                         quote! { input.#field_name.clone() },
@@ -3967,7 +4052,7 @@ fn generate_graphql_operations_unfiltered(
             // Generate bind value push based on field type
             // We push to bind_values vector to avoid lifetime issues with ::graphql_orm::sqlx::query
             if meta.decimal.is_some() || meta.mssql_type.is_some() || meta.spatial.is_some() {
-                insert_binds_graphql.push(push_create_input_sql_value_tokens(
+                insert_binds_graphql.push(push_field_sql_value_tokens(
                     backend,
                     struct_name,
                     quote! { input.#field_name.clone() },
@@ -3975,7 +4060,7 @@ fn generate_graphql_operations_unfiltered(
                     &meta,
                     quote! { ::graphql_orm::async_graphql::Error },
                 ));
-                insert_binds_repo.push(push_create_input_sql_value_tokens(
+                insert_binds_repo.push(push_field_sql_value_tokens(
                     backend,
                     struct_name,
                     quote! { input.#field_name.clone() },
@@ -4144,6 +4229,7 @@ fn generate_graphql_operations_unfiltered(
             insert_default_exprs.push(
                 meta.default
                     .clone()
+                    // include_generated_default_in_create requires an explicit default.
                     .expect("generated create default must exist"),
             );
         }
@@ -4163,11 +4249,26 @@ fn generate_graphql_operations_unfiltered(
                 } else {
                     quote! { ::std::option::Option::Some(value) }
                 };
-                update_unsigned_checks.push(quote! {
+                update_input_checks.push(quote! {
                     if let #supplied = input.#field_name {
                         #validate
                     }
                 });
+            }
+            let check_update_temporal = validate_temporal.as_ref().map(|validate| {
+                let supplied = if is_already_optional {
+                    quote! { ::std::option::Option::Some(::std::option::Option::Some(value)) }
+                } else {
+                    quote! { ::std::option::Option::Some(value) }
+                };
+                quote! {
+                    if let #supplied = &input.#field_name {
+                        #validate
+                    }
+                }
+            });
+            if let Some(check) = &check_update_temporal {
+                update_input_checks.push(check.clone());
             }
             let update_type = quote! { ::std::option::Option<#field_type> };
             let graphql_update_type = if let Some(inner_type) = option_inner_type(field_type) {
@@ -4646,21 +4747,27 @@ fn generate_graphql_operations_unfiltered(
                 update_field_checks_repo.push(update_tokens);
             }
             if let Some(sql_type) = &meta.mssql_type {
-                for checks in [
-                    &mut update_field_checks_graphql[graphql_check_index..],
-                    &mut update_field_checks_repo[repo_check_index..],
-                ] {
-                    for check in checks {
-                        *check = quote! {{
-                            let bind_start = values.len();
-                            #check
-                            for value in &mut values[bind_start..] {
-                                *value = ::std::mem::replace(
-                                    value, ::graphql_orm::graphql::orm::SqlValue::Null
-                                ).with_mssql_type(#sql_type);
-                            }
-                        }};
-                    }
+                let wrap = |check: &mut proc_macro2::TokenStream,
+                            validate: Option<proc_macro2::TokenStream>| {
+                    *check = quote! {{
+                        #validate
+                        let bind_start = values.len();
+                        #check
+                        for value in &mut values[bind_start..] {
+                            *value = ::std::mem::replace(
+                                value, ::graphql_orm::graphql::orm::SqlValue::Null
+                            ).with_mssql_write_type(#sql_type);
+                        }
+                    }};
+                };
+                let graphql_validate = check_update_temporal
+                    .as_ref()
+                    .map(|check| graphql_input_checks(std::slice::from_ref(check)));
+                for check in &mut update_field_checks_graphql[graphql_check_index..] {
+                    wrap(check, graphql_validate.clone());
+                }
+                for check in &mut update_field_checks_repo[repo_check_index..] {
+                    wrap(check, check_update_temporal.clone());
                 }
             }
         }
@@ -4796,9 +4903,10 @@ fn generate_graphql_operations_unfiltered(
     });
     let has_updated_at_column = updated_at_meta.is_some();
     let upsert_clock = match updated_at_meta {
-        Some(meta) if meta.time_offset_datetime => {
+        Some(meta) if meta.time_offset_datetime || meta.mssql_type.is_some() => {
             quote! { ::std::option::Option::Some(#struct_name::__gom_current_updated_at_expr()) }
         }
+        // Unmapped fields retain the historical upsert clock.
         Some(_) => {
             let epoch = crate::backend::backend_current_epoch_expr(backend);
             quote! { ::std::option::Option::Some(#epoch) }
@@ -4935,7 +5043,7 @@ fn generate_graphql_operations_unfiltered(
         .collect();
     let upsert_insert_value_literals: Vec<syn::LitStr> = upsert_insert_values
         .iter()
-        .map(|field| syn::LitStr::new(field, struct_name.span()))
+        .map(|value| syn::LitStr::new(value, struct_name.span()))
         .collect();
     let upsert_conflict_column_literals: Vec<syn::LitStr> = upsert_config
         .as_ref()
@@ -4963,15 +5071,10 @@ fn generate_graphql_operations_unfiltered(
     let _columns_str = column_names.join(", ");
 
     // Generate additional type names
-    let edge_type = syn::Ident::new(&format!("{}Edge", struct_name), struct_name.span());
-    let connection_type =
-        syn::Ident::new(&format!("{}Connection", struct_name), struct_name.span());
-    let search_edge_type =
-        syn::Ident::new(&format!("{}SearchEdge", struct_name), struct_name.span());
-    let search_connection_type = syn::Ident::new(
-        &format!("{}SearchConnection", struct_name),
-        struct_name.span(),
-    );
+    let edge_type = quote::format_ident!("{}Edge", struct_name);
+    let connection_type = quote::format_ident!("{}Connection", struct_name);
+    let search_edge_type = quote::format_ident!("{}SearchEdge", struct_name);
+    let search_connection_type = quote::format_ident!("{}SearchConnection", struct_name);
     let edge_type_str = format!("{}Edge", struct_name);
     let connection_type_str = format!("{}Connection", struct_name);
     let search_edge_type_str = format!("{}SearchEdge", struct_name);
@@ -4991,8 +5094,7 @@ fn generate_graphql_operations_unfiltered(
     // frame cannot fill (`Action`, `ChangeKind`, `Id`, `Key`) become nullable.
     // The internal event DTO and broadcast channel are unchanged.
     let changed_started = entity_meta.changed_started;
-    let changed_frame =
-        syn::Ident::new(&format!("{}ChangedFrame", struct_name), struct_name.span());
+    let changed_frame = quote::format_ident!("{}ChangedFrame", struct_name);
     let changed_payload_type = if changed_started {
         quote! { #changed_frame }
     } else {
@@ -5591,7 +5693,7 @@ fn generate_graphql_operations_unfiltered(
                 .iter()
                 .map(|field| {
                     let field_name = &field.field_name;
-                    push_create_input_sql_value_tokens(
+                    push_field_sql_value_tokens(
                         backend,
                         struct_name,
                         quote! { input.#field_name.clone() },
@@ -5662,6 +5764,19 @@ fn generate_graphql_operations_unfiltered(
     } else {
         quote! {}
     };
+    let mssql_composite_writes = composite_repository_mutations && backend == BackendKind::Mssql;
+    let repository_upsert_after_id = if mssql_composite_writes {
+        quote! { Self::__gom_event_id(&Self::__gom_entity_key(&entity)) }
+    } else {
+        pk_id_for_entity.clone()
+    };
+    // An upsert that updates an existing row reports the loaded row's stored
+    // key in its Before event, matching the After event on SQL Server.
+    let repository_upsert_existing_before_id = if mssql_composite_writes {
+        quote! { Self::__gom_event_id(&Self::__gom_entity_key(entity)) }
+    } else {
+        pk_id_for_entity.clone()
+    };
     let upsert_helper_methods = if upsert_config.is_some() {
         quote! {
             #[doc(hidden)]
@@ -5718,6 +5833,7 @@ fn generate_graphql_operations_unfiltered(
                 hook_ctx.require_state_machine("upsert")?;
                 let db = hook_ctx.__policy();
                 #composite_upsert_policy_guard
+                #(#repository_create_temporal_checks)*
                 #(#upsert_unsigned_checks)*
                 let current_entity = Self::__gom_fetch_by_upsert_on(hook_ctx, &input).await?;
                 if let ::std::option::Option::Some(current_entity) = current_entity.as_ref() {
@@ -5747,7 +5863,7 @@ fn generate_graphql_operations_unfiltered(
                     .transpose()?;
                 let event_id = current_entity
                     .as_ref()
-                    .map(|entity| #pk_id_for_entity)
+                    .map(|entity| #repository_upsert_existing_before_id)
                     .unwrap_or_else(|| #created_pk_id_string);
                 let lookup_input = input.clone();
                 let change_input = input.clone();
@@ -5797,7 +5913,7 @@ fn generate_graphql_operations_unfiltered(
                         entity_name: #entity_name_lit,
                         table_name: #table_name,
                         metadata: <Self as ::graphql_orm::graphql::orm::Entity>::metadata(),
-                        id: #pk_id_for_entity,
+                        id: #repository_upsert_after_id,
                         changes: mutation_changes.clone(),
                         before_state,
                         after_state,
@@ -5859,15 +5975,19 @@ fn generate_graphql_operations_unfiltered(
             }
         })
         .collect::<proc_macro2::TokenStream>();
-    // Exact comparison of each stored bound member with the bound value: the
-    // database's own equality may fold case, accents or padding.
+    // Compare each bound member at its declared physical precision. For text,
+    // retain Rust equality because SQL may fold case, accents or padding.
     let principal_key_mismatch = |row: proc_macro2::TokenStream| {
         let members = upsert_bound_keys
             .iter()
             .zip(&bound_key_idents)
             .map(|(key, ident)| {
                 let field_name = &key.field_name;
-                quote! { #row.#field_name != #ident }
+                mssql_temporal_identity_mismatch(
+                    key.mssql_type.as_deref(),
+                    quote! { #row.#field_name },
+                    quote! { #ident },
+                )
             });
         quote! { false #(|| #members)* }
     };
@@ -5890,9 +6010,14 @@ fn generate_graphql_operations_unfiltered(
         quote! {}
     } else {
         let mismatch = principal_key_mismatch(quote! { entity });
+        let created_id_mismatch = mssql_temporal_identity_mismatch(
+            first_primary_key.meta.mssql_type.as_deref(),
+            quote! { __gom_written_id },
+            quote! { __gom_created_event_id },
+        );
         quote! {
             let __gom_written_id: ::std::string::String = #pk_id_for_entity;
-            if #mismatch || (current_entity.is_none() && __gom_written_id != __gom_created_event_id)
+            if #mismatch || (current_entity.is_none() && (#created_id_mismatch))
             {
                 return ::std::result::Result::Err(hook_ctx.__refuse_principal_key_mismatch(&__gom_outcome));
             }
@@ -5983,7 +6108,14 @@ fn generate_graphql_operations_unfiltered(
             create_input: &create_input,
             upsert_key_columns: &upsert_key_columns,
             create_client_supplied: &create_client_supplied,
-            unsigned_checks: &graphql_unsigned_checks(&upsert_unsigned_checks),
+            pre_transform_checks: &graphql_input_checks(&upsert_temporal_checks),
+            input_checks: &graphql_input_checks(
+                &[
+                    repository_create_temporal_checks.clone(),
+                    upsert_unsigned_checks,
+                ]
+                .concat(),
+            ),
             created_pk_init: &created_pk_init,
             pk_id_for_entity: &pk_id_for_entity,
             created_pk_id_string: &created_pk_id_string,
@@ -6105,6 +6237,7 @@ fn generate_graphql_operations_unfiltered(
                         #entity_name_lit,
                         &mut hook_ctx,
                     );
+                    #(#repository_create_temporal_checks)*
                     db.run_before_upsert_with_context(
                         &mut write_ctx,
                         &mut input as &mut (dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync),
@@ -6148,6 +6281,7 @@ fn generate_graphql_operations_unfiltered(
                             #entity_name_lit,
                             &mut hook_ctx,
                         );
+                        #(#repository_create_temporal_checks)*
                         db.run_before_upsert_with_context(
                             &mut write_ctx,
                             &mut input as &mut (dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync),
@@ -6179,6 +6313,7 @@ fn generate_graphql_operations_unfiltered(
                             #entity_name_lit,
                             hook_ctx,
                         );
+                        #(#repository_create_temporal_checks)*
                         db.run_before_upsert_with_context(
                             &mut write_ctx,
                             &mut input as &mut (dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync),
@@ -6239,7 +6374,7 @@ fn generate_graphql_operations_unfiltered(
                             quoted
                         }
                     })
-                    .collect::<Vec<_>>()
+                    .collect::<::std::vec::Vec<_>>()
                     .join(", ");
                 let quoted_table = dialect.render_table_identifier_path(#table_name);
                 let update = ::std::format!(
@@ -6275,7 +6410,7 @@ fn generate_graphql_operations_unfiltered(
                     <Self as DatabaseEntity>::column_names()
                         .iter()
                         .map(|column| dialect.quote_identifier_path(column))
-                        .collect::<Vec<_>>()
+                        .collect::<::std::vec::Vec<_>>()
                         .join(", "),
                 )
             }
@@ -6301,7 +6436,7 @@ fn generate_graphql_operations_unfiltered(
                     hook_ctx.database()?.ensure_row_write_provider(#entity_name_lit, <#struct_name as ::graphql_orm::graphql::orm::Entity>::metadata().write_policy).map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
                     use ::graphql_orm::graphql::orm::{DatabaseEntity, DatabaseFilter, EntityQuery, FromSqlRow, OrmBackend, SqlDialect, SqlValue};
 
-                    #(#update_unsigned_checks)*
+                    #(#update_input_checks)*
                     #cas_begin_savepoint
                     // Any failure after the savepoint opens undoes the swap and closes it.
                     let __gom_cas: ::graphql_orm::Result<::graphql_orm::graphql::orm::ConditionalUpdateOutcome<Self>> = async {
@@ -6693,7 +6828,7 @@ fn generate_graphql_operations_unfiltered(
         .iter()
         .map(|field| {
             let field_name = &field.field_name;
-            push_create_input_sql_value_tokens(
+            push_field_sql_value_tokens(
                 backend,
                 struct_name,
                 quote! { self.#field_name.clone() },
@@ -6836,6 +6971,8 @@ fn generate_graphql_operations_unfiltered(
             created_key_init: &created_key_init,
             insert_sql: &insert_sql,
             create_policy_checks: &create_policy_checks,
+            pre_transform_checks: &graphql_input_checks(&create_temporal_checks),
+            post_transform_checks: &graphql_input_checks(&repository_create_temporal_checks),
             prepend_pk_bind: &prepend_pk_bind,
             insert_binds_graphql: &insert_binds_graphql,
             create_mutation_field_literals: &create_mutation_field_literals,
@@ -6851,6 +6988,7 @@ fn generate_graphql_operations_unfiltered(
             generates_public_create: mutations_disabled.is_none() && generates_public_create,
             nested_parent: nested_parent.as_ref(),
             nested_child: (!nested_create.keys.is_empty()).then_some(nested_create::Child {
+                backend,
                 keys: &nested_create.keys,
                 columns: &nested_create.child_columns,
                 context_bindings: &nested_context_bindings,
@@ -6896,8 +7034,11 @@ fn generate_graphql_operations_unfiltered(
         };
         let key_only_deletes = entity_meta.key_only_deletes.is_some();
         let adapter = quote::format_ident!("__Gom{}ChangedSubscriptionAdapter", struct_name);
-        let (where_arg, where_adapter, open_subscription) = if changed_where_fields.is_empty() {
+        let (where_arg, where_directive, where_adapter, open_subscription) = if changed_where_fields
+            .is_empty()
+        {
             (
+                quote! {},
                 quote! {},
                 quote! {},
                 quote! {
@@ -6914,13 +7055,14 @@ fn generate_graphql_operations_unfiltered(
                 "Restrict delivery by {}. Use {} or a list with {} on each field. All predicates must match.",
                 changed_where_fields
                     .iter()
-                    .map(|(name, _)| name.as_str())
+                    .map(|(name, _, _)| name.as_str())
                     .collect::<Vec<_>>()
                     .join(", "),
                 eq_name,
                 in_name,
             );
-            let fields = changed_where_fields.iter().map(|(_, field)| field);
+            let fields = changed_where_fields.iter().map(|(_, _, field)| field);
+            let operands = changed_where_fields.iter().map(|(_, operand, _)| operand);
             let after = if changed_replay {
                 quote! { after }
             } else {
@@ -6931,6 +7073,14 @@ fn generate_graphql_operations_unfiltered(
                     #[__gom_catalogue_type(Option<::graphql_orm::graphql::subscriptions::ChangedWhereInput>)]
                     #[graphql(name = #where_name, desc = #description)]
                     where_input: ::std::option::Option<::graphql_orm::graphql::subscriptions::ChangedWhereInput>,
+                },
+                quote! {
+                    directive = ::graphql_orm::graphql::subscriptions::changed_where_directive::apply(
+                        ::std::vec![#(::std::string::String::from(#operands)),*],
+                        ::std::string::String::from(#eq_name),
+                        ::std::string::String::from(#in_name),
+                        ::graphql_orm::db::DEFAULT_SUBSCRIPTION_KEY_LIMIT as u32,
+                    ),
                 },
                 quote! {
                     const WHERE_OPERATORS: (&'static str, &'static str) = (#eq_name, #in_name);
@@ -6962,7 +7112,7 @@ fn generate_graphql_operations_unfiltered(
             impl #subscriptions_struct {
                 #[doc = #subscription_operation_description]
                 #where_replay_lint
-                #[graphql(name = #subscription_name, #subscription_requires_scopes #authenticated_directive)]
+                #[graphql(name = #subscription_name, #subscription_requires_scopes #authenticated_directive #where_directive)]
                 async fn on_changed(
                     &self,
                     ctx: &::graphql_orm::async_graphql::Context<'_>,
@@ -7110,7 +7260,8 @@ fn generate_graphql_operations_unfiltered(
             }
         };
         let changed_event_object = crate::wrapper_object::wrapper_object(quote! {
-            #[derive(Debug, Clone, ::serde::Serialize, ::serde::Deserialize)]
+            #[derive(Debug, Clone, ::graphql_orm::serde::Serialize, ::graphql_orm::serde::Deserialize)]
+            #[serde(crate = "::graphql_orm::serde")]
             #[graphql(name = #changed_event_str, rename_fields = #field_case_rule)]
             pub struct #changed_event {
                 pub action: ::graphql_orm::graphql::orm::ChangeAction,
@@ -7206,8 +7357,10 @@ fn generate_graphql_operations_unfiltered(
                     use ::graphql_orm::graphql::orm::{DatabaseEntity, SqlValue};
                     let db = hook_ctx.__policy();
                     let mut write_ctx = ::graphql_orm::graphql::orm::WriteInputContext::internal(#entity_name_lit, hook_ctx);
+                    #(#repository_create_temporal_checks)*
                     db.run_before_create_with_context(&mut write_ctx, &mut input as &mut (dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync))
                         .await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
+                    #(#repository_create_temporal_checks)*
                     <Self as ::graphql_orm::graphql::orm::Entity>::authorize_repository_create_fields(
                         &db,
                         &input as &(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync),
@@ -7329,6 +7482,20 @@ fn generate_graphql_operations_unfiltered(
     };
 
     let composite_mutation_surface = if composite_repository_mutations {
+        // SQL Server can store a temporal key in a different spelling from the
+        // caller's (for example after DATETIME tick rounding), so its hook IDs
+        // come from the stored row the hook is about.
+        let event_id = |row, input_key| {
+            let key = if mssql_composite_writes {
+                quote! { &Self::__gom_entity_key(&#row) }
+            } else {
+                input_key
+            };
+            quote! { Self::__gom_event_id(#key) }
+        };
+        let inserted_event_id = event_id(quote! { entity }, quote! { &key });
+        let targeted_event_id = event_id(quote! { entity }, quote! { key });
+        let current_event_id = event_id(quote! { current_entity }, quote! { key });
         let key_from_entity = primary_key_fields
             .iter()
             .map(|key| {
@@ -7414,7 +7581,7 @@ fn generate_graphql_operations_unfiltered(
                             dialect.quote_identifier_path(column),
                             dialect.placeholder(start + index),
                         ))
-                        .collect::<Vec<_>>()
+                        .collect::<::std::vec::Vec<_>>()
                         .join(" AND ")
                 }
 
@@ -7462,7 +7629,7 @@ fn generate_graphql_operations_unfiltered(
                                 dialect.quote_identifier_path(column)
                             }
                         })
-                        .collect::<Vec<_>>().join(", ");
+                        .collect::<::std::vec::Vec<_>>().join(", ");
                     let sql = ::std::format!(
                         "SELECT {columns} FROM {}{} WHERE {}{}",
                         dialect.render_table_identifier_path(#table_name),
@@ -7519,8 +7686,10 @@ fn generate_graphql_operations_unfiltered(
                     let db = hook_ctx.__policy();
                     Self::__gom_require_repository_write_policy(&db)?;
                     let mut write_ctx = ::graphql_orm::graphql::orm::WriteInputContext::internal(#entity_name_lit, hook_ctx);
+                    #(#repository_create_temporal_checks)*
                     db.run_before_create_with_context(&mut write_ctx, &mut input as &mut (dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync))
                         .await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
+                    #(#repository_create_temporal_checks)*
                     <Self as ::graphql_orm::graphql::orm::Entity>::authorize_repository_create_fields(
                         &db,
                         &input as &(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync),
@@ -7559,7 +7728,7 @@ fn generate_graphql_operations_unfiltered(
                         action: ::graphql_orm::graphql::orm::ChangeAction::Created,
                         entity_name: #entity_name_lit, table_name: #table_name,
                         metadata: <Self as ::graphql_orm::graphql::orm::Entity>::metadata(),
-                        id: Self::__gom_event_id(&key), changes,
+                        id: #inserted_event_id, changes,
                         before_state: ::std::option::Option::None, after_state: ::std::option::Option::Some(Self::__gom_capture_entity_state(&entity)?),
                     }).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
                     Self::__gom_queue_changed_event(hook_ctx, ::graphql_orm::graphql::orm::ChangeAction::Created, ::std::option::Option::Some(&entity)).await?;
@@ -7581,8 +7750,10 @@ fn generate_graphql_operations_unfiltered(
                     let db = hook_ctx.__policy();
                     Self::__gom_require_repository_write_policy(&db)?;
                     let mut write_ctx = ::graphql_orm::graphql::orm::WriteInputContext::internal(#entity_name_lit, hook_ctx);
+                    #(#repository_create_temporal_checks)*
                     db.run_before_create_with_context(&mut write_ctx, &mut input as &mut (dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync))
                         .await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
+                    #(#repository_create_temporal_checks)*
                     <Self as ::graphql_orm::graphql::orm::Entity>::authorize_repository_create_fields(
                         &db,
                         &input as &(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync),
@@ -7634,7 +7805,7 @@ fn generate_graphql_operations_unfiltered(
                         action: ::graphql_orm::graphql::orm::ChangeAction::Created,
                         entity_name: #entity_name_lit, table_name: #table_name,
                         metadata: <Self as ::graphql_orm::graphql::orm::Entity>::metadata(),
-                        id: Self::__gom_event_id(&key), changes,
+                        id: #inserted_event_id, changes,
                         before_state: ::std::option::Option::None, after_state: ::std::option::Option::Some(Self::__gom_capture_entity_state(&entity)?),
                     }).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
                     Self::__gom_queue_changed_event(hook_ctx, ::graphql_orm::graphql::orm::ChangeAction::Created, ::std::option::Option::Some(&entity)).await?;
@@ -7656,7 +7827,7 @@ fn generate_graphql_operations_unfiltered(
                     use ::graphql_orm::graphql::orm::{OrmBackend, SqlDialect};
                     let db = hook_ctx.__policy();
                     Self::__gom_require_repository_write_policy(&db)?;
-                    #(#update_unsigned_checks)*
+                    #(#update_input_checks)*
                     let ::std::option::Option::Some(current_entity) = Self::__gom_fetch_by_key_on(hook_ctx, key).await? else {
                         return ::std::result::Result::Ok(::std::option::Option::None);
                     };
@@ -7709,7 +7880,7 @@ fn generate_graphql_operations_unfiltered(
                         action: ::graphql_orm::graphql::orm::ChangeAction::Updated,
                         entity_name: #entity_name_lit, table_name: #table_name,
                         metadata: <Self as ::graphql_orm::graphql::orm::Entity>::metadata(),
-                        id: Self::__gom_event_id(key), changes: changes.clone(),
+                        id: #current_event_id, changes: changes.clone(),
                         before_state: ::std::option::Option::Some(before_state.clone()), after_state: ::std::option::Option::None,
                     }).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
                     let key_start = values.len() + 1;
@@ -7735,7 +7906,7 @@ fn generate_graphql_operations_unfiltered(
                         action: ::graphql_orm::graphql::orm::ChangeAction::Updated,
                         entity_name: #entity_name_lit, table_name: #table_name,
                         metadata: <Self as ::graphql_orm::graphql::orm::Entity>::metadata(),
-                        id: Self::__gom_event_id(key), changes,
+                        id: #targeted_event_id, changes,
                         before_state: ::std::option::Option::Some(before_state), after_state: ::std::option::Option::Some(Self::__gom_capture_entity_state(&entity)?),
                     }).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
                     Self::__gom_queue_changed_event(hook_ctx, ::graphql_orm::graphql::orm::ChangeAction::Updated, ::std::option::Option::Some(&entity)).await?;
@@ -7770,7 +7941,7 @@ fn generate_graphql_operations_unfiltered(
                         action: ::graphql_orm::graphql::orm::ChangeAction::Deleted,
                         entity_name: #entity_name_lit, table_name: #table_name,
                         metadata: <Self as ::graphql_orm::graphql::orm::Entity>::metadata(),
-                        id: Self::__gom_event_id(key), changes: ::std::vec::Vec::new(),
+                        id: #targeted_event_id, changes: ::std::vec::Vec::new(),
                         before_state: ::std::option::Option::Some(before_state.clone()), after_state: ::std::option::Option::None,
                     }).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
                     let dialect = <#backend_marker as OrmBackend>::DIALECT;
@@ -7791,7 +7962,7 @@ fn generate_graphql_operations_unfiltered(
                         action: ::graphql_orm::graphql::orm::ChangeAction::Deleted,
                         entity_name: #entity_name_lit, table_name: #table_name,
                         metadata: <Self as ::graphql_orm::graphql::orm::Entity>::metadata(),
-                        id: Self::__gom_event_id(key), changes: ::std::vec::Vec::new(),
+                        id: #targeted_event_id, changes: ::std::vec::Vec::new(),
                         before_state: ::std::option::Option::Some(before_state), after_state: ::std::option::Option::None,
                     }).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
                     Self::__gom_queue_changed_event(hook_ctx, ::graphql_orm::graphql::orm::ChangeAction::Deleted, ::std::option::Option::Some(&entity)).await?;
@@ -7818,7 +7989,7 @@ fn generate_graphql_operations_unfiltered(
                     if where_input.is_empty() {
                         return ::std::result::Result::Err(Self::__gom_runtime_error("bounded update requires a non-empty typed filter"));
                     }
-                    #(#update_unsigned_checks)*
+                    #(#update_input_checks)*
                     let query = EntityQuery::<Self, #backend_marker>::new()
                         .filter_with_entity_matching(&where_input);
                     let rows = hook_ctx
@@ -7840,7 +8011,7 @@ fn generate_graphql_operations_unfiltered(
                     }
                     let selected = u32::try_from(rows.len())
                         .map_err(|_| Self::__gom_runtime_error("bounded update selected-row count overflow"))?;
-                    let keys = rows.iter().map(Self::__gom_entity_key).collect::<Vec<_>>();
+                    let keys = rows.iter().map(Self::__gom_entity_key).collect::<::std::vec::Vec<_>>();
                     let mut affected = 0u32;
                     for key in keys {
                         if Self::__gom_update_by_key_with_mutation_context(hook_ctx, &key, input.clone()).await?.is_some() {
@@ -7894,7 +8065,7 @@ fn generate_graphql_operations_unfiltered(
                     }
                     let selected = u32::try_from(rows.len())
                         .map_err(|_| Self::__gom_runtime_error("bounded delete selected-row count overflow"))?;
-                    let keys = rows.iter().map(Self::__gom_entity_key).collect::<Vec<_>>();
+                    let keys = rows.iter().map(Self::__gom_entity_key).collect::<::std::vec::Vec<_>>();
                     let mut affected = 0u32;
                     for key in keys {
                         if Self::__gom_delete_by_key_with_mutation_context(hook_ctx, &key).await? {
@@ -7930,7 +8101,7 @@ fn generate_graphql_operations_unfiltered(
                     if expected.requires_in_memory_filtering(<#backend_marker as OrmBackend>::DIALECT) {
                         return ::std::result::Result::Err(Self::__gom_runtime_error("conditional update predicate must be fully database-renderable"));
                     }
-                    #(#update_unsigned_checks)*
+                    #(#update_input_checks)*
                     let ::std::option::Option::Some(current_entity) = Self::__gom_fetch_by_key_on(hook_ctx, key).await? else {
                         return ::std::result::Result::Ok(::graphql_orm::graphql::orm::PredicateUpdateOutcome::NotFound);
                     };
@@ -7988,7 +8159,7 @@ fn generate_graphql_operations_unfiltered(
                         action: ::graphql_orm::graphql::orm::ChangeAction::Updated,
                         entity_name: #entity_name_lit, table_name: #table_name,
                         metadata: <Self as ::graphql_orm::graphql::orm::Entity>::metadata(),
-                        id: Self::__gom_event_id(key), changes: changes.clone(),
+                        id: #current_event_id, changes: changes.clone(),
                         before_state: ::std::option::Option::Some(before_state.clone()), after_state: ::std::option::Option::None,
                     }).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
                     let key_start = values.len() + 1;
@@ -8023,7 +8194,7 @@ fn generate_graphql_operations_unfiltered(
                         action: ::graphql_orm::graphql::orm::ChangeAction::Updated,
                         entity_name: #entity_name_lit, table_name: #table_name,
                         metadata: <Self as ::graphql_orm::graphql::orm::Entity>::metadata(),
-                        id: Self::__gom_event_id(key), changes,
+                        id: #targeted_event_id, changes,
                         before_state: ::std::option::Option::Some(before_state), after_state: ::std::option::Option::Some(Self::__gom_capture_entity_state(&entity)?),
                     }).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
                     Self::__gom_queue_changed_event(hook_ctx, ::graphql_orm::graphql::orm::ChangeAction::Updated, ::std::option::Option::Some(&entity)).await?;
@@ -8293,7 +8464,7 @@ fn generate_graphql_operations_unfiltered(
                 if where_input.is_empty() {
                     return ::std::result::Result::Err(Self::__gom_runtime_error("bounded update requires a non-empty typed filter"));
                 }
-                #(#update_unsigned_checks)*
+                #(#update_input_checks)*
                 let query = EntityQuery::<Self, #backend_marker>::new()
                     .filter_with_entity_matching(&where_input);
                 let rows = hook_ctx
@@ -8314,7 +8485,7 @@ fn generate_graphql_operations_unfiltered(
                 }
                 let selected = u32::try_from(rows.len())
                     .map_err(|_| Self::__gom_runtime_error("bounded update selected-row count overflow"))?;
-                let ids = rows.iter().map(|row| row.#pk_field.clone()).collect::<Vec<_>>();
+                let ids = rows.iter().map(|row| row.#pk_field.clone()).collect::<::std::vec::Vec<_>>();
                 let mut affected = 0u32;
                 for id in ids {
                     if Self::__gom_update_by_id_with_mutation_context(hook_ctx, &id, input.clone()).await?.is_some() {
@@ -8365,7 +8536,7 @@ fn generate_graphql_operations_unfiltered(
                 }
                 let selected = u32::try_from(rows.len())
                     .map_err(|_| Self::__gom_runtime_error("bounded delete selected-row count overflow"))?;
-                let ids = rows.iter().map(|row| row.#pk_field.clone()).collect::<Vec<_>>();
+                let ids = rows.iter().map(|row| row.#pk_field.clone()).collect::<::std::vec::Vec<_>>();
                 let mut affected = 0u32;
                 for id in ids {
                     if Self::__gom_delete_by_id_with_mutation_context(hook_ctx, &id).await? {
@@ -8508,6 +8679,7 @@ fn generate_graphql_operations_unfiltered(
             .borrow_mut()
             .push((kind, field_name.to_owned()));
         let arguments = root_arguments(kind, field_name);
+        // Keep the published catalogue spelling independent of Rust path qualification.
         let catalogue_result_type = catalogue_result_type.as_ref().unwrap_or(&rust_result_type);
         quote! {
             ::graphql_orm::graphql::orm::GeneratedGraphqlOperationDescriptor::generated_with_authorization_and_description(
@@ -9062,49 +9234,51 @@ fn generate_graphql_operations_unfiltered(
             }
 
     };
-    let readonly_composite_changed =
-        if (has_composite_primary_key || schema_policy_read_only || !backend_writable)
-            && !entity_meta.append_only
-        {
-            let changed_event_object = crate::wrapper_object::wrapper_object(quote! {
-                #[derive(Debug, Clone, ::serde::Serialize, ::serde::Deserialize)]
-                #[graphql(name = #changed_event_str, rename_fields = #field_case_rule)]
-                pub struct #changed_event {
-                    pub action: ::graphql_orm::graphql::orm::ChangeAction,
-                    #[graphql(name = #change_kind_field_name)]
-                    pub change_kind: ::graphql_orm::graphql::orm::ChangeKind,
-                    pub id: #subscription_identity_type,
-                    #subscription_extra_key_field
-                    #[graphql(name = #source_entity_field_name)]
-                    pub source_entity: ::std::option::Option<::std::string::String>,
-                    #[graphql(name = #source_id_field_name)]
-                    pub source_id: ::std::option::Option<::std::string::String>,
-                    pub path: ::std::vec::Vec<::std::string::String>,
-                    #[graphql(name = #entity_result_field_name)]
-                    pub entity: ::std::option::Option<#struct_name>,
-                }
-            });
-            quote! {
-                #changed_event_object
-                #changed_frame_object
-                #generated_subscription_surface
-                impl #struct_name {
-                    #subscription_key_method
-                    #propagated_subscription_emitter
-                    #generated_propagation_driver
-                }
+    let readonly_composite_changed = if (has_composite_primary_key
+        || schema_policy_read_only
+        || !backend_writable)
+        && !entity_meta.append_only
+    {
+        let changed_event_object = crate::wrapper_object::wrapper_object(quote! {
+            #[derive(Debug, Clone, ::graphql_orm::serde::Serialize, ::graphql_orm::serde::Deserialize)]
+            #[serde(crate = "::graphql_orm::serde")]
+            #[graphql(name = #changed_event_str, rename_fields = #field_case_rule)]
+            pub struct #changed_event {
+                pub action: ::graphql_orm::graphql::orm::ChangeAction,
+                #[graphql(name = #change_kind_field_name)]
+                pub change_kind: ::graphql_orm::graphql::orm::ChangeKind,
+                pub id: #subscription_identity_type,
+                #subscription_extra_key_field
+                #[graphql(name = #source_entity_field_name)]
+                pub source_entity: ::std::option::Option<::std::string::String>,
+                #[graphql(name = #source_id_field_name)]
+                pub source_id: ::std::option::Option<::std::string::String>,
+                pub path: ::std::vec::Vec<::std::string::String>,
+                #[graphql(name = #entity_result_field_name)]
+                pub entity: ::std::option::Option<#struct_name>,
             }
-        } else {
-            quote! {}
-        };
+        });
+        quote! {
+            #changed_event_object
+            #changed_frame_object
+            #generated_subscription_surface
+            impl #struct_name {
+                #subscription_key_method
+                #propagated_subscription_emitter
+                #generated_propagation_driver
+            }
+        }
+    } else {
+        quote! {}
+    };
 
     let computed_field_invalidation_target = (!repository_entity_hook_asks).then(|| quote! {
         impl ::graphql_orm::graphql::subscriptions::ComputedFieldInvalidationTarget<#backend_marker, #key_type> for #struct_name {
-            fn invalidation_key_values(key: &#key_type) -> Vec<::graphql_orm::graphql::orm::SqlValue> {
+            fn invalidation_key_values(key: &#key_type) -> ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue> {
                 Self::__gom_key_values(key)
             }
 
-            fn invalidation_row_key_values(&self) -> Vec<::graphql_orm::graphql::orm::SqlValue> {
+            fn invalidation_row_key_values(&self) -> ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue> {
                 Self::__gom_subscription_key_values(self)
             }
 
@@ -9232,7 +9406,7 @@ fn generate_graphql_operations_unfiltered(
             struct_name,
             mutations_struct: &mutations_struct,
             update_client_supplied: &update_client_supplied,
-            unsigned_checks: &graphql_unsigned_checks(&update_unsigned_checks),
+            input_checks: &graphql_input_checks(&update_input_checks),
             sql_dialect: &sql_dialect,
             pk_bind_value: &pk_bind_value,
             update_policy_checks: &update_policy_checks,
@@ -9284,7 +9458,8 @@ fn generate_graphql_operations_unfiltered(
     };
     let changed_event_object = crate::wrapper_object::wrapper_object(quote! {
         /// Subscription change event for this entity.
-        #[derive(Debug, Clone, ::serde::Serialize, ::serde::Deserialize)]
+        #[derive(Debug, Clone, ::graphql_orm::serde::Serialize, ::graphql_orm::serde::Deserialize)]
+        #[serde(crate = "::graphql_orm::serde")]
         #[graphql(name = #changed_event_str, rename_fields = #field_case_rule)]
         pub struct #changed_event {
             pub action: ::graphql_orm::graphql::orm::ChangeAction,
@@ -9745,10 +9920,12 @@ fn generate_graphql_operations_unfiltered(
                     #entity_name_lit,
                     hook_ctx,
                 );
+                #(#repository_create_temporal_checks)*
                 db.run_before_create_with_context(
                     &mut write_ctx,
                     &mut input as &mut (dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync),
                 ).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
+                #(#repository_create_temporal_checks)*
                 <Self as ::graphql_orm::graphql::orm::Entity>::authorize_repository_create_fields(
                     &db,
                     &input as &(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync),
@@ -9830,7 +10007,7 @@ fn generate_graphql_operations_unfiltered(
                 hook_ctx.database()?.ensure_row_write_provider(#entity_name_lit, <#struct_name as ::graphql_orm::graphql::orm::Entity>::metadata().write_policy).map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
                 use ::graphql_orm::graphql::orm::{DatabaseEntity, EntityQuery, FromSqlRow, SqlValue};
 
-                #(#update_unsigned_checks)*
+                #(#update_input_checks)*
                 let current_entity = Self::__gom_fetch_by_id_on(hook_ctx, id).await?;
                 let ::std::option::Option::Some(current_entity) = current_entity else {
                     return ::std::result::Result::Ok(::std::option::Option::None);
@@ -9959,7 +10136,7 @@ fn generate_graphql_operations_unfiltered(
                     return ::std::result::Result::Err(Self::__gom_runtime_error("Where filter is required for bulk update and must not be empty"));
                 }
 
-                #(#update_unsigned_checks)*
+                #(#update_input_checks)*
 
                 let matched_entities = EntityQuery::<Self, #backend_marker>::new()
                     .filter_with_entity_matching(&where_input)
@@ -10398,7 +10575,7 @@ fn generate_graphql_operations_unfiltered(
                     ::graphql_orm::graphql::orm::EntityAccessSurface::Repository,
                 ).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
                 db.ensure_row_write_provider(#entity_name_lit, <#struct_name as ::graphql_orm::graphql::orm::Entity>::metadata().write_policy).map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                #(#update_unsigned_checks)*
+                #(#update_input_checks)*
                 let mut hook_ctx = ::graphql_orm::graphql::orm::MutationContext::<#backend_marker>::begin(
                     db,
                     ::graphql_orm::graphql::orm::TransactionMode::StateMachine,
@@ -10550,7 +10727,7 @@ fn generate_graphql_operations_unfiltered(
                 #bulk_write_entity
                 let graphql_ctx = __gom_request.map(|(ctx, _)| ctx);
                 let access_surface = __gom_entity.__admit_bulk(db, __gom_request).await?;
-                #(#update_unsigned_checks)*
+                #(#update_input_checks)*
 
                 let mut hook_ctx = ::graphql_orm::graphql::orm::MutationContext::<#backend_marker>::begin_with_auth(
                     db,

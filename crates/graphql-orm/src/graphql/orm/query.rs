@@ -214,8 +214,11 @@ pub struct RepositoryFieldPolicyDef {
 /// client recognises a type's record version by this name alone.
 pub const RECORD_VERSION_FIELD: &str = "RecordVersion";
 
+/// An ORM entity with a table mapping, schema, relations, and optional search metadata.
 pub trait Entity: DatabaseEntity + DatabaseSchema + EntityRelations + DatabaseSearchSchema {
+    /// Return the entity's declared name.
     fn entity_name() -> &'static str;
+    /// Return the entity's persisted mapping and policy declarations.
     fn metadata() -> &'static EntityMetadata;
 
     /// Whether the entity's declaration records an explicit policy decision:
@@ -1727,6 +1730,7 @@ pub struct DeleteQuery {
     pub filter: Option<FilterExpression>,
 }
 
+/// Defaults and bounds for connection pages, visible-row scans, and generated bulk writes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PaginationConfig {
     /// Limit applied to connection-style queries when the request omits a limit.
@@ -5635,11 +5639,19 @@ pub(crate) struct WriteCandidateKeys {
     pub(crate) read: i64,
 }
 
+/// A typed query builder for entity `T` on backend `B`.
+///
+/// Use the builder methods to keep trusted SQL fragments paired with their
+/// bind values and to apply ordering or pagination before fetching rows.
 pub struct EntityQuery<T, B: OrmBackend = DefaultBackend> {
+    /// Caller-supplied SQL predicates, combined with `AND`.
     pub where_clauses: Vec<String>,
+    /// Bind values for the caller's predicates, in clause and placeholder order.
     pub values: Vec<SqlValue>,
+    /// Caller-supplied SQL ordering terms, in precedence order.
     pub order_clauses: Vec<String>,
     pub(crate) order_values: Vec<Vec<SqlValue>>,
+    /// Optional offset and limit for the query.
     pub page: Option<PageInput>,
     entity_matchers: Vec<EntityMatcher<T>>,
     filter_is_valid: bool,

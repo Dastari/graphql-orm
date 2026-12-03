@@ -46,6 +46,34 @@ use crate::{
 
 const MAXIMUM_SAFE_FINGERPRINT_BYTES: usize = 64;
 
+/// Derives Changed predicate projection options from the ORM database and
+/// generated entity metadata of the exact GraphQL target.
+///
+/// Call this with the database used to build the target schema, and rebuild
+/// the catalogue after any change to its authorization configuration.
+/// Registered entity, row and field callbacks may need a resolver context
+/// or a row, so their presence closes predicate projection for this target.
+/// Entity metadata omitted by the host also leaves its predicates closed.
+pub fn orm_subscription_capability_options<B: graphql_orm::graphql::orm::OrmBackend>(
+    database: &Database<B>,
+    entities: &[&graphql_orm::graphql::orm::EntityMetadata],
+    options: crate::AiGraphqlQueryCapabilityOptions,
+) -> crate::AiGraphqlQueryCapabilityOptions {
+    use graphql_orm::graphql::auth::AuthorizationMode;
+
+    let guarded = database.entity_policy().is_some()
+        || database.row_policy().is_some()
+        || database.field_policy().is_some()
+        || database.authorization_mode()
+            == AuthorizationMode::ExplicitPolicyForAllExposedOperations;
+    options.with_unguarded_changed_entities(
+        entities
+            .iter()
+            .filter(|entity| !guarded && entity.read_policy.is_none())
+            .map(|entity| entity.entity_name.to_owned()),
+    )
+}
+
 /// Deployment-owned persistence and worker ceilings for durable waits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AiSubscriptionWaitLimits {
@@ -725,6 +753,17 @@ impl OrmAiSubscriptionWaitService {
                 &resolved.tool_fingerprint,
                 resolved.arguments.clone(),
             )?;
+        if broker_run.is_some() {
+            let delivery = context.delivery.as_ref().ok_or(AiError::Forbidden)?;
+            self.runtime
+                .tool_catalog()
+                .subscription_capability(&resolved.tool_id)
+                .ok_or(AiError::Forbidden)?
+                .check_changed_where_ceiling(
+                    &resolved.arguments,
+                    delivery.session().changed_where_ceiling(),
+                )?;
+        }
         let (
             descriptor,
             disclosure_schema,
@@ -1913,7 +1952,9 @@ impl OrmAiSubscriptionWaitService {
         let source = AiDataSourceRef {
             kind: "subscription_wait_outcome".to_owned(),
             reference: format!("v1:{}:{outcome_kind}", claim.waiter_id.0),
-            classification: DataClassification::Public,
+            classification: validated_event.map_or(DataClassification::Public, |event| {
+                event.disclosure().maximum_classification
+            }),
             trust: AiSourceTrust::TrustedRuntime,
         };
         let source_event_fingerprint = match (event, validated_event) {
@@ -1946,8 +1987,13 @@ impl OrmAiSubscriptionWaitService {
         output: Value,
         event: Option<&AiReplayableSubscriptionEvent>,
         source_event_fingerprint: Option<String>,
-        source: AiDataSourceRef,
+        mut source: AiDataSourceRef,
     ) -> Result<(), AiError> {
+        // Every outcome reveals information about the compiled wait, even
+        // when it contains only a runtime error code and no selected data.
+        source.classification = source
+            .classification
+            .max(opened.descriptor.maximum_classification);
         enforce_size(&output, self.limits.maximum_event_bytes)?;
         // Delivery re-proves the exact resolved subscription before any
         // outcome is protected or queued.
@@ -2689,13 +2735,15 @@ impl OrmAiSubscriptionWaitService {
         }
         let route =
             AiToolResultEgressRoute::from_checkpoint_value(request_payload.result_egress_route)?;
-        if !route.matches_manifest(
-            &outcome.egress_manifest,
-            lease,
-            &scope,
-            provider.provider_kind.as_str(),
-            &provider.provider_model,
-        ) {
+        if outcome.egress_manifest.maximum_classification() < descriptor.maximum_classification
+            || !route.matches_manifest(
+                &outcome.egress_manifest,
+                lease,
+                &scope,
+                provider.provider_kind.as_str(),
+                &provider.provider_model,
+            )
+        {
             return Err(AiError::Conflict);
         }
         // A queued outcome written by an older version may quote only the
@@ -4930,6 +4978,7 @@ mod tests {
             >,
         >,
         opened_positions: Arc<Mutex<Vec<String>>>,
+        captured_requests: Arc<Mutex<Vec<ToolGraphqlRequest>>>,
     }
 
     impl TestReplaySource {
@@ -4946,8 +4995,12 @@ mod tests {
         async fn capture_position(
             &self,
             _principal: &ResolvedPrincipal,
-            _request: &ToolGraphqlRequest,
+            request: &ToolGraphqlRequest,
         ) -> Result<AiSubscriptionReplayPosition, crate::AiSubscriptionSourceError> {
+            self.captured_requests
+                .lock()
+                .expect("captured requests lock")
+                .push(request.clone());
             AiSubscriptionReplayPosition::new(json!({"sequence": 0}), json!({"head": 0}))
         }
 
@@ -5145,6 +5198,7 @@ mod tests {
         target_id: &crate::GraphqlExecutionTargetId,
         bound: &crate::AiGraphqlSubscriptionCapabilityCatalog,
         catalog: Option<&crate::AiGraphqlSubscriptionCapabilityCatalog>,
+        maximum_classification: DataClassification,
     ) -> crate::AiRuntime {
         let mut tool_catalog = crate::AiToolCatalog::new();
         if let Some(catalog) = catalog {
@@ -5190,7 +5244,7 @@ mod tests {
             .deployment_egress(crate::AiDeploymentEgressBoundary {
                 allowed_destination_trust: BTreeSet::from([crate::AiDestinationTrust::Local]),
                 allowed_capabilities: BTreeSet::from([crate::AiEgressCapability::ToolResult]),
-                maximum_classification: DataClassification::Internal,
+                maximum_classification,
                 maximum_bytes: 64 * 1024,
                 maximum_attachments: 0,
             })
@@ -5295,6 +5349,7 @@ mod tests {
         let source = TestReplaySource {
             items: Arc::new(Mutex::new(VecDeque::new())),
             opened_positions: Arc::new(Mutex::new(Vec::new())),
+            captured_requests: Arc::new(Mutex::new(Vec::new())),
         };
         let source_descriptor = crate::AiReplayableSubscriptionSourceDescriptor::new(
             "subscription-test-source",
@@ -5324,6 +5379,7 @@ mod tests {
             &target_id,
             &capability_catalog,
             Some(&capability_catalog),
+            DataClassification::Internal,
         )
         .await;
         let run_service = OrmAiRunService::new(

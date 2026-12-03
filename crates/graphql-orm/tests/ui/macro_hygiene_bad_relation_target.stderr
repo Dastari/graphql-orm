@@ -1,0 +1,5 @@
+error: relation target must be a single Rust type identifier here
+ --> tests/ui/macro_hygiene_bad_relation_target.rs:8:25
+  |
+8 |     #[relation(target = "module::InvalidHere")]
+  |                         ^^^^^^^^^^^^^^^^^^^^^

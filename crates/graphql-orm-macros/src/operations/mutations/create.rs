@@ -24,6 +24,8 @@ pub(in crate::operations) struct CreateInput<'a> {
     pub(in crate::operations) create_client_supplied: &'a TokenStream,
     pub(in crate::operations) created_key_init: &'a TokenStream,
     pub(in crate::operations) insert_sql: &'a str,
+    pub(in crate::operations) pre_transform_checks: &'a TokenStream,
+    pub(in crate::operations) post_transform_checks: &'a TokenStream,
     pub(in crate::operations) create_policy_checks: &'a TokenStream,
     pub(in crate::operations) prepend_pk_bind: &'a TokenStream,
     pub(in crate::operations) insert_binds_graphql: &'a [TokenStream],
@@ -66,6 +68,8 @@ pub(in crate::operations) fn create(
         create_client_supplied,
         created_key_init,
         insert_sql,
+        pre_transform_checks,
+        post_transform_checks,
         create_policy_checks,
         prepend_pk_bind,
         insert_binds_graphql,
@@ -136,6 +140,7 @@ pub(in crate::operations) fn create(
     let rebind_insert = quote! { let sql = #struct_name::__gom_rebind_sql(#insert_sql, 1); };
     let prepare_row = |check_binding: TokenStream, rebind: &TokenStream| {
         quote! {
+                    #pre_transform_checks
                     #create_client_supplied
                     db.run_before_create(
                         ::std::option::Option::Some(ctx),
@@ -144,6 +149,7 @@ pub(in crate::operations) fn create(
                     ).await.map_err(::graphql_orm::graphql::errors::graphql_error_from_callback)?;
 
                     #check_binding
+                    #post_transform_checks
                     #created_key_init
                     #rebind
 

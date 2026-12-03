@@ -14,7 +14,7 @@ supersedes: []
 
 ### Validate AI tools against finished SDL (#912)
 
-**Action needed** in tool profiles 0.45.0. Manifest decoding and registration
+**Action needed** in tool profiles 0.46.0. Manifest decoding and registration
 require the owning schema, persisted capability indexes must be recompiled for
 index format version 4, and GraphQL tool documents must stay within the
 128-level pre-parse delimiter nesting limit. No database migration is needed.
@@ -56,7 +56,8 @@ exposed as `validate_graphql_document_nesting_depth`), returning a validation
 error on deeply nested inline list, object, or argument structures. After
 parsing, selection, named-fragment, and inline input walks are iterative and
 preserve first-error-wins ordering, so long acyclic fragment chains are checked
-instead of overflowing the stack.
+instead of overflowing the stack. The nesting limit is sized for a thread stack
+of at least 1 MiB in debug builds.
 
 `AI_CAPABILITY_INDEX_VERSION` is bumped to `4` (updating index serialization
 and fingerprints). `AiCapabilityIndex::compile` refuses a query, mutation, or
@@ -105,6 +106,30 @@ fn register_aggregated_manifest_entry(
     validated: AiValidatedGraphqlToolManifestEntry<'_>,
 ) -> Result<(), AiError>;
 ```
+
+### 0.45.0 Changed predicate projection
+
+**Action needed** for catalogues compiled from subgraphs with opted-in
+Changed predicates. Regenerate the catalogue and pins as described in the
+[workspace migration](../../MIGRATION.md#refresh-changed-subscription-schema-pins-1004).
+Use `with_unguarded_changed_entities` to attest which entities have
+unconditional Changed read access on the target. Raw SDL is insufficient
+to establish that access. The compiler still excludes declared guarded
+fields and roots and classifies the wait using selected and predicate
+fields. Set `changed_where_target_maximum_items` to the target's effective
+database limit to offer `in`. Update explicit
+`AiGraphqlSubscriptionCapabilityLimits` literals to include this field
+or use `..Default::default()`. No data migration is needed.
+
+### 0.45.0 shared capability entry metadata
+
+**Action needed** for hosts that build or edit `AiCapabilityIndexEntry`.
+Convert the scalar and relationship vectors and aggregate value with
+`.into()`. Read slices through `.as_ref()` or `.iter()`. Use
+`Arc::make_mut` for copy-on-write edits, and build a new slice for
+length-changing edits. Serialized entries and fingerprints remain
+compatible. No data migration is needed.
+[Construction and mutation examples](../graphql-orm-ai/MIGRATION.md#share-ai-capability-entry-metadata-551)
 
 ### 0.44.0 pinned query resolver catalogues
 
@@ -168,7 +193,8 @@ can rely on the compiler's `@transientInput` refusal. A deserialized index
 offers no subscription through the broker. The new subscription signature
 and observation accessors are additive and preserve fingerprints and schemas.
 
-For Changed roots with an opt-in scalar `where` filter, broker contracts omit the argument and plans that supply it are refused. Rebuild affected capability indexes. No data migration is needed.
+For opted-in Changed roots, see the [typed predicate projection in this batch](#0450-changed-predicate-projection).
+Rebuild affected capability indexes. No data migration is needed.
 
 ## 0.35.0 brokered mutation indexes
 

@@ -322,10 +322,14 @@ async fn generated_subscriptions_fail_explicitly_when_database_runtime_is_missin
         .await?
         .expect("subscription stream ended unexpectedly");
     assert!(!response.errors.is_empty());
-    assert!(
-        response.errors[0]
-            .message
-            .contains("Database runtime not registered")
+    let error = &response.errors[0];
+    assert_eq!(error.message, "internal error");
+    assert_eq!(
+        error
+            .extensions
+            .as_ref()
+            .and_then(|extensions| extensions.get("code")),
+        Some(&async_graphql::Value::from("INTERNAL_ERROR")),
     );
 
     Ok(())

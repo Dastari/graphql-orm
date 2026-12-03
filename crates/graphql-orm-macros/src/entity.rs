@@ -14,6 +14,7 @@ pub(crate) struct EntityMetadata {
     pub(crate) stable_type_id: Option<String>,
     pub(crate) backend: Option<syn::LitStr>,
     pub(crate) table_name: Option<String>,
+    pub(crate) table_span: Option<proc_macro2::Span>,
     pub(crate) plural_name: Option<syn::LitStr>,
     pub(crate) description: Option<String>,
     pub(crate) classification: String,
@@ -48,7 +49,7 @@ pub(crate) struct EntityMetadata {
     /// `policy = "open"`: the entity is deliberately open; a review marker only.
     pub(crate) policy_open: bool,
     /// Optional async hook path invoked after create/update/delete mutations.
-    pub(crate) notify_handler: Option<String>,
+    pub(crate) notify_handler: Option<syn::LitStr>,
     pub(crate) notify_report_errors: bool,
     /// `mutation_error_codes`: generated single-row results carry `ErrorCode`.
     pub(crate) mutation_error_codes: bool,
@@ -207,7 +208,7 @@ pub(crate) struct OrdinaryIndexMetadata {
 
 #[derive(Clone, Default)]
 pub(crate) struct ProjectionMetadata {
-    pub(crate) name: Option<String>,
+    pub(crate) name: Option<syn::LitStr>,
     pub(crate) fields: Vec<String>,
     pub(crate) private: bool,
 }
@@ -304,6 +305,7 @@ pub(crate) fn parse_entity_metadata(attrs: &[syn::Attribute]) -> syn::Result<Ent
                     let value = meta.value()?;
                     let lit: syn::LitStr = value.parse()?;
                     metadata.table_name = Some(lit.value());
+                    metadata.table_span = Some(lit.span());
                 } else if meta.path.is_ident("backend") {
                     metadata.backend = Some(meta.value()?.parse()?);
                 } else if meta.path.is_ident("plural") {
@@ -787,7 +789,7 @@ pub(crate) fn parse_entity_metadata(attrs: &[syn::Attribute]) -> syn::Result<Ent
                 } else if meta.path.is_ident("notify") || meta.path.is_ident("notify_with") {
                     let value = meta.value()?;
                     let lit: syn::LitStr = value.parse()?;
-                    metadata.notify_handler = Some(lit.value());
+                    metadata.notify_handler = Some(lit);
                 } else if meta.path.is_ident("notify_on_error") {
                     let lit: syn::LitStr = meta.value()?.parse()?;
                     metadata.notify_report_errors = match lit.value().as_str() {
@@ -1163,7 +1165,7 @@ pub(crate) fn parse_entity_metadata(attrs: &[syn::Attribute]) -> syn::Result<Ent
                         if option.path.is_ident("name") {
                             let value = option.value()?;
                             let lit: syn::LitStr = value.parse()?;
-                            projection.name = Some(lit.value());
+                            projection.name = Some(lit);
                         } else if option.path.is_ident("fields") {
                             let value = option.value()?;
                             projection.fields = parse_projection_field_array(
@@ -1574,19 +1576,21 @@ pub(crate) fn validate_schema_policy(value: &str, span: proc_macro2::Span) -> sy
 pub(crate) fn schema_policy_tokens(policy: Option<&str>) -> proc_macro2::TokenStream {
     match policy {
         Some("external_read_only") => {
-            quote! { Some(::graphql_orm::graphql::orm::SchemaPolicy::ExternalReadOnly) }
+            quote! { ::core::option::Option::Some(::graphql_orm::graphql::orm::SchemaPolicy::ExternalReadOnly) }
         }
         Some("external_writable") => {
-            quote! { Some(::graphql_orm::graphql::orm::SchemaPolicy::ExternalWritable) }
+            quote! { ::core::option::Option::Some(::graphql_orm::graphql::orm::SchemaPolicy::ExternalWritable) }
         }
         Some("validate_only") => {
-            quote! { Some(::graphql_orm::graphql::orm::SchemaPolicy::ValidateOnly) }
+            quote! { ::core::option::Option::Some(::graphql_orm::graphql::orm::SchemaPolicy::ValidateOnly) }
         }
         Some("plan_only") => {
-            quote! { Some(::graphql_orm::graphql::orm::SchemaPolicy::PlanOnly) }
+            quote! { ::core::option::Option::Some(::graphql_orm::graphql::orm::SchemaPolicy::PlanOnly) }
         }
-        Some("managed") => quote! { Some(::graphql_orm::graphql::orm::SchemaPolicy::Managed) },
-        _ => quote! { None },
+        Some("managed") => {
+            quote! { ::core::option::Option::Some(::graphql_orm::graphql::orm::SchemaPolicy::Managed) }
+        }
+        _ => quote! { ::core::option::Option::None },
     }
 }
 
@@ -1651,9 +1655,9 @@ fn option_lit_tokens(value: Option<&str>, span: proc_macro2::Span) -> proc_macro
     value
         .map(|value| {
             let lit = syn::LitStr::new(value, span);
-            quote! { Some(#lit) }
+            quote! { ::core::option::Option::Some(#lit) }
         })
-        .unwrap_or_else(|| quote! { None })
+        .unwrap_or_else(|| quote! { ::core::option::Option::None })
 }
 
 /// Require every `tenant` and `owner` of `#[graphql_rls]` to name a stored
@@ -1781,13 +1785,13 @@ fn rls_impl_tokens(
 
     quote! {
         impl ::graphql_orm::graphql::orm::DatabaseRls for #struct_name {
-            fn rls_metadata() -> Option<&'static ::graphql_orm::graphql::orm::RlsEntityMetadata> {
+            fn rls_metadata() -> ::core::option::Option<&'static ::graphql_orm::graphql::orm::RlsEntityMetadata> {
                 static POLICIES: &[::graphql_orm::graphql::orm::RlsOperationPolicy] = &[
                     #(#policies),*
                 ];
                 static METADATA: ::std::sync::OnceLock<::graphql_orm::graphql::orm::RlsEntityMetadata> =
                     ::std::sync::OnceLock::new();
-                Some(METADATA.get_or_init(|| {
+                ::core::option::Option::Some(METADATA.get_or_init(|| {
                     ::graphql_orm::graphql::orm::RlsEntityMetadata {
                         entity_name: #entity_name,
                         table_name: #table_name,
@@ -2075,6 +2079,7 @@ pub(crate) fn relation_server_only_columns(
     // refused at compile time), so an alias that reaches the same column
     // through other spelling is found.
     let physical = |parsed: &ParsedField| {
+        // These fields were collected from syn::Fields::Named.
         let rust_name = parsed.field.ident.as_ref().unwrap().to_string();
         relation_column_identity(
             backend,
@@ -2298,7 +2303,16 @@ pub(crate) fn graphql_relation_target_checks(
         &entity_name
     } else {
         target_name
+    })
+    .map_err(|error| {
+        syn::Error::new(
+            metadata
+                .relation_target_span
+                .unwrap_or_else(|| field.span()),
+            format!("relation target must be a valid Rust type: {error}"),
+        )
     })?;
+    // The entity and relations derives both require named fields.
     let relation = field.ident.as_ref().unwrap().to_string();
     let case_sensitive = backend == BackendKind::Postgres;
     let server_only_assertions = target_columns
@@ -2392,7 +2406,7 @@ pub(crate) struct FieldMetadata {
     pub(crate) graphql_name: Option<String>,
     pub(crate) serde_name: Option<String>,
     pub(crate) db_column: Option<String>,
-    db_column_span: Option<proc_macro2::Span>,
+    pub(crate) db_column_span: Option<proc_macro2::Span>,
     pub(crate) decimal: Option<(u8, u8)>,
     pub(crate) mssql_money: bool,
     pub(crate) mssql_type: Option<String>,
@@ -2421,6 +2435,7 @@ pub(crate) struct FieldMetadata {
     pub(crate) lt_field: Option<String>,
     pub(crate) is_relation: bool,
     pub(crate) relation_target: Option<String>,
+    pub(crate) relation_target_span: Option<proc_macro2::Span>,
     pub(crate) relation_from: Option<String>,
     pub(crate) relation_to: Option<String>,
     pub(crate) relation_from_fields: Option<Vec<String>>,
@@ -2479,6 +2494,7 @@ pub(crate) fn decimal_definition_tokens(meta: &FieldMetadata) -> proc_macro2::To
     if meta.mssql_money {
         quote! { ::graphql_orm::graphql::orm::DecimalDef::mssql_money() }
     } else {
+        // The caller emits a decimal definition only when the metadata is present.
         let (precision, scale) = meta.decimal.expect("validated decimal metadata");
         quote! { ::graphql_orm::graphql::orm::DecimalDef::macro_validated(#precision, #scale) }
     }
@@ -2510,6 +2526,7 @@ pub(crate) struct RelationServerOnlyKey {
 #[derive(Clone)]
 pub(crate) struct RelationOrderAggregateMetadata {
     pub(crate) name: String,
+    pub(crate) name_span: proc_macro2::Span,
     pub(crate) aggregate: String,
 }
 
@@ -2623,6 +2640,7 @@ impl Default for FieldMetadata {
             lt_field: None,
             is_relation: false,
             relation_target: None,
+            relation_target_span: None,
             relation_from: None,
             relation_to: None,
             relation_from_fields: None,
@@ -2877,6 +2895,7 @@ fn search_weight_tokens(
         "B" => quote! { ::graphql_orm::graphql::orm::SearchWeight::B },
         "C" => quote! { ::graphql_orm::graphql::orm::SearchWeight::C },
         "D" => quote! { ::graphql_orm::graphql::orm::SearchWeight::D },
+        // The validator above accepts exactly the match arms listed here.
         _ => unreachable!(),
     })
 }
@@ -2996,6 +3015,7 @@ pub(crate) fn semantic_classification_tokens(
             quote! { ::graphql_orm::graphql::orm::GraphqlSemanticClassification::Restricted }
         }
         "secret" => quote! { ::graphql_orm::graphql::orm::GraphqlSemanticClassification::Secret },
+        // The validator above accepts exactly the match arms listed here.
         _ => unreachable!(),
     })
 }
@@ -3020,6 +3040,7 @@ pub(crate) fn spatial_geometry_type_tokens(
         "GeometryCollection" => {
             quote! { ::graphql_orm::graphql::orm::SpatialGeometryType::GeometryCollection }
         }
+        // The validator above accepts exactly the match arms listed here.
         _ => unreachable!(),
     })
 }
@@ -3570,6 +3591,7 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
                             let value = nested.value()?;
                             let lit: syn::LitStr = value.parse()?;
                             meta.relation_target = Some(lit.value());
+                            meta.relation_target_span = Some(lit.span());
                         } else if nested.path.is_ident("from") {
                             let value = nested.value()?;
                             let columns = parse_relation_columns(value)?;
@@ -3634,7 +3656,7 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
                                     let value = option.value()?;
                                     let literal: syn::LitStr = value.parse()?;
                                     validate_graphql_order_name(&literal.value(), literal.span())?;
-                                    name = Some(literal.value());
+                                    name = Some(literal);
                                 } else if option.path.is_ident("aggregate") {
                                     let value = option.value()?;
                                     let literal: syn::LitStr = value.parse()?;
@@ -3653,13 +3675,15 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
                                 }
                                 Ok(())
                             })?;
-                            meta.relation_order_aggregate = Some(RelationOrderAggregateMetadata {
-                                name: name.ok_or_else(|| {
+                            let name = name.ok_or_else(|| {
                                     syn::Error::new(
                                         nested.path.span(),
                                         "relation order_aggregate requires name = \"GraphQLField\"",
                                     )
-                                })?,
+                                })?;
+                            meta.relation_order_aggregate = Some(RelationOrderAggregateMetadata {
+                                name: name.value(),
+                                name_span: name.span(),
                                 aggregate: aggregate.ok_or_else(|| {
                                     syn::Error::new(
                                         nested.path.span(),
@@ -3778,6 +3802,7 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
         && !meta.is_relation
         && !meta.is_json_field
         && chrono_temporal_type(field_type).is_some()
+        && !meta.mssql_type.as_deref().is_some_and(is_mssql_string_type)
     {
         return Err(syn::Error::new_spanned(
             &field.ty,
@@ -3803,28 +3828,25 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
     }
     if let Some(sql_type) = &meta.mssql_type {
         let field_kind = type_path_last_ident(field_type).map(|name| name.to_string());
-        let compatible = if sql_type.contains("VARCHAR(") {
-            field_kind.as_deref() == Some("String")
-        } else {
-            matches!(
+        let is_string_storage = is_mssql_string_type(sql_type);
+        let compatible = is_string_storage
+            || matches!(
                 field_kind.as_deref(),
                 Some(
                     "i8" | "i16" | "i32" | "i64" | "isize" | "u8" | "u16" | "u32" | "u64" | "usize"
                 )
-            )
-        };
+            );
         if !compatible
             || meta.skip_db
             || meta.is_relation
             || meta.is_boolean_field
             || meta.is_json_field
-            || meta.is_date_field
-            || meta.filterable.as_deref() == Some("date")
+            || (!is_string_storage && is_temporal_annotation(&meta))
             || meta.spatial.is_some()
         {
             return Err(syn::Error::new_spanned(
                 field,
-                "mssql_type requires a persisted String for VARCHAR/NVARCHAR or an integer for TINYINT/SMALLINT/INT/BIGINT",
+                "mssql_type requires a persisted String for text or temporal columns, or an integer for TINYINT/SMALLINT/INT/BIGINT",
             ));
         }
     }
@@ -3941,6 +3963,7 @@ fn generated_hidden_input_members(
         if !hidden {
             continue;
         }
+        // This helper receives the named fields validated by the entity derive.
         let rust_name = field.ident.as_ref().expect("named fields").to_string();
         let name = graphql_field_name(&meta, &rust_name, graphql_rename_fields, serde_rename_all);
         let mut append = |kind: &str, input: String, ty: proc_macro2::TokenStream| {
@@ -3973,7 +3996,7 @@ fn generated_hidden_input_members(
             append(
                 "Update",
                 format!("Update{struct_name}Input"),
-                quote! { Option<#write_type> },
+                quote! { ::core::option::Option<#write_type> },
             );
         }
         if meta.filter
@@ -4000,14 +4023,14 @@ fn generated_hidden_input_members(
             append(
                 "Where",
                 format!("{struct_name}WhereInput"),
-                quote! { Option<::graphql_orm::graphql::filters::#helper> },
+                quote! { ::core::option::Option<::graphql_orm::graphql::filters::#helper> },
             );
         }
         if meta.sortable && meta.order {
             append(
                 "OrderBy",
                 format!("{struct_name}OrderByInput"),
-                quote! { Option<::graphql_orm::graphql::orm::OrderDirection> },
+                quote! { ::core::option::Option<::graphql_orm::graphql::orm::OrderDirection> },
             );
         }
         let is_key = keys.iter().any(|key| key.rust_name == rust_name);
@@ -4025,7 +4048,7 @@ fn generated_hidden_input_members(
             append(
                 "KeysetOrderBy",
                 format!("{struct_name}KeysetOrderByInput"),
-                quote! { Option<::graphql_orm::graphql::orm::OrderDirection> },
+                quote! { ::core::option::Option<::graphql_orm::graphql::orm::OrderDirection> },
             );
         }
     }
@@ -4035,7 +4058,7 @@ fn generated_hidden_input_members(
 pub(crate) fn graphql_write_input_type(field_type: &syn::Type, meta: &FieldMetadata) -> syn::Type {
     if meta.is_json_field || meta.spatial.is_some() {
         if let Some(inner) = option_inner_type(field_type) {
-            syn::parse_quote! { Option<::graphql_orm::async_graphql::Json<#inner>> }
+            syn::parse_quote! { ::core::option::Option<::graphql_orm::async_graphql::Json<#inner>> }
         } else {
             syn::parse_quote! { ::graphql_orm::async_graphql::Json<#field_type> }
         }
@@ -4109,6 +4132,7 @@ fn validate_host_timestamp(
     let rust_name = field
         .ident
         .as_ref()
+        // This check only receives fields from syn::Fields::Named.
         .expect("named fields validated")
         .to_string();
     let column = meta.db_column.as_deref().unwrap_or(&rust_name);
@@ -4235,6 +4259,7 @@ fn is_rust_keyword(ident: &str) -> bool {
 /// The `<Entity>OrderField` variant for one generated order-input field.
 pub(crate) fn order_field_variant(order_field: &syn::Ident) -> syn::Ident {
     use syn::ext::IdentExt as _;
+    // Order-input names have already passed rust_ident_from_graphql_name.
     syn::Ident::new(
         &order_field.unraw().to_string().to_case(Case::Pascal),
         order_field.span(),
@@ -4244,13 +4269,38 @@ pub(crate) fn order_field_variant(order_field: &syn::Ident) -> syn::Ident {
 pub(crate) fn rust_ident_from_graphql_name(
     graphql_name: &str,
     span: proc_macro2::Span,
-) -> syn::Ident {
+) -> syn::Result<syn::Ident> {
     let snake = to_snake_case(graphql_name);
-    if is_rust_keyword(&snake) {
-        syn::Ident::new_raw(&snake, span)
+    let name = if is_rust_keyword(&snake) {
+        format!("r#{snake}")
     } else {
-        syn::Ident::new(&snake, span)
-    }
+        snake
+    };
+    let mut ident = syn::parse_str::<syn::Ident>(&name).map_err(|_| {
+        syn::Error::new(
+            span,
+            format!("ordering field `{graphql_name}` cannot form a Rust identifier"),
+        )
+    })?;
+    ident.set_span(span);
+    Ok(ident)
+}
+
+pub(crate) fn relation_target_ident(
+    name: &str,
+    span: proc_macro2::Span,
+) -> syn::Result<syn::Ident> {
+    use syn::ext::IdentExt as _;
+    use syn::parse::Parser as _;
+
+    let mut ident = syn::Ident::parse_any.parse_str(name).map_err(|_| {
+        syn::Error::new(
+            span,
+            "relation target must be a single Rust type identifier here",
+        )
+    })?;
+    ident.set_span(span);
+    Ok(ident)
 }
 
 pub(crate) fn relation_delete_policy_tokens(
@@ -4365,8 +4415,7 @@ fn validate_relation_delete_policy(
                 .field
                 .ident
                 .as_ref()
-                .map(|ident| ident == &syn::Ident::new(&source_column, ident.span()))
-                .unwrap_or(false)
+                .is_some_and(|ident| ident == &source_column)
         })
         .ok_or_else(|| {
             syn::Error::new_spanned(
@@ -4408,8 +4457,8 @@ pub(crate) fn maybe_wrap_read_transform(
 ) -> proc_macro2::TokenStream {
     match transform_read {
         Some(path_str) => {
-            let path: syn::Path = syn::parse_str(path_str)
-                .unwrap_or_else(|_| syn::parse_str("unknown_transform").unwrap());
+            let path: syn::Path =
+                syn::parse_str(path_str).unwrap_or_else(|_| syn::parse_quote!(unknown_transform));
             quote! {
                 {
                     let __raw_val = #expr;
@@ -4746,10 +4795,13 @@ fn generate_entity_tokens(
         }
     }
 
+    let parsed_fields = collect_parsed_fields(fields.iter())?;
+    let mut mssql_resolved_type_checks = Vec::new();
     // Generated updates target the physical updated_at column, including aliases.
-    let current_updated_at_runtime = fields.iter().find_map(|field| {
+    let current_updated_at_runtime = parsed_fields.iter().find_map(|parsed| {
+        let field = &parsed.field;
         let ident = field.ident.as_ref()?;
-        let meta = parse_field_metadata(field).ok()?;
+        let meta = &parsed.meta;
         if !meta
             .timestamp_behavior(&ident.to_string())
             .update_updated_at
@@ -4758,8 +4810,13 @@ fn generate_entity_tokens(
         }
         if meta.time_offset_datetime {
             Some(backend_current_offset_datetime_expr(backend))
-        } else if is_string_type(&field.ty) {
-            Some(backend_current_timestamp_expr(backend, meta.is_date_field))
+        } else if is_string_type(&field.ty)
+            || meta.mssql_type.as_deref().is_some_and(is_mssql_string_type)
+        {
+            Some(backend_current_timestamp_expr(
+                backend,
+                native_timestamp_column(meta),
+            ))
         } else {
             None
         }
@@ -4768,9 +4825,10 @@ fn generate_entity_tokens(
         current_updated_at_runtime.unwrap_or_else(|| backend_current_epoch_expr(backend));
 
     let entity_name_lit = struct_name.to_string();
-    if backend != BackendKind::Mssql {
-        for field in fields {
-            let meta = parse_field_metadata(field)?;
+    for parsed in &parsed_fields {
+        let field = &parsed.field;
+        let meta = &parsed.meta;
+        if backend != BackendKind::Mssql {
             if meta.mssql_type.is_some() {
                 return Err(syn::Error::new_spanned(
                     field,
@@ -4783,6 +4841,48 @@ fn generate_entity_tokens(
                     "mssql_money requires backend = \"mssql\"",
                 ));
             }
+        } else if is_temporal_annotation(meta)
+            && !meta.time_offset_datetime
+            && meta.write
+            && !meta.skip_db
+            && !meta.is_relation
+            && entity_meta.schema_policy.as_deref() != Some("external_read_only")
+            && meta.mssql_type.is_none()
+        {
+            let ty = option_inner_type(&field.ty).unwrap_or(&field.ty);
+            // A path name can nominate an inferred type. The generated
+            // function signature requires it to resolve to that exact type.
+            let expected = cfg!(feature = "chrono")
+                .then(|| chrono_temporal_type(ty))
+                .flatten()
+                .map(|sql_type| match sql_type {
+                    "DATE" => quote! { ::graphql_orm::__chrono::NaiveDate },
+                    "DATETIMEOFFSET" => quote! {
+                        ::graphql_orm::__chrono::DateTime<::graphql_orm::__chrono::FixedOffset>
+                    },
+                    _ if type_path_last_ident(ty).is_some_and(|name| name == "NaiveDateTime") => {
+                        quote! { ::graphql_orm::__chrono::NaiveDateTime }
+                    }
+                    _ => quote! { ::graphql_orm::__chrono::DateTime<::graphql_orm::__chrono::Utc> },
+                });
+            if let Some(expected) = expected {
+                mssql_resolved_type_checks.push(quote::quote_spanned! {ty.span()=>
+                    const _: fn(#ty) -> #expected = |value| value;
+                });
+            } else {
+                return Err(syn::Error::new_spanned(
+                    field,
+                    "SQL Server writable date-annotated field needs its physical column type. Add #[graphql_orm(mssql_type = \"DATETIME2\")] or the actual temporal type, or #[graphql_orm(mssql_type = \"NVARCHAR(MAX)\")] for text storage",
+                ));
+            }
+        }
+        if meta.mssql_type.as_deref().is_some_and(is_mssql_string_type) {
+            let ty = option_inner_type(&field.ty).unwrap_or(&field.ty);
+            // Rust resolves aliases after macro expansion. The function result
+            // requires the declared text/temporal field to resolve to String.
+            mssql_resolved_type_checks.push(quote::quote_spanned! {ty.span()=>
+                const _: fn(#ty) -> ::std::string::String = |value| value;
+            });
         }
     }
     let schema_only = schema_only_override || entity_meta.schema_only;
@@ -4845,17 +4945,17 @@ fn generate_entity_tokens(
         .as_ref()
         .map(|policy| {
             let lit = syn::LitStr::new(policy, struct_name.span());
-            quote! { Some(#lit) }
+            quote! { ::core::option::Option::Some(#lit) }
         })
-        .unwrap_or_else(|| quote! { None });
+        .unwrap_or_else(|| quote! { ::core::option::Option::None });
     let backup_export_order = entity_meta
         .backup_export_order
-        .map(|order| quote! { Some(#order) })
-        .unwrap_or_else(|| quote! { None });
+        .map(|order| quote! { ::core::option::Option::Some(#order) })
+        .unwrap_or_else(|| quote! { ::core::option::Option::None });
     let backup_restore_order = entity_meta
         .backup_restore_order
-        .map(|order| quote! { Some(#order) })
-        .unwrap_or_else(|| quote! { None });
+        .map(|order| quote! { ::core::option::Option::Some(#order) })
+        .unwrap_or_else(|| quote! { ::core::option::Option::None });
     let graphql_rename_fields = entity_meta.graphql_rename_fields.as_deref();
     let serde_rename_all = entity_meta.serde_rename_all.as_deref();
     let entity_description = entity_meta
@@ -4877,17 +4977,17 @@ fn generate_entity_tokens(
         .as_ref()
         .map(|policy| {
             let lit = syn::LitStr::new(policy, struct_name.span());
-            quote! { Some(#lit) }
+            quote! { ::core::option::Option::Some(#lit) }
         })
-        .unwrap_or_else(|| quote! { None });
+        .unwrap_or_else(|| quote! { ::core::option::Option::None });
     let write_policy = entity_meta
         .write_policy
         .as_ref()
         .map(|policy| {
             let lit = syn::LitStr::new(policy, struct_name.span());
-            quote! { Some(#lit) }
+            quote! { ::core::option::Option::Some(#lit) }
         })
-        .unwrap_or_else(|| quote! { None });
+        .unwrap_or_else(|| quote! { ::core::option::Option::None });
     // An entity-level `auth = "none"` is an explicit decision to be public.
     let policy_decision_declared = entity_meta.policy_open
         || entity_meta.read_policy.is_some()
@@ -5086,6 +5186,7 @@ fn generate_entity_tokens(
         let predicate_rust_field = conditional
             .predicate_field
             .as_deref()
+            // The declared predicate field was resolved before emitting the index.
             .expect("validated conditional predicate field");
         let predicate_field = fields
             .iter()
@@ -5231,16 +5332,15 @@ fn generate_entity_tokens(
         graphql_rename_fields,
         serde_rename_all,
     )?;
-    let mut semantic_record_version = quote! { None };
+    let mut semantic_record_version = quote! { ::core::option::Option::None };
     let mut semantic_lifetime: Option<proc_macro2::TokenStream> = None;
     let mut aggregate_field_variants = Vec::new();
     let mut aggregate_field_match_arms = Vec::new();
-    let parsed_fields = collect_parsed_fields(fields.iter())?;
     if let Some(table) = entity_meta.table_name.as_deref() {
         crate::backend::validate_declared_identifier_path(
             backend,
             table,
-            struct_name.span(),
+            entity_meta.table_span.unwrap_or_else(|| struct_name.span()),
             "table",
         )?;
     }
@@ -5260,6 +5360,7 @@ fn generate_entity_tokens(
         .iter()
         .filter(|parsed| !parsed.meta.is_relation && !parsed.meta.skip_db)
         .map(|parsed| {
+            // These fields were collected from syn::Fields::Named.
             let rust_name = parsed.field.ident.as_ref().unwrap().to_string();
             let column = relation_column_identity(
                 backend,
@@ -5282,15 +5383,13 @@ fn generate_entity_tokens(
         }
     };
     let mut relation_target_checks = Vec::new();
-    let aggregate_field_name = syn::Ident::new(
-        &format!("{}AggregateField", struct_name),
-        struct_name.span(),
-    );
+    let aggregate_field_name = quote::format_ident!("{}AggregateField", struct_name);
 
     let mssql_key_fields = mssql_indexed_fields(&parsed_fields, &entity_meta);
 
     for parsed_field in &parsed_fields {
         let field = &parsed_field.field;
+        // generate_entity_tokens rejects tuple and unit structs before this loop.
         let field_name = field.ident.as_ref().unwrap();
         let field_type = &field.ty;
         let field_meta = parsed_field.meta.clone();
@@ -5329,10 +5428,10 @@ fn generate_entity_tokens(
         let subscription_read_policy = field_meta
             .read_policy
             .as_ref()
-            .map(|policy| quote! { Some(#policy) })
-            .unwrap_or_else(|| quote! { None });
+            .map(|policy| quote! { ::core::option::Option::Some(#policy) })
+            .unwrap_or_else(|| quote! { ::core::option::Option::None });
         subscription_field_policy_arms.push(quote! {
-            #subscription_api_name => Some((#subscription_api_name, #subscription_allowed, #subscription_read_policy)),
+            #subscription_api_name => ::core::option::Option::Some((#subscription_api_name, #subscription_allowed, #subscription_read_policy)),
         });
         if subscription_api_name == RECORD_VERSION_FIELD
             && parsed_fields
@@ -5351,7 +5450,7 @@ fn generate_entity_tokens(
         {
             managed_version_api_name = Some(subscription_api_name.clone());
             subscription_field_policy_arms.push(quote! {
-                #RECORD_VERSION_FIELD => Some((#subscription_api_name, #subscription_allowed, #subscription_read_policy)),
+                #RECORD_VERSION_FIELD => ::core::option::Option::Some((#subscription_api_name, #subscription_allowed, #subscription_read_policy)),
             });
         }
 
@@ -5382,10 +5481,14 @@ fn generate_entity_tokens(
                     .relation_target
                     .clone()
                     .unwrap_or_else(|| "Unknown".to_string());
+                let target_span = field_meta
+                    .relation_target_span
+                    .unwrap_or_else(|| field.span());
                 if field_meta.graphql_readable() {
                     let description = field_meta
                         .description
                         .as_deref()
+                        // Field metadata supplies a description or a generated fallback.
                         .expect("field descriptions are resolved during parsing");
                     let is_multiple = field_meta.relation_multiple;
                     let classification = field_meta
@@ -5411,7 +5514,7 @@ fn generate_entity_tokens(
                         quote! {
                             ::graphql_orm::graphql::orm::GraphqlSemanticTypeRef::list(
                                 false,
-                                Some(::graphql_orm::graphql::orm::PaginationConfig::DEFAULT_MAX_LIMIT as u32),
+                                ::core::option::Option::Some(::graphql_orm::graphql::orm::PaginationConfig::DEFAULT_MAX_LIMIT as u32),
                                 ::graphql_orm::graphql::orm::GraphqlSemanticTypeRef::named(
                                     #target_type,
                                     ::graphql_orm::graphql::orm::GraphqlSemanticTypeKind::Object,
@@ -5435,18 +5538,17 @@ fn generate_entity_tokens(
                     };
                     let (relationship_arguments, collection_bound) = if is_multiple {
                         let contract = GeneratedRelationshipArgumentContract::to_many(
-                            &target_type,
-                            field.span(),
+                            &relation_target_ident(&target_type, target_span)?,
                         );
                         let page_name = contract.page_name().to_owned();
                         (
                             contract.semantic_descriptors(),
                             quote! {
-                                Some(::graphql_orm::graphql::orm::GraphqlSemanticCollectionBound::pageable(#page_name))
+                                ::core::option::Option::Some(::graphql_orm::graphql::orm::GraphqlSemanticCollectionBound::pageable(#page_name))
                             },
                         )
                     } else {
-                        (quote! { vec![] }, quote! { None })
+                        (quote! { vec![] }, quote! { ::core::option::Option::None })
                     };
                     let has_field_policy = field_meta.read_policy.is_some();
                     semantic_field_defs.push(quote! {
@@ -5456,12 +5558,12 @@ fn generate_entity_tokens(
                             type_ref: #relationship_type,
                             selectable: true,
                             filter_operators: vec![],
-                            filter_input: None,
+                            filter_input: ::core::option::Option::None,
                             sortable: false,
                             groupable: false,
                             aggregate_operators: vec![],
-                            aggregate_value_kind: None,
-                            relationship: Some(::graphql_orm::graphql::orm::GraphqlSemanticRelationshipDescriptor {
+                            aggregate_value_kind: ::core::option::Option::None,
+                            relationship: ::core::option::Option::Some(::graphql_orm::graphql::orm::GraphqlSemanticRelationshipDescriptor {
                                 target: ::std::string::ToString::to_string(#target_type),
                                 cardinality: #cardinality,
                                 arguments: #relationship_arguments,
@@ -5582,7 +5684,7 @@ fn generate_entity_tokens(
                         .collect::<Vec<_>>();
                     let max_items = search_relation.max_items;
                     let policy = option_lit_tokens(search_relation.policy.as_deref(), field.span());
-                    let search_target = syn::Ident::new(&target_type, field.span());
+                    let search_target = relation_target_ident(&target_type, target_span)?;
                     // The relation field's read decision is asked with its
                     // declared key or `None`, as its resolver asks it.
                     let relation_read_key =
@@ -5599,7 +5701,7 @@ fn generate_entity_tokens(
                             sources.push(::graphql_orm::graphql::orm::SearchSourcePolicy::Field {
                                 entity_name: #entity_name_lit,
                                 field_name: #graphql_name,
-                                policy_key: Some(#key),
+                                policy_key: ::core::option::Option::Some(#key),
                             });
                         }
                     });
@@ -5652,12 +5754,12 @@ fn generate_entity_tokens(
                                 .iter()
                                 .find(|field| field.rust_name == rust_name)
                             {
-                                Some(field) => sources.push(::graphql_orm::graphql::orm::SearchSourcePolicy::Field {
+                                ::core::option::Option::Some(field) => sources.push(::graphql_orm::graphql::orm::SearchSourcePolicy::Field {
                                     entity_name: <#search_target as ::graphql_orm::graphql::orm::Entity>::entity_name(),
                                     field_name: field.api_name,
                                     policy_key: field.read_policy,
                                 }),
-                                None => sources.push(::graphql_orm::graphql::orm::SearchSourcePolicy::Unresolved),
+                                ::core::option::Option::None => sources.push(::graphql_orm::graphql::orm::SearchSourcePolicy::Unresolved),
                             }
                         }
                     });
@@ -5672,7 +5774,7 @@ fn generate_entity_tokens(
                         }
                     });
                     quote! {
-                        Some(::graphql_orm::graphql::orm::SearchRelationFieldDef {
+                        ::core::option::Option::Some(::graphql_orm::graphql::orm::SearchRelationFieldDef {
                             relation_field: #graphql_name,
                             target_type: #target_type,
                             fields: &[#(#search_fields),*],
@@ -5682,7 +5784,7 @@ fn generate_entity_tokens(
                         })
                     }
                 } else {
-                    quote! { None }
+                    quote! { ::core::option::Option::None }
                 };
 
                 // Sibling derives are erased by rustc. Only the relation derive's
@@ -5725,9 +5827,8 @@ fn generate_entity_tokens(
                             "relation(filter) requires an unconditional public collection without a field policy",
                         ));
                     }
-                    let target = syn::Ident::new(&target_type, field.span());
-                    let target_where =
-                        syn::Ident::new(&format!("{target_type}WhereInput"), field.span());
+                    let target = relation_target_ident(&target_type, target_span)?;
+                    let target_where = quote::format_ident!("{}WhereInput", target);
                     let source_physical = source_columns
                         .iter()
                         .map(|name| {
@@ -5741,7 +5842,7 @@ fn generate_entity_tokens(
                     where_input_fields.push(quote! {
                         /// Match any authorized related row satisfying one of these alternatives; an empty list matches nothing.
                         #[graphql(name = #graphql_name)]
-                        pub #field_name: Option<Vec<#target_where>>,
+                        pub #field_name: ::core::option::Option<::std::vec::Vec<#target_where>>,
                     });
                     filter_is_empty_checks
                         .push(quote! { if self.#field_name.is_some() { return false; } });
@@ -5755,19 +5856,19 @@ fn generate_entity_tokens(
                     });
                     related_validate.push(quote! {
                         if self.#field_name.is_some() && !self.__gom_related.contains_key(#graphql_name) {
-                            return Err(::graphql_orm::sqlx::Error::Protocol("relation filter requires request authorization".into()));
+                            return ::core::result::Result::Err(::graphql_orm::sqlx::Error::Protocol("relation filter requires request authorization".into()));
                         }
                     });
                     related_render.push(quote! {
                         if self.#field_name.is_some() {
-                            if let Some((clauses, binds)) = self.__gom_related.get(#graphql_name) {
+                            if let ::core::option::Option::Some((clauses, binds)) = self.__gom_related.get(#graphql_name) {
                                 // The source keys refer to the governed
                                 // row as a value: bind it to the requested
                                 // row, or to this entity's table at the
                                 // root of a statement (#796).
                                 let row = match _gom_table {
-                                    Some(row) => ::std::borrow::Cow::Borrowed(row),
-                                    None => ::std::borrow::Cow::Owned(
+                                    ::core::option::Option::Some(row) => ::std::borrow::Cow::Borrowed(row),
+                                    ::core::option::Option::None => ::std::borrow::Cow::Owned(
                                         <#backend_marker as ::graphql_orm::graphql::orm::OrmBackend>::DIALECT
                                             .render_table_identifier_path(
                                                 <#struct_name as ::graphql_orm::graphql::orm::DatabaseEntity>::TABLE_NAME,
@@ -5780,13 +5881,13 @@ fn generate_entity_tokens(
                         }
                     });
                     related_prepare.push(quote! {
-                        if let Some(alternatives) = self.#field_name.as_mut() {
+                        if let ::core::option::Option::Some(alternatives) = self.#field_name.as_mut() {
                             ::graphql_orm::graphql::orm::ensure_rls_request_context::<#target, #backend_marker>(
                                 ctx,
                                 <#target as ::graphql_orm::graphql::orm::Entity>::entity_name(),
                             )?;
                             ctx.data::<::graphql_orm::db::Database<#backend_marker>>()?
-                                .ensure_readable_field(ctx, <#struct_name as ::graphql_orm::graphql::orm::Entity>::entity_name(), #graphql_name, None, None).await
+                                .ensure_readable_field(ctx, <#struct_name as ::graphql_orm::graphql::orm::Entity>::entity_name(), #graphql_name, ::core::option::Option::None, ::core::option::Option::None).await
                                 .map_err(::graphql_orm::graphql::errors::graphql_error_from_callback)?;
                             for filter in alternatives.iter_mut() {
                                 filter.__gom_prepare_read(ctx, depth + 1, budget).await?;
@@ -5826,8 +5927,8 @@ fn generate_entity_tokens(
                     }
                     debug_assert_eq!(order_aggregate.aggregate, "count");
                     if !order_by_graphql_names.insert(order_aggregate.name.clone()) {
-                        return Err(syn::Error::new_spanned(
-                            field,
+                        return Err(syn::Error::new(
+                            order_aggregate.name_span,
                             format!(
                                 "duplicate generated ordering field `{}`",
                                 order_aggregate.name
@@ -5836,16 +5937,16 @@ fn generate_entity_tokens(
                     }
                     let aggregate_name = &order_aggregate.name;
                     let order_field_name =
-                        rust_ident_from_graphql_name(aggregate_name, field.span());
+                        rust_ident_from_graphql_name(aggregate_name, order_aggregate.name_span)?;
                     if !order_by_rust_names.insert(order_field_name.to_string()) {
-                        return Err(syn::Error::new_spanned(
-                            field,
+                        return Err(syn::Error::new(
+                            order_aggregate.name_span,
                             format!(
                                 "ordering field `{aggregate_name}` conflicts with another generated Rust order-input field"
                             ),
                         ));
                     }
-                    let target_type = syn::Ident::new(&target_type, field.span());
+                    let target_type = relation_target_ident(&target_type, target_span)?;
                     let dialect = backend_dialect_tokens(backend);
                     // `(target column, source column)` pairs as generated
                     // SQL renders them. The count joins them through an
@@ -5876,10 +5977,10 @@ fn generate_entity_tokens(
                     // fail `validate_order`, so no builder executes them.
                     let unauthorized_format = "(SELECT COUNT(*) FROM {} WHERE 1 = 0) {}";
                     relation_order_match_arms.push(quote! {
-                        if let Some(dir) = &self.#order_field_name {
+                        if let ::core::option::Option::Some(dir) = &self.#order_field_name {
                             match self.__gom_relation_counts.get(#aggregate_name) {
-                                Some((expression, _)) => parts.push(format!("{} {}", expression, dir.to_sql())),
-                                None => parts.push(format!(
+                                ::core::option::Option::Some((expression, _)) => parts.push(format!("{} {}", expression, dir.to_sql())),
+                                ::core::option::Option::None => parts.push(format!(
                                     #unauthorized_format,
                                     #dialect.render_identifier_path(
                                         <#target_type as ::graphql_orm::graphql::orm::DatabaseEntity>::TABLE_NAME,
@@ -5891,14 +5992,14 @@ fn generate_entity_tokens(
                     });
                     relation_order_value_arms.push(quote! {
                         if self.#order_field_name.is_some() {
-                            if let Some((_, binds)) = self.__gom_relation_counts.get(#aggregate_name) {
+                            if let ::core::option::Option::Some((_, binds)) = self.__gom_relation_counts.get(#aggregate_name) {
                                 values.extend(binds.iter().cloned());
                             }
                         }
                     });
                     relation_order_validate.push(quote! {
                         if self.#order_field_name.is_some() && !self.__gom_relation_counts.contains_key(#aggregate_name) {
-                            return Err(::graphql_orm::sqlx::Error::Protocol(
+                            return ::core::result::Result::Err(::graphql_orm::sqlx::Error::Protocol(
                                 "relation count ordering requires request authorization".into(),
                             ));
                         }
@@ -5913,7 +6014,7 @@ fn generate_entity_tokens(
                                 <#target_type as ::graphql_orm::graphql::orm::Entity>::entity_name(),
                             )?;
                             ctx.data::<::graphql_orm::db::Database<#backend_marker>>()?
-                                .ensure_readable_field(ctx, <#struct_name as ::graphql_orm::graphql::orm::Entity>::entity_name(), #graphql_name, None, None).await
+                                .ensure_readable_field(ctx, <#struct_name as ::graphql_orm::graphql::orm::Entity>::entity_name(), #graphql_name, ::core::option::Option::None, ::core::option::Option::None).await
                                 .map_err(::graphql_orm::graphql::errors::graphql_error_from_callback)?;
                             let prepared = ::graphql_orm::graphql::orm::prepare_relation_count_order::<
                                 #backend_marker, #target_type
@@ -5928,16 +6029,16 @@ fn generate_entity_tokens(
                     });
                     order_by_fields.push(quote! {
                         #[graphql(name = #aggregate_name)]
-                        pub #order_field_name: Option<::graphql_orm::graphql::orm::OrderDirection>,
+                        pub #order_field_name: ::core::option::Option<::graphql_orm::graphql::orm::OrderDirection>,
                     });
                 }
             }
 
             // Initialize relation fields to empty
             if is_vec_type(field_type) {
-                from_row_fields.push(quote! { #field_name: Vec::new(), });
+                from_row_fields.push(quote! { #field_name: ::std::vec::Vec::new(), });
             } else if is_option_type(field_type) {
-                from_row_fields.push(quote! { #field_name: None, });
+                from_row_fields.push(quote! { #field_name: ::core::option::Option::None, });
             } else {
                 from_row_fields.push(quote! { #field_name: Default::default(), });
             }
@@ -5955,6 +6056,7 @@ fn generate_entity_tokens(
             let description = field_meta
                 .description
                 .as_deref()
+                // Field metadata supplies a description or a generated fallback.
                 .expect("field descriptions are resolved during parsing");
             let classification = field_meta
                 .classification
@@ -6017,12 +6119,12 @@ fn generate_entity_tokens(
                             }
                         };
                         let helper = syn::Ident::new(helper, field.span());
-                        quote! { Some(::graphql_orm::graphql::filters::#helper::graphql_semantic_filter_input()) }
+                        quote! { ::core::option::Option::Some(::graphql_orm::graphql::filters::#helper::graphql_semantic_filter_input()) }
                     }
-                    None => quote! { None },
+                    None => quote! { ::core::option::Option::None },
                 }
             } else {
-                quote! { None }
+                quote! { ::core::option::Option::None }
             };
             let groupable = !field_meta.is_json_field
                 && field_meta.spatial.is_none()
@@ -6046,16 +6148,16 @@ fn generate_entity_tokens(
             };
             let aggregate_value_kind = if is_numeric {
                 if is_float {
-                    quote! { Some(::graphql_orm::graphql::orm::GraphqlAggregateValueKind::Floating) }
+                    quote! { ::core::option::Option::Some(::graphql_orm::graphql::orm::GraphqlAggregateValueKind::Floating) }
                 } else if is_decimal {
-                    quote! { Some(::graphql_orm::graphql::orm::GraphqlAggregateValueKind::Decimal) }
+                    quote! { ::core::option::Option::Some(::graphql_orm::graphql::orm::GraphqlAggregateValueKind::Decimal) }
                 } else {
-                    quote! { Some(::graphql_orm::graphql::orm::GraphqlAggregateValueKind::Integral) }
+                    quote! { ::core::option::Option::Some(::graphql_orm::graphql::orm::GraphqlAggregateValueKind::Integral) }
                 }
             } else if groupable && !is_boolean {
-                quote! { Some(::graphql_orm::graphql::orm::GraphqlAggregateValueKind::Text) }
+                quote! { ::core::option::Option::Some(::graphql_orm::graphql::orm::GraphqlAggregateValueKind::Text) }
             } else {
-                quote! { Some(::graphql_orm::graphql::orm::GraphqlAggregateValueKind::Count) }
+                quote! { ::core::option::Option::Some(::graphql_orm::graphql::orm::GraphqlAggregateValueKind::Count) }
             };
             let has_field_policy = field_meta.read_policy.is_some();
             let sortable = field_meta.sortable && field_meta.order;
@@ -6080,7 +6182,7 @@ fn generate_entity_tokens(
                     quote! { ::graphql_orm::graphql::orm::GraphqlRecordVersionMode::Cas }
                 };
                 semantic_record_version = quote! {
-                    Some(::graphql_orm::graphql::orm::GraphqlRecordVersionMetadata {
+                    ::core::option::Option::Some(::graphql_orm::graphql::orm::GraphqlRecordVersionMetadata {
                         field: ::std::string::ToString::to_string(#graphql_name),
                         mode: #mode,
                     })
@@ -6095,13 +6197,13 @@ fn generate_entity_tokens(
                         &<#field_type as ::graphql_orm::async_graphql::OutputType>::qualified_type_name(),
                     ).expect("macro-generated public GraphQL field type must be valid"),
                     selectable: true,
-                    filter_operators: Vec::new(),
+                    filter_operators: ::std::vec::Vec::new(),
                     filter_input: #filter_input,
                     sortable: #sortable,
                     groupable: #groupable,
                     aggregate_operators: #aggregate_operators,
                     aggregate_value_kind: #aggregate_value_kind,
-                    relationship: None,
+                    relationship: ::core::option::Option::None,
                     classification: #classification_tokens,
                     export: #export_tokens,
                     has_field_policy: #has_field_policy,
@@ -6112,13 +6214,13 @@ fn generate_entity_tokens(
             let read_policy = field_meta
                 .read_policy
                 .as_deref()
-                .map(|policy| quote! { Some(#policy) })
-                .unwrap_or_else(|| quote! { None });
+                .map(|policy| quote! { ::core::option::Option::Some(#policy) })
+                .unwrap_or_else(|| quote! { ::core::option::Option::None });
             let write_policy = field_meta
                 .write_policy
                 .as_deref()
-                .map(|policy| quote! { Some(#policy) })
-                .unwrap_or_else(|| quote! { None });
+                .map(|policy| quote! { ::core::option::Option::Some(#policy) })
+                .unwrap_or_else(|| quote! { ::core::option::Option::None });
             let sensitive = field_meta.sensitive;
             persisted_field_rust_names.push(rust_name.clone());
             if field_meta.graphql_readable() || field_meta.allow_search_document {
@@ -6134,7 +6236,14 @@ fn generate_entity_tokens(
                 }
             });
             if field_meta.graphql_readable() {
-                let variant = syn::Ident::new(&rust_name.to_case(Case::Pascal), field.span());
+                let variant_name = rust_name.to_case(Case::Pascal);
+                let mut variant = syn::parse_str::<syn::Ident>(&variant_name).map_err(|_| {
+                    syn::Error::new_spanned(
+                        field_name,
+                        "aggregate field cannot form a Rust enum variant",
+                    )
+                })?;
+                variant.set_span(field.span());
                 let column_name = field_meta
                     .db_column
                     .as_deref()
@@ -6501,9 +6610,9 @@ fn generate_entity_tokens(
             .decimal
             .map(|_| {
                 let definition = decimal_definition_tokens(&field_meta);
-                quote! { Some(#definition) }
+                quote! { ::core::option::Option::Some(#definition) }
             })
-            .unwrap_or_else(|| quote! { None });
+            .unwrap_or_else(|| quote! { ::core::option::Option::None });
         let spatial_tokens = if let Some(spatial) = &field_meta.spatial {
             if backend == BackendKind::Mssql {
                 return Err(syn::Error::new(
@@ -6542,7 +6651,7 @@ fn generate_entity_tokens(
                 search_column_names.push(qualified_db_col_sql.clone());
             }
             quote! {
-                Some(::graphql_orm::graphql::orm::SpatialColumnDef::geometry(#geometry_type, #srid))
+                ::core::option::Option::Some(::graphql_orm::graphql::orm::SpatialColumnDef::geometry(#geometry_type, #srid))
             }
         } else if field_meta.mssql_money {
             column_names.push(format!(
@@ -6551,11 +6660,11 @@ fn generate_entity_tokens(
             search_column_names.push(format!(
                 "CAST({qualified_db_col_sql} AS DECIMAL(19,4)) AS {column_part}"
             ));
-            quote! { None }
+            quote! { ::core::option::Option::None }
         } else {
             column_names.push(db_col_sql.clone());
             search_column_names.push(qualified_db_col_sql.clone());
-            quote! { None }
+            quote! { ::core::option::Option::None }
         };
         let search_tokens = if let Some(search) = &field_meta.search {
             if !is_string_type(field_type) {
@@ -6591,10 +6700,10 @@ fn generate_entity_tokens(
             let chunk_value = if is_option_type(field_type) {
                 quote! { self.#field_name.as_deref() }
             } else {
-                quote! { Some(self.#field_name.as_str()) }
+                quote! { ::core::option::Option::Some(self.#field_name.as_str()) }
             };
             search_document_chunks.push(quote! {
-                if let Some(value) = #chunk_value {
+                if let ::core::option::Option::Some(value) = #chunk_value {
                     if !value.trim().is_empty() {
                         chunks.push(::graphql_orm::graphql::orm::SearchDocumentChunk {
                             source: ::graphql_orm::graphql::orm::SearchDocumentSource::Field {
@@ -6607,7 +6716,7 @@ fn generate_entity_tokens(
                 }
             });
             quote! {
-                Some(::graphql_orm::graphql::orm::SearchFieldDef {
+                ::core::option::Option::Some(::graphql_orm::graphql::orm::SearchFieldDef {
                     field_name: #rust_name,
                     column_name: #db_col,
                     weight: #weight,
@@ -6616,7 +6725,7 @@ fn generate_entity_tokens(
                 })
             }
         } else {
-            quote! { None }
+            quote! { ::core::option::Option::None }
         };
         if !field_meta.search_json.is_empty() {
             if !field_meta.is_json_field {
@@ -6651,7 +6760,7 @@ fn generate_entity_tokens(
                     }
                 });
                 search_document_chunks.push(quote! {
-                    if let Ok(value) = ::graphql_orm::serde_json::to_value(&self.#field_name) {
+                    if let ::core::result::Result::Ok(value) = ::graphql_orm::serde_json::to_value(&self.#field_name) {
                         let text = ::graphql_orm::graphql::orm::search_json_path_text(&value, #path);
                         if !text.trim().is_empty() {
                             chunks.push(::graphql_orm::graphql::orm::SearchDocumentChunk {
@@ -6695,8 +6804,16 @@ fn generate_entity_tokens(
                 Some(
                     if field_meta.time_offset_datetime {
                         backend_current_offset_datetime_expr(backend)
-                    } else if is_string_type(field_type) {
-                        backend_current_timestamp_expr(backend, field_meta.is_date_field)
+                    } else if is_string_type(field_type)
+                        || field_meta
+                            .mssql_type
+                            .as_deref()
+                            .is_some_and(is_mssql_string_type)
+                    {
+                        backend_current_timestamp_expr(
+                            backend,
+                            native_timestamp_column(&field_meta),
+                        )
                     } else {
                         backend_current_epoch_expr(backend)
                     }
@@ -6711,9 +6828,9 @@ fn generate_entity_tokens(
         let default_expr = match default_val {
             Some(d) => {
                 let lit = syn::LitStr::new(&d, proc_macro2::Span::call_site());
-                quote! { Some(#lit) }
+                quote! { ::core::option::Option::Some(#lit) }
             }
-            None => quote! { None },
+            None => quote! { ::core::option::Option::None },
         };
         let is_readable = scalar_output_is_readable(
             field,
@@ -6750,7 +6867,7 @@ fn generate_entity_tokens(
                 is_date_time: #is_date_time,
                 backup_policy: #backup_policy,
                 default: #default_expr,
-                references: None,
+                references: ::core::option::Option::None,
             }
         });
 
@@ -6763,7 +6880,7 @@ fn generate_entity_tokens(
         if field_meta.filter
             && let Some(ref filter_type) = field_meta.filterable
         {
-            let filter_field_name = rust_ident_from_graphql_name(&graphql_name, field_name.span());
+            let filter_field_name = rust_ident_from_graphql_name(&graphql_name, field_name.span())?;
             filter_referenced_field_checks.push(quote! {
                 if self.#filter_field_name.is_some() {
                     fields.push(#graphql_name);
@@ -6803,12 +6920,12 @@ fn generate_entity_tokens(
                     {
                         let __gom_bound_column;
                         let __gom_column: &str = match _gom_table {
-                            Some(table) => {
+                            ::core::option::Option::Some(table) => {
                                 __gom_bound_column = <#backend_marker as ::graphql_orm::graphql::orm::OrmBackend>::DIALECT
                                     .row_bound_filter_column(table, #db_col_sql);
                                 &__gom_bound_column
                             }
-                            None => #db_col_sql,
+                            ::core::option::Option::None => #db_col_sql,
                         };
                         #bind_start
                         #sql_gen
@@ -6837,7 +6954,7 @@ fn generate_entity_tokens(
                     quote! { filter.validate()?; }
                 };
                 filter_validation_checks.push(quote! {
-                    if let Some(filter) = &self.#filter_field_name {
+                    if let ::core::option::Option::Some(filter) = &self.#filter_field_name {
                         #validate
                     }
                 });
@@ -6846,7 +6963,7 @@ fn generate_entity_tokens(
 
         // Generate OrderByInput field for sortable fields
         if field_meta.sortable && field_meta.order {
-            let order_field_name = rust_ident_from_graphql_name(&graphql_name, field_name.span());
+            let order_field_name = rust_ident_from_graphql_name(&graphql_name, field_name.span())?;
             if !order_by_graphql_names.insert(graphql_name.clone()) {
                 return Err(syn::Error::new_spanned(
                     field,
@@ -6869,7 +6986,7 @@ fn generate_entity_tokens(
             });
             order_by_fields.push(quote! {
                 #[graphql(name = #graphql_name)]
-                pub #order_field_name: Option<::graphql_orm::graphql::orm::OrderDirection>,
+                pub #order_field_name: ::core::option::Option<::graphql_orm::graphql::orm::OrderDirection>,
             });
         }
 
@@ -6878,6 +6995,7 @@ fn generate_entity_tokens(
             let description = field_meta
                 .description
                 .as_deref()
+                // Field metadata supplies a description or a generated fallback.
                 .expect("field descriptions are resolved during parsing");
             let subscribe_check = if field_meta.subscribe {
                 quote! {}
@@ -6886,7 +7004,7 @@ fn generate_entity_tokens(
                     if ctx.query_env.operation.node.ty
                         == ::graphql_orm::async_graphql::parser::types::OperationType::Subscription
                     {
-                        return Err(::graphql_orm::async_graphql::Error::new(format!(
+                        return ::core::result::Result::Err(::graphql_orm::async_graphql::Error::new(format!(
                             "Field {}.{} is not available in subscriptions",
                             #entity_name_lit,
                             #graphql_name,
@@ -6903,8 +7021,8 @@ fn generate_entity_tokens(
             // One rule on every generated path: the field read decision is
             // asked for each field, with its declared key or `None`.
             let policy_key = match &field_meta.read_policy {
-                Some(policy_key) => quote! { Some(#policy_key) },
-                None => quote! { None },
+                Some(policy_key) => quote! { ::core::option::Option::Some(#policy_key) },
+                None => quote! { ::core::option::Option::None },
             };
             let policy_check = quote! {
                 db.ensure_readable_field(
@@ -6912,7 +7030,7 @@ fn generate_entity_tokens(
                     #entity_name_lit,
                     #graphql_name,
                     #policy_key,
-                    Some(#policy_record as &(dyn ::std::any::Any + Send + Sync)),
+                    ::core::option::Option::Some(#policy_record as &(dyn ::std::any::Any + Send + Sync)),
                 ).await
                 .map_err(::graphql_orm::graphql::errors::graphql_error_from_callback)?;
             };
@@ -6920,34 +7038,34 @@ fn generate_entity_tokens(
                 let value = if is_option_type(field_type) {
                     quote! { self.#field_name }
                 } else {
-                    quote! { Some(self.#field_name) }
+                    quote! { ::core::option::Option::Some(self.#field_name) }
                 };
                 (
                     quote! { #field_type },
                     quote! {
-                        if let Some(value) = #value {
+                        if let ::core::option::Option::Some(value) = #value {
                             ::graphql_orm::graphql::orm::validate_offset_datetime(value)
                                 .map_err(::graphql_orm::graphql::errors::graphql_internal_error)?;
                         }
-                        Ok(self.#field_name)
+                        ::core::result::Result::Ok(self.#field_name)
                     },
                 )
             } else if field_meta.spatial.is_some() {
                 if is_option_type(field_type) {
                     (
-                        quote! { Option<::graphql_orm::async_graphql::Json<::graphql_orm::serde_json::Value>> },
-                        quote! { Ok(self.#field_name.clone().map(::graphql_orm::async_graphql::Json)) },
+                        quote! { ::core::option::Option<::graphql_orm::async_graphql::Json<::graphql_orm::serde_json::Value>> },
+                        quote! { ::core::result::Result::Ok(self.#field_name.clone().map(::graphql_orm::async_graphql::Json)) },
                     )
                 } else {
                     (
                         quote! { ::graphql_orm::async_graphql::Json<::graphql_orm::serde_json::Value> },
-                        quote! { Ok(::graphql_orm::async_graphql::Json(self.#field_name.clone())) },
+                        quote! { ::core::result::Result::Ok(::graphql_orm::async_graphql::Json(self.#field_name.clone())) },
                     )
                 }
             } else {
                 (
                     quote! { #field_type },
-                    quote! { Ok(self.#field_name.clone()) },
+                    quote! { ::core::result::Result::Ok(self.#field_name.clone()) },
                 )
             };
             object_field_names.push(graphql_name.clone());
@@ -7021,7 +7139,8 @@ fn generate_entity_tokens(
                 format!("duplicate generated ordering field `{graphql_name}`"),
             ));
         }
-        let order_field_name = rust_ident_from_graphql_name(graphql_name, struct_name.span());
+        let order_field_name =
+            rust_ident_from_graphql_name(graphql_name, order_expression.name_span)?;
         if !order_by_rust_names.insert(order_field_name.to_string()) {
             return Err(syn::Error::new(
                 order_expression.name_span,
@@ -7050,7 +7169,7 @@ fn generate_entity_tokens(
         }
         order_by_fields.push(quote! {
             #[graphql(name = #graphql_name)]
-            pub #order_field_name: Option<::graphql_orm::graphql::orm::OrderDirection>,
+            pub #order_field_name: ::core::option::Option<::graphql_orm::graphql::orm::OrderDirection>,
         });
     }
 
@@ -7145,7 +7264,7 @@ fn generate_entity_tokens(
     let search_schema_impl = if has_search {
         quote! {
             impl ::graphql_orm::graphql::orm::DatabaseSearchSchema for #struct_name {
-                fn search_index() -> Option<&'static ::graphql_orm::graphql::orm::SearchIndexDef> {
+                fn search_index() -> ::core::option::Option<&'static ::graphql_orm::graphql::orm::SearchIndexDef> {
                     static FIELDS: &[::graphql_orm::graphql::orm::SearchFieldDef] = &[
                         #(#search_field_defs),*
                     ];
@@ -7171,7 +7290,7 @@ fn generate_entity_tokens(
                             json_paths: JSON_PATHS,
                             relations: RELATIONS,
                         };
-                    Some(&INDEX)
+                    ::core::option::Option::Some(&INDEX)
                 }
             }
         }
@@ -7221,7 +7340,7 @@ fn generate_entity_tokens(
                 }
 
                 fn search_document(&self) -> ::graphql_orm::graphql::orm::SearchDocument {
-                    let mut chunks = Vec::new();
+                    let mut chunks = ::std::vec::Vec::new();
                     #(#search_document_chunks)*
                     ::graphql_orm::graphql::orm::SearchDocument {
                         entity_pk: self.search_key(),
@@ -7235,15 +7354,15 @@ fn generate_entity_tokens(
                 ) -> ::graphql_orm::async_graphql::Result<()> {
                     let _ = ctx;
                     #(#search_relation_traversal_checks)*
-                    Ok(())
+                    ::core::result::Result::Ok(())
                 }
 
                 fn search_relation_source_policies(
-                ) -> Option<Vec<::graphql_orm::graphql::orm::SearchSourcePolicy>> {
+                ) -> ::core::option::Option<::std::vec::Vec<::graphql_orm::graphql::orm::SearchSourcePolicy>> {
                     #[allow(unused_mut)]
-                    let mut sources = Vec::new();
+                    let mut sources = ::std::vec::Vec::new();
                     #(#search_relation_policy_tokens)*
-                    Some(sources)
+                    ::core::option::Option::Some(sources)
                 }
             }
         }
@@ -7252,10 +7371,10 @@ fn generate_entity_tokens(
     };
 
     // Generate type names (as strings for #[graphql(name = "...")] and as idents for struct names)
-    let where_input_name_str = format!("{}WhereInput", struct_name);
-    let order_by_name_str = format!("{}OrderByInput", struct_name);
-    let where_input_name = syn::Ident::new(&where_input_name_str, struct_name.span());
-    let order_by_name = syn::Ident::new(&order_by_name_str, struct_name.span());
+    let where_input_name = quote::format_ident!("{}WhereInput", struct_name);
+    let order_by_name = quote::format_ident!("{}OrderByInput", struct_name);
+    let where_input_name_str = where_input_name.to_string();
+    let order_by_name_str = order_by_name.to_string();
     let struct_name_str = struct_name.to_string();
     if entity_meta.aggregate && aggregate_field_variants.is_empty() {
         return Err(syn::Error::new(
@@ -7292,8 +7411,8 @@ fn generate_entity_tokens(
         impl ::graphql_orm::graphql::orm::TypedAggregateField<#struct_name>
             for #aggregate_field_name
         {
-            fn entity_type_id() -> Option<::std::any::TypeId> {
-                Some(::std::any::TypeId::of::<#struct_name>())
+            fn entity_type_id() -> ::core::option::Option<::std::any::TypeId> {
+                ::core::option::Option::Some(::std::any::TypeId::of::<#struct_name>())
             }
             fn aggregate_field(self) -> &'static ::graphql_orm::graphql::orm::AggregateFieldRef {
                 match self {
@@ -7342,7 +7461,7 @@ fn generate_entity_tokens(
         .iter()
         .zip(&order_field_variants)
         .map(|((field_ident, _), variant)| {
-            quote! { Self::#variant => order.#field_ident = Some(direction), }
+            quote! { Self::#variant => order.#field_ident = ::core::option::Option::Some(direction), }
         })
         .collect();
     let order_field_definition = if order_field_variants.is_empty() {
@@ -7384,7 +7503,7 @@ fn generate_entity_tokens(
         .iter()
         .map(|(field_ident, col)| {
             quote! {
-                if let Some(dir) = &self.#field_ident {
+                if let ::core::option::Option::Some(dir) = &self.#field_ident {
                     parts.push(format!("{} {}", #col, dir.to_sql()));
                 }
             }
@@ -7423,7 +7542,7 @@ fn generate_entity_tokens(
         identity_field_methods.push(method);
         identity_field_names.push("NodeId");
         subscription_field_policy_arms.push(quote! {
-            "NodeId" => Some(("__gom_node_id", true, None)),
+            "NodeId" => ::core::option::Option::Some(("__gom_node_id", true, ::core::option::Option::None)),
         });
     }
 
@@ -7443,11 +7562,11 @@ fn generate_entity_tokens(
                 ),
             ));
         }
-        (None, None) => quote! { None },
+        (None, None) => quote! { ::core::option::Option::None },
     };
     let managed_version_field_tokens = match &managed_version_api_name {
-        Some(name) if !schema_only => quote! { Some(#name) },
-        _ => quote! { None },
+        Some(name) if !schema_only => quote! { ::core::option::Option::Some(#name) },
+        _ => quote! { ::core::option::Option::None },
     };
     // Reported beside the expansion so one misnamed field is the only error.
     let identity_field_error = crate::composed_identity::check_struct_fields(
@@ -7621,6 +7740,7 @@ fn generate_entity_tokens(
     });
     if schema_only {
         return Ok(quote! {
+            #(#mssql_resolved_type_checks)*
             #schema_entity_composed
             #identity_field_error
             #relation_readability_impl
@@ -7637,7 +7757,7 @@ fn generate_entity_tokens(
                 const PLURAL_NAME: &'static str = #plural_name;
                 const PRIMARY_KEY: &'static str = #primary_key;
                 const PRIMARY_KEYS: &'static [&'static str] = &[#(#primary_key_literals),*];
-                const SCHEMA_POLICY: Option<::graphql_orm::graphql::orm::SchemaPolicy> = #schema_policy_const;
+                const SCHEMA_POLICY: ::core::option::Option<::graphql_orm::graphql::orm::SchemaPolicy> = #schema_policy_const;
                 const DEFAULT_SORT: &'static str = #default_sort;
                 const DEFAULT_SORT_TERMS: &'static [::graphql_orm::graphql::orm::DefaultSortTerm] =
                     &[#(#default_sort_terms),*];
@@ -7721,11 +7841,11 @@ fn generate_entity_tokens(
                     })
                 }
 
-                fn graphql_semantic_metadata() -> Option<&'static ::graphql_orm::graphql::orm::GraphqlEntitySemanticMetadata> {
+                fn graphql_semantic_metadata() -> ::core::option::Option<&'static ::graphql_orm::graphql::orm::GraphqlEntitySemanticMetadata> {
                     static METADATA: ::std::sync::OnceLock<
                         ::graphql_orm::graphql::orm::GraphqlEntitySemanticMetadata
                     > = ::std::sync::OnceLock::new();
-                    Some(METADATA.get_or_init(|| {
+                    ::core::option::Option::Some(METADATA.get_or_init(|| {
                         ::graphql_orm::graphql::orm::GraphqlEntitySemanticMetadata {
                             generated_input_members: vec![#(#hidden_input_member_defs),*],
                             entity_name: ::std::string::ToString::to_string(#struct_name_str),
@@ -7733,13 +7853,13 @@ fn generate_entity_tokens(
                             default_classification: #entity_classification_tokens,
                             fields: vec![#(#semantic_field_defs),*].into_boxed_slice(),
                             label_fields: ::std::vec::Vec::new(),
-                            record_version: None,
+                            record_version: ::core::option::Option::None,
                         }
                     }))
                 }
 
-                fn subscription_field_policy(field: &str) -> Option<(&'static str, bool, Option<&'static str>)> {
-                    match field { #(#subscription_field_policy_arms)* _ => None }
+                fn subscription_field_policy(field: &str) -> ::core::option::Option<(&'static str, bool, ::core::option::Option<&'static str>)> {
+                    match field { #(#subscription_field_policy_arms)* _ => ::core::option::Option::None }
                 }
 
                 fn repository_field_policies() -> &'static [::graphql_orm::graphql::orm::RepositoryFieldPolicyDef] {
@@ -7765,9 +7885,9 @@ fn generate_entity_tokens(
         quote! {}
     } else {
         quote! {
-            fn keyset_filter_identity(&self) -> Option<String> {
-                if ::graphql_orm::graphql::orm::DatabaseFilter::is_empty(self) { return None; }
-                Some(::graphql_orm::async_graphql::InputType::to_value(self).to_string())
+            fn keyset_filter_identity(&self) -> ::core::option::Option<String> {
+                if ::graphql_orm::graphql::orm::DatabaseFilter::is_empty(self) { return ::core::option::Option::None; }
+                ::core::option::Option::Some(::graphql_orm::async_graphql::InputType::to_value(self).to_string())
             }
         }
     };
@@ -7778,7 +7898,7 @@ fn generate_entity_tokens(
             /// Request-authorized relation predicates. Internal to generated resolvers.
             #[doc(hidden)]
             #[graphql(skip)]
-            pub __gom_related: ::std::collections::BTreeMap<String, (Vec<::graphql_orm::graphql::orm::RowBoundSql>, Vec<::graphql_orm::graphql::orm::SqlValue>)>,
+            pub __gom_related: ::std::collections::BTreeMap<String, (::std::vec::Vec<::graphql_orm::graphql::orm::RowBoundSql>, ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>)>,
         }
     };
     let related_clear = if related_prepare.is_empty() {
@@ -7793,7 +7913,7 @@ fn generate_entity_tokens(
             /// Request-authorized relation count expressions. Internal to generated resolvers.
             #[doc(hidden)]
             #[graphql(skip)]
-            pub __gom_relation_counts: ::std::collections::BTreeMap<String, (String, Vec<::graphql_orm::graphql::orm::SqlValue>)>,
+            pub __gom_relation_counts: ::std::collections::BTreeMap<String, (String, ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>)>,
         }
     };
     let relation_order_clear = if relation_order_prepare.is_empty() {
@@ -7820,13 +7940,14 @@ fn generate_entity_tokens(
         // fails above; this is never a supported or observable GraphQL input.
         order_by_fields.push(quote! {
             #[doc(hidden)]
-            pub __gom_invalid_empty_order: Option<bool>,
+            pub __gom_invalid_empty_order: ::core::option::Option<bool>,
         });
         error
     } else {
         quote! {}
     };
     Ok(quote! {
+        #(#mssql_resolved_type_checks)*
         #empty_order_diagnostic
         #relation_readability_impl
         #(#relation_target_checks)*
@@ -7847,13 +7968,13 @@ fn generate_entity_tokens(
             #related_storage
 
             /// Logical AND of conditions
-            pub and: Option<Vec<#where_input_name>>,
+            pub and: ::core::option::Option<::std::vec::Vec<#where_input_name>>,
 
             /// Logical OR of conditions
-            pub or: Option<Vec<#where_input_name>>,
+            pub or: ::core::option::Option<::std::vec::Vec<#where_input_name>>,
 
             /// Logical NOT of condition
-            pub not: Option<Box<#where_input_name>>,
+            pub not: ::core::option::Option<::std::boxed::Box<#where_input_name>>,
         }
 
         // OrderByInput for sorting
@@ -7884,7 +8005,7 @@ fn generate_entity_tokens(
                 let _ = (ctx, &budget);
                 #relation_order_clear
                 #(#relation_order_prepare)*
-                Ok(())
+                ::core::result::Result::Ok(())
             }
         }
 
@@ -7892,14 +8013,14 @@ fn generate_entity_tokens(
         #identity_field_error
 
         impl ::graphql_orm::graphql::orm::DatabaseOrderBy for #order_by_name {
-            fn to_sql_order(&self) -> Option<String> {
-                let mut parts: Vec<String> = Vec::new();
+            fn to_sql_order(&self) -> ::core::option::Option<String> {
+                let mut parts: ::std::vec::Vec<String> = ::std::vec::Vec::new();
                 #(#order_by_match_arms)*
                 #(#relation_order_match_arms)*
                 if parts.is_empty() {
-                    None
+                    ::core::option::Option::None
                 } else {
-                    Some(parts.join(", "))
+                    ::core::option::Option::Some(parts.join(", "))
                 }
             }
 
@@ -7909,40 +8030,40 @@ fn generate_entity_tokens(
 
             fn validate_order(&self) -> ::graphql_orm::Result<()> {
                 #(#relation_order_validate)*
-                Ok(())
+                ::core::result::Result::Ok(())
             }
 
-            fn referenced_fields(&self) -> Vec<&'static str> {
+            fn referenced_fields(&self) -> ::std::vec::Vec<&'static str> {
                 #[allow(unused_mut)]
-                let mut fields = Vec::new();
+                let mut fields = ::std::vec::Vec::new();
                 #(#order_referenced_field_checks)*
                 fields
             }
 
-            fn to_sort_expression(&self) -> Option<::graphql_orm::graphql::orm::SortExpression> {
+            fn to_sort_expression(&self) -> ::core::option::Option<::graphql_orm::graphql::orm::SortExpression> {
                 let clause = self.to_sql_order()?;
                 #[allow(unused_mut)]
-                let mut values: Vec<::graphql_orm::graphql::orm::SqlValue> = Vec::new();
+                let mut values: ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue> = ::std::vec::Vec::new();
                 #(#relation_order_value_arms)*
-                Some(::graphql_orm::graphql::orm::SortExpression { clause, values })
+                ::core::option::Option::Some(::graphql_orm::graphql::orm::SortExpression { clause, values })
             }
 
             fn to_sort_expression_with_context(
                 &self,
                 ctx: &::graphql_orm::async_graphql::Context<'_>,
             ) -> ::graphql_orm::async_graphql::Result<
-                Option<::graphql_orm::graphql::orm::SortExpression>
+                ::core::option::Option<::graphql_orm::graphql::orm::SortExpression>
             > {
-                let Some(clause) = self.to_sql_order() else {
-                    return Ok(None);
+                let ::core::option::Option::Some(clause) = self.to_sql_order() else {
+                    return ::core::result::Result::Ok(::core::option::Option::None);
                 };
                 ::graphql_orm::graphql::orm::DatabaseOrderBy::validate_order(self)
                     .map_err(::graphql_orm::graphql::errors::graphql_error_from_sqlx)?;
                 #[allow(unused_mut)]
-                let mut values = Vec::new();
+                let mut values = ::std::vec::Vec::new();
                 #(#order_expression_parameter_arms)*
                 #(#relation_order_value_arms)*
-                Ok(Some(::graphql_orm::graphql::orm::SortExpression {
+                ::core::result::Result::Ok(::core::option::Option::Some(::graphql_orm::graphql::orm::SortExpression {
                     clause,
                     values,
                 }))
@@ -7957,16 +8078,16 @@ fn generate_entity_tokens(
                     && [&self.and, &self.or].into_iter().flatten().flatten().all(Self::is_stable_for_closure)
                     && self.not.as_deref().is_none_or(Self::is_stable_for_closure)
             }
-            fn __gom_row_bound_filter(&self) -> Option<::graphql_orm::graphql::orm::RowBoundFilter> {
+            fn __gom_row_bound_filter(&self) -> ::core::option::Option<::graphql_orm::graphql::orm::RowBoundFilter> {
                 // The filter renders its own conditions for the row it is
                 // given: no row name is substituted into its SQL (#796).
                 let filter = self.clone();
-                Some(::graphql_orm::graphql::orm::RowBoundFilter::new(move |row| {
-                    filter.__gom_sql_conditions(false, Some(row))
+                ::core::option::Option::Some(::graphql_orm::graphql::orm::RowBoundFilter::new(move |row| {
+                    filter.__gom_sql_conditions(false, ::core::option::Option::Some(row))
                 }))
             }
-            fn table_name() -> Option<&'static str> {
-                Some(<#struct_name as ::graphql_orm::graphql::orm::DatabaseEntity>::TABLE_NAME)
+            fn table_name() -> ::core::option::Option<&'static str> {
+                ::core::option::Option::Some(<#struct_name as ::graphql_orm::graphql::orm::DatabaseEntity>::TABLE_NAME)
             }
         }
 
@@ -7974,32 +8095,32 @@ fn generate_entity_tokens(
             fn validate(&self) -> ::graphql_orm::Result<()> {
                 #(#related_validate)*
                 #(#filter_validation_checks)*
-                if let Some(filters) = &self.and {
+                if let ::core::option::Option::Some(filters) = &self.and {
                     for filter in filters {
                         ::graphql_orm::graphql::orm::DatabaseFilter::validate(filter)?;
                     }
                 }
-                if let Some(filters) = &self.or {
+                if let ::core::option::Option::Some(filters) = &self.or {
                     for filter in filters {
                         ::graphql_orm::graphql::orm::DatabaseFilter::validate(filter)?;
                     }
                 }
-                if let Some(filter) = &self.not {
+                if let ::core::option::Option::Some(filter) = &self.not {
                     ::graphql_orm::graphql::orm::DatabaseFilter::validate(filter.as_ref())?;
                 }
-                Ok(())
+                ::core::result::Result::Ok(())
             }
 
-            fn to_sql_conditions(&self) -> (Vec<String>, Vec<::graphql_orm::graphql::orm::SqlValue>) {
-                self.__gom_sql_conditions(false, None)
+            fn to_sql_conditions(&self) -> (::std::vec::Vec<String>, ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>) {
+                self.__gom_sql_conditions(false, ::core::option::Option::None)
             }
 
             fn to_sql_search_conditions(
                 &self,
                 backend: ::graphql_orm::graphql::orm::DatabaseBackend,
                 table: &str,
-            ) -> (Vec<String>, Vec<::graphql_orm::graphql::orm::SqlValue>) {
-                self.__gom_sql_conditions(self.requires_in_memory_filtering(backend), Some(table))
+            ) -> (::std::vec::Vec<String>, ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>) {
+                self.__gom_sql_conditions(self.requires_in_memory_filtering(backend), ::core::option::Option::Some(table))
             }
 
             fn is_empty(&self) -> bool {
@@ -8013,24 +8134,24 @@ fn generate_entity_tokens(
                     && ::graphql_orm::graphql::orm::DatabaseFilter::validate(self).is_ok()
             }
 
-            fn referenced_fields(&self) -> Vec<&'static str> {
-                let mut fields = Vec::new();
+            fn referenced_fields(&self) -> ::std::vec::Vec<&'static str> {
+                let mut fields = ::std::vec::Vec::new();
                 #(#filter_referenced_field_checks)*
-                if let Some(and_filters) = &self.and {
+                if let ::core::option::Option::Some(and_filters) = &self.and {
                     for filter in and_filters {
                         fields.extend(
                             ::graphql_orm::graphql::orm::DatabaseFilter::referenced_fields(filter)
                         );
                     }
                 }
-                if let Some(or_filters) = &self.or {
+                if let ::core::option::Option::Some(or_filters) = &self.or {
                     for filter in or_filters {
                         fields.extend(
                             ::graphql_orm::graphql::orm::DatabaseFilter::referenced_fields(filter)
                         );
                     }
                 }
-                if let Some(filter) = &self.not {
+                if let ::core::option::Option::Some(filter) = &self.not {
                     fields.extend(
                         ::graphql_orm::graphql::orm::DatabaseFilter::referenced_fields(filter.as_ref())
                     );
@@ -8050,7 +8171,7 @@ fn generate_entity_tokens(
             fn to_sql_prefilter_conditions(
                 &self,
                 backend: ::graphql_orm::graphql::orm::DatabaseBackend,
-            ) -> (Vec<String>, Vec<::graphql_orm::graphql::orm::SqlValue>) {
+            ) -> (::std::vec::Vec<String>, ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>) {
                 if !self.requires_in_memory_filtering(backend) {
                     return self.to_sql_conditions();
                 }
@@ -8071,12 +8192,12 @@ fn generate_entity_tokens(
                 calendar_today: ::graphql_orm::graphql::orm::CalendarDate,
             ) -> ::graphql_orm::Result<bool> {
                 let entity = entity.downcast_ref::<#struct_name>().ok_or_else(|| {
-                    ::graphql_orm::sqlx::Error::Decode(Box::new(::std::io::Error::new(
+                    ::graphql_orm::sqlx::Error::Decode(::std::boxed::Box::new(::std::io::Error::new(
                         ::std::io::ErrorKind::InvalidData,
                         concat!("in-memory filter entity type mismatch for ", stringify!(#struct_name)),
                     )))
                 })?;
-                Ok(self.__gom_matches_entity(entity, calendar_today)? == Some(true))
+                ::core::result::Result::Ok(self.__gom_matches_entity(entity, calendar_today)? == ::core::option::Option::Some(true))
             }
         }
 
@@ -8089,11 +8210,11 @@ fn generate_entity_tokens(
                 ctx: &'a ::graphql_orm::async_graphql::Context<'_>,
                 depth: usize,
                 budget: &'a mut ::graphql_orm::graphql::orm::RelationFilterBudget,
-            ) -> ::std::pin::Pin<Box<dyn ::std::future::Future<Output = ::graphql_orm::async_graphql::Result<()>> + Send + 'a>> {
-                Box::pin(async move {
-                    if depth == 0 && !self.__gom_has_related_filters() { return Ok(()); }
+            ) -> ::std::pin::Pin<::std::boxed::Box<dyn ::std::future::Future<Output = ::graphql_orm::async_graphql::Result<()>> + Send + 'a>> {
+                ::std::boxed::Box::pin(async move {
+                    if depth == 0 && !self.__gom_has_related_filters() { return ::core::result::Result::Ok(()); }
                     if depth > 8 || !budget.take_node() {
-                        return Err(::graphql_orm::graphql::errors::OrmPublicError::new(
+                        return ::core::result::Result::Err(::graphql_orm::graphql::errors::OrmPublicError::new(
                             ::graphql_orm::graphql::errors::OrmErrorCode::InvalidInput).into_graphql_error());
                     }
                     #related_clear
@@ -8101,25 +8222,25 @@ fn generate_entity_tokens(
                     for filters in [&mut self.and, &mut self.or].into_iter().flatten() {
                         for filter in filters { filter.__gom_prepare_read(ctx, depth + 1, budget).await?; }
                     }
-                    if let Some(filter) = self.not.as_mut() {
+                    if let ::core::option::Option::Some(filter) = self.not.as_mut() {
                         filter.__gom_prepare_read(ctx, depth + 1, budget).await?;
                     }
                     if self.__gom_has_related_filters() && self.__gom_contains_spatial_filter() {
-                        return Err(::graphql_orm::graphql::errors::OrmPublicError::new(
+                        return ::core::result::Result::Err(::graphql_orm::graphql::errors::OrmPublicError::new(
                             ::graphql_orm::graphql::errors::OrmErrorCode::InvalidInput).into_graphql_error());
                     }
-                    Ok(())
+                    ::core::result::Result::Ok(())
                 })
             }
             #[doc(hidden)]
             pub(crate) fn __gom_require_scalar_write_filter(&self) -> ::std::result::Result<(), ::graphql_orm::graphql::errors::OrmPublicError> {
                 if self.__gom_has_related_filters() {
-                    return Err(::graphql_orm::graphql::errors::OrmPublicError::with_message(
+                    return ::core::result::Result::Err(::graphql_orm::graphql::errors::OrmPublicError::with_message(
                             ::graphql_orm::graphql::errors::OrmErrorCode::InvalidInput,
                             "Related-row filters are not supported for bulk writes",
                     ));
                 }
-                Ok(())
+                ::core::result::Result::Ok(())
             }
 
             fn __gom_has_related_filters(&self) -> bool {
@@ -8129,8 +8250,8 @@ fn generate_entity_tokens(
                     || self.not.as_ref().is_some_and(|f| f.__gom_has_related_filters())
             }
 
-            fn __gom_to_sql_prefilter_conditions(&self) -> (Vec<String>, Vec<::graphql_orm::graphql::orm::SqlValue>) {
-                self.__gom_sql_conditions(true, None)
+            fn __gom_to_sql_prefilter_conditions(&self) -> (::std::vec::Vec<String>, ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>) {
+                self.__gom_sql_conditions(true, ::core::option::Option::None)
             }
 
             /// The filter's conditions, each column qualified by the row
@@ -8138,19 +8259,19 @@ fn generate_entity_tokens(
             fn __gom_sql_conditions(
                 &self,
                 _gom_spatial_prefilter: bool,
-                _gom_table: Option<&str>,
-            ) -> (Vec<String>, Vec<::graphql_orm::graphql::orm::SqlValue>) {
+                _gom_table: ::core::option::Option<&str>,
+            ) -> (::std::vec::Vec<String>, ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>) {
                 if ::graphql_orm::graphql::orm::DatabaseFilter::validate(self).is_err() {
-                    return (vec!["1 = 0".to_owned()], Vec::new());
+                    return (vec!["1 = 0".to_owned()], ::std::vec::Vec::new());
                 }
-                let mut conditions = Vec::new();
-                let mut values = Vec::new();
+                let mut conditions = ::std::vec::Vec::new();
+                let mut values = ::std::vec::Vec::new();
 
                 #(#related_render)*
                 #(#filter_to_sql)*
 
                 // Handle And
-                if let Some(ref and_filters) = self.and {
+                if let ::core::option::Option::Some(ref and_filters) = self.and {
                     for filter in and_filters {
                         let (sub_conds, sub_vals) = filter.__gom_sql_conditions(_gom_spatial_prefilter, _gom_table);
                         conditions.extend(sub_conds);
@@ -8160,8 +8281,8 @@ fn generate_entity_tokens(
 
                 if !_gom_spatial_prefilter {
                     // Handle Or
-                    if let Some(ref or_filters) = self.or {
-                        let mut or_parts = Vec::new();
+                    if let ::core::option::Option::Some(ref or_filters) = self.or {
+                        let mut or_parts = ::std::vec::Vec::new();
                         for filter in or_filters {
                             let (sub_conds, sub_vals) = filter.__gom_sql_conditions(_gom_spatial_prefilter, _gom_table);
                             // An empty branch is true. Keep it explicit so earlier
@@ -8183,7 +8304,7 @@ fn generate_entity_tokens(
                     }
 
                     // Handle Not
-                    if let Some(ref not_filter) = self.not {
+                    if let ::core::option::Option::Some(ref not_filter) = self.not {
                         let (sub_conds, sub_vals) = not_filter.__gom_sql_conditions(_gom_spatial_prefilter, _gom_table);
                         if !sub_conds.is_empty() {
                             conditions.push(format!(
@@ -8201,19 +8322,19 @@ fn generate_entity_tokens(
             fn __gom_is_empty(&self) -> bool {
                 #(#filter_is_empty_checks)*
 
-                if let Some(ref and_filters) = self.and {
+                if let ::core::option::Option::Some(ref and_filters) = self.and {
                     if and_filters.iter().any(|filter| !filter.__gom_is_empty()) {
                         return false;
                     }
                 }
 
-                if let Some(ref or_filters) = self.or {
+                if let ::core::option::Option::Some(ref or_filters) = self.or {
                     if or_filters.is_empty() || or_filters.iter().any(|filter| !filter.__gom_is_empty()) {
                         return false;
                     }
                 }
 
-                if let Some(ref not_filter) = self.not {
+                if let ::core::option::Option::Some(ref not_filter) = self.not {
                     if !not_filter.__gom_is_empty() {
                         return false;
                     }
@@ -8225,19 +8346,19 @@ fn generate_entity_tokens(
             fn __gom_contains_spatial_filter(&self) -> bool {
                 #(#filter_contains_spatial_checks)*
 
-                if let Some(ref and_filters) = self.and {
+                if let ::core::option::Option::Some(ref and_filters) = self.and {
                     if and_filters.iter().any(|filter| filter.__gom_contains_spatial_filter()) {
                         return true;
                     }
                 }
 
-                if let Some(ref or_filters) = self.or {
+                if let ::core::option::Option::Some(ref or_filters) = self.or {
                     if or_filters.iter().any(|filter| filter.__gom_contains_spatial_filter()) {
                         return true;
                     }
                 }
 
-                if let Some(ref not_filter) = self.not {
+                if let ::core::option::Option::Some(ref not_filter) = self.not {
                     if not_filter.__gom_contains_spatial_filter() {
                         return true;
                     }
@@ -8250,54 +8371,54 @@ fn generate_entity_tokens(
                 &self,
                 entity: &#struct_name,
                 calendar_today: ::graphql_orm::graphql::orm::CalendarDate,
-            ) -> ::graphql_orm::Result<Option<bool>> {
+            ) -> ::graphql_orm::Result<::core::option::Option<bool>> {
                 // Refuse the entire tree: Or/Not must not turn an unsupported
                 // relation predicate into a successful in-memory match.
-                if self.__gom_has_related_filters() { return Ok(None); }
+                if self.__gom_has_related_filters() { return ::core::result::Result::Ok(::core::option::Option::None); }
                 let mut _gom_unknown = false;
                 #(#filter_to_entity_match)*
 
-                if let Some(ref and_filters) = self.and {
+                if let ::core::option::Option::Some(ref and_filters) = self.and {
                     for filter in and_filters {
                         match filter.__gom_matches_entity(entity, calendar_today)? {
-                            Some(true) => {}
-                            Some(false) => return Ok(Some(false)),
-                            None => _gom_unknown = true,
+                            ::core::option::Option::Some(true) => {}
+                            ::core::option::Option::Some(false) => return ::core::result::Result::Ok(::core::option::Option::Some(false)),
+                            ::core::option::Option::None => _gom_unknown = true,
                         }
                     }
                 }
 
-                if let Some(ref or_filters) = self.or {
+                if let ::core::option::Option::Some(ref or_filters) = self.or {
                     let mut matched = false;
                     let mut unknown = false;
                     for filter in or_filters {
                         match filter.__gom_matches_entity(entity, calendar_today)? {
-                            Some(true) => {
+                            ::core::option::Option::Some(true) => {
                                 matched = true;
                                 break;
                             }
-                            Some(false) => {}
-                            None => unknown = true,
+                            ::core::option::Option::Some(false) => {}
+                            ::core::option::Option::None => unknown = true,
                         }
                     }
                     if !matched {
                         if unknown {
                             _gom_unknown = true;
                         } else {
-                            return Ok(Some(false));
+                            return ::core::result::Result::Ok(::core::option::Option::Some(false));
                         }
                     }
                 }
 
-                if let Some(ref not_filter) = self.not {
+                if let ::core::option::Option::Some(ref not_filter) = self.not {
                     match not_filter.__gom_matches_entity(entity, calendar_today)? {
-                        Some(true) => return Ok(Some(false)),
-                        Some(false) => {}
-                        None => _gom_unknown = true,
+                        ::core::option::Option::Some(true) => return ::core::result::Result::Ok(::core::option::Option::Some(false)),
+                        ::core::option::Option::Some(false) => {}
+                        ::core::option::Option::None => _gom_unknown = true,
                     }
                 }
 
-                Ok(if _gom_unknown { None } else { Some(true) })
+                ::core::result::Result::Ok(if _gom_unknown { ::core::option::Option::None } else { ::core::option::Option::Some(true) })
             }
         }
 
@@ -8306,7 +8427,7 @@ fn generate_entity_tokens(
             const PLURAL_NAME: &'static str = #plural_name;
             const PRIMARY_KEY: &'static str = #primary_key;
             const PRIMARY_KEYS: &'static [&'static str] = &[#(#primary_key_literals),*];
-            const SCHEMA_POLICY: Option<::graphql_orm::graphql::orm::SchemaPolicy> = #schema_policy_const;
+            const SCHEMA_POLICY: ::core::option::Option<::graphql_orm::graphql::orm::SchemaPolicy> = #schema_policy_const;
             const DEFAULT_SORT: &'static str = #default_sort;
             const DEFAULT_SORT_TERMS: &'static [::graphql_orm::graphql::orm::DefaultSortTerm] =
                 &[#(#default_sort_terms),*];
@@ -8363,7 +8484,7 @@ fn generate_entity_tokens(
             pub(crate) fn __gom_spatial_sql_value<E>(
                 value: &::graphql_orm::serde_json::Value,
                 spatial: ::graphql_orm::graphql::orm::SpatialColumnDef,
-            ) -> Result<::graphql_orm::graphql::orm::SqlValue, E>
+            ) -> ::core::result::Result<::graphql_orm::graphql::orm::SqlValue, E>
             where
                 E: ::graphql_orm::graphql::orm::OrmResultError,
             {
@@ -8436,7 +8557,7 @@ fn generate_entity_tokens(
                 #struct_name_str
             }
 
-            fn managed_version_field() -> Option<&'static str> {
+            fn managed_version_field() -> ::core::option::Option<&'static str> {
                 #managed_version_field_tokens
             }
 
@@ -8457,15 +8578,15 @@ fn generate_entity_tokens(
                 })
             }
 
-            fn graphql_lifetime() -> Option<::graphql_orm::graphql::orm::GraphqlEntityLifetimeMetadata> {
+            fn graphql_lifetime() -> ::core::option::Option<::graphql_orm::graphql::orm::GraphqlEntityLifetimeMetadata> {
                 #semantic_lifetime_value
             }
 
-            fn graphql_semantic_metadata() -> Option<&'static ::graphql_orm::graphql::orm::GraphqlEntitySemanticMetadata> {
+            fn graphql_semantic_metadata() -> ::core::option::Option<&'static ::graphql_orm::graphql::orm::GraphqlEntitySemanticMetadata> {
                 static METADATA: ::std::sync::OnceLock<
                     ::graphql_orm::graphql::orm::GraphqlEntitySemanticMetadata
                 > = ::std::sync::OnceLock::new();
-                Some(METADATA.get_or_init(|| {
+                ::core::option::Option::Some(METADATA.get_or_init(|| {
                     ::graphql_orm::graphql::orm::GraphqlEntitySemanticMetadata {
                         generated_input_members: vec![#(#hidden_input_member_defs),*],
                         entity_name: ::std::string::ToString::to_string(#struct_name_str),
@@ -8479,8 +8600,8 @@ fn generate_entity_tokens(
             }
 
 
-            fn subscription_field_policy(field: &str) -> Option<(&'static str, bool, Option<&'static str>)> {
-                match field { #(#subscription_field_policy_arms)* _ => None }
+            fn subscription_field_policy(field: &str) -> ::core::option::Option<(&'static str, bool, ::core::option::Option<&'static str>)> {
+                match field { #(#subscription_field_policy_arms)* _ => ::core::option::Option::None }
             }
             #computed_object_fields_impl
 
@@ -8493,8 +8614,8 @@ fn generate_entity_tokens(
 
             fn repository_policy_record(
                 &self,
-            ) -> Option<&(dyn ::std::any::Any + Send + Sync)> {
-                Some(self)
+            ) -> ::core::option::Option<&(dyn ::std::any::Any + Send + Sync)> {
+                ::core::option::Option::Some(self)
             }
         }
 
@@ -8511,7 +8632,7 @@ fn generate_entity_tokens(
             fn from_row(row: &#row_type) -> ::graphql_orm::Result<Self> {
                 #helper_import
 
-                Ok(Self {
+                ::core::result::Result::Ok(Self {
                     #(#from_row_fields)*
                 })
             }
@@ -8556,21 +8677,21 @@ fn generate_projection_definitions(
         primary_keys
     };
 
+    // Projection members and keys are taken from the entity’s validated named fields.
     let mut definitions = Vec::new();
     for projection in &entity_meta.projections {
-        let name = projection
-            .name
-            .as_deref()
-            .expect("validated projection name");
-        let projection_name: syn::Ident = syn::parse_str(name).map_err(|_| {
+        // The projection parser requires a name before adding the declaration.
+        let name_literal = projection.name.as_ref().expect("validated projection name");
+        let name = name_literal.value();
+        let projection_name: syn::Ident = name_literal.parse().map_err(|_| {
             syn::Error::new(
-                entity.span(),
+                name_literal.span(),
                 format!("projection name `{name}` must be a valid Rust type identifier"),
             )
         })?;
-        if !projection_names.insert(name.to_string()) {
+        if !projection_names.insert(name.clone()) {
             return Err(syn::Error::new(
-                entity.span(),
+                name_literal.span(),
                 format!("duplicate projection name `{name}`"),
             ));
         }
@@ -8701,14 +8822,14 @@ fn generate_projection_definitions(
                     pub async fn find_by_id(
                         db: &::graphql_orm::db::Database<#backend_marker>,
                         id: &#ty,
-                    ) -> ::graphql_orm::Result<Option<Self>> {
+                    ) -> ::graphql_orm::Result<::core::option::Option<Self>> {
                         Self::find_by_key(db, id).await
                     }
 
                     pub async fn find_by_id_in(
                         transaction: &mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
                         id: &#ty,
-                    ) -> ::graphql_orm::Result<Option<Self>> {
+                    ) -> ::graphql_orm::Result<::core::option::Option<Self>> {
                         Self::find_by_key_in(transaction, id).await
                     }
                 }
@@ -8719,7 +8840,7 @@ fn generate_projection_definitions(
                 pub async fn find_by_key(
                     db: &::graphql_orm::db::Database<#backend_marker>,
                     #(#key_arguments),*
-                ) -> ::graphql_orm::Result<Option<Self>> {
+                ) -> ::graphql_orm::Result<::core::option::Option<Self>> {
                     let values = vec![#(#key_values),*];
                     Self::query(db).__where_primary_key(values).fetch_optional_one().await
                 }
@@ -8727,7 +8848,7 @@ fn generate_projection_definitions(
                 pub async fn find_by_key_in(
                     transaction: &mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
                     #(#transaction_key_arguments),*
-                ) -> ::graphql_orm::Result<Option<Self>> {
+                ) -> ::graphql_orm::Result<::core::option::Option<Self>> {
                     let values = vec![#(#transaction_key_values),*];
                     transaction.project::<Self>()
                         .__where_primary_key(values)
@@ -8750,9 +8871,9 @@ fn generate_projection_definitions(
             .enumerate()
             .map(|(unique_index, field)| {
                 let ident = field.field.ident.as_ref().expect("named field");
-                let method = syn::Ident::new(&format!("find_by_{ident}"), ident.span());
+                let method = quote::format_ident!("find_by_{}", ident);
                 let transaction_method =
-                    syn::Ident::new(&format!("find_by_{ident}_in"), ident.span());
+                    quote::format_ident!("find_by_{}_in", ident);
                 let ty = option_inner_type(&field.field.ty).unwrap_or(&field.field.ty);
                 let value = projection_lookup_sql_value(field, ident);
                 let transaction_value = projection_lookup_sql_value(field, ident);
@@ -8760,7 +8881,7 @@ fn generate_projection_definitions(
                     pub async fn #method(
                         db: &::graphql_orm::db::Database<#backend_marker>,
                         #ident: &#ty,
-                    ) -> ::graphql_orm::Result<Option<Self>> {
+                    ) -> ::graphql_orm::Result<::core::option::Option<Self>> {
                         Self::query(db)
                             .__where_unique(#unique_index, #value)
                             .fetch_optional_one()
@@ -8770,7 +8891,7 @@ fn generate_projection_definitions(
                     pub async fn #transaction_method(
                         transaction: &mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
                         #ident: &#ty,
-                    ) -> ::graphql_orm::Result<Option<Self>> {
+                    ) -> ::graphql_orm::Result<::core::option::Option<Self>> {
                         transaction.project::<Self>()
                             .__where_unique(#unique_index, #transaction_value)
                             .fetch_optional_one()
@@ -8814,7 +8935,7 @@ fn generate_projection_definitions(
             impl ::graphql_orm::graphql::orm::FromSqlRow<#backend_marker> for #projection_name {
                 fn from_row(row: &#row_type) -> ::graphql_orm::Result<Self> {
                     #helper_import
-                    Ok(Self {
+                    ::core::result::Result::Ok(Self {
                         #(#row_fields)*
                     })
                 }
@@ -8824,8 +8945,8 @@ fn generate_projection_definitions(
                 type Entity = #entity;
                 type Filter = #where_input;
                 type Order = #order_input;
-                fn entity_type_id() -> Option<::std::any::TypeId> {
-                    Some(::std::any::TypeId::of::<#entity>())
+                fn entity_type_id() -> ::core::option::Option<::std::any::TypeId> {
+                    ::core::option::Option::Some(::std::any::TypeId::of::<#entity>())
                 }
                 const COLUMNS: &'static [&'static str] = &[#(#selected_columns),*];
                 const FIELD_NAMES: &'static [&'static str] = &[#(#selected_field_names),*];
@@ -8842,7 +8963,7 @@ fn generate_projection_definitions(
 
                 pub fn query_with_auth<'a>(
                     db: &'a ::graphql_orm::db::Database<#backend_marker>,
-                    auth: Option<&::graphql_orm::graphql::orm::DbAuthContext>,
+                    auth: ::core::option::Option<&::graphql_orm::graphql::orm::DbAuthContext>,
                 ) -> ::graphql_orm::graphql::orm::ProjectionQuery<'a, Self, #backend_marker> {
                     ::graphql_orm::graphql::orm::ProjectionQuery::new(db).with_auth(auth)
                 }
@@ -8889,9 +9010,12 @@ pub(crate) fn scalar_text_bind_tokens(
     value: proc_macro2::TokenStream,
 ) -> proc_macro2::TokenStream {
     let inner = option_inner_type(ty).unwrap_or(ty);
-    if meta.time_offset_datetime || chrono_temporal_type(inner).is_some() {
+    if meta.time_offset_datetime
+        || (chrono_temporal_type(inner).is_some()
+            && !meta.mssql_type.as_deref().is_some_and(is_mssql_string_type))
+    {
         quote! { ::graphql_orm::graphql::orm::SqlValue::from(*#value) }
-    } else if meta.is_date_field || meta.filterable.as_deref() == Some("date") {
+    } else if is_temporal_annotation(meta) {
         quote! { ::graphql_orm::graphql::orm::SqlValue::temporal_text((#value).to_string()) }
     } else {
         quote! { ::graphql_orm::graphql::orm::SqlValue::String((#value).to_string()) }
@@ -8961,7 +9085,7 @@ fn generate_filter_field(
     proc_macro2::TokenStream,
     proc_macro2::TokenStream,
 )> {
-    let filter_field_name = rust_ident_from_graphql_name(graphql_name, field_name.span());
+    let filter_field_name = rust_ident_from_graphql_name(graphql_name, field_name.span())?;
     let backend_expr = match backend {
         BackendKind::Sqlite => quote! { ::graphql_orm::graphql::orm::DatabaseBackend::Sqlite },
         BackendKind::Postgres => quote! { ::graphql_orm::graphql::orm::DatabaseBackend::Postgres },
@@ -8985,10 +9109,10 @@ fn generate_filter_field(
             let definition = decimal_definition_tokens(field_meta);
             let input = quote! {
                 #[graphql(name = #graphql_name)]
-                pub #filter_field_name: Option<::graphql_orm::graphql::filters::DecimalFilter>,
+                pub #filter_field_name: ::core::option::Option<::graphql_orm::graphql::filters::DecimalFilter>,
             };
             let sql = quote! {
-                if let Some(ref f) = self.#filter_field_name {
+                if let ::core::option::Option::Some(ref f) = self.#filter_field_name {
                     let definition = #definition;
                     for (value, operator) in [
                         (f.eq, "="),
@@ -8998,18 +9122,18 @@ fn generate_filter_field(
                         (f.gt, ">"),
                         (f.gte, ">="),
                     ] {
-                        if let Some(value) = value {
+                        if let ::core::option::Option::Some(value) = value {
                             match ::graphql_orm::graphql::orm::DecimalValue::new(value, definition) {
-                                Ok(value) => {
+                                ::core::result::Result::Ok(value) => {
                                     let placeholder = #struct_name::__gom_placeholder(values.len() + 1);
                                     conditions.push(format!("{} {} {}", #db_col, operator, placeholder));
                                     values.push(::graphql_orm::graphql::orm::SqlValue::Decimal(value));
                                 }
-                                Err(_) => conditions.push("1 = 0".to_owned()),
+                                ::core::result::Result::Err(_) => conditions.push("1 = 0".to_owned()),
                             }
                         }
                     }
-                    if let Some(is_null) = f.is_null {
+                    if let ::core::option::Option::Some(is_null) = f.is_null {
                         conditions.push(format!(
                             "{} IS {}NULL",
                             #db_col,
@@ -9030,12 +9154,12 @@ fn generate_filter_field(
             let srid = spatial.srid;
             let input = quote! {
                 #[graphql(name = #graphql_name)]
-                pub #filter_field_name: Option<::graphql_orm::graphql::filters::SpatialFilter>,
+                pub #filter_field_name: ::core::option::Option<::graphql_orm::graphql::filters::SpatialFilter>,
             };
             let sql = quote! {
-                if let Some(ref f) = self.#filter_field_name {
+                if let ::core::option::Option::Some(ref f) = self.#filter_field_name {
                     if #struct_name::__gom_supports_native_spatial_predicates() {
-                        if let Some(ref v) = f.equals {
+                        if let ::core::option::Option::Some(ref v) = f.equals {
                             let placeholder = #struct_name::__gom_placeholder(values.len() + 1);
                             let geometry = #struct_name::__gom_spatial_geojson_expr(&placeholder, #srid);
                             conditions.push(#struct_name::__gom_spatial_predicate(
@@ -9045,7 +9169,7 @@ fn generate_filter_field(
                             ));
                             values.push(::graphql_orm::graphql::orm::SqlValue::Json(v.0.clone()));
                         }
-                        if let Some(ref v) = f.disjoint {
+                        if let ::core::option::Option::Some(ref v) = f.disjoint {
                             let placeholder = #struct_name::__gom_placeholder(values.len() + 1);
                             let geometry = #struct_name::__gom_spatial_geojson_expr(&placeholder, #srid);
                             conditions.push(#struct_name::__gom_spatial_predicate(
@@ -9055,7 +9179,7 @@ fn generate_filter_field(
                             ));
                             values.push(::graphql_orm::graphql::orm::SqlValue::Json(v.0.clone()));
                         }
-                        if let Some(ref v) = f.intersects {
+                        if let ::core::option::Option::Some(ref v) = f.intersects {
                             let placeholder = #struct_name::__gom_placeholder(values.len() + 1);
                             let geometry = #struct_name::__gom_spatial_geojson_expr(&placeholder, #srid);
                             conditions.push(#struct_name::__gom_spatial_predicate(
@@ -9065,7 +9189,7 @@ fn generate_filter_field(
                             ));
                             values.push(::graphql_orm::graphql::orm::SqlValue::Json(v.0.clone()));
                         }
-                        if let Some(ref v) = f.touches {
+                        if let ::core::option::Option::Some(ref v) = f.touches {
                             let placeholder = #struct_name::__gom_placeholder(values.len() + 1);
                             let geometry = #struct_name::__gom_spatial_geojson_expr(&placeholder, #srid);
                             conditions.push(#struct_name::__gom_spatial_predicate(
@@ -9075,7 +9199,7 @@ fn generate_filter_field(
                             ));
                             values.push(::graphql_orm::graphql::orm::SqlValue::Json(v.0.clone()));
                         }
-                        if let Some(ref v) = f.crosses {
+                        if let ::core::option::Option::Some(ref v) = f.crosses {
                             let placeholder = #struct_name::__gom_placeholder(values.len() + 1);
                             let geometry = #struct_name::__gom_spatial_geojson_expr(&placeholder, #srid);
                             conditions.push(#struct_name::__gom_spatial_predicate(
@@ -9085,7 +9209,7 @@ fn generate_filter_field(
                             ));
                             values.push(::graphql_orm::graphql::orm::SqlValue::Json(v.0.clone()));
                         }
-                        if let Some(ref v) = f.within {
+                        if let ::core::option::Option::Some(ref v) = f.within {
                             let placeholder = #struct_name::__gom_placeholder(values.len() + 1);
                             let geometry = #struct_name::__gom_spatial_geojson_expr(&placeholder, #srid);
                             conditions.push(#struct_name::__gom_spatial_predicate(
@@ -9095,7 +9219,7 @@ fn generate_filter_field(
                             ));
                             values.push(::graphql_orm::graphql::orm::SqlValue::Json(v.0.clone()));
                         }
-                        if let Some(ref v) = f.contains {
+                        if let ::core::option::Option::Some(ref v) = f.contains {
                             let placeholder = #struct_name::__gom_placeholder(values.len() + 1);
                             let geometry = #struct_name::__gom_spatial_geojson_expr(&placeholder, #srid);
                             conditions.push(#struct_name::__gom_spatial_predicate(
@@ -9105,7 +9229,7 @@ fn generate_filter_field(
                             ));
                             values.push(::graphql_orm::graphql::orm::SqlValue::Json(v.0.clone()));
                         }
-                        if let Some(ref v) = f.overlaps {
+                        if let ::core::option::Option::Some(ref v) = f.overlaps {
                             let placeholder = #struct_name::__gom_placeholder(values.len() + 1);
                             let geometry = #struct_name::__gom_spatial_geojson_expr(&placeholder, #srid);
                             conditions.push(#struct_name::__gom_spatial_predicate(
@@ -9116,7 +9240,7 @@ fn generate_filter_field(
                             values.push(::graphql_orm::graphql::orm::SqlValue::Json(v.0.clone()));
                         }
                     }
-                    if let Some(is_null) = f.is_null {
+                    if let ::core::option::Option::Some(is_null) = f.is_null {
                         if is_null {
                             conditions.push(format!("{} IS NULL", #db_col));
                         } else {
@@ -9128,19 +9252,19 @@ fn generate_filter_field(
             let value_expr = if is_option_type(field_type) {
                 quote! { entity.#field_name.as_ref() }
             } else {
-                quote! { Some(&entity.#field_name) }
+                quote! { ::core::option::Option::Some(&entity.#field_name) }
             };
             let geometry_type =
                 spatial_geometry_type_tokens(&spatial.geometry_type, field_name.span())?;
             let entity_match = if backend == BackendKind::Sqlite {
                 quote! {
-                    if let Some(ref f) = self.#filter_field_name {
+                    if let ::core::option::Option::Some(ref f) = self.#filter_field_name {
                         if !::graphql_orm::graphql::orm::spatial::spatial_filter_matches_value(
                             #value_expr,
                             f,
                             ::graphql_orm::graphql::orm::SpatialColumnDef::geometry(#geometry_type, #srid),
                         )? {
-                            return Ok(Some(false));
+                            return ::core::result::Result::Ok(::core::option::Option::Some(false));
                         }
                     }
                 }
@@ -9163,29 +9287,29 @@ fn generate_filter_field(
         "bytes" => {
             let input = quote! {
                 #[graphql(name = #graphql_name)]
-                pub #filter_field_name: Option<::graphql_orm::graphql::filters::BytesFilter>,
+                pub #filter_field_name: ::core::option::Option<::graphql_orm::graphql::filters::BytesFilter>,
             };
             let sql = quote! {
-                if let Some(ref f) = self.#filter_field_name {
-                    if let Some(ref value) = f.eq {
+                if let ::core::option::Option::Some(ref f) = self.#filter_field_name {
+                    if let ::core::option::Option::Some(ref value) = f.eq {
                         let placeholder = #struct_name::__gom_placeholder(values.len() + 1);
                         conditions.push(format!("{} = {}", #db_col, placeholder));
                         values.push(::graphql_orm::graphql::orm::SqlValue::Bytes(value.clone()));
                     }
-                    if let Some(ref value) = f.ne {
+                    if let ::core::option::Option::Some(ref value) = f.ne {
                         let placeholder = #struct_name::__gom_placeholder(values.len() + 1);
                         conditions.push(format!("{} != {}", #db_col, placeholder));
                         values.push(::graphql_orm::graphql::orm::SqlValue::Bytes(value.clone()));
                     }
                     for (list, negated) in [(&f.in_list, false), (&f.not_in, true)] {
-                        if let Some(list) = list {
+                        if let ::core::option::Option::Some(list) = list {
                             if list.is_empty() && !negated {
                                 conditions.push("1 = 0".to_owned());
                             } else if !list.is_empty() {
                                 let base = values.len() + 1;
                                 let placeholders = (0..list.len())
                                     .map(|offset| #struct_name::__gom_placeholder(base + offset))
-                                    .collect::<Vec<_>>();
+                                    .collect::<::std::vec::Vec<_>>();
                                 conditions.push(format!(
                                     "{} {}IN ({})",
                                     #db_col,
@@ -9198,7 +9322,7 @@ fn generate_filter_field(
                             }
                         }
                     }
-                    if let Some(is_null) = f.is_null {
+                    if let ::core::option::Option::Some(is_null) = f.is_null {
                         conditions.push(format!(
                             "{} IS {}NULL",
                             #db_col,
@@ -9209,29 +9333,29 @@ fn generate_filter_field(
             };
             let entity_match = if is_option_type(field_type) {
                 quote! {
-                    if let Some(ref filter) = self.#filter_field_name {
+                    if let ::core::option::Option::Some(ref filter) = self.#filter_field_name {
                         let value = entity.#field_name.as_ref();
-                        if filter.eq.as_ref().is_some_and(|expected| value != Some(expected))
-                            || filter.ne.as_ref().is_some_and(|expected| value == Some(expected))
+                        if filter.eq.as_ref().is_some_and(|expected| value != ::core::option::Option::Some(expected))
+                            || filter.ne.as_ref().is_some_and(|expected| value == ::core::option::Option::Some(expected))
                             || filter.in_list.as_ref().is_some_and(|list| value.is_none_or(|value| !list.contains(value)))
                             || filter.not_in.as_ref().is_some_and(|list| value.is_some_and(|value| list.contains(value)))
                             || filter.is_null.is_some_and(|expected| expected != value.is_none())
                         {
-                            return Ok(Some(false));
+                            return ::core::result::Result::Ok(::core::option::Option::Some(false));
                         }
                     }
                 }
             } else {
                 quote! {
-                    if let Some(ref filter) = self.#filter_field_name {
+                    if let ::core::option::Option::Some(ref filter) = self.#filter_field_name {
                         let value = &entity.#field_name;
                         if filter.eq.as_ref().is_some_and(|expected| value != expected)
                             || filter.ne.as_ref().is_some_and(|expected| value == expected)
                             || filter.in_list.as_ref().is_some_and(|list| !list.contains(value))
                             || filter.not_in.as_ref().is_some_and(|list| list.contains(value))
-                            || filter.is_null == Some(true)
+                            || filter.is_null == ::core::option::Option::Some(true)
                         {
-                            return Ok(Some(false));
+                            return ::core::result::Result::Ok(::core::option::Option::Some(false));
                         }
                     }
                 }
@@ -9242,7 +9366,7 @@ fn generate_filter_field(
             let sql_type = field_meta.mssql_type.as_deref().unwrap_or("");
             let input = quote! {
                 #[graphql(name = #graphql_name)]
-                pub #filter_field_name: Option<::graphql_orm::graphql::filters::StringFilter>,
+                pub #filter_field_name: ::core::option::Option<::graphql_orm::graphql::filters::StringFilter>,
             };
             let render_call = if mssql_bin2_unicode {
                 quote! {
@@ -9264,20 +9388,20 @@ fn generate_filter_field(
                 }
             };
             let sql = quote! {
-                if let Some(ref f) = self.#filter_field_name {
+                if let ::core::option::Option::Some(ref f) = self.#filter_field_name {
                     #render_call
                 }
             };
             let value_expr = if is_option_type(field_type) {
                 quote! { entity.#field_name.as_deref() }
             } else {
-                quote! { Some(entity.#field_name.as_str()) }
+                quote! { ::core::option::Option::Some(entity.#field_name.as_str()) }
             };
             let entity_match = if backend == BackendKind::Sqlite {
                 quote! {
-                    if let Some(ref f) = self.#filter_field_name {
+                    if let ::core::option::Option::Some(ref f) = self.#filter_field_name {
                         if !::graphql_orm::graphql::orm::spatial::string_filter_matches(#value_expr, f) {
-                            return Ok(Some(false));
+                            return ::core::result::Result::Ok(::core::option::Option::Some(false));
                         }
                     }
                 }
@@ -9286,8 +9410,8 @@ fn generate_filter_field(
                 // explicit empty inclusion is always a definite non-match.
                 quote! {
                     if self.#filter_field_name.as_ref().is_some_and(|filter|
-                        filter.in_list.as_ref().is_some_and(Vec::is_empty)) {
-                        return Ok(Some(false));
+                        filter.in_list.as_ref().is_some_and(::std::vec::Vec::is_empty)) {
+                        return ::core::result::Result::Ok(::core::option::Option::Some(false));
                     }
                 }
             };
@@ -9296,10 +9420,10 @@ fn generate_filter_field(
         "number" => {
             let input = quote! {
                 #[graphql(name = #graphql_name)]
-                pub #filter_field_name: Option<::graphql_orm::graphql::filters::IntFilter>,
+                pub #filter_field_name: ::core::option::Option<::graphql_orm::graphql::filters::IntFilter>,
             };
             let sql = quote! {
-                if let Some(ref f) = self.#filter_field_name {
+                if let ::core::option::Option::Some(ref f) = self.#filter_field_name {
                     ::graphql_orm::graphql::orm::__gom_render_number_filter(
                         f, #backend_expr, #db_col, &mut conditions, &mut values,
                     );
@@ -9308,13 +9432,13 @@ fn generate_filter_field(
             let value_expr = if is_option_type(field_type) {
                 quote! { entity.#field_name.map(|value| value as i64) }
             } else {
-                quote! { Some(entity.#field_name as i64) }
+                quote! { ::core::option::Option::Some(entity.#field_name as i64) }
             };
             let entity_match = if backend == BackendKind::Sqlite {
                 quote! {
-                    if let Some(ref f) = self.#filter_field_name {
+                    if let ::core::option::Option::Some(ref f) = self.#filter_field_name {
                         if !::graphql_orm::graphql::orm::spatial::int_filter_matches(#value_expr, f) {
-                            return Ok(Some(false));
+                            return ::core::result::Result::Ok(::core::option::Option::Some(false));
                         }
                     }
                 }
@@ -9323,8 +9447,8 @@ fn generate_filter_field(
                 // explicit empty inclusion is always a definite non-match.
                 quote! {
                     if self.#filter_field_name.as_ref().is_some_and(|filter|
-                        filter.in_list.as_ref().is_some_and(Vec::is_empty)) {
-                        return Ok(Some(false));
+                        filter.in_list.as_ref().is_some_and(::std::vec::Vec::is_empty)) {
+                        return ::core::result::Result::Ok(::core::option::Option::Some(false));
                     }
                 }
             };
@@ -9340,46 +9464,46 @@ fn generate_filter_field(
             }
             let input = quote! {
                 #[graphql(name = #graphql_name)]
-                pub #filter_field_name: Option<::graphql_orm::graphql::filters::Int64Filter>,
+                pub #filter_field_name: ::core::option::Option<::graphql_orm::graphql::filters::Int64Filter>,
             };
             let sql = quote! {
-                if let Some(ref f) = self.#filter_field_name {
-                    if let Some(v) = f.eq {
+                if let ::core::option::Option::Some(ref f) = self.#filter_field_name {
+                    if let ::core::option::Option::Some(v) = f.eq {
                         let placeholder = #struct_name::__gom_placeholder(values.len() + 1);
                         conditions.push(format!("{} = {}", #db_col, placeholder));
                         values.push(::graphql_orm::graphql::orm::SqlValue::Int(v));
                     }
-                    if let Some(v) = f.ne {
+                    if let ::core::option::Option::Some(v) = f.ne {
                         let placeholder = #struct_name::__gom_placeholder(values.len() + 1);
                         conditions.push(format!("{} != {}", #db_col, placeholder));
                         values.push(::graphql_orm::graphql::orm::SqlValue::Int(v));
                     }
-                    if let Some(v) = f.lt {
+                    if let ::core::option::Option::Some(v) = f.lt {
                         let placeholder = #struct_name::__gom_placeholder(values.len() + 1);
                         conditions.push(format!("{} < {}", #db_col, placeholder));
                         values.push(::graphql_orm::graphql::orm::SqlValue::Int(v));
                     }
-                    if let Some(v) = f.lte {
+                    if let ::core::option::Option::Some(v) = f.lte {
                         let placeholder = #struct_name::__gom_placeholder(values.len() + 1);
                         conditions.push(format!("{} <= {}", #db_col, placeholder));
                         values.push(::graphql_orm::graphql::orm::SqlValue::Int(v));
                     }
-                    if let Some(v) = f.gt {
+                    if let ::core::option::Option::Some(v) = f.gt {
                         let placeholder = #struct_name::__gom_placeholder(values.len() + 1);
                         conditions.push(format!("{} > {}", #db_col, placeholder));
                         values.push(::graphql_orm::graphql::orm::SqlValue::Int(v));
                     }
-                    if let Some(v) = f.gte {
+                    if let ::core::option::Option::Some(v) = f.gte {
                         let placeholder = #struct_name::__gom_placeholder(values.len() + 1);
                         conditions.push(format!("{} >= {}", #db_col, placeholder));
                         values.push(::graphql_orm::graphql::orm::SqlValue::Int(v));
                     }
-                    if let Some(ref list) = f.in_list {
+                    if let ::core::option::Option::Some(ref list) = f.in_list {
                         if list.is_empty() {
                             conditions.push("1 = 0".to_owned());
                         } else {
                             let base_index = values.len() + 1;
-                            let placeholders: Vec<String> = (0..list.len())
+                            let placeholders: ::std::vec::Vec<String> = (0..list.len())
                                 .map(|offset| #struct_name::__gom_placeholder(base_index + offset))
                                 .collect();
                             conditions.push(format!("{} IN ({})", #db_col, placeholders.join(", ")));
@@ -9388,10 +9512,10 @@ fn generate_filter_field(
                             }
                         }
                     }
-                    if let Some(ref list) = f.not_in {
+                    if let ::core::option::Option::Some(ref list) = f.not_in {
                         if !list.is_empty() {
                             let base_index = values.len() + 1;
-                            let placeholders: Vec<String> = (0..list.len())
+                            let placeholders: ::std::vec::Vec<String> = (0..list.len())
                                 .map(|offset| #struct_name::__gom_placeholder(base_index + offset))
                                 .collect();
                             conditions.push(format!("{} NOT IN ({})", #db_col, placeholders.join(", ")));
@@ -9401,7 +9525,7 @@ fn generate_filter_field(
                         }
                     }
                     // IsNull / IsNotNull
-                    if let Some(is_null) = f.is_null {
+                    if let ::core::option::Option::Some(is_null) = f.is_null {
                         if is_null {
                             conditions.push(format!("{} IS NULL", #db_col));
                         } else {
@@ -9413,16 +9537,16 @@ fn generate_filter_field(
             let value_expr = if is_option_type(field_type) {
                 quote! { entity.#field_name }
             } else {
-                quote! { Some(entity.#field_name) }
+                quote! { ::core::option::Option::Some(entity.#field_name) }
             };
             let entity_match = if backend == BackendKind::Sqlite {
                 quote! {
-                    if let Some(ref f) = self.#filter_field_name {
+                    if let ::core::option::Option::Some(ref f) = self.#filter_field_name {
                         f.validate()?;
                         match ::graphql_orm::graphql::orm::spatial::int64_filter_matches(#value_expr, f) {
-                            Some(true) => {},
-                            Some(false) => return Ok(Some(false)),
-                            None => _gom_unknown = true,
+                            ::core::option::Option::Some(true) => {},
+                            ::core::option::Option::Some(false) => return ::core::result::Result::Ok(::core::option::Option::Some(false)),
+                            ::core::option::Option::None => _gom_unknown = true,
                         }
                     }
                 }
@@ -9431,8 +9555,8 @@ fn generate_filter_field(
                 // explicit empty inclusion is always a definite non-match.
                 quote! {
                     if self.#filter_field_name.as_ref().is_some_and(|filter|
-                        filter.in_list.as_ref().is_some_and(Vec::is_empty)) {
-                        return Ok(Some(false));
+                        filter.in_list.as_ref().is_some_and(::std::vec::Vec::is_empty)) {
+                        return ::core::result::Result::Ok(::core::option::Option::Some(false));
                     }
                 }
             };
@@ -9441,26 +9565,26 @@ fn generate_filter_field(
         "uuid" => {
             let input = quote! {
                 #[graphql(name = #graphql_name)]
-                pub #filter_field_name: Option<::graphql_orm::graphql::filters::UuidFilter>,
+                pub #filter_field_name: ::core::option::Option<::graphql_orm::graphql::filters::UuidFilter>,
             };
             let sql = quote! {
-                if let Some(ref f) = self.#filter_field_name {
-                    if let Some(v) = f.eq {
+                if let ::core::option::Option::Some(ref f) = self.#filter_field_name {
+                    if let ::core::option::Option::Some(v) = f.eq {
                         let placeholder = #struct_name::__gom_placeholder(values.len() + 1);
                         conditions.push(format!("{} = {}", #db_col, placeholder));
                         values.push(::graphql_orm::graphql::orm::SqlValue::Uuid(v));
                     }
-                    if let Some(v) = f.ne {
+                    if let ::core::option::Option::Some(v) = f.ne {
                         let placeholder = #struct_name::__gom_placeholder(values.len() + 1);
                         conditions.push(format!("{} != {}", #db_col, placeholder));
                         values.push(::graphql_orm::graphql::orm::SqlValue::Uuid(v));
                     }
-                    if let Some(ref list) = f.in_list {
+                    if let ::core::option::Option::Some(ref list) = f.in_list {
                         if list.is_empty() {
                             conditions.push("1 = 0".to_owned());
                         } else {
                             let base_index = values.len() + 1;
-                            let placeholders: Vec<String> = (0..list.len())
+                            let placeholders: ::std::vec::Vec<String> = (0..list.len())
                                 .map(|offset| #struct_name::__gom_placeholder(base_index + offset))
                                 .collect();
                             conditions.push(format!("{} IN ({})", #db_col, placeholders.join(", ")));
@@ -9469,10 +9593,10 @@ fn generate_filter_field(
                             }
                         }
                     }
-                    if let Some(ref list) = f.not_in {
+                    if let ::core::option::Option::Some(ref list) = f.not_in {
                         if !list.is_empty() {
                             let base_index = values.len() + 1;
-                            let placeholders: Vec<String> = (0..list.len())
+                            let placeholders: ::std::vec::Vec<String> = (0..list.len())
                                 .map(|offset| #struct_name::__gom_placeholder(base_index + offset))
                                 .collect();
                             conditions.push(format!("{} NOT IN ({})", #db_col, placeholders.join(", ")));
@@ -9481,7 +9605,7 @@ fn generate_filter_field(
                             }
                         }
                     }
-                    if let Some(is_null) = f.is_null {
+                    if let ::core::option::Option::Some(is_null) = f.is_null {
                         if is_null {
                             conditions.push(format!("{} IS NULL", #db_col));
                         } else {
@@ -9493,13 +9617,13 @@ fn generate_filter_field(
             let value_expr = if is_option_type(field_type) {
                 quote! { entity.#field_name }
             } else {
-                quote! { Some(entity.#field_name) }
+                quote! { ::core::option::Option::Some(entity.#field_name) }
             };
             let entity_match = if backend == BackendKind::Sqlite {
                 quote! {
-                    if let Some(ref f) = self.#filter_field_name {
+                    if let ::core::option::Option::Some(ref f) = self.#filter_field_name {
                         if !::graphql_orm::graphql::orm::spatial::uuid_filter_matches(#value_expr, f) {
-                            return Ok(Some(false));
+                            return ::core::result::Result::Ok(::core::option::Option::Some(false));
                         }
                     }
                 }
@@ -9508,8 +9632,8 @@ fn generate_filter_field(
                 // explicit empty inclusion is always a definite non-match.
                 quote! {
                     if self.#filter_field_name.as_ref().is_some_and(|filter|
-                        filter.in_list.as_ref().is_some_and(Vec::is_empty)) {
-                        return Ok(Some(false));
+                        filter.in_list.as_ref().is_some_and(::std::vec::Vec::is_empty)) {
+                        return ::core::result::Result::Ok(::core::option::Option::Some(false));
                     }
                 }
             };
@@ -9518,10 +9642,10 @@ fn generate_filter_field(
         "boolean" | "bool" => {
             let input = quote! {
                 #[graphql(name = #graphql_name)]
-                pub #filter_field_name: Option<::graphql_orm::graphql::filters::BoolFilter>,
+                pub #filter_field_name: ::core::option::Option<::graphql_orm::graphql::filters::BoolFilter>,
             };
             let sql = quote! {
-                if let Some(ref f) = self.#filter_field_name {
+                if let ::core::option::Option::Some(ref f) = self.#filter_field_name {
                     ::graphql_orm::graphql::orm::__gom_render_boolean_filter(
                         f, #backend_expr, #db_col, &mut conditions, &mut values,
                     );
@@ -9530,13 +9654,13 @@ fn generate_filter_field(
             let value_expr = if is_option_type(field_type) {
                 quote! { entity.#field_name }
             } else {
-                quote! { Some(entity.#field_name) }
+                quote! { ::core::option::Option::Some(entity.#field_name) }
             };
             let entity_match = if backend == BackendKind::Sqlite {
                 quote! {
-                    if let Some(ref f) = self.#filter_field_name {
+                    if let ::core::option::Option::Some(ref f) = self.#filter_field_name {
                         if !::graphql_orm::graphql::orm::spatial::bool_filter_matches(#value_expr, f) {
-                            return Ok(Some(false));
+                            return ::core::result::Result::Ok(::core::option::Option::Some(false));
                         }
                     }
                 }
@@ -9548,7 +9672,7 @@ fn generate_filter_field(
         "date" => {
             let input = quote! {
                 #[graphql(name = #graphql_name)]
-                pub #filter_field_name: Option<::graphql_orm::graphql::filters::DateFilter>,
+                pub #filter_field_name: ::core::option::Option<::graphql_orm::graphql::filters::DateFilter>,
             };
             let render = if backend == BackendKind::Postgres && field_meta.time_offset_datetime {
                 quote! {
@@ -9566,13 +9690,13 @@ fn generate_filter_field(
                 }
             };
             let sql = quote! {
-                if let Some(ref f) = self.#filter_field_name {
+                if let ::core::option::Option::Some(ref f) = self.#filter_field_name {
                     match #render {
-                        Ok((date_conditions, date_values)) => {
+                        ::core::result::Result::Ok((date_conditions, date_values)) => {
                             conditions.extend(date_conditions);
                             values.extend(date_values);
                         }
-                        Err(_) => {
+                        ::core::result::Result::Err(_) => {
                             // Direct rendering remains fail-closed. Query execution
                             // reports the validation error through DatabaseFilter::validate.
                             conditions.push("1 = 0".to_owned());
@@ -9594,19 +9718,21 @@ fn generate_filter_field(
                     (false, true) => quote! {
                         entity.#field_name.as_ref().map(|value| value.to_string())
                     },
-                    (false, false) => quote! { Some(entity.#field_name.to_string()) },
+                    (false, false) => {
+                        quote! { ::core::option::Option::Some(entity.#field_name.to_string()) }
+                    }
                 };
                 quote! {
-                    if let Some(ref f) = self.#filter_field_name {
+                    if let ::core::option::Option::Some(ref f) = self.#filter_field_name {
                         let __gom_date_value = #value;
                         match ::graphql_orm::graphql::orm::spatial::date_filter_truth_at(
                             __gom_date_value.as_deref(),
                             f,
                             calendar_today,
                         ) {
-                            Some(true) => {}
-                            Some(false) => return Ok(Some(false)),
-                            None => _gom_unknown = true,
+                            ::core::option::Option::Some(true) => {}
+                            ::core::option::Option::Some(false) => return ::core::result::Result::Ok(::core::option::Option::Some(false)),
+                            ::core::option::Option::None => _gom_unknown = true,
                         }
                     }
                 }
@@ -9657,7 +9783,7 @@ fn generate_row_field_assignment(
         } else {
             quote! { #decoded.ok_or_else(|| ::graphql_orm::sqlx::Error::ColumnDecode {
                 index: #db_col.to_string(),
-                source: Box::new(::graphql_orm::sqlx::error::UnexpectedNullError),
+                source: ::std::boxed::Box::new(::graphql_orm::sqlx::error::UnexpectedNullError),
             })? }
         };
         return Ok(quote! { #field_name: #value, });
@@ -9697,7 +9823,7 @@ fn generate_row_field_assignment(
     if meta.is_date_field {
         return Ok(quote! {
             #field_name: {
-                let s: Option<String> = row.try_get(#db_col)?;
+                let s: ::core::option::Option<String> = row.try_get(#db_col)?;
                 s.and_then(|s| str_to_datetime(&s).ok())
             },
         });
@@ -9724,7 +9850,7 @@ fn generate_row_field_assignment(
                 let value: ::graphql_orm::rust_decimal::Decimal = row.try_get(#db_col)?;
                 #definition.normalize(value).map_err(|error| ::graphql_orm::sqlx::Error::ColumnDecode {
                     index: #db_col.to_string(),
-                    source: Box::new(error),
+                    source: ::std::boxed::Box::new(error),
                 })?
             }},
             BackendKind::Mssql => quote! { row.try_get(#db_col)? },
@@ -9736,7 +9862,7 @@ fn generate_row_field_assignment(
         if is_option_type(field_type) {
             return Ok(quote! {
                 #field_name: {
-                    let s: Option<String> = row.try_get(#db_col)?;
+                    let s: ::core::option::Option<String> = row.try_get(#db_col)?;
                     s.map(|value| ::graphql_orm::serde_json::from_str::<::graphql_orm::serde_json::Value>(&value))
                         .transpose()
                         .map_err(|e| ::graphql_orm::sqlx::Error::Decode(e.into()))?
@@ -9794,7 +9920,12 @@ fn generate_row_field_assignment(
                     #field_name: row.try_get(#db_col)?,
                 });
             }
-            "Decimal" => unreachable!("Decimal fields require validated decimal metadata"),
+            "Decimal" => {
+                return Err(syn::Error::new_spanned(
+                    field_type,
+                    "Decimal fields require decimal metadata",
+                ));
+            }
             "bool" => {
                 return Ok(quote! {
                     #field_name: #bool_expr,
@@ -9854,7 +9985,7 @@ fn generate_option_row_field_assignment(
         quote! { row.try_get(#db_col)? }
     } else {
         quote! {{
-            let i: Option<i32> = row.try_get(#db_col)?;
+            let i: ::core::option::Option<i32> = row.try_get(#db_col)?;
             i.map(int_to_bool)
         }}
     };
@@ -9862,7 +9993,7 @@ fn generate_option_row_field_assignment(
         quote! { row.try_get(#db_col)? }
     } else {
         quote! {{
-            let s: Option<String> = row.try_get(#db_col)?;
+            let s: ::core::option::Option<String> = row.try_get(#db_col)?;
             s.map(|s| str_to_uuid(&s))
                 .transpose()
                 .map_err(|e| ::graphql_orm::sqlx::Error::Decode(e.into()))?
@@ -9872,7 +10003,7 @@ fn generate_option_row_field_assignment(
         quote! { row.try_get(#db_col)? }
     } else {
         quote! {{
-            let s: Option<String> = row.try_get(#db_col)?;
+            let s: ::core::option::Option<String> = row.try_get(#db_col)?;
             s.map(|s| str_to_datetime(&s))
                 .transpose()
                 .map_err(|e| ::graphql_orm::sqlx::Error::Decode(e.into()))?
@@ -9882,17 +10013,17 @@ fn generate_option_row_field_assignment(
         let definition = decimal_definition_tokens(meta);
         let value = match backend {
             BackendKind::Sqlite => quote! {{
-                let value: Option<i64> = row.try_get(#db_col)?;
+                let value: ::core::option::Option<i64> = row.try_get(#db_col)?;
                 value.map(|value| #definition.from_scaled_i64(value))
             }},
             BackendKind::Postgres => quote! { row.try_get(#db_col)? },
             BackendKind::Mssql if meta.mssql_money => quote! {{
-                let value: Option<::graphql_orm::rust_decimal::Decimal> = row.try_get(#db_col)?;
+                let value: ::core::option::Option<::graphql_orm::rust_decimal::Decimal> = row.try_get(#db_col)?;
                 value.map(|value| #definition.normalize(value))
                     .transpose()
                     .map_err(|error| ::graphql_orm::sqlx::Error::ColumnDecode {
                         index: #db_col.to_string(),
-                        source: Box::new(error),
+                        source: ::std::boxed::Box::new(error),
                     })?
             }},
             BackendKind::Mssql => quote! { row.try_get(#db_col)? },
@@ -9907,16 +10038,16 @@ fn generate_option_row_field_assignment(
         if meta.is_json_field {
             let json_expr = if backend == BackendKind::Postgres {
                 quote! {{
-                    let value: Option<::graphql_orm::sqlx::types::Json<::graphql_orm::serde_json::Value>> =
+                    let value: ::core::option::Option<::graphql_orm::sqlx::types::Json<::graphql_orm::serde_json::Value>> =
                         row.try_get(#db_col)?;
                     value.map(|json| json_from_value(json.0)).transpose()?
                 }}
             } else {
                 quote! {{
-                    let s: Option<String> = row.try_get(#db_col)?;
+                    let s: ::core::option::Option<String> = row.try_get(#db_col)?;
                     match s.as_deref() {
-                        Some("") | None => None,
-                        Some(value) => Some(json_from_str(value)?),
+                        ::core::option::Option::Some("") | ::core::option::Option::None => ::core::option::Option::None,
+                        ::core::option::Option::Some(value) => ::core::option::Option::Some(json_from_str(value)?),
                     }
                 }}
             };
@@ -9929,10 +10060,10 @@ fn generate_option_row_field_assignment(
             "String" => {
                 if let Some(transform_read) = &meta.transform_read {
                     let transform_path: syn::Path = syn::parse_str(transform_read)
-                        .unwrap_or_else(|_| syn::parse_str("unknown_transform").unwrap());
+                        .unwrap_or_else(|_| syn::parse_quote!(unknown_transform));
                     return Ok(quote! {
                         #field_name: {
-                            let v: Option<String> = row.try_get(#db_col)?;
+                            let v: ::core::option::Option<String> = row.try_get(#db_col)?;
                             v.map(|s| #transform_path(s))
                         },
                     });
@@ -9974,7 +10105,7 @@ fn generate_option_row_field_assignment(
                 }
                 return Ok(quote! {
                     #field_name: {
-                        let s: Option<String> = row.try_get(#db_col)?;
+                        let s: ::core::option::Option<String> = row.try_get(#db_col)?;
                         s.map(|s| json_to_vec(&s))
                     },
                 });
@@ -10157,11 +10288,50 @@ fn is_plain_string_type(ty: &syn::Type) -> bool {
         if path.path.segments.last().is_some_and(|segment| segment.ident == "String"))
 }
 
-/// Convert Rust type to the configured backend SQL type string
+fn is_temporal_annotation(meta: &FieldMetadata) -> bool {
+    meta.is_date_field || meta.filterable.as_deref() == Some("date")
+}
+
+fn native_timestamp_column(meta: &FieldMetadata) -> bool {
+    meta.mssql_type
+        .as_deref()
+        .map_or(meta.is_date_field, is_mssql_temporal_type)
+}
+
+fn is_mssql_string_type(sql_type: &str) -> bool {
+    is_mssql_temporal_type(sql_type)
+        || matches!(
+            sql_type.split('(').next().unwrap_or_default(),
+            "CHAR" | "NCHAR" | "VARCHAR" | "NVARCHAR" | "TEXT" | "NTEXT"
+        )
+}
+
+pub(crate) fn is_mssql_temporal_type(sql_type: &str) -> bool {
+    matches!(
+        sql_type.split('(').next().unwrap_or_default(),
+        "DATE" | "TIME" | "DATETIME" | "SMALLDATETIME" | "DATETIME2" | "DATETIMEOFFSET"
+    )
+}
+
+/// Parse and canonicalize a physical SQL Server type declaration.
 fn parse_mssql_type(lit: &syn::LitStr) -> syn::Result<String> {
     let value = lit.value();
     let value = value.trim().to_ascii_uppercase();
-    if matches!(value.as_str(), "BIGINT" | "INT" | "SMALLINT" | "TINYINT") {
+    if matches!(
+        value.as_str(),
+        "BIGINT"
+            | "INT"
+            | "SMALLINT"
+            | "TINYINT"
+            | "TEXT"
+            | "NTEXT"
+            | "DATE"
+            | "TIME"
+            | "DATETIME"
+            | "SMALLDATETIME"
+            | "DATETIME2"
+            | "DATETIMEOFFSET"
+    ) {
         return Ok(value);
     }
     if let Some((base, length)) = value.split_once('(')
@@ -10169,13 +10339,19 @@ fn parse_mssql_type(lit: &syn::LitStr) -> syn::Result<String> {
     {
         let base = base.trim();
         let maximum = match base {
-            "VARCHAR" => 8000,
-            "NVARCHAR" => 4000,
+            "CHAR" | "VARCHAR" => 8000,
+            "NCHAR" | "NVARCHAR" => 4000,
             _ => 0,
         };
         let length = length.trim();
+        if matches!(base, "TIME" | "DATETIME2" | "DATETIMEOFFSET")
+            && let Ok(scale) = length.parse::<u8>()
+            && scale <= 7
+        {
+            return Ok(format!("{base}({scale})"));
+        }
         if maximum != 0 {
-            if length == "MAX" {
+            if length == "MAX" && matches!(base, "VARCHAR" | "NVARCHAR") {
                 return Ok(format!("{base}(MAX)"));
             }
             if let Ok(length) = length.parse::<u16>()
@@ -10187,7 +10363,7 @@ fn parse_mssql_type(lit: &syn::LitStr) -> syn::Result<String> {
     }
     Err(syn::Error::new_spanned(
         lit,
-        "expected TINYINT, SMALLINT, INT, BIGINT, VARCHAR(n|MAX), or NVARCHAR(n|MAX)",
+        "expected an integer type, CHAR(n), NCHAR(n), VARCHAR(n|MAX), NVARCHAR(n|MAX), TEXT, NTEXT, DATE, TIME, DATETIME, SMALLDATETIME, DATETIME2, or DATETIMEOFFSET (scale 0–7 where supported)",
     ))
 }
 

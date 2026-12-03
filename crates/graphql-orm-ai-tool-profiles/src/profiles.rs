@@ -37,7 +37,8 @@ pub const AI_GRAPHQL_TOOL_MANIFEST_EXTENSION_NAME: &str = "graphql-orm-ai.tool-m
 ///
 /// This iterative pre-parse bound prevents stack overflow inside the recursive
 /// GraphQL parser on deeply nested inline list, object, or argument structures
-/// while comfortably exceeding realistic reviewed tool documents.
+/// while comfortably exceeding realistic reviewed tool documents. The limit is
+/// sized for a thread stack of at least 1 MiB in debug builds.
 pub const AI_GRAPHQL_TOOL_DOCUMENT_MAXIMUM_NESTING_DEPTH: usize = 128;
 
 const MAXIMUM_DESCRIPTION_BYTES: usize = 512;

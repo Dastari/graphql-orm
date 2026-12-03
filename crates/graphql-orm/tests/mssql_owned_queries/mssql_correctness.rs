@@ -1836,7 +1836,8 @@ async fn altered_columns_keep_their_collation() -> TestResult {
     backend = "mssql",
     table = "dbo.TemporalRecords",
     keyset = "legacy_stamp asc, id asc",
-    schema_policy = "external_writable"
+    schema_policy = "external_writable",
+    upsert = "legacy_stamp"
 )]
 #[graphql_orm(projection(
     name = "LegacyTemporalProjection",
@@ -1847,6 +1848,7 @@ struct TemporalRecord {
     #[primary_key]
     id: String,
     #[unique]
+    #[graphql_orm(mssql_type = "DATETIME")]
     #[filterable(type = "date")]
     #[sortable]
     legacy_stamp: String,
@@ -1870,6 +1872,7 @@ struct TemporalRecord {
 struct TemporalTextRecord {
     #[primary_key]
     id: String,
+    #[graphql_orm(mssql_type = "NVARCHAR(64)")]
     #[filterable(type = "date")]
     #[sortable]
     stamp: String,
@@ -2074,6 +2077,32 @@ async fn temporal_parameters_are_independent_of_session_dateformat()
         )
         .await?;
     assert_eq!(restored[0].try_get::<String, _>("value")?, "2026-04-09");
+
+    use graphql_orm::graphql::orm::ChangeAction;
+    let mut first_id = None;
+    for (legacy_stamp, action) in [
+        ("2026-07-12T01:00:00.002", ChangeAction::Created),
+        ("2026-07-12T01:00:00.003", ChangeAction::Updated),
+    ] {
+        let result = TemporalRecord::upsert(
+            &database,
+            CreateTemporalRecordInput {
+                legacy_stamp: legacy_stamp.into(),
+                precise_stamp: stamp,
+                utc_stamp: stamp.and_utc(),
+                calendar_date: date,
+                offset_stamp: None,
+            },
+        )
+        .await?;
+        assert_eq!(result.action, action);
+        assert_eq!(
+            first_id
+                .get_or_insert_with(|| result.entity.id.clone())
+                .as_str(),
+            result.entity.id,
+        );
+    }
 
     let compatibility = MssqlPool::connect_ado_external_writable_with(
         &server.connection_string,

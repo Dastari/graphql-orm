@@ -5,6 +5,8 @@
 //! pagination so tenant safety does not disappear on SQLite, MSSQL, or
 //! repository paths.
 
+#![deny(missing_docs)]
+
 use crate::graphql::orm::{FilterExpression, SqlValue};
 
 /// Entity-level structural authorization requirement.

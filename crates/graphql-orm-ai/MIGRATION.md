@@ -14,7 +14,7 @@ supersedes: []
 
 ### Validate AI tools against finished SDL (#912)
 
-**Action needed** in AI 0.182.0. Supply the owning SDL before a manifest entry
+**Action needed** in AI 0.184.0. Supply the owning SDL before a manifest entry
 or standalone GraphQL descriptor enters the catalog, recompile persisted
 capability indexes for index format version 4, and keep GraphQL tool documents
 within the 128-level syntactic delimiter nesting limit. No AI schema-module or
@@ -54,6 +54,7 @@ enforce an iterative pre-parse delimiter nesting limit of
 `AI_GRAPHQL_TOOL_DOCUMENT_MAXIMUM_NESTING_DEPTH` (128, counting `[`, `{`, and
 `(` outside strings, block strings, and comments) before parsing, and walk
 selections, named fragments, and inline input values iteratively after parsing.
+The limit is sized for a thread stack of at least 1 MiB in debug builds.
 
 Install the independently verified fingerprint in
 `GraphqlExecutionTargetRegistry`. Runtime construction refuses static
@@ -65,13 +66,16 @@ query, mutation, or subscription catalogue whose capabilities name a different
 logical target than the index, and pre-version-4 persisted indexes are refused
 on load and set admission with a recompile error. Provider dispatch checks
 offered definitions against the runtime catalog and active pin. The runtime
-also checks each current broker index against its target pin and verifies that
-every entry and grouped operation resolves to a capability owned by that
-index's logical target before returning metadata or admitting execution. Direct
-broker hosts can enable the same consistency checks with
-`AiCapabilityDiscoveryBroker::with_active_targets`,
+also checks each current broker index against its target pin before returning
+metadata or admitting execution. Entries and grouped operations whose
+capability IDs are present in the bound tool catalog must belong to the index's
+logical target. This guard does not check entries absent from that catalog, and
+they cannot execute. `AiRuntime::bind_capability_broker` always binds the
+runtime's full catalog. Direct broker hosts can enable the same consistency
+checks with `AiCapabilityDiscoveryBroker::with_active_targets`,
 `AiCapabilityDiscoveryBroker::with_active_tool_catalog`, and
-`GraphqlExecutionTargetRegistry::matches_schema`. Use schema-aware
+`GraphqlExecutionTargetRegistry::matches_schema`, and should bind their
+complete catalog with `with_active_tool_catalog`. Use schema-aware
 registration for any descriptor carrying a GraphQL document or contract.
 
 For direct descriptor registration, bind the operation contract's schema
@@ -106,6 +110,80 @@ catalog.register_aggregated_manifest_entry(validated)?;
 ```
 
 See the [catalog callback migration](../graphql-orm-ai-tool-profiles/MIGRATION.md#validate-ai-tools-against-finished-sdl-912).
+
+### Refresh subscriptions with Changed filters (#1004)
+
+**Action needed.** See the [workspace migration](../../MIGRATION.md#refresh-changed-subscription-schema-pins-1004)
+for fingerprint pins and existing durable waits. To offer predicates, compile
+the subscription catalogue with `compile_with_options` and
+`orm_subscription_capability_options`, using the exact target database and
+its generated entity metadata. Registered entity, row, or field callbacks
+and declared entity read policies prevent predicate projection. Recompile
+after changes to target authorization.
+
+For inclusion filters, supply `changed_where_target_maximum_items` from
+the target's effective database configuration. The fixed broker defaults
+to a Public predicate ceiling. Use `with_changed_where_ceiling` on the
+broker session for the turn to allow higher classifications within the destination's
+current egress policy. Wait results, including timeout and event limits,
+carry at least the highest classification of the selected and predicate
+fields. Drain queued pre-upgrade outcomes whose classifications are below
+their current plan's disclosure floor. No database schema or data
+migration is needed.
+
+### Share AI capability entry metadata (#551)
+
+**Action needed** for hosts that construct or mutate
+`AiCapabilityIndexEntry`. The `scalar_fields` and `relationships` fields
+are shared slices (`Arc<[T]>`), and `aggregate_features` is an
+`Arc<AiCapabilityAggregateFeatures>`. The entity entry and the exact root
+entries returned by lookup and passed to policy share these summaries.
+
+When constructing an entry, convert each existing vector and the aggregate
+value with `.into()`. Iterators can also collect directly into `Arc<[T]>`.
+
+Previously, entries owned and directly mutated their summaries.
+
+```rust,ignore
+let mut entry = AiCapabilityIndexEntry {
+    scalar_fields,
+    relationships,
+    aggregate_features,
+    ..template
+};
+entry.scalar_fields.push(field);
+entry.relationships.retain(|relation| relation.to_many);
+entry.aggregate_features.count = true;
+```
+
+Convert the fields at construction and use copy-on-write for edits.
+
+```rust,ignore
+use std::sync::Arc;
+
+let mut entry = AiCapabilityIndexEntry {
+    scalar_fields: scalar_fields.into(),
+    relationships: relationships.into(),
+    aggregate_features: aggregate_features.into(),
+    ..template
+};
+let mut fields = entry.scalar_fields.to_vec();
+fields.push(field);
+entry.scalar_fields = fields.into();
+entry.relationships = entry.relationships.iter()
+    .filter(|relation| relation.to_many)
+    .cloned()
+    .collect();
+Arc::make_mut(&mut entry.aggregate_features).count = true;
+```
+
+Borrow summary slices with `.as_ref()` and use `.iter()` in loops. Use
+`Arc::make_mut(&mut entry.scalar_fields)` or the corresponding relationship
+slice to edit elements without changing the slice length. Prepare changes
+before publishing a new index with current fingerprints.
+
+Serialized entries and fingerprints retain their existing representation.
+No data migration or provider session rebind is needed for this change.
 
 ### Pin a reviewed AI query resolver export (#934)
 
@@ -180,7 +258,8 @@ grouping list before closed-plan validation. No data migration is needed.
 **Action needed** for fixed-broker hosts, and for hosts whose rules list
 subscription fingerprints. This completes the #551 broker scope.
 
-Brokered Changed roots omit the opt-in scalar `where` filter. Use it through direct GraphQL subscriptions. No data migration is needed.
+This batch also adds [typed Changed filters for eligible brokered waits](#refresh-subscriptions-with-changed-filters-1004).
+Direct GraphQL clients can continue using the opt-in scalar Changed `where` filter.
 
 1. **Rebind (same release as broker version 3).** The discover definition's
    `kind` enum adds `generated_subscription`, and the discover and execute
@@ -639,6 +718,19 @@ before.
 Client-deferred discovery is unchanged: it keeps `version: 2`,
 `indexFingerprint` and `candidateFingerprint` under its version 2 contract.
 No GraphQL SDL, AI schema-module or data migration is needed.
+
+## 0.182.0 to 0.183.0 breaking branch test backends
+
+**No action.** The breaking branch's test and benchmark fixtures select their
+ORM backends explicitly. Continue selecting one AI persistence backend. No
+schema or data migration is needed.
+
+## 0.178.0 to 0.179.0 provider activity exports
+
+**No action.** Existing provider activity imports and feature selections
+continue to work. No schema or data migration is needed. To run the four
+provider activity tests directly, use
+`cargo test -p graphql-orm-ai --test provider_activity`.
 
 ## 0.177.0 to 0.178.0 mixed-backend test fixtures
 

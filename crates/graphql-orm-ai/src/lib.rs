@@ -218,7 +218,10 @@ pub use principal_projection::{
 };
 pub use proposals::*;
 pub use provider::*;
-pub use provider_activity::*;
+pub use provider_activity::{
+    AiProviderActivity, AiProviderActivityCoalescer, AiProviderActivityPayload,
+    AiProviderActivitySink,
+};
 pub use provider_calls::*;
 pub use provider_projection::*;
 pub use provider_run::*;

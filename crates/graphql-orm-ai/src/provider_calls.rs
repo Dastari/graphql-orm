@@ -458,7 +458,6 @@ pub(crate) fn replay_tool_source(
                 }
                 _ => {
                     source.trust == crate::AiSourceTrust::TrustedRuntime
-                        && source.classification == crate::DataClassification::Public
                         && matches!(suffix, "timeout" | "event_limit")
                 }
             };

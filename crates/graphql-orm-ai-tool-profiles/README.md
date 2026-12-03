@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm-ai-tool-profiles`
 
+Tool profiles 0.45.0 shares capability summaries with grouped root entries.
+[Migration guide](MIGRATION.md#0450-shared-capability-entry-metadata)
+
 The next breaking tool-profile release adds continuable keyset pages, compact mutation
 and subscription signatures, and capability contract fingerprints.
 See the [migration guide](MIGRATION.md).
@@ -358,6 +361,19 @@ be selected. `AiCompiledGraphqlSubscription` carries the exact document,
 variables, disclosure contract and all schema/catalogue/operation/plan
 fingerprints. This package does not maintain subscriptions, persist waiters,
 or resume an agent.
+
+Generated Changed roots can project a typed `where` argument from the owning
+subgraph's finished SDL. Both plan formats expose opted-in, exportable
+predicates on public roots only for entities with unconditional Changed read
+access attested by the host. The compiler omits declared field-policy-guarded
+operands and includes the classification of each supplied predicate in the
+compiled disclosure schema. To offer
+`in`, set `changed_where_target_maximum_items` from the target database
+configuration. The compiler applies the smallest of the target limit, the
+directive's ceiling, the compiler's list ceiling, and the broker's
+argument-leaf budget. With an unset or zero target limit, the compiler offers only `eq`. Apollo composition removes the local
+`@changedWhere` directive, so compiling from composed supergraph SDL omits
+the entire `where` argument.
 
 ## Building blocks and limits
 

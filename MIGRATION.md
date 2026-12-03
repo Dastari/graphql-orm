@@ -14,7 +14,7 @@ supersedes: []
 
 ### Validate AI tools against finished SDL (#912)
 
-**Action needed** in AI 0.182.0 and tool profiles 0.45.0. Supply the finished
+**Action needed** in AI 0.184.0 and tool profiles 0.46.0. Supply the finished
 SDL when loading or registering GraphQL tools, recompile persisted capability
 indexes for index format version 4, and keep GraphQL tool documents within the
 128-level syntactic delimiter nesting limit. No AI schema-module or database
@@ -54,7 +54,8 @@ iterative pre-parse syntactic delimiter nesting limit of
 `AI_GRAPHQL_TOOL_DOCUMENT_MAXIMUM_NESTING_DEPTH` (128, counting `[`, `{`, and
 `(` outside strings, block strings, and comments) before invoking the GraphQL
 parser, and traverses selections, named fragments, and inline input values
-iteratively after parsing.
+iteratively after parsing. The limit is sized for a thread stack of at
+least 1 MiB in debug builds.
 
 Install the independently verified fingerprint in
 `GraphqlExecutionTargetRegistry`. Runtime construction refuses static
@@ -67,12 +68,16 @@ logical target than the index, and pre-version-4 persisted indexes are refused
 on deserialization and index-set admission with a recompile error. Provider
 dispatch checks offered definitions against the runtime catalog and active
 pin. The runtime also checks each current broker index against its target
-pin and verifies that every entry and grouped operation resolves to a
-capability owned by that index's logical target before returning metadata or
-admitting execution. Direct broker hosts can enable the same checks with
+pin before returning metadata or admitting execution. Entries and grouped
+operations whose capability IDs are present in the bound tool catalog must
+belong to the index's logical target. This guard does not check entries
+absent from that catalog, and they cannot execute.
+`AiRuntime::bind_capability_broker` always binds the runtime's full catalog.
+Direct broker hosts can enable the same checks with
 `AiCapabilityDiscoveryBroker::with_active_targets`,
 `AiCapabilityDiscoveryBroker::with_active_tool_catalog`, and
-`GraphqlExecutionTargetRegistry::matches_schema`. Use schema-aware
+`GraphqlExecutionTargetRegistry::matches_schema`, and should bind their
+complete catalog with `with_active_tool_catalog`. Use schema-aware
 registration for any descriptor carrying a GraphQL document or contract.
 
 For direct descriptor registration, bind the operation contract's schema
@@ -108,6 +113,83 @@ catalog.register_aggregated_manifest_entry(validated)?;
 
 See the [catalog callback migration](crates/graphql-orm-ai-tool-profiles/MIGRATION.md#validate-ai-tools-against-finished-sdl-912).
 
+### Declare SQL Server temporal storage (#521)
+
+**Action needed.** Before upgrading ORM and macros together to 0.262.0,
+inspect the deployed column types for writable SQL Server fields marked
+`#[date_field]` or `#[filterable(type = "date")]`. Fields other than native
+chrono or explicitly mapped `time::OffsetDateTime` types require `mssql_type`.
+This includes `String` and `Option<String>` fields that use a Rust type alias.
+
+```rust
+#[graphql_orm(mssql_type = "DATETIME")]
+#[filterable(type = "date")]
+occurred_at: String,
+
+#[graphql_orm(mssql_type = "NVARCHAR(64)")]
+#[filterable(type = "date")]
+source_timestamp: Option<String>,
+```
+
+Use the existing column's type and precision, for example `DATETIME2(7)`,
+`DATETIMEOFFSET(3)`, `DATE`, or `TIME(7)`. You can also declare the type on
+a plain String field that represents a temporal column. The declaration
+updates generated schema metadata and DDL. Applying a declaration that
+matches the deployed column requires no DDL or data migration.
+
+Generated insert, update and upsert assignments send native SQL Server
+parameters for declared temporal columns. Generated write targets and
+readbacks use the declared precision to match the stored key.
+Supply ISO dates, timestamps, or clock times. Include seconds when supplying
+a time. `DATETIME` and `DATETIME2` store the local clock and decode it with a
+UTC label. For example, `2026-04-09T00:30:00+05:30` reads back as
+`2026-04-09T00:30:00Z`. To preserve the instant, normalize to UTC before
+writing or use `DATETIMEOFFSET`.
+
+SQL Server rounds `DATETIME` to 1/300-second (about 3.33 ms) ticks and
+`SMALLDATETIME` to minutes. Generated mutations validate the range after
+rounding and return `INVALID_INPUT` with the field name before mutation
+hooks run. A value that rounds past midnight on the last supported date
+is refused. In nested creates, child policies see the stored parent key
+before the write transaction begins, and the request is refused before
+writing if the child column cannot preserve it.
+
+Declared text columns store the original input spelling even on pools
+with `typed_temporal_parameters(true)`. That option still controls
+temporal text operands in date filters, projection lookups and raw SQL.
+
+Verify on a disposable copy using fresh MDY and DMY login sessions.
+Insert, update and upsert an ambiguous date such as `2026-04-09` and read
+the physical value back. Compare text-stored values to the exact input.
+Review historical rows separately if a deployment used date-sensitive
+text conversion. Upgrading changes future writes only.
+
+### Refresh Changed subscription schema pins (#1004)
+
+**Action needed** for deployments with opted-in scalar Changed predicates.
+Generated subgraphs now emit `@changedWhere`, changing their SDL bytes and
+schema fingerprints. Re-export the finished subgraph SDL and regenerate the
+capability catalogue, index, and pinned descriptors. Update target schema
+pins and fingerprint-based rule or approval references together, then
+rediscover and describe the capabilities in active broker sessions. For
+brokered filters, compile the subscription catalogue with trusted target
+authorization metadata and bind the current provider's predicate ceiling
+as described in the [AI migration guide](crates/graphql-orm-ai/MIGRATION.md#refresh-subscriptions-with-changed-filters-1004).
+
+Drain or cancel affected durable waits before upgrading. A wait whose stored
+schema binding no longer matches can return `Conflict`. A removed or
+replaced broker capability can also close the wait as `capability_stale`.
+Re-register the observation against the updated target and a fresh cursor.
+No database schema or data migration is needed.
+
+### Share AI capability entry metadata (#551)
+
+**Action needed** for hosts that construct or mutate
+`AiCapabilityIndexEntry`. Convert scalar and relationship vectors to
+shared slices and wrap aggregate features in an `Arc`. The wire format
+and fingerprints are unchanged. No data migration is needed.
+[Construction and mutation examples](crates/graphql-orm-ai/MIGRATION.md#share-ai-capability-entry-metadata-551)
+
 ### Pin a reviewed AI query resolver export (#934)
 
 **Action needed** for hosts who enable this opt-in. Provision the reviewed v1
@@ -117,7 +199,7 @@ export change, the provider must discover and describe the target again in
 its current session. No data migration is needed.
 [AI setup](crates/graphql-orm-ai/docs/capability-discovery-and-execution.md#pin-a-reviewed-query-resolver-catalogue)
 
-Upgrade ORM and macros together to 0.261.0.
+Upgrade ORM and macros together to 0.262.0.
 
 ### Opt into chrono host fields (#768)
 
@@ -335,7 +417,29 @@ This completes the #551 broker scope. See the
 [AI migration guide](crates/graphql-orm-ai/MIGRATION.md#generated-subscriptions-through-the-capability-broker-551).
 No schema or data migration is needed.
 
-Use the opt-in scalar Changed `where` filter through direct GraphQL subscriptions. Brokered waits omit it from their contracts and refuse plans that supply it.
+This batch also adds [typed Changed filters for eligible brokered waits](#refresh-changed-subscription-schema-pins-1004).
+Direct GraphQL clients can continue using the opt-in scalar Changed `where` filter.
+
+## 0.261.0: Public API documentation
+
+**No action.** Upgrade ORM and macros together. This release adds Rust API
+documentation and enforces it in the completed modules and the macro library.
+
+## 0.261.0: Integration test harnesses
+
+**No action.** Upgrade ORM and macros together. Repository contributors can
+select the tests with `--test migration_apply_contracts` or
+`--test mssql_federation_contracts`.
+[Testing guide](docs/development/testing.md#orm-integration-test-harnesses)
+
+## 0.261.0: Generated code hygiene
+
+**No action.** Upgrade ORM and macros together. Generated types and resolvers
+resolve standard-library names and Serde through qualified paths. Declaration
+errors for table and column names, relation targets, ordering names,
+projections, and notification paths point to their literals. Generated
+resolvers report a missing database registration as `INTERNAL_ERROR`, with
+setup details available through the ORM's opt-in internal error logging.
 
 ## 0.260.0: SQLite generated root tests
 

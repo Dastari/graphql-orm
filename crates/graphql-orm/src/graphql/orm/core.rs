@@ -84,6 +84,47 @@ pub(crate) enum MssqlParameterType {
     SmallInt,
     TinyInt,
     UnsignedOverflow,
+    #[cfg(feature = "mssql")]
+    Temporal(MssqlTemporalType),
+    #[cfg(feature = "mssql")]
+    TemporalText,
+}
+
+#[cfg(feature = "mssql")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum MssqlTemporalType {
+    Date,
+    DateTime(Option<u8>),
+    DateTimeOffset(Option<u8>),
+    Time(Option<u8>),
+    LegacyDateTime,
+    SmallDateTime,
+}
+
+#[cfg(feature = "mssql")]
+impl MssqlTemporalType {
+    pub(crate) fn from_column_type(sql_type: &str) -> Option<Self> {
+        let (base, scale) = sql_type
+            .split_once('(')
+            .map_or((sql_type, None), |(base, scale)| {
+                (
+                    base,
+                    scale
+                        .strip_suffix(')')
+                        .and_then(|scale| scale.parse::<u8>().ok())
+                        .filter(|scale| *scale <= 7),
+                )
+            });
+        match base {
+            "DATE" => Some(Self::Date),
+            "DATETIME" => Some(Self::LegacyDateTime),
+            "SMALLDATETIME" => Some(Self::SmallDateTime),
+            "DATETIME2" => Some(Self::DateTime(scale)),
+            "DATETIMEOFFSET" => Some(Self::DateTimeOffset(scale)),
+            "TIME" => Some(Self::Time(scale)),
+            _ => None,
+        }
+    }
 }
 
 impl MssqlTypedValue {
@@ -98,6 +139,13 @@ impl MssqlTypedValue {
 }
 
 impl SqlValue {
+    /// Check generated temporal inputs before a statement or mutation hook runs.
+    #[cfg(feature = "mssql")]
+    #[doc(hidden)]
+    pub fn validate_mssql_temporal(text: &str, sql_type: &str, field: &str) -> crate::Result<()> {
+        crate::db::mssql::validate_temporal_write(text, sql_type, field)
+    }
+
     /// Carry a canonical SQL Server integer declaration into the driver binder.
     #[doc(hidden)]
     pub fn with_mssql_type(self, sql_type: &str) -> Self {
@@ -117,6 +165,30 @@ impl SqlValue {
             }),
             None => self,
         }
+    }
+
+    /// Apply a physical SQL Server column declaration to a write or row identity.
+    #[cfg(feature = "mssql")]
+    #[doc(hidden)]
+    pub fn with_mssql_write_type(self, sql_type: &str) -> Self {
+        use MssqlParameterType::{Temporal, TemporalText};
+
+        let parameter_type = match MssqlTemporalType::from_column_type(sql_type) {
+            Some(kind) => Temporal(kind),
+            None if matches!(&self, Self::Temporal(_))
+                && matches!(
+                    sql_type.split('(').next().unwrap_or_default(),
+                    "CHAR" | "NCHAR" | "VARCHAR" | "NVARCHAR" | "TEXT" | "NTEXT"
+                ) =>
+            {
+                TemporalText
+            }
+            None => return self.with_mssql_type(sql_type),
+        };
+        Self::MssqlTyped(MssqlTypedValue {
+            value: Box::new(self),
+            parameter_type,
+        })
     }
 
     /// Convert an unsigned SQL Server operand without wrapping through BIGINT.
@@ -306,25 +378,30 @@ impl SqlValue {
     /// The original text is retained. SQL Server native binding requires an
     /// ISO date or an ISO timestamp with seconds and an optional offset.
     pub fn temporal_text(text: String) -> Self {
+        Self::Temporal(TemporalValue {
+            parameter: TemporalParameter::from_text(&text),
+            text: TemporalText::Input(text),
+        })
+    }
+}
+
+impl TemporalParameter {
+    pub(crate) fn from_text(text: &str) -> Self {
         use crate::temporal;
 
         let value = text.trim();
         let naive = value.strip_suffix(" UTC").unwrap_or(value);
-        let parameter = if let Some(date) = temporal::parse_legacy_date(value, true) {
-            TemporalParameter::Date(date)
+        if let Some(date) = temporal::parse_legacy_date(value, true) {
+            Self::Date(date)
         } else if let Ok(stamp) = temporal::parse_relaxed_timestamp(value) {
-            TemporalParameter::DateTimeOffset(stamp)
+            Self::DateTimeOffset(stamp)
         } else if let Some((stamp, leap)) = temporal::parse_naive(naive, 'T', true)
             .or_else(|| temporal::parse_naive(naive, ' ', false))
         {
-            TemporalParameter::DateTime(stamp, leap)
+            Self::DateTime(stamp, leap)
         } else {
-            TemporalParameter::Unparsed
-        };
-        Self::Temporal(TemporalValue {
-            parameter,
-            text: TemporalText::Input(text),
-        })
+            Self::Unparsed
+        }
     }
 }
 
@@ -5182,9 +5259,25 @@ pub fn mutation_changes(fields: &[&str], values: &[SqlValue]) -> Vec<MutationFie
     fields
         .iter()
         .zip(values.iter())
-        .map(|(field, value)| MutationFieldValue {
-            field: (*field).to_string(),
-            value: value.clone(),
+        .map(|(field, value)| {
+            // Assignment hints affect transport only, not the logical value
+            // reported to mutation hooks.
+            #[cfg(feature = "mssql")]
+            let value = match value {
+                SqlValue::MssqlTyped(typed)
+                    if matches!(
+                        typed.parameter_type(),
+                        MssqlParameterType::Temporal(_) | MssqlParameterType::TemporalText
+                    ) =>
+                {
+                    typed.value()
+                }
+                value => value,
+            };
+            MutationFieldValue {
+                field: (*field).to_string(),
+                value: value.clone(),
+            }
         })
         .collect()
 }
@@ -5986,33 +6079,51 @@ pub struct RelationMetadata {
     pub search_fields: Option<SearchRelationFieldDef>,
 }
 
+/// Static declarations for a persisted entity, including its table mapping and policies.
 #[derive(Clone, Debug)]
 pub struct EntityMetadata {
+    /// Declared entity name.
     pub entity_name: &'static str,
+    /// Database table name from the entity mapping.
     pub table_name: &'static str,
+    /// Declared plural name used by generated APIs.
     pub plural_name: &'static str,
     /// Compatibility accessor for the first primary-key column.
     pub primary_key: &'static str,
     /// All primary-key columns in declaration order.
     pub primary_keys: Box<[&'static str]>,
+    /// Optional schema ownership policy declared for this entity.
     pub schema_policy: Option<SchemaPolicy>,
+    /// Default ordering clause declared by the entity.
     pub default_sort: &'static str,
     /// Structured terms for runtime schema conversion.
     pub default_sort_terms: &'static [super::DefaultSortTerm],
+    /// Whether the entity participates in ORM backup.
     pub backup_enabled: bool,
+    /// Optional sort priority for exporting this entity.
     pub backup_export_order: Option<i32>,
+    /// Optional sort priority for restoring this entity.
     pub backup_restore_order: Option<i32>,
+    /// Optional key for the entity's read policy.
     pub read_policy: Option<&'static str>,
+    /// Optional key for the entity's write policy.
     pub write_policy: Option<&'static str>,
+    /// Whether ordinary generated mutations are restricted to appends.
     pub append_only: bool,
     /// Dedicated policy key required by host-only retention maintenance.
     /// `None` means the append-only entity cannot be purged.
     pub retention_policy: Option<&'static str>,
+    /// Declared table check constraints.
     pub check_constraints: Box<[CheckConstraintDef]>,
+    /// Metadata derived from the entity's persisted columns.
     pub fields: Box<[FieldMetadata]>,
+    /// Declared index definitions.
     pub indexes: Box<[IndexMetadata]>,
+    /// Ordered column lists for declared composite unique indexes.
     pub composite_unique_indexes: Box<[Box<[&'static str]>]>,
+    /// Declared relations to other entities.
     pub relations: Box<[RelationMetadata]>,
+    /// Optional full-text search index definition.
     pub search: Option<&'static SearchIndexDef>,
 }
 

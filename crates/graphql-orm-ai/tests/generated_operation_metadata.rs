@@ -359,7 +359,7 @@ mod resolver_surface {
         }
 
         fn batch_key_from_row(
-            row: &<SqliteBackend as OrmBackend>::Row,
+            row: &graphql_orm::sqlx::sqlite::SqliteRow,
         ) -> graphql_orm::Result<String> {
             SqliteBackend::try_get_string(row, "id")
         }
