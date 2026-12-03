@@ -47,7 +47,7 @@ pub(in crate::operations) struct CreateInput<'a> {
 
 pub(in crate::operations) fn create(
     input: CreateInput<'_>,
-) -> (TokenStream, TokenStream, TokenStream, TokenStream) {
+) -> (TokenStream, TokenStream, TokenStream) {
     let CreateInput {
         create_input_str,
         field_case_rule,
@@ -239,7 +239,7 @@ pub(in crate::operations) fn create(
         )
     });
 
-    let (body, adapter) = if has_nested_parent {
+    let body = if has_nested_parent {
         let prepare_parent = prepare_row(TokenStream::new(), &rebind_insert);
         let write_parent = write_row(TokenStream::new());
 
@@ -260,7 +260,7 @@ pub(in crate::operations) fn create(
                 }
             };
         };
-        let body = quote! {
+        quote! {
             ::graphql_orm::graphql::input_validation::require_generated_input_validation(ctx)?;
             use ::graphql_orm::graphql::orm::{DatabaseEntity, EntityQuery, FromSqlRow, SqlValue};
 
@@ -277,23 +277,18 @@ pub(in crate::operations) fn create(
             let mut hook_ctx = __gom_write.begin(::graphql_orm::graphql::orm::TransactionMode::Default).await?;
             #nested_execute
             hook_ctx.commit_and_emit_tracked(::std::option::Option::Some(&__gom_outcome)).await.map_err(::graphql_orm::graphql::errors::graphql_error_from_sqlx)?;
-        };
-        (body, TokenStream::new())
+        }
     } else if generates_public_create {
         let insert = prepare_insert(&rebind_insert);
         let adapter_name = quote::format_ident!("__Gom{}CreateAdapter", struct_name);
-        let body = quote! {
-            // Bind the state first so the row drops before it.
-            let (__gom_create_state, entity, db) = ::graphql_orm::graphql::orm::__run_generated_create::<#adapter_name, #backend_marker>(
-                ctx,
-                #create_scope_arguments,
-                || ::std::convert::Into::into(input),
-                &__gom_outcome,
-            ).await?;
-        };
         let adapter = quote! {
             // Keep the key type private even when the entity is public.
-            struct #adapter_name;
+            enum #adapter_name {}
+
+            // Explicit block imports hide host value items of these names.
+            // Function items can be shadowed by parameter bindings.
+            #[allow(unused_imports)]
+            use ::std::convert::{identity as __gom_tx, identity as __gom_key};
 
             impl ::graphql_orm::graphql::orm::GeneratedCreate<#backend_marker> for #adapter_name {
                 type Row = #struct_name;
@@ -354,9 +349,22 @@ pub(in crate::operations) fn create(
                 }
             }
         };
-        (body, adapter)
+        quote! {
+            let __gom_write = {
+                #adapter
+                ::graphql_orm::graphql::orm::__run_generated_create::<#adapter_name, #backend_marker>(
+                    ctx,
+                    #create_scope_arguments,
+                    || ::std::convert::Into::into(input),
+                    &__gom_outcome,
+                ).await?
+            };
+            // The wildcard leaves the sealed state in __gom_write. The row
+            // drops first, after output authorization and notification.
+            let (_, entity, db) = __gom_write;
+        }
     } else {
-        (TokenStream::new(), TokenStream::new())
+        TokenStream::new()
     };
     let create_graphql_method = quote! {
         #[doc = #create_operation_description]
@@ -391,6 +399,5 @@ pub(in crate::operations) fn create(
         graphql_create_input_definition,
         create_graphql_method,
         nested_child_definition,
-        adapter,
     )
 }
