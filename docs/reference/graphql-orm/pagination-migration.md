@@ -922,9 +922,9 @@ order, filter and key:
 | --- | --- | --- |
 | `AUTHORIZED_PAGE_CURSOR_EXPIRED` | Authenticated under the current binding, past its lifetime | Restart from the first page |
 | `AUTHORIZED_PAGE_CURSOR_KEY_UNAVAILABLE` | Names a key identifier this service does not accept | Restart from the first page |
-| `AUTHORIZED_PAGE_CURSOR_CLOCK_INCOMPATIBLE` | Authenticated under the current binding, but the cursor's pinned `PolicyClock` does not match the caller's `AuthorizedPageClock::Exact` bound | Restart from the first page |
+| `AUTHORIZED_PAGE_CURSOR_CLOCK_INCOMPATIBLE` | Authenticated under the current binding, but the cursor's pinned `PolicyClock` does not match the caller's `AuthorizedPageClock::Exact` bound or lies ahead of the current request clock | Restart from the first page |
 
-**Clock-pinned authorized pages (`gomp2`, 0.262.0).** Queries that filter or
+**Clock-pinned authorized pages (`gomp2`, 0.265.0).** Queries that filter or
 order on a clock-dependent `derived_scalar` can use
 `EntityQuery::fetch_authorized_page_with_clock` with
 `AuthorizedPageRequest::with_pinned_clock(now)` or

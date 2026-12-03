@@ -5005,6 +5005,9 @@ where
             .as_ref()
             .map(|(order, fingerprint)| (order.as_slice(), fingerprint.as_str()))
             .unwrap_or((T::KEYSET_ORDER, T::KEYSET_FINGERPRINT));
+        if self.has_clock_conflict() {
+            return Err(invalid());
+        }
         let uses_clock = self.requires_policy_clock()
             || order.iter().any(|c| T::keyset_column_uses_clock(c.column));
         let ctx_clock = ctx.and_then(|c| c.data_opt::<PolicyClock>().copied());
@@ -5336,8 +5339,21 @@ where
         let mut base = self.with_read_visibility(visibility)?;
         base.page = None;
         let scan_clock = match cursors {
-            ScanCursors::PageWithClock(_, _, clock_mode) => Some(clock_mode.now()),
+            ScanCursors::PageWithClock(_, _, clock_mode) => {
+                if base.has_clock_conflict() {
+                    return Err(invalid());
+                }
+                if let Some(existing) = base.policy_clock
+                    && existing != clock_mode.now()
+                {
+                    return Err(invalid());
+                }
+                Some(clock_mode.now())
+            }
             ScanCursors::Scan(_) => {
+                if base.has_clock_conflict() {
+                    return Err(invalid());
+                }
                 let ctx_clock = ctx.and_then(|c| c.data_opt::<PolicyClock>().copied());
                 let resolved = match (base.policy_clock, ctx_clock) {
                     (Some(a), Some(b)) if a != b => return Err(invalid()),
@@ -5350,7 +5366,7 @@ where
                 uses_clock.then(|| resolved.expect("validated clock above"))
             }
             ScanCursors::Page(_, _) => {
-                if uses_clock {
+                if uses_clock || base.has_clock_conflict() {
                     return Err(invalid());
                 }
                 None
@@ -5365,7 +5381,7 @@ where
             None => (None, scan_clock),
         };
         if let Some(clock) = effective_clock {
-            base.override_policy_clock(clock);
+            base.apply_verified_policy_clock(clock)?;
         }
         let resolved_terms = Self::resolve_keyset_terms(T::KEYSET_ORDER, effective_clock)?;
         Self::apply_keyset_order_terms(&mut base, &resolved_terms, false);

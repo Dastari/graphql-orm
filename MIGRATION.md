@@ -10,7 +10,7 @@ supersedes: []
 
 # Migration Guide
 
-## 0.264.0: Server-derived scalar filters and keyset ordering
+## 0.265.0: Server-derived scalar filters and keyset ordering
 
 **No action.** Upgrade ORM and macros together. Existing entities and cursors
 are unaffected.

@@ -199,7 +199,8 @@ under the current context binding and is past its lifetime,
 `AUTHORIZED_PAGE_CURSOR_KEY_UNAVAILABLE` for a cursor that names a key
 identifier the service does not accept, and
 `AUTHORIZED_PAGE_CURSOR_CLOCK_INCOMPATIBLE` for a `gomp2` cursor whose pinned
-`PolicyClock` is incompatible with an `AuthorizedPageClock::Exact` request.
+`PolicyClock` does not match an `AuthorizedPageClock::Exact` request or lies
+ahead of the current request clock.
 Every other refused cursor has no reason. See
 [context-bound authorized pages](pagination-migration.md#context-bound-authorized-pages-for-handwritten-resolvers-01620).
 

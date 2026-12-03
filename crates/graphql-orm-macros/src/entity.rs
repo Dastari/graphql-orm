@@ -5178,6 +5178,8 @@ fn generate_entity_tokens(
     let mut related_render = Vec::new();
     let mut related_validate = Vec::new();
     let mut related_present = Vec::new();
+    let mut related_clock_checks = Vec::new();
+    let mut related_clock_find = Vec::new();
     let mut closure_stability_checks = Vec::new();
     let mut filter_contains_spatial_checks = Vec::new();
     let mut filter_validation_checks = Vec::new();
@@ -5755,6 +5757,22 @@ fn generate_entity_tokens(
                     filter_is_empty_checks
                         .push(quote! { if self.#field_name.is_some() { return false; } });
                     related_present.push(quote! { self.#field_name.is_some() });
+                    related_clock_checks.push(quote! {
+                        self.#field_name.as_ref().is_some_and(|alts| {
+                            alts.iter().any(::graphql_orm::graphql::orm::DatabaseFilter::requires_policy_clock)
+                        })
+                    });
+                    related_clock_find.push(quote! {
+                        if let ::core::option::Option::Some(ref alts) = self.#field_name {
+                            for alt in alts {
+                                if let ::core::option::Option::Some(clock) =
+                                    ::graphql_orm::graphql::orm::DatabaseFilter::policy_clock(alt)
+                                {
+                                    return ::core::option::Option::Some(clock);
+                                }
+                            }
+                        }
+                    });
                     closure_stability_checks.push(quote! {
                         (self.#field_name.is_none()
                             || self.__gom_related.get(#graphql_name).is_some_and(|(clauses, _)| {
@@ -7064,7 +7082,7 @@ fn generate_entity_tokens(
             }
         });
         subscription_field_policy_arms.push(quote! {
-            #graphql_name => ::core::option::Option::Some((#rust_name, false, #read_policy_tokens)),
+            #graphql_name => ::core::option::Option::Some((#graphql_name, false, #read_policy_tokens)),
         });
 
         let has_field_policy = derived.read_policy.is_some()
@@ -8135,6 +8153,7 @@ fn generate_entity_tokens(
                 if let ::core::option::Option::Some(clock) = self.__gom_policy_clock {
                     return ::core::option::Option::Some(clock);
                 }
+                #(#related_clock_find)*
                 if let ::core::option::Option::Some(ref filters) = self.and {
                     for filter in filters {
                         if let ::core::option::Option::Some(clock) = filter.__gom_find_policy_clock() {
@@ -8158,13 +8177,31 @@ fn generate_entity_tokens(
     } else {
         quote! {
             fn __gom_find_policy_clock(&self) -> ::core::option::Option<::graphql_orm::graphql::orm::PolicyClock> {
+                #(#related_clock_find)*
+                if let ::core::option::Option::Some(ref filters) = self.and {
+                    for filter in filters {
+                        if let ::core::option::Option::Some(clock) = filter.__gom_find_policy_clock() {
+                            return ::core::option::Option::Some(clock);
+                        }
+                    }
+                }
+                if let ::core::option::Option::Some(ref filters) = self.or {
+                    for filter in filters {
+                        if let ::core::option::Option::Some(clock) = filter.__gom_find_policy_clock() {
+                            return ::core::option::Option::Some(clock);
+                        }
+                    }
+                }
+                if let ::core::option::Option::Some(ref filter) = self.not {
+                    return filter.__gom_find_policy_clock();
+                }
                 ::core::option::Option::None
             }
         }
     };
     let derived_clock_prepare = if has_clock_derived_scalars {
         quote! {
-            if depth == 0 && self.__gom_requires_policy_clock() {
+            if self.__gom_policy_clock.is_none() && self.__gom_requires_policy_clock() {
                 let __gom_clock = ::graphql_orm::graphql::orm::require_policy_clock(ctx)?;
                 self.__gom_set_policy_clock(__gom_clock);
             }
@@ -8449,7 +8486,7 @@ fn generate_entity_tokens(
 
             fn has_request_authorized_predicates(&self) -> bool {
                 self.__gom_has_related_filters()
-                    && ::graphql_orm::graphql::orm::DatabaseFilter::validate(self).is_ok()
+                    && self.__gom_validate_without_clock().is_ok()
             }
 
             fn referenced_fields(&self) -> ::std::vec::Vec<&'static str> {
@@ -8627,6 +8664,7 @@ fn generate_entity_tokens(
 
             fn __gom_requires_policy_clock(&self) -> bool {
                 false #(|| #derived_clock_filter_present_checks)*
+                    #(|| #related_clock_checks)*
                     || self.and.as_ref().is_some_and(|fs| fs.iter().any(Self::__gom_requires_policy_clock))
                     || self.or.as_ref().is_some_and(|fs| fs.iter().any(Self::__gom_requires_policy_clock))
                     || self.not.as_ref().is_some_and(|f| f.__gom_requires_policy_clock())

@@ -543,8 +543,12 @@ pub trait DatabaseOrderBy {
     /// server context rather than GraphQL input.
     fn to_sort_expression_with_context(
         &self,
-        _ctx: &async_graphql::Context<'_>,
+        ctx: &async_graphql::Context<'_>,
     ) -> async_graphql::Result<Option<SortExpression>> {
+        if self.requires_policy_clock() {
+            let clock = super::require_policy_clock(ctx)?;
+            return Ok(self.to_sort_expression_at_clock(clock));
+        }
         Ok(self.to_sort_expression())
     }
 
@@ -5787,6 +5791,10 @@ pub struct EntityQuery<T, B: OrmBackend = DefaultBackend> {
     /// True when a clock-dependent filter/order was added through an API that
     /// could not defer rendering and no `PolicyClock` was available.
     missing_policy_clock: bool,
+    /// True when a clock-dependent filter/order was already eagerly rendered
+    /// into `where_clauses`/`order_clauses` using `policy_clock`, so later
+    /// cursor-clock rebinding cannot silently change it.
+    eager_clock_bound: bool,
     /// True when two conflicting `PolicyClock` values were supplied to the same
     /// query.
     clock_conflict: bool,
@@ -5812,6 +5820,7 @@ impl<T, B: OrmBackend> Clone for EntityQuery<T, B> {
             clock_filters: self.clock_filters.clone(),
             clock_orders: self.clock_orders.clone(),
             missing_policy_clock: self.missing_policy_clock,
+            eager_clock_bound: self.eager_clock_bound,
             clock_conflict: self.clock_conflict,
             _marker: PhantomData,
         }
@@ -5845,6 +5854,7 @@ where
             clock_filters: Vec::new(),
             clock_orders: Vec::new(),
             missing_policy_clock: false,
+            eager_clock_bound: false,
             clock_conflict: false,
             _marker: PhantomData,
         }
@@ -5870,15 +5880,34 @@ where
         }
     }
 
-    /// Replace the query's effective clock with a verified server-sealed cursor
-    /// clock (used by `fetch_authorized_page` on pinned-clock continuations).
-    pub(crate) fn override_policy_clock(&mut self, clock: super::PolicyClock) {
+    pub(crate) fn has_clock_conflict(&self) -> bool {
+        self.clock_conflict
+    }
+
+    /// Apply a verified server-sealed cursor clock to this query (used by
+    /// `fetch_authorized_page` / `fetch_authorized_page_with_clock`).
+    ///
+    /// Refuses execution if the query already recorded a clock conflict or
+    /// eagerly rendered clock-dependent SQL under a different clock.
+    pub(crate) fn apply_verified_policy_clock(
+        &mut self,
+        clock: super::PolicyClock,
+    ) -> async_graphql::Result<()> {
+        if self.clock_conflict || (self.eager_clock_bound && self.policy_clock != Some(clock)) {
+            return Err(crate::graphql::errors::OrmPublicError::new(
+                crate::graphql::errors::OrmErrorCode::AuthorizationMisconfigured,
+            )
+            .into_graphql_error());
+        }
         self.policy_clock = Some(clock);
-        self.clock_conflict = false;
+        Ok(())
     }
 
     pub(crate) fn requires_policy_clock(&self) -> bool {
-        self.missing_policy_clock || !self.clock_filters.is_empty() || !self.clock_orders.is_empty()
+        self.missing_policy_clock
+            || self.eager_clock_bound
+            || !self.clock_filters.is_empty()
+            || !self.clock_orders.is_empty()
     }
 
     pub(crate) fn has_explicit_order(&self) -> bool {
@@ -6017,6 +6046,7 @@ where
             if let Some(clock) = self.policy_clock {
                 let (conds, values) = filter.to_sql_conditions_at_clock(clock);
                 self.pair(conds, values);
+                self.eager_clock_bound = true;
             } else {
                 self.missing_policy_clock = true;
             }
@@ -6099,6 +6129,7 @@ where
                     self.order_clauses.push(sort.clause);
                     self.order_values.push(sort.values);
                 }
+                self.eager_clock_bound = true;
             } else {
                 self.missing_policy_clock = true;
             }
@@ -6150,11 +6181,7 @@ where
         if order.requires_policy_clock() {
             let clock = super::require_policy_clock(ctx)?;
             self.record_policy_clock(clock);
-            if let Some(sort) = order.to_sort_expression_at_clock(clock) {
-                self.order_clauses.push(sort.clause);
-                self.order_values.push(sort.values);
-            }
-            return Ok(self);
+            self.eager_clock_bound = true;
         }
         if let Some(sort) = order.to_sort_expression_with_context(ctx)? {
             self.order_clauses.push(sort.clause);

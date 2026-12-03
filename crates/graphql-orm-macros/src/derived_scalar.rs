@@ -1417,6 +1417,7 @@ pub(crate) fn emit_filter_struct(derived: &ResolvedDerivedScalar) -> TokenStream
                     quote! { #enum_path::#variant => ::graphql_orm::graphql::orm::SqlValue::Int(#rank_i64) }
                 });
             quote! {
+                #[allow(unreachable_patterns)]
                 match value {
                     #(#arms,)*
                     _ => ::graphql_orm::graphql::orm::SqlValue::Int(-1),
@@ -1556,6 +1557,7 @@ pub(crate) fn emit_entity_methods(
                 });
                 quote! {
                     let value = { #evaluated };
+                    #[allow(unreachable_patterns)]
                     ::core::result::Result::Ok(match value {
                         #(#arms,)*
                         _ => ::graphql_orm::graphql::pagination::KeysetValue::Int(-1),
@@ -1579,6 +1581,7 @@ pub(crate) fn emit_entity_methods(
 
     quote! {
         #[doc = #eval_doc]
+        #[allow(clippy::unnecessary_cast)]
         #eval_sig {
             #(#rust_branches)*
             #else_tokens

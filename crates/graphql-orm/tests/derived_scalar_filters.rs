@@ -1,3 +1,6 @@
+//! Server-derived scalar filtering, ordering, keyset cursor clock pinning,
+//! authorized-page pinned clocks, and policy composition (#1026).
+
 // This fixture selects one backend per build; coexistence has dedicated targets.
 #![cfg(not(any(
     all(feature = "sqlite", feature = "postgres"),
@@ -5,9 +8,6 @@
     all(feature = "postgres", feature = "mssql"),
 )))]
 #![cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
-
-//! Server-derived scalar filtering, ordering, keyset cursor clock pinning,
-//! authorized-page pinned clocks, and policy composition (#1026).
 
 #[cfg(feature = "mssql")]
 #[path = "support/owned_mssql.rs"]
@@ -24,85 +24,97 @@ use std::sync::{
 };
 use std::time::Duration;
 
-#[derive(
-    graphql_orm::async_graphql::Enum,
-    Copy,
-    Clone,
-    Debug,
-    Eq,
-    PartialEq,
-    serde::Serialize,
-    serde::Deserialize,
-)]
-pub enum DeliveryWindowState {
-    Cancelled,
-    Expired,
-    Open,
+mod fixture_schema {
+    use graphql_orm::prelude::*;
+
+    #[derive(
+        graphql_orm::async_graphql::Enum,
+        Copy,
+        Clone,
+        Debug,
+        Eq,
+        PartialEq,
+        serde::Serialize,
+        serde::Deserialize,
+    )]
+    pub enum DeliveryWindowState {
+        Cancelled,
+        Expired,
+        Open,
+    }
+
+    #[derive(
+        GraphQLEntity,
+        GraphQLOperations,
+        Clone,
+        Debug,
+        PartialEq,
+        serde::Serialize,
+        serde::Deserialize,
+    )]
+    #[cfg_attr(
+        feature = "sqlite",
+        graphql_entity(
+            backend = "sqlite",
+            table = "delivery_windows",
+            plural = "DeliveryWindows",
+            auth = "none",
+            keyset = "state asc, id asc"
+        )
+    )]
+    #[cfg_attr(
+        feature = "postgres",
+        graphql_entity(
+            backend = "postgres",
+            table = "delivery_windows",
+            plural = "DeliveryWindows",
+            auth = "none",
+            keyset = "state asc, id asc"
+        )
+    )]
+    #[cfg_attr(
+        feature = "mssql",
+        graphql_entity(
+            backend = "mssql",
+            schema_policy = "external_writable",
+            table = "delivery_windows",
+            plural = "DeliveryWindows",
+            auth = "none",
+            keyset = "state asc, id asc"
+        )
+    )]
+    #[graphql_orm(derived_scalar(
+        name = "state",
+        enum_type = "DeliveryWindowState",
+        variants = [Cancelled, Expired, Open],
+        expression = "CASE WHEN cancelled_at IS NOT NULL THEN Cancelled WHEN expires_at <= :now THEN Expired ELSE Open END",
+        description = "Current server-derived delivery window state",
+    ))]
+    pub struct DeliveryWindow {
+        #[primary_key]
+        #[graphql_orm(auto_generated = false)]
+        #[filterable(type = "string")]
+        #[sortable]
+        pub id: String,
+        #[filterable(type = "string")]
+        pub tenant_id: String,
+        #[filterable(type = "int64")]
+        #[sortable]
+        pub expires_at: i64,
+        #[filterable(type = "int64")]
+        #[graphql_orm(read_policy = "window.cancelled_at")]
+        pub cancelled_at: Option<i64>,
+    }
+
+    #[cfg(feature = "sqlite")]
+    schema_roots! { backend: "sqlite", auth: "none", entities: [DeliveryWindow], }
+    #[cfg(feature = "postgres")]
+    schema_roots! { backend: "postgres", auth: "none", entities: [DeliveryWindow], }
+    #[cfg(feature = "mssql")]
+    schema_roots! { backend: "mssql", schema_policy: "external_writable", auth: "none", entities: [DeliveryWindow], }
 }
 
-#[derive(
-    GraphQLEntity, GraphQLOperations, Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize,
-)]
-#[cfg_attr(
-    feature = "sqlite",
-    graphql_entity(
-        backend = "sqlite",
-        table = "delivery_windows",
-        plural = "DeliveryWindows",
-        auth = "none",
-        keyset = "state asc, id asc"
-    )
-)]
-#[cfg_attr(
-    feature = "postgres",
-    graphql_entity(
-        backend = "postgres",
-        table = "delivery_windows",
-        plural = "DeliveryWindows",
-        auth = "none",
-        keyset = "state asc, id asc"
-    )
-)]
-#[cfg_attr(
-    feature = "mssql",
-    graphql_entity(
-        backend = "mssql",
-        schema_policy = "external_writable",
-        table = "delivery_windows",
-        plural = "DeliveryWindows",
-        auth = "none",
-        keyset = "state asc, id asc"
-    )
-)]
-#[graphql_orm(derived_scalar(
-    name = "state",
-    enum_type = "DeliveryWindowState",
-    variants = [Cancelled, Expired, Open],
-    expression = "CASE WHEN cancelled_at IS NOT NULL THEN Cancelled WHEN expires_at <= :now THEN Expired ELSE Open END",
-    description = "Current server-derived delivery window state",
-))]
-pub struct DeliveryWindow {
-    #[primary_key]
-    #[graphql_orm(auto_generated = false)]
-    #[filterable(type = "string")]
-    #[sortable]
-    pub id: String,
-    #[filterable(type = "string")]
-    pub tenant_id: String,
-    #[filterable(type = "int64")]
-    #[sortable]
-    pub expires_at: i64,
-    #[filterable(type = "int64")]
-    #[graphql_orm(read_policy = "window.cancelled_at")]
-    pub cancelled_at: Option<i64>,
-}
-
-#[cfg(feature = "sqlite")]
-schema_roots! { backend: "sqlite", auth: "none", entities: [DeliveryWindow], }
-#[cfg(feature = "postgres")]
-schema_roots! { backend: "postgres", auth: "none", entities: [DeliveryWindow], }
-#[cfg(feature = "mssql")]
-schema_roots! { backend: "mssql", schema_policy: "external_writable", auth: "none", entities: [DeliveryWindow], }
+use fixture_schema::*;
 
 #[derive(Clone)]
 struct Tenant(String);
@@ -395,6 +407,11 @@ async fn derived_scalar_filter_order_keyset_clock_and_policy_contract()
         DeliveryWindow::columns().iter().all(|c| c.name != "state"),
         "derived scalar must not appear in migration/backup columns"
     );
+    assert_eq!(
+        DeliveryWindow::subscription_field_policy("state"),
+        Some(("state", false, None)),
+        "derived scalar must not be subscribable as a persisted scalar"
+    );
     let sdl = schema.sdl();
     assert!(sdl.contains("enum DeliveryWindowState"));
     assert!(sdl.contains("input DeliveryWindowStateFilter"));
@@ -541,6 +558,38 @@ async fn derived_scalar_filter_order_keyset_clock_and_policy_contract()
         .collect();
     assert_eq!(in_ids, vec!["w-open", "w-expired"]);
 
+    // Filter `notIn: [CANCELLED]` combined with `not: { state: { eq: EXPIRED } }` -> only w-open.
+    let not_in_and_not = schema
+        .execute(
+            Request::new(
+                r#"query {
+                    deliveryWindows(
+                        where: {
+                            state: { notIn: [CANCELLED] }
+                            not: { state: { eq: EXPIRED } }
+                        }
+                    ) {
+                        edges { node { id state } }
+                        pageInfo { totalCount }
+                    }
+                }"#,
+            )
+            .data(t1)
+            .data(Tenant("tenant-a".into())),
+        )
+        .await;
+    assert!(
+        not_in_and_not.errors.is_empty(),
+        "{:?}",
+        not_in_and_not.errors
+    );
+    let not_json = not_in_and_not.data.into_json()?;
+    assert_eq!(not_json["deliveryWindows"]["pageInfo"]["totalCount"], 1);
+    assert_eq!(
+        not_json["deliveryWindows"]["edges"][0]["node"]["id"],
+        "w-open"
+    );
+
     // Missing PolicyClock fails closed with AUTHORIZATION_MISCONFIGURED.
     let no_clock = schema
         .execute(
@@ -650,6 +699,129 @@ async fn derived_scalar_filter_order_keyset_clock_and_policy_contract()
         .await;
     assert_eq!(error_code(&incompatible).as_deref(), Some("CURSOR_INVALID"));
 
+    // Default configured keyset ("state asc, id asc") + backward continuation (`before` / `last`).
+    let default_p1 = schema
+        .execute(
+            Request::new(
+                r#"query {
+                    deliveryWindowsKeyset(page: { first: 2, includeTotalCount: true }) {
+                        edges { cursor node { id state } }
+                        pageInfo { hasNextPage endCursor totalCount }
+                    }
+                }"#,
+            )
+            .data(t1)
+            .data(Tenant("tenant-a".into())),
+        )
+        .await;
+    assert!(default_p1.errors.is_empty(), "{:?}", default_p1.errors);
+    let dp1 = default_p1.data.into_json()?;
+    assert_eq!(dp1["deliveryWindowsKeyset"]["pageInfo"]["totalCount"], 3);
+    let dp1_end = dp1["deliveryWindowsKeyset"]["pageInfo"]["endCursor"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let default_p2 = schema
+        .execute(
+            Request::new(format!(
+                r#"query {{
+                    deliveryWindowsKeyset(page: {{ after: "{dp1_end}", first: 2 }}) {{
+                        edges {{ cursor node {{ id state }} }}
+                        pageInfo {{ startCursor hasPreviousPage hasNextPage }}
+                    }}
+                }}"#
+            ))
+            .data(t1)
+            .data(Tenant("tenant-a".into())),
+        )
+        .await;
+    assert!(default_p2.errors.is_empty(), "{:?}", default_p2.errors);
+    let dp2 = default_p2.data.into_json()?;
+    assert_eq!(
+        dp2["deliveryWindowsKeyset"]["edges"][0]["node"]["id"],
+        "w-open"
+    );
+    let dp2_start = dp2["deliveryWindowsKeyset"]["pageInfo"]["startCursor"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let back_page = schema
+        .execute(
+            Request::new(format!(
+                r#"query {{
+                    deliveryWindowsKeyset(page: {{ before: "{dp2_start}", last: 2 }}) {{
+                        edges {{ node {{ id state }} }}
+                        pageInfo {{ hasNextPage hasPreviousPage }}
+                    }}
+                }}"#
+            ))
+            .data(t1)
+            .data(Tenant("tenant-a".into())),
+        )
+        .await;
+    assert!(back_page.errors.is_empty(), "{:?}", back_page.errors);
+    let bp = back_page.data.into_json()?;
+    let bp_ids: Vec<&str> = bp["deliveryWindowsKeyset"]["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["node"]["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(bp_ids, vec!["w-cancelled", "w-expired"]);
+
+    // Filter-only clock dependency (orderBy is physical `id`, derived scalar only in `where`)
+    // still binds the clock into the keyset cursor and refuses continuation at T2.
+    let filter_only_p1 = schema
+        .execute(
+            Request::new(
+                r#"query {
+                    deliveryWindowsKeyset(
+                        where: { state: { inList: [EXPIRED, OPEN] } }
+                        orderBy: [{ id: ASC }]
+                        page: { first: 1, includeTotalCount: true }
+                    ) {
+                        edges { node { id state } }
+                        pageInfo { endCursor totalCount }
+                    }
+                }"#,
+            )
+            .data(t1)
+            .data(Tenant("tenant-a".into())),
+        )
+        .await;
+    assert!(
+        filter_only_p1.errors.is_empty(),
+        "{:?}",
+        filter_only_p1.errors
+    );
+    let fp1 = filter_only_p1.data.into_json()?;
+    assert_eq!(fp1["deliveryWindowsKeyset"]["pageInfo"]["totalCount"], 2);
+    let fp1_cursor = fp1["deliveryWindowsKeyset"]["pageInfo"]["endCursor"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let filter_only_bad_clock = schema
+        .execute(
+            Request::new(format!(
+                r#"query {{
+                    deliveryWindowsKeyset(
+                        where: {{ state: {{ inList: [EXPIRED, OPEN] }} }}
+                        orderBy: [{{ id: ASC }}]
+                        page: {{ after: "{fp1_cursor}", first: 1 }}
+                    ) {{
+                        edges {{ node {{ id }} }}
+                    }}
+                }}"#
+            ))
+            .data(t2)
+            .data(Tenant("tenant-a".into())),
+        )
+        .await;
+    assert_eq!(
+        error_code(&filter_only_bad_clock).as_deref(),
+        Some("CURSOR_INVALID")
+    );
+
     // 4. Signed cursor-pinned `AuthorizedPageBinding` + `fetch_authorized_page_with_clock`.
     // Page 1 at T_pin = 1_700_000_195 (w-open expires at +5s, still Open).
     // Page 2 arrives at T_pin + 10s (within 60s TTL, past w-open's expires_at!).
@@ -740,6 +912,30 @@ async fn derived_scalar_filter_order_keyset_clock_and_policy_contract()
     assert_eq!(
         error_reason(&exact_resp).as_deref(),
         Some(AUTHORIZED_PAGE_CURSOR_CLOCK_INCOMPATIBLE_REASON)
+    );
+
+    // Eagerly binding a different clock via `.filter(&...)` before a pinned-clock continuation
+    // must fail closed rather than mixing clocks between WHERE and ORDER BY.
+    let eager_conflict = EntityQuery::<DeliveryWindow, DefaultBackend>::new()
+        .with_policy_clock(t_pin_later)
+        .filter(&open_or_expired)
+        .fetch_authorized_page_with_clock(
+            &fixture.db,
+            None,
+            None,
+            AuthorizedPageRequest::new(binding.clone())
+                .after(Some(sealed_cursor.clone()))
+                .limit(Some(2))
+                .with_pinned_clock(t_pin_later),
+        )
+        .await
+        .unwrap_err();
+    let eager_resp = graphql_orm::async_graphql::Response::from_errors(vec![
+        eager_conflict.into_server_error(graphql_orm::async_graphql::Pos::default()),
+    ]);
+    assert_eq!(
+        error_code(&eager_resp).as_deref(),
+        Some("AUTHORIZATION_MISCONFIGURED")
     );
 
     // Past cursor TTL (T_pin + 65s) is refused with AUTHORIZED_PAGE_CURSOR_EXPIRED.
