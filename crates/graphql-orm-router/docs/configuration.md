@@ -736,16 +736,20 @@ public provider, so a token issued for the public API cannot administer the
 router even when it carries an administrative scope. Its `audiences` must not
 include any public audience; the issuer may be the same. Programmatic hosts use
 `AdminConfig::with_authentication_provider`. Validation refuses the public
-provider itself, and refuses overlapping audiences whenever both providers
-state them through `AuthenticationProvider::accepted_audiences`, as
-`JwksAuthenticationProvider` does. For `AgqlAuthenticationProvider`, call
-`with_accepted_audiences` on both providers to participate in this disjointness
-check and enforce the declared audiences on validated tokens; without it, the
-pinned `agql-auth` validator does not expose its audiences, so you must
-configure distinct audiences yourself, as you must for any custom provider that
-cannot state its audiences. A token
-whose `aud` lists both a public and an administrative audience is accepted by
-both providers, so issuers must never mint a token with both audiences.
+provider itself, refuses overlapping audiences, and fails closed when either
+provider reports no accepted audiences through
+`AuthenticationProvider::accepted_audiences`. `JwksAuthenticationProvider`
+reports its configured audiences automatically. For
+`AgqlAuthenticationProvider`, call `with_accepted_audiences` on both providers
+to declare disjoint audiences and enforce them on validated tokens; custom
+providers must likewise implement `accepted_audiences`. If a provider cannot
+state its audiences and you enforce disjoint audiences externally, explicitly
+opt out with `AdminConfig::allow_unverified_audience_separation(true)` (or
+`admin.allowUnverifiedAudienceSeparation: true` in file configuration); reusing
+the public provider instance or overlapping declared audiences remains refused.
+A token whose `aud` lists both a public and an administrative audience is
+accepted by both providers, so issuers must never mint a token with both
+audiences.
 
 `DELETE /_router/subgraphs/{name}` removes only a dynamic registration. A static
 subgraph belongs to router configuration and the endpoint refuses it with 409

@@ -14,9 +14,11 @@ supersedes: []
 
 **Action needed** for hosts that configure forwarded identity/internal headers,
 pass `Content-Security-Policy` on byte routes, rely on silent WebSocket clients
-that do not answer protocol `Ping` frames, or have clients selecting
-implementing-type fields or inline fragments without the interface's type-level
-directive authority.
+that do not answer protocol `Ping` frames, have clients selecting
+implementing-type or abstract-type fields without an inherited interface's
+type-level directive authority, or enable an administrative listener with
+`AgqlAuthenticationProvider` or a custom `AuthenticationProvider` that does not
+report accepted audiences.
 
 1. **Duplicate `Authorization` headers:** GraphQL HTTP, admin, byte-route, and
    WebSocket upgrade endpoints now refuse any request carrying more than one
@@ -46,19 +48,36 @@ directive authority.
      WebSocket clients answer `Ping` automatically; tune `idleTimeoutMs` or
      `pingIntervalMs` if your network requires longer intervals.
    - Open direct-scope and role-bearing WebSocket connections now watch JWKS
-     key-set rotations and close immediately with `4401` when re-authentication
-     fails with `InvalidCredential`. Clients should obtain a fresh credential
-     and reconnect on `4401`.
+     key-set rotations and key-cache freshness, and close with `4401` when
+     re-authentication fails with `InvalidCredential` or when the key set
+     can no longer verify credentials (a JWKS cache older than its
+     `cache_ttl` after failed refreshes). An operation
+     whose retained credential became invalid now returns HTTP `401` instead of
+     `503`. Clients should obtain a fresh credential and reconnect on `4401`.
 5. **Interface type-level directives:** Type-level `@authenticated` and
    `@requiresScopes` directives on an interface now apply to every field of
    every implementing type and to inline fragments narrowing to those types
-   (including `... on ImplementingType { __typename }`). Verify callers have
-   the interface's required authority before upgrading.
-6. **`AgqlAuthenticationProvider` audiences (opt-in):** Hosts using
-   `auth-agql` can call `AgqlAuthenticationProvider::with_accepted_audiences`
-   on public and administrative providers so startup validation checks that
-   their audiences are disjoint and enforces the declared audiences on every
-   validated token.
+   (including `... on ImplementingType { __typename }`). A field selected on
+   an abstract type now also requires the inherited interface rules of every
+   implementer; for example `{ node { id } }` is refused when any implementer
+   inherits a guarded interface. Verify callers have the interface's required
+   authority before upgrading.
+6. **Administrative audience separation fails closed:** When an
+   administrative listener is configured, startup validation now fails closed
+   if either the public or administrative `AuthenticationProvider` reports no
+   accepted audiences through `AuthenticationProvider::accepted_audiences`.
+   `JwksAuthenticationProvider` and file-configured `authentication` blocks
+   already report their `audiences` and need no change. Hosts using
+   `auth-agql` must call
+   `AgqlAuthenticationProvider::with_accepted_audiences` with disjoint
+   audiences on both providers (which also enforces the declared audiences on
+   every validated token), and custom providers must implement
+   `accepted_audiences`. Hosts that manage distinct audiences outside the
+   provider interface may explicitly opt out with
+   `AdminConfig::allow_unverified_audience_separation(true)` (or
+   `admin.allowUnverifiedAudienceSeparation: true` in file configuration);
+   reusing the public provider instance or overlapping declared audiences
+   remains refused even with the opt-out enabled.
 
 No schema, descriptor, or stored-data migration is needed.
 

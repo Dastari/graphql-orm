@@ -25,29 +25,40 @@ supersedes: []
   `content-security-policy-report-only` to the byte-route response-header
   deny-list and always enforce `Content-Security-Policy: default-src 'none'; sandbox`
   on relayed byte responses.
-- Replace recursive fragment traversal in `may_select_introspection` with an
-  iterative stack and cycle-safe visited set so deeply nested inline fragments
-  are scanned without call-stack recursion before `max_depth` validation.
-- Replace the fixed subgraph error-masking extension key with a per-runtime
-  random marker verified in constant time, and mask disallowed messages
-  immediately in `on_subgraph_execute`.
-- Enforce `SubscriptionConfig::with_max_client_message_bytes` directly in the
-  WebSocket frame codec before buffering payloads, closing oversized frames
-  with `4400`.
-- Add a WebSocket server `Ping`/`Pong` keepalive and idle-timeout watchdog
+- **No action.** Replace recursive fragment traversal in `may_select_introspection`
+  with an iterative stack and cycle-safe visited set so deeply nested inline
+  fragments and long fragment-spread chains are scanned without call-stack
+  recursion before `max_depth` validation.
+- **No action.** Replace the fixed subgraph error-masking extension key with a
+  per-runtime random marker verified in constant time, and mask disallowed
+  messages immediately in `on_subgraph_execute`.
+- **No action.** Enforce `SubscriptionConfig::with_max_client_message_bytes`
+  directly in the WebSocket frame codec before buffering payloads, closing
+  oversized frames with `4400`.
+- **Action needed.** Add a WebSocket server `Ping`/`Pong` keepalive and
+  idle-timeout watchdog, enabled by default
   (`SubscriptionConfig::with_idle_timeout` / `idleTimeoutMs`, default 60 s;
   `SubscriptionConfig::with_ping_interval` / `pingIntervalMs`, default half of
   idle timeout), closing unresponsive sockets with `4408`.
-- Track JWKS key-set generations via `AuthenticationProvider::verification_generation`
-  so open direct-scope and role-bearing WebSocket connections re-authenticate
-  on signing key rotation, and close sockets with `4401` whenever
-  re-authentication returns `AuthenticationErrorKind::InvalidCredential`.
-- Propagate type-level `@authenticated` and `@requiresScopes` directives from
-  interfaces transitively onto every implementing type's fields and inline
-  fragments.
-- Add `AgqlAuthenticationProvider::with_accepted_audiences` to declare and
-  enforce accepted token audiences and participate in the router's disjoint
-  public-vs-admin audience check.
+- **Action needed.** Track JWKS key-set generations and freshness via
+  `AuthenticationProvider::verification_generation` so open direct-scope and
+  role-bearing WebSocket connections re-authenticate on signing key rotation or
+  when the JWKS cache outlives its `cache_ttl` after failed refreshes, closing
+  sockets with `4401` whenever verification cannot be confirmed or returns
+  `AuthenticationErrorKind::InvalidCredential`. An operation whose retained
+  credential became invalid now receives HTTP `401` instead of `503`.
+- **Action needed.** Propagate type-level `@authenticated` and `@requiresScopes`
+  directives from interfaces transitively onto every implementing type's fields
+  and inline fragments, as well as fields selected on abstract types whose
+  implementers inherit a guarded interface.
+- **Action needed.** Fail closed during startup validation when an
+  administrative listener is configured and either the public or administrative
+  provider does not report accepted audiences through
+  `AuthenticationProvider::accepted_audiences`. Hosts using `auth-agql` must
+  call `AgqlAuthenticationProvider::with_accepted_audiences` (and custom
+  providers must implement `accepted_audiences`), or explicitly opt out with
+  `AdminConfig::allow_unverified_audience_separation`
+  (`admin.allowUnverifiedAudienceSeparation`).
   [Migration](MIGRATION.md#0230-to-0240-request-websocket-and-directive-hardening)
 
 ## Unreleased - 0.23.0
