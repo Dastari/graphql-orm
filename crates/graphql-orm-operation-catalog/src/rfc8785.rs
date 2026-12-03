@@ -103,24 +103,32 @@ fn write_bytes<W: io::Write>(output: &mut W, bytes: &[u8]) {
         .expect("in-memory RFC 8785 writer cannot fail");
 }
 
-enum Frame<'a> {
-    Value(&'a Value),
-    Byte(u8),
-    ObjectKey(&'a str),
+enum Container<'a> {
+    Array {
+        items: std::slice::Iter<'a, Value>,
+        first: bool,
+    },
+    Object {
+        members: std::vec::IntoIter<(&'a str, &'a Value)>,
+        first: bool,
+    },
 }
 
 fn write_value<W: io::Write>(value: &Value, output: &mut W) -> Result<(), Rfc8785Error> {
-    let mut stack = Vec::with_capacity(16);
-    stack.push(Frame::Value(value));
+    write_value_tracked(value, output, None)
+}
 
-    while let Some(frame) = stack.pop() {
-        match frame {
-            Frame::Byte(byte) => write_bytes(output, &[byte]),
-            Frame::ObjectKey(name) => {
-                write_string(name, output);
-                write_bytes(output, b":");
-            }
-            Frame::Value(current) => match current {
+fn write_value_tracked<W: io::Write>(
+    root: &Value,
+    output: &mut W,
+    mut max_stack_len: Option<&mut usize>,
+) -> Result<(), Rfc8785Error> {
+    let mut stack: Vec<Container<'_>> = Vec::with_capacity(16);
+    let mut current: Option<&Value> = Some(root);
+
+    loop {
+        if let Some(value) = current.take() {
+            match value {
                 Value::Null => write_bytes(output, b"null"),
                 Value::Bool(true) => write_bytes(output, b"true"),
                 Value::Bool(false) => write_bytes(output, b"false"),
@@ -128,36 +136,67 @@ fn write_value<W: io::Write>(value: &Value, output: &mut W) -> Result<(), Rfc878
                 Value::String(string) => write_string(string, output),
                 Value::Array(values) => {
                     write_bytes(output, b"[");
-                    stack.push(Frame::Byte(b']'));
-                    for (index, item) in values.iter().enumerate().rev() {
-                        stack.push(Frame::Value(item));
-                        if index > 0 {
-                            stack.push(Frame::Byte(b','));
-                        }
+                    stack.push(Container::Array {
+                        items: values.iter(),
+                        first: true,
+                    });
+                    if let Some(max_len) = max_stack_len.as_deref_mut() {
+                        *max_len = (*max_len).max(stack.len());
                     }
                 }
                 Value::Object(members) => {
-                    let mut members: Vec<(&str, &Value)> = members
+                    let mut sorted: Vec<(&str, &Value)> = members
                         .iter()
                         .map(|(name, val)| (name.as_str(), val))
                         .collect();
-                    members.sort_by(|(left, _), (right, _)| {
+                    sorted.sort_by(|(left, _), (right, _)| {
                         left.encode_utf16().cmp(right.encode_utf16())
                     });
                     write_bytes(output, b"{");
-                    stack.push(Frame::Byte(b'}'));
-                    for (index, (name, val)) in members.into_iter().enumerate().rev() {
-                        stack.push(Frame::Value(val));
-                        stack.push(Frame::ObjectKey(name));
-                        if index > 0 {
-                            stack.push(Frame::Byte(b','));
-                        }
+                    stack.push(Container::Object {
+                        members: sorted.into_iter(),
+                        first: true,
+                    });
+                    if let Some(max_len) = max_stack_len.as_deref_mut() {
+                        *max_len = (*max_len).max(stack.len());
                     }
                 }
-            },
+            }
+            continue;
+        }
+
+        match stack.last_mut() {
+            None => return Ok(()),
+            Some(Container::Array { items, first }) => {
+                if let Some(next_item) = items.next() {
+                    if *first {
+                        *first = false;
+                    } else {
+                        write_bytes(output, b",");
+                    }
+                    current = Some(next_item);
+                } else {
+                    write_bytes(output, b"]");
+                    stack.pop();
+                }
+            }
+            Some(Container::Object { members, first }) => {
+                if let Some((name, next_val)) = members.next() {
+                    if *first {
+                        *first = false;
+                    } else {
+                        write_bytes(output, b",");
+                    }
+                    write_string(name, output);
+                    write_bytes(output, b":");
+                    current = Some(next_val);
+                } else {
+                    write_bytes(output, b"}");
+                    stack.pop();
+                }
+            }
         }
     }
-    Ok(())
 }
 
 fn write_number<W: io::Write>(
@@ -628,8 +667,13 @@ mod tests {
                 nested = Value::Array(vec![nested]);
             }
             let expected = format!("{}null{}", "[".repeat(depth), "]".repeat(depth));
-            let bytes = rfc8785_canonical_json(&nested).unwrap();
-            assert_eq!(bytes, expected.as_bytes());
+            let mut tracked_bytes = Vec::new();
+            let mut max_stack_len = 0;
+            write_value_tracked(&nested, &mut tracked_bytes, Some(&mut max_stack_len)).unwrap();
+            assert_eq!(max_stack_len, depth);
+            assert!(max_stack_len <= depth + 1);
+            assert_eq!(tracked_bytes, expected.as_bytes());
+            assert_eq!(rfc8785_canonical_json(&nested).unwrap(), expected.as_bytes());
             assert_eq!(
                 rfc8785_json_hash(&nested).unwrap(),
                 crate::canonical::hex_sha256(expected.as_bytes())
@@ -643,6 +687,44 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn wide_array_and_wide_object_keep_stack_bounded_by_depth() {
+        const WIDE_LEN: usize = 1_000_000;
+        let wide_array = Value::Array(vec![Value::from(0); WIDE_LEN]);
+        let mut expected = Vec::with_capacity(WIDE_LEN * 2 + 1);
+        expected.push(b'[');
+        for index in 0..WIDE_LEN {
+            if index > 0 {
+                expected.push(b',');
+            }
+            expected.push(b'0');
+        }
+        expected.push(b']');
+        let expected_hash = crate::canonical::hex_sha256(&expected);
+
+        let mut tracked_bytes = Vec::with_capacity(expected.len());
+        let mut max_stack_len = 0;
+        write_value_tracked(&wide_array, &mut tracked_bytes, Some(&mut max_stack_len)).unwrap();
+        assert_eq!(max_stack_len, 1);
+        assert_eq!(tracked_bytes, expected);
+        assert_eq!(rfc8785_canonical_json(&wide_array).unwrap(), expected);
+        assert_eq!(rfc8785_json_hash(&wide_array).unwrap(), expected_hash);
+
+        let mut wide_map = serde_json::Map::new();
+        for index in 0..1_000_usize {
+            wide_map.insert(format!("k{index:04}"), Value::from(index));
+        }
+        let wide_object = Value::Object(wide_map);
+        let mut obj_bytes = Vec::new();
+        let mut obj_max_stack = 0;
+        write_value_tracked(&wide_object, &mut obj_bytes, Some(&mut obj_max_stack)).unwrap();
+        assert_eq!(obj_max_stack, 1);
+        assert_eq!(
+            rfc8785_json_hash(&wide_object).unwrap(),
+            crate::canonical::hex_sha256(&obj_bytes)
+        );
     }
 
     #[test]

@@ -1682,3 +1682,120 @@ fn a_dropped_unknown_key_refresh_task_clears_its_in_flight_flag() {
     // The runtime ended with the refresh task still waiting on its fetch.
     assert!(!provider.key_refresh_in_flight.load(Ordering::Acquire));
 }
+
+#[test]
+fn jwks_key_rotation_advances_verification_generation() {
+    let fixture = JwksFixture::start(jwks("key-a"));
+    let clock = Arc::new(TestClock::at(2_000));
+    let provider = provider(&fixture, clock, LegacyScopeClaims::Reject);
+    // No key set is loaded yet, so there is no generation to verify against.
+    assert_eq!(provider.verification_generation(), None);
+    initialize(&provider).unwrap();
+    assert_eq!(provider.verification_generation(), Some(1));
+
+    // Refreshing an unchanged key set keeps the verification generation stable.
+    refresh(&provider).unwrap();
+    assert_eq!(provider.verification_generation(), Some(1));
+
+    let credential = token("key-a", claims(3_000));
+    assert!(provider.authenticate_bearer(&credential).is_ok());
+
+    // Rotating to a new key set advances verification_generation and revokes
+    // credentials signed by the removed key.
+    fixture.replace(jwks("key-b"));
+    refresh(&provider).unwrap();
+    assert_eq!(provider.verification_generation(), Some(2));
+    assert_eq!(
+        provider
+            .authenticate_bearer(&credential)
+            .unwrap_err()
+            .kind(),
+        AuthenticationErrorKind::InvalidCredential
+    );
+}
+
+#[test]
+fn jwks_stale_cache_signals_verification_recheck() {
+    let fixture = JwksFixture::start(jwks("key-a"));
+    let clock = Arc::new(TestClock::at(2_000));
+    let provider = provider(&fixture, clock.clone(), LegacyScopeClaims::Reject);
+    initialize(&provider).unwrap();
+    assert_eq!(provider.verification_generation(), Some(1));
+
+    let credential = token("key-a", claims(3_000));
+    assert!(provider.authenticate_bearer(&credential).is_ok());
+
+    // Reaching cache_ttl without a successful refresh makes the key set
+    // stale: verification_generation signals a re-check and authentication fails
+    // closed as unavailable until a refresh succeeds.
+    clock.set(2_009);
+    assert_eq!(provider.verification_generation(), Some(1));
+    clock.set(2_010);
+    assert_eq!(provider.verification_generation(), None);
+    assert_eq!(
+        provider
+            .authenticate_bearer(&credential)
+            .unwrap_err()
+            .kind(),
+        AuthenticationErrorKind::Unavailable
+    );
+
+    // A successful refresh with the same key set restores the generation.
+    refresh(&provider).unwrap();
+    assert_eq!(provider.verification_generation(), Some(1));
+    assert!(provider.authenticate_bearer(&credential).is_ok());
+}
+
+#[test]
+fn jwks_authentication_reports_the_generation_whose_key_verified_it() {
+    let fixture = JwksFixture::start(jwks("key-a"));
+    let clock = Arc::new(TestClock::at(2_000));
+    let provider = provider(&fixture, clock.clone(), LegacyScopeClaims::Reject);
+    let first = token("key-a", claims(3_000));
+    // Nothing is loaded yet, so nothing can be verified or recorded.
+    assert_eq!(
+        provider
+            .authenticate_bearer_with_generation(&first)
+            .unwrap_err()
+            .kind(),
+        AuthenticationErrorKind::Unavailable
+    );
+    initialize(&provider).unwrap();
+    assert_eq!(
+        provider
+            .authenticate_bearer_with_generation(&first)
+            .unwrap()
+            .1,
+        Some(1)
+    );
+
+    // A credential verified by the rotated key set reports its generation.
+    fixture.replace(jwks("key-b"));
+    refresh(&provider).unwrap();
+    let second = token("key-b", claims(3_000));
+    assert_eq!(
+        provider
+            .authenticate_bearer_with_generation(&second)
+            .unwrap()
+            .1,
+        Some(2)
+    );
+
+    // A stale key set verifies nothing; a same-key refresh restores it.
+    clock.set(2_010);
+    assert_eq!(
+        provider
+            .authenticate_bearer_with_generation(&second)
+            .unwrap_err()
+            .kind(),
+        AuthenticationErrorKind::Unavailable
+    );
+    refresh(&provider).unwrap();
+    assert_eq!(
+        provider
+            .authenticate_bearer_with_generation(&second)
+            .unwrap()
+            .1,
+        Some(2)
+    );
+}

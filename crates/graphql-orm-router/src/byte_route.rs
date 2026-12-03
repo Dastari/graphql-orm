@@ -32,11 +32,13 @@ const RESERVED_ROUTER_SEGMENT: &str = "_graphql-orm-router";
 /// Request headers that are never configurable for forwarding. Credentials
 /// have their own verified path, range headers follow `allow_range`, and the
 /// rest are transport-owned or commonly trusted as caller identity.
-const DENIED_REQUEST_HEADERS: &[&str] = &[
+pub(crate) const DENIED_REQUEST_HEADERS: &[&str] = &[
     "authorization",
     "proxy-authorization",
+    "proxy-authenticate",
     "cookie",
     "set-cookie",
+    "set-cookie2",
     "range",
     "if-range",
     "host",
@@ -76,7 +78,7 @@ const DENIED_REQUEST_HEADERS: &[&str] = &[
 ];
 
 /// Request header prefixes that are never configurable for forwarding.
-const DENIED_REQUEST_HEADER_PREFIXES: &[&str] = &[
+pub(crate) const DENIED_REQUEST_HEADER_PREFIXES: &[&str] = &[
     "x-forwarded-",
     "x-original-",
     "x-auth",
@@ -99,6 +101,8 @@ const DENIED_RESPONSE_HEADERS: &[&str] = &[
     "content-range",
     "accept-ranges",
     "x-content-type-options",
+    "content-security-policy",
+    "content-security-policy-report-only",
     "connection",
     "keep-alive",
     "proxy-connection",
@@ -960,6 +964,8 @@ mod tests {
             "location",
             "refresh",
             "link",
+            "content-security-policy",
+            "Content-Security-Policy-Report-Only",
             "x_checksum",
         ] {
             assert!(
