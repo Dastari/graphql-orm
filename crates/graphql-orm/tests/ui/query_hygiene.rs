@@ -2,9 +2,9 @@ mod model {
     use graphql_orm::prelude::*;
     include!("../../../graphql-orm-macros/tests/ui/query_hygiene_entity.inc");
 
-    // Exercise the actual generated query surface in a hostile namespace. The
+    // Exercise the generated resolvers and create adapter in a hostile namespace. The
     // model supplies the shared entity and repository machinery.
-    #[allow(dead_code, unused_imports)]
+    #[allow(dead_code, non_upper_case_globals, unused_imports)]
     mod shadowed {
         use super::*;
 
@@ -21,6 +21,7 @@ mod model {
         struct Sync;
         struct Into;
         struct IntoIterator;
+        const _create_state: () = ();
         mod std {}
         mod serde {}
 

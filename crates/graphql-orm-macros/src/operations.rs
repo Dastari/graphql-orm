@@ -6782,20 +6782,27 @@ fn generate_graphql_operations_unfiltered(
     };
     let (create_hook_input_key_id, create_hook_row_key_id) = if has_composite_primary_key {
         let input_id = quote! {
-            let values = #struct_name::__gom_key_values(created_pk);
-            let id = ::graphql_orm::graphql::orm::composite_key_id(&values);
-            (id, values)
+            let __gom_key_values = #struct_name::__gom_key_values(created_pk);
+            let __gom_hook_id = ::graphql_orm::graphql::orm::composite_key_id(&__gom_key_values);
+            (__gom_hook_id, __gom_key_values)
         };
         let row_id = quote! {
-            let key = #propagation_entity_key;
-            let values = #struct_name::__gom_key_values(&key);
-            let id = ::graphql_orm::graphql::orm::composite_key_id(&values);
-            (id, (values, key))
+            let __gom_row_key = #propagation_entity_key;
+            let __gom_key_values = #struct_name::__gom_key_values(&__gom_row_key);
+            let __gom_hook_id = ::graphql_orm::graphql::orm::composite_key_id(&__gom_key_values);
+            (__gom_hook_id, (__gom_key_values, __gom_row_key))
         };
         (input_id, row_id)
     } else {
+        // Match method lookup on the inline resolver's key place. Calling
+        // to_string on &Key can select Display over an inherent Key method.
+        let input_id = if pk_is_bytes {
+            quote! { ::graphql_orm::graphql::orm::binary_key_id(created_pk) }
+        } else {
+            quote! { (*created_pk).to_string() }
+        };
         (
-            quote! { (#created_key_id, ()) },
+            quote! { (#input_id, ()) },
             quote! { (#create_graphql_entity_id, ()) },
         )
     };

@@ -284,7 +284,7 @@ pub(in crate::operations) fn create(
         let adapter_name = quote::format_ident!("__Gom{}CreateAdapter", struct_name);
         let body = quote! {
             // Bind the state first so the row drops before it.
-            let (_create_state, entity, db) = ::graphql_orm::graphql::orm::__run_generated_create::<#adapter_name, #backend_marker>(
+            let (__gom_create_state, entity, db) = ::graphql_orm::graphql::orm::__run_generated_create::<#adapter_name, #backend_marker>(
                 ctx,
                 #create_scope_arguments,
                 || ::std::convert::Into::into(input),
@@ -336,18 +336,18 @@ pub(in crate::operations) fn create(
                 }
 
                 async fn __gom_read_created_row<'a>(
-                    tx: &'a mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
-                    key: &'a Self::Key,
+                    __gom_tx: &'a mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
+                    __gom_key: &'a Self::Key,
                 ) -> ::graphql_orm::Result<::std::option::Option<Self::Row>> {
-                    #struct_name::__gom_fetch_created_by_id_on(tx, key).await
+                    #struct_name::__gom_fetch_created_by_id_on(__gom_tx, __gom_key).await
                 }
 
                 async fn __gom_queue_create_event<'a>(
                     entity: &'a Self::Row,
-                    tx: &'a mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
+                    __gom_tx: &'a mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
                 ) -> ::graphql_orm::Result<()> {
                     #struct_name::__gom_queue_changed_event(
-                        tx,
+                        __gom_tx,
                         ::graphql_orm::graphql::orm::ChangeAction::Created,
                         #create_graphql_event_entity,
                     ).await
