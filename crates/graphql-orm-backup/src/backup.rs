@@ -1300,7 +1300,7 @@ async fn write_object_entry(
     ))
 }
 
-async fn hash_object_source(
+pub(crate) async fn hash_object_source(
     source: StorageByteStream,
     limit: BackupByteLimit,
     storage_key: &str,

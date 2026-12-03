@@ -25,12 +25,14 @@ succeeding without raising `buffered_bytes`:
    exceeds the limit before reading. Raise `BackupCapacityLimits::buffered_bytes`
    on the repository handle if legitimate compressed table or change payloads
    exceed 64 MiB.
-2. **Per-chunk backup source hashing and bounded live-store conflict checks
-   (No action).** Deduplicated backup object source hashing now stops
-   immediately when `BackupCapacityLimits::object_bytes` is crossed, and
-   `BlobStoreRestoreObjectSink` rejects existing live-store blobs whose
-   metadata size differs or whose stream exceeds the object's verified size
-   without draining the remainder.
+2. **Per-chunk backup source hashing, ORM metadata backfill limits, and bounded
+   live-store conflict checks (No action).** Deduplicated backup object source
+   hashing and `OrmBackupObjectIndex` live metadata backfill (configured via
+   `with_object_byte_limit` or `with_capacity_limits`) now stop immediately when
+   `BackupCapacityLimits::object_bytes` is crossed, and
+   `BlobStoreRestoreObjectSink` rejects existing live-store blobs whose metadata
+   size differs or whose stream exceeds the object's verified size without
+   draining the remainder.
 3. **ORM object-index error messages (No action).** Unexpected column types in
    `OrmBackupObjectIndex` now report only the `BackupValue` variant type name
    rather than formatting raw column values.

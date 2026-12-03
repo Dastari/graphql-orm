@@ -244,7 +244,7 @@ async fn tampered_part_receipt_cannot_read_outside_upload_directory_on_complete(
     ] {
         let handle = store
             .start_multipart(
-                &format!("exfil/{label}.bin"),
+                &format!("uploads/{label}.bin"),
                 MultipartStartOptions::default(),
             )
             .await
@@ -275,20 +275,20 @@ async fn tampered_part_receipt_cannot_read_outside_upload_directory_on_complete(
         )
         .expect("write tampered receipt");
 
-        let forged = graphql_orm_storage::PartReceipt {
+        let mismatched = graphql_orm_storage::PartReceipt {
             part_number: 1,
             size_bytes: secret_bytes.len() as u64,
             sha256: secret_sha.clone(),
             provider_tag: secret_sha,
         };
-        let completed = store.complete_multipart(&handle, &[forged]).await;
+        let completed = store.complete_multipart(&handle, &[mismatched]).await;
         assert!(
             completed.is_err(),
             "{label}: tampered data_file must be refused on complete_multipart"
         );
         assert!(
             !store
-                .blob_exists(&format!("exfil/{label}.bin"))
+                .blob_exists(&format!("uploads/{label}.bin"))
                 .await
                 .expect("exists"),
             "{label}: outside file must never be published as a blob"
@@ -299,28 +299,31 @@ async fn tampered_part_receipt_cannot_read_outside_upload_directory_on_complete(
 #[tokio::test]
 async fn tampered_part_receipt_cannot_unlink_outside_upload_directory_on_replace() {
     let outside = TempDir::new().expect("outside dir");
-    let victim_abs = outside.path().join("victim-abs.txt");
-    let victim_rel = outside.path().join("victim-rel.txt");
-    std::fs::write(&victim_abs, b"keep-me-abs").expect("write victim abs");
-    std::fs::write(&victim_rel, b"keep-me-rel").expect("write victim rel");
+    let outside_abs = outside.path().join("outside-abs.txt");
+    let outside_rel = outside.path().join("outside-rel.txt");
+    std::fs::write(&outside_abs, b"keep-me-abs").expect("write outside abs");
+    std::fs::write(&outside_rel, b"keep-me-rel").expect("write outside rel");
 
     let temp = TempDir::new().expect("store root");
     let store = backend(temp.path());
 
-    for (label, victim_path, tampered_data_file) in [
+    for (label, outside_path, tampered_data_file) in [
         (
             "absolute",
-            &victim_abs,
-            victim_abs.to_str().expect("utf-8 victim path").to_string(),
+            &outside_abs,
+            outside_abs
+                .to_str()
+                .expect("utf-8 outside path")
+                .to_string(),
         ),
         (
             "relative",
-            &victim_rel,
+            &outside_rel,
             format!(
                 "../../../../../../../{}",
-                victim_rel
+                outside_rel
                     .to_str()
-                    .expect("utf-8 victim path")
+                    .expect("utf-8 outside path")
                     .trim_start_matches('/')
             ),
         ),
@@ -361,7 +364,7 @@ async fn tampered_part_receipt_cannot_unlink_outside_upload_directory_on_replace
         // Replacing part 1 must never unlink the file referenced by the tampered receipt.
         let _ = store.upload_part(&handle, 1, part(2, 16).1).await;
         assert!(
-            victim_path.exists(),
+            outside_path.exists(),
             "{label}: replacing a part must not unlink outside file"
         );
     }
@@ -438,7 +441,7 @@ async fn abort_multipart_with_wrong_key_leaves_upload_intact() {
         .expect("upload part");
 
     let wrong_key_handle = MultipartUploadHandle {
-        key: "attacker/other.bin".to_string(),
+        key: "other/file.bin".to_string(),
         ..owner_handle.clone()
     };
     store

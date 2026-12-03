@@ -21,8 +21,10 @@ supersedes: []
     `BackupByteLimit::Unbounded`, and check declared stream size hints before
     reading.
   - Enforce `BackupCapacityLimits::object_bytes` per chunk (and on declared
-    size hints) while hashing deduplicated object sources during backup,
-    stopping immediately when exceeded rather than draining to EOF.
+    size hints) while hashing deduplicated object sources during backup and
+    during live metadata backfill in `OrmBackupObjectIndex` (configurable via
+    `with_object_byte_limit` or `with_capacity_limits`), stopping immediately
+    when exceeded rather than draining to EOF.
   - Bound `BlobStoreRestoreObjectSink` reads of existing live-store blobs and
     verified backup streams to the object's expected size, refusing metadata
     size mismatches before reading the body.

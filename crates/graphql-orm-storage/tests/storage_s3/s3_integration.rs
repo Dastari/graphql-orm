@@ -75,6 +75,20 @@ async fn s3_blob_store_round_trip_when_env_is_configured() {
         .expect("delete copied object");
 }
 
+fn backend_for_env_config(config: S3StorageConfig) -> S3StorageBackend {
+    let allow_http = config
+        .endpoint_url
+        .trim()
+        .get(..7)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("http://"));
+    let backend = S3StorageBackend::new(config);
+    if allow_http {
+        backend.with_allow_insecure_http(true)
+    } else {
+        backend
+    }
+}
+
 fn backend_from_env() -> Option<S3StorageBackend> {
     let endpoint_url = std::env::var("S3_TEST_ENDPOINT").ok()?;
     let bucket = std::env::var("S3_TEST_BUCKET").ok()?;
@@ -87,7 +101,7 @@ fn backend_from_env() -> Option<S3StorageBackend> {
         .map(|value| value != "false")
         .unwrap_or(true);
 
-    Some(S3StorageBackend::new(S3StorageConfig {
+    Some(backend_for_env_config(S3StorageConfig {
         endpoint_url,
         region,
         bucket,
@@ -1277,5 +1291,78 @@ async fn s3_refuses_plaintext_http_without_explicit_opt_in() {
         connections.load(Ordering::SeqCst),
         0,
         "plaintext http:// refusal must happen before any network connection"
+    );
+}
+
+#[tokio::test]
+async fn env_test_helper_opts_into_plaintext_http_for_http_endpoints() {
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+        },
+        time::{Duration, Instant},
+    };
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("owned loopback listener");
+    listener.set_nonblocking(true).expect("nonblocking");
+    let endpoint = format!("http://{}", listener.local_addr().expect("address"));
+    let connections = Arc::new(AtomicUsize::new(0));
+    let done = Arc::new(AtomicBool::new(false));
+    let server_connections = Arc::clone(&connections);
+    let server_done = Arc::clone(&done);
+    let server = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !server_done.load(Ordering::SeqCst) && Instant::now() < deadline {
+            let (mut stream, _) = match listener.accept() {
+                Ok(connection) => connection,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(2));
+                    continue;
+                }
+                Err(error) => panic!("accept: {error}"),
+            };
+            server_connections.fetch_add(1, Ordering::SeqCst);
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let mut request = Vec::new();
+            let mut byte = [0];
+            while !request.ends_with(b"\r\n\r\n") && request.len() < 16_384 {
+                if stream.read_exact(&mut byte).is_err() {
+                    break;
+                }
+                request.push(byte[0]);
+            }
+            let _ = stream.write_all(
+                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+            let _ = stream.flush();
+            break;
+        }
+    });
+
+    let backend = backend_for_env_config(S3StorageConfig {
+        endpoint_url: endpoint,
+        region: "us-east-1".to_string(),
+        bucket: "test-bucket".to_string(),
+        key_prefix: None,
+        access_key_id: "fixture-key".to_string(),
+        secret_access_key: "fixture-secret".to_string(),
+        path_style: true,
+    });
+
+    let exists = backend
+        .blob_exists("objects/probe.txt")
+        .await
+        .expect("http:// env test helper must opt into plaintext HTTP");
+    assert!(!exists);
+
+    done.store(true, Ordering::SeqCst);
+    server.join().expect("server thread");
+    assert_eq!(
+        connections.load(Ordering::SeqCst),
+        1,
+        "http:// env test helper must reach the configured local endpoint"
     );
 }
