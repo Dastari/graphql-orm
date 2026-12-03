@@ -73,7 +73,10 @@ Changes merged to main after the latest workspace release.
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.261.0; `graphql-orm-macros` 0.261.0; `graphql-orm-operation-catalog` 0.19.0; `graphql-orm-storage` 0.21.0; `graphql-orm-backup` 0.34.0; `graphql-orm-ai-tool-profiles` 0.33.0; `graphql-orm-ai` 0.179.0; `graphql-orm-router-protocol` 0.4.0; `graphql-orm-router` 0.23.0.
 
 - **Action needed** — Storage 0.22.0 hardens local multipart receipts, upload locks, `abort_multipart` key binding, and `sweep_temp_files` root opens; makes normal SMB `BlobStore` operations refuse reparse points and skip them in listings; percent-encodes S3 `copy_blob` `x-amz-copy-source` segments, configures default S3 timeouts, zeroizes the backend's retained secret key on drop, and refuses plaintext `http://` S3 endpoints without explicit `S3StorageBackend::with_allow_insecure_http(true)` opt-in. [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0210-to-0220-local-multipart-smb-reparse-point-and-s3-hardening)
-- **Action needed** — Backup 0.35.0 bounds table and change-log payload verification with `BackupCapacityLimits::buffered_bytes`, enforces per-chunk object-size limits when hashing deduplicated backup sources, bounds existing live-store reads in `BlobStoreRestoreObjectSink`, and reports only `BackupValue` variant type names in ORM object-index errors. [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0340-to-0350-bounded-verification-and-restore-reads)
+- **Action needed** — Backup 0.35.0 bounds table and change-log payload verification with `BackupCapacityLimits::buffered_bytes`, enforces per-chunk object-size limits when hashing deduplicated backup sources and ORM metadata backfills, bounds existing live-store reads in `BlobStoreRestoreObjectSink`, and reports only `BackupValue` variant type names in ORM object-index errors. [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0340-to-0350-bounded-verification-and-restore-reads)
+- **No action** — ORM/macros 0.262.0 fixes runtime schema conversion for
+  portable SQL Server entities.
+  [Migration](../../MIGRATION.md#02620-sql-server-runtime-schema-conversion)
 
 ### workspace-2026.12.03.1
 

@@ -16,8 +16,20 @@ backends are alternative configurations, so never use workspace
 
 Full release validation follows the stable compiler used by CI (Rust 1.97.1
 at the current release preparation). Compile-failure snapshots track that
-compiler's diagnostics. Rust 1.97.1 is the workspace minimum; the MSRV lane checks all workspace
-packages and explicit backend/provider graphs with 1.97.1.
+compiler's diagnostics. Rust 1.97.1 is the workspace minimum. `main` pushes and
+release validation always run the full `scripts/check-msrv.sh` matrix across
+all workspace packages and explicit backend/provider graphs. On PRs,
+`router-msrv` runs `scripts/check-msrv.py` first, so drift in the root
+`rust-toolchain.toml` channel fails before lane selection. `router-msrv` then
+runs the full `scripts/check-msrv.sh` matrix whenever a PR touches a guarded
+path (`.github/**`, `scripts/**`, or any `.cargo/` directory or
+`rust-toolchain*` file at any depth), has an indeterminate diff, or has a
+differing or unresolved toolchain pin in `ci.yml`. On equal-pin PRs that do not
+touch guarded paths, the short lane trusts the reviewed configuration already
+on `main` (pin resolution reflects `main`'s reviewed workflow rather than
+proving the effective compiler) and checks the default workspace graph
+(`--workspace --all-targets`), while the explicit alternate backend, provider,
+storage, backup, and router `auth-agql` graphs run in the other CI jobs.
 
 The UI snapshot lane requires `rust-src` so standard-library panic excerpts
 match across local and CI runs. The repository toolchain and ORM CI jobs install
@@ -167,8 +179,9 @@ The matrix also compiles and runs warnings-denied library Clippy with
 current-authority integration, not a claim of runtime parity for SQLite-only
 tests.
 
-Both jobs use one Cargo build worker and one test thread; the portable matrix
-admits one backend at a time and each job has a finite timeout. The shared
+Both jobs use one Cargo build worker and one test thread; CI runs the portable
+matrix concurrently across up to three backends while release validation admits
+one backend at a time, and each job has a finite timeout. The shared
 `scripts/run-security-test-targets.sh` executes each selected target separately
 and requires a nonzero passing-test count in its output, so a feature-gated
 zero-test binary cannot satisfy the security gate. Ordinary ignored benchmarks
