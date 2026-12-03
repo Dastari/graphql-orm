@@ -414,6 +414,30 @@ impl AiProvider for AnthropicProvider {
         }
     }
 
+    async fn prepare_dispatch(
+        &self,
+        request: &ModelRequest,
+        context: &ProviderRequestContext,
+    ) -> Result<(), ProviderError> {
+        context.validate_request(&ProviderKind::Anthropic, request)?;
+        if let Some(destination) = &self.bound_destination
+            && !context.permits_destination(&ProviderKind::Anthropic, request, destination)
+        {
+            return Err(ProviderError::EgressDenied);
+        }
+        if request.reasoning_summary.maximum_bytes().is_some() {
+            return Err(ProviderError::Unsupported);
+        }
+        self.dispatch_body(request, &crate::ModelDispatchReferences::withheld())?;
+        let secret = self
+            .secrets
+            .resolve(&self.config.credential)
+            .await
+            .map_err(|_| ProviderError::CredentialUnavailable)?;
+        super::http::sensitive_header_secret(&secret)?;
+        Ok(())
+    }
+
     async fn stream(
         &self,
         dispatch: crate::ModelDispatchRequest,
@@ -2154,6 +2178,40 @@ mod tests {
             assert!(
                 matches!(result, Err(ProviderError::InvalidConfiguration(_))),
                 "empty or whitespace secret {bad_secret:?} must be refused"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn prepare_dispatch_refuses_empty_and_whitespace_secrets() {
+        let request = initial_request();
+        let reference =
+            SecretRef::parse("anthropic/prepare-empty-test").expect("reference should parse");
+        let endpoint = "http://127.0.0.1:1/v1/messages";
+        for bad_secret in ["", "   ", "\t  ", "bad\r\nkey"] {
+            let provider = AnthropicProvider::with_endpoint(
+                AnthropicProviderConfig::new(reference.clone()),
+                Arc::new(LoopbackPolicy(endpoint.to_owned())),
+                Arc::new(TestSecrets(reference.clone(), bad_secret.to_owned())),
+                endpoint,
+            )
+            .expect("provider should build");
+            let ctx = context(&request, endpoint);
+            assert!(
+                matches!(
+                    provider.prepare_dispatch(&request, &ctx).await,
+                    Err(ProviderError::InvalidConfiguration(_))
+                ),
+                "prepare_dispatch must refuse invalid secret {bad_secret:?}"
+            );
+            assert!(
+                matches!(
+                    provider.dispatch(request.clone().into(), ctx).await,
+                    crate::AiProviderDispatchOutcome::RejectedBeforeDispatch(
+                        ProviderError::InvalidConfiguration(_)
+                    )
+                ),
+                "dispatch must report RejectedBeforeDispatch for invalid secret {bad_secret:?}"
             );
         }
     }

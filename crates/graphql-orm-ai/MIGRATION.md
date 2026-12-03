@@ -14,8 +14,9 @@ supersedes: []
 
 **Action needed** if a host supplies altered `AiDisclosureSchema` instances,
 resolves empty or whitespace-only provider credentials, dispatches resolved
-entity references over HTTP after more than 60 seconds, or passes control
-characters in `AiLocalHarnessRegistration` fixed arguments.
+entity references over HTTP after more than 60 seconds, or passes control or
+Unicode format characters in `AiLocalHarnessRegistration` paths, fixed
+arguments, or executable versions.
 
 - **Disclosure schema validation:** `AiToolCatalog` registration and execution
   now call `AiDisclosureSchema::validate()` (recomputing the canonical SHA-256
@@ -26,7 +27,8 @@ characters in `AiLocalHarnessRegistration` fixed arguments.
   so debug/tracing formatters redact them. Anthropic, OpenAI, xAI,
   OpenAI-compatible, and Chat Completions adapters now reject empty or
   whitespace-only resolved secrets (and invalid header bytes) with
-  `ProviderError::InvalidConfiguration` before HTTP dispatch.
+  `ProviderError::InvalidConfiguration` before HTTP dispatch (including in
+  `prepare_dispatch`).
 - **HTTP entity-reference freshness:** OpenAI (streaming and background),
   xAI, OpenAI-compatible, Anthropic, Chat Completions, and Ollama adapters now
   enforce `ModelDispatchReferences::write_deadline` before encoding and again
@@ -35,9 +37,11 @@ characters in `AiLocalHarnessRegistration` fixed arguments.
   resolutions degrade to unavailable markers, matching the local-process
   adapters. Call `with_entity_reference_delivery_age(duration)` on an HTTP
   adapter to tighten the bound.
-- **Local harness fixed arguments:** `AiLocalHarnessRegistration::new` now
-  rejects any ASCII or Unicode control character (including `\r` and `\n`) in
-  fixed arguments and `executable_version` with
+- **Local harness registration fields:** `AiLocalHarnessRegistration::new` now
+  rejects any ASCII or Unicode control character (including `\r` and `\n`) and
+  any Unicode format character (General Category `Cf`, including bidirectional
+  controls and zero-width format characters) in `executable`,
+  `working_directory`, fixed arguments, and `executable_version` with
   `ProviderError::InvalidConfiguration`.
 
 No schema or data migration is needed.

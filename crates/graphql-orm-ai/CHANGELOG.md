@@ -26,8 +26,10 @@ supersedes: []
   stale resolutions to unavailable markers immediately before dispatch, and add
   `with_entity_reference_delivery_age` to tighten the bound per adapter.
 - **Hardening:** reject ASCII and Unicode control characters (including CR and
-  LF) in `AiLocalHarnessRegistration` fixed arguments and executable versions
-  at configuration time.
+  LF) and Unicode format characters (General Category `Cf`, including
+  bidirectional controls and zero-width format characters) in
+  `AiLocalHarnessRegistration` executable paths, working directories, fixed
+  arguments, and executable versions at configuration time.
   [Migration](MIGRATION.md#01800-to-01810-disclosure-provider-and-harness-hardening)
 
 ## Unreleased - 0.179.0
