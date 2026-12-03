@@ -1000,6 +1000,11 @@ mod tests {
         duplicate_child.fields = Box::new([]);
         let target_name = duplicate_child.entity_name.clone();
         semantic.entities.insert(0, duplicate_child);
-        assert!(semantic_entity(&semantic, &target_name).unwrap().fields.is_empty());
+        assert!(
+            semantic_entity(&semantic, &target_name)
+                .unwrap()
+                .fields
+                .is_empty()
+        );
     }
 }

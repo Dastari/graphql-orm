@@ -2717,7 +2717,12 @@ mod tests {
     fn lookups_preserve_first_match_on_reversed_and_duplicate_vectors() {
         let mut resolvers = composed();
         assert!(resolvers.relations.len() >= 2);
-        assert!(resolvers.entities.len() >= 2);
+        assert!(!resolvers.entities.is_empty());
+        if resolvers.entities.len() < 2 {
+            let mut extra = resolvers.entities[0].clone();
+            extra.type_name = "ZetaEntity".to_owned();
+            resolvers.entities.push(extra);
+        }
         let original_relations = resolvers.relations.clone();
         let original_entities = resolvers.entities.clone();
 
@@ -2746,6 +2751,15 @@ mod tests {
                 .unwrap()
                 .target,
             original_relations[0].target
+        );
+
+        let mut duplicate_entity = original_entities[0].clone();
+        duplicate_entity.authorization = GraphqlResolverAuthorization::SubgraphOnly;
+        let first_entity = original_entities[0].clone();
+        resolvers.entities = vec![first_entity.clone(), duplicate_entity];
+        assert_eq!(
+            resolvers.entity(&first_entity.type_name),
+            Some(&first_entity)
         );
     }
 
