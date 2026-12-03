@@ -31,6 +31,15 @@ pub const AI_GRAPHQL_TOOL_MANIFEST_VERSION: u16 = 2;
 /// GraphQL tool manifest.
 pub const AI_GRAPHQL_TOOL_MANIFEST_EXTENSION_NAME: &str = "graphql-orm-ai.tool-manifest";
 
+/// Maximum syntactic delimiter nesting depth (`[`, `{`, `(` outside strings,
+/// block strings, and comments) permitted in a GraphQL tool document before
+/// parsing.
+///
+/// This iterative pre-parse bound prevents stack overflow inside the recursive
+/// GraphQL parser on deeply nested inline list, object, or argument structures
+/// while comfortably exceeding realistic reviewed tool documents.
+pub const AI_GRAPHQL_TOOL_DOCUMENT_MAXIMUM_NESTING_DEPTH: usize = 128;
+
 const MAXIMUM_DESCRIPTION_BYTES: usize = 512;
 const MAXIMUM_PROJECTION_DEPTH: usize = 8;
 const MAXIMUM_PROFILE_INPUTS: usize = 64;
@@ -1140,6 +1149,7 @@ impl AiGraphqlToolManifestBuilder {
             arguments,
             rendered_projection,
         );
+        validate_graphql_document_nesting_depth(&document)?;
         async_graphql::parser::parse_query(&document)
             .map_err(|_| configuration_error("compiled GraphQL document is invalid"))?;
 
@@ -1238,6 +1248,78 @@ struct SchemaInput {
 
 /// The schema directive marking a transient argument or input field.
 pub(crate) const TRANSIENT_INPUT_DIRECTIVE: &str = "transientInput";
+
+/// Performs a cheap iterative pre-parse scan of syntactic delimiter nesting
+/// depth (`[`, `{`, `(` outside strings, block strings, and comments).
+///
+/// Rejecting documents deeper than
+/// [`AI_GRAPHQL_TOOL_DOCUMENT_MAXIMUM_NESTING_DEPTH`] before invoking the
+/// recursive GraphQL parser prevents stack overflow on deeply nested inline
+/// list, object, or argument structures. This checks syntax nesting only and
+/// grants no execution authority.
+///
+/// # Errors
+///
+/// Returns [`AiError::InvalidConfiguration`] when the document exceeds
+/// [`AI_GRAPHQL_TOOL_DOCUMENT_MAXIMUM_NESTING_DEPTH`].
+pub fn validate_graphql_document_nesting_depth(document: &str) -> Result<(), AiError> {
+    let bytes = document.as_bytes();
+    let len = bytes.len();
+    let mut index = 0;
+    let mut depth = 0_usize;
+    while index < len {
+        match bytes[index] {
+            b'#' => {
+                index += 1;
+                while index < len && bytes[index] != b'\n' && bytes[index] != b'\r' {
+                    index += 1;
+                }
+            }
+            b'"' if bytes[index..].starts_with(b"\"\"\"") => {
+                index += 3;
+                while index < len {
+                    if bytes[index..].starts_with(b"\\\"\"\"") {
+                        index += 4;
+                    } else if bytes[index..].starts_with(b"\"\"\"") {
+                        index += 3;
+                        break;
+                    } else {
+                        index += 1;
+                    }
+                }
+            }
+            b'"' => {
+                index += 1;
+                while index < len {
+                    match bytes[index] {
+                        b'\\' => index = (index + 2).min(len),
+                        b'"' => {
+                            index += 1;
+                            break;
+                        }
+                        b'\n' | b'\r' => break,
+                        _ => index += 1,
+                    }
+                }
+            }
+            b'[' | b'{' | b'(' => {
+                depth += 1;
+                if depth > AI_GRAPHQL_TOOL_DOCUMENT_MAXIMUM_NESTING_DEPTH {
+                    return Err(configuration_error(
+                        "GraphQL tool document exceeds maximum nesting depth",
+                    ));
+                }
+                index += 1;
+            }
+            b']' | b'}' | b')' => {
+                depth = depth.saturating_sub(1);
+                index += 1;
+            }
+            _ => index += 1,
+        }
+    }
+    Ok(())
+}
 
 impl FinishedSchema {
     fn parse(sdl: &str) -> Result<Self, AiError> {
@@ -1410,41 +1492,83 @@ impl FinishedSchema {
         value: &GraphqlValue,
         variables: &BTreeMap<&str, String>,
     ) -> Result<(), AiError> {
-        let mut pending = vec![(ty, value)];
-        while let Some((ty, value)) = pending.pop() {
-            if let GraphqlValue::Variable(name) = value {
-                let variable_type = variables.get(name.as_str()).ok_or_else(|| {
-                    configuration_error("GraphQL tool document uses an undefined variable")
-                })?;
-                self.check_variable_type(variable_type)?;
-                self.check_variable_type(ty)?;
-                continue;
-            }
-            if let Some(item_type) = list_item_type(ty) {
-                // GraphQL also accepts a single value in a list position.
-                match value {
-                    GraphqlValue::List(values) => {
-                        pending.extend(values.iter().rev().map(|value| (item_type, value)));
+        enum PendingInput<'a> {
+            Value {
+                ty: &'a str,
+                value: &'a GraphqlValue,
+            },
+            ObjectMember {
+                parent: &'a str,
+                fields: &'a BTreeMap<String, SchemaInput>,
+                member: &'a str,
+                value: &'a GraphqlValue,
+            },
+        }
+
+        let mut pending = vec![PendingInput::Value { ty, value }];
+        while let Some(item) = pending.pop() {
+            match item {
+                PendingInput::Value { ty, value } => {
+                    if let GraphqlValue::Variable(name) = value {
+                        let variable_type = variables.get(name.as_str()).ok_or_else(|| {
+                            configuration_error("GraphQL tool document uses an undefined variable")
+                        })?;
+                        self.check_variable_type(variable_type)?;
+                        self.check_variable_type(ty)?;
+                        continue;
                     }
-                    value => pending.push((item_type, value)),
+                    if let Some(item_type) = list_item_type(ty) {
+                        // GraphQL also accepts a single value in a list position.
+                        match value {
+                            GraphqlValue::List(values) => {
+                                pending.extend(values.iter().rev().map(|value| {
+                                    PendingInput::Value {
+                                        ty: item_type,
+                                        value,
+                                    }
+                                }));
+                            }
+                            value => pending.push(PendingInput::Value {
+                                ty: item_type,
+                                value,
+                            }),
+                        }
+                        continue;
+                    }
+                    let name = innermost_type(ty);
+                    if let (Some(SchemaType::InputObject(fields)), GraphqlValue::Object(values)) =
+                        (self.types.get(name), value)
+                    {
+                        // Push object members in reverse so each member is
+                        // validated and descended depth-first in document
+                        // order (first-error-wins).
+                        pending.extend(values.iter().rev().map(|(member, value)| {
+                            PendingInput::ObjectMember {
+                                parent: name,
+                                fields,
+                                member: member.as_str(),
+                                value,
+                            }
+                        }));
+                    }
                 }
-                continue;
-            }
-            let name = innermost_type(ty);
-            if let (Some(SchemaType::InputObject(fields)), GraphqlValue::Object(values)) =
-                (self.types.get(name), value)
-            {
-                let start = pending.len();
-                for (member, value) in values {
-                    let field = fields.get(member.as_str()).ok_or_else(|| {
+                PendingInput::ObjectMember {
+                    parent,
+                    fields,
+                    member,
+                    value,
+                } => {
+                    let field = fields.get(member).ok_or_else(|| {
                         configuration_error("GraphQL input field is missing from finished schema")
                     })?;
                     if field.transient {
-                        return Err(transient_input_error(name, member.as_str()));
+                        return Err(transient_input_error(parent, member));
                     }
-                    pending.push((&field.ty, value));
+                    pending.push(PendingInput::Value {
+                        ty: &field.ty,
+                        value,
+                    });
                 }
-                pending[start..].reverse();
             }
         }
         Ok(())
@@ -1524,6 +1648,7 @@ impl FinishedSchema {
     ) -> Result<(), AiError> {
         use async_graphql_parser::types::{OperationType, Selection};
 
+        validate_graphql_document_nesting_depth(document)?;
         let document = async_graphql_parser::parse_query(document)
             .map_err(|_| configuration_error("GraphQL tool document is invalid"))?;
         let fragments = allow_named_fragments.then_some(&document.fragments);
@@ -2736,5 +2861,133 @@ mod transient_admission_tests {
             )
             .contains("transient")
         );
+    }
+
+    #[test]
+    fn deep_inline_literals_return_clean_validation_error_without_overflowing() {
+        let schema = FinishedSchema::parse(
+            r#"
+            type Query {
+                record(ids: [ID!], filter: Filter, text: String): ID
+            }
+            input Filter {
+                next: Filter
+            }
+        "#,
+        )
+        .unwrap();
+
+        // Reviewer's parser probe shape: 1,000-deep inline list literal aborts
+        // with stack overflow inside async_graphql_parser::parse_query without
+        // the pre-parse nesting scan.
+        let deep_list = format!("{}\"a\"{}", "[".repeat(1_000), "]".repeat(1_000));
+        let list_doc = format!("{{ record(ids: {deep_list}) }}");
+        let list_err = schema
+            .check_document(AiToolOperationKind::Query, &list_doc, false)
+            .expect_err("deep inline list literal must be refused cleanly");
+        assert!(
+            matches!(list_err, AiError::InvalidConfiguration(ref msg) if msg.contains("nesting depth")),
+            "unexpected error: {list_err}"
+        );
+
+        let deep_object = format!("{}{{}}{}", "{ next: ".repeat(1_000), " }".repeat(1_000));
+        let object_doc = format!("{{ record(filter: {deep_object}) }}");
+        let object_err = schema
+            .check_document(AiToolOperationKind::Query, &object_doc, false)
+            .expect_err("deep inline input object must be refused cleanly");
+        assert!(
+            matches!(object_err, AiError::InvalidConfiguration(ref msg) if msg.contains("nesting depth")),
+            "unexpected error: {object_err}"
+        );
+
+        // Delimiters inside string literals, escaped quotes, block strings
+        // (including escaped triple-quotes), and comments must not count toward
+        // syntactic nesting depth.
+        let string_delims = "[".repeat(500);
+        let comment_delims = "{".repeat(500);
+        let safe_string_doc = format!(
+            "# {comment_delims}\n{{ record(text: \"{string_delims}\\\"{string_delims}\") }}"
+        );
+        schema
+            .check_document(AiToolOperationKind::Query, &safe_string_doc, false)
+            .expect("delimiters inside comments and strings must not count");
+
+        let safe_block_string_doc =
+            format!("{{ record(text: \"\"\"{string_delims}\\\"\"\"{string_delims}\"\"\") }}");
+        schema
+            .check_document(AiToolOperationKind::Query, &safe_block_string_doc, false)
+            .expect("delimiters inside block strings must not count");
+
+        // Exact nesting boundary: AI_GRAPHQL_TOOL_DOCUMENT_MAXIMUM_NESTING_DEPTH
+        // passes the pre-parse scan while +1 is refused.
+        let at_limit = format!(
+            "{}{}",
+            "[".repeat(AI_GRAPHQL_TOOL_DOCUMENT_MAXIMUM_NESTING_DEPTH),
+            "]".repeat(AI_GRAPHQL_TOOL_DOCUMENT_MAXIMUM_NESTING_DEPTH)
+        );
+        validate_graphql_document_nesting_depth(&at_limit)
+            .expect("nesting depth at the documented limit must pass");
+        let over_limit = format!(
+            "{}{}",
+            "[".repeat(AI_GRAPHQL_TOOL_DOCUMENT_MAXIMUM_NESTING_DEPTH + 1),
+            "]".repeat(AI_GRAPHQL_TOOL_DOCUMENT_MAXIMUM_NESTING_DEPTH + 1)
+        );
+        assert!(matches!(
+            validate_graphql_document_nesting_depth(&over_limit),
+            Err(AiError::InvalidConfiguration(ref msg)) if msg.contains("nesting depth")
+        ));
+
+        // Verify a full GraphQL document right at the nesting limit fits
+        // comfortably inside a 2 MiB debug thread stack when passed to the
+        // recursive parser.
+        // Outer `{ record(ids: ...) }` consumes 2 delimiters (`{` and `(`).
+        let list_depth = AI_GRAPHQL_TOOL_DOCUMENT_MAXIMUM_NESTING_DEPTH - 2;
+        let max_list = format!("{}\"a\"{}", "[".repeat(list_depth), "]".repeat(list_depth));
+        let max_doc = format!("{{ record(ids: {max_list}) }}");
+        std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(move || {
+                schema
+                    .check_document(AiToolOperationKind::Query, &max_doc, false)
+                    .expect(
+                        "document at the documented nesting limit must pass within 2 MiB stack",
+                    );
+            })
+            .expect("spawn 2 MiB stack thread")
+            .join()
+            .expect("2 MiB stack thread must not overflow");
+    }
+
+    #[test]
+    fn nested_input_error_precedes_later_sibling_error() {
+        let schema = FinishedSchema::parse(
+            r#"
+            directive @transientInput on INPUT_FIELD_DEFINITION
+            type Query { records(outer: OuterInput!): ID }
+            input OuterInput {
+                first: InnerInput
+                second: String @transientInput
+            }
+            input InnerInput {
+                secret: String @transientInput
+            }
+        "#,
+        )
+        .unwrap();
+
+        let doc = r#"{ records(outer: { first: { secret: "a" }, second: "b" }) }"#;
+        assert!(matches!(
+            schema.check_document(AiToolOperationKind::Query, doc, false),
+            Err(AiError::InvalidConfiguration(message))
+                if message == "GraphQL tool document maps a transient argument at InnerInput.secret"
+        ));
+
+        let doc_missing_sibling =
+            r#"{ records(outer: { first: { secret: "a" }, unknownSibling: "b" }) }"#;
+        assert!(matches!(
+            schema.check_document(AiToolOperationKind::Query, doc_missing_sibling, false),
+            Err(AiError::InvalidConfiguration(message))
+                if message == "GraphQL tool document maps a transient argument at InnerInput.secret"
+        ));
     }
 }
