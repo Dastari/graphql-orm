@@ -1,7 +1,7 @@
 ---
 title: ADR-0016 AI harness control plane and usage rollups
 kind: decision
-status: draft
+status: accepted
 owner: workspace-maintainers
 last_reviewed: 2026-12-03
 review_by: 2027-06-03
@@ -12,9 +12,9 @@ supersedes: []
 
 ## Context
 
-Hosts integrating `graphql-orm-ai` increasingly want to operate and observe
-multiple local AI coding harnesses (such as Codex, Claude Code, Antigravity,
-and Grok ACP) alongside API providers, including:
+Hosts integrating `graphql-orm-ai` want to operate and observe multiple local
+AI coding harnesses (such as Codex, Claude Code, Antigravity, and Grok ACP)
+alongside API providers, including:
 
 1. Listing supported harnesses installed or registered on the host;
 2. Listing each harness's models and supported thinking/reasoning/mode options;
@@ -82,15 +82,21 @@ no persistence or `AI_SCHEMA_MODULE_VERSION` changes:
 - **Maintenance (`AiHarnessMaintenanceService`):** Exposes
   `AiHarnessUpdateAdvisory` (`current_version`, `latest_version`,
   `update_available`, `install_origin`, `can_auto_update`,
-  `manual_command_display_only`, `checked_at`) and serialized `apply_update`
-  behind admin authorization and a single-flight lock.
+  `manual_command_display_only`, `checked_at`) and opt-in admin-authorized
+  `apply_update`. Self-update execution must invoke only fixed, reviewed argv
+  tables for a verified install origin (such as native updaters with strict
+  command-path checks, `npm`, or `mise`), serialize under a single-flight lock,
+  and re-verify the observed binary version/digest after completion. Wrapper
+  scripts and package-manager/container-immutable installations remain
+  `manual_command_display_only` and are never executed.
 - **Account & login flow (`AiHarnessAccountService`):** Exposes redacted
   `AiHarnessAccountStatusView` (`signed_in`, `account_label`, `plan_tier`,
   `credential_owner`) and a stateful `AiHarnessAuthFlowState` machine
   (`Idle`, `Starting`, `Waiting`, `Verifying`, `Succeeded`, `Failed`,
   `Cancelled`) with typed redacted interactions (`Browser` restricted strictly
-  to `https://` or `http://` URLs, `DeviceCode`, `Credentials`, and optional
-  bounded `Terminal`).
+  to `https://` or `http://` URLs with callback completion, `DeviceCode`,
+  `Credentials`, and bounded `Terminal` PTY output when explicitly enabled by
+  the host).
 - **Quota & plan limits (`AiHarnessQuotaService`):** Dedicated lightweight
   limits-only query path returning `AiHarnessQuotaSnapshot` (`checked_at`,
   `credential_fingerprint`, `needs_usage_access`, `zero_spend_cap`,
@@ -112,7 +118,7 @@ no persistence or `AI_SCHEMA_MODULE_VERSION` changes:
 - Credential-mutating operations serialize per instance and invalidate cached
   quota/account snapshots on completion or logout.
 
-### 4. Phase 2 — Usage sub-channels and SQL rollups (`graphql-orm-ai`)
+### 4. Phase 2 — Usage sub-channels, SQL rollups, and external ingestion hook (`graphql-orm-ai`)
 
 - Extend usage tracking with `cache_write_input_tokens`,
   `reasoning_output_tokens`, `harness_kind`, `provider_instance_id`, and
@@ -127,66 +133,53 @@ no persistence or `AI_SCHEMA_MODULE_VERSION` changes:
   `cargo semver-checks`); alternatively, strictly additive delivery on `main`
   may keep `AiUsageView` unchanged and expose the new columns only via additive
   nullable DB columns and new rollup/detail view types.
+- **External usage ingestion boundary:** Define an opt-in, consent-gated
+  (`usage_access == Allowed`) ingestion contract using idempotent `dedupe_key`s
+  and local-owner principal attribution for hosts that wish to import usage from
+  external CLI runs, while keeping concrete vendor transcript file parsers out
+  of Phase 1–2 and behind a deferred opt-in feature (`local-transcript-scan`) in
+  the Phase 3 companion crate so core delivery stays decoupled from
+  undocumented third-party on-disk log schemas.
 
-### 5. Phase 3 — Concrete drivers and package boundary
+### 5. Phase 3 — Companion workspace crate boundary (`graphql-orm-ai-harnesses`)
 
-- **Proposed package boundary (awaiting maintainer sign-off):** Introduce a
-  separate companion workspace crate `graphql-orm-ai-harnesses` depending on
-  `graphql-orm-ai` (`graphql-orm-ai-harnesses -> graphql-orm-ai`, acyclic, no
-  dependency from core ORM/storage/backup/router) to house concrete local-CLI
-  drivers (Codex, Claude Code, Antigravity, Grok ACP) and any optional local
-  transcript scanner. Existing `local-harness`, `provider-codex-app-server`,
-  and `provider-grok-acp` features on `graphql-orm-ai` stay in place unless a
-  later breaking ADR migrates them.
-- **Alternative:** Keep concrete drivers behind opt-in Cargo features on
-  `graphql-orm-ai`.
-
-### 6. Explicit maintainer decisions required before implementation
-
-No Phase 1–3 code for security-sensitive surfaces or workspace layout changes
-will be merged until the following four decisions are signed off on this ADR:
-
-1. **Maintenance / update execution:** Approve opt-in admin execution of
-   fixed, reviewed argv tables per verified install origin (native updater with
-   path verification, `npm`, `mise`) under a single-flight lock + post-update
-   version/SHA-256 re-probe (refusing wrappers/immutable binaries as
-   `manual_command_display_only`), OR restrict Phase 1–3 to advisory-only update
-   checks without self-update execution?
-2. **Login / account flow:** Approve the redacted stateful login controller
-   (`browser` `https?://`-only URLs + loopback/client callback completion,
-   `device_code`, `credentials`, and whether bounded `terminal` PTY interaction
-   is allowed) with strictly external credential custody (never in the ORM DB),
-   OR restrict to read-only signed-in account detection only?
-3. **Optional local-transcript usage scanner:** Approve an opt-in,
-   consent-gated (`usage_access == Allowed`), bounded read-only scanner for
-   local CLI session logs (`$CODEX_HOME`, `$CLAUDE_CONFIG_DIR`,
-   `$ANTIGRAVITY_DATA_DIR`) using idempotent `dedupe_key`s attributed to the
-   local instance owner, OR limit usage tracking strictly to calls executed
-   through `graphql-orm-ai`?
-4. **Phase 3 package boundary (updates [ADR-0009](ADR-0009-nine-package-backend-neutral-discovery-boundaries.md) and root `AGENTS.md` if accepted):**
-   Approve a new companion crate `graphql-orm-ai-harnesses -> graphql-orm-ai`
-   (recommended to keep API-only `graphql-orm-ai` consumers free of CLI
-   discovery/updater/OAuth code), OR place drivers behind opt-in features in
-   `graphql-orm-ai`?
+- Introduce a separate companion workspace crate **`graphql-orm-ai-harnesses`**
+  depending on `graphql-orm-ai` (`graphql-orm-ai-harnesses -> graphql-orm-ai`,
+  acyclic, with no dependency from `graphql-orm`, `graphql-orm-macros`,
+  `graphql-orm-operation-catalog`, `graphql-orm-ai-tool-profiles`,
+  `graphql-orm-storage`, `graphql-orm-backup`, `graphql-orm-router-protocol`,
+  or `graphql-orm-router`).
+- Concrete local-CLI drivers (Codex, Claude Code, Antigravity, Grok ACP) and
+  the deferred opt-in `local-transcript-scan` feature live in
+  `graphql-orm-ai-harnesses` so headless API-only consumers of `graphql-orm-ai`
+  do not pull in CLI discovery, OAuth callback, or self-updater dependencies.
+- Existing `local-harness`, `provider-codex-app-server`, and
+  `provider-grok-acp` features on `graphql-orm-ai` remain in place so Phase 3
+  introduces no breaking migration on `graphql-orm-ai`.
+- Root `AGENTS.md`, `Cargo.toml`, release-policy scripts, and generated
+  workspace inventory will be updated in the Phase 3 PR that creates
+  `crates/graphql-orm-ai-harnesses`.
 
 ## Consequences
 
-- Headless API-only consumers of `graphql-orm-ai` do not inherit local CLI
-  discovery, OAuth, or self-update dependencies when drivers live behind opt-in
-  boundaries (and especially if separated into `graphql-orm-ai-harnesses`).
+- Headless API-only consumers of `graphql-orm-ai` remain isolated from local
+  CLI discovery, OAuth, updater, and local-log scanning dependencies.
 - Multi-account quota pooling and per-user/per-model hourly usage dashboards
   are first-class, strongly typed, and enforceable under `agql-auth` policies.
-- Introducing a tenth workspace crate (if Option 4's recommendation is accepted)
-  requires updating root `AGENTS.md`, workspace inventory, and release-policy
-  manifests.
+- Adding `graphql-orm-ai-harnesses` extends the nine-package workspace boundary
+  to ten packages when Phase 3 lands, requiring corresponding root `AGENTS.md`
+  and release-policy updates in that PR.
+- Deferring vendor-specific local transcript file parsers behind an opt-in
+  feature keeps Phase 1–3 delivery focused on durable contracts and calls
+  executed through `graphql-orm-ai` (which carry exact per-user `AuthPrincipal`
+  attribution).
 - Quota availability varies by upstream provider; drivers without an upstream
   quota interface must report `Unsupported` / `Unavailable` honestly rather
   than synthesizing percentages.
 
 ## Supersession
 
-This draft ADR does not supersede any accepted ADR. If accepted with the
-recommended companion crate `graphql-orm-ai-harnesses`, it will extend the
-workspace package boundary recorded in
+This ADR does not supersede any accepted ADR. Its Phase 3 companion-crate
+boundary extends the workspace package layout recorded in
 [ADR-0009](ADR-0009-nine-package-backend-neutral-discovery-boundaries.md).
 After acceptance this file is immutable.
