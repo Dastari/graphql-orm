@@ -2316,20 +2316,15 @@ fn has_positive_list_bound(type_ref: &GraphqlSemanticTypeRef) -> bool {
 ///
 /// # Errors
 ///
-/// Returns an error for malformed, excessively nested, or unsupported type syntax.
+/// Returns an error for malformed or unsupported type syntax.
 pub fn parse_graphql_type(value: &str) -> Result<GraphqlSemanticTypeRef, GraphqlSemanticError> {
-    const MAX_GRAPHQL_TYPE_DEPTH: usize = 64;
-
-    fn parse(value: &str, depth: usize) -> Result<GraphqlSemanticTypeRef, GraphqlSemanticError> {
-        if depth > MAX_GRAPHQL_TYPE_DEPTH {
-            return Err(GraphqlSemanticError::new(
-                "semantic GraphQL type exceeds maximum nesting depth",
-            ));
-        }
-        let value = value.trim();
-        let (inner, nullable) = match value.strip_suffix('!') {
+    let mut current = value;
+    let mut list_wrappers = Vec::new();
+    loop {
+        let trimmed = current.trim();
+        let (inner, nullable) = match trimmed.strip_suffix('!') {
             Some(stripped) => (stripped.trim(), false),
-            None => (value, true),
+            None => (trimmed, true),
         };
         if inner.ends_with('!') {
             return Err(GraphqlSemanticError::new(
@@ -2337,11 +2332,9 @@ pub fn parse_graphql_type(value: &str) -> Result<GraphqlSemanticTypeRef, Graphql
             ));
         }
         if let Some(element) = inner.strip_prefix('[').and_then(|v| v.strip_suffix(']')) {
-            return Ok(GraphqlSemanticTypeRef::list(
-                nullable,
-                None,
-                parse(element, depth + 1)?,
-            ));
+            list_wrappers.push(nullable);
+            current = element;
+            continue;
         }
         if !valid_graphql_name(inner) {
             return Err(GraphqlSemanticError::new(
@@ -2355,9 +2348,12 @@ pub fn parse_graphql_type(value: &str) -> Result<GraphqlSemanticTypeRef, Graphql
             }
             _ => GraphqlSemanticTypeKind::Object,
         };
-        Ok(GraphqlSemanticTypeRef::named(inner, kind, nullable))
+        let mut parsed = GraphqlSemanticTypeRef::named(inner, kind, nullable);
+        for list_nullable in list_wrappers.into_iter().rev() {
+            parsed = GraphqlSemanticTypeRef::list(list_nullable, None, parsed);
+        }
+        return Ok(parsed);
     }
-    parse(value, 0)
 }
 
 pub(crate) fn canonical_json_bytes(value: &serde_json::Value) -> Vec<u8> {
@@ -2373,7 +2369,7 @@ mod entity_source_tests {
     use super::*;
 
     #[test]
-    fn parse_graphql_type_rejects_repeated_non_null_and_excessive_nesting() {
+    fn parse_graphql_type_rejects_repeated_non_null_and_parses_deep_lists_iteratively() {
         assert_eq!(
             parse_graphql_type("String!").unwrap(),
             GraphqlSemanticTypeRef::named("String", GraphqlSemanticTypeKind::Scalar, false)
@@ -2391,10 +2387,20 @@ mod entity_source_tests {
                 "expected malformed type {malformed:?} to be rejected"
             );
         }
-        let deep = format!("{}String{}", "[".repeat(65), "]".repeat(65));
-        assert!(parse_graphql_type(&deep).is_err());
-        let at_limit = format!("{}String{}", "[".repeat(64), "]".repeat(64));
-        assert!(parse_graphql_type(&at_limit).is_ok());
+        for depth in [65_usize, 200_usize] {
+            let deep = format!("{}String!{}", "[".repeat(depth), "]".repeat(depth));
+            let mut current = parse_graphql_type(&deep).unwrap();
+            let mut unwrapped = 0_usize;
+            while let GraphqlSemanticTypeRef::List { item, .. } = current {
+                unwrapped += 1;
+                current = *item;
+            }
+            assert_eq!(unwrapped, depth);
+            assert_eq!(
+                current,
+                GraphqlSemanticTypeRef::named("String", GraphqlSemanticTypeKind::Scalar, false)
+            );
+        }
     }
 
     #[test]

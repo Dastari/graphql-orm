@@ -1101,23 +1101,21 @@ impl GraphqlResolverCatalog {
         let mismatch = || {
             GraphqlSemanticError::new("resolver catalogue relation does not match the catalogue")
         };
-        let semantic_entities: BTreeMap<&str, &GraphqlEntitySemanticMetadata> = catalog
-            .entities
-            .iter()
-            .map(|entity| (entity.entity_name.as_str(), entity))
-            .collect();
-        let semantic_fields: BTreeMap<(&str, &str), &GraphqlSemanticFieldMetadata> = catalog
-            .entities
-            .iter()
-            .flat_map(|entity| {
-                entity.fields.iter().map(move |field| {
-                    (
-                        (entity.entity_name.as_str(), field.field_name.as_str()),
-                        field,
-                    )
-                })
-            })
-            .collect();
+        let mut semantic_entities: BTreeMap<&str, &GraphqlEntitySemanticMetadata> = BTreeMap::new();
+        for entity in &catalog.entities {
+            semantic_entities
+                .entry(entity.entity_name.as_str())
+                .or_insert(entity);
+        }
+        let mut semantic_fields: BTreeMap<(&str, &str), &GraphqlSemanticFieldMetadata> =
+            BTreeMap::new();
+        for (&entity_name, &entity) in &semantic_entities {
+            for field in &entity.fields {
+                semantic_fields
+                    .entry((entity_name, field.field_name.as_str()))
+                    .or_insert(field);
+            }
+        }
         let semantic_entity = |entity_name: &str| semantic_entities.get(entity_name).copied();
         // One served type per catalogue entity, and one entity per type.
         let mut served_by_entity = BTreeMap::new();
@@ -1222,24 +1220,16 @@ impl GraphqlResolverCatalog {
         field_name: &str,
     ) -> Option<&GraphqlRelationResolverDescriptor> {
         self.relations
-            .binary_search_by(|relation| {
-                relation
-                    .type_name
-                    .as_str()
-                    .cmp(type_name)
-                    .then_with(|| relation.field_name.as_str().cmp(field_name))
-            })
-            .ok()
-            .map(|index| &self.relations[index])
+            .iter()
+            .find(|relation| relation.type_name == type_name && relation.field_name == field_name)
     }
 
     /// Returns the entity resolvers of one served type, when it has a
     /// resolvable key.
     pub fn entity(&self, type_name: &str) -> Option<&GraphqlEntityResolverDescriptor> {
         self.entities
-            .binary_search_by(|entity| entity.type_name.as_str().cmp(type_name))
-            .ok()
-            .map(|index| &self.entities[index])
+            .iter()
+            .find(|entity| entity.type_name == type_name)
     }
 
     /// Encodes the validated document as RFC 8785 canonical JSON, for a
@@ -2721,6 +2711,72 @@ mod tests {
         for string in found {
             assert!(allowed.contains(&string), "unexpected string {string:?}");
         }
+    }
+
+    #[test]
+    fn lookups_preserve_first_match_on_reversed_and_duplicate_vectors() {
+        let mut resolvers = composed();
+        assert!(resolvers.relations.len() >= 2);
+        assert!(resolvers.entities.len() >= 2);
+        let original_relations = resolvers.relations.clone();
+        let original_entities = resolvers.entities.clone();
+
+        resolvers.relations.reverse();
+        resolvers.entities.reverse();
+        for expected in &original_relations {
+            assert_eq!(
+                resolvers.relation(&expected.type_name, &expected.field_name),
+                Some(expected)
+            );
+        }
+        for expected in &original_entities {
+            assert_eq!(resolvers.entity(&expected.type_name), Some(expected));
+        }
+
+        let mut duplicate = original_relations[0].clone();
+        duplicate.target = "DifferentTarget".to_owned();
+        resolvers.relations.insert(0, original_relations[0].clone());
+        resolvers.relations.push(duplicate);
+        assert_eq!(
+            resolvers
+                .relation(
+                    &original_relations[0].type_name,
+                    &original_relations[0].field_name
+                )
+                .unwrap()
+                .target,
+            original_relations[0].target
+        );
+    }
+
+    #[test]
+    fn validate_against_rejects_duplicate_semantic_field_when_first_lacks_relationship() {
+        let mut semantic = catalog();
+        let resolvers = composed();
+        assert!(resolvers.validate_against(&semantic).is_ok());
+
+        let relation = resolvers.relations[0].clone();
+        let entity_name = relation
+            .semantic_entity_name
+            .as_deref()
+            .unwrap_or(&relation.type_name);
+        let entity = semantic
+            .entities
+            .iter_mut()
+            .find(|entity| entity.entity_name == entity_name)
+            .unwrap();
+        let mut non_relationship = entity
+            .fields
+            .iter()
+            .find(|field| field.field_name == relation.field_name)
+            .unwrap()
+            .clone();
+        non_relationship.relationship = None;
+        let mut fields = entity.fields.to_vec();
+        fields.insert(0, non_relationship);
+        entity.fields = fields.into_boxed_slice();
+
+        assert!(resolvers.validate_against(&semantic).is_err());
     }
 
     #[cfg(feature = "router-protocol")]

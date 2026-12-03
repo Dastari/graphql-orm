@@ -16,12 +16,20 @@ for historical context.
 
 ## Unreleased - Operation catalog 0.20.0
 
-- **No action** (refs #1031). Add a safe-integer fast path and depth bound to
-  RFC 8785 canonicalization, stream canonical JSON directly into SHA-256
-  iteratively, switch sorted catalogue lookups to binary search, reject
-  repeated `!` and deep list nesting in `parse_graphql_type`, and add
-  `GeneratedOperationDescriptorSpec` for static derive descriptors.
+- **No action** (refs #1031). Make RFC 8785 canonicalization and legacy
+  canonical JSON hashing iterative and streaming directly into SHA-256 with an
+  RFC 8785 safe-integer fast path, parse `parse_graphql_type` iteratively while
+  rejecting malformed repeated `!` markers, index `validate_against` semantic
+  lookups with first-match preservation, and avoid redundant fingerprint buffer
+  allocations.
   [Migration](MIGRATION.md#operation-catalog-0200-canonical-hashing-and-type-parsing)
+
+## Unreleased - ORM/macros 0.262.0
+
+- **No action.** Runtime schema conversion uses portable physical names for
+  SQL Server entities, so equivalent static and catalog schemas agree on
+  their structural fingerprint.
+  [Migration](MIGRATION.md#02620-sql-server-runtime-schema-conversion)
 
 ## Unreleased - ORM/macros 0.261.0
 

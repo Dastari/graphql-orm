@@ -12,11 +12,26 @@ supersedes: []
 
 ## Operation catalog 0.20.0: Canonical hashing and type parsing
 
-**No action.** All canonical JSON bytes and SHA-256 fingerprints remain
-byte-identical for valid inputs. `parse_graphql_type` now rejects malformed
-repeated non-null markers (such as `String!!`) and list nesting deeper than 64
-levels, and `rfc8785_canonical_json` / `rfc8785_json_hash` reject container
-nesting deeper than 128 levels.
+**No action.** All canonical JSON bytes, RFC 8785 encodings, SHA-256
+fingerprints, and public lookup results remain identical for valid inputs.
+Both canonical JSON writers and `parse_graphql_type` now run iteratively on
+heap stacks without narrowing accepted nesting depth. `parse_graphql_type` now
+rejects malformed repeated non-null markers (such as `String!!`), which the
+GraphQL type grammar already forbids.
+
+## 0.262.0: SQL Server runtime schema conversion
+
+**No action.** Upgrade ORM and macros together. SQL Server static metadata
+now converts to the runtime schema IR when its physical names are portable.
+Previously, validation refused the bracketed names generated for tables and
+primary-key references before it could produce a fingerprint. The fix
+preserves existing validated runtime fingerprints, static schema and backup
+hashes, and persisted runtime schemas. Hosts can keep existing bindings and
+durable waits.
+
+In a build with multiple backend features, use the
+[explicit backend conversion methods](docs/reference/graphql-orm/runtime-schema-ir.md#static-conversion)
+for SQL Server metadata.
 
 ## 0.261.0: Public API documentation
 

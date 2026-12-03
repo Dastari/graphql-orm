@@ -22,9 +22,6 @@ use serde_json::Value;
 
 use crate::canonical::Sha256Writer;
 
-/// Maximum JSON container nesting depth admitted by RFC 8785 canonicalization.
-const MAX_RFC8785_DEPTH: usize = 128;
-
 /// Largest exact safe integer magnitude representable in IEEE 754 binary64 (`2^53`).
 const MAX_SAFE_INTEGER: i64 = 1_i64 << 53;
 const MAX_SAFE_INTEGER_F64: f64 = 9_007_199_254_740_992.0;
@@ -81,12 +78,11 @@ impl std::error::Error for Rfc8785Error {}
 ///
 /// # Errors
 ///
-/// Returns an error for an integer that is not exactly an IEEE 754 double,
-/// for a number that is not a finite double, or when container nesting exceeds
-/// the maximum depth.
+/// Returns an error for an integer that is not exactly an IEEE 754 double or
+/// for a number that is not a finite double.
 pub fn rfc8785_canonical_json(value: &Value) -> Result<Vec<u8>, Rfc8785Error> {
     let mut output = Vec::new();
-    write_value(value, 0, &mut output)?;
+    write_value(value, &mut output)?;
     Ok(output)
 }
 
@@ -97,7 +93,7 @@ pub fn rfc8785_canonical_json(value: &Value) -> Result<Vec<u8>, Rfc8785Error> {
 /// Returns an error when the value has no RFC 8785 encoding.
 pub fn rfc8785_json_hash(value: &Value) -> Result<String, Rfc8785Error> {
     let mut writer = Sha256Writer::new();
-    write_value(value, 0, &mut writer)?;
+    write_value(value, &mut writer)?;
     Ok(writer.finish_hex())
 }
 
@@ -107,45 +103,58 @@ fn write_bytes<W: io::Write>(output: &mut W, bytes: &[u8]) {
         .expect("in-memory RFC 8785 writer cannot fail");
 }
 
-fn write_value<W: io::Write>(
-    value: &Value,
-    depth: usize,
-    output: &mut W,
-) -> Result<(), Rfc8785Error> {
-    if depth > MAX_RFC8785_DEPTH {
-        return Err(Rfc8785Error {
-            message: "JSON value nesting exceeds the maximum depth",
-        });
-    }
-    match value {
-        Value::Null => write_bytes(output, b"null"),
-        Value::Bool(true) => write_bytes(output, b"true"),
-        Value::Bool(false) => write_bytes(output, b"false"),
-        Value::Number(number) => write_number(number, output)?,
-        Value::String(string) => write_string(string, output),
-        Value::Array(values) => {
-            write_bytes(output, b"[");
-            for (index, value) in values.iter().enumerate() {
-                if index > 0 {
-                    write_bytes(output, b",");
-                }
-                write_value(value, depth + 1, output)?;
-            }
-            write_bytes(output, b"]");
-        }
-        Value::Object(members) => {
-            let mut members = members.iter().collect::<Vec<_>>();
-            members.sort_by(|(left, _), (right, _)| left.encode_utf16().cmp(right.encode_utf16()));
-            write_bytes(output, b"{");
-            for (index, (name, value)) in members.into_iter().enumerate() {
-                if index > 0 {
-                    write_bytes(output, b",");
-                }
+enum Frame<'a> {
+    Value(&'a Value),
+    Byte(u8),
+    ObjectKey(&'a str),
+}
+
+fn write_value<W: io::Write>(value: &Value, output: &mut W) -> Result<(), Rfc8785Error> {
+    let mut stack = Vec::with_capacity(16);
+    stack.push(Frame::Value(value));
+
+    while let Some(frame) = stack.pop() {
+        match frame {
+            Frame::Byte(byte) => write_bytes(output, &[byte]),
+            Frame::ObjectKey(name) => {
                 write_string(name, output);
                 write_bytes(output, b":");
-                write_value(value, depth + 1, output)?;
             }
-            write_bytes(output, b"}");
+            Frame::Value(current) => match current {
+                Value::Null => write_bytes(output, b"null"),
+                Value::Bool(true) => write_bytes(output, b"true"),
+                Value::Bool(false) => write_bytes(output, b"false"),
+                Value::Number(number) => write_number(number, output)?,
+                Value::String(string) => write_string(string, output),
+                Value::Array(values) => {
+                    write_bytes(output, b"[");
+                    stack.push(Frame::Byte(b']'));
+                    for (index, item) in values.iter().enumerate().rev() {
+                        stack.push(Frame::Value(item));
+                        if index > 0 {
+                            stack.push(Frame::Byte(b','));
+                        }
+                    }
+                }
+                Value::Object(members) => {
+                    let mut members: Vec<(&str, &Value)> = members
+                        .iter()
+                        .map(|(name, val)| (name.as_str(), val))
+                        .collect();
+                    members.sort_by(|(left, _), (right, _)| {
+                        left.encode_utf16().cmp(right.encode_utf16())
+                    });
+                    write_bytes(output, b"{");
+                    stack.push(Frame::Byte(b'}'));
+                    for (index, (name, val)) in members.into_iter().enumerate().rev() {
+                        stack.push(Frame::Value(val));
+                        stack.push(Frame::ObjectKey(name));
+                        if index > 0 {
+                            stack.push(Frame::Byte(b','));
+                        }
+                    }
+                }
+            },
         }
     }
     Ok(())
@@ -612,20 +621,28 @@ mod tests {
     }
 
     #[test]
-    fn nesting_beyond_maximum_depth_is_rejected() {
-        let mut deeply_nested = Value::Null;
-        for _ in 0..=MAX_RFC8785_DEPTH {
-            deeply_nested = Value::Array(vec![deeply_nested]);
+    fn deeply_nested_values_encode_and_hash_iteratively() {
+        for depth in [129_usize, 10_000_usize] {
+            let mut nested = Value::Null;
+            for _ in 0..depth {
+                nested = Value::Array(vec![nested]);
+            }
+            let expected = format!("{}null{}", "[".repeat(depth), "]".repeat(depth));
+            let bytes = rfc8785_canonical_json(&nested).unwrap();
+            assert_eq!(bytes, expected.as_bytes());
+            assert_eq!(
+                rfc8785_json_hash(&nested).unwrap(),
+                crate::canonical::hex_sha256(expected.as_bytes())
+            );
+            // Tear down iteratively so serde_json::Value's recursive Drop does not overflow.
+            while let Value::Array(mut items) = nested {
+                if let Some(inner) = items.pop() {
+                    nested = inner;
+                } else {
+                    break;
+                }
+            }
         }
-        assert!(rfc8785_canonical_json(&deeply_nested).is_err());
-        assert!(rfc8785_json_hash(&deeply_nested).is_err());
-
-        let mut at_limit = Value::Null;
-        for _ in 0..MAX_RFC8785_DEPTH {
-            at_limit = Value::Array(vec![at_limit]);
-        }
-        assert!(rfc8785_canonical_json(&at_limit).is_ok());
-        assert!(rfc8785_json_hash(&at_limit).is_ok());
     }
 
     #[test]
