@@ -8,6 +8,12 @@ fn a_public_append_only_entity_can_use_a_private_key() {
 }
 
 #[test]
+fn standalone_create_helpers_do_not_leak_into_prelude_glob_imports() {
+    let cases = ui::test_cases();
+    cases.pass("tests/ui/write_pipeline/create_prelude_glob_exports.rs");
+}
+
+#[test]
 fn generated_write_authority_cannot_be_forged() {
     let cases = ui::test_cases();
     cases.compile_fail("tests/ui/write_pipeline/forged_authority.rs");

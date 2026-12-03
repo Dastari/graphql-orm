@@ -110,3 +110,63 @@ async fn create_uses_the_same_key_formatter_in_both_hooks() {
     assert!(response.errors.is_empty(), "{response:?}");
     assert_eq!(*seen.0.lock().unwrap(), ["hook-7", "hook-7"]);
 }
+
+mod inherent_into {
+    use super::{Key, Seen};
+    use graphql_orm::prelude::*;
+
+    #[derive(
+        GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize,
+    )]
+    #[graphql_entity(
+        backend = "sqlite",
+        table = "audit_records",
+        plural = "AuditRecords",
+        auth = "required",
+        append_only = true
+    )]
+    struct AuditRecord {
+        #[primary_key]
+        #[graphql_orm(auto_generated = false)]
+        #[sortable]
+        id: Key,
+        label: String,
+    }
+
+    impl GraphQLCreateAuditRecordInput {
+        fn into(self) -> CreateAuditRecordInput {
+            CreateAuditRecordInput {
+                id: Key(8),
+                label: self.label,
+            }
+        }
+    }
+
+    schema_roots! { backend: "sqlite", schema_policy: "managed", query_custom_ops: [], entities: [AuditRecord] }
+
+    #[tokio::test]
+    async fn create_uses_inherent_input_into_conversion() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE audit_records (id TEXT NOT NULL PRIMARY KEY, label TEXT NOT NULL)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut db = graphql_orm::db::Database::<graphql_orm::SqliteBackend>::new(pool);
+        let seen = Seen::default();
+        db.set_mutation_hook(seen.clone());
+        let schema = schema_builder(db).finish();
+        let request = async_graphql::Request::new(
+            r#"mutation { createAuditRecord(input: { id: "7", label: "item" }) { success } }"#,
+        )
+        .data(AuthSubject::new("standalone-create"));
+        let response = schema.execute(request).await;
+        assert!(response.errors.is_empty(), "{response:?}");
+        assert_eq!(*seen.0.lock().unwrap(), ["hook-8", "hook-8"]);
+    }
+}

@@ -651,8 +651,10 @@ impl RecordMutations {
                 enum __GomRecordCreateAdapter {}
                 #[allow(unused_imports)]
                 use ::std::convert::{identity as __gom_tx, identity as __gom_key};
-                impl ::graphql_orm::graphql::orm::GeneratedCreate<::graphql_orm::SqliteBackend>
-                    for __GomRecordCreateAdapter
+                impl
+                    ::graphql_orm::__private::write_pipeline::GeneratedCreate<
+                        ::graphql_orm::SqliteBackend,
+                    > for __GomRecordCreateAdapter
                 {
                     type Row = Record;
                     type Input = CreateRecordInput;
@@ -676,7 +678,7 @@ impl RecordMutations {
                         mut input: &'a mut Self::Input,
                         __gom_client_supplied: &'a ::std::collections::HashSet<&'static str>,
                     ) -> ::graphql_orm::async_graphql::Result<
-                        ::graphql_orm::graphql::orm::GeneratedCreateInsert<Self::Key>,
+                        ::graphql_orm::__private::write_pipeline::GeneratedCreateInsert<Self::Key>,
                     > {
                         use ::graphql_orm::graphql::orm::SqlValue;
                         let created_pk = input.id.clone();
@@ -709,7 +711,7 @@ impl RecordMutations {
                             (&input.title).to_string(),
                         ));
                         ::std::result::Result::Ok(
-                            ::graphql_orm::graphql::orm::GeneratedCreateInsert {
+                            ::graphql_orm::__private::write_pipeline::GeneratedCreateInsert {
                                 key: created_pk,
                                 sql,
                                 values: bind_values,
@@ -751,15 +753,10 @@ impl RecordMutations {
                         .await
                     }
                 }
-                ::graphql_orm::graphql::orm::__run_generated_create::<
+                ::graphql_orm::__private::write_pipeline::__run_generated_create::<
                     __GomRecordCreateAdapter,
                     ::graphql_orm::SqliteBackend,
-                >(
-                    ctx,
-                    &[],
-                    || ::std::convert::Into::into(input),
-                    &__gom_outcome,
-                )
+                >(ctx, &[], || input.into(), &__gom_outcome)
                 .await?
             };
             let pool = db.pool();

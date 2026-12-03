@@ -293,7 +293,7 @@ pub(in crate::operations) fn create(
             #[allow(unused_imports)]
             use ::std::convert::{identity as __gom_tx, identity as __gom_key};
 
-            impl ::graphql_orm::graphql::orm::GeneratedCreate<#backend_marker> for #adapter_name {
+            impl ::graphql_orm::__private::write_pipeline::GeneratedCreate<#backend_marker> for #adapter_name {
                 type Row = #struct_name;
                 type Input = #create_input;
                 type Key = #create_key_type;
@@ -313,12 +313,12 @@ pub(in crate::operations) fn create(
                     mut input: &'a mut Self::Input,
                     __gom_client_supplied: &'a ::std::collections::HashSet<&'static str>,
                 ) -> ::graphql_orm::async_graphql::Result<
-                    ::graphql_orm::graphql::orm::GeneratedCreateInsert<Self::Key>,
+                    ::graphql_orm::__private::write_pipeline::GeneratedCreateInsert<Self::Key>,
                 > {
                     use ::graphql_orm::graphql::orm::SqlValue;
                     #nested_child_only
                     #insert
-                    ::std::result::Result::Ok(::graphql_orm::graphql::orm::GeneratedCreateInsert {
+                    ::std::result::Result::Ok(::graphql_orm::__private::write_pipeline::GeneratedCreateInsert {
                         key: created_pk,
                         sql,
                         values: bind_values,
@@ -358,10 +358,10 @@ pub(in crate::operations) fn create(
             // `__gom_write` is the create resolver's pre-existing binding.
             let (__gom_write, entity, db) = {
                 #adapter
-                ::graphql_orm::graphql::orm::__run_generated_create::<#adapter_name, #backend_marker>(
+                ::graphql_orm::__private::write_pipeline::__run_generated_create::<#adapter_name, #backend_marker>(
                     ctx,
                     #create_scope_arguments,
-                    || ::std::convert::Into::into(input),
+                    || input.into(),
                     &__gom_outcome,
                 ).await?
             };

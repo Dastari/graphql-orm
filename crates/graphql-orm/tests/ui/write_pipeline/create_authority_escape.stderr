@@ -1,5 +1,5 @@
-error[E0616]: field `_admission` of struct `graphql_orm::prelude::GeneratedCreateState` is private
-  --> tests/ui/write_pipeline/create_authority_escape.rs:19:28
+error[E0616]: field `_admission` of struct `orm::write_pipeline::standalone_create::GeneratedCreateState` is private
+  --> tests/ui/write_pipeline/create_authority_escape.rs:18:28
    |
-19 |     let _authority = state._admission.into_authority();
+18 |     let _authority = state._admission.into_authority();
    |                            ^^^^^^^^^^ private field

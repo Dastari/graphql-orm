@@ -27,6 +27,7 @@ struct __gom_read_created_row;
 struct __gom_queue_create_event;
 struct GeneratedCreate;
 struct GeneratedCreateInsert;
+struct GeneratedCreateState;
 struct __generated_create_composite_hook_id;
 struct __run_generated_create;
 

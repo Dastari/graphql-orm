@@ -6773,12 +6773,12 @@ fn generate_graphql_operations_unfiltered(
     };
     let (create_hook_input_key_id, create_hook_row_key_id) = if has_composite_primary_key {
         let input_id = quote! {
-            ::graphql_orm::graphql::orm::__generated_create_composite_hook_id(
+            ::graphql_orm::__private::write_pipeline::__generated_create_composite_hook_id(
                 (), |_| #struct_name::__gom_key_values(created_pk),
             )
         };
         let row_id = quote! {
-            ::graphql_orm::graphql::orm::__generated_create_composite_hook_id(
+            ::graphql_orm::__private::write_pipeline::__generated_create_composite_hook_id(
                 #propagation_entity_key, #struct_name::__gom_key_values,
             )
         };
