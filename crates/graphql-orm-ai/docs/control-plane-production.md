@@ -66,6 +66,16 @@ and requires an explicit
 `AiGeneratedGraphqlOperationPolicy`. The provided policy denies all by
 default.
 
+**SDL provenance is required.** Source the exact finished SDL from the mounted owning schema, or verify its
+fingerprint against an independently provisioned active owner and target pin.
+Never load the SDL and manifest together from the same unverified bundle.
+Matching hashes establish consistency with the supplied bytes. The deployment
+establishes that those bytes describe the active schema.
+Install the independently verified fingerprint in `GraphqlExecutionTargetRegistry`.
+The AI runtime checks static tool bindings at build time and verifies each
+offered GraphQL definition against the active target pin before provider
+dispatch or retained-session creation.
+
 The upstream metadata deliberately does not define application versus AI
 control-plane ownership, complete host SDL, server-authored documents, result
 projections, disclosure classification, runtime limits, or authorization.

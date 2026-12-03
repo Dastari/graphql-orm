@@ -3202,6 +3202,7 @@ version = "0.45.0"
 dependencies = [
  "async-graphql",
  "async-graphql-parser",
+ "async-graphql-value",
  "graphql-orm-operation-catalog",
  "graphql-orm-router-protocol",
  "hex",

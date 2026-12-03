@@ -99,6 +99,11 @@ impl GraphqlExecutionTargetRegistry {
         self.targets.get(id)
     }
 
+    pub(crate) fn matches_schema(&self, id: &GraphqlExecutionTargetId, fingerprint: &str) -> bool {
+        self.target(id)
+            .is_some_and(|target| target.schema_fingerprint == fingerprint)
+    }
+
     fn validate_contract(
         &self,
         contract: &GraphqlOperationContract,
@@ -868,6 +873,10 @@ impl AuthenticatedToolBridge {
             executor,
             targets,
         }
+    }
+
+    pub(crate) fn targets(&self) -> &GraphqlExecutionTargetRegistry {
+        &self.targets
     }
 
     /// Rehydrates the principal, builds the canonical request envelope, and

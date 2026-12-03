@@ -6,7 +6,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use async_graphql_parser::{parse_schema, types::TypeSystemDefinition};
+use async_graphql_parser::{
+    Positioned, parse_schema,
+    types::{FieldDefinition, InputValueDefinition, TypeSystemDefinition},
+};
+use async_graphql_value::Value as GraphqlValue;
 use graphql_orm_operation_catalog::{GraphqlOperationCatalog, GraphqlOperationKind};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -655,6 +659,9 @@ impl AiGraphqlToolManifest {
     /// Validates the manifest version, canonical fingerprint, and current
     /// finished schema without performing introspection.
     ///
+    /// Source the SDL from the mounted owner or verify it against an
+    /// independently provisioned active owner and target fingerprint.
+    ///
     /// # Errors
     ///
     /// Returns a configuration error for stale bindings, invalid manifests or
@@ -831,13 +838,9 @@ pub fn validate_graphql_tool_against_finished_schema(
         return Err(configuration_error("GraphQL tool schema binding is stale"));
     }
     let schema = FinishedSchema::parse(finished_sdl)?;
-    // Without any marked arguments, keep the ordinary static tool document
-    // validation in charge of fragments, introspection and operation shape.
-    if !schema.types.values().any(|ty| {
-        matches!(ty, SchemaType::Object(fields) if fields.values().any(|field| {
-            field.arguments.values().any(|argument| argument.transient)
-        }))
-    }) {
+    // Without any marked inputs, ordinary static document validation owns
+    // operation shape, fragments and introspection.
+    if !schema.has_transient_inputs() {
         return Ok(());
     }
     schema.check_document(descriptor.operation_kind, &descriptor.document, true)
@@ -851,6 +854,8 @@ pub struct AiGraphqlToolManifestSet {
 
 impl AiGraphqlToolManifestSet {
     /// Aggregates manifests against exact active finished SDL values.
+    ///
+    /// The host provisions the active SDL map independently of the manifests.
     ///
     /// Multiple profiles for one root are allowed only from the same owning
     /// subgraph. A root advertised by multiple subgraphs fails closed.
@@ -1047,7 +1052,12 @@ impl AiGraphqlToolManifestBuilder {
     ) -> Result<AiGraphqlToolManifestEntry, AiError> {
         validate_profile_shape(&profile)?;
         let root_name = self.schema.root_name(profile.root_type);
-        let root_field = self.schema.object_field(root_name, &profile.field_name)?;
+        let Some(SchemaType::Object(fields)) = self.schema.types.get(root_name) else {
+            return Err(configuration_error("GraphQL operation root is missing"));
+        };
+        let root_field = fields
+            .get(&profile.field_name)
+            .ok_or_else(|| configuration_error("GraphQL field is missing from finished schema"))?;
 
         let input_map = profile
             .inputs
@@ -1056,6 +1066,8 @@ impl AiGraphqlToolManifestBuilder {
             .collect::<BTreeMap<_, _>>();
         let mut inferred_inputs = BTreeMap::<String, String>::new();
         let rendered_arguments = self.schema.render_arguments(
+            root_name,
+            Some(&profile.field_name),
             &root_field.arguments,
             &profile.arguments,
             &input_map,
@@ -1196,6 +1208,7 @@ struct FinishedSchema {
     roots: BTreeMap<AiGraphqlRootType, String>,
     subscription_root: Option<String>,
     types: BTreeMap<String, SchemaType>,
+    interface_implementations: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Clone, Debug)]
@@ -1204,7 +1217,8 @@ enum SchemaType {
     Enum(BTreeSet<String>),
     Object(BTreeMap<String, SchemaField>),
     InputObject(BTreeMap<String, SchemaInput>),
-    Unsupported,
+    Interface(BTreeMap<String, SchemaField>),
+    Union(Vec<String>),
 }
 
 #[derive(Clone, Debug)]
@@ -1222,8 +1236,8 @@ struct SchemaInput {
     transient: bool,
 }
 
-/// The schema directive marking a transient mutation argument.
-const TRANSIENT_INPUT_DIRECTIVE: &str = "transientInput";
+/// The schema directive marking a transient argument or input field.
+pub(crate) const TRANSIENT_INPUT_DIRECTIVE: &str = "transientInput";
 
 impl FinishedSchema {
     fn parse(sdl: &str) -> Result<Self, AiError> {
@@ -1237,6 +1251,7 @@ impl FinishedSchema {
         let mut roots = BTreeMap::new();
         let mut subscription_root = None;
         let mut types = BTreeMap::new();
+        let mut interface_implementations = BTreeMap::<_, Vec<_>>::new();
         for definition in &document.definitions {
             if let TypeSystemDefinition::Schema(schema) = definition {
                 if let Some(root) = &schema.node.subscription
@@ -1272,56 +1287,33 @@ impl FinishedSchema {
                         .collect(),
                 ),
                 TypeKind::Object(value) => {
-                    let mut fields = BTreeMap::new();
-                    for field in value.fields {
-                        let mut arguments = BTreeMap::new();
-                        for argument in field.node.arguments {
-                            let input = SchemaInput {
-                                ty: argument.node.ty.node.to_string(),
-                                has_default: argument.node.default_value.is_some(),
-                                transient: argument.node.directives.iter().any(|directive| {
-                                    directive.node.name.node == TRANSIENT_INPUT_DIRECTIVE
-                                }),
-                            };
-                            if arguments
-                                .insert(argument.node.name.node.to_string(), input)
-                                .is_some()
-                            {
-                                return Err(configuration_error(
-                                    "finished schema repeats an argument",
-                                ));
-                            }
-                        }
-                        let schema_field = SchemaField {
-                            ty: field.node.ty.node.to_string(),
-                            arguments,
-                        };
-                        if fields
-                            .insert(field.node.name.node.to_string(), schema_field)
-                            .is_some()
-                        {
-                            return Err(configuration_error("finished schema repeats a field"));
-                        }
+                    for interface in value.implements {
+                        interface_implementations
+                            .entry(interface.node.to_string())
+                            .or_default()
+                            .push(name.clone());
                     }
-                    SchemaType::Object(fields)
+                    SchemaType::Object(Self::parse_fields(value.fields)?)
                 }
-                TypeKind::InputObject(value) => SchemaType::InputObject(
+                TypeKind::Interface(value) => {
+                    for interface in value.implements {
+                        interface_implementations
+                            .entry(interface.node.to_string())
+                            .or_default()
+                            .push(name.clone());
+                    }
+                    SchemaType::Interface(Self::parse_fields(value.fields)?)
+                }
+                TypeKind::InputObject(value) => {
+                    SchemaType::InputObject(Self::parse_inputs(value.fields)?)
+                }
+                TypeKind::Union(value) => SchemaType::Union(
                     value
-                        .fields
+                        .members
                         .into_iter()
-                        .map(|field| {
-                            (
-                                field.node.name.node.to_string(),
-                                SchemaInput {
-                                    ty: field.node.ty.node.to_string(),
-                                    has_default: field.node.default_value.is_some(),
-                                    transient: false,
-                                },
-                            )
-                        })
+                        .map(|member| member.node.to_string())
                         .collect(),
                 ),
-                TypeKind::Interface(_) | TypeKind::Union(_) => SchemaType::Unsupported,
             };
             if types.insert(name, converted).is_some() {
                 return Err(configuration_error(
@@ -1341,7 +1333,170 @@ impl FinishedSchema {
             roots,
             subscription_root,
             types,
+            interface_implementations,
         })
+    }
+
+    fn parse_inputs(
+        definitions: Vec<Positioned<InputValueDefinition>>,
+    ) -> Result<BTreeMap<String, SchemaInput>, AiError> {
+        let mut inputs = BTreeMap::new();
+        for definition in definitions {
+            let input = definition.node;
+            let entry = SchemaInput {
+                ty: input.ty.node.to_string(),
+                has_default: input.default_value.is_some(),
+                transient: input
+                    .directives
+                    .iter()
+                    .any(|directive| directive.node.name.node == TRANSIENT_INPUT_DIRECTIVE),
+            };
+            if inputs.insert(input.name.node.to_string(), entry).is_some() {
+                return Err(configuration_error("finished schema repeats an input"));
+            }
+        }
+        Ok(inputs)
+    }
+
+    fn parse_fields(
+        definitions: Vec<Positioned<FieldDefinition>>,
+    ) -> Result<BTreeMap<String, SchemaField>, AiError> {
+        let mut fields = BTreeMap::new();
+        for definition in definitions {
+            let field = definition.node;
+            let entry = SchemaField {
+                ty: field.ty.node.to_string(),
+                arguments: Self::parse_inputs(field.arguments)?,
+            };
+            if fields.insert(field.name.node.to_string(), entry).is_some() {
+                return Err(configuration_error("finished schema repeats a field"));
+            }
+        }
+        Ok(fields)
+    }
+
+    fn has_transient_inputs(&self) -> bool {
+        self.types.values().any(|ty| match ty {
+            SchemaType::Object(fields) | SchemaType::Interface(fields) => fields
+                .values()
+                .any(|field| field.arguments.values().any(|input| input.transient)),
+            SchemaType::InputObject(fields) => fields.values().any(|input| input.transient),
+            _ => false,
+        })
+    }
+
+    fn check_variable_type(&self, ty: &str) -> Result<(), AiError> {
+        let mut pending = vec![innermost_type(ty)];
+        let mut visited = BTreeSet::new();
+        while let Some(name) = pending.pop() {
+            if !visited.insert(name) {
+                continue;
+            }
+            if let Some(SchemaType::InputObject(fields)) = self.types.get(name) {
+                for (member, field) in fields {
+                    if field.transient {
+                        return Err(transient_input_error(name, member));
+                    }
+                    pending.push(innermost_type(&field.ty));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn check_input_value(
+        &self,
+        ty: &str,
+        value: &GraphqlValue,
+        variables: &BTreeMap<&str, String>,
+    ) -> Result<(), AiError> {
+        if let GraphqlValue::Variable(name) = value {
+            let variable_type = variables.get(name.as_str()).ok_or_else(|| {
+                configuration_error("GraphQL tool document uses an undefined variable")
+            })?;
+            self.check_variable_type(variable_type)?;
+            return self.check_variable_type(ty);
+        }
+        if let Some(item_type) = list_item_type(ty) {
+            // GraphQL also accepts a single value in a list position.
+            return match value {
+                GraphqlValue::List(values) => values
+                    .iter()
+                    .try_for_each(|value| self.check_input_value(item_type, value, variables)),
+                value => self.check_input_value(item_type, value, variables),
+            };
+        }
+        let name = innermost_type(ty);
+        if let (Some(SchemaType::InputObject(fields)), GraphqlValue::Object(values)) =
+            (self.types.get(name), value)
+        {
+            for (member, value) in values {
+                let field = fields.get(member.as_str()).ok_or_else(|| {
+                    configuration_error("GraphQL input field is missing from finished schema")
+                })?;
+                if field.transient {
+                    return Err(transient_input_error(name, member.as_str()));
+                }
+                self.check_input_value(&field.ty, value, variables)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn check_field_arguments(
+        &self,
+        parent: &str,
+        actual: &SchemaField,
+        field: &async_graphql_parser::types::Field,
+        variables: &BTreeMap<&str, String>,
+    ) -> Result<(), AiError> {
+        for (argument, value) in &field.arguments {
+            let input = actual
+                .arguments
+                .get(argument.node.as_str())
+                .ok_or_else(|| {
+                    configuration_error("GraphQL argument is missing from finished schema")
+                })?;
+            if input.transient {
+                return Err(transient_input_error(parent, field.name.node.as_str()));
+            }
+            self.check_input_value(&input.ty, &value.node, variables)?;
+        }
+        Ok(())
+    }
+
+    fn runtime_objects(&self, type_name: &str) -> Result<BTreeSet<&str>, AiError> {
+        if !matches!(
+            self.types.get(type_name),
+            Some(SchemaType::Object(_) | SchemaType::Interface(_) | SchemaType::Union(_))
+        ) {
+            return Err(configuration_error(
+                "GraphQL selection has no composite type",
+            ));
+        }
+        let mut objects = BTreeSet::new();
+        let mut pending = vec![type_name];
+        let mut visited = BTreeSet::new();
+        while let Some(name) = pending.pop() {
+            if !visited.insert(name) {
+                continue;
+            }
+            match self.types.get_key_value(name) {
+                Some((name, SchemaType::Object(_))) => {
+                    objects.insert(name.as_str());
+                }
+                Some((_, SchemaType::Interface(_))) => {
+                    if let Some(implementations) = self.interface_implementations.get(name) {
+                        pending.extend(implementations.iter().map(String::as_str));
+                    }
+                }
+                Some((_, SchemaType::Union(members))) => {
+                    pending.extend(members.iter().map(String::as_str));
+                }
+                _ => {}
+            }
+        }
+        Ok(objects)
     }
 
     /// Refuse an executable document that passes any argument the schema
@@ -1363,12 +1518,18 @@ impl FinishedSchema {
         use async_graphql_parser::types::{
             ExecutableDocument, OperationType, Selection, SelectionSet,
         };
-        fn walk(
-            schema: &FinishedSchema,
+        fn walk<'schema, 'doc>(
+            schema: &'schema FinishedSchema,
             parent: &str,
-            selections: &SelectionSet,
-            fragments: Option<&ExecutableDocument>,
+            runtime_parents: &BTreeSet<&'schema str>,
+            selections: &'doc SelectionSet,
+            fragments: Option<&'doc ExecutableDocument>,
+            variables: &BTreeMap<&str, String>,
+            visited_fragments: &mut BTreeSet<(&'doc str, &'schema str)>,
         ) -> Result<(), AiError> {
+            if runtime_parents.is_empty() {
+                return Ok(());
+            }
             for selection in &selections.items {
                 match &selection.node {
                     Selection::Field(field) => {
@@ -1376,47 +1537,93 @@ impl FinishedSchema {
                         if name.starts_with("__") {
                             continue;
                         }
-                        let schema_field = schema.object_field(parent, name)?;
-                        for (argument, _) in &field.node.arguments {
-                            if schema_field
-                                .arguments
-                                .get(argument.node.as_str())
-                                .is_some_and(|input| input.transient)
-                            {
-                                return Err(configuration_error(format!(
-                                    "GraphQL tool document maps a transient argument at {parent}.{name}"
-                                )));
+                        let schema_field = schema.selection_field(parent, name)?;
+                        schema.check_field_arguments(
+                            parent,
+                            schema_field,
+                            &field.node,
+                            variables,
+                        )?;
+                        let mut nested_runtime_types = BTreeSet::new();
+                        for &runtime_parent in runtime_parents {
+                            let actual = schema.selection_field(runtime_parent, name)?;
+                            if runtime_parent != parent {
+                                schema.check_field_arguments(
+                                    runtime_parent,
+                                    actual,
+                                    &field.node,
+                                    variables,
+                                )?;
+                            }
+                            if !field.node.selection_set.node.items.is_empty() {
+                                nested_runtime_types
+                                    .extend(schema.runtime_objects(innermost_type(&actual.ty))?);
                             }
                         }
                         if !field.node.selection_set.node.items.is_empty() {
-                            // The innermost named type, through any list
-                            // and non-null wrappers.
-                            let inner = schema_field.ty.trim_matches(|c: char| {
-                                matches!(c, '[' | ']' | '!') || c.is_whitespace()
-                            });
-                            walk(schema, inner, &field.node.selection_set.node, fragments)?;
+                            let output = innermost_type(&schema_field.ty);
+                            walk(
+                                schema,
+                                output,
+                                &nested_runtime_types,
+                                &field.node.selection_set.node,
+                                fragments,
+                                variables,
+                                visited_fragments,
+                            )?;
                         }
                     }
                     Selection::InlineFragment(fragment) => {
-                        let parent = fragment
-                            .node
-                            .type_condition
-                            .as_ref()
-                            .map_or(parent, |condition| condition.node.on.node.as_str());
-                        walk(schema, parent, &fragment.node.selection_set.node, fragments)?;
+                        let narrowed;
+                        let (parent, runtime_parents) =
+                            if let Some(condition) = &fragment.node.type_condition {
+                                let parent = condition.node.on.node.as_str();
+                                narrowed = runtime_parents
+                                    .intersection(&schema.runtime_objects(parent)?)
+                                    .copied()
+                                    .collect();
+                                (parent, &narrowed)
+                            } else {
+                                (parent, runtime_parents)
+                            };
+                        walk(
+                            schema,
+                            parent,
+                            runtime_parents,
+                            &fragment.node.selection_set.node,
+                            fragments,
+                            variables,
+                            visited_fragments,
+                        )?;
                     }
-                    // Checked independently below so repeated or cyclic
-                    // references cannot expand the walk.
-                    Selection::FragmentSpread(spread)
-                        if fragments.is_some_and(|document| {
-                            document
-                                .fragments
-                                .contains_key(&spread.node.fragment_name.node)
-                        }) => {}
-                    Selection::FragmentSpread(_) => {
-                        return Err(configuration_error(
-                            "GraphQL tool document uses a fragment spread",
-                        ));
+                    Selection::FragmentSpread(spread) => {
+                        let name = &spread.node.fragment_name.node;
+                        let fragment = fragments
+                            .and_then(|document| document.fragments.get(name))
+                            .ok_or_else(|| {
+                                configuration_error(
+                                    "GraphQL tool document uses an unsupported fragment spread",
+                                )
+                            })?;
+                        let parent = fragment.node.type_condition.node.on.node.as_str();
+                        // Scan only reachable implementations, at most once per
+                        // fragment and concrete type for this operation.
+                        let narrowed = runtime_parents
+                            .intersection(&schema.runtime_objects(parent)?)
+                            .copied()
+                            .filter(|&runtime_parent| {
+                                visited_fragments.insert((name.as_str(), runtime_parent))
+                            })
+                            .collect();
+                        walk(
+                            schema,
+                            parent,
+                            &narrowed,
+                            &fragment.node.selection_set.node,
+                            fragments,
+                            variables,
+                            visited_fragments,
+                        )?;
                     }
                 }
             }
@@ -1442,17 +1649,29 @@ impl FinishedSchema {
                     ));
                 }
             };
-            walk(self, root, &operation.node.selection_set.node, fragments)?;
-        }
-        if allow_named_fragments {
-            for fragment in document.fragments.values() {
-                walk(
-                    self,
-                    fragment.node.type_condition.node.on.node.as_str(),
-                    &fragment.node.selection_set.node,
-                    fragments,
-                )?;
+            if !matches!(self.types.get(root), Some(SchemaType::Object(_))) {
+                return Err(configuration_error("GraphQL operation root is missing"));
             }
+            let variables = operation
+                .node
+                .variable_definitions
+                .iter()
+                .map(|variable| {
+                    (
+                        variable.node.name.node.as_str(),
+                        variable.node.var_type.node.to_string(),
+                    )
+                })
+                .collect();
+            walk(
+                self,
+                root,
+                &self.runtime_objects(root)?,
+                &operation.node.selection_set.node,
+                fragments,
+                &variables,
+                &mut BTreeSet::new(),
+            )?;
         }
         Ok(())
     }
@@ -1464,9 +1683,13 @@ impl FinishedSchema {
             .unwrap_or_else(|| kind.conventional_name())
     }
 
-    fn object_field(&self, type_name: &str, field_name: &str) -> Result<&SchemaField, AiError> {
-        let Some(SchemaType::Object(fields)) = self.types.get(type_name) else {
-            return Err(configuration_error("GraphQL object type is missing"));
+    fn selection_field(&self, type_name: &str, field_name: &str) -> Result<&SchemaField, AiError> {
+        let Some(SchemaType::Object(fields) | SchemaType::Interface(fields)) =
+            self.types.get(type_name)
+        else {
+            return Err(configuration_error(
+                "GraphQL field selection type is missing",
+            ));
         };
         fields
             .get(field_name)
@@ -1475,6 +1698,8 @@ impl FinishedSchema {
 
     fn render_arguments(
         &self,
+        parent: &str,
+        field_name: Option<&str>,
         schema_arguments: &BTreeMap<String, SchemaInput>,
         plans: &[AiGraphqlArgumentPlan],
         inputs: &BTreeMap<&str, &AiGraphqlProfileInput>,
@@ -1494,8 +1719,9 @@ impl FinishedSchema {
                 .get(&plan.name)
                 .ok_or_else(|| configuration_error("argument plan contains an unknown field"))?;
             if schema_input.transient {
-                return Err(configuration_error(
-                    "argument plan maps a transient mutation argument",
+                return Err(transient_input_error(
+                    parent,
+                    field_name.unwrap_or(&plan.name),
                 ));
             }
             let value =
@@ -1525,6 +1751,7 @@ impl FinishedSchema {
         }
         match value {
             AiGraphqlArgumentValue::Input(name) => {
+                self.check_variable_type(graphql_type)?;
                 validate_graphql_name(name, "profile input name")?;
                 if !inputs.contains_key(name.as_str()) {
                     return Err(configuration_error(
@@ -1559,8 +1786,14 @@ impl FinishedSchema {
                         value: value.clone(),
                     })
                     .collect::<Vec<_>>();
-                let rendered =
-                    self.render_arguments(schema_fields, &plans, inputs, inferred_inputs)?;
+                let rendered = self.render_arguments(
+                    named,
+                    None,
+                    schema_fields,
+                    &plans,
+                    inputs,
+                    inferred_inputs,
+                )?;
                 Ok(format!("{{ {} }}", rendered.join(", ")))
             }
             AiGraphqlArgumentValue::List(values) => {
@@ -1617,8 +1850,14 @@ impl FinishedSchema {
                         )
                     })
                     .collect::<Vec<_>>();
-                let rendered =
-                    self.render_arguments(fields, &plans, &BTreeMap::new(), &mut BTreeMap::new())?;
+                let rendered = self.render_arguments(
+                    named,
+                    None,
+                    fields,
+                    &plans,
+                    &BTreeMap::new(),
+                    &mut BTreeMap::new(),
+                )?;
                 Ok(format!("{{ {} }}", rendered.join(", ")))
             }
             Some(SchemaType::Enum(values)) => {
@@ -1634,7 +1873,7 @@ impl FinishedSchema {
             Some(SchemaType::Object(_)) => Err(configuration_error(
                 "output object cannot be used as a fixed input",
             )),
-            Some(SchemaType::Unsupported) => Err(configuration_error(
+            Some(SchemaType::Interface(_) | SchemaType::Union(_)) => Err(configuration_error(
                 "unsupported GraphQL type cannot be used as a fixed input",
             )),
         }
@@ -1693,6 +1932,8 @@ impl FinishedSchema {
                         configuration_error("projection contains an unknown field")
                     })?;
                     let arguments = self.render_arguments(
+                        named,
+                        Some(&selection.field_name),
                         &field.arguments,
                         &selection.arguments,
                         inputs,
@@ -1730,7 +1971,7 @@ impl FinishedSchema {
             Some(SchemaType::InputObject(_)) => {
                 return Err(configuration_error("input object cannot be projected"));
             }
-            Some(SchemaType::Unsupported) => {
+            Some(SchemaType::Interface(_) | SchemaType::Union(_)) => {
                 return Err(configuration_error(
                     "interface and union projections require an explicit future profile version",
                 ));
@@ -2267,6 +2508,16 @@ fn validate_model_description(value: &str, label: &str) -> Result<(), AiError> {
     Ok(())
 }
 
+fn transient_input_error(parent: &str, field: &str) -> AiError {
+    configuration_error(format!(
+        "GraphQL tool document maps a transient argument at {parent}.{field}"
+    ))
+}
+
+fn innermost_type(graphql_type: &str) -> &str {
+    graphql_type.trim_matches(|c: char| matches!(c, '[' | ']' | '!') || c.is_whitespace())
+}
+
 fn configuration_error(message: impl Into<String>) -> AiError {
     AiError::InvalidConfiguration(message.into())
 }
@@ -2346,6 +2597,37 @@ mod transient_admission_tests {
             .unwrap();
     }
 
+    #[test]
+    fn nested_transient_input_is_refused_without_rejecting_safe_literals() {
+        let schema = FinishedSchema::parse(
+            r#"
+            directive @transientInput on INPUT_FIELD_DEFINITION
+            type Query { records(filters: [Filter!]!): [Record!]! }
+            input Filter { nested: [Nested!]!, next: Filter }
+            input Nested { page: Int, proof: String @transientInput }
+            type Record { id: ID! }
+        "#,
+        )
+        .unwrap();
+        let check = |document| schema.check_document(AiToolOperationKind::Query, document, true);
+        check("{ records(filters: [{nested: [{page: 1}]}]) { id } }").unwrap();
+        for document in [
+            r#"{ alias: records(filters: [{nested: [{proof: "private"}]}]) { id } }"#,
+            r#"{ records(filters: {nested: {proof: "private"}}) { id } }"#,
+            "query Search($filters: [Filter!]!) { records(filters: $filters) { id } }",
+            "query Search($nested: [Nested!]!) { records(filters: [{nested: $nested}]) { id } }",
+        ] {
+            assert!(
+                matches!(
+                    check(document),
+                    Err(AiError::InvalidConfiguration(message))
+                        if message == "GraphQL tool document maps a transient argument at Nested.proof"
+                ),
+                "{document}"
+            );
+        }
+    }
+
     /// A manifest is data. One written by a compiler that did not know the
     /// marker can map a transient argument, and can be sealed consistently
     /// for the marked schema. Schema-aware admission refuses it before
@@ -2410,7 +2692,11 @@ mod transient_admission_tests {
         // Today's compiler refuses the same profile for the marked schema.
         let mut current =
             AiGraphqlToolManifestBuilder::new("records-service", target(), MARKED_SDL).unwrap();
-        assert!(current.add_custom_profile(profile).is_err());
+        assert!(matches!(
+            current.add_custom_profile(profile),
+            Err(AiError::InvalidConfiguration(message))
+                if message == "GraphQL tool document maps a transient argument at Mutation.changeRecord"
+        ));
 
         // Re-seal the old manifest for the marked schema, every fingerprint
         // consistent, as a stale export or a forged payload would be.

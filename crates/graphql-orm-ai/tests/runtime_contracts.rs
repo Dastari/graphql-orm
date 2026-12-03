@@ -241,6 +241,41 @@ fn runtime_with_operation(
     risk: AiToolRisk,
     approval: AiApprovalRule,
 ) -> AiRuntime {
+    runtime_with_target_schema(policy, kind, maturity, risk, approval, STATIC_TOOL_SDL)
+        .expect("runtime configuration should validate")
+}
+
+#[test]
+fn runtime_refuses_stale_tool_sdl_before_it_can_offer_tools() {
+    // The tool was compiled against STATIC_TOOL_SDL before the mounted
+    // schema changed. Its contract still matches the old SDL at registration.
+    let active_sdl = STATIC_TOOL_SDL.replace(
+        "type Mutation { current:",
+        "type Mutation { current(proof: String @transientInput):",
+    );
+    let runtime = runtime_with_target_schema(
+        Arc::new(AllowTools),
+        AiToolOperationKind::Query,
+        ToolMaturity::ReadOnly,
+        AiToolRisk::ReadOnly,
+        AiApprovalRule::None,
+        &active_sdl,
+    );
+    assert!(matches!(
+        runtime,
+        Err(AiError::InvalidConfiguration(message))
+            if message == "GraphQL tool schema binding does not match its active target"
+    ));
+}
+
+fn runtime_with_target_schema(
+    policy: Arc<dyn AiToolAuthorizationPolicy>,
+    kind: AiToolOperationKind,
+    maturity: ToolMaturity,
+    risk: AiToolRisk,
+    approval: AiApprovalRule,
+    active_sdl: &str,
+) -> Result<AiRuntime, AiError> {
     let document = match kind {
         AiToolOperationKind::Query => "query Current { current { scopes } }",
         AiToolOperationKind::Mutation => "mutation Current { current { scopes } }",
@@ -309,7 +344,7 @@ fn runtime_with_operation(
             audience: None,
             resource_type: None,
             resource_id: None,
-            schema_fingerprint: finished_schema_fingerprint(STATIC_TOOL_SDL),
+            schema_fingerprint: finished_schema_fingerprint(active_sdl),
         })
         .expect("target should register");
     AiRuntime::builder()
@@ -337,7 +372,6 @@ fn runtime_with_operation(
         .content_protection_policy_resolver(Arc::new(ProtectionPolicy))
         .content_protector(Arc::new(DatabaseManagedContentProtector))
         .build()
-        .expect("runtime configuration should validate")
 }
 
 fn current_request(runtime: &AiRuntime, variables: serde_json::Value) -> ToolGraphqlRequest {

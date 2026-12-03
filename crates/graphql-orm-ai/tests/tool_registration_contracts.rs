@@ -137,6 +137,107 @@ fn standalone_registration_refuses_transient_arguments_in_named_fragments() {
     ));
 }
 
+#[test]
+fn standalone_registration_checks_sdl_with_only_a_nested_input_marker() {
+    let sdl = r#"
+        directive @transientInput on INPUT_FIELD_DEFINITION
+        type Query { records(filters: [Filter!]!): [Record!]! }
+        type Record { id: ID! }
+        input Filter { nested: [Nested!]! }
+        input Nested { proof: String @transientInput }
+    "#;
+    let result = register_against(
+        sdl,
+        AiToolOperationKind::Query,
+        "query Search($filters: [Filter!]!) { alias: records(filters: $filters) { id } }",
+    );
+    assert!(matches!(
+        result,
+        Err(AiError::InvalidConfiguration(message))
+            if message == "GraphQL tool document maps a transient argument at Nested.proof"
+    ));
+}
+
+#[test]
+fn internal_registration_refuses_graphql_documents_and_contracts() {
+    let document = "query Search { records { id } }";
+    let contract = GraphqlOperationContract::new(
+        target(),
+        finished_schema_fingerprint(STATIC_TOOL_SDL),
+        "Search",
+        document,
+        "records-projection-v1",
+        disclosure_schema().fingerprint,
+    )
+    .unwrap();
+    let internal = |document| {
+        AiToolDescriptor::new(
+            "records.internal",
+            "Internal record lookup",
+            AiToolOperationKind::Internal,
+            document,
+            json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object"}),
+        )
+        .unwrap()
+    };
+
+    for descriptor in [
+        internal(document),
+        internal("").with_graphql_contract(contract.clone()),
+        internal(document).with_graphql_contract(contract),
+    ] {
+        assert!(descriptor.has_valid_fingerprint());
+        assert!(matches!(
+            AiToolCatalog::new().register(descriptor),
+            Err(AiError::InvalidConfiguration(_))
+        ));
+    }
+    AiToolCatalog::new().register(internal("")).unwrap();
+}
+
+#[test]
+fn standalone_interface_and_union_selections_ignore_unrelated_transient_arguments() {
+    let sdl = r#"
+        directive @transientInput on ARGUMENT_DEFINITION
+        type Query { record: Node!, search: SearchResult! }
+        type Mutation { updateRecord(id: ID! @transientInput): Record! }
+        interface Node { id: ID! }
+        type Record implements Node { id: ID! }
+        union SearchResult = Record
+    "#;
+    register_against(
+        sdl,
+        AiToolOperationKind::Query,
+        "query Search { record { id } search { ...Result } } fragment Result on SearchResult { ... on Record { id } }",
+    ).unwrap();
+}
+
+#[test]
+fn interface_arguments_are_checked_on_reachable_implementations() {
+    let sdl = r#"
+        directive @transientInput on ARGUMENT_DEFINITION
+        type Query { archive: Node!, current: Record! }
+        interface Node { label(format: String): String! }
+        type Record implements Node { label(format: String): String! }
+        type ArchivedRecord implements Node { label(format: String @transientInput): String! }
+    "#;
+    register_against(
+        sdl,
+        AiToolOperationKind::Query,
+        "query Search { current { ...Labels } } fragment Labels on Node { label(format: \"short\") }",
+    ).unwrap();
+    let result = register_against(
+        sdl,
+        AiToolOperationKind::Query,
+        "query Search { archive { ...Labels } } fragment Labels on Node { alias: label(format: \"short\") }",
+    );
+    assert!(matches!(
+        result,
+        Err(AiError::InvalidConfiguration(message))
+            if message == "GraphQL tool document maps a transient argument at ArchivedRecord.label"
+    ));
+}
+
 const KNOWN_CONTROL_PLANE_ROOTS: &[&str] = &[
     "aiSessions",
     "decideAiApproval",

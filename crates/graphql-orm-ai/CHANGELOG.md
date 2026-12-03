@@ -13,7 +13,9 @@ supersedes: []
 ## Unreleased - 0.182.0 (breaking release)
 
 - **Breaking (#912).** Static GraphQL tool registration requires the exact
-  finished SDL and refuses mapped transient arguments before catalog admission.
+  finished SDL and refuses mapped transient inputs before catalog admission.
+  Internal descriptors reject GraphQL documents and contracts. Runtime
+  construction and provider offering enforce the active target schema pin.
   [Migration](MIGRATION.md#validate-ai-tools-against-finished-sdl-912)
 
 ## Unreleased - 0.181.0 (breaking release)

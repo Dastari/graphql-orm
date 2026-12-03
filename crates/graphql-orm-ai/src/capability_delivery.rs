@@ -2272,6 +2272,24 @@ pub fn capability_broker_definitions() -> Vec<ModelToolDefinition> {
     fixed_broker_definitions()
 }
 
+pub(crate) fn is_broker_surface_definition(definition: &ModelToolDefinition) -> bool {
+    static FIXED: std::sync::LazyLock<Vec<ModelToolDefinition>> =
+        std::sync::LazyLock::new(fixed_broker_definitions);
+    if FIXED.contains(definition) {
+        return true;
+    }
+    if definition.tool_id != AI_CAPABILITY_DISCOVER_TOOL_ID
+        || !crate::valid_sha256(&definition.fingerprint)
+    {
+        return false;
+    }
+    // The client-deferred plan checks the exact index-bound fingerprint.
+    // This boundary verifies that only the crate-owned broker shape is offered.
+    let mut discovery = discovery_definition(None);
+    discovery.fingerprint.clone_from(&definition.fingerprint);
+    &discovery == definition
+}
+
 /// Canonical serialized byte cost of one exact definition set.
 ///
 /// This is the measurement `select_capability_delivery_mode` compares against

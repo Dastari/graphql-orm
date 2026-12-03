@@ -11,7 +11,9 @@ supersedes: []
 # graphql-orm-ai
 
 AI 0.182.0 validates manifest and standalone GraphQL tools against the exact
-finished SDL during registration. [Migration guide](MIGRATION.md#validate-ai-tools-against-finished-sdl-912)
+finished SDL during registration. Source it from the mounted owning schema
+or verify it against an independently provisioned active target pin.
+[Migration guide](MIGRATION.md#validate-ai-tools-against-finished-sdl-912)
 
 AI 0.181.0 lets generated read targets opt in to a reviewed resolver
 catalogue. Broker discovery and metadata replies use the effective provider

@@ -23,6 +23,7 @@ method = "git-full-revision"
 [dependencies]
 async-graphql = { workspace = true }
 async-graphql-parser = { workspace = true }
+async-graphql-value = { workspace = true }
 graphql-orm-operation-catalog = { workspace = true }
 hex = "0.4"
 jsonschema = { version = "0.47", default-features = false }

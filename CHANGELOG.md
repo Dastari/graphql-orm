@@ -18,6 +18,8 @@ for historical context.
 
 - **Breaking (#912).** AI 0.182.0 and tool profiles 0.45.0 require the
   owning subgraph SDL for GraphQL tool manifest decoding and registration.
+  AI checks the active target pin before offering GraphQL tools, and the
+  compilers refuse mapped transient arguments and nested input fields.
   [Migration](MIGRATION.md#validate-ai-tools-against-finished-sdl-912)
 
 - **Breaking (#768).** Chrono host integrations require the `chrono` feature.

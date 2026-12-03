@@ -30,10 +30,22 @@ let manifest = AiGraphqlToolManifest::from_extension_payload(payload, finished_s
 manifest.register_into(finished_sdl, &mut tools, operation_catalog, operation_policy)?;
 ```
 
-Use the owning subgraph's exact finished SDL. Registration through
+Source the exact finished SDL from the mounted owning schema, or verify its
+fingerprint against an independently provisioned active owner and target pin.
+Never load the SDL and manifest together from the same unverified bundle.
+Matching hashes establish consistency with the supplied bytes. The deployment
+establishes that those bytes describe the active schema.
+
 `register_into_with_finished_schema` accepts the same arguments as before.
 Federated hosts continue to pass active subgraph SDL to
 `AiGraphqlToolManifestSet::aggregate` before registering the set.
+
+Standalone GraphQL tools can still select interface fields and use fragments
+on interfaces or unions when another operation declares transient inputs.
+Registration checks the fields and fragments the tool uses. A variable that
+can carry a marked input-object member is refused, including through lists and
+non-null wrappers. Typed capabilities also refuse marked relationship
+arguments and reachable input-object members.
 
 Implementations of `AiGraphqlToolManifestCatalog` now receive a borrowed
 `AiValidatedGraphqlToolManifestEntry`. Use `validated.entry()` to read the

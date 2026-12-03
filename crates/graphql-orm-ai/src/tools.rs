@@ -365,19 +365,21 @@ impl AiToolCatalog {
         Self::default()
     }
 
-    /// Registers a descriptor without exposing it.
-    ///
-    /// Static GraphQL variable definitions and the argument JSON Schema are
-    /// host-authored and are not cross-checked against each other. Hosts keep
-    /// those declarations consistent.
+    /// Registers an internal descriptor without exposing it.
     ///
     /// # Errors
     ///
-    /// Returns [`AiError::AlreadyExists`] for duplicate stable IDs.
+    /// Returns a configuration error for a GraphQL document or operation
+    /// contract, or [`AiError::AlreadyExists`] for a duplicate stable ID.
     pub fn register(&mut self, descriptor: AiToolDescriptor) -> Result<(), AiError> {
         if descriptor.operation_kind != AiToolOperationKind::Internal {
             return Err(AiError::InvalidConfiguration(
                 "application tools require a static disclosure schema".to_owned(),
+            ));
+        }
+        if !descriptor.document.trim().is_empty() || descriptor.graphql_contract.is_some() {
+            return Err(AiError::InvalidConfiguration(
+                "internal tools cannot carry a GraphQL document or operation contract".to_owned(),
             ));
         }
         self.register_validated(descriptor, None)
@@ -723,6 +725,68 @@ impl AiToolCatalog {
     /// Returns all registered descriptors.
     pub fn descriptors(&self) -> impl Iterator<Item = &AiToolDescriptor> {
         self.tools.values().map(|tool| &tool.descriptor)
+    }
+
+    pub(crate) fn validate_offered_tool_binding(
+        &self,
+        definition: &ModelToolDefinition,
+        targets: &crate::GraphqlExecutionTargetRegistry,
+    ) -> Result<(), AiError> {
+        let id = AiToolId::parse(definition.tool_id.clone())?;
+        let (fingerprint, target, schema, description, parameters) =
+            if let Some(descriptor) = self.descriptor(&id) {
+                let contract = descriptor
+                    .graphql_contract
+                    .as_ref()
+                    .ok_or(AiError::Forbidden)?;
+                (
+                    descriptor.fingerprint.as_str(),
+                    &contract.target_id,
+                    contract.schema_fingerprint.as_str(),
+                    descriptor.description.as_str(),
+                    &descriptor.argument_schema,
+                )
+            } else if let Some(capability) = self.query_capabilities.get(&id) {
+                (
+                    capability.fingerprint(),
+                    capability.target_id(),
+                    capability.finished_schema_fingerprint(),
+                    capability.description(),
+                    capability.compact_argument_schema(),
+                )
+            } else if let Some(capability) = self.mutation_capability(&id) {
+                (
+                    capability.fingerprint(),
+                    capability.target_id(),
+                    capability.finished_schema_fingerprint(),
+                    capability.description(),
+                    capability.compact_argument_schema(),
+                )
+            } else if let Some(capability) = self.subscription_capability(&id) {
+                (
+                    capability.fingerprint(),
+                    capability.target_id(),
+                    capability.finished_schema_fingerprint(),
+                    capability.description(),
+                    capability.compact_argument_schema(),
+                )
+            } else {
+                return if crate::AiCapabilityBrokerOperation::from_tool_id(&id).is_some()
+                    && crate::capability_delivery::is_broker_surface_definition(definition)
+                {
+                    Ok(())
+                } else {
+                    Err(AiError::Forbidden)
+                };
+            };
+        if definition.fingerprint != fingerprint
+            || definition.description != description
+            || definition.parameters != *parameters
+            || !targets.matches_schema(target, schema)
+        {
+            return Err(AiError::Forbidden);
+        }
+        Ok(())
     }
 
     /// Returns all automatic query capabilities ordered by stable ID.

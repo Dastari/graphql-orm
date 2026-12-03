@@ -1517,6 +1517,15 @@ impl AiRuntime {
         Ok(approved)
     }
 
+    fn validate_provider_tool_bindings(&self, request: &ModelRequest) -> Result<(), ProviderError> {
+        for definition in &request.tools {
+            self.tool_catalog
+                .validate_offered_tool_binding(definition, self.tool_bridge.targets())
+                .map_err(|_| ProviderError::Rejected)?;
+        }
+        Ok(())
+    }
+
     pub(crate) async fn dispatch_provider_request(
         &self,
         provider_kind: &ProviderKind,
@@ -1531,6 +1540,7 @@ impl AiRuntime {
                 ));
             }
             context.validate_request(provider_kind, request)?;
+            self.validate_provider_tool_bindings(request)?;
             let provider = self
                 .providers
                 .get(provider_kind)
@@ -1629,6 +1639,7 @@ impl AiRuntime {
                 ));
             }
             context.validate_request(provider_kind, request)?;
+            self.validate_provider_tool_bindings(request)?;
             let provider = self
                 .providers
                 .get(provider_kind)
@@ -1642,9 +1653,6 @@ impl AiRuntime {
                 let id = AiToolId::parse(definition.tool_id.clone())
                     .map_err(|_| ProviderError::Rejected)?;
                 if let Some(descriptor) = self.tool_catalog.descriptor(&id) {
-                    if descriptor.fingerprint != definition.fingerprint {
-                        return Err(ProviderError::Rejected);
-                    }
                     // Admission of a declared protected result requires the actual adapter's
                     // final source guards before launch. The owning callback repeats this
                     // check before any effect; ordinary definitions need no media capability.
@@ -1690,6 +1698,7 @@ impl AiRuntime {
         if !self.start_gate.is_ready() || descriptor.provider_kind() != provider_kind {
             return Err(ProviderError::Rejected);
         }
+        self.validate_provider_tool_bindings(request)?;
         let provider = self
             .providers
             .get(provider_kind)
@@ -1937,6 +1946,7 @@ impl AiRuntime {
             ));
         }
         context.validate_request(provider_kind, request)?;
+        self.validate_provider_tool_bindings(request)?;
         let provider = self
             .providers
             .get(provider_kind)
@@ -2358,6 +2368,9 @@ impl AiRuntimeBuilder {
     }
 
     /// Sets immutable deployment registration for local/remote GraphQL targets.
+    ///
+    /// Provision schema fingerprints from the mounted owners or authenticated
+    /// deployment pins independently of the tool manifests being registered.
     pub fn graphql_targets(mut self, targets: GraphqlExecutionTargetRegistry) -> Self {
         self.graphql_targets = Some(targets);
         self
@@ -2528,8 +2541,9 @@ impl AiRuntimeBuilder {
     ///
     /// # Errors
     ///
-    /// Returns an error if a required security dependency or schema-module
-    /// contract is missing/invalid.
+    /// Returns an error for a missing or invalid security dependency or
+    /// schema-module contract, or a static GraphQL tool with a missing or
+    /// mismatched target schema pin.
     pub fn build(self) -> Result<AiRuntime, AiError> {
         let principal_resolver = self.principal_resolver.ok_or_else(|| {
             AiError::InvalidConfiguration("current-principal resolver is required".to_owned())
@@ -2570,6 +2584,17 @@ impl AiRuntimeBuilder {
                     "AI content-protection policy resolver is required".to_owned(),
                 )
             })?;
+
+        for descriptor in self.tool_catalog.descriptors() {
+            if let Some(contract) = &descriptor.graphql_contract
+                && !graphql_targets
+                    .matches_schema(&contract.target_id, &contract.schema_fingerprint)
+            {
+                return Err(AiError::InvalidConfiguration(
+                    "GraphQL tool schema binding does not match its active target".to_owned(),
+                ));
+            }
+        }
 
         let fingerprint = ai_schema_module_fingerprint()?;
         let tool_bridge = AuthenticatedToolBridge::new(

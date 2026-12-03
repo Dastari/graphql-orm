@@ -397,6 +397,12 @@ actual returned shape again before disclosure.
 
 ## Registration and serialization
 
+**SDL provenance is required.** Source the exact finished SDL from the mounted owning schema, or verify its
+fingerprint against an independently provisioned active owner and target pin.
+Never load the SDL and manifest together from the same unverified bundle.
+Matching hashes establish consistency with the supplied bytes. The deployment
+establishes that those bytes describe the active schema.
+
 Use `extension_payload` only after a successful build; it verifies manifest
 version, fingerprint, and entry consistency before returning JSON. On the
 consumer side, call `AiGraphqlToolManifest::from_extension_payload(payload,
@@ -404,8 +410,8 @@ finished_sdl)` with the exact owning subgraph SDL. To register one manifest,
 pass that SDL as the first argument to `manifest.register_into`. To register
 multiple subgraphs, pass their active SDL map to
 `AiGraphqlToolManifestSet::aggregate` and register the validated set.
-Both paths refuse documents that map `@transientInput` arguments before
-passing entries to the default-deny catalog. Current-principal,
+These paths refuse documents that map `@transientInput` arguments or
+input-object fields before passing entries to the default-deny catalog. Current-principal,
 owner/scope/tool/row/field, approval, egress, and output-bound checks apply.
 
 ## Errors, security, and migration

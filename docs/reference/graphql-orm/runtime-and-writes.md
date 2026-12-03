@@ -836,14 +836,15 @@ let proof = hook_ctx.transient_input::<SnapshotProof>();
   before the commit, so deferred post-commit actions do not see it.
 - In catalogues it appears only as the upsert's argument and its input type.
 - The argument carries the schema directive `@transientInput`, because AI tool arguments are
-  retained with the run. The marker covers only the field argument the ORM generates. Arguments of
-  executable directives, and arguments you declare yourself on handwritten fields, are not marked
-  and not checked:
+  retained with the run. The ORM adds this marker only to the field argument it generates.
+  AI tools also check explicitly marked arguments of handwritten fields and marked input-object
+  members. This validation applies to field arguments and their input types.
   - The tool-profile compiler refuses any argument plan that maps such an argument. An upsert with
     a required transient input therefore has no profile; with an optional one, a profile never
     sends it.
   - Manifest decoding, local registration and federated aggregation check the owning
-    subgraph's exact finished SDL. This also applies to manifests built by older compilers
+    subgraph's exact finished SDL, sourced from the mounted schema or verified against an
+    independently provisioned active owner and target fingerprint. This also applies to manifests built by older compilers
     and standalone GraphQL descriptors registered directly with the AI tool catalog.
   - The typed mutation capability catalogue fails to compile when a mutation classified for AI
     execution (`ai_mutations(upsert = "automatic" | "approval_required")`) takes one. Leave such
