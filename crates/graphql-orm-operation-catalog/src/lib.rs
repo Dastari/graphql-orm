@@ -15,7 +15,9 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
+use std::fmt::Write as _;
 
+mod canonical;
 mod rfc8785;
 mod semantic;
 
@@ -807,7 +809,10 @@ impl GeneratedGraphqlOperationDescriptor {
         if self.kind == GraphqlOperationKind::Mutation {
             self.conditional_assurance =
                 Some(GraphqlConditionalAssurance::new(levels.iter().copied()));
-            self.refresh_fingerprints();
+            // Conditional assurance affects `fingerprint` and `router_export_fingerprint`,
+            // never `authorization_fingerprint`.
+            self.fingerprint = self.compute_fingerprint();
+            self.router_export_fingerprint = self.compute_router_export_fingerprint();
         }
         self
     }
@@ -975,15 +980,18 @@ impl GeneratedGraphqlOperationDescriptor {
         hash.part("category", self.category.as_str());
         hash.part("root_type", self.kind.root_type());
         hash.part("field_name", self.field_name);
-        hash.part("argument_count", &self.arguments.len().to_string());
+        hash.part_usize("argument_count", self.arguments.len());
         for (index, argument) in self.arguments.iter().enumerate() {
-            hash.part(
-                &format!("argument[{index}].graphql_name"),
+            hash.part_fmt(
+                format_args!("argument[{index}].graphql_name"),
                 argument.graphql_name,
             );
-            hash.part(&format!("argument[{index}].rust_type"), argument.rust_type);
-            hash.part(
-                &format!("argument[{index}].graphql_type"),
+            hash.part_fmt(
+                format_args!("argument[{index}].rust_type"),
+                argument.rust_type,
+            );
+            hash.part_fmt(
+                format_args!("argument[{index}].graphql_type"),
                 &argument.graphql_type,
             );
         }
@@ -994,12 +1002,12 @@ impl GeneratedGraphqlOperationDescriptor {
         // fingerprints are unchanged.
         if let Some(conditional_assurance) = &self.conditional_assurance {
             hash.part("conditional_assurance", "conditional");
-            hash.part(
+            hash.part_usize(
                 "conditional_assurance.level_count",
-                &conditional_assurance.levels.len().to_string(),
+                conditional_assurance.levels.len(),
             );
             for (index, level) in conditional_assurance.levels.iter().enumerate() {
-                hash.part(&format!("conditional_assurance.level[{index}]"), level);
+                hash.part_fmt(format_args!("conditional_assurance.level[{index}]"), level);
             }
         }
         hash.finish()
@@ -1017,18 +1025,18 @@ impl GeneratedGraphqlOperationDescriptor {
             .filter(|argument| referenced_arguments.contains(argument.graphql_name))
             .collect::<Vec<_>>();
         arguments.sort_by_key(|argument| argument.graphql_name);
-        hash.part("referenced_argument_count", &arguments.len().to_string());
+        hash.part_usize("referenced_argument_count", arguments.len());
         for (index, argument) in arguments.into_iter().enumerate() {
-            hash.part(
-                &format!("referenced_argument[{index}].graphql_name"),
+            hash.part_fmt(
+                format_args!("referenced_argument[{index}].graphql_name"),
                 argument.graphql_name,
             );
-            hash.part(
-                &format!("referenced_argument[{index}].graphql_type"),
+            hash.part_fmt(
+                format_args!("referenced_argument[{index}].graphql_type"),
                 &argument.graphql_type,
             );
-            hash.part(
-                &format!("referenced_argument[{index}].required"),
+            hash.part_fmt(
+                format_args!("referenced_argument[{index}].required"),
                 if argument.graphql_type.trim_end().ends_with('!') {
                     "true"
                 } else {
@@ -1553,12 +1561,16 @@ fn protocol_authorization(
 
 struct FingerprintBuilder {
     hasher: Sha256,
+    label_scratch: String,
+    value_scratch: String,
 }
 
 impl FingerprintBuilder {
     fn new(domain: &str) -> Self {
         let mut builder = Self {
             hasher: Sha256::new(),
+            label_scratch: String::with_capacity(64),
+            value_scratch: String::with_capacity(32),
         };
         builder.part("domain", domain);
         builder
@@ -1571,6 +1583,43 @@ impl FingerprintBuilder {
         self.hasher.update(value.as_bytes());
     }
 
+    fn part_usize(&mut self, label: &str, value: usize) {
+        self.value_scratch.clear();
+        write!(&mut self.value_scratch, "{value}").expect("writing to String cannot fail");
+        self.hasher.update((label.len() as u64).to_be_bytes());
+        self.hasher.update(label.as_bytes());
+        self.hasher
+            .update((self.value_scratch.len() as u64).to_be_bytes());
+        self.hasher.update(self.value_scratch.as_bytes());
+    }
+
+    fn part_fmt(&mut self, label: std::fmt::Arguments<'_>, value: &str) {
+        self.label_scratch.clear();
+        self.label_scratch
+            .write_fmt(label)
+            .expect("writing to String cannot fail");
+        self.hasher
+            .update((self.label_scratch.len() as u64).to_be_bytes());
+        self.hasher.update(self.label_scratch.as_bytes());
+        self.hasher.update((value.len() as u64).to_be_bytes());
+        self.hasher.update(value.as_bytes());
+    }
+
+    fn part_fmt_usize(&mut self, label: std::fmt::Arguments<'_>, value: usize) {
+        self.label_scratch.clear();
+        self.label_scratch
+            .write_fmt(label)
+            .expect("writing to String cannot fail");
+        self.value_scratch.clear();
+        write!(&mut self.value_scratch, "{value}").expect("writing to String cannot fail");
+        self.hasher
+            .update((self.label_scratch.len() as u64).to_be_bytes());
+        self.hasher.update(self.label_scratch.as_bytes());
+        self.hasher
+            .update((self.value_scratch.len() as u64).to_be_bytes());
+        self.hasher.update(self.value_scratch.as_bytes());
+    }
+
     fn authorization(&mut self, authorization: &GraphqlAuthorizationRequirement) {
         match authorization.canonicalized() {
             GraphqlAuthorizationRequirement::Public => {
@@ -1581,25 +1630,22 @@ impl FingerprintBuilder {
             }
             GraphqlAuthorizationRequirement::AllScopes { scopes } => {
                 self.part("authorization.kind", "all_scopes");
-                self.part("authorization.scope_count", &scopes.len().to_string());
+                self.part_usize("authorization.scope_count", scopes.len());
                 for (index, scope) in scopes.iter().enumerate() {
-                    self.part(&format!("authorization.scope[{index}]"), scope);
+                    self.part_fmt(format_args!("authorization.scope[{index}]"), scope);
                 }
             }
             GraphqlAuthorizationRequirement::AnyScopes { alternatives } => {
                 self.part("authorization.kind", "any_scopes");
-                self.part(
-                    "authorization.alternative_count",
-                    &alternatives.len().to_string(),
-                );
+                self.part_usize("authorization.alternative_count", alternatives.len());
                 for (alternative_index, alternative) in alternatives.iter().enumerate() {
-                    self.part(
-                        &format!("authorization.alternative[{alternative_index}].scope_count"),
-                        &alternative.scopes.len().to_string(),
+                    self.part_fmt_usize(
+                        format_args!("authorization.alternative[{alternative_index}].scope_count"),
+                        alternative.scopes.len(),
                     );
                     for (scope_index, scope) in alternative.scopes.iter().enumerate() {
-                        self.part(
-                            &format!(
+                        self.part_fmt(
+                            format_args!(
                                 "authorization.alternative[{alternative_index}].scope[{scope_index}]"
                             ),
                             scope,
@@ -1616,13 +1662,7 @@ impl FingerprintBuilder {
     }
 
     fn finish(self) -> String {
-        let digest = self.hasher.finalize();
-        let mut encoded = String::with_capacity(digest.len() * 2);
-        for byte in digest {
-            use std::fmt::Write as _;
-            write!(&mut encoded, "{byte:02x}").expect("writing to String cannot fail");
-        }
-        encoded
+        format!("{:x}", self.hasher.finalize())
     }
 }
 
