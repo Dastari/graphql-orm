@@ -279,6 +279,18 @@ supersedes: []
   The protocol actor still allowlists lifecycle metadata in thread and turn
   snapshots and user-message echoes. No data migration is needed.
 
+## Unreleased - 0.179.0
+
+- List provider activity reexports explicitly at the crate root and move four
+  public API tests to the provider activity integration target (#506).
+  [Migration](MIGRATION.md#01780-to-01790-provider-activity-exports)
+
+## Unreleased - 0.178.0
+
+- Select explicit ORM backends for test and benchmark fixtures so all AI
+  targets compile with SQLite AI persistence and SQL Server ORM support (#545).
+  [Migration](MIGRATION.md#01770-to-01780-mixed-backend-test-fixtures)
+
 ## Unreleased - 0.177.0
 
 - List usage and ORM usage reexports explicitly at the crate root and move

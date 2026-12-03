@@ -10,6 +10,10 @@ supersedes: []
 
 # Migration Guide
 
+## 0.33.0 to 0.34.0: Public API documentation lint
+
+**No action.** The library's public API documentation lint requires no host changes.
+
 ## 0.32.0 to 0.33.0
 
 **No action.** Build-time lints and API documentation require no host changes.

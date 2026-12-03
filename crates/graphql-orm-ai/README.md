@@ -60,6 +60,13 @@ the wait answers the provider's broker call.
 [Generated subscriptions through the broker](docs/capability-discovery-and-execution.md#generated-subscriptions-through-the-fixed-broker) ·
 [migration](MIGRATION.md#generated-subscriptions-through-the-capability-broker-551)
 
+AI 0.179.0 lists provider activity reexports explicitly at the crate root.
+See the [migration guide](MIGRATION.md#01780-to-01790-provider-activity-exports).
+
+AI 0.178.0 gives the SQLite test and benchmark fixtures explicit backends
+so they compile when the host also enables SQL Server support in the ORM.
+See the [migration guide](MIGRATION.md#01770-to-01780-mixed-backend-test-fixtures).
+
 AI 0.177.0 lists the usage and ORM usage reexports explicitly and preserves
 the existing import paths. See the
 [migration guide](MIGRATION.md#01760-to-01770-usage-exports).

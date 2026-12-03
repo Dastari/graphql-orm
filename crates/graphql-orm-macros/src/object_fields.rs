@@ -153,6 +153,7 @@ pub(crate) fn attribute(args: TokenStream, mut item_impl: ItemImpl) -> syn::Resu
     }
     // The callback sits beside the entity, so it is reached by the same path.
     let mut callback = path.path.clone();
+    // A syntactically valid type path has at least one segment.
     let last = callback
         .segments
         .last_mut()

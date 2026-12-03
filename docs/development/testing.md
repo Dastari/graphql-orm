@@ -235,6 +235,8 @@ the lane.
 | `consumer_fixtures` | `backend_coexistence_fixture`, `migration_api_compatibility_fixture`, `relationship_capability_fixture`, `repository_aggregate_consumer_fixture` |
 | `core_contracts` | `bidirectional_keyset_input`, `canonical_json_properties`, `fenced_leases`, `rls_policy_sql` |
 | `cross_crate_fixtures` | `cross_crate_relations_fixture`, `federation_end_to_end_fixture` |
+| `migration_apply_contracts` | `legacy_migration_history`, `migration_apply` |
+| `mssql_federation_contracts` | `federation_entity_keys_mssql`, `federation_operation_roots_mssql` |
 | `mssql_owned_connections` | `mssql_notifications`, `mssql_tls`, `mssql_transport` |
 | `mssql_owned_queries` | `mssql_correctness`, `mssql_integration` |
 | `mssql_owned_writes` | `mssql_restore_marker`, `mssql_trigger_writes`, `mssql_writes` |
@@ -254,6 +256,7 @@ the lane.
 | `sqlite_append_only` | `append_only`, `append_only_composite`, `append_only_create_authorization` |
 | `sqlite_closure_contracts` | `closure_sqlite_collation`, `closure_sqlite_goldens` |
 | `sqlite_federation_subgraphs` | `federation_shareable_aggregate_results`, `federation_shareable_page_info`, `federation_stub_only_subgraph` |
+| `sqlite_generated_root_contracts` | `recheck386_descriptions`, `review386_error_probes`, `review386_hidden_probes` |
 | `sqlite_input_disclosure` | `custom_input_disclosure_roots`, `generated_input_disclosure` |
 | `sqlite_keyset_authority` | `keyset_cursor_binding`, `keyset_residual_policy` |
 | `sqlite_migration_rebuilds` | `migration_sqlite_prefix`, `migration_sqlite_rebuild_preservation`, `migration_sqlite_unique_preservation` |

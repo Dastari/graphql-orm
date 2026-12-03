@@ -17,7 +17,7 @@ use agql_auth::{
     RecentMfaPolicy, SessionAssurance, SessionContext,
 };
 use async_trait::async_trait;
-use graphql_orm::graphql::orm::{ApplyOptions, DefaultWriteBackend, OrmSchemaModule};
+use graphql_orm::graphql::orm::{ApplyOptions, OrmSchemaModule};
 use graphql_orm::prelude::Database;
 use graphql_orm_ai::*;
 use secrecy::SecretString;
@@ -122,21 +122,21 @@ fn recent_principal(now: OffsetDateTime) -> AuthPrincipal {
 }
 
 #[cfg(feature = "sqlite")]
-async fn database(_label: &str) -> Database<DefaultWriteBackend> {
+async fn database(_label: &str) -> Database<AiOrmBackend> {
     Database::<graphql_orm::prelude::SqliteBackend>::connect_sqlite("sqlite::memory:")
         .await
         .expect("in-memory SQLite should open")
 }
 
 #[cfg(feature = "postgres")]
-async fn database(label: &str) -> Database<DefaultWriteBackend> {
+async fn database(label: &str) -> Database<AiOrmBackend> {
     let pool = owned_postgres::OwnedPostgres::pool(label, 8)
         .await
         .expect("test-owned PostgreSQL should start");
     Database::<graphql_orm::prelude::PostgresBackend>::new(pool)
 }
 
-async fn migrated(label: &str) -> Database<DefaultWriteBackend> {
+async fn migrated(label: &str) -> Database<AiOrmBackend> {
     let database = database(label).await;
     let module = AiSchemaModule;
     let plan = database
@@ -159,10 +159,7 @@ async fn migrated(label: &str) -> Database<DefaultWriteBackend> {
     database
 }
 
-fn provisioner(
-    database: &Database<DefaultWriteBackend>,
-    actor: &str,
-) -> OrmAiBudgetPolicyProvisioner {
+fn provisioner(database: &Database<AiOrmBackend>, actor: &str) -> OrmAiBudgetPolicyProvisioner {
     OrmAiBudgetPolicyProvisioner::new(
         database.clone(),
         AiDeploymentActor::new(actor).expect("actor should validate"),
@@ -171,7 +168,7 @@ fn provisioner(
 }
 
 fn configuration(
-    database: &Database<DefaultWriteBackend>,
+    database: &Database<AiOrmBackend>,
     now: OffsetDateTime,
 ) -> OrmAiConfigurationService {
     OrmAiConfigurationService::new(
@@ -193,7 +190,7 @@ fn configuration(
     .with_budget_policy_management(limits(2))
 }
 
-async fn restore_audit_complete(database: &Database<DefaultWriteBackend>) -> bool {
+async fn restore_audit_complete(database: &Database<AiOrmBackend>) -> bool {
     let pricing = AiPricingCatalogManagementLimits::new(1_000_000, 1_000_000, 10)
         .expect("pricing limits should validate");
     let collected = OrmAiRestoreFactCollector::new(database.clone())
@@ -393,10 +390,23 @@ mod fixture {
         Debug,
         PartialEq,
     )]
-    #[graphql_entity(
-        table = "graphql_orm_ai_budget_policies",
-        plural = "LegacyGraphqlOrmAiBudgetPolicies",
-        default_sort = "updated_at DESC"
+    #[cfg_attr(
+        feature = "sqlite",
+        graphql_entity(
+            backend = "sqlite",
+            table = "graphql_orm_ai_budget_policies",
+            plural = "LegacyGraphqlOrmAiBudgetPolicies",
+            default_sort = "updated_at DESC"
+        )
+    )]
+    #[cfg_attr(
+        feature = "postgres",
+        graphql_entity(
+            backend = "postgres",
+            table = "graphql_orm_ai_budget_policies",
+            plural = "LegacyGraphqlOrmAiBudgetPolicies",
+            default_sort = "updated_at DESC"
+        )
     )]
     pub(super) struct LegacyBudgetPolicyRecord {
         #[primary_key]

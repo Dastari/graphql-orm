@@ -7,8 +7,7 @@
 #![cfg(any(feature = "sqlite", feature = "postgres"))]
 
 #[cfg(feature = "postgres")]
-#[path = "support/owned_postgres.rs"]
-mod owned_postgres;
+use super::owned_postgres;
 
 #[cfg(feature = "sqlite")]
 use graphql_orm::graphql::orm::DeletePolicy;

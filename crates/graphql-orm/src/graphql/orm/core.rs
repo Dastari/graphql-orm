@@ -5986,33 +5986,51 @@ pub struct RelationMetadata {
     pub search_fields: Option<SearchRelationFieldDef>,
 }
 
+/// Static declarations for a persisted entity, including its table mapping and policies.
 #[derive(Clone, Debug)]
 pub struct EntityMetadata {
+    /// Declared entity name.
     pub entity_name: &'static str,
+    /// Database table name from the entity mapping.
     pub table_name: &'static str,
+    /// Declared plural name used by generated APIs.
     pub plural_name: &'static str,
     /// Compatibility accessor for the first primary-key column.
     pub primary_key: &'static str,
     /// All primary-key columns in declaration order.
     pub primary_keys: Box<[&'static str]>,
+    /// Optional schema ownership policy declared for this entity.
     pub schema_policy: Option<SchemaPolicy>,
+    /// Default ordering clause declared by the entity.
     pub default_sort: &'static str,
     /// Structured terms for runtime schema conversion.
     pub default_sort_terms: &'static [super::DefaultSortTerm],
+    /// Whether the entity participates in ORM backup.
     pub backup_enabled: bool,
+    /// Optional sort priority for exporting this entity.
     pub backup_export_order: Option<i32>,
+    /// Optional sort priority for restoring this entity.
     pub backup_restore_order: Option<i32>,
+    /// Optional key for the entity's read policy.
     pub read_policy: Option<&'static str>,
+    /// Optional key for the entity's write policy.
     pub write_policy: Option<&'static str>,
+    /// Whether ordinary generated mutations are restricted to appends.
     pub append_only: bool,
     /// Dedicated policy key required by host-only retention maintenance.
     /// `None` means the append-only entity cannot be purged.
     pub retention_policy: Option<&'static str>,
+    /// Declared table check constraints.
     pub check_constraints: Box<[CheckConstraintDef]>,
+    /// Metadata derived from the entity's persisted columns.
     pub fields: Box<[FieldMetadata]>,
+    /// Declared index definitions.
     pub indexes: Box<[IndexMetadata]>,
+    /// Ordered column lists for declared composite unique indexes.
     pub composite_unique_indexes: Box<[Box<[&'static str]>]>,
+    /// Declared relations to other entities.
     pub relations: Box<[RelationMetadata]>,
+    /// Optional full-text search index definition.
     pub search: Option<&'static SearchIndexDef>,
 }
 

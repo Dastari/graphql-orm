@@ -56,6 +56,28 @@ for historical context.
   Generated DDL, reads, writes and row decoding use that column. Conditional
   indexes on literal dotted predicate columns round-trip on SQLite and PostgreSQL.
 
+## Unreleased - ORM/macros 0.261.0
+
+- **No action** (refs #545). Document the runtime database handle, builder,
+  backend traits, and public modules. Require public API documentation in the
+  completed modules and in the procedural macro library.
+  [Migration](MIGRATION.md#02610-public-api-documentation)
+
+- **No action** (refs #771 and #545). Group migration application and
+  history tests and SQL Server federation tests. Synchronize selected
+  integration tests on observable events.
+
+- **No action** (refs #542). Generated code qualifies standard-library and
+  Serde paths, reports several declaration errors at the offending literal,
+  and returns a sanitized `INTERNAL_ERROR` when a resolver needs a missing
+  database registration. [Migration](MIGRATION.md#02610-generated-code-hygiene)
+
+## Unreleased - ORM/macros 0.260.0
+
+- **No action** (refs #771). Group SQLite tests for generated root descriptions,
+  error sanitization, and field visibility in the `sqlite_generated_root_contracts`
+  harness. [Testing guide](docs/development/testing.md#orm-integration-test-harnesses)
+
 ## Unreleased - ORM/macros 0.259.0
 
 - **No action** (refs #1000). Owned SQLite migrations can opt one table into
