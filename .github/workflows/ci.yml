@@ -314,7 +314,7 @@ jobs:
         run: cargo test --manifest-path crates/graphql-orm/tests/fixtures/repository-aggregate-consumer/Cargo.toml --target-dir target/fixtures --locked --no-default-features --features postgres --test host_timestamps -- --ignored --test-threads=1
       - run: cargo check -p graphql-orm --no-default-features --features mssql
       - name: Execute MSSQL schema and query regressions without a database
-        run: cargo test -p graphql-orm --locked --no-default-features --features mssql --test mssql_federation_contracts --test runtime_record_contracts --test composite_primary_keys --test zero_public_write_inputs_backends --test mssql_owned_connections --test mssql_owned_queries --test mssql_owned_writes
+        run: cargo test -p graphql-orm --locked --no-default-features --features mssql --test mssql_federation_contracts --test runtime_record_contracts --test runtime_schema_ir --test composite_primary_keys --test zero_public_write_inputs_backends --test mssql_owned_connections --test mssql_owned_queries --test mssql_owned_writes
 
   orm-security-sqlite:
     name: Current authority and subscription privacy (SQLite)

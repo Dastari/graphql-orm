@@ -13,6 +13,8 @@
 //! graph and one hand-built catalog-style runtime graph must agree on the ID-free structural
 //! fingerprint.
 
+#[cfg(feature = "mssql")]
+use graphql_orm::graphql::orm::DatabaseBackend;
 use graphql_orm::graphql::orm::{
     CollectionId, DatabaseSchema, DeletePolicy, Entity, FieldId, IndexId, RelationCardinality,
     RelationId, RelationKeyPair, RuntimeCollection, RuntimeDefault, RuntimeField, RuntimeIndex,
@@ -588,13 +590,38 @@ fn static_and_runtime_definitions_agree_on_the_structural_fingerprint() {
 #[test]
 fn static_conversion_is_deterministic() {
     let first = RuntimeSchema::from_static_entities(&static_metadata()).expect("first conversion");
-    let second =
-        RuntimeSchema::from_static_entities(&static_metadata()).expect("second conversion");
+    let second = RuntimeSchema::from_static_entities_with_backend(
+        &static_metadata(),
+        graphql_orm::graphql::orm::current_backend(),
+    )
+    .expect("explicit backend conversion");
     assert_eq!(first, second);
+    let contacts = &first.collections[1];
+    assert_eq!(contacts.id.as_str(), "contact_details");
+    assert_eq!(contacts.primary_key, [fid("contact_details.id")]);
     assert_eq!(
         first.validate().expect("valid").fingerprint(),
         second.validate().expect("valid").fingerprint()
     );
+}
+
+#[cfg(feature = "mssql")]
+#[test]
+fn static_conversion_respects_the_metadata_backend() {
+    let metadata = static_metadata();
+    let repository = RuntimeSchema::from_static_entities_for_repository_with_backend(
+        &metadata,
+        DatabaseBackend::Mssql,
+    )
+    .unwrap();
+    assert!(repository.repository_only);
+    repository.validate().unwrap();
+
+    // On PostgreSQL the brackets would be part of the table name.
+    let postgres =
+        RuntimeSchema::from_static_entities_with_backend(&metadata, DatabaseBackend::Postgres)
+            .unwrap();
+    assert!(diagnostic_codes(postgres).contains(&RuntimeSchemaDiagnosticCode::InvalidPhysicalName));
 }
 
 #[test]
@@ -738,8 +765,16 @@ fn invalid_and_reserved_names_are_rejected() {
     schema.collections[0].fields[1].api_name = "__reserved".to_string();
     assert!(diagnostic_codes(schema).contains(&RuntimeSchemaDiagnosticCode::ReservedApiName));
 
+    for table in ["Customers", "[customers]"] {
+        let mut schema = fixture_runtime_schema();
+        schema.collections[0].physical_table = table.to_string();
+        assert!(
+            diagnostic_codes(schema).contains(&RuntimeSchemaDiagnosticCode::InvalidPhysicalName)
+        );
+    }
+
     let mut schema = fixture_runtime_schema();
-    schema.collections[0].physical_table = "Customers".to_string();
+    schema.collections[0].fields[0].physical_column = "[id]".to_string();
     assert!(diagnostic_codes(schema).contains(&RuntimeSchemaDiagnosticCode::InvalidPhysicalName));
 
     let mut schema = fixture_runtime_schema();
@@ -1259,11 +1294,7 @@ fn renamed_fields_convert_with_their_public_api_name() {
     #[derive(
         GraphQLSchemaEntity, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
     )]
-    #[graphql_entity(
-        table = "renamed_things",
-        plural = "RenamedThings",
-        default_sort = "id"
-    )]
+    #[graphql_entity(table = "renamed_things", plural = "RenamedThings")]
     pub struct RenamedThing {
         #[primary_key]
         pub id: graphql_orm::uuid::Uuid,
@@ -1272,14 +1303,21 @@ fn renamed_fields_convert_with_their_public_api_name() {
         pub internal_name: String,
     }
 
-    let schema =
-        RuntimeSchema::from_static_entities(&[RenamedThing::metadata()]).expect("converts");
-    let field = schema.collections[0]
+    let schema = RuntimeSchema::from_static_entities(&[RenamedThing::metadata()])
+        .expect("converts")
+        .validate()
+        .expect("converted schema is valid");
+    let collection = &schema.schema().collections[0];
+    let field = collection
         .fields
         .iter()
         .find(|f| f.physical_column == "internal_name")
         .expect("field present");
     assert_eq!(field.api_name, "customName");
+    assert_eq!(
+        collection.default_order,
+        [order("renamed_things.id", RuntimeOrderDirection::Asc)]
+    );
 }
 
 #[cfg(any(feature = "sqlite", feature = "postgres"))]

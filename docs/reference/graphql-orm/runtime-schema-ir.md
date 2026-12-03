@@ -459,6 +459,13 @@ the owned IR so both worlds converge on one semantic representation. Stable IDs 
 deterministically from physical names (`<table>`, `<table>.<column>`, `<table>.<relation>`);
 compare converted schemas by `structural_fingerprint()`, not `fingerprint()`.
 
+SQL Server static conversion reads the portable names inside SQL identifier
+delimiters before synthesizing IDs. Runtime schema definitions still require
+bare portable identifiers. When multiple backend features are enabled, pass
+`DatabaseBackend::Mssql` to `RuntimeSchema::from_static_entities_with_backend`
+or `RuntimeSchema::from_static_entities_for_repository_with_backend` for a
+graph of SQL Server entities.
+
 To make conversion faithful, static metadata records the following facts, emitted by the
 derives and available on `ColumnDef`/`FieldMetadata` and `RelationMetadata`:
 
