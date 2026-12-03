@@ -974,4 +974,37 @@ mod tests {
         assert!(compose(secret_key).is_err());
         assert!(compose(lifetime("SensitiveParentId")).is_err());
     }
+
+    #[test]
+    fn entity_lookup_preserves_first_match_for_unsorted_and_duplicate_entities() {
+        let first = GraphqlClientEntityMetadata::new("Alpha").with_changed_stream(
+            GraphqlChangedStreamMetadata::new("AlphaFirstChanged", vec!["Id".into()], true, false),
+        );
+        let second = GraphqlClientEntityMetadata::new("Alpha").with_changed_stream(
+            GraphqlChangedStreamMetadata::new("AlphaSecondChanged", vec!["Id".into()], false, true),
+        );
+        let zeta = GraphqlClientEntityMetadata::new("Zeta");
+        let metadata = GraphqlClientMetadata {
+            version: GRAPHQL_CLIENT_METADATA_VERSION,
+            semantic_catalog_fingerprint: String::new(),
+            fingerprint: String::new(),
+            entities: vec![zeta.clone(), first.clone(), second],
+        };
+
+        assert_eq!(metadata.entity("Zeta"), Some(&zeta));
+        assert_eq!(metadata.entity("Alpha"), Some(&first));
+
+        // `semantic_entity` must also return the first matching entity in vector order.
+        let mut semantic = catalog();
+        let mut duplicate_child = semantic.entities[0].clone();
+        duplicate_child.fields = Box::new([]);
+        let target_name = duplicate_child.entity_name.clone();
+        semantic.entities.insert(0, duplicate_child);
+        assert!(
+            semantic_entity(&semantic, &target_name)
+                .unwrap()
+                .fields
+                .is_empty()
+        );
+    }
 }

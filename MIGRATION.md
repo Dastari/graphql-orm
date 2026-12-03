@@ -57,6 +57,15 @@ can opt in with `#[graphql_orm(derived_scalar(...))]`.
 See [Server-derived scalars](docs/reference/graphql-orm/macros-and-attributes.md#server-derived-scalars)
 and [context-bound authorized pages](docs/reference/graphql-orm/pagination-migration.md#context-bound-authorized-pages-for-handwritten-resolvers-01620).
 
+## Operation catalog 0.20.0: Canonical hashing and type parsing
+
+**No action.** All canonical JSON bytes, RFC 8785 encodings, SHA-256
+fingerprints, and public lookup results remain identical for valid inputs.
+Both canonical JSON writers and `parse_graphql_type` now run iteratively on
+heap stacks without narrowing accepted nesting depth. `parse_graphql_type` now
+rejects malformed repeated non-null markers (such as `String!!`), which the
+GraphQL type grammar already forbids.
+
 ## 0.262.0: SQL Server runtime schema conversion
 
 **No action.** Upgrade ORM and macros together. SQL Server static metadata

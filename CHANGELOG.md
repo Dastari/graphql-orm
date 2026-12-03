@@ -31,6 +31,16 @@ for historical context.
   migrations, and backup.
   [Migration](MIGRATION.md#02650-server-derived-scalar-filters-and-keyset-ordering)
 
+## Unreleased - Operation catalog 0.20.0
+
+- **No action** (refs #1031). Make RFC 8785 canonicalization and legacy
+  canonical JSON hashing iterative and streaming directly into SHA-256 with an
+  RFC 8785 safe-integer fast path, parse `parse_graphql_type` iteratively while
+  rejecting malformed repeated `!` markers, index `validate_against` semantic
+  lookups with first-match preservation, and avoid redundant fingerprint buffer
+  allocations.
+  [Migration](MIGRATION.md#operation-catalog-0200-canonical-hashing-and-type-parsing)
+
 ## Unreleased - ORM/macros 0.262.0
 
 - **No action.** Runtime schema conversion uses portable physical names for
