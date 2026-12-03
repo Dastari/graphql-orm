@@ -15,10 +15,10 @@ supersedes: []
 ### Declare SQL Server temporal storage (#521)
 
 **Action needed.** Before upgrading ORM and macros together to 0.261.0,
-inspect the deployed column types for writable SQL Server `String` and
-`Option<String>` fields marked `#[date_field]` or `#[filterable(type = "date")]`.
-The derive requires `mssql_type` for these fields because a date annotation
-can describe either temporal or text storage.
+inspect the deployed column types for writable SQL Server fields marked
+`#[date_field]` or `#[filterable(type = "date")]`. Fields other than native
+chrono or explicitly mapped `time::OffsetDateTime` types require `mssql_type`.
+This includes `String` and `Option<String>` fields that use a Rust type alias.
 
 ```rust
 #[graphql_orm(mssql_type = "DATETIME")]
@@ -37,9 +37,19 @@ updates generated schema metadata and DDL. Applying a declaration that
 matches the deployed column requires no DDL or data migration.
 
 Generated insert, update and upsert assignments send native SQL Server
-parameters for declared temporal columns, including legacy `datetime`.
-Supply ISO dates, timestamps, or clock times. Include seconds when
-supplying a time. Use an explicit offset when the stored offset matters.
+parameters for declared temporal columns. Generated write targets and
+readbacks use the declared precision to match the stored key.
+Supply ISO dates, timestamps, or clock times. Include seconds when supplying
+a time. `DATETIME` and `DATETIME2` store the local clock and decode it with a
+UTC label. For example, `2026-04-09T00:30:00+05:30` reads back as
+`2026-04-09T00:30:00Z`. To preserve the instant, normalize to UTC before
+writing or use `DATETIMEOFFSET`.
+
+SQL Server rounds `DATETIME` to 1/300-second (about 3.33 ms) ticks and
+`SMALLDATETIME` to minutes. The binder refuses dates before 1753-01-01 for
+`DATETIME` and dates outside 1900-01-01 through 2079-06-06 for
+`SMALLDATETIME`, including inputs that could round into range.
+
 Declared text columns store the original input spelling even on pools
 with `typed_temporal_parameters(true)`. That option still controls
 temporal text operands in date filters, projection lookups and raw SQL.

@@ -1,5 +1,13 @@
 #[cfg(feature = "mssql")]
 #[test]
 fn ambiguous_temporal_string_requires_a_physical_type() {
-    crate::ui::test_cases().compile_fail("tests/ui/mssql_temporal_column_ambiguous.rs");
+    let cases = crate::ui::test_cases();
+    cases.compile_fail("tests/ui/mssql_temporal_column_ambiguous.rs");
+    cases.compile_fail("tests/ui/mssql_temporal_column_alias_ambiguous.rs");
+}
+
+#[cfg(feature = "mssql")]
+#[test]
+fn declared_temporal_string_alias_compiles() {
+    crate::ui::test_cases().pass("tests/ui/mssql_temporal_column_alias_declared.rs");
 }

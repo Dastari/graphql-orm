@@ -12,7 +12,7 @@ pub use transport::MssqlTransportPolicy;
 
 use crate::graphql::orm::{
     BackupRestoreExternallyManaged, MssqlParameterType, MssqlTemporalType, SqlValue,
-    TemporalParameter,
+    TemporalParameter, placeholder_spans,
 };
 use crate::temporal;
 use std::borrow::Cow;
@@ -2085,12 +2085,65 @@ pub(super) async fn catch_driver_panic<T, E>(
     }
 }
 
+// SQL Server converts assignments to the destination type, but equality
+// can instead promote the column to the parameter's wider type. Apply the
+// physical conversion at each hinted parameter use so keys match even when
+// the column rounds the original input. Date filters carry no such hint.
+fn apply_temporal_column_precision(sql: &str, values: &[SqlValue]) -> String {
+    fn cast_type(value: &SqlValue) -> Option<Cow<'static, str>> {
+        use MssqlTemporalType as Kind;
+        let SqlValue::MssqlTyped(typed) = value else {
+            return None;
+        };
+        match typed.parameter_type() {
+            MssqlParameterType::Temporal(Kind::LegacyDateTime) => Some("DATETIME".into()),
+            MssqlParameterType::Temporal(Kind::SmallDateTime) => Some("SMALLDATETIME".into()),
+            MssqlParameterType::Temporal(Kind::DateTime(Some(scale @ 0..=6))) => {
+                Some(format!("DATETIME2({scale})").into())
+            }
+            MssqlParameterType::Temporal(Kind::DateTimeOffset(Some(scale @ 0..=6))) => {
+                Some(format!("DATETIMEOFFSET({scale})").into())
+            }
+            MssqlParameterType::Temporal(Kind::Time(Some(scale @ 0..=6))) => {
+                Some(format!("TIME({scale})").into())
+            }
+            _ => None,
+        }
+    }
+
+    if !values.iter().any(|value| cast_type(value).is_some()) {
+        return sql.to_owned();
+    }
+
+    use std::fmt::Write as _;
+    let mut result = String::with_capacity(sql.len());
+    let mut previous = 0;
+    for (start, end) in placeholder_spans(crate::graphql::orm::DatabaseBackend::Mssql, sql) {
+        let parameter = &sql[start..end];
+        let Some(index) = parameter
+            .get(2..)
+            .filter(|_| parameter.starts_with('@'))
+            .and_then(|digits| digits.parse::<usize>().ok())
+            .and_then(|index| index.checked_sub(1))
+        else {
+            continue;
+        };
+        if let Some(sql_type) = values.get(index).and_then(cast_type) {
+            result.push_str(&sql[previous..start]);
+            write!(result, "CAST({parameter} AS {sql_type})").expect("writing to a String");
+            previous = end;
+        }
+    }
+    result.push_str(&sql[previous..]);
+    result
+}
+
 fn bind_query(
     sql: &str,
     values: &[SqlValue],
     options: &MssqlPoolOptions,
 ) -> Result<Query<'static>, StatementFailure> {
-    let mut query = Query::new(sql.to_owned());
+    let mut query = Query::new(apply_temporal_column_precision(sql, values));
     for value in values {
         query.bind(
             MssqlParamValue::from_value(value, options).map_err(|error| StatementFailure {
@@ -2332,16 +2385,18 @@ fn encode_temporal_assignment(
         SqlValue::StringNull | SqlValue::Null => {
             return Ok(match kind {
                 Kind::Date => ColumnData::Date(None),
-                Kind::DateTime => ColumnData::DateTime2(None),
-                Kind::DateTimeOffset => ColumnData::DateTimeOffset(None),
-                Kind::Time => ColumnData::Time(None),
+                Kind::DateTime(_) | Kind::LegacyDateTime | Kind::SmallDateTime => {
+                    ColumnData::DateTime2(None)
+                }
+                Kind::DateTimeOffset(_) => ColumnData::DateTimeOffset(None),
+                Kind::Time(_) => ColumnData::Time(None),
             });
         }
         SqlValue::String(text) => text.as_str(),
         SqlValue::Temporal(value) => value.as_text(),
         _ => return Err(invalid()),
     };
-    if kind == Kind::Time {
+    if matches!(kind, Kind::Time(_)) {
         return temporal::parse_clock(text.trim())
             .map(|clock| owned_temporal_column(clock.to_sql()))
             .ok_or_else(invalid);
@@ -2361,12 +2416,26 @@ fn encode_temporal_assignment(
     };
     let parameter = match (kind, parameter) {
         (Kind::Date, _) => Parameter::Date(local_datetime().ok_or_else(invalid)?.date),
-        (Kind::DateTime, _) => Parameter::DateTime(local_datetime().ok_or_else(invalid)?, false),
-        (Kind::DateTimeOffset, Parameter::DateTimeOffset(_)) => parameter,
-        (Kind::DateTimeOffset, _) => Parameter::DateTimeOffset(temporal::Timestamp::from_utc(
+        (Kind::DateTime(_) | Kind::LegacyDateTime | Kind::SmallDateTime, _) => {
+            let stamp = local_datetime().ok_or_else(invalid)?;
+            let date = stamp.date.to_ymd();
+            let in_range = match kind {
+                Kind::LegacyDateTime => date >= (1753, 1, 1),
+                Kind::SmallDateTime => ((1900, 1, 1)..=(2079, 6, 6)).contains(&date),
+                _ => true,
+            };
+            if !in_range {
+                return Err(sqlx::Error::Encode(
+                    format!("timestamp is outside the SQL Server {kind:?} range").into(),
+                ));
+            }
+            Parameter::DateTime(stamp, false)
+        }
+        (Kind::DateTimeOffset(_), Parameter::DateTimeOffset(_)) => parameter,
+        (Kind::DateTimeOffset(_), _) => Parameter::DateTimeOffset(temporal::Timestamp::from_utc(
             local_datetime().ok_or_else(invalid)?,
         )),
-        (Kind::Time, _) => unreachable!("time assignment was handled before date parsing"),
+        (Kind::Time(_), _) => unreachable!("time assignment was handled before date parsing"),
     };
     encode_temporal(parameter)
 }
@@ -2545,6 +2614,22 @@ mod tests {
             "server=tcp:127.0.0.1,1433;database=test;user id=test;password=test;TrustServerCertificate=true",
         )
         .expect("test ADO configuration should parse")
+    }
+
+    #[test]
+    fn temporal_precision_follows_parameter_index_and_skips_quoted_text() {
+        let values = [
+            SqlValue::temporal_text("2026-04-09".into()),
+            SqlValue::String("2026-04-09".into()).with_mssql_write_type("DATETIME"),
+            SqlValue::String("12:34:56".into()).with_mssql_write_type("TIME(3)"),
+        ];
+        assert_eq!(
+            apply_temporal_column_precision(
+                "SELECT @p3, @P1, @P2, @P2, '@P2', [@P2] /* @P3 */",
+                &values,
+            ),
+            "SELECT CAST(@p3 AS TIME(3)), @P1, CAST(@P2 AS DATETIME), CAST(@P2 AS DATETIME), '@P2', [@P2] /* @P3 */",
+        );
     }
 
     #[test]

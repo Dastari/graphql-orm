@@ -3803,27 +3803,20 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
     }
     if let Some(sql_type) = &meta.mssql_type {
         let field_kind = type_path_last_ident(field_type).map(|name| name.to_string());
-        let is_text = matches!(
-            sql_type.split('(').next().unwrap_or_default(),
-            "CHAR" | "NCHAR" | "VARCHAR" | "NVARCHAR" | "TEXT" | "NTEXT"
-        );
-        let is_temporal = is_mssql_temporal_type(sql_type);
-        let compatible = if is_text || is_temporal {
-            field_kind.as_deref() == Some("String")
-        } else {
-            matches!(
+        let is_string_storage = is_mssql_string_type(sql_type);
+        let compatible = is_string_storage
+            || matches!(
                 field_kind.as_deref(),
                 Some(
                     "i8" | "i16" | "i32" | "i64" | "isize" | "u8" | "u16" | "u32" | "u64" | "usize"
                 )
-            )
-        };
+            );
         if !compatible
             || meta.skip_db
             || meta.is_relation
             || meta.is_boolean_field
             || meta.is_json_field
-            || (!is_text && !is_temporal && is_temporal_annotation(&meta))
+            || (!is_string_storage && is_temporal_annotation(&meta))
             || meta.spatial.is_some()
         {
             return Err(syn::Error::new_spanned(
@@ -4751,6 +4744,7 @@ fn generate_entity_tokens(
     }
 
     let parsed_fields = collect_parsed_fields(fields.iter())?;
+    let mut mssql_string_type_checks = Vec::new();
     // Generated updates target the physical updated_at column, including aliases.
     let current_updated_at_runtime = parsed_fields.iter().find_map(|parsed| {
         let field = &parsed.field;
@@ -4764,7 +4758,9 @@ fn generate_entity_tokens(
         }
         if meta.time_offset_datetime {
             Some(backend_current_offset_datetime_expr(backend))
-        } else if is_string_type(&field.ty) {
+        } else if is_string_type(&field.ty)
+            || meta.mssql_type.as_deref().is_some_and(is_mssql_string_type)
+        {
             Some(backend_current_timestamp_expr(
                 backend,
                 native_timestamp_column(meta),
@@ -4793,8 +4789,9 @@ fn generate_entity_tokens(
                     "mssql_money requires backend = \"mssql\"",
                 ));
             }
-        } else if is_string_type(&field.ty)
-            && is_temporal_annotation(meta)
+        } else if is_temporal_annotation(meta)
+            && !meta.time_offset_datetime
+            && chrono_temporal_type(option_inner_type(&field.ty).unwrap_or(&field.ty)).is_none()
             && meta.write
             && !meta.skip_db
             && !meta.is_relation
@@ -4803,8 +4800,16 @@ fn generate_entity_tokens(
         {
             return Err(syn::Error::new_spanned(
                 field,
-                "SQL Server temporal String field needs its physical column type. Add #[graphql_orm(mssql_type = \"DATETIME2\")] or the actual temporal type, or #[graphql_orm(mssql_type = \"NVARCHAR(MAX)\")] for text storage",
+                "SQL Server writable date-annotated field needs its physical column type. Add #[graphql_orm(mssql_type = \"DATETIME2\")] or the actual temporal type, or #[graphql_orm(mssql_type = \"NVARCHAR(MAX)\")] for text storage",
             ));
+        }
+        if meta.mssql_type.as_deref().is_some_and(is_mssql_string_type) {
+            let ty = option_inner_type(&field.ty).unwrap_or(&field.ty);
+            // Rust resolves aliases after macro expansion. The function result
+            // requires the declared text/temporal field to resolve to String.
+            mssql_string_type_checks.push(quote::quote_spanned! {ty.span()=>
+                const _: fn(#ty) -> ::std::string::String = |value| value;
+            });
         }
     }
     let schema_only = schema_only_override || entity_meta.schema_only;
@@ -6716,7 +6721,12 @@ fn generate_entity_tokens(
                 Some(
                     if field_meta.time_offset_datetime {
                         backend_current_offset_datetime_expr(backend)
-                    } else if is_string_type(field_type) {
+                    } else if is_string_type(field_type)
+                        || field_meta
+                            .mssql_type
+                            .as_deref()
+                            .is_some_and(is_mssql_string_type)
+                    {
                         backend_current_timestamp_expr(
                             backend,
                             native_timestamp_column(&field_meta),
@@ -7645,6 +7655,7 @@ fn generate_entity_tokens(
     });
     if schema_only {
         return Ok(quote! {
+            #(#mssql_string_type_checks)*
             #schema_entity_composed
             #identity_field_error
             #relation_readability_impl
@@ -7851,6 +7862,7 @@ fn generate_entity_tokens(
         quote! {}
     };
     Ok(quote! {
+        #(#mssql_string_type_checks)*
         #empty_order_diagnostic
         #relation_readability_impl
         #(#relation_target_checks)*
@@ -10186,11 +10198,17 @@ fn is_temporal_annotation(meta: &FieldMetadata) -> bool {
 }
 
 fn native_timestamp_column(meta: &FieldMetadata) -> bool {
-    meta.is_date_field
-        || meta
-            .mssql_type
-            .as_deref()
-            .is_some_and(is_mssql_temporal_type)
+    meta.mssql_type
+        .as_deref()
+        .map_or(meta.is_date_field, is_mssql_temporal_type)
+}
+
+fn is_mssql_string_type(sql_type: &str) -> bool {
+    is_mssql_temporal_type(sql_type)
+        || matches!(
+            sql_type.split('(').next().unwrap_or_default(),
+            "CHAR" | "NCHAR" | "VARCHAR" | "NVARCHAR" | "TEXT" | "NTEXT"
+        )
 }
 
 pub(crate) fn is_mssql_temporal_type(sql_type: &str) -> bool {

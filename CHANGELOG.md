@@ -20,6 +20,9 @@ for historical context.
   declared temporal columns natively on every pool. Date-annotated writable
   String fields require a physical `mssql_type` declaration. Declared text
   columns preserve the original input spelling.
+  The declaration applies to aliases as well. Generated write target and
+  readback lookups match the physical key precision, upsert uses the declared
+  timestamp clock, and out-of-range legacy dates produce typed bind errors.
   [Migration](MIGRATION.md#declare-sql-server-temporal-storage-521)
 
 ## Unreleased - ORM/macros 0.260.0 (breaking release)

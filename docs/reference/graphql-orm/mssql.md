@@ -885,8 +885,8 @@ metadata and DDL use the corresponding types.
 - `chrono::NaiveDateTime` and `chrono::DateTime<Utc>` bind as `datetime2`.
 - `chrono::DateTime<FixedOffset>` binds as `datetimeoffset`.
 
-Declare the physical type on writable `String` or `Option<String>` fields
-marked `#[date_field]` or `#[filterable(type = "date")]`. For example,
+Declare the physical type on writable `String` or `Option<String>` fields,
+including aliases, marked `#[date_field]` or `#[filterable(type = "date")]`. For example,
 `#[graphql_orm(mssql_type = "DATETIME")]` describes a legacy temporal column,
 and `#[graphql_orm(mssql_type = "NVARCHAR(64)")]` describes text storage.
 The declaration is also available on plain String fields. Supported
@@ -900,6 +900,15 @@ columns. For temporal columns, supply an ISO date, a timestamp with
 seconds, or a clock time with seconds. A date-only timestamp uses midnight.
 For `DATETIMEOFFSET`, an omitted offset uses UTC. For offset-free columns,
 a timestamp with an offset supplies its local calendar and clock values.
+`DATETIME` and `DATETIME2` decode that clock as UTC, so
+`2026-04-09T00:30:00+05:30` reads as `2026-04-09T00:30:00Z`.
+To preserve the instant, normalize to UTC before writing or use `DATETIMEOFFSET`.
+
+SQL Server rounds `DATETIME` to 1/300-second (about 3.33 ms) ticks and
+`SMALLDATETIME` to minutes. The binder rejects dates before 1753-01-01 for
+`DATETIME` and outside 1900-01-01 through 2079-06-06 for `SMALLDATETIME`.
+Generated write key comparisons use the declared physical conversion so they
+match the stored precision.
 
 Generated date filters and projection lookups retain text binding on a
 default pool. Pass `MssqlPoolOptions::new().typed_temporal_parameters(true)`

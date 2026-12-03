@@ -10,18 +10,34 @@ use quote::{format_ident, quote};
 use syn::{Field, Ident};
 
 pub(super) struct Declaration {
-    pub(super) keys: Vec<(Ident, syn::Type)>,
+    pub(super) keys: Vec<BindingField>,
     relations: Vec<Relation>,
     pub(super) child_columns: Vec<String>,
     pub(super) child_tenant: Option<usize>,
     pub(super) child_owner: Option<usize>,
 }
 
+pub(super) struct BindingField {
+    pub(super) name: Ident,
+    ty: syn::Type,
+    mssql_type: Option<String>,
+}
+
+impl BindingField {
+    fn new(field: &Field, meta: &FieldMetadata) -> Self {
+        Self {
+            name: field.ident.clone().expect("named field"),
+            ty: field.ty.clone(),
+            mssql_type: meta.mssql_type.clone(),
+        }
+    }
+}
+
 struct Relation {
     field: Ident,
     graphql_name: String,
     target: Ident,
-    from: Vec<Ident>,
+    from: Vec<BindingField>,
     to: Vec<String>,
     tenant_index: Option<usize>,
     owner_index: Option<usize>,
@@ -88,19 +104,20 @@ impl Declaration {
                         meta.db_column.as_deref().unwrap_or(name),
                         false,
                     ));
-                    Ok((field.ident.clone().expect("named field"), field.ty.clone()))
+                    Ok(BindingField::new(field, meta))
                 })
                 .collect::<syn::Result<Vec<_>>>()?
         } else {
             Vec::new()
         };
-        let binding_index = |fields: &[Ident],
+        let binding_index = |fields: &[BindingField],
                              column: Option<&str>|
          -> syn::Result<Option<usize>> {
             let Some(column) = column else {
                 return Ok(None);
             };
-            let index = fields.iter().position(|id| {
+            let index = fields.iter().position(|binding| {
+                let id = &binding.name;
                 parsed.iter().any(|(field, meta)| {
                     field.ident.as_ref() == Some(id)
                         && meta
@@ -165,7 +182,7 @@ impl Declaration {
                 .map(|name| {
                     let (source, meta) = find_field(name, field)?;
                     validate_binding(source, meta, true)?;
-                    Ok(source.ident.clone().expect("named field"))
+                    Ok(BindingField::new(source, meta))
                 })
                 .collect::<syn::Result<Vec<_>>>()?;
             let field = field.ident.clone().expect("named field");
@@ -184,11 +201,10 @@ impl Declaration {
         let (child_tenant, child_owner) = if key_fields.is_empty() {
             (None, None)
         } else {
-            let keys = key_fields
-                .iter()
-                .map(|(id, _)| id.clone())
-                .collect::<Vec<_>>();
-            (binding_index(&keys, tenant)?, binding_index(&keys, owner)?)
+            (
+                binding_index(&key_fields, tenant)?,
+                binding_index(&key_fields, owner)?,
+            )
         };
         if (!key_fields.is_empty() || !relations.is_empty())
             && (entity.schema_only || entity.append_only || entity.dependent_deletes)
@@ -271,16 +287,22 @@ impl Declaration {
             let nested = format_ident!("__gom_children_{}", field);
             let bind = format_ident!("__gom_binding_{}", field);
             let prepared = format_ident!("__gom_prepared_{}", field);
-            let from_values = from.iter().map(|field| {
+            let from_values = from.iter().map(|binding| {
+                let field = &binding.name;
                 if field == pk {
                     quote! { created_pk.clone() }
                 } else {
                     quote! { input.#field.clone() }
                 }
             });
-            let matches = from.iter().enumerate().map(|(idx, field)| {
+            let matches = from.iter().enumerate().map(|(idx, binding)| {
                 let idx = syn::Index::from(idx);
-                quote! { entity.#field != #bind.#idx }
+                let field = &binding.name;
+                super::mssql_temporal_identity_mismatch(
+                    binding.mssql_type.as_deref(),
+                    quote! { entity.#field },
+                    quote! { #bind.#idx },
+                )
             });
             let tenant = position(*tenant_index);
             let owner = position(*owner_index);
@@ -425,7 +447,7 @@ impl Parent {
 }
 
 pub(in crate::operations) struct Child<'a> {
-    pub(in crate::operations) keys: &'a [(syn::Ident, syn::Type)],
+    pub(in crate::operations) keys: &'a [BindingField],
     pub(in crate::operations) columns: &'a [String],
     pub(in crate::operations) context_bindings: &'a [TokenStream],
     pub(in crate::operations) supplied_pk: Option<&'a syn::Ident>,
@@ -487,7 +509,7 @@ impl Child<'_> {
         let nested_input = child_input(struct_name);
         let prepared_type = quote::format_ident!("__GomPreparedNestedCreate{}", struct_name);
         let graphql_name = nested_input.to_string();
-        let types = keys.iter().map(|(_, ty)| ty);
+        let types = keys.iter().map(|binding| &binding.ty);
         let binding_type = quote! { (#(#types,)*) };
         let supplied_key = supplied_pk.map_or_else(
             || quote! { ::std::option::Option::None },
@@ -502,11 +524,7 @@ impl Child<'_> {
         );
         let tenant = position(tenant);
         let owner = position(owner);
-        let verify_binding = |row: TokenStream| {
-            let matches = keys.iter().enumerate().map(|(index, (field, _))| {
-                let index = syn::Index::from(index);
-                quote! { #row.#field != binding.#index }
-            });
+        let reject_mismatch = |matches: Vec<TokenStream>| {
             quote! {
                 if #(#matches)||* {
                     return ::std::result::Result::Err(
@@ -515,8 +533,24 @@ impl Child<'_> {
                 }
             }
         };
-        let prepare_child = prepare_row(verify_binding(quote! { input }));
-        let write_child = write_row(verify_binding(quote! { entity }));
+        // Transforms must preserve the binding exactly before assignment.
+        // After assignment, compare the stored temporal representation.
+        let input_matches = keys.iter().enumerate().map(|(index, key)| {
+            let index = syn::Index::from(index);
+            let field = &key.name;
+            quote! { input.#field != binding.#index }
+        });
+        let stored_matches = keys.iter().enumerate().map(|(index, key)| {
+            let index = syn::Index::from(index);
+            let field = &key.name;
+            super::mssql_temporal_identity_mismatch(
+                key.mssql_type.as_deref(),
+                quote! { entity.#field },
+                quote! { binding.#index },
+            )
+        });
+        let prepare_child = prepare_row(reject_mismatch(input_matches.collect()));
+        let write_child = write_row(reject_mismatch(stored_matches.collect()));
 
         quote! {
             #[doc(hidden)]

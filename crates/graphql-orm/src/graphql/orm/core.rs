@@ -94,9 +94,11 @@ pub(crate) enum MssqlParameterType {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum MssqlTemporalType {
     Date,
-    DateTime,
-    DateTimeOffset,
-    Time,
+    DateTime(Option<u8>),
+    DateTimeOffset(Option<u8>),
+    Time(Option<u8>),
+    LegacyDateTime,
+    SmallDateTime,
 }
 
 impl MssqlTypedValue {
@@ -132,18 +134,30 @@ impl SqlValue {
         }
     }
 
-    /// Apply a physical SQL Server column declaration to an assignment value.
+    /// Apply a physical SQL Server column declaration to a write or row identity.
     #[cfg(feature = "mssql")]
     #[doc(hidden)]
     pub fn with_mssql_write_type(self, sql_type: &str) -> Self {
         use MssqlParameterType::{Temporal, TemporalText};
 
-        let base = sql_type.split('(').next().unwrap_or_default();
+        let (base, scale) = sql_type
+            .split_once('(')
+            .map_or((sql_type, None), |(base, scale)| {
+                (
+                    base,
+                    scale
+                        .strip_suffix(')')
+                        .and_then(|scale| scale.parse::<u8>().ok())
+                        .filter(|scale| *scale <= 7),
+                )
+            });
         let parameter_type = match base {
             "DATE" => Temporal(MssqlTemporalType::Date),
-            "DATETIME" | "SMALLDATETIME" | "DATETIME2" => Temporal(MssqlTemporalType::DateTime),
-            "DATETIMEOFFSET" => Temporal(MssqlTemporalType::DateTimeOffset),
-            "TIME" => Temporal(MssqlTemporalType::Time),
+            "DATETIME" => Temporal(MssqlTemporalType::LegacyDateTime),
+            "SMALLDATETIME" => Temporal(MssqlTemporalType::SmallDateTime),
+            "DATETIME2" => Temporal(MssqlTemporalType::DateTime(scale)),
+            "DATETIMEOFFSET" => Temporal(MssqlTemporalType::DateTimeOffset(scale)),
+            "TIME" => Temporal(MssqlTemporalType::Time(scale)),
             "CHAR" | "NCHAR" | "VARCHAR" | "NVARCHAR" | "TEXT" | "NTEXT"
                 if matches!(&self, Self::Temporal(_)) =>
             {
