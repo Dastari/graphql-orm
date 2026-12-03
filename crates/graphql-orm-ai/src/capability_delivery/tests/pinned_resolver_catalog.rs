@@ -427,7 +427,9 @@ fn index(
 
 #[tokio::test]
 async fn stale_typed_index_cannot_supply_provider_metadata_or_execution() {
-    use crate::{AiApplicationToolFailureCode, GraphqlExecutionTarget, GraphqlExecutionTargetClass};
+    use crate::{
+        AiApplicationToolFailureCode, GraphqlExecutionTarget, GraphqlExecutionTargetClass,
+    };
 
     let semantic = semantics();
     let export = reviewed_export(&semantic, false);
@@ -468,22 +470,43 @@ async fn stale_typed_index_cannot_supply_provider_metadata_or_execution() {
     };
     let mode = AiCapabilityDeliveryMode::FixedBroker;
     let search = json!({"text": "customer", "maximumResults": 1});
-    let found = original_request.dispatch(Discover, mode, &search).await.unwrap();
+    let found = original_request
+        .dispatch(Discover, mode, &search)
+        .await
+        .unwrap();
     let describe = describe_arguments(&found.output["candidates"][0]);
-    let described = original_request.dispatch(Describe, mode, &describe).await.unwrap();
+    let described = original_request
+        .dispatch(Describe, mode, &describe)
+        .await
+        .unwrap();
     let loaded = described.output["loadedReference"].as_str().unwrap();
 
     for (operation, args, expected) in [
-        (Discover, search, AiApplicationToolFailureCode::CapabilityStale),
-        (Browse, json!({"level": "namespaces"}), AiApplicationToolFailureCode::CapabilityStale),
-        (Describe, describe, AiApplicationToolFailureCode::CapabilityStale),
+        (
+            Discover,
+            search,
+            AiApplicationToolFailureCode::CapabilityStale,
+        ),
+        (
+            Browse,
+            json!({"level": "namespaces"}),
+            AiApplicationToolFailureCode::CapabilityStale,
+        ),
+        (
+            Describe,
+            describe,
+            AiApplicationToolFailureCode::CapabilityStale,
+        ),
         (
             DescribeType,
             json!({"loadedReference": loaded, "operation": "customer", "type": "select", "limit": 2}),
             AiApplicationToolFailureCode::SelectionStale,
         ),
     ] {
-        original_request.dispatch(operation, mode, &args).await.unwrap();
+        original_request
+            .dispatch(operation, mode, &args)
+            .await
+            .unwrap();
         let (code, _, _) = active_request
             .dispatch(operation, mode, &args)
             .await
@@ -492,7 +515,8 @@ async fn stale_typed_index_cannot_supply_provider_metadata_or_execution() {
         assert_eq!(code, expected, "{operation:?}");
     }
 
-    let execute = json!({"loadedReference": loaded, "operation": "customer", "selections": ["name"]});
+    let execute =
+        json!({"loadedReference": loaded, "operation": "customer", "selections": ["name"]});
     original_broker
         .authorize_broker_execution(&fixture.principal, &fixture.run, &session, &execute)
         .await

@@ -18,7 +18,9 @@ supersedes: []
   standalone interface and union selections, and reports only the schema
   coordinate for transient-input refusals. Typed capabilities check relationship
   arguments and reachable input-object fields. Admission uses iterative
-  traversal for selections, named fragments, and inline input values.
+  traversal for selections, named fragments, and inline input values. Index
+  compilation refuses a query, mutation, or subscription catalogue compiled
+  for a different logical target.
   [Migration](MIGRATION.md#validate-ai-tools-against-finished-sdl-912)
 
 ## Unreleased - 0.44.0

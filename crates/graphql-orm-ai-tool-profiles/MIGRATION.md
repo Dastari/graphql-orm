@@ -45,7 +45,13 @@ on interfaces or unions when another operation declares transient inputs.
 Registration checks the fields and fragments the tool uses. A variable that
 can carry a marked input-object member is refused, including through lists and
 non-null wrappers. Typed capabilities also refuse marked relationship
-arguments and reachable input-object members.
+arguments and reachable input-object members. Named-fragment and inline input
+walks are iterative, so a long acyclic chain is checked instead of overflowing
+the stack.
+
+`AiCapabilityIndex::compile` refuses a query, mutation, or subscription
+catalogue whose capabilities name a different logical target than the index.
+Compile each index with the target the catalogue was compiled for.
 
 Implementations of `AiGraphqlToolManifestCatalog` now receive a borrowed
 `AiValidatedGraphqlToolManifestEntry`. Use `validated.entry()` to read the

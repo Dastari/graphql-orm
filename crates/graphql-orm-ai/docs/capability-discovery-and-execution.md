@@ -21,7 +21,8 @@ and lifecycle contracts and are never enabled by discovery.
 `AiCapabilityIndex::compile` runs only after the public GraphQL schema and
 `GraphqlSemanticCatalog` are finished. It consumes the exact target ID and
 schema fingerprint, generated query/mutation/subscription catalogues, reviewed
-static descriptors and exact target-policy fingerprint. Compilation is
+static descriptors and exact target-policy fingerprint. Every capability in
+those catalogues must name that same logical target. Compilation is
 deterministic and all-or-nothing under independent maximum entry count,
 per-entry bytes and total bytes.
 

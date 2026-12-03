@@ -1593,7 +1593,8 @@ impl FinishedSchema {
                                 )?;
                             }
                             if !children.is_empty() {
-                                child_types.extend(self.runtime_objects(innermost_type(&actual.ty))?);
+                                child_types
+                                    .extend(self.runtime_objects(innermost_type(&actual.ty))?);
                             }
                         }
                         (innermost_type(&schema_field.ty), child_types, children)
@@ -2573,8 +2574,12 @@ mod transient_admission_tests {
         .unwrap();
         let mut document = "{ record { ...Fields0 } }".to_owned();
         for n in 0..8_000 {
-            writeln!(document, "fragment Fields{n} on Record {{ ...Fields{} }}", n + 1)
-                .unwrap();
+            writeln!(
+                document,
+                "fragment Fields{n} on Record {{ ...Fields{} }}",
+                n + 1
+            )
+            .unwrap();
         }
         document.push_str("fragment Fields8000 on Record { id }");
         schema

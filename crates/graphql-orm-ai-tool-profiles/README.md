@@ -241,7 +241,9 @@ operations. Resolver discovery alone never admits a tool.
 `AiGraphqlQueryCapabilityCatalog::compile` consumes the complete finished SDL
 and its canonical `GraphqlSemanticCatalog`. Compilation is all-or-nothing: each
 public `Query` root becomes one stable finite capability, and an undeclared,
-stale, ambiguous, unsupported, or excessive root makes readiness fail.
+stale, ambiguous, unsupported, or excessive root makes readiness fail. An
+index built from that catalogue, or from a mutation or subscription catalogue,
+must use the same logical target.
 Pass the finished public application SDL (for example, ordinary `schema.sdl()`),
 not a Federation transport export containing `_service` or `_entities`. Install
 that same public-SDL fingerprint on the exact `GraphqlExecutionTargetRegistry`

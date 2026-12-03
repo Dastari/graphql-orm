@@ -17,8 +17,8 @@ use crate::{
     AiCapabilityIndexSetSearchResult, AiCapabilityKind, AiCapabilityRankedMatch,
     AiCapabilitySearchQuery, AiError, AiGraphqlQueryCapability, AiRunId, AiSessionId,
     AiSharedTypePlanSchema, AiToolCatalog, AiToolId, AiToolRisk, DataClassification,
-    GraphqlExecutionTargetRegistry,
-    ModelReasoningEffort, ModelToolDefinition, ProviderCapabilities, ProviderKind,
+    GraphqlExecutionTargetRegistry, ModelReasoningEffort, ModelToolDefinition,
+    ProviderCapabilities, ProviderKind,
 };
 
 /// Frozen broker tool identifier for bounded capability discovery.
@@ -1324,9 +1324,9 @@ impl AiCapabilityDiscoveryBroker {
     ) -> Result<Arc<AiCapabilityIndexSet>, AiError> {
         let indexes = self.current_indexes.current_index_set(run)?;
         if let Some(targets) = &self.active_targets
-            && !indexes.indexes().all(|index| {
-                targets.matches_schema(index.target_id(), index.schema_fingerprint())
-            })
+            && !indexes
+                .indexes()
+                .all(|index| targets.matches_schema(index.target_id(), index.schema_fingerprint()))
         {
             return Err(stale_capability());
         }
@@ -1365,10 +1365,7 @@ impl AiCapabilityDiscoveryBroker {
         &self,
         run: &AiCapabilityRunBinding,
     ) -> Result<String, AiError> {
-        Ok(self
-            .current_index_set(run)?
-            .fingerprint()
-            .to_owned())
+        Ok(self.current_index_set(run)?.fingerprint().to_owned())
     }
 
     /// Enables bounded process-local retention of discovery results beyond a
@@ -1974,9 +1971,7 @@ impl AiCapabilityDiscoveryBroker {
         session: &AiCapabilityBrokerSession,
         reference: &str,
     ) -> Result<LoadedOperationSnapshot, AiError> {
-        let indexes = self
-            .current_index_set(run)
-            .map_err(|_| stale_selection())?;
+        let indexes = self.current_index_set(run).map_err(|_| stale_selection())?;
         let loaded = session
             .loaded(reference)
             .filter(|loaded| {

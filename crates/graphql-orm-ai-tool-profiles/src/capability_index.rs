@@ -360,8 +360,10 @@ impl AiCapabilityIndex {
     ///
     /// # Errors
     ///
-    /// Returns an error for source drift, duplicates, unsafe public metadata,
-    /// invalid fingerprints, or any count/entry/total serialization overflow.
+    /// Returns an error for source drift, a query, mutation, or subscription
+    /// catalogue whose capabilities name a different logical target, duplicates,
+    /// unsafe public metadata, invalid fingerprints, or any count/entry/total
+    /// serialization overflow.
     #[allow(clippy::too_many_arguments)]
     pub fn compile(
         target_id: GraphqlExecutionTargetId,
@@ -440,13 +442,14 @@ impl AiCapabilityIndex {
         if let Some(catalogue) = query_catalogue {
             // Roots of one entity become one entity entry; a root without
             // an entity stays a standalone entry.
+            require_catalogue_target(
+                &target_id,
+                catalogue
+                    .capabilities()
+                    .map(|capability| capability.target_id()),
+            )?;
             let mut by_entity = BTreeMap::<String, Vec<AiCapabilityIndexEntry>>::new();
             for capability in catalogue.capabilities() {
-                if catalogue.is_resolver_pinned() && capability.target_id() != &target_id {
-                    return Err(configuration_error(
-                        "pinned resolver catalogue target differs",
-                    ));
-                }
                 let operation = exact_operation(
                     &operations,
                     GraphqlOperationKind::Query,
@@ -481,6 +484,12 @@ impl AiCapabilityIndex {
             }
         }
         if let Some(catalogue) = mutation_catalogue {
+            require_catalogue_target(
+                &target_id,
+                catalogue
+                    .capabilities()
+                    .map(|capability| capability.target_id()),
+            )?;
             for capability in catalogue.capabilities() {
                 let operation = exact_operation(
                     &operations,
@@ -505,6 +514,12 @@ impl AiCapabilityIndex {
             }
         }
         if let Some(catalogue) = subscription_catalogue {
+            require_catalogue_target(
+                &target_id,
+                catalogue
+                    .capabilities()
+                    .map(|capability| capability.target_id()),
+            )?;
             for capability in catalogue.capabilities() {
                 let operation = exact_operation(
                     &operations,
@@ -2709,6 +2724,19 @@ fn exact_operation<'a>(
     Ok(operation)
 }
 
+fn require_catalogue_target<'a>(
+    target_id: &GraphqlExecutionTargetId,
+    capability_targets: impl IntoIterator<Item = &'a GraphqlExecutionTargetId>,
+) -> Result<(), AiError> {
+    if capability_targets
+        .into_iter()
+        .any(|capability_target| capability_target != target_id)
+    {
+        return Err(configuration_error("capability catalogue target differs"));
+    }
+    Ok(())
+}
+
 fn validate_catalogue_binding(
     binding: Option<(&str, &str)>,
     schema_fingerprint: &str,
@@ -4746,5 +4774,189 @@ mod tests {
                 .collect::<Vec<_>>();
             assert_eq!(actual, reference_ranking(&[&roots], &query), "{text:?}");
         }
+    }
+
+    #[test]
+    fn index_refuses_a_catalogue_compiled_for_another_logical_target() {
+        use graphql_orm_operation_catalog::{
+            AiMutationExecutionPolicy, GraphqlEntitySemanticMetadata,
+            GraphqlSemanticArgumentDescriptor, GraphqlSubscriptionConditionField,
+            GraphqlSubscriptionConditionOperator, GraphqlSubscriptionObservationDescriptor,
+            GraphqlSubscriptionReplayMode,
+        };
+
+        let served = GraphqlExecutionTargetId::parse("served-application").expect("served target");
+        let other = GraphqlExecutionTargetId::parse("other-application").expect("other target");
+        let scalar = |field_name: &str, scalar_name: &str| GraphqlSemanticFieldMetadata {
+            field_name: field_name.to_owned(),
+            description: format!("Reviewed public {field_name}."),
+            type_ref: GraphqlSemanticTypeRef::named(
+                scalar_name,
+                GraphqlSemanticTypeKind::Scalar,
+                false,
+            ),
+            selectable: true,
+            filter_operators: Vec::new(),
+            filter_input: None,
+            sortable: false,
+            groupable: false,
+            aggregate_operators: Vec::new(),
+            aggregate_value_kind: None,
+            relationship: None,
+            classification: GraphqlSemanticClassification::Internal,
+            export: GraphqlSemanticExport::Exportable,
+            has_field_policy: false,
+        };
+        let entity = GraphqlEntitySemanticMetadata {
+            generated_input_members: Vec::new(),
+            entity_name: "Record".to_owned(),
+            description: "A reviewed application record.".to_owned(),
+            default_classification: GraphqlSemanticClassification::Internal,
+            fields: vec![scalar("recordId", "ID"), scalar("subject", "String")].into_boxed_slice(),
+            label_fields: Vec::new(),
+            record_version: None,
+        };
+        let argument = GraphqlSemanticArgumentDescriptor {
+            graphql_name: "recordId".to_owned(),
+            description: "Reviewed record identifier.".to_owned(),
+            type_ref: GraphqlSemanticTypeRef::named("ID", GraphqlSemanticTypeKind::Scalar, false),
+        };
+        let operation = |kind, field_name: &str| {
+            let operation = GraphqlSemanticOperationDescriptor::custom(
+                kind,
+                field_name,
+                "Operate on one reviewed application record.",
+                vec![argument.clone()],
+                GraphqlSemanticTypeRef::named("Record", GraphqlSemanticTypeKind::Object, false),
+                true,
+            )
+            .expect("operation semantics");
+            if kind == GraphqlOperationKind::Mutation {
+                operation
+                    .with_ai_mutation_execution(AiMutationExecutionPolicy::Automatic)
+                    .expect("mutation policy")
+            } else {
+                operation
+            }
+        };
+        let query_sdl = "schema { query: Query } type Query { GeneratedRecord(recordId: ID!): Record! } type Record { recordId: ID!, subject: String! }";
+        let query_semantics = GraphqlSemanticCatalog::compose_with_custom(
+            [entity.clone()],
+            &GraphqlOperationCatalog::compose(std::iter::empty()),
+            [operation(GraphqlOperationKind::Query, "GeneratedRecord")],
+        )
+        .expect("query semantics");
+        let queries = AiGraphqlQueryCapabilityCatalog::compile(
+            "records",
+            served.clone(),
+            query_sdl,
+            &query_semantics,
+            crate::AiGraphqlQueryCapabilityLimits::default(),
+        )
+        .expect("query catalogue");
+        let compile_queries = |target: &GraphqlExecutionTargetId| {
+            AiCapabilityIndex::compile(
+                target.clone(),
+                queries.finished_schema_fingerprint(),
+                &query_semantics,
+                Some(&queries),
+                None,
+                None,
+                [],
+                "target-policy-v1",
+                AiCapabilityIndexLimits::default(),
+            )
+        };
+        assert!(compile_queries(&served).is_ok());
+        let query_refusal = compile_queries(&other).expect_err("query target must match");
+        assert!(
+            query_refusal.to_string().contains("target differs"),
+            "{query_refusal}"
+        );
+
+        let mutation_sdl = "schema { query: Query, mutation: Mutation } type Query { health: Boolean! } type Mutation { UpdateRecord(recordId: ID!): Record! } type Record { recordId: ID!, subject: String! }";
+        let mutation_semantics = GraphqlSemanticCatalog::compose_with_custom(
+            [entity.clone()],
+            &GraphqlOperationCatalog::compose(std::iter::empty()),
+            [operation(GraphqlOperationKind::Mutation, "UpdateRecord")],
+        )
+        .expect("mutation semantics");
+        let mutations = crate::AiGraphqlMutationCapabilityCatalog::compile(
+            "records",
+            served.clone(),
+            mutation_sdl,
+            &mutation_semantics,
+            crate::AiGraphqlQueryCapabilityLimits::default(),
+        )
+        .expect("mutation catalogue");
+        assert!(mutations.capabilities().next().is_some());
+        let mutation_refusal = AiCapabilityIndex::compile(
+            other.clone(),
+            mutations.finished_schema_fingerprint(),
+            &mutation_semantics,
+            None,
+            Some(&mutations),
+            None,
+            [],
+            "target-policy-v1",
+            AiCapabilityIndexLimits::default(),
+        )
+        .expect_err("mutation target must match");
+        assert!(
+            mutation_refusal.to_string().contains("target differs"),
+            "{mutation_refusal}"
+        );
+
+        let subscription_sdl = "schema { query: Query, subscription: Subscription } type Query { health: Boolean! } type Subscription { RecordChanged(recordId: ID!): Record! } type Record { recordId: ID!, subject: String! }";
+        let subscription = GraphqlSemanticOperationDescriptor::custom(
+            GraphqlOperationKind::Subscription,
+            "RecordChanged",
+            "Observe reviewed record changes.",
+            vec![argument],
+            GraphqlSemanticTypeRef::named("Record", GraphqlSemanticTypeKind::Object, false),
+            true,
+        )
+        .expect("subscription semantics")
+        .with_subscription_observation(GraphqlSubscriptionObservationDescriptor {
+            replay_mode: GraphqlSubscriptionReplayMode::ReplayThenLive,
+            maximum_duration_seconds: Some(120),
+            maximum_events: Some(20),
+            condition_fields: vec![GraphqlSubscriptionConditionField {
+                field_name: "recordId".to_owned(),
+                operators: vec![GraphqlSubscriptionConditionOperator::Equal],
+            }],
+        })
+        .expect("subscription observation");
+        let subscription_semantics = GraphqlSemanticCatalog::compose_with_custom(
+            [entity],
+            &GraphqlOperationCatalog::compose(std::iter::empty()),
+            [subscription],
+        )
+        .expect("subscription semantics");
+        let subscriptions = crate::AiGraphqlSubscriptionCapabilityCatalog::compile(
+            "records",
+            served,
+            subscription_sdl,
+            &subscription_semantics,
+            crate::AiGraphqlSubscriptionCapabilityLimits::default(),
+        )
+        .expect("subscription catalogue");
+        assert!(subscriptions.capabilities().next().is_some());
+        let subscription_refusal = AiCapabilityIndex::compile(
+            other,
+            subscriptions.finished_schema_fingerprint(),
+            &subscription_semantics,
+            None,
+            None,
+            Some(&subscriptions),
+            [],
+            "target-policy-v1",
+            AiCapabilityIndexLimits::default(),
+        )
+        .expect_err("subscription target must match");
+        assert!(
+            subscription_refusal.to_string().contains("target differs"),
+            "{subscription_refusal}"
+        );
     }
 }

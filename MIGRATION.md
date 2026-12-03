@@ -51,7 +51,9 @@ Install the independently verified fingerprint in
 `GraphqlExecutionTargetRegistry`. Runtime construction refuses static
 GraphQL descriptors and typed query, mutation, or subscription capabilities
 whose target is missing or pinned to a different SDL. Rebuild typed catalogs
-and broker indexes against the SDL actually served by each target. Provider
+and broker indexes against the SDL actually served by each target. Index
+compilation refuses a query, mutation, or subscription catalogue whose
+capabilities name a different logical target than the index. Provider
 dispatch checks offered definitions against the runtime catalog and active
 pin. The runtime also checks each current broker index against its target
 pin before returning metadata or admitting execution. Use schema-aware

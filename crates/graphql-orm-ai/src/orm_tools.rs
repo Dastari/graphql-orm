@@ -1462,7 +1462,8 @@ impl OrmAiApplicationToolCallService {
         let broker = self.runtime.bind_capability_broker(delivery.broker());
         let mut definitions = Vec::new();
         for binding in delivery.session().loaded_bindings() {
-            broker.authorize_execution(lease.principal_reference(), &run, &binding)
+            broker
+                .authorize_execution(lease.principal_reference(), &run, &binding)
                 .await?;
             let definition = self
                 .runtime

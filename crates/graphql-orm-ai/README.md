@@ -14,8 +14,8 @@ AI 0.182.0 validates manifest and standalone GraphQL tools against the exact
 finished SDL during registration. Source it from the mounted owning schema
 or verify it against an independently provisioned active target pin.
 Compile typed capability catalogs and their broker indexes from that same
-SDL. The runtime rejects mismatched registrations and refuses broker
-metadata and execution from stale indexes.
+SDL and logical target. The runtime rejects mismatched registrations and
+refuses broker metadata and execution from stale indexes.
 [Migration guide](MIGRATION.md#validate-ai-tools-against-finished-sdl-912)
 
 AI 0.181.0 lets generated read targets opt in to a reviewed resolver

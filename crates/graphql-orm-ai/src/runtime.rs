@@ -2603,7 +2603,8 @@ impl AiRuntimeBuilder {
             }
         }
 
-        self.tool_catalog.validate_typed_target_bindings(&graphql_targets)?;
+        self.tool_catalog
+            .validate_typed_target_bindings(&graphql_targets)?;
 
         let fingerprint = ai_schema_module_fingerprint()?;
         let tool_bridge = AuthenticatedToolBridge::new(
