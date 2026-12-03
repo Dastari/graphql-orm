@@ -209,12 +209,24 @@ impl NestedAuthorization {
 
         let possible_types = possible_types(state);
         let implemented = implemented_interfaces(state);
-        let type_rule = |name: &str| type_rules.get(name).cloned().unwrap_or_default();
+        // Every type inherits type-level authorization directives from all
+        // interfaces it implements transitively, so both fields declared only
+        // on the implementing type and inline fragments targeting it inherit
+        // the interface's rules.
+        let type_rule = |name: &str| {
+            let mut rule = type_rules.get(name).cloned().unwrap_or_default();
+            for interface in implemented.get(name).into_iter().flatten() {
+                if let Some(inherited) = type_rules.get(interface) {
+                    rule.and(inherited);
+                }
+            }
+            rule
+        };
         // A field's own rule includes the rules declared on the same field of
-        // every interface its type implements, and those interfaces' type
-        // rules. Composition keeps a directive declared on an interface, or on
-        // an `@interfaceObject` type in another subgraph, only on the
-        // interface, so the implementation must inherit it.
+        // every interface its type implements. Composition keeps a directive
+        // declared on an interface, or on an `@interfaceObject` type in
+        // another subgraph, only on the interface, so the implementation must
+        // inherit it.
         let field_rule = |parent: &str, field: &str| {
             let mut rule = field_rules
                 .get(parent)
@@ -234,7 +246,6 @@ impl NestedAuthorization {
                 {
                     rule.and(inherited);
                 }
-                rule.and(&type_rule(interface));
             }
             rule
         };
@@ -277,17 +288,18 @@ impl NestedAuthorization {
                 }
             }
         }
-        for (name, rule) in &type_rules {
+        for (name, definition) in &state.definitions {
             if matches!(
-                state.definitions.get(name),
-                Some(
-                    SupergraphDefinition::Object(_)
-                        | SupergraphDefinition::Interface(_)
-                        | SupergraphDefinition::Union(_)
-                )
+                definition,
+                SupergraphDefinition::Object(_)
+                    | SupergraphDefinition::Interface(_)
+                    | SupergraphDefinition::Union(_)
             ) {
-                let index = intern(rule.clone(), &mut nested);
-                nested.fragments.insert(name.clone(), index);
+                let rule = type_rule(name);
+                if !rule.is_empty() {
+                    let index = intern(rule, &mut nested);
+                    nested.fragments.insert(name.clone(), index);
+                }
             }
         }
         nested.return_types = return_types;
@@ -1610,5 +1622,106 @@ mod tests {
                 "{body}"
             );
         }
+    }
+
+    #[test]
+    fn interface_type_directives_apply_to_implementing_type_fields_and_inline_fragments() {
+        let sdl = r#"
+            extend schema @link(
+                url: "https://specs.apollo.dev/federation/v2.7"
+                import: ["@key", "@authenticated", "@requiresScopes"]
+            )
+            type Query {
+                item: Item
+                secret: SecretRecord
+                node: AnyNode
+            }
+            interface AnyNode { id: ID! }
+            interface SecretInterface @requiresScopes(scopes: [["secret.read"]]) {
+                id: ID!
+            }
+            type SecretRecord implements AnyNode & SecretInterface {
+                id: ID!
+                extra: String!
+            }
+            type PublicRecord implements AnyNode { id: ID! }
+            union Item = SecretRecord | PublicRecord
+        "#;
+        let graph = graph_of(&[("records", sdl)]);
+
+        // A field declared only on the implementing object must still inherit
+        // the type-level directive from the interface it implements.
+        assert_eq!(
+            check_graph(&graph, "{ secret { extra } }", None),
+            vec![
+                refused("UNAUTHENTICATED", &["secret"]),
+                refused("UNAUTHENTICATED", &["secret", "extra"]),
+            ]
+        );
+        assert_eq!(
+            check_graph(&graph, "{ secret { extra } }", Some(&["other"])),
+            vec![
+                refused("FORBIDDEN", &["secret"]),
+                refused("FORBIDDEN", &["secret", "extra"]),
+            ]
+        );
+
+        // Narrowing onto the implementing type via an inline fragment must
+        // require the interface's type-level directive even for `__typename`.
+        assert_eq!(
+            check_graph(
+                &graph,
+                "{ item { ... on SecretRecord { __typename } } }",
+                None
+            ),
+            vec![refused("UNAUTHENTICATED", &["item"])]
+        );
+        assert_eq!(
+            check_graph(
+                &graph,
+                "{ item { ... on SecretRecord { __typename } } }",
+                Some(&["other"])
+            ),
+            vec![refused("FORBIDDEN", &["item"])]
+        );
+        assert_eq!(
+            check_graph(
+                &graph,
+                "{ node { ... on SecretRecord { __typename } } }",
+                None
+            ),
+            vec![refused("UNAUTHENTICATED", &["node"])]
+        );
+        assert_eq!(
+            check_graph(
+                &graph,
+                "{ node { ... on SecretRecord { extra } } }",
+                Some(&[])
+            ),
+            vec![
+                refused("FORBIDDEN", &["node"]),
+                refused("FORBIDDEN", &["node", "extra"]),
+            ]
+        );
+
+        // Authorized callers pass; unrelated union members stay unaffected.
+        for query in [
+            "{ secret { extra } }",
+            "{ item { ... on SecretRecord { __typename } } }",
+            "{ node { ... on SecretRecord { __typename extra } } }",
+        ] {
+            assert!(
+                check_graph(&graph, query, Some(&["secret.read"])).is_empty(),
+                "{query}"
+            );
+        }
+        assert!(
+            check_graph(
+                &graph,
+                "{ item { ... on PublicRecord { __typename } } }",
+                None
+            )
+            .is_empty()
+        );
     }
 }

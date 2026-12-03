@@ -9,12 +9,14 @@ use hive_router::{
     GraphQLError, sonic_rs::JsonValueTrait, telemetry::logging::request_id::REQUEST_IDENTIFIERS,
 };
 use serde::Deserialize;
+use subtle::ConstantTimeEq as _;
+
+use crate::{RouterError, RouterErrorKind};
 
 const LOG_TARGET: &str = "graphql_orm_router::subgraph_errors";
 const OPERATION_NAME_CORRELATION: &str = "client_operation_name";
 const WINDOW: Duration = Duration::from_secs(1);
 const MASKED_MESSAGE: &str = "Unexpected error";
-const HANDLED_ERROR: &str = "graphqlOrmRouterSubgraphError";
 
 /// Client-facing message policy for GraphQL errors returned by a downstream fetch.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -32,34 +34,88 @@ pub enum SubgraphErrorMasking {
     },
 }
 
-impl SubgraphErrorMasking {
+/// Per-runtime subgraph error masker holding unforgeable internal markers so
+/// error paths that bypass `on_subgraph_execute` cannot supply a marker key to
+/// disable downstream error masking.
+#[derive(Clone)]
+pub(crate) struct SubgraphErrorMasker {
+    policy: SubgraphErrorMasking,
+    marker_key: String,
+    allow_token: String,
+    mask_token: String,
+}
+
+impl SubgraphErrorMasker {
+    pub(crate) fn new(policy: SubgraphErrorMasking) -> Result<Self, RouterError> {
+        let mut key_bytes = [0_u8; 16];
+        let mut allow_bytes = [0_u8; 32];
+        let mut mask_bytes = [0_u8; 32];
+        getrandom::fill(&mut key_bytes)
+            .and_then(|()| getrandom::fill(&mut allow_bytes))
+            .and_then(|()| getrandom::fill(&mut mask_bytes))
+            .map_err(|_| {
+                RouterError::new(
+                    RouterErrorKind::Runtime,
+                    "failed to initialize subgraph error masking state",
+                )
+            })?;
+        let hex = |bytes: &[u8]| {
+            bytes
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        };
+        Ok(Self {
+            policy,
+            marker_key: format!("__graphqlOrmRouterSubgraphError_{}", hex(&key_bytes)),
+            allow_token: hex(&allow_bytes),
+            mask_token: hex(&mask_bytes),
+        })
+    }
+
     pub(crate) fn prepare(&self, error: &mut GraphQLError) {
-        let allow_message = match self {
-            Self::All => return,
-            Self::None => true,
-            Self::AllowlistByCode { codes } => error
+        let allow_message = match &self.policy {
+            SubgraphErrorMasking::All => return,
+            SubgraphErrorMasking::None => true,
+            SubgraphErrorMasking::AllowlistByCode { codes } => error
                 .extensions
                 .code
                 .as_ref()
                 .is_some_and(|code| codes.contains(code)),
         };
+        if !allow_message {
+            error.message = MASKED_MESSAGE.to_owned();
+        }
         // Carry the decision through Hive's entity error normalization, which
-        // can clone the error. Replace any downstream value at this key.
+        // can clone the error, using an unforgeable per-runtime marker.
         error.extensions.extensions.clear();
+        let token = if allow_message {
+            &self.allow_token
+        } else {
+            &self.mask_token
+        };
         error
             .extensions
             .extensions
-            .insert(HANDLED_ERROR.to_owned(), allow_message.into());
+            .insert(self.marker_key.clone(), token.as_str().into());
     }
 
     pub(crate) fn finish(&self, error: &mut GraphQLError) -> bool {
-        if *self == Self::All {
+        if self.policy == SubgraphErrorMasking::All {
             return false;
         }
-        let Some(allow_message) = error.extensions.extensions.remove(HANDLED_ERROR) else {
+        let Some(marker) = error.extensions.extensions.remove(&self.marker_key) else {
             return false;
         };
-        if allow_message.as_bool() != Some(true) {
+        let Some(token) = marker.as_str() else {
+            return false;
+        };
+        let allowed = bool::from(token.as_bytes().ct_eq(self.allow_token.as_bytes()));
+        let masked = bool::from(token.as_bytes().ct_eq(self.mask_token.as_bytes()));
+        if !allowed && !masked {
+            return false;
+        }
+        if !allowed {
             error.message = MASKED_MESSAGE.to_owned();
         }
         // Hive masks errors with a service marker immediately after this
@@ -236,4 +292,55 @@ fn prefix(text: &str, max_chars: usize) -> &str {
     text.char_indices()
         .nth(max_chars)
         .map_or(text, |(end, _)| &text[..end])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unprepared_error_carrying_fixed_marker_key_is_not_trusted() {
+        let policy = SubgraphErrorMasking::AllowlistByCode {
+            codes: BTreeSet::from(["INVALID_INPUT".to_owned()]),
+        };
+        let masker = SubgraphErrorMasker::new(policy.clone()).unwrap();
+        let other_masker = SubgraphErrorMasker::new(policy).unwrap();
+
+        let mut spoofed =
+            GraphQLError::from_message_and_code("internal failure detail", "INTERNAL_ERROR");
+        spoofed.extensions.service_name = Some("products".to_owned());
+        spoofed
+            .extensions
+            .extensions
+            .insert("graphqlOrmRouterSubgraphError".to_owned(), true.into());
+
+        assert!(
+            !masker.finish(&mut spoofed),
+            "unprepared error carrying a fixed extension key must not bypass masking"
+        );
+        assert_eq!(
+            spoofed.extensions.service_name.as_deref(),
+            Some("products"),
+            "service marker must remain intact so downstream masking still applies"
+        );
+
+        // Prepared errors carry a per-instance marker that another masker
+        // instance cannot accept, and disallowed codes are masked immediately.
+        let mut disallowed =
+            GraphQLError::from_message_and_code("internal failure detail", "INTERNAL_ERROR");
+        disallowed.extensions.service_name = Some("products".to_owned());
+        masker.prepare(&mut disallowed);
+        assert_eq!(disallowed.message, MASKED_MESSAGE);
+        assert!(!other_masker.finish(&mut disallowed));
+        assert!(masker.finish(&mut disallowed));
+        assert_eq!(disallowed.message, MASKED_MESSAGE);
+        assert!(disallowed.extensions.service_name.is_none());
+
+        let mut allowed = GraphQLError::from_message_and_code("bad input", "INVALID_INPUT");
+        allowed.extensions.service_name = Some("products".to_owned());
+        masker.prepare(&mut allowed);
+        assert!(masker.finish(&mut allowed));
+        assert_eq!(allowed.message, "bad input");
+        assert!(allowed.extensions.service_name.is_none());
+    }
 }

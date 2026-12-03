@@ -74,6 +74,22 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
 
 - **Action needed** — Storage 0.22.0 hardens local multipart receipts, upload locks, `abort_multipart` key binding, and `sweep_temp_files` root opens; makes normal SMB `BlobStore` operations refuse reparse points and skip them in listings; percent-encodes S3 `copy_blob` `x-amz-copy-source` segments, configures default S3 timeouts, zeroizes the backend's retained secret key on drop, and refuses plaintext `http://` S3 endpoints without explicit `S3StorageBackend::with_allow_insecure_http(true)` opt-in. [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0210-to-0220-local-multipart-smb-reparse-point-and-s3-hardening)
 - **Action needed** — Backup 0.35.0 bounds table and change-log payload verification with `BackupCapacityLimits::buffered_bytes`, enforces per-chunk object-size limits when hashing deduplicated backup sources and ORM metadata backfills, bounds existing live-store reads in `BlobStoreRestoreObjectSink`, and reports only `BackupValue` variant type names in ORM object-index errors. [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0340-to-0350-bounded-verification-and-restore-reads)
+- **Action needed** — Router 0.24.0 rejects duplicate `Authorization` headers
+  across GraphQL, admin, byte-route, and WebSocket upgrade endpoints; applies
+  the identity, internal-router, transport, and underscore header deny-list to
+  `forward_header` (`forwardedHeaders`); blocks `Content-Security-Policy`
+  overrides on byte routes; scans introspection selections iteratively; uses
+  per-runtime unforgeable error-masking markers; enforces WebSocket frame
+  limits in the codec, adds an idle/ping watchdog (`4408`), and closes sockets
+  with `4401` on credential/key revocation or stale verification key caches
+  (returning `401` instead of `503` for invalidated operation credentials);
+  propagates interface type-level directives to implementing-type fields,
+  inline fragments, and abstract-type selections; and fails closed when an
+  administrative listener's public or admin provider reports no accepted
+  audiences (adding `AgqlAuthenticationProvider::with_accepted_audiences` and
+  `AdminConfig::allow_unverified_audience_separation` /
+  `admin.allowUnverifiedAudienceSeparation`).
+  [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0230-to-0240-request-websocket-and-directive-hardening)
 - **No action** — ORM/macros 0.262.0 fixes runtime schema conversion for
   portable SQL Server entities.
   [Migration](../../MIGRATION.md#02620-sql-server-runtime-schema-conversion)
