@@ -68,7 +68,7 @@ struct AuditRecord {
     label: String,
 }
 
-schema_roots! { query_custom_ops: [], entities: [AuditRecord] }
+schema_roots! { backend: "sqlite", schema_policy: "managed", query_custom_ops: [], entities: [AuditRecord] }
 
 #[derive(Clone, Default)]
 struct Seen(Arc<Mutex<Vec<String>>>);
@@ -98,7 +98,7 @@ async fn create_uses_the_same_key_formatter_in_both_hooks() {
         .execute(&pool)
         .await
         .unwrap();
-    let mut db = Database::new(pool);
+    let mut db = graphql_orm::db::Database::<graphql_orm::SqliteBackend>::new(pool);
     let seen = Seen::default();
     db.set_mutation_hook(seen.clone());
     let schema = schema_builder(db).finish();
