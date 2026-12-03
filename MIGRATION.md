@@ -10,12 +10,33 @@ supersedes: []
 
 # Migration Guide
 
-## 0.261.0: Standalone GraphQL creates
+## 0.262.0: Standalone GraphQL creates
 
 **No action.** Upgrade ORM and macros together. Standalone generated create
 mutations use the shared runtime pipeline through commit. Authorization,
 input transformation, hooks, change recording, and notifications run in the
 same order.
+
+## 0.261.0: Public API documentation
+
+**No action.** Upgrade ORM and macros together. This release adds Rust API
+documentation and enforces it in the completed modules and the macro library.
+
+## 0.261.0: Integration test harnesses
+
+**No action.** Upgrade ORM and macros together. Repository contributors can
+select the tests with `--test migration_apply_contracts` or
+`--test mssql_federation_contracts`.
+[Testing guide](docs/development/testing.md#orm-integration-test-harnesses)
+
+## 0.261.0: Generated code hygiene
+
+**No action.** Upgrade ORM and macros together. Generated types and resolvers
+resolve standard-library names and Serde through qualified paths. Declaration
+errors for table and column names, relation targets, ordering names,
+projections, and notification paths point to their literals. Generated
+resolvers report a missing database registration as `INTERNAL_ERROR`, with
+setup details available through the ORM's opt-in internal error logging.
 
 ## 0.260.0: SQLite generated root tests
 

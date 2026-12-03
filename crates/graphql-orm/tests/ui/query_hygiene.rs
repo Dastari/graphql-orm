@@ -2,8 +2,8 @@ mod model {
     use graphql_orm::prelude::*;
     include!("../../../graphql-orm-macros/tests/ui/query_hygiene_entity.inc");
 
-    // Exercise the generated resolvers and create adapter in a hostile namespace. The
-    // model supplies the shared entity and repository machinery.
+    // The model supplies shared entity and repository machinery. Exercise the
+    // generated resolvers and create adapter in a hostile namespace.
     #[allow(dead_code, non_upper_case_globals, unused_imports)]
     mod shadowed {
         use super::*;

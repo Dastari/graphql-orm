@@ -117,7 +117,7 @@ enum Refusal {
     Error,
 }
 
-fn assert_error(response: Response, message: &str, path: Vec<PathSegment>) {
+fn assert_error(response: &Response, message: &str, path: Vec<PathSegment>) {
     assert_eq!(response.errors.len(), 1, "{response:?}");
     assert_eq!(response.errors[0].message, message);
     assert_eq!(response.errors[0].path, path);
@@ -202,7 +202,7 @@ async fn ordinary_scalar_dispatch_preserves_metadata_values_and_policy_errors() 
     let request = "subscription { event: record { renamed: QueryOnly } }";
     let response = schema.execute_stream(request).next().await.unwrap();
     assert_error(
-        response,
+        &response,
         "Field DispatchRecord.QueryOnly is not available in subscriptions",
         vec![
             PathSegment::Field("event".into()),
@@ -229,11 +229,12 @@ async fn missing_database_precedes_scalar_subscription_check() {
         .await
         .unwrap();
     assert_error(
-        response,
-        super::generated_mutation_missing_database::DATABASE_ERROR,
+        &response,
+        "internal error",
         vec![
             PathSegment::Field("record".into()),
             PathSegment::Field("alias".into()),
         ],
     );
+    super::assert_sanitized_database_error(&response.errors[0]);
 }

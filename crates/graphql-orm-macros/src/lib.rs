@@ -1,3 +1,5 @@
+#![deny(missing_docs)]
+
 //! Procedural macros for `graphql-orm`.
 //!
 //! Applications normally depend on `graphql-orm` and use these macros through

@@ -752,14 +752,51 @@ async fn export_waits_for_journaled_transactions_that_hold_earlier_positions()
         "{timed_out:?}"
     );
 
-    // An unbounded export waits for the open transaction, then returns both
-    // entries in position order.
-    let export = {
-        let database = database.clone();
-        tokio::spawn(async move { database.export_changes(window(position)).await })
-    };
-    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
-    assert!(!export.is_finished(), "the export must wait");
+    // Use a named session so the preceding timed-out export cannot satisfy
+    // the activity check while its rollback is still in progress.
+    let application_name = "graphql_orm_waiting_export";
+    let options = (*database.pool().connect_options())
+        .clone()
+        .application_name(application_name);
+    let export_pool = graphql_orm::sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await?;
+    let export = tokio::spawn(async move {
+        Database::new(export_pool)
+            .with_change_journal()
+            .export_changes(window(position))
+            .await
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let mut poll = tokio::time::interval(std::time::Duration::from_millis(20));
+        loop {
+            poll.tick().await;
+            // The export polls for open writers between statements in its transaction.
+            let waiting: bool = graphql_orm::sqlx::query_scalar(
+                "SELECT EXISTS (
+                    SELECT 1 FROM pg_stat_activity
+                    WHERE datname = current_database()
+                      AND application_name = $1
+                      AND state = 'idle in transaction'
+                      AND query LIKE '%l.virtualtransaction%'
+                      AND query LIKE '%RowExclusiveLock%'
+                )",
+            )
+            .bind(application_name)
+            .fetch_one(database.pool())
+            .await?;
+            if waiting {
+                return Ok::<_, graphql_orm::sqlx::Error>(());
+            }
+            assert!(
+                !export.is_finished(),
+                "the export finished before the earlier write"
+            );
+        }
+    })
+    .await
+    .expect("the export never began waiting for the earlier write")?;
     release.notify_one();
     let held_id = held.await??;
     let changes = export.await??;

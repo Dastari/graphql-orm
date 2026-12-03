@@ -10,6 +10,13 @@ supersedes: []
 
 # Migration Guide
 
+## 0.178.0 to 0.179.0 provider activity exports
+
+**No action.** Existing provider activity imports and feature selections
+continue to work. No schema or data migration is needed. To run the four
+provider activity tests directly, use
+`cargo test -p graphql-orm-ai --test provider_activity`.
+
 ## 0.177.0 to 0.178.0 mixed-backend test fixtures
 
 **No action.** The test and benchmark fixtures select their ORM backends

@@ -102,7 +102,7 @@ schema_roots! {
 struct DenyField(
     std::sync::Arc<std::sync::Mutex<Option<&'static str>>>,
     /// Number of refused `id` reads, so a test can wait for a refusal.
-    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    std::sync::Arc<tokio::sync::Notify>,
 );
 #[cfg(feature = "sqlite")]
 impl FieldPolicy for DenyField {
@@ -125,7 +125,7 @@ impl FieldPolicy for DenyField {
             }
             let refused = *self.0.lock().unwrap() == Some(field);
             if refused && field == "id" {
-                self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                self.1.notify_waiters();
             }
             Ok(!refused)
         })
@@ -165,8 +165,8 @@ async fn complex_object_serves_node_id_record_version_and_computed_fields()
         .await?;
     }
     let denied = std::sync::Arc::new(std::sync::Mutex::new(None));
-    let refused_keys = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    db.set_field_policy(DenyField(denied.clone(), refused_keys.clone()));
+    let key_refused = std::sync::Arc::new(tokio::sync::Notify::new());
+    db.set_field_policy(DenyField(denied.clone(), key_refused.clone()));
     let schema = schema_builder(db.clone()).finish();
 
     let sdl =
@@ -281,7 +281,6 @@ async fn complex_object_serves_node_id_record_version_and_computed_fields()
         // through its field policy. The stream authorizes when it is polled, so
         // keep the key denied and poll until the policy has refused it; no frame
         // with data may arrive meanwhile.
-        let refusals = refused_keys.load(std::sync::atomic::Ordering::SeqCst);
         *denied.lock().unwrap() = Some("id");
         let response = schema
             .execute(format!(
@@ -289,24 +288,25 @@ async fn complex_object_serves_node_id_record_version_and_computed_fields()
             ))
             .await;
         assert!(response.errors.is_empty(), "{response:?}");
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-        while refused_keys.load(std::sync::atomic::Ordering::SeqCst) == refusals {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "the Changed snapshot never checked the denied key"
-            );
-            tokio::select! {
-                event = stream.next() => {
-                    let event = event.expect("the subscription ended");
-                    assert!(
-                        !event.errors.is_empty()
-                            && event.data == graphql_orm::async_graphql::Value::Null,
-                        "a frame was released while the key was denied: {event:?}"
-                    );
+        let refusal = key_refused.notified();
+        tokio::pin!(refusal);
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                tokio::select! {
+                    event = stream.next() => {
+                        let event = event.expect("the subscription ended");
+                        assert!(
+                            !event.errors.is_empty()
+                                && event.data == graphql_orm::async_graphql::Value::Null,
+                            "a frame was released while the key was denied: {event:?}"
+                        );
+                    }
+                    () = &mut refusal => break,
                 }
-                _ = tokio::time::sleep(std::time::Duration::from_millis(10)) => {}
             }
-        }
+        })
+        .await
+        .expect("the Changed snapshot never checked the denied key");
         // Positive control: the refused write is settled, so lift the denial and
         // write again. Every frame before the control's must carry no data.
         *denied.lock().unwrap() = None;

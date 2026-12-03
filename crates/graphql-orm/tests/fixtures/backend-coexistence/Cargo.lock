@@ -1295,7 +1295,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm"
-version = "0.261.0"
+version = "0.262.0"
 dependencies = [
  "agql-auth",
  "async-graphql",
@@ -1329,7 +1329,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-ai"
-version = "0.178.0"
+version = "0.179.0"
 dependencies = [
  "agql-auth",
  "async-graphql",
@@ -1375,7 +1375,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-macros"
-version = "0.261.0"
+version = "0.262.0"
 dependencies = [
  "Inflector",
  "convert_case",
@@ -2336,9 +2336,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pkcs1"

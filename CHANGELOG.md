@@ -14,7 +14,7 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
-## Unreleased - ORM/macros 0.261.0
+## Unreleased - ORM/macros 0.262.0
 
 - **No action** (refs #724). Standalone generated single-row GraphQL creates
   share a runtime pipeline for authorization, insert, readback, and commit.
@@ -22,7 +22,23 @@ for historical context.
   and prepared key, stays alive through output authorization and notification.
   Composite hook IDs also keep key temporaries alive through dispatch.
   Public append-only entities can use private key types.
-  [Migration](MIGRATION.md#02610-standalone-graphql-creates)
+  [Migration](MIGRATION.md#02620-standalone-graphql-creates)
+
+## Unreleased - ORM/macros 0.261.0
+
+- **No action** (refs #545). Document the runtime database handle, builder,
+  backend traits, and public modules. Require public API documentation in the
+  completed modules and in the procedural macro library.
+  [Migration](MIGRATION.md#02610-public-api-documentation)
+
+- **No action** (refs #771 and #545). Group migration application and
+  history tests and SQL Server federation tests. Synchronize selected
+  integration tests on observable events.
+
+- **No action** (refs #542). Generated code qualifies standard-library and
+  Serde paths, reports several declaration errors at the offending literal,
+  and returns a sanitized `INTERNAL_ERROR` when a resolver needs a missing
+  database registration. [Migration](MIGRATION.md#02610-generated-code-hygiene)
 
 ## Unreleased - ORM/macros 0.260.0
 

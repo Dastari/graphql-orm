@@ -16,14 +16,14 @@ pub(crate) struct GeneratedRelationshipArgumentContract {
 }
 
 impl GeneratedRelationshipArgumentContract {
-    pub(crate) fn to_many(target_type: &str, span: proc_macro2::Span) -> Self {
+    pub(crate) fn to_many(target_type: &syn::Ident) -> Self {
         let argument_case = selected_argument_case();
         Self {
             where_name: apply_graphql_case("where", argument_case),
             order_by_name: apply_graphql_case("orderBy", argument_case),
             page_name: apply_graphql_case("page", argument_case),
-            where_input: Ident::new(&format!("{target_type}WhereInput"), span),
-            order_by_input: Ident::new(&format!("{target_type}OrderByInput"), span),
+            where_input: quote::format_ident!("{}WhereInput", target_type),
+            order_by_input: quote::format_ident!("{}OrderByInput", target_type),
         }
     }
 
@@ -41,16 +41,16 @@ impl GeneratedRelationshipArgumentContract {
 
     pub(crate) fn where_rust_type(&self) -> proc_macro2::TokenStream {
         let input = &self.where_input;
-        quote! { Option<#input> }
+        quote! { ::core::option::Option<#input> }
     }
 
     pub(crate) fn order_by_rust_type(&self) -> proc_macro2::TokenStream {
         let input = &self.order_by_input;
-        quote! { Option<#input> }
+        quote! { ::core::option::Option<#input> }
     }
 
     pub(crate) fn page_rust_type(&self) -> proc_macro2::TokenStream {
-        quote! { Option<::graphql_orm::graphql::orm::PageInput> }
+        quote! { ::core::option::Option<::graphql_orm::graphql::orm::PageInput> }
     }
 
     pub(crate) fn semantic_descriptors(&self) -> proc_macro2::TokenStream {
