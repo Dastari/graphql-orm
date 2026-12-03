@@ -7275,6 +7275,12 @@ mod tests {
     }
 
     fn generated_query_catalog() -> (GraphqlSemanticCatalog, AiGraphqlQueryCapabilityCatalog) {
+        generated_query_catalog_for_sdl(GENERATED_QUERY_SDL)
+    }
+
+    fn generated_query_catalog_for_sdl(
+        finished_sdl: &str,
+    ) -> (GraphqlSemanticCatalog, AiGraphqlQueryCapabilityCatalog) {
         let scalar = |field_name: &str, scalar_name: &str| GraphqlSemanticFieldMetadata {
             field_name: field_name.to_owned(),
             description: format!("Reviewed public {field_name}."),
@@ -7331,7 +7337,7 @@ mod tests {
             "generated-read",
             GraphqlExecutionTargetId::parse("generated-read-application")
                 .expect("generated read target should validate"),
-            GENERATED_QUERY_SDL,
+            finished_sdl,
             &semantics,
             AiGraphqlQueryCapabilityLimits::default(),
         )
@@ -14365,8 +14371,18 @@ type Record { recordId: ID!, subject: String! }
 
     #[tokio::test]
     async fn fixed_broker_round_trip_is_durable_and_executes_through_the_ordinary_resolver() {
+        fixed_broker_round_trip(GENERATED_QUERY_SDL).await;
+    }
+
+    #[tokio::test]
+    async fn fixed_broker_refuses_to_send_discovery_from_a_stale_typed_index() {
+        let stale_sdl = GENERATED_QUERY_SDL.replace("subject: String!", "subject: String!, version: Int");
+        fixed_broker_round_trip(&stale_sdl).await;
+    }
+
+    async fn fixed_broker_round_trip(index_sdl: &str) {
         let fixture = fixture(Vec::new()).await;
-        let (semantics, query_catalog) = generated_query_catalog();
+        let (semantics, query_catalog) = generated_query_catalog_for_sdl(index_sdl);
         let capability_index = Arc::new(
             AiCapabilityIndex::compile(
                 GraphqlExecutionTargetId::parse("generated-read-application")
@@ -14516,6 +14532,13 @@ type Record { recordId: ID!, subject: String! }
         let (discover_call, lease) = broker_turns
             .persist_and_execute(&mut guard, &fixture.lease, &discover, &[&discover])
             .await;
+        if index_sdl != GENERATED_QUERY_SDL {
+            let output = broker_output(&discover_call);
+            assert_eq!(output["code"], "capability_stale");
+            assert!(output.get("candidates").is_none());
+            assert_eq!(fixture.completed_executions.load(Ordering::SeqCst), 0);
+            return;
+        }
         let candidate = &broker_output(&discover_call)["candidates"][0];
         // Broker version 2 discovers the entity; its one operation is the
         // registered generated root, which execute resolves without naming.
