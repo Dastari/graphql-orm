@@ -1,10 +1,24 @@
 error[E0308]: mismatched types
-  --> tests/ui/write_pipeline/create_authority_escape.rs:25:9
+  --> tests/ui/write_pipeline/create_authority_escape.rs:20:8
    |
-25 |     let (_, _, authority) = __run_generated_create::<T, B>(ctx, &[], || input, &tracker).await?;
-   |         ^^^^^^^^^^^^^^^^^   ------------------------------------------------------------------- this expression has type `(T, &graphql_orm::db::Database<B>)`
-   |         |
-   |         expected a tuple with 2 elements, found one with 3 elements
+20 |     Ok(authority)
+   |     -- ^^^^^^^^^ expected `GeneratedWriteAuthority`, found associated type
+   |     |
+   |     arguments to this enum variant are incorrect
    |
-   = note: expected tuple `(T, &graphql_orm::db::Database<B>)`
-              found tuple `(_, _, _)`
+   = note:       expected struct `graphql_orm::prelude::GeneratedWriteAuthority`
+           found associated type `<T as graphql_orm::prelude::GeneratedCreate<B>>::Input`
+   = help: consider constraining the associated type `<T as graphql_orm::prelude::GeneratedCreate<B>>::Input` to `graphql_orm::prelude::GeneratedWriteAuthority`
+   = note: for more information, visit https://doc.rust-lang.org/book/ch19-03-advanced-traits.html
+help: the type constructed contains `<T as graphql_orm::prelude::GeneratedCreate<B>>::Input` due to the type of the argument passed
+  --> tests/ui/write_pipeline/create_authority_escape.rs:20:5
+   |
+20 |     Ok(authority)
+   |     ^^^---------^
+   |        |
+   |        this argument influences the type of `Ok`
+note: tuple variant defined here
+  --> $RUST/core/src/result.rs
+   |
+   |     Ok(#[stable(feature = "rust1", since = "1.0.0")] T),
+   |     ^^

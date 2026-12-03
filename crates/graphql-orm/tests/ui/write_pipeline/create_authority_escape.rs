@@ -1,4 +1,4 @@
-//! Completing a generated create returns the committed row and database,
+//! Completing a generated create returns the row, database, and transformed input,
 //! while the pipeline retains the admission used to dispatch its hooks.
 use graphql_orm::graphql::errors::MutationOutcomeTracker;
 use graphql_orm::graphql::orm::{
@@ -12,14 +12,8 @@ async fn extract_authority<T, B>(
 ) -> graphql_orm::async_graphql::Result<GeneratedWriteAuthority>
 where
     B: WriteBackend,
-    T: DatabaseRls
-        + Entity
-        + GeneratedCreate<Backend = B>
-        + serde::Serialize
-        + Clone
-        + Send
-        + Sync
-        + 'static,
+    T: GeneratedCreate<B>,
+    T::Row: DatabaseRls + Entity + serde::Serialize + Clone + Send + Sync + 'static,
 {
     let tracker = MutationOutcomeTracker::new();
     let (_, _, authority) = __run_generated_create::<T, B>(ctx, &[], || input, &tracker).await?;

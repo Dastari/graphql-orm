@@ -6804,7 +6804,7 @@ fn generate_graphql_operations_unfiltered(
             quote! { false }
         };
         quote! {
-            ::graphql_orm::graphql::orm::__apply_generated_create_fields(
+            ::graphql_orm::graphql::orm::__apply_generated_create_fields::<_, #create_input>(
                 db, ctx, #entity_name_lit, &mut input, &__gom_client_supplied,
                 #struct_name::__GOM_CREATE_FIELDS,
                 ::graphql_orm::graphql::orm::GeneratedCreateFieldMode::Create { nested: #nested },

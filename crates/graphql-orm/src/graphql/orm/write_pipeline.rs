@@ -371,10 +371,8 @@ pub struct GeneratedCreateInsert<K> {
 
 /// Entity-specific input, insert, and readback for an ordinary generated create.
 #[doc(hidden)]
-pub trait GeneratedCreate: GeneratedWriteConfig + Sized
-where
-    Self::Backend: WriteBackend,
-{
+pub trait GeneratedCreate<B: WriteBackend> {
+    type Row: GeneratedWriteConfig<Backend = B>;
     type Input: Send + Sync + 'static;
     type Key: Send + Sync;
 
@@ -384,59 +382,57 @@ where
 
     fn __gom_prepare_create<'a>(
         ctx: &'a async_graphql::Context<'_>,
-        db: &'a Database<Self::Backend>,
-        input: Self::Input,
+        db: &'a Database<B>,
+        input: &'a mut Self::Input,
         client_supplied: HashSet<&'static str>,
     ) -> impl Future<Output = async_graphql::Result<GeneratedCreateInsert<Self::Key>>> + Send + 'a;
 
     fn __gom_create_input_key_id(key: &Self::Key) -> String;
 
-    fn __gom_created_row_key_id(&self) -> String;
+    fn __gom_created_row_key_id(row: &Self::Row) -> String;
 
     fn __gom_read_created_row<'a>(
-        tx: &'a mut MutationContext<'_, Self::Backend>,
+        tx: &'a mut MutationContext<'_, B>,
         key: &'a Self::Key,
-    ) -> impl Future<Output = crate::Result<Option<Self>>> + Send + 'a;
+    ) -> impl Future<Output = crate::Result<Option<Self::Row>>> + Send + 'a;
 
     fn __gom_queue_create_event<'a>(
-        &'a self,
-        tx: &'a mut MutationContext<'_, Self::Backend>,
+        row: &'a Self::Row,
+        tx: &'a mut MutationContext<'_, B>,
     ) -> impl Future<Output = crate::Result<()>> + Send + 'a;
 }
 
 /// Run an ordinary generated create through commit. The resolver releases
 /// the committed row for GraphQL output and calls its notification afterward.
+/// Return the transformed input with the row to keep it alive during both.
 #[doc(hidden)]
 pub async fn __run_generated_create<'ctx, T, B>(
     ctx: &async_graphql::Context<'ctx>,
     scope_arguments: &[(&str, &str)],
     make_input: impl FnOnce() -> T::Input + Send,
     outcome: &MutationOutcomeTracker,
-) -> async_graphql::Result<(T, &'ctx Database<B>)>
+) -> async_graphql::Result<(T::Row, &'ctx Database<B>, T::Input)>
 where
     B: WriteBackend,
-    T: DatabaseRls
-        + Entity
-        + GeneratedCreate<Backend = B>
-        + serde::Serialize
-        + Clone
-        + Send
-        + Sync
-        + 'static,
+    T: GeneratedCreate<B>,
+    T::Row: DatabaseRls + Entity + serde::Serialize + Clone + Send + Sync + 'static,
 {
     crate::graphql::input_validation::require_generated_input_validation(ctx)?;
-    let request =
-        __admit_generated_write_request::<T>(ctx, GeneratedWriteKind::Create, scope_arguments)?;
+    let request = __admit_generated_write_request::<T::Row>(
+        ctx,
+        GeneratedWriteKind::Create,
+        scope_arguments,
+    )?;
     let write = request.__admit_entity(ctx).await?;
     let db = write.db();
-    let entity = GeneratedWriteEntity::of::<T>();
+    let entity = GeneratedWriteEntity::of::<T::Row>();
     let mut input = make_input();
     let client_supplied = T::__gom_create_client_supplied(&input);
     db.run_before_create(Some(ctx), entity.entity_name(), &mut input)
         .await
         .map_err(graphql_error_from_callback)?;
     let GeneratedCreateInsert { key, sql, values } =
-        T::__gom_prepare_create(ctx, db, input, client_supplied).await?;
+        T::__gom_prepare_create(ctx, db, &mut input, client_supplied).await?;
     let changes = mutation_changes(T::__GOM_CREATE_MUTATION_FIELDS, &values);
 
     // A create has no pre-existing target to admit or lock. Its authority is
@@ -481,7 +477,7 @@ where
         authority,
         MutationPhase::After,
         action,
-        row.__gom_created_row_key_id(),
+        T::__gom_created_row_key_id(&row),
         changes,
         None,
         Some(after),
@@ -489,13 +485,13 @@ where
     .await
     .map_err(graphql_error_from_callback)?;
 
-    row.__gom_queue_create_event(&mut tx)
+    T::__gom_queue_create_event(&row, &mut tx)
         .await
         .map_err(graphql_error_from_sqlx)?;
     tx.commit_and_emit_tracked(Some(outcome))
         .await
         .map_err(graphql_error_from_sqlx)?;
-    Ok((row, db))
+    Ok((row, db, input))
 }
 
 /// Entity-specific parts of an ordinary single-row generated delete.

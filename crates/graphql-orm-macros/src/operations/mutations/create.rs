@@ -276,8 +276,9 @@ pub(in crate::operations) fn create(
         (body, TokenStream::new())
     } else if generates_public_create {
         let insert = prepare_insert(&rebind_insert);
+        let adapter_name = quote::format_ident!("__Gom{}CreateAdapter", struct_name);
         let body = quote! {
-            let (entity, db) = ::graphql_orm::graphql::orm::__run_generated_create::<#struct_name, #backend_marker>(
+            let (entity, db, _transformed_input) = ::graphql_orm::graphql::orm::__run_generated_create::<#adapter_name, #backend_marker>(
                 ctx,
                 #create_scope_arguments,
                 || ::std::convert::Into::into(input),
@@ -285,7 +286,11 @@ pub(in crate::operations) fn create(
             ).await?;
         };
         let adapter = quote! {
-            impl ::graphql_orm::graphql::orm::GeneratedCreate for #struct_name {
+            // Keep the key type private even when the entity is public.
+            struct #adapter_name;
+
+            impl ::graphql_orm::graphql::orm::GeneratedCreate<#backend_marker> for #adapter_name {
+                type Row = #struct_name;
                 type Input = #create_input;
                 type Key = #create_key_type;
 
@@ -301,7 +306,7 @@ pub(in crate::operations) fn create(
                 async fn __gom_prepare_create<'a>(
                     ctx: &'a ::graphql_orm::async_graphql::Context<'_>,
                     db: &'a ::graphql_orm::db::Database<#backend_marker>,
-                    mut input: Self::Input,
+                    mut input: &'a mut Self::Input,
                     __gom_client_supplied: ::std::collections::HashSet<&'static str>,
                 ) -> ::graphql_orm::async_graphql::Result<
                     ::graphql_orm::graphql::orm::GeneratedCreateInsert<Self::Key>,
@@ -320,24 +325,22 @@ pub(in crate::operations) fn create(
                     #created_key_id
                 }
 
-                fn __gom_created_row_key_id(&self) -> ::std::string::String {
-                    let entity = self;
+                fn __gom_created_row_key_id(entity: &Self::Row) -> ::std::string::String {
                     #create_graphql_entity_id
                 }
 
                 async fn __gom_read_created_row<'a>(
                     tx: &'a mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
                     key: &'a Self::Key,
-                ) -> ::graphql_orm::Result<::std::option::Option<Self>> {
-                    Self::__gom_fetch_created_by_id_on(tx, key).await
+                ) -> ::graphql_orm::Result<::std::option::Option<Self::Row>> {
+                    #struct_name::__gom_fetch_created_by_id_on(tx, key).await
                 }
 
                 async fn __gom_queue_create_event<'a>(
-                    &'a self,
+                    entity: &'a Self::Row,
                     tx: &'a mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
                 ) -> ::graphql_orm::Result<()> {
-                    let entity = self;
-                    Self::__gom_queue_changed_event(
+                    #struct_name::__gom_queue_changed_event(
                         tx,
                         ::graphql_orm::graphql::orm::ChangeAction::Created,
                         #create_graphql_event_entity,

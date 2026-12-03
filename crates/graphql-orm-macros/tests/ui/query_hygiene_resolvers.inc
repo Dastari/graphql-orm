@@ -647,16 +647,17 @@ impl RecordMutations {
     ) -> ::graphql_orm::async_graphql::Result<RecordResult> {
         let __gom_outcome = ::graphql_orm::graphql::errors::MutationOutcomeTracker::new();
         let __gom_result: ::graphql_orm::async_graphql::Result<RecordResult> = async {
-            let (entity, db) = ::graphql_orm::graphql::orm::__run_generated_create::<
-                Record,
-                ::graphql_orm::SqliteBackend,
-            >(
-                ctx,
-                &[],
-                || ::std::convert::Into::into(input),
-                &__gom_outcome,
-            )
-            .await?;
+            let (entity, db, _transformed_input) =
+                ::graphql_orm::graphql::orm::__run_generated_create::<
+                    __GomRecordCreateAdapter,
+                    ::graphql_orm::SqliteBackend,
+                >(
+                    ctx,
+                    &[],
+                    || ::std::convert::Into::into(input),
+                    &__gom_outcome,
+                )
+                .await?;
             let pool = db.pool();
             let result = {
                 let entity = db

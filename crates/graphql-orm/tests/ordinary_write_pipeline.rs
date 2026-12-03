@@ -1,5 +1,5 @@
 //! Ordinary generated single-row writes must roll back when their After
-//! hook refuses or the GraphQL execution future is dropped.
+//! hook refuses or GraphQL execution is cancelled before commit begins.
 #![cfg(any(
     all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))),
     all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql"))),
@@ -18,9 +18,26 @@ use graphql_orm::async_graphql::ErrorExtensions;
 use graphql_orm::futures::future::BoxFuture;
 use graphql_orm::prelude::*;
 use std::any::Any;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::Notify;
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+struct Payload {
+    label: String,
+    #[serde(skip)]
+    input_lease: Option<Arc<InputLease>>,
+}
+
+#[derive(Debug)]
+struct InputLease(Arc<AtomicBool>);
+
+impl Drop for InputLease {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
 
 #[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(
@@ -57,6 +74,8 @@ struct OrdinaryWriteRecord {
     id: String,
     #[graphql_orm(write_policy = "ordinary.label")]
     label: String,
+    #[graphql_orm(json, read = false, filter = false, order = false, subscribe = false)]
+    payload: Option<Payload>,
     #[graphql_orm(version = "managed", default = "0")]
     version: i64,
 }
@@ -76,6 +95,17 @@ schema_roots! {
 const TARGET: &str = "SELECT id, label, version FROM ordinary_write_records WHERE id = 'target'";
 const CREATED: &str = "SELECT id, label, version FROM ordinary_write_records WHERE id = 'created'";
 const TIMEOUT: Duration = Duration::from_secs(10);
+const CREATE_MUTATION: &str = r#"mutation {
+    createOrdinaryWriteRecord(input: { id: "created", label: "original", payload: { label: "payload" } }) {
+        success error errorCode ordinaryWriteRecord { label }
+    }
+}"#;
+
+fn create_subject() -> AuthSubject {
+    AuthSubject::builder("create-test")
+        .scopes(vec!["records.create".to_owned()])
+        .build()
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -96,9 +126,17 @@ struct Probe {
     entered_after: Notify,
     dropped_after: Notify,
     calls: Mutex<Vec<&'static str>>,
+    input_lease_held: Arc<AtomicBool>,
 }
 
 impl Probe {
+    fn assert_input_lease_held(&self) {
+        assert!(
+            self.input_lease_held.load(Ordering::SeqCst),
+            "the transformed create input was dropped early"
+        );
+    }
+
     fn record(&self, call: &'static str) {
         self.calls.lock().unwrap().push(call);
     }
@@ -131,11 +169,16 @@ impl EntityPolicy for Policy {
         Box::pin(async move {
             if let Some(ctx) = ctx
                 && ctx.item.node.name.node.as_str() == "createOrdinaryWriteRecord"
-                && kind == EntityAccessKind::Write
                 && surface == EntityAccessSurface::GraphqlMutation
             {
-                ctx.data_unchecked::<Arc<Probe>>().record("entity");
-                return Ok(ctx.data_opt::<Mode>() != Some(&Mode::RefuseEntity));
+                let probe = ctx.data_unchecked::<Arc<Probe>>();
+                if kind == EntityAccessKind::Write {
+                    probe.record("entity");
+                    return Ok(ctx.data_opt::<Mode>() != Some(&Mode::RefuseEntity));
+                }
+                if kind == EntityAccessKind::Read {
+                    probe.assert_input_lease_held();
+                }
             }
             Ok(true)
         })
@@ -185,15 +228,19 @@ impl WriteInputTransform for Policy {
     ) -> BoxFuture<'a, async_graphql::Result<()>> {
         Box::pin(async move {
             let ctx = ctx.graphql_ctx().unwrap();
-            ctx.data_unchecked::<Arc<Probe>>().record("transform");
+            let probe = ctx.data_unchecked::<Arc<Probe>>();
+            probe.record("transform");
             if ctx.data_opt::<Mode>() == Some(&Mode::RefuseTransform) {
                 return Err(async_graphql::Error::new("transform refused")
                     .extend_with(|_, ext| ext.set("code", "CREATE_TRANSFORM_REFUSED")));
             }
-            input
+            let input = input
                 .downcast_mut::<CreateOrdinaryWriteRecordInput>()
-                .unwrap()
-                .label = "changed".into();
+                .unwrap();
+            input.label = "changed".into();
+            assert!(!probe.input_lease_held.swap(true, Ordering::SeqCst));
+            input.payload.as_mut().unwrap().input_lease =
+                Some(Arc::new(InputLease(Arc::clone(&probe.input_lease_held))));
             Ok(())
         })
     }
@@ -269,6 +316,9 @@ impl MutationHook for Policy {
             let probe = ctx.data_unchecked::<Arc<Probe>>();
             let mode = *ctx.data_unchecked::<Mode>();
             let created = event.action == ChangeAction::Created;
+            if created {
+                probe.assert_input_lease_held();
+            }
             assert_eq!(event.id, if created { "created" } else { "target" });
             assert_eq!(event.before_state.is_some(), !created);
             let after = matches!(event.phase, MutationPhase::After);
@@ -306,6 +356,9 @@ impl MutationHook for Policy {
             // discard everything queued in either phase.
             let deferred = Arc::clone(probe);
             tx.defer(move |_| async move {
+                if created {
+                    deferred.assert_input_lease_held();
+                }
                 deferred.record(if after {
                     "deferred-after"
                 } else {
@@ -350,6 +403,10 @@ async fn notify_write(
     action: ChangeAction,
 ) -> async_graphql::Result<()> {
     let created = action == ChangeAction::Created;
+    let probe = ctx.data_unchecked::<Arc<Probe>>();
+    if created {
+        probe.assert_input_lease_held();
+    }
     assert_eq!(row.id, if created { "created" } else { "target" });
     let sql = if created { CREATED } else { TARGET };
     let rows = DefaultBackend::fetch_rows(pool, sql, &[]).await.unwrap();
@@ -373,7 +430,10 @@ async fn notify_write(
             );
         }
     }
-    ctx.data_unchecked::<Arc<Probe>>().record("notify");
+    if created {
+        probe.assert_input_lease_held();
+    }
+    probe.record("notify");
     Ok(())
 }
 
@@ -446,9 +506,17 @@ async fn database() -> Fixture {
     .await
     .unwrap();
 
+    let payload_type = if cfg!(feature = "postgres") {
+        "JSONB"
+    } else {
+        "VARCHAR(200)"
+    };
+    let create_table = format!(
+        "CREATE TABLE ordinary_write_records (id VARCHAR(40) NOT NULL PRIMARY KEY, version BIGINT NOT NULL, label VARCHAR(40) NOT NULL, payload {payload_type} NULL)"
+    );
     for sql in [
-        "CREATE TABLE ordinary_write_records (id VARCHAR(40) NOT NULL PRIMARY KEY, version BIGINT NOT NULL, label VARCHAR(40) NOT NULL)",
-        "INSERT INTO ordinary_write_records VALUES ('target', 7, 'original'), ('hidden', 4, 'hidden')",
+        create_table.as_str(),
+        "INSERT INTO ordinary_write_records (id, version, label) VALUES ('target', 7, 'original'), ('hidden', 4, 'hidden')",
     ] {
         <DefaultBackend as WriteBackend>::execute_with_binds(&pool, sql, &[])
             .await
@@ -778,23 +846,14 @@ async fn ordinary_create_refusal_and_cancellation_roll_back() {
             .finish()
     };
     let request = |mode, subject: Option<AuthSubject>| {
-        let request = async_graphql::Request::new(
-            r#"mutation { createOrdinaryWriteRecord(input: { id: "created", label: "original" }) { success error errorCode ordinaryWriteRecord { label } } }"#,
-        )
-        .data(mode);
+        let request = async_graphql::Request::new(CREATE_MUTATION).data(mode);
         if let Some(subject) = subject {
             request.data(subject)
         } else {
             request
         }
     };
-    let authorized = || {
-        Some(
-            AuthSubject::builder("create-test")
-                .scopes(vec!["records.create".to_owned()])
-                .build(),
-        )
-    };
+    let authorized = || Some(create_subject());
     assert_error(
         schema(db.clone())
             .execute(request(Mode::Commit, authorized()))
@@ -885,6 +944,7 @@ async fn ordinary_create_refusal_and_cancellation_roll_back() {
                 .unwrap()
                 .unwrap();
         assert!(persisted.is_empty());
+        assert!(!probe.input_lease_held.load(Ordering::SeqCst));
         assert!(events.try_recv().is_err());
         assert_eq!(probe.take_calls(), calls);
         #[cfg(all(feature = "change-journal", not(feature = "mssql")))]
@@ -893,6 +953,7 @@ async fn ordinary_create_refusal_and_cancellation_roll_back() {
 
     let response = schema.execute(request(Mode::Commit, authorized())).await;
     assert!(response.errors.is_empty(), "{response:?}");
+    assert!(!probe.input_lease_held.load(Ordering::SeqCst));
     assert_eq!(
         response.data.into_json().unwrap()["createOrdinaryWriteRecord"],
         serde_json::json!({"success": true, "error": null, "errorCode": null, "ordinaryWriteRecord": {"label": "changed"}})
@@ -917,4 +978,64 @@ async fn ordinary_create_refusal_and_cancellation_roll_back() {
             graphql_orm::graphql::orm::BackupChangeAction::Create
         );
     }
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn cancelling_create_during_commit_drops_the_queued_event() {
+    let mut db = database().await.db;
+    db.set_row_policy(Policy);
+    let probe = Arc::new(Probe::default());
+    let mut events = db
+        .ensure_event_sender::<OrdinaryWriteRecordChangedEvent>()
+        .subscribe();
+    let committing = Arc::new(Notify::new());
+    let (release_commit, finish_commit) = std::sync::mpsc::channel();
+    {
+        let mut conn = db.pool().acquire().await.unwrap();
+        let committing = Arc::clone(&committing);
+        conn.lock_handle().await.unwrap().set_commit_hook(move || {
+            committing.notify_one();
+            finish_commit.recv_timeout(TIMEOUT).is_ok()
+        });
+    }
+
+    let schema = schema_builder(db.clone()).data(Arc::clone(&probe)).finish();
+    let request = async_graphql::Request::new(CREATE_MUTATION)
+        .data(Mode::Commit)
+        .data(create_subject());
+    {
+        let execution = schema.execute(request);
+        tokio::pin!(execution);
+        tokio::select! {
+            response = &mut execution => panic!("create completed early: {response:?}"),
+            entered = tokio::time::timeout(TIMEOUT, committing.notified()) => entered.unwrap(),
+        }
+        probe.assert_input_lease_held();
+        assert!(events.try_recv().is_err());
+    }
+    assert!(!probe.input_lease_held.load(Ordering::SeqCst));
+    release_commit.send(()).unwrap();
+
+    // SQLite's worker can finish the commit after the GraphQL future is dropped.
+    let persisted =
+        tokio::time::timeout(TIMEOUT, DefaultBackend::fetch_rows(db.pool(), CREATED, &[]))
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(persisted.len(), 1);
+    assert!(events.try_recv().is_err());
+    assert_eq!(
+        probe.take_calls(),
+        [
+            "entity",
+            "transform",
+            "field",
+            "entity",
+            "before",
+            "written-row",
+            "entity",
+            "after"
+        ]
+    );
 }
