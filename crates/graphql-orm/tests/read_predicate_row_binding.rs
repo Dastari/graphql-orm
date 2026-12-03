@@ -981,7 +981,8 @@ async fn a_policy_inside_a_filter_or_ordering_polices_the_query() {
                         .into(),
                 ],
                 vec![SqlValue::Int(1)],
-            ),
+            )
+                .into(),
         );
         filter
     };

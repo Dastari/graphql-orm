@@ -1497,11 +1497,13 @@ pub(crate) fn emit_filter_struct(
             }
 
             #[doc(hidden)]
+            #[allow(clippy::ptr_arg)]
             pub fn __gom_to_sql_value(value: &#value_ty) -> ::graphql_orm::graphql::orm::SqlValue {
                 #to_sql_value_expr
             }
 
             #[doc(hidden)]
+            #[allow(clippy::ptr_arg)]
             pub fn __gom_matches_value(&self, actual: &#value_ty) -> bool {
                 if let ::core::option::Option::Some(ref expected) = self.eq
                     && actual != expected

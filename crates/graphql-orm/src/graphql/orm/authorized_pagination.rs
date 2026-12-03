@@ -3703,6 +3703,9 @@ impl RelationFilterBudget {
     }
 }
 
+type ClockRelationRenderer =
+    std::sync::Arc<dyn Fn(PolicyClock) -> (Vec<RowBoundSql>, Vec<SqlValue>) + Send + Sync>;
+
 /// Request-authorized nested relation predicate stored on a generated
 /// `WhereInput`. When any nested alternative references a clock-dependent
 /// derived scalar, carries a clock-rebindable renderer so cursor-pinned
@@ -3712,9 +3715,7 @@ impl RelationFilterBudget {
 #[derive(Clone)]
 pub struct PreparedRelationFilter {
     default: (Vec<RowBoundSql>, Vec<SqlValue>),
-    render_at_clock: Option<
-        std::sync::Arc<dyn Fn(PolicyClock) -> (Vec<RowBoundSql>, Vec<SqlValue>) + Send + Sync>,
-    >,
+    render_at_clock: Option<ClockRelationRenderer>,
 }
 
 impl std::fmt::Debug for PreparedRelationFilter {
@@ -3744,6 +3745,15 @@ impl PreparedRelationFilter {
             return render(clock);
         }
         self.default.clone()
+    }
+}
+
+impl From<(Vec<RowBoundSql>, Vec<SqlValue>)> for PreparedRelationFilter {
+    fn from(default: (Vec<RowBoundSql>, Vec<SqlValue>)) -> Self {
+        Self {
+            default,
+            render_at_clock: None,
+        }
     }
 }
 
@@ -3898,10 +3908,7 @@ where
                 return (vec![RowBoundSql::sql("1 = 0")], Vec::new());
             }
             (vec![rendered_clause], rendered_values)
-        })
-            as std::sync::Arc<
-                dyn Fn(PolicyClock) -> (Vec<RowBoundSql>, Vec<SqlValue>) + Send + Sync,
-            >)
+        }) as ClockRelationRenderer)
     } else {
         None
     };

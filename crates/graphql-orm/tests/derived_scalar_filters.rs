@@ -2219,8 +2219,9 @@ async fn derived_scalar_string_and_datetext_parity() -> Result<(), Box<dyn std::
         );
     }
 
+    type ParityClockEval = fn(&R2ParityItem, PolicyClock) -> String;
     #[allow(unused_mut)]
-    let mut temporal_checks: Vec<(&str, fn(&R2ParityItem, PolicyClock) -> String)> =
+    let mut temporal_checks: Vec<(&str, ParityClockEval)> =
         vec![("deadlineState", |r: &R2ParityItem, c: PolicyClock| {
             r.eval_deadline_state(c)
         })];
