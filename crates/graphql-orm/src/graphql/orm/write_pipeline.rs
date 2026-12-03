@@ -384,12 +384,14 @@ pub trait GeneratedCreate<B: WriteBackend> {
         ctx: &'a async_graphql::Context<'_>,
         db: &'a Database<B>,
         input: &'a mut Self::Input,
-        client_supplied: HashSet<&'static str>,
+        client_supplied: &'a HashSet<&'static str>,
     ) -> impl Future<Output = async_graphql::Result<GeneratedCreateInsert<Self::Key>>> + Send + 'a;
 
-    fn __gom_create_input_key_id(key: &Self::Key) -> String;
+    // The state owns any temporaries that the inline ID expression kept
+    // alive across the hook await, including the cloned composite row key.
+    fn __gom_create_input_key_id(key: &Self::Key) -> (String, impl Send);
 
-    fn __gom_created_row_key_id(row: &Self::Row) -> String;
+    fn __gom_created_row_key_id(row: &Self::Row) -> (String, impl Send);
 
     fn __gom_read_created_row<'a>(
         tx: &'a mut MutationContext<'_, B>,
@@ -402,16 +404,31 @@ pub trait GeneratedCreate<B: WriteBackend> {
     ) -> impl Future<Output = crate::Result<()>> + Send + 'a;
 }
 
+/// Keeps the create's resolver-scoped values alive through output authorization
+/// and notification. Private fields seal the admission used to dispatch hooks.
+#[doc(hidden)]
+pub struct GeneratedCreateState<'ctx, T: GeneratedCreate<B>, B: WriteBackend> {
+    // Rust drops fields in declaration order. Match the reverse order of
+    // the local bindings in the resolver that performed the write inline.
+    _changes: Vec<super::MutationFieldValue>,
+    _values: Vec<SqlValue>,
+    _sql: String,
+    _key: T::Key,
+    _client_supplied: HashSet<&'static str>,
+    _input: T::Input,
+    _admission: GeneratedWriteAdmission<'ctx, B>,
+}
+
 /// Run an ordinary generated create through commit. The resolver releases
 /// the committed row for GraphQL output and calls its notification afterward.
-/// Return the transformed input with the row to keep it alive during both.
+/// Keep the returned state in scope during both.
 #[doc(hidden)]
 pub async fn __run_generated_create<'ctx, T, B>(
     ctx: &async_graphql::Context<'ctx>,
     scope_arguments: &[(&str, &str)],
     make_input: impl FnOnce() -> T::Input + Send,
     outcome: &MutationOutcomeTracker,
-) -> async_graphql::Result<(T::Row, &'ctx Database<B>, T::Input)>
+) -> async_graphql::Result<(GeneratedCreateState<'ctx, T, B>, T::Row, &'ctx Database<B>)>
 where
     B: WriteBackend,
     T: GeneratedCreate<B>,
@@ -432,7 +449,7 @@ where
         .await
         .map_err(graphql_error_from_callback)?;
     let GeneratedCreateInsert { key, sql, values } =
-        T::__gom_prepare_create(ctx, db, &mut input, client_supplied).await?;
+        T::__gom_prepare_create(ctx, db, &mut input, &client_supplied).await?;
     let changes = mutation_changes(T::__GOM_CREATE_MUTATION_FIELDS, &values);
 
     // A create has no pre-existing target to admit or lock. Its authority is
@@ -440,18 +457,21 @@ where
     let mut tx = write.begin(TransactionMode::Default).await?;
     let authority = Some((ctx, write.authority()));
     let action = ChangeAction::Created;
-    tx.__run_generated_write_hook(
-        &entity,
-        authority,
-        MutationPhase::Before,
-        action,
-        T::__gom_create_input_key_id(&key),
-        changes.clone(),
-        None,
-        None,
-    )
-    .await
-    .map_err(graphql_error_from_callback)?;
+    {
+        let (id, _key_state) = T::__gom_create_input_key_id(&key);
+        tx.__run_generated_write_hook(
+            &entity,
+            authority,
+            MutationPhase::Before,
+            action,
+            id,
+            changes.clone(),
+            None,
+            None,
+        )
+        .await
+        .map_err(graphql_error_from_callback)?;
+    }
 
     outcome.write_attempted();
     tx.execute(&sql, &values)
@@ -472,18 +492,21 @@ where
     .await
     .map_err(graphql_error_from_callback)?;
     let after = entity_state(&row).map_err(graphql_error_from_sqlx)?;
-    tx.__run_generated_write_hook(
-        &entity,
-        authority,
-        MutationPhase::After,
-        action,
-        T::__gom_created_row_key_id(&row),
-        changes,
-        None,
-        Some(after),
-    )
-    .await
-    .map_err(graphql_error_from_callback)?;
+    {
+        let (id, _key_state) = T::__gom_created_row_key_id(&row);
+        tx.__run_generated_write_hook(
+            &entity,
+            authority,
+            MutationPhase::After,
+            action,
+            id,
+            changes.clone(),
+            None,
+            Some(after),
+        )
+        .await
+        .map_err(graphql_error_from_callback)?;
+    }
 
     T::__gom_queue_create_event(&row, &mut tx)
         .await
@@ -491,7 +514,16 @@ where
     tx.commit_and_emit_tracked(Some(outcome))
         .await
         .map_err(graphql_error_from_sqlx)?;
-    Ok((row, db, input))
+    let state = GeneratedCreateState {
+        _changes: changes,
+        _values: values,
+        _sql: sql,
+        _key: key,
+        _client_supplied: client_supplied,
+        _input: input,
+        _admission: write,
+    };
+    Ok((state, row, db))
 }
 
 /// Entity-specific parts of an ordinary single-row generated delete.

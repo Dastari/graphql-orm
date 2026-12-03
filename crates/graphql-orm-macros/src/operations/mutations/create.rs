@@ -31,6 +31,8 @@ pub(in crate::operations) struct CreateInput<'a> {
     pub(in crate::operations) create_mutation_field_literals: &'a [syn::LitStr],
     pub(in crate::operations) table_name: &'a str,
     pub(in crate::operations) created_key_id: &'a TokenStream,
+    pub(in crate::operations) create_hook_input_key_id: &'a TokenStream,
+    pub(in crate::operations) create_hook_row_key_id: &'a TokenStream,
     pub(in crate::operations) graphql_post_image_check: &'a TokenStream,
     pub(in crate::operations) create_graphql_entity_id: &'a TokenStream,
     pub(in crate::operations) create_graphql_event_entity: &'a TokenStream,
@@ -74,6 +76,8 @@ pub(in crate::operations) fn create(
         create_mutation_field_literals,
         table_name,
         created_key_id,
+        create_hook_input_key_id,
+        create_hook_row_key_id,
         graphql_post_image_check,
         create_graphql_entity_id,
         create_graphql_event_entity,
@@ -157,6 +161,7 @@ pub(in crate::operations) fn create(
                 &mut input as &mut (dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync),
             ).await.map_err(::graphql_orm::graphql::errors::graphql_error_from_callback)?;
             #check_binding
+            let __gom_client_supplied = &__gom_client_supplied;
             #insert
         }
     };
@@ -278,7 +283,8 @@ pub(in crate::operations) fn create(
         let insert = prepare_insert(&rebind_insert);
         let adapter_name = quote::format_ident!("__Gom{}CreateAdapter", struct_name);
         let body = quote! {
-            let (entity, db, _transformed_input) = ::graphql_orm::graphql::orm::__run_generated_create::<#adapter_name, #backend_marker>(
+            // Bind the state first so the row drops before it.
+            let (_create_state, entity, db) = ::graphql_orm::graphql::orm::__run_generated_create::<#adapter_name, #backend_marker>(
                 ctx,
                 #create_scope_arguments,
                 || ::std::convert::Into::into(input),
@@ -307,7 +313,7 @@ pub(in crate::operations) fn create(
                     ctx: &'a ::graphql_orm::async_graphql::Context<'_>,
                     db: &'a ::graphql_orm::db::Database<#backend_marker>,
                     mut input: &'a mut Self::Input,
-                    __gom_client_supplied: ::std::collections::HashSet<&'static str>,
+                    __gom_client_supplied: &'a ::std::collections::HashSet<&'static str>,
                 ) -> ::graphql_orm::async_graphql::Result<
                     ::graphql_orm::graphql::orm::GeneratedCreateInsert<Self::Key>,
                 > {
@@ -321,12 +327,12 @@ pub(in crate::operations) fn create(
                     })
                 }
 
-                fn __gom_create_input_key_id(created_pk: &Self::Key) -> ::std::string::String {
-                    #created_key_id
+                fn __gom_create_input_key_id(created_pk: &Self::Key) -> (::std::string::String, impl ::std::marker::Send) {
+                    #create_hook_input_key_id
                 }
 
-                fn __gom_created_row_key_id(entity: &Self::Row) -> ::std::string::String {
-                    #create_graphql_entity_id
+                fn __gom_created_row_key_id(entity: &Self::Row) -> (::std::string::String, impl ::std::marker::Send) {
+                    #create_hook_row_key_id
                 }
 
                 async fn __gom_read_created_row<'a>(

@@ -18,8 +18,10 @@ for historical context.
 
 - **No action** (refs #724). Standalone generated single-row GraphQL creates
   share a runtime pipeline for authorization, insert, readback, and commit.
-  The resolver keeps transformed input alive through notification, and
-  public append-only entities can use private key types.
+  Create preparation and admission state, including the transformed input
+  and prepared key, stays alive through output authorization and notification.
+  Composite hook IDs also keep key temporaries alive through dispatch.
+  Public append-only entities can use private key types.
   [Migration](MIGRATION.md#02610-standalone-graphql-creates)
 
 ## Unreleased - ORM/macros 0.260.0

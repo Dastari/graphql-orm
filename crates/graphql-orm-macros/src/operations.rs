@@ -6780,6 +6780,25 @@ fn generate_graphql_operations_unfiltered(
     } else {
         quote! { ::std::option::Option::Some(&entity) }
     };
+    let (create_hook_input_key_id, create_hook_row_key_id) = if has_composite_primary_key {
+        let input_id = quote! {
+            let values = #struct_name::__gom_key_values(created_pk);
+            let id = ::graphql_orm::graphql::orm::composite_key_id(&values);
+            (id, values)
+        };
+        let row_id = quote! {
+            let key = #propagation_entity_key;
+            let values = #struct_name::__gom_key_values(&key);
+            let id = ::graphql_orm::graphql::orm::composite_key_id(&values);
+            (id, (values, key))
+        };
+        (input_id, row_id)
+    } else {
+        (
+            quote! { (#created_key_id, ()) },
+            quote! { (#create_graphql_entity_id, ()) },
+        )
+    };
     let create_output_binding = if has_notify_handler {
         // Retain the committed row for notification after the output checks.
         quote! { let entity = entity.clone(); }
@@ -6805,7 +6824,7 @@ fn generate_graphql_operations_unfiltered(
         };
         quote! {
             ::graphql_orm::graphql::orm::__apply_generated_create_fields::<_, #create_input>(
-                db, ctx, #entity_name_lit, &mut input, &__gom_client_supplied,
+                db, ctx, #entity_name_lit, &mut input, __gom_client_supplied,
                 #struct_name::__GOM_CREATE_FIELDS,
                 ::graphql_orm::graphql::orm::GeneratedCreateFieldMode::Create { nested: #nested },
             ).await?;
@@ -6842,6 +6861,8 @@ fn generate_graphql_operations_unfiltered(
             create_mutation_field_literals: &create_mutation_field_literals,
             table_name,
             created_key_id: &created_key_id,
+            create_hook_input_key_id: &create_hook_input_key_id,
+            create_hook_row_key_id: &create_hook_row_key_id,
             graphql_post_image_check: &graphql_post_image_check,
             create_graphql_entity_id: &create_graphql_entity_id,
             create_graphql_event_entity: &create_graphql_event_entity,
