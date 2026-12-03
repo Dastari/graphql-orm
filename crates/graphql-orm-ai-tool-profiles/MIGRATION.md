@@ -14,7 +14,10 @@ supersedes: []
 
 ### Validate AI tools against finished SDL (#912)
 
-**Action needed** in tool profiles 0.45.0. Manifest decoding and registration require the owning schema. No wire or data migration is needed.
+**Action needed** in tool profiles 0.45.0. Manifest decoding and registration
+require the owning schema, persisted capability indexes must be recompiled for
+index format version 4, and GraphQL tool documents must stay within the
+128-level pre-parse delimiter nesting limit. No database migration is needed.
 
 Before
 
@@ -45,13 +48,22 @@ on interfaces or unions when another operation declares transient inputs.
 Registration checks the fields and fragments the tool uses. A variable that
 can carry a marked input-object member is refused, including through lists and
 non-null wrappers. Typed capabilities also refuse marked relationship
-arguments and reachable input-object members. Named-fragment and inline input
-walks are iterative, so a long acyclic chain is checked instead of overflowing
-the stack.
+arguments and reachable input-object members. Before invoking the recursive
+GraphQL parser, document checks enforce an iterative syntactic delimiter
+nesting limit of `AI_GRAPHQL_TOOL_DOCUMENT_MAXIMUM_NESTING_DEPTH` (128,
+counting `[`, `{`, and `(` outside strings, block strings, and comments;
+exposed as `validate_graphql_document_nesting_depth`), returning a validation
+error on deeply nested inline list, object, or argument structures. After
+parsing, selection, named-fragment, and inline input walks are iterative and
+preserve first-error-wins ordering, so long acyclic fragment chains are checked
+instead of overflowing the stack.
 
-`AiCapabilityIndex::compile` refuses a query, mutation, or subscription
-catalogue whose capabilities name a different logical target than the index.
-Compile each index with the target the catalogue was compiled for.
+`AI_CAPABILITY_INDEX_VERSION` is bumped to `4` (updating index serialization
+and fingerprints). `AiCapabilityIndex::compile` refuses a query, mutation, or
+subscription catalogue whose capabilities name a different logical target than
+the index, and deserialization plus `AiCapabilityIndexSet::compile` refuse
+pre-version-4 persisted indexes with a recompile error. Recompile persisted
+capability indexes against the target each catalogue was compiled for.
 
 Implementations of `AiGraphqlToolManifestCatalog` now receive a borrowed
 `AiValidatedGraphqlToolManifestEntry`. Use `validated.entry()` to read the

@@ -14,7 +14,11 @@ supersedes: []
 
 ### Validate AI tools against finished SDL (#912)
 
-**Action needed** in AI 0.182.0. Supply the owning SDL before a manifest entry or standalone GraphQL descriptor enters the catalog. No AI schema-module or data migration is needed.
+**Action needed** in AI 0.182.0. Supply the owning SDL before a manifest entry
+or standalone GraphQL descriptor enters the catalog, recompile persisted
+capability indexes for index format version 4, and keep GraphQL tool documents
+within the 128-level syntactic delimiter nesting limit. No AI schema-module or
+database migration is needed.
 
 Before
 
@@ -45,18 +49,29 @@ on interfaces or unions when another operation declares transient inputs.
 Registration checks the fields and fragments the tool uses. A variable that
 can carry a marked input-object member is refused, including through lists and
 non-null wrappers. Typed capabilities also refuse marked relationship
-arguments and reachable input-object members.
+arguments and reachable input-object members. GraphQL tool document checks
+enforce an iterative pre-parse delimiter nesting limit of
+`AI_GRAPHQL_TOOL_DOCUMENT_MAXIMUM_NESTING_DEPTH` (128, counting `[`, `{`, and
+`(` outside strings, block strings, and comments) before parsing, and walk
+selections, named fragments, and inline input values iteratively after parsing.
 
 Install the independently verified fingerprint in
 `GraphqlExecutionTargetRegistry`. Runtime construction refuses static
 GraphQL descriptors and typed query, mutation, or subscription capabilities
 whose target is missing or pinned to a different SDL. Rebuild typed catalogs
-and broker indexes against the SDL actually served by each target. Index
-compilation refuses a query, mutation, or subscription catalogue whose
-capabilities name a different logical target than the index. Provider
-dispatch checks offered definitions against the runtime catalog and active
-pin. The runtime also checks each current broker index against its target
-pin before returning metadata or admitting execution. Use schema-aware
+and recompile persisted broker indexes against the SDL actually served by each
+target: `AI_CAPABILITY_INDEX_VERSION` is now `4`, index compilation refuses a
+query, mutation, or subscription catalogue whose capabilities name a different
+logical target than the index, and pre-version-4 persisted indexes are refused
+on load and set admission with a recompile error. Provider dispatch checks
+offered definitions against the runtime catalog and active pin. The runtime
+also checks each current broker index against its target pin and verifies that
+every entry and grouped operation resolves to a capability owned by that
+index's logical target before returning metadata or admitting execution. Direct
+broker hosts can enable the same consistency checks with
+`AiCapabilityDiscoveryBroker::with_active_targets`,
+`AiCapabilityDiscoveryBroker::with_active_tool_catalog`, and
+`GraphqlExecutionTargetRegistry::matches_schema`. Use schema-aware
 registration for any descriptor carrying a GraphQL document or contract.
 
 For direct descriptor registration, bind the operation contract's schema

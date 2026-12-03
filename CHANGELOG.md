@@ -17,9 +17,16 @@ for historical context.
 ## Unreleased - ORM/macros 0.261.0 (breaking release)
 
 - **Breaking (#912).** AI 0.182.0 and tool profiles 0.45.0 require the
-  owning subgraph SDL for GraphQL tool manifest decoding and registration.
-  AI checks the active target pin before offering GraphQL tools, and the
-  compilers refuse mapped transient arguments and nested input fields.
+  owning subgraph SDL for GraphQL tool manifest decoding and registration,
+  enforce a pre-parse GraphQL document delimiter nesting-depth limit
+  (`AI_GRAPHQL_TOOL_DOCUMENT_MAXIMUM_NESTING_DEPTH = 128`), and bump
+  `AI_CAPABILITY_INDEX_VERSION` to `4` so pre-version-4 persisted capability
+  indexes are refused until recompiled. AI checks the active target pin and
+  capability target ownership before offering or brokering GraphQL tools,
+  exposes `AiCapabilityDiscoveryBroker::with_active_targets`,
+  `AiCapabilityDiscoveryBroker::with_active_tool_catalog`, and
+  `GraphqlExecutionTargetRegistry::matches_schema` for direct broker hosts,
+  and the compilers refuse mapped transient arguments and nested input fields.
   [Migration](MIGRATION.md#validate-ai-tools-against-finished-sdl-912)
 
 - **Breaking (#768).** Chrono host integrations require the `chrono` feature.

@@ -120,7 +120,11 @@ Changes merged to main after the latest workspace release.
 Versions on main (bold where they differ from the latest release): `graphql-orm` **0.260.0**; `graphql-orm-macros` **0.260.0**; `graphql-orm-operation-catalog` 0.19.0; `graphql-orm-storage` 0.21.0; `graphql-orm-backup` 0.33.0; `graphql-orm-ai-tool-profiles` 0.33.0; `graphql-orm-ai` **0.178.0**; `graphql-orm-router-protocol` 0.4.0; `graphql-orm-router` 0.23.0.
 
 - **Action needed** — AI 0.182.0 and tool profiles 0.45.0 require the owning
-  subgraph SDL for GraphQL tool registration and manifest decoding (#912).
+  subgraph SDL for GraphQL tool registration and manifest decoding, bump
+  `AI_CAPABILITY_INDEX_VERSION` to `4` (recompile persisted capability
+  indexes), enforce a 128-level pre-parse delimiter nesting limit on GraphQL
+  tool documents, and expose `with_active_targets` / `with_active_tool_catalog`
+  / `matches_schema` for direct broker hosts (#912).
   [Migration](../../MIGRATION.md#validate-ai-tools-against-finished-sdl-912)
 
 - **No action** — ORM/macros 0.260.0 groups the SQLite generated root

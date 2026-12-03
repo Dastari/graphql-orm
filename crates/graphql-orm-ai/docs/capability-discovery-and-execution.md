@@ -35,8 +35,11 @@ semantic, capability, entry and index fingerprints.
 
 ### Entity capabilities
 
-Index version 3 (`AI_CAPABILITY_INDEX_VERSION`) holds one entry per entity,
-not one per root. Every generated query root of one entity becomes a member of
+Index version 4 (`AI_CAPABILITY_INDEX_VERSION`) holds one entry per entity,
+not one per root, requires every compiled capability catalogue to match the
+index's declared logical target, and rejects pre-version-4 persisted indexes on
+deserialization and index-set admission so hosts recompile them. Every
+generated query root of one entity becomes a member of
 one `AiCapabilityKind::GeneratedEntity` entry (shape `Entity`), listed in its
 `operations`. The entity entry carries the entity's scalar, relationship and
 aggregate summaries once; its capability fingerprint covers every member
@@ -763,11 +766,19 @@ for complete inline plan schemas. The same candidate reference remains
 available for ordinary describe.
 
 Direct broker hosts use `dispatch_discover_with_catalog` with their current
-tool catalog and output bound. Before using an index for provider metadata
-or execution, verify its logical target and finished SDL fingerprint against
-the active target pin. The ORM coordinator verifies the exact index snapshot
-it consumes and applies the opt-in when dispatching discovery. Discovery
-keeps its default response and the same
+tool catalog and output bound. Bind active logical-target schema pins on the
+broker with `AiCapabilityDiscoveryBroker::with_active_targets` and, for
+defence-in-depth entry-to-target checks on every broker operation,
+`AiCapabilityDiscoveryBroker::with_active_tool_catalog`
+(`dispatch_discover_with_catalog` also checks the supplied catalog automatically
+when active targets are bound), or verify pins directly with
+`GraphqlExecutionTargetRegistry::matches_schema`. When bound, any index whose
+target is missing, pinned to a different finished SDL, or references a catalog
+capability from another logical target fails closed with `AI_CAPABILITY_STALE`
+(`capability_stale`) instead of serving metadata or admitting execution. The
+ORM coordinator binds both the active target registry and active tool catalog
+on the exact index snapshot it consumes and applies the opt-in when dispatching
+discovery. Discovery keeps its default response and the same
 tool definitions and session identity. Attached metadata uses the
 `capability-broker-discover-inline/v1` disclosure contract.
 
