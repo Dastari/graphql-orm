@@ -10,9 +10,12 @@ supersedes: []
 
 # `graphql-orm`
 
-Version 0.262.0 runs standalone generated single-row GraphQL creates through a
+Version 0.264.0 runs standalone generated single-row GraphQL creates through a
 shared runtime pipeline for authorization, insert, readback, and commit.
-[Migration](../../MIGRATION.md#02620-standalone-graphql-creates).
+[Migration](../../MIGRATION.md#02640-standalone-graphql-creates).
+
+Version 0.262.0 converts portable SQL Server static metadata to the runtime
+schema IR. [Migration](../../MIGRATION.md#02620-sql-server-runtime-schema-conversion)
 
 Version 0.261.0 sanitizes errors from generated resolvers when the schema
 is missing the database registration, documents the runtime database and

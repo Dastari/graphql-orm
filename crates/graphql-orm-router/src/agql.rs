@@ -8,6 +8,8 @@ use agql_auth::{
     AccessTokenValidator, AuthError, HierarchicalScopeMatch, HierarchicalScopeValidationWarning,
     ScopeMatch,
 };
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use serde::Deserialize;
 
 use crate::{
     AuthenticatedPrincipal, AuthenticationError, AuthenticationProvider, RouterError,
@@ -16,13 +18,19 @@ use crate::{
 
 /// One-way resource-server adapter over the pinned `agql-auth` validator.
 ///
-/// The validator does not expose its accepted audiences, so this adapter
-/// leaves [`AuthenticationProvider::accepted_audiences`] as `None`. When it
-/// authenticates the admin listener, the router cannot check that the admin
-/// and public audiences differ; build the two validators with distinct
-/// audiences.
+/// The pinned validator does not expose its configured audiences, so
+/// [`AgqlAuthenticationProvider::new`] leaves
+/// [`AuthenticationProvider::accepted_audiences`] as `None` unless the host
+/// declares them with [`with_accepted_audiences`](Self::with_accepted_audiences).
+/// Declaring audiences both enables the router's disjoint-audience check
+/// between public and administrative providers and enforces that every
+/// verified token's `aud` claim matches one of the declared audiences. A
+/// router with an administrative listener refuses to start when either
+/// provider reports no audiences, unless the host opts out with
+/// [`AdminConfig::allow_unverified_audience_separation`](crate::AdminConfig::allow_unverified_audience_separation).
 pub struct AgqlAuthenticationProvider {
     validator: Arc<AccessTokenValidator>,
+    accepted_audiences: Option<Vec<String>>,
 }
 
 impl AgqlAuthenticationProvider {
@@ -30,7 +38,48 @@ impl AgqlAuthenticationProvider {
     ///
     /// Standard/legacy scope policy is configured directly on the validator.
     pub fn new(validator: Arc<AccessTokenValidator>) -> Self {
-        Self { validator }
+        Self {
+            validator,
+            accepted_audiences: None,
+        }
+    }
+
+    /// Declares and enforces the exact token audiences accepted by this
+    /// provider.
+    ///
+    /// Declaring audiences allows the router to verify that public and
+    /// administrative providers do not share an audience, and additionally
+    /// checks every validated token's `aud` claim against this set.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RouterErrorKind::InvalidConfiguration`] when `audiences` is
+    /// empty or contains an empty or whitespace-only entry.
+    pub fn with_accepted_audiences(
+        mut self,
+        audiences: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Result<Self, RouterError> {
+        let mut normalized = Vec::new();
+        for audience in audiences {
+            let audience = audience.into();
+            if audience.trim().is_empty() {
+                return Err(RouterError::new(
+                    RouterErrorKind::InvalidConfiguration,
+                    "accepted audience must not be empty",
+                ));
+            }
+            if !normalized.contains(&audience) {
+                normalized.push(audience);
+            }
+        }
+        if normalized.is_empty() {
+            return Err(RouterError::new(
+                RouterErrorKind::InvalidConfiguration,
+                "at least one accepted audience is required",
+            ));
+        }
+        self.accepted_audiences = Some(normalized);
+        Ok(self)
     }
 
     /// Adapts the validator's exact or host-configured matcher to router policy.
@@ -43,6 +92,7 @@ impl fmt::Debug for AgqlAuthenticationProvider {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("AgqlAuthenticationProvider")
+            .field("accepted_audiences", &self.accepted_audiences)
             .finish_non_exhaustive()
     }
 }
@@ -64,6 +114,13 @@ impl AuthenticationProvider for AgqlAuthenticationProvider {
             .validator
             .authenticate_access_token(token)
             .map_err(map_agql_error)?;
+        if let Some(expected) = &self.accepted_audiences
+            && !verified_token_matches_audience(token, expected)
+        {
+            return Err(AuthenticationError::invalid_credential(
+                "invalid bearer credential",
+            ));
+        }
         let expires_at = user.token_claims.expires_at.ok_or_else(|| {
             AuthenticationError::invalid_credential("validated token has no usable expiry")
         })?;
@@ -76,6 +133,49 @@ impl AuthenticationProvider for AgqlAuthenticationProvider {
     fn current_time(&self) -> Result<SystemTime, AuthenticationError> {
         // One sample supplies both seconds and fractional precision.
         checked_system_time(self.validator.current_time().unix_timestamp_nanos())
+    }
+
+    fn accepted_audiences(&self) -> Option<&[String]> {
+        self.accepted_audiences.as_deref()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum JwtAudienceClaim {
+    One(String),
+    Many(Vec<String>),
+}
+
+#[derive(Deserialize)]
+struct JwtAudiencePayload {
+    aud: JwtAudienceClaim,
+}
+
+/// Checks the `aud` claim of a compact JWS whose signature and claims were
+/// already verified by the underlying `agql-auth` validator.
+fn verified_token_matches_audience(token: &str, expected: &[String]) -> bool {
+    let mut segments = token.split('.');
+    let Some(_) = segments.next() else {
+        return false;
+    };
+    let Some(payload) = segments.next() else {
+        return false;
+    };
+    if segments.next().is_none() || segments.next().is_some() {
+        return false;
+    }
+    let Ok(bytes) = URL_SAFE_NO_PAD.decode(payload) else {
+        return false;
+    };
+    let Ok(claims) = serde_json::from_slice::<JwtAudiencePayload>(&bytes) else {
+        return false;
+    };
+    match claims.aud {
+        JwtAudienceClaim::One(audience) => expected.iter().any(|allowed| allowed == &audience),
+        JwtAudienceClaim::Many(audiences) => audiences
+            .iter()
+            .any(|audience| expected.iter().any(|allowed| allowed == audience)),
     }
 }
 
@@ -565,6 +665,164 @@ mod tests {
                 &crit[..crit.len().min(40)]
             );
         }
+    }
+
+    #[test]
+    fn accepted_audiences_enforces_disjoint_admin_and_token_audience() {
+        let signing_key = EncodingKey::from_rsa_pem(RSA_PRIVATE_KEY.as_bytes()).unwrap();
+        let mut jwk = Jwk::from_encoding_key(&signing_key, Algorithm::RS256).unwrap();
+        jwk.common.key_id = Some("agql-key".to_owned());
+        let jwks = serde_json::to_string(&json!({"keys": [jwk]})).unwrap();
+
+        let make_validator = |audiences: &[&str]| {
+            Arc::new(
+                AccessTokenValidator::builder()
+                    .issuer("https://issuer.test")
+                    .audiences(audiences.iter().copied())
+                    .jwks_json(&jwks)
+                    .build()
+                    .unwrap(),
+            )
+        };
+
+        // Empty or blank audience lists are rejected.
+        assert_eq!(
+            AgqlAuthenticationProvider::new(make_validator(&["public"]))
+                .with_accepted_audiences(Vec::<String>::new())
+                .unwrap_err()
+                .kind(),
+            RouterErrorKind::InvalidConfiguration
+        );
+        assert_eq!(
+            AgqlAuthenticationProvider::new(make_validator(&["public"]))
+                .with_accepted_audiences(["   "])
+                .unwrap_err()
+                .kind(),
+            RouterErrorKind::InvalidConfiguration
+        );
+
+        let public = Arc::new(
+            AgqlAuthenticationProvider::new(make_validator(&["public-api", "shared"]))
+                .with_accepted_audiences(["public-api"])
+                .unwrap(),
+        );
+        let overlapping_admin = Arc::new(
+            AgqlAuthenticationProvider::new(make_validator(&["public-api"]))
+                .with_accepted_audiences(["public-api"])
+                .unwrap(),
+        );
+        let disjoint_admin = Arc::new(
+            AgqlAuthenticationProvider::new(make_validator(&["router-admin"]))
+                .with_accepted_audiences(["router-admin"])
+                .unwrap(),
+        );
+
+        assert_eq!(
+            public.accepted_audiences(),
+            Some(["public-api".to_owned()].as_slice())
+        );
+
+        let router_between = |public: Arc<dyn AuthenticationProvider>,
+                              admin: crate::AdminConfig| {
+            crate::RouterConfig::new("127.0.0.1:4000".parse().unwrap())
+                .with_authentication_provider(public)
+                .with_subgraph(
+                    crate::StaticSubgraph::new(
+                        "products",
+                        "http://127.0.0.1:4100/graphql",
+                        "http://127.0.0.1:4100/sdl",
+                    )
+                    .with_protocol_url("http://127.0.0.1:4100/.well-known/graphql-router"),
+                )
+                .with_admin(admin)
+        };
+        let admin_config = |admin: Arc<dyn AuthenticationProvider>| {
+            crate::AdminConfig::new(
+                "127.0.0.1:4001".parse().unwrap(),
+                crate::NetworkPolicy::new(),
+            )
+            .with_authentication_provider(admin)
+        };
+        let router_with = |admin: Arc<dyn AuthenticationProvider>| {
+            router_between(public.clone(), admin_config(admin))
+        };
+        assert_eq!(
+            router_with(overlapping_admin)
+                .validate()
+                .unwrap_err()
+                .kind(),
+            RouterErrorKind::InvalidConfiguration
+        );
+        assert!(router_with(disjoint_admin.clone()).validate().is_ok());
+
+        // Without declared audiences, two separate providers whose validators
+        // share an audience cannot be told apart, so startup fails closed.
+        let undeclared = |audiences: &[&str]| -> Arc<dyn AuthenticationProvider> {
+            Arc::new(AgqlAuthenticationProvider::new(make_validator(audiences)))
+        };
+        for (public_provider, admin_provider) in [
+            (undeclared(&["public-api"]), undeclared(&["public-api"])),
+            (undeclared(&["public-api"]), disjoint_admin.clone()),
+            (
+                public.clone() as Arc<dyn AuthenticationProvider>,
+                undeclared(&["router-admin"]),
+            ),
+        ] {
+            let error = router_between(public_provider, admin_config(admin_provider))
+                .validate()
+                .unwrap_err();
+            assert_eq!(error.kind(), RouterErrorKind::InvalidConfiguration);
+            assert!(
+                error
+                    .to_string()
+                    .contains("report their accepted audiences"),
+                "{error}"
+            );
+        }
+        // The explicit opt-out leaves separation to the host's validators.
+        assert!(
+            router_between(
+                undeclared(&["public-api"]),
+                admin_config(undeclared(&["router-admin"]))
+                    .allow_unverified_audience_separation(true),
+            )
+            .validate()
+            .is_ok()
+        );
+
+        // Even though the underlying validator accepts "shared", the provider
+        // only accepts its declared "public-api" audience.
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let allowed_token = signed_token(
+            &signing_key,
+            json!({
+                "sub": "agql-user", "sid": "67e55044-10b1-426f-9247-bb680e5fe0c8",
+                "typ": "access", "purpose": "access_token", "roles": [],
+                "iss": "https://issuer.test", "aud": "public-api",
+                "iat": now, "exp": now + 60, "scope": "products.read"
+            }),
+        );
+        assert!(public.authenticate_bearer(&allowed_token).is_ok());
+
+        let disallowed_token = signed_token(
+            &signing_key,
+            json!({
+                "sub": "agql-user", "sid": "67e55044-10b1-426f-9247-bb680e5fe0c8",
+                "typ": "access", "purpose": "access_token", "roles": [],
+                "iss": "https://issuer.test", "aud": "shared",
+                "iat": now, "exp": now + 60, "scope": "products.read"
+            }),
+        );
+        assert_eq!(
+            public
+                .authenticate_bearer(&disallowed_token)
+                .unwrap_err()
+                .kind(),
+            crate::AuthenticationErrorKind::InvalidCredential
+        );
     }
 
     fn signed_token(key: &EncodingKey, claims: serde_json::Value) -> String {
