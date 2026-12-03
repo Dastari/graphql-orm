@@ -215,3 +215,287 @@ async fn multipart_refuses_a_temp_shaped_key_without_creating_directories() {
     assert!(!temp.path().join("videos/ok.webm").exists());
     backend.abort_multipart(&started).await.expect("abort");
 }
+
+#[tokio::test]
+async fn tampered_part_receipt_cannot_read_outside_upload_directory_on_complete() {
+    let outside = TempDir::new().expect("outside dir");
+    let secret_bytes = b"outside-store-secret-payload";
+    let secret_path = outside.path().join("secret.txt");
+    std::fs::write(&secret_path, secret_bytes).expect("write outside secret");
+
+    let temp = TempDir::new().expect("store root");
+    let store = backend(temp.path());
+
+    for (label, tampered_data_file) in [
+        (
+            "absolute",
+            secret_path.to_str().expect("utf-8 secret path").to_string(),
+        ),
+        (
+            "relative",
+            format!(
+                "../../../../{}",
+                secret_path
+                    .to_str()
+                    .expect("utf-8 secret path")
+                    .trim_start_matches('/')
+            ),
+        ),
+    ] {
+        let handle = store
+            .start_multipart(
+                &format!("exfil/{label}.bin"),
+                MultipartStartOptions::default(),
+            )
+            .await
+            .expect("start");
+        let _original = store
+            .upload_part(&handle, 1, part(1, 16).1)
+            .await
+            .expect("upload part");
+
+        let receipt_path = temp
+            .path()
+            .join(".graphql-orm-storage/multipart")
+            .join(&handle.upload_id)
+            .join("part-00001.json");
+        let secret_sha = graphql_orm_storage::sha256_hex(secret_bytes);
+        let tampered_receipt = serde_json::json!({
+            "receipt": {
+                "part_number": 1,
+                "size_bytes": secret_bytes.len(),
+                "sha256": secret_sha,
+                "provider_tag": secret_sha,
+            },
+            "data_file": tampered_data_file,
+        });
+        std::fs::write(
+            &receipt_path,
+            serde_json::to_vec(&tampered_receipt).expect("serialize tampered receipt"),
+        )
+        .expect("write tampered receipt");
+
+        let forged = graphql_orm_storage::PartReceipt {
+            part_number: 1,
+            size_bytes: secret_bytes.len() as u64,
+            sha256: secret_sha.clone(),
+            provider_tag: secret_sha,
+        };
+        let completed = store.complete_multipart(&handle, &[forged]).await;
+        assert!(
+            completed.is_err(),
+            "{label}: tampered data_file must be refused on complete_multipart"
+        );
+        assert!(
+            !store
+                .blob_exists(&format!("exfil/{label}.bin"))
+                .await
+                .expect("exists"),
+            "{label}: outside file must never be published as a blob"
+        );
+    }
+}
+
+#[tokio::test]
+async fn tampered_part_receipt_cannot_unlink_outside_upload_directory_on_replace() {
+    let outside = TempDir::new().expect("outside dir");
+    let victim_abs = outside.path().join("victim-abs.txt");
+    let victim_rel = outside.path().join("victim-rel.txt");
+    std::fs::write(&victim_abs, b"keep-me-abs").expect("write victim abs");
+    std::fs::write(&victim_rel, b"keep-me-rel").expect("write victim rel");
+
+    let temp = TempDir::new().expect("store root");
+    let store = backend(temp.path());
+
+    for (label, victim_path, tampered_data_file) in [
+        (
+            "absolute",
+            &victim_abs,
+            victim_abs.to_str().expect("utf-8 victim path").to_string(),
+        ),
+        (
+            "relative",
+            &victim_rel,
+            format!(
+                "../../../../../../../{}",
+                victim_rel
+                    .to_str()
+                    .expect("utf-8 victim path")
+                    .trim_start_matches('/')
+            ),
+        ),
+    ] {
+        let handle = store
+            .start_multipart(
+                &format!("replace/{label}.bin"),
+                MultipartStartOptions::default(),
+            )
+            .await
+            .expect("start");
+        store
+            .upload_part(&handle, 1, part(1, 16).1)
+            .await
+            .expect("upload initial part");
+
+        let receipt_path = temp
+            .path()
+            .join(".graphql-orm-storage/multipart")
+            .join(&handle.upload_id)
+            .join("part-00001.json");
+        let sha = graphql_orm_storage::sha256_hex(b"dummy");
+        let tampered_receipt = serde_json::json!({
+            "receipt": {
+                "part_number": 1,
+                "size_bytes": 5,
+                "sha256": sha,
+                "provider_tag": sha,
+            },
+            "data_file": tampered_data_file,
+        });
+        std::fs::write(
+            &receipt_path,
+            serde_json::to_vec(&tampered_receipt).expect("serialize tampered receipt"),
+        )
+        .expect("write tampered receipt");
+
+        // Replacing part 1 must never unlink the file referenced by the tampered receipt.
+        let _ = store.upload_part(&handle, 1, part(2, 16).1).await;
+        assert!(
+            victim_path.exists(),
+            "{label}: replacing a part must not unlink outside file"
+        );
+    }
+}
+
+#[tokio::test]
+async fn multipart_lock_refuses_hard_linked_lock_file() {
+    let temp = TempDir::new().expect("store root");
+    let external_file = temp.path().join("external-lock-target.txt");
+    std::fs::write(&external_file, b"external").expect("write external file");
+
+    let store = backend(temp.path());
+    let handle = store
+        .start_multipart("locked/hardlink.bin", MultipartStartOptions::default())
+        .await
+        .expect("start");
+
+    let lock_path = temp
+        .path()
+        .join(".graphql-orm-storage/multipart")
+        .join(format!("{}.lock", handle.upload_id));
+    std::fs::hard_link(&external_file, &lock_path).expect("hard link lock file");
+
+    let result = store.upload_part(&handle, 1, part(1, 16).1).await;
+    assert!(
+        matches!(result, Err(StorageError::InvalidStorageKey { .. })),
+        "hard-linked lock file must be refused: {result:?}"
+    );
+}
+
+#[tokio::test]
+async fn multipart_lock_refuses_fifo_lock_file() {
+    let temp = TempDir::new().expect("store root");
+    let store = backend(temp.path());
+    let handle = store
+        .start_multipart("locked/fifo.bin", MultipartStartOptions::default())
+        .await
+        .expect("start");
+
+    let lock_path = temp
+        .path()
+        .join(".graphql-orm-storage/multipart")
+        .join(format!("{}.lock", handle.upload_id));
+    let status = std::process::Command::new("mkfifo")
+        .arg(&lock_path)
+        .status()
+        .expect("run mkfifo");
+    assert!(status.success(), "mkfifo failed");
+
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        store.upload_part(&handle, 1, part(1, 16).1),
+    )
+    .await
+    .expect("opening FIFO lock file must not block");
+    assert!(
+        result.is_err(),
+        "pre-planted FIFO lock file must be refused: {result:?}"
+    );
+}
+
+#[tokio::test]
+async fn abort_multipart_with_wrong_key_leaves_upload_intact() {
+    let temp = TempDir::new().expect("store root");
+    let store = backend(temp.path());
+    let owner_handle = store
+        .start_multipart("owner/file.bin", MultipartStartOptions::default())
+        .await
+        .expect("start");
+    let (bytes, body) = part(1, 32);
+    let receipt = store
+        .upload_part(&owner_handle, 1, body)
+        .await
+        .expect("upload part");
+
+    let wrong_key_handle = MultipartUploadHandle {
+        key: "attacker/other.bin".to_string(),
+        ..owner_handle.clone()
+    };
+    store
+        .abort_multipart(&wrong_key_handle)
+        .await
+        .expect("abort with mismatched key is a no-op");
+
+    let listed = store
+        .list_parts(&owner_handle)
+        .await
+        .expect("owner upload must remain intact after mismatched abort");
+    assert_eq!(listed, vec![receipt.clone()]);
+
+    let outcome = store
+        .complete_multipart(&owner_handle, &[receipt])
+        .await
+        .expect("owner upload still completes");
+    assert_eq!(outcome.size_bytes, bytes.len() as u64);
+}
+
+#[tokio::test]
+async fn complete_multipart_refuses_symlink_at_destination_key() {
+    let outside = TempDir::new().expect("outside dir");
+    let outside_target = outside.path().join("target.bin");
+    std::fs::write(&outside_target, b"original-outside").expect("write outside target");
+
+    let temp = TempDir::new().expect("store root");
+    let store = backend(temp.path());
+    let handle = store
+        .start_multipart("dest/leaf.bin", MultipartStartOptions::default())
+        .await
+        .expect("start");
+    let (_, body) = part(1, 32);
+    let receipt = store
+        .upload_part(&handle, 1, body)
+        .await
+        .expect("upload part");
+
+    let dest_dir = temp.path().join("dest");
+    std::fs::create_dir_all(&dest_dir).expect("create dest dir");
+    let dest_link = dest_dir.join("leaf.bin");
+    std::os::unix::fs::symlink(&outside_target, &dest_link).expect("create destination symlink");
+
+    let result = store.complete_multipart(&handle, &[receipt]).await;
+    assert!(
+        matches!(result, Err(StorageError::InvalidStorageKey { .. })),
+        "complete_multipart must refuse symlink at destination key: {result:?}"
+    );
+    assert!(
+        std::fs::symlink_metadata(&dest_link)
+            .expect("symlink metadata")
+            .file_type()
+            .is_symlink(),
+        "symlink leaf must not be replaced"
+    );
+    assert_eq!(
+        std::fs::read(&outside_target).expect("read outside target"),
+        b"original-outside"
+    );
+}

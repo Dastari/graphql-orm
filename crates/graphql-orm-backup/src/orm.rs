@@ -853,6 +853,20 @@ fn row_value<'a>(row: &'a OrmBackupRow, column: &str) -> Result<&'a BackupValue,
     })
 }
 
+fn backup_value_kind_name(value: &BackupValue) -> &'static str {
+    match value {
+        BackupValue::Null => "Null",
+        BackupValue::Bool(_) => "Bool",
+        BackupValue::Integer(_) => "Integer",
+        BackupValue::Float(_) => "Float",
+        BackupValue::Decimal(_) => "Decimal",
+        BackupValue::String(_) => "String",
+        BackupValue::Uuid(_) => "Uuid",
+        BackupValue::Json(_) => "Json",
+        BackupValue::Bytes(_) => "Bytes",
+    }
+}
+
 fn row_uuid(row: &OrmBackupRow, column: &str) -> Result<Uuid, BackupError> {
     match row_value(row, column)? {
         BackupValue::Uuid(value) => Ok(*value),
@@ -866,8 +880,9 @@ fn row_uuid(row: &OrmBackupRow, column: &str) -> Result<Uuid, BackupError> {
         }
         other => Err(BackupError::Database {
             message: format!(
-                "object index column {column} in table {} has unsupported uuid value {other:?}",
-                row.table_name
+                "object index column {column} in table {} has unsupported uuid value type {}",
+                row.table_name,
+                backup_value_kind_name(other)
             ),
         }),
     }
@@ -878,8 +893,9 @@ fn row_string(row: &OrmBackupRow, column: &str) -> Result<String, BackupError> {
         BackupValue::String(value) => Ok(value.clone()),
         other => Err(BackupError::Database {
             message: format!(
-                "object index column {column} in table {} has unsupported string value {other:?}",
-                row.table_name
+                "object index column {column} in table {} has unsupported string value type {}",
+                row.table_name,
+                backup_value_kind_name(other)
             ),
         }),
     }
@@ -1127,5 +1143,44 @@ mod object_stream_capacity_tests {
                 .expect("reviewed finite override"),
             b"abcdef"[..]
         );
+    }
+
+    #[test]
+    fn row_uuid_and_row_string_do_not_format_raw_column_values() {
+        let mut values = BTreeMap::new();
+        values.insert("secret_int".to_string(), BackupValue::Integer(987_654_321));
+        values.insert(
+            "secret_json".to_string(),
+            BackupValue::Json(serde_json::json!({"token": "CANARY_SECRET_TOKEN"})),
+        );
+        values.insert(
+            "secret_bytes".to_string(),
+            BackupValue::Bytes(b"RAW_SECRET_BYTES".to_vec()),
+        );
+        let row = OrmBackupRow {
+            table_name: "documents".to_string(),
+            primary_key: "1".to_string(),
+            row_hash: "h".to_string(),
+            values,
+        };
+
+        for (col, forbidden) in [
+            ("secret_int", "987654321"),
+            ("secret_json", "CANARY_SECRET_TOKEN"),
+            ("secret_bytes", "RAW_SECRET_BYTES"),
+        ] {
+            let uuid_err = row_uuid(&row, col).expect_err("non-uuid must fail");
+            let uuid_msg = uuid_err.to_string();
+            assert!(
+                !uuid_msg.contains(forbidden),
+                "row_uuid error leaked raw value ({forbidden}): {uuid_msg}"
+            );
+            let str_err = row_string(&row, col).expect_err("non-string must fail");
+            let str_msg = str_err.to_string();
+            assert!(
+                !str_msg.contains(forbidden),
+                "row_string error leaked raw value ({forbidden}): {str_msg}"
+            );
+        }
     }
 }

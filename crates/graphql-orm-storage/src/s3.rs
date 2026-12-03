@@ -1,10 +1,13 @@
-use std::{fmt, sync::Arc};
+use std::{fmt, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use aws_credential_types::Credentials;
 use aws_sdk_s3::{
     Client,
-    config::{Builder as S3ConfigBuilder, Region, http::HttpResponse, retry::RetryConfig},
+    config::{
+        Builder as S3ConfigBuilder, Region, http::HttpResponse, retry::RetryConfig,
+        timeout::TimeoutConfig,
+    },
     error::{DisplayErrorContext, ProvideErrorMetadata, SdkError},
     primitives::ByteStream,
     types::{CompletedMultipartUpload, CompletedPart},
@@ -15,6 +18,7 @@ use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 use tokio::sync::OnceCell;
 use tokio_util::io::ReaderStream;
+use zeroize::Zeroize;
 
 use crate::{
     BlobBody, BlobListPage, BlobMetadata, BlobPutOptions, BlobStore, BlobWriteOutcome,
@@ -23,6 +27,9 @@ use crate::{
 };
 
 const MULTIPART_PART_SIZE: usize = 8 * 1024 * 1024;
+const DEFAULT_S3_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const DEFAULT_S3_READ_TIMEOUT: Duration = Duration::from_secs(60);
+const DEFAULT_S3_OPERATION_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Most characters of a server's error message, or of a transport failure,
 /// that a provider error keeps.
@@ -68,9 +75,19 @@ pub struct S3StorageBackend {
     pub(crate) config: S3StorageConfig,
     pub(crate) client: Client,
     pub(crate) multipart_max_part_size: u64,
+    allow_insecure_http: bool,
+    connect_timeout: Duration,
+    read_timeout: Duration,
+    operation_attempt_timeout: Duration,
     /// Whether this instance may send conditional creates. Shared only by
     /// clones, which have the same immutable configuration.
     conditional_create: Arc<ConditionalCreateCapability>,
+}
+
+impl Drop for S3StorageBackend {
+    fn drop(&mut self) {
+        self.config.secret_access_key.zeroize();
+    }
 }
 
 /// The conditional-create capability of one backend instance.
@@ -84,28 +101,107 @@ struct ConditionalCreateCapability {
 
 impl S3StorageBackend {
     /// Creates a new S3-compatible backend.
+    ///
+    /// Plaintext `http://` endpoints are refused unless the host explicitly
+    /// calls [`Self::with_allow_insecure_http`]. Default connect, socket-read,
+    /// and per-attempt timeouts are configured automatically and may be
+    /// overridden with [`Self::with_connect_timeout`],
+    /// [`Self::with_read_timeout`], and
+    /// [`Self::with_operation_attempt_timeout`].
     #[must_use]
     pub fn new(config: S3StorageConfig) -> Self {
-        let credentials = Credentials::new(
-            config.access_key_id.clone(),
-            config.secret_access_key.clone(),
-            None,
-            None,
-            "graphql-orm-storage",
+        let connect_timeout = DEFAULT_S3_CONNECT_TIMEOUT;
+        let read_timeout = DEFAULT_S3_READ_TIMEOUT;
+        let operation_attempt_timeout = DEFAULT_S3_OPERATION_ATTEMPT_TIMEOUT;
+        let client = build_s3_client(
+            &config,
+            connect_timeout,
+            read_timeout,
+            operation_attempt_timeout,
         );
-        let s3_config = S3ConfigBuilder::new()
-            .region(Region::new(config.region.clone()))
-            .credentials_provider(credentials)
-            .endpoint_url(config.endpoint_url.clone())
-            .force_path_style(config.path_style)
-            .build();
 
         Self {
             config,
-            client: Client::from_conf(s3_config),
+            client,
             multipart_max_part_size: crate::s3_multipart::DEFAULT_MAX_PART_SIZE,
+            allow_insecure_http: false,
+            connect_timeout,
+            read_timeout,
+            operation_attempt_timeout,
             conditional_create: Arc::default(),
         }
+    }
+
+    /// Explicitly permits or refuses plaintext `http://` endpoints.
+    ///
+    /// Plaintext HTTP is refused by default so credentials and object bytes are
+    /// not sent without TLS unless the host opts in explicitly (for example,
+    /// for a local test endpoint).
+    #[must_use]
+    pub fn with_allow_insecure_http(mut self, allow: bool) -> Self {
+        self.allow_insecure_http = allow;
+        self
+    }
+
+    /// Overrides the TCP/TLS connection timeout (default 10 seconds).
+    #[must_use]
+    pub fn with_connect_timeout(mut self, timeout: Duration) -> Self {
+        self.connect_timeout = timeout;
+        self.client = build_s3_client(
+            &self.config,
+            self.connect_timeout,
+            self.read_timeout,
+            self.operation_attempt_timeout,
+        );
+        self
+    }
+
+    /// Overrides the per-read socket idle timeout (default 60 seconds).
+    #[must_use]
+    pub fn with_read_timeout(mut self, timeout: Duration) -> Self {
+        self.read_timeout = timeout;
+        self.client = build_s3_client(
+            &self.config,
+            self.connect_timeout,
+            self.read_timeout,
+            self.operation_attempt_timeout,
+        );
+        self
+    }
+
+    /// Overrides the per-attempt operation timeout (default 300 seconds).
+    #[must_use]
+    pub fn with_operation_attempt_timeout(mut self, timeout: Duration) -> Self {
+        self.operation_attempt_timeout = timeout;
+        self.client = build_s3_client(
+            &self.config,
+            self.connect_timeout,
+            self.read_timeout,
+            self.operation_attempt_timeout,
+        );
+        self
+    }
+
+    /// Refuses plaintext `http://` endpoints before sending any request unless
+    /// the host opted in via [`Self::with_allow_insecure_http`].
+    pub(crate) fn check_transport_policy(
+        &self,
+        operation: &'static str,
+    ) -> Result<(), StorageError> {
+        let endpoint = self.config.endpoint_url.trim();
+        let is_plaintext_http = endpoint
+            .get(..7)
+            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("http://"));
+        if is_plaintext_http && !self.allow_insecure_http {
+            return Err(StorageError::RemoteProvider {
+                backend: StorageBackend::S3.as_str().to_string(),
+                kind: crate::StorageProviderErrorKind::SecurityNegotiation,
+                operation: operation.to_string(),
+                message: "S3 endpoint uses plaintext http://; use https:// or call S3StorageBackend::with_allow_insecure_http(true)".to_string(),
+                retryable: false,
+            });
+        }
+        Ok(())
     }
 
     /// Asserts, as the host's responsibility, that the provider enforces
@@ -199,6 +295,7 @@ impl S3StorageBackend {
     pub async fn probe_conditional_create(&self) -> Result<(), StorageError> {
         let key = format!(".graphql-orm-probe-{}", uuid::Uuid::new_v4());
         let provider_key = self.provider_key(&key)?;
+        self.check_transport_policy("conditional_create_probe")?;
         let probed = self.probe_conditional_create_at(&provider_key).await;
         // The key is unique and random, so an ordinary, retried delete is safe.
         let deleted = self.delete_blob(&key).await;
@@ -344,6 +441,7 @@ impl S3StorageBackend {
         if_not_exists: bool,
     ) -> Result<Option<BlobWriteOutcome>, StorageError> {
         let provider_key = self.provider_key(key)?;
+        self.check_transport_policy("put")?;
         let mut stream = body.into_inner();
         let mut buffer = BytesMut::new();
         let mut hasher = Sha256::new();
@@ -624,6 +722,7 @@ impl Drop for MultipartAbortGuard {
 impl BlobStore for S3StorageBackend {
     async fn delete_blob_once(&self, key: &str) -> Result<(), StorageError> {
         let provider_key = self.provider_key(key)?;
+        self.check_transport_policy("delete_once")?;
         self.client
             .delete_object()
             .bucket(&self.config.bucket)
@@ -665,12 +764,14 @@ impl BlobStore for S3StorageBackend {
         options: BlobPutOptions,
     ) -> Result<Option<BlobWriteOutcome>, StorageError> {
         self.provider_key(key)?;
+        self.check_transport_policy("put_if_not_exists")?;
         self.require_conditional_create().await?;
         self.put_blob_inner(key, body, options, true).await
     }
 
     async fn get_blob(&self, key: &str) -> Result<BlobBody, StorageError> {
         let provider_key = self.provider_key(key)?;
+        self.check_transport_policy("get")?;
         let output = match self
             .client
             .get_object()
@@ -733,6 +834,7 @@ impl BlobStore for S3StorageBackend {
         }
 
         let provider_key = self.provider_key(key)?;
+        self.check_transport_policy("get_range")?;
         let range_header = format!("bytes={}-{}", range.start, range.end - 1);
         let output = match self
             .client
@@ -783,6 +885,7 @@ impl BlobStore for S3StorageBackend {
 
     async fn head_blob(&self, key: &str) -> Result<Option<BlobMetadata>, StorageError> {
         let provider_key = self.provider_key(key)?;
+        self.check_transport_policy("head")?;
         let output = match self
             .client
             .head_object()
@@ -822,6 +925,7 @@ impl BlobStore for S3StorageBackend {
         }
 
         let provider_prefix = self.listing_prefix(prefix)?;
+        self.check_transport_policy("list")?;
 
         let output = self
             .client
@@ -853,7 +957,8 @@ impl BlobStore for S3StorageBackend {
     async fn copy_blob(&self, from: &str, to: &str) -> Result<(), StorageError> {
         let from_key = self.provider_key(from)?;
         let to_key = self.provider_key(to)?;
-        let copy_source = format!("{}/{}", self.config.bucket, from_key);
+        self.check_transport_policy("copy")?;
+        let copy_source = encode_copy_source(&self.config.bucket, &from_key);
 
         match self
             .client
@@ -874,6 +979,7 @@ impl BlobStore for S3StorageBackend {
 
     async fn delete_blob(&self, key: &str) -> Result<(), StorageError> {
         let provider_key = self.provider_key(key)?;
+        self.check_transport_policy("delete")?;
         self.client
             .delete_object()
             .bucket(&self.config.bucket)
@@ -1102,4 +1208,135 @@ fn bounded_text(text: &str) -> String {
         bounded.push('…');
     }
     bounded
+}
+
+fn build_s3_client(
+    config: &S3StorageConfig,
+    connect_timeout: Duration,
+    read_timeout: Duration,
+    operation_attempt_timeout: Duration,
+) -> Client {
+    let credentials = Credentials::new(
+        config.access_key_id.clone(),
+        config.secret_access_key.clone(),
+        None,
+        None,
+        "graphql-orm-storage",
+    );
+    let timeout_config = TimeoutConfig::builder()
+        .connect_timeout(connect_timeout)
+        .read_timeout(read_timeout)
+        .operation_attempt_timeout(operation_attempt_timeout)
+        .build();
+    let s3_config = S3ConfigBuilder::new()
+        .region(Region::new(config.region.clone()))
+        .credentials_provider(credentials)
+        .endpoint_url(config.endpoint_url.clone())
+        .force_path_style(config.path_style)
+        .timeout_config(timeout_config)
+        .build();
+    Client::from_conf(s3_config)
+}
+
+/// Percent-encodes `bucket` and `key` for the S3 `x-amz-copy-source` header.
+///
+/// Every byte outside RFC 3986 unreserved characters (`A-Z`, `a-z`, `0-9`, `-`,
+/// `_`, `.`, `~`) is encoded as uppercase `%XX`, while `/` path separators in
+/// `key` are preserved. This prevents query strings (such as `?versionId=`),
+/// fragments, percent signs, spaces, and non-ASCII bytes in a source key from
+/// altering copy-source parsing.
+fn encode_copy_source(bucket: &str, key: &str) -> String {
+    let mut encoded = String::with_capacity(bucket.len() + 1 + key.len());
+    percent_encode_segment(&mut encoded, bucket);
+    encoded.push('/');
+    for (index, segment) in key.split('/').enumerate() {
+        if index > 0 {
+            encoded.push('/');
+        }
+        percent_encode_segment(&mut encoded, segment);
+    }
+    encoded
+}
+
+fn percent_encode_segment(out: &mut String, input: &str) {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    for byte in input.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push('%');
+            out.push(HEX[(byte >> 4) as usize] as char);
+            out.push(HEX[(byte & 0x0F) as usize] as char);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encode_copy_source_percent_encodes_segments_and_preserves_slashes() {
+        assert_eq!(
+            encode_copy_source("my-bucket", "plain/path_1-2.3~4"),
+            "my-bucket/plain/path_1-2.3~4"
+        );
+        assert_eq!(
+            encode_copy_source("my-bucket", "docs/file?versionId=old123"),
+            "my-bucket/docs/file%3FversionId%3Dold123"
+        );
+        assert_eq!(
+            encode_copy_source("my-bucket", "a/b#c%20+d e"),
+            "my-bucket/a/b%23c%2520%2Bd%20e"
+        );
+        assert_eq!(
+            encode_copy_source("my-bucket", "café/日本語.txt"),
+            "my-bucket/caf%C3%A9/%E6%97%A5%E6%9C%AC%E8%AA%9E.txt"
+        );
+        assert_eq!(
+            encode_copy_source("bucket?v=1", "key"),
+            "bucket%3Fv%3D1/key"
+        );
+    }
+
+    #[test]
+    fn s3_backend_configures_default_and_custom_timeouts() {
+        let config = S3StorageConfig {
+            endpoint_url: "https://s3.example.test".to_string(),
+            region: "us-east-1".to_string(),
+            bucket: "bucket".to_string(),
+            key_prefix: None,
+            access_key_id: "access".to_string(),
+            secret_access_key: "secret".to_string(),
+            path_style: true,
+        };
+        let backend = S3StorageBackend::new(config.clone());
+        let timeouts = backend
+            .client
+            .config()
+            .timeout_config()
+            .expect("default timeout config");
+        assert_eq!(timeouts.connect_timeout(), Some(DEFAULT_S3_CONNECT_TIMEOUT));
+        assert_eq!(timeouts.read_timeout(), Some(DEFAULT_S3_READ_TIMEOUT));
+        assert_eq!(
+            timeouts.operation_attempt_timeout(),
+            Some(DEFAULT_S3_OPERATION_ATTEMPT_TIMEOUT)
+        );
+
+        let custom = S3StorageBackend::new(config)
+            .with_connect_timeout(Duration::from_secs(3))
+            .with_read_timeout(Duration::from_secs(15))
+            .with_operation_attempt_timeout(Duration::from_secs(45));
+        let timeouts = custom
+            .client
+            .config()
+            .timeout_config()
+            .expect("custom timeout config");
+        assert_eq!(timeouts.connect_timeout(), Some(Duration::from_secs(3)));
+        assert_eq!(timeouts.read_timeout(), Some(Duration::from_secs(15)));
+        assert_eq!(
+            timeouts.operation_attempt_timeout(),
+            Some(Duration::from_secs(45))
+        );
+    }
 }

@@ -3,12 +3,37 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: graphql-orm-backup-maintainers
-last_reviewed: 2026-11-15
+last_reviewed: 2026-12-03
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.34.0 to 0.35.0: bounded verification and restore reads
+
+**Action needed** only if your repository stores table or change-log payloads
+larger than `BackupCapacityLimits::buffered_bytes` (64 MiB by default) and you
+previously relied on `verify_manifest_and_objects` or `verify_object_checksums`
+succeeding without raising `buffered_bytes`:
+
+1. **Bounded table and change-log verification (Action needed if payloads
+   exceed `buffered_bytes`).** `verify_object_checksums` and
+   `verify_manifest_and_objects` (and therefore restore and compaction
+   preflight) now enforce `repository.capacity_limits().buffered_bytes` on
+   table and change-log payloads and reject streams whose declared size hint
+   exceeds the limit before reading. Raise `BackupCapacityLimits::buffered_bytes`
+   on the repository handle if legitimate compressed table or change payloads
+   exceed 64 MiB.
+2. **Per-chunk backup source hashing and bounded live-store conflict checks
+   (No action).** Deduplicated backup object source hashing now stops
+   immediately when `BackupCapacityLimits::object_bytes` is crossed, and
+   `BlobStoreRestoreObjectSink` rejects existing live-store blobs whose
+   metadata size differs or whose stream exceeds the object's verified size
+   without draining the remainder.
+3. **ORM object-index error messages (No action).** Unexpected column types in
+   `OrmBackupObjectIndex` now report only the `BackupValue` variant type name
+   rather than formatting raw column values.
 
 ## 0.33.0 to 0.34.0: Public API documentation lint
 

@@ -188,6 +188,7 @@ async fn single_attempt_delete_does_not_replay_after_lost_response_and_replaceme
         secret_access_key: "owned-fixture-secret".to_string(),
         path_style: true,
     })
+    .with_allow_insecure_http(true)
     .with_conditional_writes_verified_by_host();
     let (release, replacement) = tokio::time::timeout(Duration::from_secs(12), async {
         tokio::join!(backend.delete_blob_once("locks/repository.lock"), async {
@@ -440,6 +441,7 @@ async fn s3_errors_are_classified_from_structured_metadata() {
         secret_access_key: "owned-fixture-secret".to_string(),
         path_style: true,
     })
+    .with_allow_insecure_http(true)
     .with_conditional_writes_verified_by_host();
 
     let provider_error = |result: Result<graphql_orm_storage::BlobBody, StorageError>| {
@@ -634,6 +636,7 @@ fn probing_fixture_backend(endpoint: String) -> S3StorageBackend {
         secret_access_key: "owned-fixture-secret".to_string(),
         path_style: true,
     })
+    .with_allow_insecure_http(true)
 }
 
 fn precondition_failed() -> ScriptedReply {
@@ -1117,4 +1120,162 @@ async fn s3_metadata_reports_the_last_modified_time() {
 
     done.store(true, std::sync::atomic::Ordering::SeqCst);
     server.join().expect("fixture thread");
+}
+
+#[tokio::test]
+async fn copy_blob_percent_encodes_copy_source_header() {
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let done = Arc::new(AtomicBool::new(false));
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen_server = Arc::clone(&seen);
+    let (endpoint, server) = serve_scripted_s3(
+        move |request| {
+            let copy_source = request
+                .headers
+                .lines()
+                .filter_map(|line| line.split_once(':'))
+                .find(|(name, _)| name.eq_ignore_ascii_case("x-amz-copy-source"))
+                .map(|(_, value)| value.trim().to_string())
+                .expect("x-amz-copy-source header");
+            seen_server.lock().expect("seen lock").push(copy_source);
+            ScriptedReply::Respond(
+                "200 OK",
+                "Content-Type: application/xml\r\n".to_string(),
+                "<CopyObjectResult><ETag>\"copied\"</ETag></CopyObjectResult>".to_string(),
+            )
+        },
+        Arc::clone(&done),
+    );
+    let backend = fixture_backend(endpoint);
+
+    let cases = [
+        (
+            "docs/file?versionId=old123",
+            "fixture/docs/file%3fversionid%3dold123",
+        ),
+        ("docs/a#b%20+c d.txt", "fixture/docs/a%23b%2520%2bc%20d.txt"),
+        (
+            "café/日本語.txt",
+            "fixture/caf%c3%a9/%e6%97%a5%e6%9c%ac%e8%aa%9e.txt",
+        ),
+    ];
+    for (index, (from, _)) in cases.iter().enumerate() {
+        backend
+            .copy_blob(from, &format!("copied/{index}.bin"))
+            .await
+            .expect("copy_blob");
+    }
+
+    done.store(true, Ordering::SeqCst);
+    server.join().expect("fixture thread");
+
+    // `serve_scripted_s3` lowercases headers for matching; unit tests in `s3.rs`
+    // also assert uppercase `%XX` hex and original case of `versionId`.
+    let recorded = seen.lock().expect("seen lock").clone();
+    let expected: Vec<String> = cases.iter().map(|(_, enc)| (*enc).to_string()).collect();
+    assert_eq!(recorded, expected);
+}
+
+#[tokio::test]
+async fn s3_refuses_plaintext_http_without_explicit_opt_in() {
+    use graphql_orm_storage::{
+        MultipartBlobStore, MultipartStartOptions, StorageError, StorageProviderErrorKind,
+    };
+    use std::{
+        net::TcpListener,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+        },
+        time::{Duration, Instant},
+    };
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("owned loopback listener");
+    listener.set_nonblocking(true).expect("nonblocking");
+    let endpoint = format!("http://{}", listener.local_addr().expect("address"));
+    let connections = Arc::new(AtomicUsize::new(0));
+    let done = Arc::new(AtomicBool::new(false));
+    let server_connections = Arc::clone(&connections);
+    let server_done = Arc::clone(&done);
+    let server = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !server_done.load(Ordering::SeqCst) && Instant::now() < deadline {
+            match listener.accept() {
+                Ok(_) => {
+                    server_connections.fetch_add(1, Ordering::SeqCst);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let backend = S3StorageBackend::new(S3StorageConfig {
+        endpoint_url: endpoint,
+        region: "us-east-1".to_string(),
+        bucket: "fixture".to_string(),
+        key_prefix: None,
+        access_key_id: "access".to_string(),
+        secret_access_key: "secret".to_string(),
+        path_style: true,
+    });
+
+    let assert_refused = |result: Result<(), StorageError>, label: &str| {
+        let err = result.expect_err(label);
+        assert!(!err.is_retryable(), "{label}: {err:?}");
+        assert!(
+            matches!(
+                err,
+                StorageError::RemoteProvider {
+                    kind: StorageProviderErrorKind::SecurityNegotiation,
+                    ..
+                }
+            ),
+            "{label}: expected SecurityNegotiation, got {err:?}"
+        );
+    };
+
+    assert_refused(backend.get_blob("a").await.map(drop), "get_blob");
+    assert_refused(backend.head_blob("a").await.map(drop), "head_blob");
+    assert_refused(backend.blob_exists("a").await.map(drop), "blob_exists");
+    assert_refused(
+        backend
+            .put_blob(
+                "a",
+                StorageByteStream::from_bytes(Bytes::from_static(b"x")),
+                BlobPutOptions::default(),
+            )
+            .await
+            .map(drop),
+        "put_blob",
+    );
+    assert_refused(backend.copy_blob("a", "b").await, "copy_blob");
+    assert_refused(backend.delete_blob("a").await, "delete_blob");
+    assert_refused(backend.delete_blob_once("a").await, "delete_blob_once");
+    assert_refused(backend.list_blobs("").await.map(drop), "list_blobs");
+    assert_refused(
+        backend
+            .start_multipart("a", MultipartStartOptions::default())
+            .await
+            .map(drop),
+        "start_multipart",
+    );
+    assert_refused(
+        backend.probe_conditional_create().await,
+        "probe_conditional_create",
+    );
+
+    done.store(true, Ordering::SeqCst);
+    server.join().expect("server thread");
+    assert_eq!(
+        connections.load(Ordering::SeqCst),
+        0,
+        "plaintext http:// refusal must happen before any network connection"
+    );
 }

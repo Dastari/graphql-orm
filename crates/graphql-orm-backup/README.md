@@ -3,12 +3,20 @@ title: "graphql-orm-backup"
 kind: reference
 status: active
 owner: graphql-orm-backup-maintainers
-last_reviewed: 2026-11-15
+last_reviewed: 2026-12-03
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # graphql-orm-backup
+
+Version 0.35.0 bounds table and change-log payload verification with
+`BackupCapacityLimits::buffered_bytes`, checks declared stream size hints
+before reading, enforces per-chunk object-size limits when hashing deduplicated
+backup sources, bounds existing live-store reads in
+`BlobStoreRestoreObjectSink`, and formats only `BackupValue` variant type names
+in ORM object-index type errors. See
+[MIGRATION.md](MIGRATION.md#0340-to-0350-bounded-verification-and-restore-reads).
 
 The library requires Rustdoc for its public API. Build the API reference
 with `orm-sqlite` or `orm-postgres` to include the matching ORM adapter.
