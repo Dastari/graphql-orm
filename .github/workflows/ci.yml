@@ -243,7 +243,6 @@ jobs:
           cargo test -p graphql-orm --locked --no-default-features --features sqlite,runtime-graphql --lib --test runtime_graphql --test runtime_mutations --test runtime_scalar_readback --test sqlite_runtime_queries --test runtime_live --test runtime_search_graphql --test runtime_search_writes --test runtime_operation_assurance --test runtime_graphql_formats -- --test-threads=1
           cargo test -p graphql-orm --locked --no-default-features --features postgres,runtime-graphql --lib --test runtime_graphql --test runtime_mutations --test runtime_scalar_readback --test runtime_live --test runtime_search_graphql --test runtime_search_writes --test runtime_search_ir --test runtime_many_to_many --test runtime_search_long_tables -- --test-threads=1
           cargo test -p graphql-orm --locked --no-default-features --features mssql,runtime-graphql --test runtime_graphql_unsupported
-          cargo check -p graphql-orm --locked --no-default-features --features sqlite,mssql,runtime-graphql --all-targets
           cargo clippy -p graphql-orm -p graphql-orm-macros --locked --no-default-features --features sqlite,mssql,runtime-graphql --all-targets -- -D warnings
 
   # Fixture workspaces build into the shared target/fixtures directory used by
@@ -263,7 +262,6 @@ jobs:
       - name: Compile and lint every backend target
         run: |
           for backend in postgres mssql sqlite,mssql; do
-            cargo check -p graphql-orm --locked --no-default-features --features "$backend" --all-targets
             cargo clippy -p graphql-orm -p graphql-orm-macros --locked --no-default-features --features "$backend" --all-targets -- -D warnings
           done
       - name: Type write admissions by backend (compile-only, #921)
@@ -312,7 +310,6 @@ jobs:
         run: cargo test -p graphql-orm --locked --no-default-features --features postgres --test host_timestamps -- --ignored --test-threads=1
       - name: Execute the private PostgreSQL host timestamp consumer
         run: cargo test --manifest-path crates/graphql-orm/tests/fixtures/repository-aggregate-consumer/Cargo.toml --target-dir target/fixtures --locked --no-default-features --features postgres --test host_timestamps -- --ignored --test-threads=1
-      - run: cargo check -p graphql-orm --no-default-features --features mssql
       - name: Execute MSSQL schema and query regressions without a database
         run: cargo test -p graphql-orm --locked --no-default-features --features mssql --test mssql_federation_contracts --test runtime_record_contracts --test composite_primary_keys --test zero_public_write_inputs_backends --test mssql_owned_connections --test mssql_owned_queries --test mssql_owned_writes
 
@@ -343,7 +340,6 @@ jobs:
     timeout-minutes: 30
     strategy:
       fail-fast: false
-      max-parallel: 1
       matrix:
         backend: [sqlite, postgres, mssql]
     env:
@@ -356,6 +352,8 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          key: orm-security-portable-${{ matrix.backend }}
       - name: Execute portable security regressions on an owned backend
         run: bash scripts/run-security-test-targets.sh "${{ matrix.backend }}" subscription_portable_authorization bounded_protected_scans migration_safety authorized_page_context_binding identifier_quoting_properties qualified_read_predicates read_predicate_row_binding read_predicate_row_scopes
       - name: Compile and lint current-authority policy on the selected backend
@@ -453,11 +451,35 @@ jobs:
       - run: cargo test -p graphql-orm --locked --no-default-features --features sqlite --test write_assurance_contracts --test empty_filter_semantics --test keyed_changed_subscriptions --test node_ids --test grouped_aggregates --test subscription_path_order --test composite_subscription_scopes --test operation_catalog_sdl_conformance --test sqlite_input_disclosure --test client_facing_metadata
       - run: cargo test -p graphql-orm --locked --no-default-features --features sqlite --test compile_ui record_version_ui
 
-  # Provider tests and companion lint/docs use separate runners, while provider
-  # lanes run sequentially to avoid consuming nine hosted runner slots per PR.
-  ai-provider-tests:
+  # Enumerate provider lanes from scripts/check-ai-provider-lanes.sh and fan
+  # them across parallel runners, mirroring release.yml.
+  ai-provider-matrix:
+    name: Enumerate AI provider lanes
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 10
+    outputs:
+      providers: ${{ steps.providers.outputs.providers }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - id: providers
+        name: Read the provider lane list from the lane runner
+        run: |
+          set -euo pipefail
+          providers=$(scripts/check-ai-provider-lanes.sh --list)
+          echo "${providers}"
+          printf 'providers=%s\n' "${providers}" >> "${GITHUB_OUTPUT}"
+
+  ai-provider-tests:
+    name: AI provider tests (${{ matrix.provider }})
+    needs: ai-provider-matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        provider: ${{ fromJSON(needs.ai-provider-matrix.outputs.providers) }}
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
@@ -472,15 +494,17 @@ jobs:
       - uses: dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
-          key: ai-provider-tests-no-debug
-      - name: Runner resources before provider lanes
+          key: ai-provider-tests-no-debug-${{ matrix.provider }}
+      - name: Runner resources before provider lane
         run: |
           df -h
           free -m
-      - run: python3 scripts/run-with-resource-logging.py scripts/check-ai-provider-lanes.sh test
+      - name: Run AI provider lane
+        run: python3 scripts/run-with-resource-logging.py scripts/check-ai-provider-lanes.sh test "${PROVIDER}"
         env:
+          PROVIDER: ${{ matrix.provider }}
           GRAPHQL_ORM_AI_PRUNE_TEST_EXECUTABLES: "1"
-      - name: Runner resources after provider lanes
+      - name: Runner resources after provider lane
         if: always()
         run: |
           df -h
@@ -551,6 +575,8 @@ jobs:
       - run: RUSTDOCFLAGS="-D warnings -D missing_docs" cargo doc -p graphql-orm-router --no-deps --locked --features auth-agql
 
   # Keep the existing check context while enforcing the workspace floor.
+  # Always verify MSRV metadata; run the full multi-lane check on main pushes
+  # and automatically on PRs whenever the primary toolchain advances past MSRV.
   router-msrv:
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -558,11 +584,26 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
+      - id: msrv-gate
+        name: Check whether MSRV differs from the primary CI toolchain
+        run: |
+          set -euo pipefail
+          python3 scripts/check-msrv.py
+          primary=$(python3 -c "import tomllib; from pathlib import Path; print(tomllib.loads(Path('rust-toolchain.toml').read_text())['toolchain']['channel'])")
+          if [[ "${GITHUB_EVENT_NAME}" == "push" || "${primary}" != "1.97.1" ]]; then
+            echo "run_full=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "run_full=false" >> "${GITHUB_OUTPUT}"
+            echo "router-msrv: skipping redundant workspace check on PR (primary CI already runs on ${primary})"
+          fi
+      - if: steps.msrv-gate.outputs.run_full == 'true'
+        uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
         with:
           toolchain: 1.97.1
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-      - run: scripts/check-msrv.sh
+      - if: steps.msrv-gate.outputs.run_full == 'true'
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - if: steps.msrv-gate.outputs.run_full == 'true'
+        run: scripts/check-msrv.sh
 
   package-release-policy:
     if: github.event_name == 'pull_request'
@@ -592,7 +633,6 @@ jobs:
             cargo check -p graphql-orm -p graphql-orm-macros -p graphql-orm-ai --locked --no-default-features --features "$backend,runtime-graphql" --all-targets
             cargo clippy -p graphql-orm-ai --locked --no-default-features --features "$backend" --all-targets -- -D warnings
           done
-      - run: cargo check -p graphql-orm-ai --no-default-features --features mssql
       - run: cargo check -p graphql-orm-ai -p graphql-orm --no-default-features --features graphql-orm-ai/sqlite,graphql-orm/mssql
       - run: cargo check -p graphql-orm-backup --no-default-features --features local,orm-postgres
       - name: Backup round trip on a test-owned PostgreSQL container
@@ -656,6 +696,10 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          key: semver-1.97.1
       - name: Create baseline worktree
         run: git worktree add ../graphql-orm-baseline "${BASE_SHA}"
       - name: Constrain the historical Hive telemetry dependency without changing its source or features
