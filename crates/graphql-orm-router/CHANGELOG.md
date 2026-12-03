@@ -46,7 +46,12 @@ supersedes: []
   when the JWKS cache outlives its `cache_ttl` after failed refreshes, closing
   sockets with `4401` whenever verification cannot be confirmed or returns
   `AuthenticationErrorKind::InvalidCredential`. An operation whose retained
-  credential became invalid now receives HTTP `401` instead of `503`.
+  credential became invalid now receives HTTP `401` instead of `503`. Public
+  and private WebSocket handshakes record the key generation that verified
+  the bearer through the new
+  `AuthenticationProvider::authenticate_bearer_with_generation` (a default
+  implementation is provided), so a key-set refresh during a handshake cannot
+  leave the connection unwatched.
 - **Action needed.** Propagate type-level `@authenticated` and `@requiresScopes`
   directives from interfaces transitively onto every implementing type's fields
   and inline fragments, as well as fields selected on abstract types whose

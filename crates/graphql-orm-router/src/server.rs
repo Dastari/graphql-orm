@@ -843,10 +843,12 @@ impl StaticGraphPlugin {
         let Some(bearer) = bearer else {
             return Ok(Some(principal));
         };
-        let current_verification = provider.verification_generation();
-        let refreshed = provider.authenticate_bearer(&bearer)?;
+        let (refreshed, verified_generation) =
+            provider.authenticate_bearer_with_generation(&bearer)?;
         context.insert(refreshed.clone());
-        if let Some(generation) = current_verification {
+        // Without a reported generation the previous one stays retained, so
+        // later key rotations are still noticed.
+        if let Some(generation) = verified_generation {
             context.insert(RetainedVerificationGeneration(generation));
         }
         Ok(Some(refreshed))
@@ -986,21 +988,29 @@ impl RouterPlugin for StaticGraphPlugin {
             let Some(token) = strict_bearer_token(authorization) else {
                 return invalid_bearer_response(payload, self.runtime.refusal_outcome);
             };
-            let verification_generation = provider.verification_generation();
-            match provider.authenticate_bearer(token) {
-                Ok(principal) => {
-                    // A private subscription connection keeps this principal for
-                    // every later operation; retain its bearer when its scopes
-                    // or verification keys can change while the socket stays open.
+            // A private subscription connection keeps this principal for every
+            // later operation, so it retains the generation whose keys verified
+            // this bearer: a key-set refresh racing the handshake cannot skip
+            // later checks. Ordinary requests retain nothing.
+            let internal = payload
+                .context
+                .get_ref::<TrustedInternalSubscription>()
+                .is_some();
+            let verified = if internal {
+                provider.authenticate_bearer_with_generation(token)
+            } else {
+                provider
+                    .authenticate_bearer(token)
+                    .map(|principal| (principal, None))
+            };
+            match verified {
+                Ok((principal, verification_generation)) => {
+                    // Retain the bearer when its scopes or verification keys can
+                    // change while the socket stays open.
                     let needs_recheck = principal.authority_valid_until().is_some()
                         || principal.authority_generation().is_some()
                         || verification_generation.is_some();
-                    if needs_recheck
-                        && payload
-                            .context
-                            .get_ref::<TrustedInternalSubscription>()
-                            .is_some()
-                    {
+                    if internal && needs_recheck {
                         payload
                             .context
                             .insert(RetainedConnectionBearer(token.to_owned()));

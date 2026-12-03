@@ -840,16 +840,81 @@ impl JwksAuthenticationProvider {
         Ok(())
     }
 
+    /// Verifies a bearer and returns its principal with the generation of
+    /// the key set whose key verified its signature.
+    fn authenticate_verified(
+        &self,
+        token: &str,
+    ) -> Result<(AuthenticatedPrincipal, u64), AuthenticationError> {
+        // Refuse an oversized header, or one that names `crit` at all (RFC
+        // 7515 4.1.11), before the library decodes it or any key lookup.
+        if refuse_protected_header(token) {
+            return Err(invalid_token());
+        }
+        let header = decode_header(token).map_err(|_| invalid_token())?;
+        if header.alg != Algorithm::RS256 {
+            return Err(invalid_token());
+        }
+        let kid = header.kid.as_deref().ok_or_else(invalid_token)?;
+        if kid.is_empty() {
+            return Err(invalid_token());
+        }
+        let (key, key_generation) = self.decoding_key_with_generation(kid)?;
+        let mut validation = Validation::new(Algorithm::RS256);
+        validation.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
+        validation.set_issuer(&[self.config.issuer.as_str()]);
+        validation.set_audience(&self.config.audiences);
+        // Time policy uses the explicit router clock below.
+        validation.validate_exp = false;
+        validation.validate_nbf = false;
+        let claims = decode::<JwtClaims>(token, &key, &validation)
+            .map_err(|_| invalid_token())?
+            .claims;
+        // `iss` is one string (RFC 7519 4.1.1). The library also accepts an
+        // array that contains the issuer; the typed claim refuses one.
+        if claims.iss != self.config.issuer {
+            return Err(invalid_token());
+        }
+        validate_time_claims(&claims, self.config.clock.as_ref(), self.config.leeway)?;
+        let scopes = parse_scope_claims(&claims.additional, self.config.legacy_scope_claims)?;
+        #[cfg(feature = "auth-agql")]
+        let (scopes, authority_valid_until) =
+            self.expand_roles(&claims.authorization_roles, scopes)?;
+        let expires_at = UNIX_EPOCH.checked_add(Duration::from_secs(claims.exp));
+        let expires_at = expires_at.ok_or_else(invalid_token)?;
+        let principal = AuthenticatedPrincipal::new(claims.sub, scopes, Some(expires_at))?;
+        #[cfg(feature = "auth-agql")]
+        let principal = match authority_valid_until {
+            Some((deadline, generation)) => principal
+                .with_authority_valid_until(deadline)
+                .with_authority_generation(generation),
+            None => principal,
+        };
+        Ok((principal, key_generation))
+    }
+
+    #[cfg(feature = "auth-agql")]
     fn decoding_key(&self, kid: &str) -> Result<DecodingKey, AuthenticationError> {
-        let key = self.cached_decoding_key(kid)?;
-        key.ok_or_else(|| {
+        self.decoding_key_with_generation(kid).map(|(key, _)| key)
+    }
+
+    /// Returns the key with the generation of the key set it was read from.
+    /// Both are read under the cache lock that key-set commits hold while
+    /// they advance the generation, so they always agree.
+    fn decoding_key_with_generation(
+        &self,
+        kid: &str,
+    ) -> Result<(DecodingKey, u64), AuthenticationError> {
+        let (key, generation) = self.with_fresh_cache(|cache| {
+            (
+                cache.keys.get(kid).cloned(),
+                self.key_generation.load(Ordering::Acquire),
+            )
+        })?;
+        key.map(|key| (key, generation)).ok_or_else(|| {
             self.request_unknown_key_refresh();
             AuthenticationError::invalid_credential("bearer credential references an unknown key")
         })
-    }
-
-    fn cached_decoding_key(&self, kid: &str) -> Result<Option<DecodingKey>, AuthenticationError> {
-        self.with_fresh_cache(|cache| cache.keys.get(kid).cloned())
     }
 
     /// Runs `read` on the loaded key set while it is younger than `cache_ttl`.
@@ -1054,51 +1119,16 @@ impl AuthenticationProvider for JwksAuthenticationProvider {
         &self,
         token: &str,
     ) -> Result<AuthenticatedPrincipal, AuthenticationError> {
-        // Refuse an oversized header, or one that names `crit` at all (RFC
-        // 7515 4.1.11), before the library decodes it or any key lookup.
-        if refuse_protected_header(token) {
-            return Err(invalid_token());
-        }
-        let header = decode_header(token).map_err(|_| invalid_token())?;
-        if header.alg != Algorithm::RS256 {
-            return Err(invalid_token());
-        }
-        let kid = header.kid.as_deref().ok_or_else(invalid_token)?;
-        if kid.is_empty() {
-            return Err(invalid_token());
-        }
-        let key = self.decoding_key(kid)?;
-        let mut validation = Validation::new(Algorithm::RS256);
-        validation.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
-        validation.set_issuer(&[self.config.issuer.as_str()]);
-        validation.set_audience(&self.config.audiences);
-        // Time policy uses the explicit router clock below.
-        validation.validate_exp = false;
-        validation.validate_nbf = false;
-        let claims = decode::<JwtClaims>(token, &key, &validation)
-            .map_err(|_| invalid_token())?
-            .claims;
-        // `iss` is one string (RFC 7519 4.1.1). The library also accepts an
-        // array that contains the issuer; the typed claim refuses one.
-        if claims.iss != self.config.issuer {
-            return Err(invalid_token());
-        }
-        validate_time_claims(&claims, self.config.clock.as_ref(), self.config.leeway)?;
-        let scopes = parse_scope_claims(&claims.additional, self.config.legacy_scope_claims)?;
-        #[cfg(feature = "auth-agql")]
-        let (scopes, authority_valid_until) =
-            self.expand_roles(&claims.authorization_roles, scopes)?;
-        let expires_at = UNIX_EPOCH.checked_add(Duration::from_secs(claims.exp));
-        let expires_at = expires_at.ok_or_else(invalid_token)?;
-        let principal = AuthenticatedPrincipal::new(claims.sub, scopes, Some(expires_at))?;
-        #[cfg(feature = "auth-agql")]
-        let principal = match authority_valid_until {
-            Some((deadline, generation)) => principal
-                .with_authority_valid_until(deadline)
-                .with_authority_generation(generation),
-            None => principal,
-        };
-        Ok(principal)
+        self.authenticate_verified(token)
+            .map(|(principal, _)| principal)
+    }
+
+    fn authenticate_bearer_with_generation(
+        &self,
+        token: &str,
+    ) -> Result<(AuthenticatedPrincipal, Option<u64>), AuthenticationError> {
+        self.authenticate_verified(token)
+            .map(|(principal, generation)| (principal, Some(generation)))
     }
 
     fn current_time(&self) -> Result<SystemTime, AuthenticationError> {

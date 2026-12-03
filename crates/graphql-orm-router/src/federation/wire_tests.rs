@@ -533,6 +533,7 @@ struct TestAuthority {
     revoked: bool,
     key_revoked: bool,
     key_stale: bool,
+    key_recovers_on_authentication: usize,
     generation: u64,
     key_generation: u64,
     scopes: Vec<String>,
@@ -555,6 +556,7 @@ impl TestAuthority {
             revoked: false,
             key_revoked: false,
             key_stale: false,
+            key_recovers_on_authentication: 0,
             generation: 1,
             key_generation: 1,
             scopes: vec![
@@ -584,6 +586,9 @@ impl TestAuthority {
                 }
                 Some(("key_revoked", value)) => authority.key_revoked = value == "true",
                 Some(("key_stale", value)) => authority.key_stale = value == "true",
+                Some(("key_recovers_on_authentication", value)) => {
+                    authority.key_recovers_on_authentication = value.parse().unwrap();
+                }
                 Some(("scopes", value)) => {
                     authority.scopes = value.split_whitespace().map(str::to_owned).collect();
                 }
@@ -616,6 +621,9 @@ fn wait_for_authority(control: &std::path::Path, generation: u64, clock_ms: u64)
     });
 }
 
+/// Authentications of the `product-events` bearer in this child process.
+static PRODUCT_EVENT_AUTHENTICATIONS: AtomicUsize = AtomicUsize::new(0);
+
 impl AuthenticationProvider for TestAuthenticationProvider {
     fn monotonic_now(&self) -> Instant {
         TestAuthority::read().now()
@@ -627,7 +635,11 @@ impl AuthenticationProvider for TestAuthenticationProvider {
 
     fn verification_generation(&self) -> Option<u64> {
         let authority = TestAuthority::read();
-        (!authority.key_stale).then_some(authority.key_generation)
+        // Until the configured authentication commits a key-set refresh, the
+        // key set reports no generation, as a stale JWKS cache does.
+        let recovering = PRODUCT_EVENT_AUTHENTICATIONS.load(Ordering::SeqCst)
+            < authority.key_recovers_on_authentication;
+        (!authority.key_stale && !recovering).then_some(authority.key_generation)
     }
 
     fn authenticate_bearer(
@@ -674,6 +686,9 @@ impl AuthenticationProvider for TestAuthenticationProvider {
             return Ok(principal);
         }
         if token == "product-events" {
+            // Models a key-set refresh committing while this bearer is being
+            // verified: the count gates `verification_generation` above.
+            PRODUCT_EVENT_AUTHENTICATIONS.fetch_add(1, Ordering::SeqCst);
             let authority = TestAuthority::read();
             if authority.key_revoked {
                 return Err(AuthenticationError::invalid_credential(
@@ -3852,6 +3867,124 @@ fn websocket_revoked_credential_closes_with_4401() {
     assert_eq!(
         stale_code, 4401,
         "direct-scope socket must close with 4401 when keys cannot be confirmed"
+    );
+    router.stop();
+}
+
+/// Starts an `auth-subscriptions` router child with the given authority
+/// control content. The returned guard keeps its loopback services alive.
+fn start_authority_router(authority: &str) -> (TestRouter, PathBuf, Box<dyn std::any::Any>) {
+    let products = LoopbackSubgraph::start(SubgraphKind::Products);
+    let reviews = LoopbackSubgraph::start(SubgraphKind::Reviews);
+    let products_sdl = LoopbackSdl::start(PRODUCTS_V1);
+    let reviews_sdl = LoopbackSdl::start(REVIEWS);
+    let products_protocol = LoopbackProtocol::start(protocol_descriptor(
+        "products",
+        products.endpoint(),
+        products_sdl.endpoint(),
+        authenticated_product_operations(false),
+    ));
+    let reviews_protocol = LoopbackProtocol::start(protocol_descriptor(
+        "reviews",
+        reviews.endpoint(),
+        reviews_sdl.endpoint(),
+        Vec::new(),
+    ));
+    let temp = TemporaryConfig::new();
+    let control = temp.directory.join("authority");
+    publish_authority(&control, authority);
+    let child = Command::new(env::current_exe().expect("test executable path"))
+        .args([
+            "--exact",
+            "federation::wire_tests::router_child_entrypoint",
+            "--nocapture",
+        ])
+        .env(CHILD_ENV, "auth-subscriptions")
+        .env(AUTHORITY_CONTROL_ENV, &control)
+        .env(PRODUCTS_ENDPOINT_ENV, products.endpoint())
+        .env(REVIEWS_ENDPOINT_ENV, reviews.endpoint())
+        .env(PRODUCTS_SDL_ENDPOINT_ENV, products_sdl.endpoint())
+        .env(REVIEWS_SDL_ENDPOINT_ENV, reviews_sdl.endpoint())
+        .env(PRODUCTS_PROTOCOL_ENDPOINT_ENV, products_protocol.endpoint())
+        .env(REVIEWS_PROTOCOL_ENDPOINT_ENV, reviews_protocol.endpoint())
+        .env("RUST_TEST_THREADS", "1")
+        .env("RUST_LOG", "error")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .expect("authority router child should start");
+    let mut router = TestRouter::from_child(child, false).0;
+    router.wait_until_ready();
+    let guard = Box::new((
+        products,
+        reviews,
+        products_sdl,
+        reviews_sdl,
+        products_protocol,
+        reviews_protocol,
+        temp,
+    ));
+    (router, control, guard)
+}
+
+#[test]
+fn websocket_handshake_binds_the_key_generation_that_verified_the_bearer() {
+    let p1 = r#"subscription { productChanged(id: "p1") { id } }"#;
+
+    // Public handshake: the key set reports no generation when sampled, and
+    // a refresh commits while the bearer is verified. The socket must still
+    // track the generation, so a later stale key set closes it.
+    let (mut router, control, _guard) =
+        start_authority_router("key_recovers_on_authentication=1\n");
+    let mut socket = TestWebSocket::connect_at(router.address, "/api/graphql");
+    socket.connection_init_bearer("product-events");
+    socket.subscribe("held", p1);
+    socket.wait_for_operation_message("held", "next");
+    publish_authority(
+        &control,
+        "key_recovers_on_authentication=1\nkey_stale=true\n",
+    );
+    let code = socket.wait_for_close_before(Instant::now() + Duration::from_secs(3));
+    assert_eq!(
+        code, 4401,
+        "a socket verified during a key-set refresh must keep watching the key set"
+    );
+    router.stop();
+
+    // Private subscription handshake: the public handshake sees no
+    // generation on either read, and the refresh commits while the private
+    // handshake verifies the forwarded bearer. Its operations must still be
+    // re-checked once the key set goes stale.
+    let (mut router, control, _guard) =
+        start_authority_router("key_recovers_on_authentication=2\n");
+    let mut socket = TestWebSocket::connect_at(router.address, "/api/graphql");
+    socket.connection_init_bearer("product-events");
+    socket.subscribe("first", p1);
+    socket.wait_for_operation_message("first", "next");
+    publish_authority(
+        &control,
+        "key_recovers_on_authentication=2\nkey_stale=true\n",
+    );
+    socket.subscribe("second", p1);
+    let deadline = Instant::now() + TEST_TIMEOUT;
+    let outcome = loop {
+        assert!(
+            Instant::now() < deadline,
+            "no outcome for the second operation"
+        );
+        let message = socket.next_message();
+        if message["id"] == "second" && (message["type"] == "next" || message["type"] == "error") {
+            break message;
+        }
+    };
+    // A refused operation reports the refusal instead of subscription data.
+    assert!(
+        outcome["payload"].get("data").is_none_or(Value::is_null),
+        "{outcome}"
+    );
+    assert_eq!(
+        outcome["payload"]["errors"][0]["extensions"]["code"], "UNAUTHENTICATED",
+        "an operation on a private connection verified during a key-set refresh must be re-checked: {outcome}"
     );
     router.stop();
 }

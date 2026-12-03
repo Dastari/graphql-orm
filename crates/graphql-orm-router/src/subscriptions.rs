@@ -383,16 +383,21 @@ enum AuthorityCheck {
     Unchanged,
     /// Re-expanded to different effective scopes.
     ScopesChanged,
-    /// Could not be confirmed (stale or unavailable).
+    /// Could not be confirmed for now, such as an expanded-scope authority
+    /// (role catalogue) past its staleness limit. The socket stays open.
     Unavailable,
-    /// Credential is no longer valid (for example, signing key rotated/removed).
+    /// Credential is no longer valid, or the tracked verification key set can
+    /// no longer verify it (keys rotated or removed, or stale after failed
+    /// refreshes). The socket closes with `4401`.
     InvalidCredential,
 }
 
 /// How often a connection whose authority has lapsed checks it again.
 const AUTHORITY_RETRY: std::time::Duration = std::time::Duration::from_millis(500);
-/// How often a connection with expanded scopes checks the provider's authority
-/// generation without client activity. Each check is one atomic read.
+/// How often an authenticated connection checks the provider's authority and
+/// verification key generations without client activity. Each check is a
+/// cheap provider read; for `JwksAuthenticationProvider` the key generation
+/// read also checks key-set freshness under the cache's read lock.
 const AUTHORITY_GENERATION_POLL: std::time::Duration = std::time::Duration::from_millis(500);
 
 struct Operation {
@@ -444,27 +449,29 @@ impl ConnectionState {
         if !authority_generation_changed && !verification_generation_changed && !deadline_elapsed {
             return AuthorityCheck::Unchanged;
         }
-        let current_verification = provider.verification_generation();
         // A tracked key set that no longer reports a generation (for example,
         // a JWKS cache past its TTL after failed refreshes) cannot confirm
         // the retained credential, so the socket is closed like a revocation.
-        let verification_lost =
-            authority.verification_generation.is_some() && current_verification.is_none();
-        let principal = match provider.authenticate_bearer(&authority.bearer) {
-            Ok(principal) => principal,
-            Err(error)
-                if verification_lost
-                    || error.kind() == AuthenticationErrorKind::InvalidCredential =>
-            {
-                return AuthorityCheck::InvalidCredential;
-            }
-            Err(_) => return AuthorityCheck::Unavailable,
-        };
+        let tracked = authority.verification_generation.is_some();
+        let verification_lost = tracked && provider.verification_generation().is_none();
+        let (principal, verified_generation) =
+            match provider.authenticate_bearer_with_generation(&authority.bearer) {
+                Ok(verified) => verified,
+                Err(error)
+                    if verification_lost
+                        || error.kind() == AuthenticationErrorKind::InvalidCredential
+                        || (tracked && provider.verification_generation().is_none()) =>
+                {
+                    return AuthorityCheck::InvalidCredential;
+                }
+                Err(_) => return AuthorityCheck::Unavailable,
+            };
         let changed = principal.scopes() != authority.scopes.as_slice();
         let bearer = std::mem::take(&mut authority.bearer);
-        // Keep watching key rotations if the key set recovered mid-check.
-        let current_verification = current_verification.or(authority.verification_generation);
-        match ConnectionAuthority::from_principal(&bearer, &principal, current_verification) {
+        // Record the generation that verified the credential; keep the old
+        // one if the provider reported none, so key rotations stay watched.
+        let verified_generation = verified_generation.or(authority.verification_generation);
+        match ConnectionAuthority::from_principal(&bearer, &principal, verified_generation) {
             Some(renewed) => *authority = renewed,
             None => self.authority = None,
         }
@@ -940,9 +947,14 @@ async fn initialize_connection(
             .terminate_with_public_close(4401, "Invalid bearer credential");
     };
     let gateway = state.borrow().gateway.clone();
-    let verification_generation = gateway.authentication.verification_generation();
-    let principal = match gateway.authentication.authenticate_bearer(token) {
-        Ok(principal) => principal,
+    // The recorded generation is the one whose keys verified this bearer, so
+    // a key-set refresh racing the handshake cannot leave the socket
+    // unwatched.
+    let (principal, verification_generation) = match gateway
+        .authentication
+        .authenticate_bearer_with_generation(token)
+    {
+        Ok(verified) => verified,
         Err(_) => {
             return state
                 .borrow_mut()
@@ -1788,9 +1800,11 @@ async fn enforce_authority(state: &SharedConnectionState) -> AuthorityCheck {
 }
 
 /// Watches an authenticated connection without client activity: at its
-/// authority deadline, and every [`AUTHORITY_GENERATION_POLL`] for a newer
-/// authority or verification key generation. A revoked credential closes the
-/// socket with `4401`; a lapse ends its subscriptions with
+/// authority deadline, and every [`AUTHORITY_GENERATION_POLL`] for a changed
+/// authority or verification key generation, including a key set that stops
+/// reporting one because it went stale. A revoked credential, or one the
+/// tracked key set can no longer verify, closes the socket with `4401`; a
+/// lapse of expanded-scope authority ends its subscriptions with
 /// [`authority_unavailable_error`] (the connection stays open and recovers
 /// with the authority); changed effective scopes end them with
 /// [`authorization_changed_error`].

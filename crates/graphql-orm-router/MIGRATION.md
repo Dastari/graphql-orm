@@ -54,6 +54,11 @@ report accepted audiences.
      `cache_ttl` after failed refreshes). An operation
      whose retained credential became invalid now returns HTTP `401` instead of
      `503`. Clients should obtain a fresh credential and reconnect on `4401`.
+   - Custom `AuthenticationProvider` implementations that report
+     `verification_generation` and can change their key set concurrently
+     should override `authenticate_bearer_with_generation` to return the
+     generation read together with the verification key. The default brackets
+     `authenticate_bearer` with two generation reads.
 5. **Interface type-level directives:** Type-level `@authenticated` and
    `@requiresScopes` directives on an interface now apply to every field of
    every implementing type and to inline fragments narrowing to those types

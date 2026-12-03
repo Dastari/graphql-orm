@@ -1745,3 +1745,57 @@ fn jwks_stale_cache_signals_verification_recheck() {
     assert_eq!(provider.verification_generation(), Some(1));
     assert!(provider.authenticate_bearer(&credential).is_ok());
 }
+
+#[test]
+fn jwks_authentication_reports_the_generation_whose_key_verified_it() {
+    let fixture = JwksFixture::start(jwks("key-a"));
+    let clock = Arc::new(TestClock::at(2_000));
+    let provider = provider(&fixture, clock.clone(), LegacyScopeClaims::Reject);
+    let first = token("key-a", claims(3_000));
+    // Nothing is loaded yet, so nothing can be verified or recorded.
+    assert_eq!(
+        provider
+            .authenticate_bearer_with_generation(&first)
+            .unwrap_err()
+            .kind(),
+        AuthenticationErrorKind::Unavailable
+    );
+    initialize(&provider).unwrap();
+    assert_eq!(
+        provider
+            .authenticate_bearer_with_generation(&first)
+            .unwrap()
+            .1,
+        Some(1)
+    );
+
+    // A credential verified by the rotated key set reports its generation.
+    fixture.replace(jwks("key-b"));
+    refresh(&provider).unwrap();
+    let second = token("key-b", claims(3_000));
+    assert_eq!(
+        provider
+            .authenticate_bearer_with_generation(&second)
+            .unwrap()
+            .1,
+        Some(2)
+    );
+
+    // A stale key set verifies nothing; a same-key refresh restores it.
+    clock.set(2_010);
+    assert_eq!(
+        provider
+            .authenticate_bearer_with_generation(&second)
+            .unwrap_err()
+            .kind(),
+        AuthenticationErrorKind::Unavailable
+    );
+    refresh(&provider).unwrap();
+    assert_eq!(
+        provider
+            .authenticate_bearer_with_generation(&second)
+            .unwrap()
+            .1,
+        Some(2)
+    );
+}
