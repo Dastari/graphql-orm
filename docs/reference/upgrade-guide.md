@@ -72,6 +72,22 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.261.0; `graphql-orm-macros` 0.261.0; `graphql-orm-operation-catalog` 0.19.0; `graphql-orm-storage` 0.21.0; `graphql-orm-backup` 0.34.0; `graphql-orm-ai-tool-profiles` 0.33.0; `graphql-orm-ai` 0.179.0; `graphql-orm-router-protocol` 0.4.0; `graphql-orm-router` 0.23.0.
 
+- **Action needed** — Router 0.24.0 rejects duplicate `Authorization` headers
+  across GraphQL, admin, byte-route, and WebSocket upgrade endpoints; applies
+  the identity, internal-router, transport, and underscore header deny-list to
+  `forward_header` (`forwardedHeaders`); blocks `Content-Security-Policy`
+  overrides on byte routes; scans introspection selections iteratively; uses
+  per-runtime unforgeable error-masking markers; enforces WebSocket frame
+  limits in the codec, adds an idle/ping watchdog (`4408`), and closes sockets
+  with `4401` on credential/key revocation or stale verification key caches
+  (returning `401` instead of `503` for invalidated operation credentials);
+  propagates interface type-level directives to implementing-type fields,
+  inline fragments, and abstract-type selections; and fails closed when an
+  administrative listener's public or admin provider reports no accepted
+  audiences (adding `AgqlAuthenticationProvider::with_accepted_audiences` and
+  `AdminConfig::allow_unverified_audience_separation` /
+  `admin.allowUnverifiedAudienceSeparation`).
+  [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0230-to-0240-request-websocket-and-directive-hardening)
 - **No action** — ORM/macros 0.263.0, AI 0.180.0 and storage 0.22.0 preserve
   existing error types under Rust 1.99 Clippy (#980). AI 0.180.0, storage 0.22.0
   and backup 0.35.0 exclude repository agent tooling from Cargo packages (#545).
@@ -79,7 +95,6 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01790-to-01800-rust-199-clippy-and-package-contents),
   [storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0210-to-0220-rust-199-clippy-and-package-contents),
   [backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0340-to-0350-cargo-package-contents).
-
 - **No action** — ORM/macros 0.262.0 fixes runtime schema conversion for
   portable SQL Server entities.
   [Migration](../../MIGRATION.md#02620-sql-server-runtime-schema-conversion)
