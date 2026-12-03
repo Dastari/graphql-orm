@@ -1910,6 +1910,10 @@ impl OrmAiOpenAiBackgroundReconciliationService {
         Err(AiError::PersistenceFailed)
     }
 
+    #[allow(
+        clippy::result_large_err,
+        reason = "background claim retries use the ORM transaction failure to distinguish contention from rejection"
+    )]
     async fn claim_once(
         &self,
         worker_id: String,
@@ -2053,6 +2057,10 @@ impl OrmAiOpenAiBackgroundReconciliationService {
             .await
     }
 
+    #[allow(
+        clippy::result_large_err,
+        reason = "background heartbeats preserve the ORM transaction failure for fenced lease renewal"
+    )]
     async fn heartbeat_once(
         &self,
         claim: AiOpenAiBackgroundReconciliationClaim,
@@ -2116,6 +2124,10 @@ impl OrmAiOpenAiBackgroundReconciliationService {
             .await
     }
 
+    #[allow(
+        clippy::result_large_err,
+        reason = "expiry cleanup preserves the transaction failure so the caller can retry the whole scan and close"
+    )]
     async fn close_expired_once(
         &self,
         now: OffsetDateTime,
@@ -2176,6 +2188,10 @@ impl OrmAiOpenAiBackgroundReconciliationService {
             .await
     }
 
+    #[allow(
+        clippy::result_large_err,
+        reason = "the pre-retrieval release preserves the transaction failure for a fresh fenced attempt"
+    )]
     async fn release_before_retrieval_once(
         &self,
         claim: AiOpenAiBackgroundReconciliationClaim,
@@ -2267,6 +2283,10 @@ impl OrmAiOpenAiBackgroundReconciliationService {
             .await
     }
 
+    #[allow(
+        clippy::result_large_err,
+        reason = "releasing a nonterminal observation preserves the transaction failure for retry classification"
+    )]
     async fn release_nonterminal_once(
         &self,
         observation: AiOpenAiBackgroundRetrievalObservation,
@@ -2372,6 +2392,10 @@ impl OrmAiOpenAiBackgroundReconciliationService {
             .await
     }
 
+    #[allow(
+        clippy::result_large_err,
+        reason = "recording a failed retrieval preserves the ORM failure separately from the provider failure"
+    )]
     async fn handle_retrieval_failure_once(
         &self,
         failure: AiOpenAiBackgroundRetrievalFailure,
@@ -3093,6 +3117,10 @@ impl OrmAiOpenAiBackgroundTerminalService {
         Ok(policy)
     }
 
+    #[allow(
+        clippy::result_large_err,
+        reason = "terminal result commits preserve the ORM failure for retry and replay classification"
+    )]
     async fn commit_once(
         &self,
         observation: AiOpenAiBackgroundRetrievalObservation,
@@ -3735,6 +3763,10 @@ async fn close_duplicate_terminal_receipts(
     Ok(())
 }
 
+#[allow(
+    clippy::result_large_err,
+    reason = "terminal replay validation returns the same transaction failure type as terminal commit"
+)]
 async fn validate_existing_background_terminal(
     database: &Database<AiOrmBackend>,
     observation: &AiOpenAiBackgroundRetrievalObservation,

@@ -10,7 +10,7 @@ supersedes: []
 
 # Migration Guide
 
-## 0.34.0 to 0.35.0: bounded verification and restore reads
+## 0.35.0 to 0.36.0: bounded verification and restore reads
 
 **Action needed** only if your repository stores table or change-log payloads
 larger than `BackupCapacityLimits::buffered_bytes` (64 MiB by default) and you
@@ -36,6 +36,11 @@ succeeding without raising `buffered_bytes`:
 3. **ORM object-index error messages (No action).** Unexpected column types in
    `OrmBackupObjectIndex` now report only the `BackupValue` variant type name
    rather than formatting raw column values.
+
+## 0.34.0 to 0.35.0 Cargo package contents
+
+**No action.** Backup and restore behavior stays the same.
+The Cargo package excludes repository agent tooling. No data migration is needed.
 
 ## 0.33.0 to 0.34.0: Public API documentation lint
 

@@ -15,8 +15,16 @@
 //! [`Value`] is the caller's step: without its `float_roundtrip` feature,
 //! `serde_json` may read a long decimal as a neighbouring double.
 
+use std::fmt::Write as _;
+use std::io;
+
 use serde_json::Value;
-use sha2::{Digest, Sha256};
+
+use crate::canonical::Sha256Writer;
+
+/// Largest exact safe integer magnitude representable in IEEE 754 binary64 (`2^53`).
+const MAX_SAFE_INTEGER: i64 = 1_i64 << 53;
+const MAX_SAFE_INTEGER_F64: f64 = 9_007_199_254_740_992.0;
 
 /// A value RFC 8785 cannot encode.
 ///
@@ -70,12 +78,12 @@ impl std::error::Error for Rfc8785Error {}
 ///
 /// # Errors
 ///
-/// Returns an error for an integer that is not exactly an IEEE 754 double,
-/// and for a number that is not a finite double.
+/// Returns an error for an integer that is not exactly an IEEE 754 double or
+/// for a number that is not a finite double.
 pub fn rfc8785_canonical_json(value: &Value) -> Result<Vec<u8>, Rfc8785Error> {
-    let mut output = String::new();
+    let mut output = Vec::new();
     write_value(value, &mut output)?;
-    Ok(output.into_bytes())
+    Ok(output)
 }
 
 /// Returns the lowercase hexadecimal SHA-256 of [`rfc8785_canonical_json`].
@@ -84,52 +92,135 @@ pub fn rfc8785_canonical_json(value: &Value) -> Result<Vec<u8>, Rfc8785Error> {
 ///
 /// Returns an error when the value has no RFC 8785 encoding.
 pub fn rfc8785_json_hash(value: &Value) -> Result<String, Rfc8785Error> {
-    Ok(format!(
-        "{:x}",
-        Sha256::digest(rfc8785_canonical_json(value)?)
-    ))
+    let mut writer = Sha256Writer::new();
+    write_value(value, &mut writer)?;
+    Ok(writer.finish_hex())
 }
 
-fn write_value(value: &Value, output: &mut String) -> Result<(), Rfc8785Error> {
-    match value {
-        Value::Null => output.push_str("null"),
-        Value::Bool(true) => output.push_str("true"),
-        Value::Bool(false) => output.push_str("false"),
-        Value::Number(number) => write_number(number, output)?,
-        Value::String(string) => write_string(string, output),
-        Value::Array(values) => {
-            output.push('[');
-            for (index, value) in values.iter().enumerate() {
-                if index > 0 {
-                    output.push(',');
+fn write_bytes<W: io::Write>(output: &mut W, bytes: &[u8]) {
+    output
+        .write_all(bytes)
+        .expect("in-memory RFC 8785 writer cannot fail");
+}
+
+enum Container<'a> {
+    Array {
+        items: std::slice::Iter<'a, Value>,
+        first: bool,
+    },
+    Object {
+        members: std::vec::IntoIter<(&'a str, &'a Value)>,
+        first: bool,
+    },
+}
+
+fn write_value<W: io::Write>(value: &Value, output: &mut W) -> Result<(), Rfc8785Error> {
+    write_value_tracked(value, output, None)
+}
+
+fn write_value_tracked<W: io::Write>(
+    root: &Value,
+    output: &mut W,
+    mut max_stack_len: Option<&mut usize>,
+) -> Result<(), Rfc8785Error> {
+    let mut stack: Vec<Container<'_>> = Vec::with_capacity(16);
+    let mut current: Option<&Value> = Some(root);
+
+    loop {
+        if let Some(value) = current.take() {
+            match value {
+                Value::Null => write_bytes(output, b"null"),
+                Value::Bool(true) => write_bytes(output, b"true"),
+                Value::Bool(false) => write_bytes(output, b"false"),
+                Value::Number(number) => write_number(number, output)?,
+                Value::String(string) => write_string(string, output),
+                Value::Array(values) => {
+                    write_bytes(output, b"[");
+                    stack.push(Container::Array {
+                        items: values.iter(),
+                        first: true,
+                    });
+                    if let Some(max_len) = max_stack_len.as_deref_mut() {
+                        *max_len = (*max_len).max(stack.len());
+                    }
                 }
-                write_value(value, output)?;
+                Value::Object(members) => {
+                    let mut sorted: Vec<(&str, &Value)> = members
+                        .iter()
+                        .map(|(name, val)| (name.as_str(), val))
+                        .collect();
+                    sorted.sort_by(|(left, _), (right, _)| {
+                        left.encode_utf16().cmp(right.encode_utf16())
+                    });
+                    write_bytes(output, b"{");
+                    stack.push(Container::Object {
+                        members: sorted.into_iter(),
+                        first: true,
+                    });
+                    if let Some(max_len) = max_stack_len.as_deref_mut() {
+                        *max_len = (*max_len).max(stack.len());
+                    }
+                }
             }
-            output.push(']');
+            continue;
         }
-        Value::Object(members) => {
-            let mut members = members.iter().collect::<Vec<_>>();
-            members.sort_by(|(left, _), (right, _)| left.encode_utf16().cmp(right.encode_utf16()));
-            output.push('{');
-            for (index, (name, value)) in members.into_iter().enumerate() {
-                if index > 0 {
-                    output.push(',');
+
+        match stack.last_mut() {
+            None => return Ok(()),
+            Some(Container::Array { items, first }) => {
+                if let Some(next_item) = items.next() {
+                    if *first {
+                        *first = false;
+                    } else {
+                        write_bytes(output, b",");
+                    }
+                    current = Some(next_item);
+                } else {
+                    write_bytes(output, b"]");
+                    stack.pop();
                 }
-                write_string(name, output);
-                output.push(':');
-                write_value(value, output)?;
             }
-            output.push('}');
+            Some(Container::Object { members, first }) => {
+                if let Some((name, next_val)) = members.next() {
+                    if *first {
+                        *first = false;
+                    } else {
+                        write_bytes(output, b",");
+                    }
+                    write_string(name, output);
+                    write_bytes(output, b":");
+                    current = Some(next_val);
+                } else {
+                    write_bytes(output, b"}");
+                    stack.pop();
+                }
+            }
         }
     }
-    Ok(())
 }
 
-fn write_number(number: &serde_json::Number, output: &mut String) -> Result<(), Rfc8785Error> {
+fn write_number<W: io::Write>(
+    number: &serde_json::Number,
+    output: &mut W,
+) -> Result<(), Rfc8785Error> {
+    // Fast path for exact safe integers (|n| <= 2^53): every such integer is
+    // an exact IEEE 754 binary64 whose ECMAScript Number::toString form is its
+    // base-10 integer spelling (with -0 normalized to 0).
+    if let Some(value) = number.as_i64()
+        && (-MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER).contains(&value)
+    {
+        write!(output, "{value}").expect("in-memory RFC 8785 writer cannot fail");
+        return Ok(());
+    }
     // With `serde_json/arbitrary_precision` a number keeps the text it was
     // written with, and `to_string` returns it; without, it returns the
     // integer or double that was stored. Both are read the same way.
-    write_double(number_double(&number.to_string(), number.as_f64())?, output);
+    let mut encoded = String::new();
+    write_double(
+        number_double(&number.to_string(), number.as_f64())?,
+        &mut encoded,
+    );
+    write_bytes(output, encoded.as_bytes());
     Ok(())
 }
 
@@ -170,6 +261,10 @@ fn number_double(lexeme: &str, read: Option<f64>) -> Result<f64, Rfc8785Error> {
 fn write_double(value: f64, output: &mut String) {
     if value == 0.0 {
         output.push('0');
+        return;
+    }
+    if value.fract() == 0.0 && value.abs() <= MAX_SAFE_INTEGER_F64 {
+        write!(output, "{}", value as i64).expect("writing to String cannot fail");
         return;
     }
     if value < 0.0 {
@@ -256,25 +351,39 @@ fn shortest_digits(value: f64) -> (String, i32) {
     }
 }
 
-fn write_string(value: &str, output: &mut String) {
-    output.push('"');
-    for character in value.chars() {
-        match character {
-            '"' => output.push_str("\\\""),
-            '\\' => output.push_str("\\\\"),
-            '\u{8}' => output.push_str("\\b"),
-            '\u{c}' => output.push_str("\\f"),
-            '\n' => output.push_str("\\n"),
-            '\r' => output.push_str("\\r"),
-            '\t' => output.push_str("\\t"),
-            control if control < '\u{20}' => {
-                use std::fmt::Write as _;
-                write!(output, "\\u{:04x}", control as u32).expect("writing to String cannot fail");
+fn write_string<W: io::Write>(value: &str, output: &mut W) {
+    write_bytes(output, b"\"");
+    let mut chunk_start = 0;
+    for (index, character) in value.char_indices() {
+        let escaped = match character {
+            '"' => Some("\\\""),
+            '\\' => Some("\\\\"),
+            '\u{8}' => Some("\\b"),
+            '\u{c}' => Some("\\f"),
+            '\n' => Some("\\n"),
+            '\r' => Some("\\r"),
+            '\t' => Some("\\t"),
+            _ => None,
+        };
+        if let Some(replacement) = escaped {
+            if chunk_start < index {
+                write_bytes(output, &value.as_bytes()[chunk_start..index]);
             }
-            other => output.push(other),
+            write_bytes(output, replacement.as_bytes());
+            chunk_start = index + character.len_utf8();
+        } else if character < '\u{20}' {
+            if chunk_start < index {
+                write_bytes(output, &value.as_bytes()[chunk_start..index]);
+            }
+            write!(output, "\\u{:04x}", character as u32)
+                .expect("in-memory RFC 8785 writer cannot fail");
+            chunk_start = index + character.len_utf8();
         }
     }
-    output.push('"');
+    if chunk_start < value.len() {
+        write_bytes(output, &value.as_bytes()[chunk_start..]);
+    }
+    write_bytes(output, b"\"");
 }
 
 #[cfg(test)]
@@ -548,5 +657,98 @@ mod tests {
             rfc8785_json_hash(&json!({"x": [1, 2]})).unwrap(),
             rfc8785_json_hash(&json!({"x": [2, 1]})).unwrap()
         );
+    }
+
+    #[test]
+    fn deeply_nested_values_encode_and_hash_iteratively() {
+        for depth in [129_usize, 10_000_usize] {
+            let mut nested = Value::Null;
+            for _ in 0..depth {
+                nested = Value::Array(vec![nested]);
+            }
+            let expected = format!("{}null{}", "[".repeat(depth), "]".repeat(depth));
+            let mut tracked_bytes = Vec::new();
+            let mut max_stack_len = 0;
+            write_value_tracked(&nested, &mut tracked_bytes, Some(&mut max_stack_len)).unwrap();
+            assert_eq!(max_stack_len, depth);
+            assert!(max_stack_len <= depth + 1);
+            assert_eq!(tracked_bytes, expected.as_bytes());
+            assert_eq!(
+                rfc8785_canonical_json(&nested).unwrap(),
+                expected.as_bytes()
+            );
+            assert_eq!(
+                rfc8785_json_hash(&nested).unwrap(),
+                crate::canonical::hex_sha256(expected.as_bytes())
+            );
+            // Tear down iteratively so serde_json::Value's recursive Drop does not overflow.
+            while let Value::Array(mut items) = nested {
+                if let Some(inner) = items.pop() {
+                    nested = inner;
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn wide_array_and_wide_object_keep_stack_bounded_by_depth() {
+        const WIDE_LEN: usize = 1_000_000;
+        let wide_array = Value::Array(vec![Value::from(0); WIDE_LEN]);
+        let mut expected = Vec::with_capacity(WIDE_LEN * 2 + 1);
+        expected.push(b'[');
+        for index in 0..WIDE_LEN {
+            if index > 0 {
+                expected.push(b',');
+            }
+            expected.push(b'0');
+        }
+        expected.push(b']');
+        let expected_hash = crate::canonical::hex_sha256(&expected);
+
+        let mut tracked_bytes = Vec::with_capacity(expected.len());
+        let mut max_stack_len = 0;
+        write_value_tracked(&wide_array, &mut tracked_bytes, Some(&mut max_stack_len)).unwrap();
+        assert_eq!(max_stack_len, 1);
+        assert_eq!(tracked_bytes, expected);
+        assert_eq!(rfc8785_canonical_json(&wide_array).unwrap(), expected);
+        assert_eq!(rfc8785_json_hash(&wide_array).unwrap(), expected_hash);
+
+        let mut wide_map = serde_json::Map::new();
+        for index in 0..1_000_usize {
+            wide_map.insert(format!("k{index:04}"), Value::from(index));
+        }
+        let wide_object = Value::Object(wide_map);
+        let mut obj_bytes = Vec::new();
+        let mut obj_max_stack = 0;
+        write_value_tracked(&wide_object, &mut obj_bytes, Some(&mut obj_max_stack)).unwrap();
+        assert_eq!(obj_max_stack, 1);
+        assert_eq!(
+            rfc8785_json_hash(&wide_object).unwrap(),
+            crate::canonical::hex_sha256(&obj_bytes)
+        );
+    }
+
+    #[test]
+    fn integer_fast_path_matches_rfc8785_exact_boundaries() {
+        for (value, expected) in [
+            (json!(0), "0"),
+            (json!(-0), "0"),
+            (json!(0.0), "0"),
+            (json!(-0.0), "0"),
+            (json!(1), "1"),
+            (json!(1.0), "1"),
+            (json!(-42), "-42"),
+            (json!(-42.0), "-42"),
+            (json!(MAX_SAFE_INTEGER), "9007199254740992"),
+            (json!(-MAX_SAFE_INTEGER), "-9007199254740992"),
+        ] {
+            assert_eq!(encode(&value), expected);
+            assert_eq!(
+                rfc8785_json_hash(&value).unwrap(),
+                crate::canonical::hex_sha256(expected.as_bytes())
+            );
+        }
     }
 }

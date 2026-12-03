@@ -177,6 +177,10 @@ impl OrmAiProviderWebhookReceiptService {
         Err(AiError::PersistenceFailed)
     }
 
+    #[allow(
+        clippy::result_large_err,
+        reason = "receipt insertion passes the ORM transaction failure to the webhook deduplication and retry path"
+    )]
     async fn record_once(
         &self,
         event: &OpenAiVerifiedWebhookEvent,

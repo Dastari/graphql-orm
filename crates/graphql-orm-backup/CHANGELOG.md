@@ -10,7 +10,7 @@ supersedes: []
 
 # Changelog
 
-## Unreleased - 0.35.0
+## Unreleased - 0.36.0
 
 - **Bounded verification and restore payload reads (Action needed if table or
   change-log payloads exceed `BackupCapacityLimits::buffered_bytes`):**
@@ -32,6 +32,11 @@ supersedes: []
   - Format only the `BackupValue` variant type name (never raw column values)
     when `OrmBackupObjectIndex` encounters an unexpected column type for a UUID
     or string column.
+
+## Unreleased - 0.35.0
+
+- Exclude repository-only `.agents` files from the Cargo package (#545).
+  [Migration](MIGRATION.md#0340-to-0350-cargo-package-contents)
 
 ## Unreleased - 0.34.0
 

@@ -10,7 +10,7 @@ supersedes: []
 
 # Migration Guide
 
-## 0.21.0 to 0.22.0: local multipart, SMB reparse-point, and S3 hardening
+## 0.22.0 to 0.23.0: local multipart, SMB reparse-point, and S3 hardening
 
 **Action needed** for hosts using plaintext `http://` S3 endpoints or SMB
 shares that intentionally rely on server-side reparse points or symbolic links:
@@ -44,6 +44,11 @@ shares that intentionally rely on server-side reparse points or symbolic links:
    `LocalStorageBackend::sweep_temp_files` opens the root directly with
    no-follow semantics. `S3StorageBackend` zeroizes its retained copy of
    `secret_access_key` on drop.
+
+## 0.21.0 to 0.22.0 Rust 1.99 Clippy and package contents
+
+**No action.** The SMB temporary-file sweep error retains its partial progress report.
+The Cargo package excludes repository agent tooling. No data migration is needed.
 
 ## 0.20.0 to 0.21.0 workspace lints
 

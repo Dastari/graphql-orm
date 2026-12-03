@@ -10,13 +10,16 @@ supersedes: []
 
 # graphql-orm-backup
 
-Version 0.35.0 bounds table and change-log payload verification with
+Version 0.36.0 bounds table and change-log payload verification with
 `BackupCapacityLimits::buffered_bytes`, checks declared stream size hints
 before reading, enforces per-chunk object-size limits when hashing deduplicated
 backup sources, bounds existing live-store reads in
 `BlobStoreRestoreObjectSink`, and formats only `BackupValue` variant type names
 in ORM object-index type errors. See
-[MIGRATION.md](MIGRATION.md#0340-to-0350-bounded-verification-and-restore-reads).
+[MIGRATION.md](MIGRATION.md#0350-to-0360-bounded-verification-and-restore-reads).
+
+Version 0.35.0 omits repository agent tooling from the Cargo package.
+[Migration](MIGRATION.md#0340-to-0350-cargo-package-contents).
 
 The library requires Rustdoc for its public API. Build the API reference
 with `orm-sqlite` or `orm-postgres` to include the matching ORM adapter.

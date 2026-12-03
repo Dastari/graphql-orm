@@ -10,7 +10,7 @@ supersedes: []
 
 # Changelog
 
-## Unreleased - 0.22.0
+## Unreleased - 0.23.0
 
 - **Local multipart and filesystem hardening:**
   - Strictly validate staged multipart part receipt `data_file` values on
@@ -48,6 +48,13 @@ supersedes: []
     `with_connect_timeout`, `with_read_timeout`, and
     `with_operation_attempt_timeout` overrides.
   - Zeroize `S3StorageBackend`'s retained copy of `secret_access_key` on drop.
+
+## Unreleased - 0.22.0
+
+- Preserve the SMB temporary-file sweep error and its partial report under
+  Rust 1.99 Clippy (#980).
+- Exclude repository-only `.agents` files from the Cargo package (#545).
+  [Migration](MIGRATION.md#0210-to-0220-rust-199-clippy-and-package-contents)
 
 ## Unreleased - 0.21.0
 

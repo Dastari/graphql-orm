@@ -10,7 +10,7 @@ supersedes: []
 
 # graphql-orm-storage
 
-Version 0.22.0 hardens local multipart staging, native SMB reparse-point
+Version 0.23.0 hardens local multipart staging, native SMB reparse-point
 handling, and S3 transport and copy-source encoding: local multipart receipts
 strictly validate single-component part filenames, bind `abort_multipart` to
 the upload manifest's key, re-check destination leaf links before publication,
@@ -22,7 +22,11 @@ percent-encodes `x-amz-copy-source` segments while preserving `/`, configures
 default connect/read/operation timeouts, zeroizes its retained secret key on
 backend drop, and refuses plaintext `http://` endpoints unless the host calls
 `S3StorageBackend::with_allow_insecure_http(true)`. See
-[MIGRATION.md](MIGRATION.md#0210-to-0220-local-multipart-smb-reparse-point-and-s3-hardening).
+[MIGRATION.md](MIGRATION.md#0220-to-0230-local-multipart-smb-reparse-point-and-s3-hardening).
+
+Version 0.22.0 preserves the SMB sweep error under Rust 1.99 Clippy and
+omits repository agent tooling from the Cargo package.
+[Migration](MIGRATION.md#0210-to-0220-rust-199-clippy-and-package-contents).
 
 Version 0.21.0 denies unsafe code across storage build targets and keeps the
 scoped Windows local rename exception. See

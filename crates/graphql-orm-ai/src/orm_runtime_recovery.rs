@@ -727,6 +727,10 @@ impl OrmAiRuntimeRecoveryService {
         }
     }
 
+    #[allow(
+        clippy::result_large_err,
+        reason = "readiness checks preserve the ORM transaction failure for retry classification"
+    )]
     async fn readiness_once(
         &self,
         module_fingerprint: String,
@@ -823,6 +827,10 @@ impl OrmAiRuntimeRecoveryService {
             .await
     }
 
+    #[allow(
+        clippy::result_large_err,
+        reason = "restore reconciliation returns its recovery outcome separately from the ORM transaction failure"
+    )]
     async fn reconcile_once(
         &self,
         module_fingerprint: String,
@@ -898,6 +906,10 @@ impl OrmAiRuntimeRecoveryService {
             .await
     }
 
+    #[allow(
+        clippy::result_large_err,
+        reason = "upgrade acknowledgement separates application refusals from ORM transaction failures"
+    )]
     async fn acknowledge_upgrade_once(
         &self,
         module_fingerprint: String,
@@ -961,6 +973,10 @@ impl OrmAiRuntimeRecoveryService {
             .await
     }
 
+    #[allow(
+        clippy::result_large_err,
+        reason = "restore acknowledgement keeps its epoch-bound outcome separate from ORM transaction failures"
+    )]
     async fn acknowledge_once(
         &self,
         module_fingerprint: String,

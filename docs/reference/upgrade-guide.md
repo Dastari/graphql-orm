@@ -72,8 +72,15 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.261.0; `graphql-orm-macros` 0.261.0; `graphql-orm-operation-catalog` 0.19.0; `graphql-orm-storage` 0.21.0; `graphql-orm-backup` 0.34.0; `graphql-orm-ai-tool-profiles` 0.33.0; `graphql-orm-ai` 0.179.0; `graphql-orm-router-protocol` 0.4.0; `graphql-orm-router` 0.23.0.
 
-- **Action needed** — Storage 0.22.0 hardens local multipart receipts, upload locks, `abort_multipart` key binding, and `sweep_temp_files` root opens; makes normal SMB `BlobStore` operations refuse reparse points and skip them in listings; percent-encodes S3 `copy_blob` `x-amz-copy-source` segments, configures default S3 timeouts, zeroizes the backend's retained secret key on drop, and refuses plaintext `http://` S3 endpoints without explicit `S3StorageBackend::with_allow_insecure_http(true)` opt-in. [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0210-to-0220-local-multipart-smb-reparse-point-and-s3-hardening)
-- **Action needed** — Backup 0.35.0 bounds table and change-log payload verification with `BackupCapacityLimits::buffered_bytes`, enforces per-chunk object-size limits when hashing deduplicated backup sources and ORM metadata backfills, bounds existing live-store reads in `BlobStoreRestoreObjectSink`, and reports only `BackupValue` variant type names in ORM object-index errors. [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0340-to-0350-bounded-verification-and-restore-reads)
+- **Action needed** — Storage 0.23.0 hardens local multipart receipts, upload locks, `abort_multipart` key binding, and `sweep_temp_files` root opens; makes normal SMB `BlobStore` operations refuse reparse points and skip them in listings; percent-encodes S3 `copy_blob` `x-amz-copy-source` segments, configures default S3 timeouts, zeroizes the backend's retained secret key on drop, and refuses plaintext `http://` S3 endpoints without explicit `S3StorageBackend::with_allow_insecure_http(true)` opt-in. [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0220-to-0230-local-multipart-smb-reparse-point-and-s3-hardening)
+- **Action needed** — Backup 0.36.0 bounds table and change-log payload verification with `BackupCapacityLimits::buffered_bytes`, enforces per-chunk object-size limits when hashing deduplicated backup sources and ORM metadata backfills, bounds existing live-store reads in `BlobStoreRestoreObjectSink`, and reports only `BackupValue` variant type names in ORM object-index errors. [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0350-to-0360-bounded-verification-and-restore-reads)
+- **No action** — Operation catalog 0.20.0 makes RFC 8785 canonicalization,
+  legacy canonical JSON hashing, and `parse_graphql_type` iterative with a
+  safe-integer RFC 8785 fast path, rejects malformed repeated `!` markers,
+  indexes `validate_against` semantic lookups with first-match preservation,
+  and reduces fingerprint buffer allocations (#1031).
+  [Operation catalog migration](../../MIGRATION.md#operation-catalog-0200-canonical-hashing-and-type-parsing)
+
 - **Action needed** — Router 0.24.0 rejects duplicate `Authorization` headers
   across GraphQL, admin, byte-route, and WebSocket upgrade endpoints; applies
   the identity, internal-router, transport, and underscore header deny-list to
@@ -90,6 +97,13 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   `AdminConfig::allow_unverified_audience_separation` /
   `admin.allowUnverifiedAudienceSeparation`).
   [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0230-to-0240-request-websocket-and-directive-hardening)
+- **No action** — ORM/macros 0.263.0, AI 0.180.0 and storage 0.22.0 preserve
+  existing error types under Rust 1.99 Clippy (#980). AI 0.180.0, storage 0.22.0
+  and backup 0.35.0 exclude repository agent tooling from Cargo packages (#545).
+  [ORM migration](../../MIGRATION.md#02630-rust-199-clippy-compatibility),
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01790-to-01800-rust-199-clippy-and-package-contents),
+  [storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0210-to-0220-rust-199-clippy-and-package-contents),
+  [backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0340-to-0350-cargo-package-contents).
 - **No action** — ORM/macros 0.262.0 fixes runtime schema conversion for
   portable SQL Server entities.
   [Migration](../../MIGRATION.md#02620-sql-server-runtime-schema-conversion)
