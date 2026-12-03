@@ -10,6 +10,13 @@ supersedes: []
 
 # `graphql-orm-operation-catalog`
 
+Version 0.20.0 makes RFC 8785 canonicalization and legacy canonical JSON
+hashing iterative and streaming directly into SHA-256 (with an RFC 8785
+safe-integer fast path and no `Value` tree cloning), parses
+`parse_graphql_type` iteratively while rejecting malformed repeated `!`
+markers, indexes `validate_against` semantic lookups with first-match
+preservation, and reduces per-index fingerprint allocations (#1031).
+
 Version 0.19.0 inherits the workspace lint baseline, including unsafe-code
 and public-documentation checks.
 

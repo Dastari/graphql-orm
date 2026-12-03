@@ -10,6 +10,15 @@ supersedes: []
 
 # Migration Guide
 
+## Operation catalog 0.20.0: Canonical hashing and type parsing
+
+**No action.** All canonical JSON bytes, RFC 8785 encodings, SHA-256
+fingerprints, and public lookup results remain identical for valid inputs.
+Both canonical JSON writers and `parse_graphql_type` now run iteratively on
+heap stacks without narrowing accepted nesting depth. `parse_graphql_type` now
+rejects malformed repeated non-null markers (such as `String!!`), which the
+GraphQL type grammar already forbids.
+
 ## 0.263.0: Rust 1.99 Clippy compatibility
 
 **No action.** Upgrade ORM and macros together. Read snapshot errors retain
