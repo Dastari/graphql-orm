@@ -156,6 +156,21 @@ fn wait_arguments(loaded_reference: &str) -> Value {
     })
 }
 
+#[derive(Default)]
+struct ChangedOutcomeAudit(std::sync::Mutex<Vec<AiEgressManifest>>);
+
+#[async_trait]
+impl AiEgressDecisionAudit for ChangedOutcomeAudit {
+    async fn record(
+        &self,
+        manifest: &AiEgressManifest,
+        _decision: &crate::AiEgressDecision,
+    ) -> Result<(), AiError> {
+        self.0.lock().unwrap().push(manifest.clone());
+        Ok(())
+    }
+}
+
 mod filtered_changed {
     use graphql_orm::prelude::*;
 
@@ -170,11 +185,12 @@ mod filtered_changed {
     )]
     pub struct BrokerChangedRecord {
         #[primary_key]
-        #[graphql_orm(auto_generated = false)]
+        #[graphql_orm(auto_generated = false, classification = "internal")]
         #[sortable]
         pub id: String,
         #[filterable(type = "string")]
         #[subscription_filterable]
+        #[graphql_orm(classification = "confidential")]
         pub status: String,
     }
 
@@ -183,6 +199,15 @@ mod filtered_changed {
 
 #[tokio::test]
 async fn brokered_changed_projects_annotated_where_and_direct_graphql_still_filters() {
+    check_brokered_changed_where(false).await;
+}
+
+#[tokio::test]
+async fn confidential_changed_predicate_is_hidden_and_refused_at_internal_ceiling() {
+    check_brokered_changed_where(true).await;
+}
+
+async fn check_brokered_changed_where(internal_only: bool) {
     use filtered_changed::*;
     use futures::{StreamExt, future::poll_fn};
     use graphql_orm::{
@@ -290,7 +315,8 @@ async fn brokered_changed_projects_annotated_where_and_direct_graphql_still_filt
     let filter = json!({(status): {(inclusion): ["ready", "open"]}});
 
     for (finished_sdl, annotated) in [(&legacy_sdl, false), (&sdl, true)] {
-        let catalog = crate::AiGraphqlSubscriptionCapabilityCatalog::compile(
+        let offered = annotated && !internal_only;
+        let catalog = crate::AiGraphqlSubscriptionCapabilityCatalog::compile_with_options(
             "broker-changed",
             fixture.target_id.clone(),
             finished_sdl,
@@ -301,6 +327,11 @@ async fn brokered_changed_projects_annotated_where_and_direct_graphql_still_filt
                 ),
                 ..Default::default()
             },
+            crate::orm_subscription_capability_options(
+                &target_database,
+                &[BrokerChangedRecord::metadata()],
+                Default::default(),
+            ),
         )
         .expect("Changed capability catalogue");
         let capability = catalog.capabilities().next().expect("Changed capability");
@@ -311,7 +342,12 @@ async fn brokered_changed_projects_annotated_where_and_direct_graphql_still_filt
             true,
         ));
         let lease = fixture.start_lease().await;
-        let delivery = fixture.brokered_delivery(true);
+        let ceiling = if internal_only {
+            DataClassification::Internal
+        } else {
+            DataClassification::Confidential
+        };
+        let delivery = fixture.delivery_for_changed_where(ceiling);
         let run = AiCapabilityRunBinding::from_lease(
             &lease,
             ProviderKind::OpenAi,
@@ -355,13 +391,12 @@ async fn brokered_changed_projects_annotated_where_and_direct_graphql_still_filt
         let signature = description["operations"][0]["signature"]
             .as_str()
             .expect("broker signature");
-        assert_eq!(
-            signature.contains(&format!("{where_arg}?:")),
-            annotated,
-            "{signature}"
-        );
+        let advertises_where = signature.contains(&format!("{where_arg}?:"));
+        if !internal_only {
+            assert_eq!(advertises_where, offered, "{signature}");
+        }
 
-        if annotated {
+        if offered {
             assert!(signature.contains("ChangedWhereInput"));
             let describe_type = |name: &str| {
                 let arguments = json!({
@@ -412,12 +447,13 @@ async fn brokered_changed_projects_annotated_where_and_direct_graphql_still_filt
                 Arc::new(fixture.source.clone()),
             )
             .expect("source registration");
+        let audit = Arc::new(ChangedOutcomeAudit::default());
         let service = OrmAiSubscriptionWaitService::new(
             fixture.run_service.clone(),
             runtime,
             Arc::new(sources),
             Arc::new(TestRules(fixture.rules.clone())),
-            Arc::new(TestEgressAudit),
+            audit.clone(),
             fixture.clock.clone(),
             AiSubscriptionWaitLimits::default(),
         )
@@ -460,7 +496,7 @@ async fn brokered_changed_projects_annotated_where_and_direct_graphql_still_filt
                 test_rule_usage(),
             )
             .await;
-        if annotated {
+        if offered {
             let registered = registered.expect("broker execute registers the filtered wait");
             let call =
                 AiToolCallRecord::find_by_id(&fixture.database, &registered.tool_call_id().0)
@@ -472,6 +508,21 @@ async fn brokered_changed_projects_annotated_where_and_direct_graphql_still_filt
                 AI_CAPABILITY_EXECUTE_TOOL_ID
             );
             assert_eq!(call.tool_fingerprint, capability.fingerprint());
+            fixture.clock.advance_seconds(60);
+            assert!(matches!(
+                service.process_next("changed-timeout").await.unwrap(),
+                AiSubscriptionWaitWorkerOutcome::Queued { .. }
+            ));
+            let manifests = audit.0.lock().unwrap();
+            assert_eq!(manifests.len(), 1);
+            assert_eq!(manifests[0].maximum_classification(), DataClassification::Confidential);
+        } else if annotated {
+            assert_eq!(
+                (advertises_where, matches!(registered, Err(AiError::EgressDenied))),
+                (false, true),
+                "{signature}"
+            );
+            assert!(fixture.source.captured_requests.lock().unwrap().is_empty());
         } else {
             assert!(matches!(registered, Err(AiError::InvalidInput(message))
                 if message == "compact subscription plan does not match the capability schema"));
@@ -479,6 +530,9 @@ async fn brokered_changed_projects_annotated_where_and_direct_graphql_still_filt
         }
     }
 
+    if internal_only {
+        return;
+    }
     let request = fixture
         .source
         .captured_requests
@@ -539,11 +593,30 @@ impl WaitFixture {
         self.delivery_for_model(opted_in, "coordinator-test-model", Vec::new())
     }
 
+    fn delivery_for_changed_where(
+        &self,
+        ceiling: DataClassification,
+    ) -> AiCapabilityDeliveryTurn {
+        self.delivery_for_model_with_ceiling(true, "coordinator-test-model", Vec::new(), ceiling)
+    }
+
     fn delivery_for_model(
         &self,
         opted_in: bool,
         model: &str,
         static_tools: Vec<ModelToolDefinition>,
+    ) -> AiCapabilityDeliveryTurn {
+        self.delivery_for_model_with_ceiling(
+            opted_in, model, static_tools, DataClassification::Internal,
+        )
+    }
+
+    fn delivery_for_model_with_ceiling(
+        &self,
+        opted_in: bool,
+        model: &str,
+        static_tools: Vec<ModelToolDefinition>,
+        ceiling: DataClassification,
     ) -> AiCapabilityDeliveryTurn {
         let index_set =
             AiCapabilityIndexSet::compile([self.broker_index.current()]).expect("index set");
@@ -564,7 +637,7 @@ impl WaitFixture {
         let session = AiCapabilityBrokerSession::new(AiCapabilityDeliveryLimits::default())
             .expect("broker session");
         let session = if opted_in {
-            session.with_brokered_subscriptions()
+            session.with_brokered_subscriptions().with_changed_where_ceiling(ceiling)
         } else {
             session
         };

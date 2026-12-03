@@ -2420,6 +2420,7 @@ pub struct AiCapabilityBrokerSession {
     /// read-only plan holds, never inherits another plan's rules.
     mutation_rules: Option<Arc<crate::AiResolvedRuleSet>>,
     brokered_subscriptions: bool,
+    changed_where_ceiling: DataClassification,
 }
 
 impl AiCapabilityBrokerSession {
@@ -2439,6 +2440,7 @@ impl AiCapabilityBrokerSession {
             brokered_mutations: false,
             mutation_rules: None,
             brokered_subscriptions: false,
+            changed_where_ceiling: DataClassification::Internal,
         })
     }
 
@@ -2651,6 +2653,20 @@ impl AiCapabilityBrokerSession {
     pub fn with_brokered_subscriptions(mut self) -> Self {
         self.brokered_subscriptions = true;
         self
+    }
+
+    /// Sets the maximum classification of a Changed predicate the provider
+    /// may use in this broker turn. Defaults to Internal. Hosts must bind a
+    /// ceiling no higher than the destination's current egress policy.
+    /// Exact result egress authorization still applies to every outcome.
+    #[must_use]
+    pub fn with_changed_where_ceiling(mut self, ceiling: DataClassification) -> Self {
+        self.changed_where_ceiling = ceiling;
+        self
+    }
+
+    pub(crate) fn changed_where_ceiling(&self) -> DataClassification {
+        self.changed_where_ceiling
     }
 
     /// Whether this session lets its fixed broker reach generated

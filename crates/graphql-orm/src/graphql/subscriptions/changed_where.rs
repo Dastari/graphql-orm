@@ -81,7 +81,20 @@ impl ChangedWhereOperands {
     ) -> Result<Matches<Row>> {
         self.compile_with(read, |value| {
             let exact = match value {
-                Value::String(text) => parse_runtime_decimal(definition, &text),
+                Value::String(mut text) => {
+                    if text.len() > crate::graphql::orm::MAX_RUNTIME_DECIMAL_TEXT_BYTES {
+                        return Err(invalid());
+                    }
+                    // Extra trailing zeros do not change the operand. Strip
+                    // them before parsing the fixed-width decimal mantissa.
+                    if let Some((whole, fraction)) = text.split_once('.')
+                        && !fraction.is_empty()
+                    {
+                        let significant = fraction.trim_end_matches('0').len().max(1);
+                        text.truncate(whole.len() + 1 + significant);
+                    }
+                    parse_runtime_decimal(definition, &text)
+                }
                 Value::Number(number) => {
                     // Float tokens may already have rounded during GraphQL/JSON
                     // parsing, even when the resulting number looks integral.
@@ -209,4 +222,45 @@ fn is_operand(value: &Value) -> bool {
         value,
         Value::Boolean(_) | Value::Number(_) | Value::String(_)
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rust_decimal::Decimal;
+
+    #[test]
+    fn decimal_predicates_accept_lossless_padding_within_the_wire_limit() {
+        for (definition, endpoint, overflow) in [
+            (
+                DecimalDef::new(18, 2).unwrap(),
+                "9999999999999999.99",
+                "10000000000000000.00",
+            ),
+            (
+                DecimalDef::mssql_money(),
+                "922337203685477.5807",
+                "922337203685477.5808",
+            ),
+            (
+                DecimalDef::mssql_money(),
+                "-922337203685477.5808",
+                "-922337203685477.5809",
+            ),
+        ] {
+            let compile = |text: String| {
+                ChangedWhereOperands {
+                    eq: Some(Value::String(text)),
+                    inclusion: None,
+                }
+                .compile_decimal(Option::<Decimal>::as_ref, definition)
+            };
+            let row = Some(endpoint.parse::<Decimal>().unwrap());
+            let padded = format!("{endpoint}{}", "0".repeat(64 - endpoint.len()));
+            assert!(compile(endpoint.to_owned()).unwrap()(&row));
+            assert!(compile(padded.clone()).unwrap()(&row), "{endpoint}");
+            assert!(compile(format!("{padded}0")).is_err());
+            assert!(compile(overflow.to_owned()).is_err());
+        }
+    }
 }

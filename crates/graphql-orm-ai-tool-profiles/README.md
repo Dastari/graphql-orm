@@ -360,7 +360,10 @@ or resume an agent.
 
 Generated Changed roots can project a typed `where` argument from the owning
 subgraph's finished SDL. Both plan formats expose opted-in, exportable
-predicates on public roots and omit field-policy-guarded operands. To offer
+predicates on public roots only for entities with unconditional Changed read
+access attested by the host. The compiler omits declared field-policy-guarded
+operands and includes the classification of each supplied predicate in the
+compiled disclosure schema. To offer
 `in`, set `changed_where_target_maximum_items` from the target database
 configuration. The compiler applies the smallest of the target limit, the
 directive's ceiling, the compiler's list ceiling, and the broker's

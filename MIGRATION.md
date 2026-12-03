@@ -19,7 +19,10 @@ Generated subgraphs now emit `@changedWhere`, changing their SDL bytes and
 schema fingerprints. Re-export the finished subgraph SDL and regenerate the
 capability catalogue, index, and pinned descriptors. Update target schema
 pins and fingerprint-based rule or approval references together, then
-rediscover and describe the capabilities in active broker sessions.
+rediscover and describe the capabilities in active broker sessions. For
+brokered filters, compile the subscription catalogue with trusted target
+authorization metadata and bind the current provider's predicate ceiling
+as described in the [AI migration guide](crates/graphql-orm-ai/MIGRATION.md#refresh-subscriptions-with-changed-filters-1004).
 
 Drain or cancel affected durable waits before upgrading. A wait whose stored
 schema binding no longer matches can return `Conflict`. A removed or
@@ -254,7 +257,8 @@ This completes the #551 broker scope. See the
 [AI migration guide](crates/graphql-orm-ai/MIGRATION.md#generated-subscriptions-through-the-capability-broker-551).
 No schema or data migration is needed.
 
-Use the opt-in scalar Changed `where` filter through direct GraphQL subscriptions. Brokered waits omit it from their contracts and refuse plans that supply it.
+This batch also adds [typed Changed filters for eligible brokered waits](#refresh-changed-subscription-schema-pins-1004).
+Direct GraphQL clients can continue using the opt-in scalar Changed `where` filter.
 
 ## 0.261.0: Public API documentation
 

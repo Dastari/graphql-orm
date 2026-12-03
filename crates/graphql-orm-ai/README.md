@@ -633,9 +633,10 @@ against its original attempt, including when a later worker takes over.
 See [durable bounded subscription waits](docs/durable-subscription-waits.md).
 
 Eligible generated Changed subscriptions can carry a typed `where` argument
-for opted-in scalar fields. The compiler checks the field, operator and
-operand before producing a request. The resolver checks field access before
-matching events. See
+for opted-in scalar fields. The broker offers only unguarded predicates within
+the provider's ceiling. The compiler checks each operand, and the resolver
+checks field access before matching events. Wait outcomes carry the highest
+classification of the selected and predicate fields. See
 [typed Changed filters](MIGRATION.md#refresh-subscriptions-with-changed-filters-1004).
 
 ## Actionable application refusals

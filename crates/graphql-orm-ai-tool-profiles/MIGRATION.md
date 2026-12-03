@@ -17,7 +17,11 @@ supersedes: []
 **Action needed** for catalogues compiled from subgraphs with opted-in
 Changed predicates. Regenerate the catalogue and pins as described in the
 [workspace migration](../../MIGRATION.md#refresh-changed-subscription-schema-pins-1004).
-Set `changed_where_target_maximum_items` to the target's effective
+Use `with_unguarded_changed_entities` to attest which entities have
+unconditional Changed read access on the target. Raw SDL is insufficient
+to establish that access. The compiler still excludes declared guarded
+fields and roots and classifies the wait using selected and predicate
+fields. Set `changed_where_target_maximum_items` to the target's effective
 database limit to offer `in`. Update explicit
 `AiGraphqlSubscriptionCapabilityLimits` literals to include this field
 or use `..Default::default()`. No data migration is needed.
@@ -84,7 +88,8 @@ can rely on the compiler's `@transientInput` refusal. A deserialized index
 offers no subscription through the broker. The new subscription signature
 and observation accessors are additive and preserve fingerprints and schemas.
 
-For Changed roots with an opt-in scalar `where` filter, broker contracts omit the argument and plans that supply it are refused. Rebuild affected capability indexes. No data migration is needed.
+For opted-in Changed roots, see the [typed predicate projection in this batch](#0450-changed-predicate-projection).
+Rebuild affected capability indexes. No data migration is needed.
 
 ## 0.35.0 brokered mutation indexes
 

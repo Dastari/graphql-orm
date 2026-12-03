@@ -15,11 +15,22 @@ supersedes: []
 ### Refresh subscriptions with Changed filters (#1004)
 
 **Action needed.** See the [workspace migration](../../MIGRATION.md#refresh-changed-subscription-schema-pins-1004)
-for fingerprint pins and existing durable waits. For inclusion filters,
-supply `changed_where_target_maximum_items` in the subscription capability
-limits from the target's effective database configuration. Recompile after
-a configuration change that alters the projected bound. No database schema
-or data migration is needed.
+for fingerprint pins and existing durable waits. To offer predicates, compile
+the subscription catalogue with `compile_with_options` and
+`orm_subscription_capability_options`, using the exact target database and
+its generated entity metadata. Registered entity, row, or field callbacks
+and declared entity read policies prevent predicate projection. Recompile
+after changes to target authorization.
+
+For inclusion filters, supply `changed_where_target_maximum_items` from
+the target's effective database configuration. The fixed broker defaults
+to an Internal predicate ceiling. Set `with_changed_where_ceiling` on the
+broker turn if the destination's current egress policy requires a different
+ceiling. Wait results, including timeout and event limits, carry at least
+the highest classification of the selected and predicate fields. Drain
+queued pre-upgrade outcomes whose old classifications are below their
+current plan's disclosure floor. No database schema or data migration is
+needed.
 
 ### Pin a reviewed AI query resolver export (#934)
 
@@ -94,7 +105,8 @@ grouping list before closed-plan validation. No data migration is needed.
 **Action needed** for fixed-broker hosts, and for hosts whose rules list
 subscription fingerprints. This completes the #551 broker scope.
 
-Brokered Changed roots omit the opt-in scalar `where` filter. Use it through direct GraphQL subscriptions. No data migration is needed.
+This batch also adds [typed Changed filters for eligible brokered waits](#refresh-subscriptions-with-changed-filters-1004).
+Direct GraphQL clients can continue using the opt-in scalar Changed `where` filter.
 
 1. **Rebind (same release as broker version 3).** The discover definition's
    `kind` enum adds `generated_subscription`, and the discover and execute

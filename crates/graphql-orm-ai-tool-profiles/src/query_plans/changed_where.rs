@@ -193,8 +193,8 @@ impl Operand {
                 json!({"type": "integer", "minimum": minimum, "maximum": maximum})
             }
             Self::Signed64 => {
-                let positive = signed64_edge_pattern(&i64::MAX.to_string());
-                let negative = signed64_edge_pattern(&i64::MIN.unsigned_abs().to_string());
+                let positive = fixed_digits_at_most(&i64::MAX.to_string(), b'1');
+                let negative = fixed_digits_at_most(&i64::MIN.unsigned_abs().to_string(), b'1');
                 json!({"anyOf": [
                     integer(i64::MIN, i64::MAX as u64).schema(limits),
                     {
@@ -205,7 +205,7 @@ impl Operand {
                 ]})
             }
             Self::Decimal { precision, scale } => decimal_schema(precision - scale, scale, limits),
-            Self::Money => decimal_schema(15, 4, limits),
+            Self::Money => money_schema(limits),
         }
     }
 
@@ -226,18 +226,18 @@ impl Operand {
             Self::Decimal { precision, scale } => exact_decimal(value, scale)
                 .is_some_and(|scaled| scaled.unsigned_abs() < 10_u128.pow(u32::from(precision))),
             Self::Money => {
-                exact_decimal(value, 4).is_some_and(|scaled| i64::try_from(scaled).is_ok())
+                exact_decimal(value, MONEY_SCALE).is_some_and(|scaled| i64::try_from(scaled).is_ok())
             }
         }
     }
 }
 
-// Every shorter magnitude fits. For a 19-digit magnitude, enumerate the
-// positions where its first differing digit can be smaller than the bound.
-fn signed64_edge_pattern(maximum: &str) -> String {
+// For a fixed width, enumerate where the first differing digit is smaller
+// than the bound. Integer parts forbid leading zeros; fractions allow them.
+fn fixed_digits_at_most(maximum: &str, first_minimum: u8) -> String {
     let mut alternatives = Vec::new();
     for (position, digit) in maximum.bytes().enumerate() {
-        let minimum = if position == 0 { b'1' } else { b'0' };
+        let minimum = if position == 0 { first_minimum } else { b'0' };
         if digit > minimum {
             alternatives.push(format!(
                 "{}[{}-{}][0-9]{{{}}}",
@@ -270,19 +270,57 @@ fn decimal_schema(integer_digits: u8, scale: u8, limits: AiGraphqlQueryCapabilit
     } else {
         format!("(?:0|[1-9][0-9]{{0,{}}})", integer_digits - 1)
     };
-    let fraction = if scale == 0 {
+    let fraction = decimal_fraction_pattern(scale);
+    decimal_wire_schema(maximum, format!("^-?{integer_part}{fraction}$"), limits)
+}
+
+fn decimal_fraction_pattern(scale: u8) -> String {
+    if scale == 0 {
         r"(?:\.0+)?".to_owned()
     } else {
-        format!(r"(?:\.(?:[0-9]{{1,{scale}}}0*|0+))?")
-    };
+        format!(r"(?:\.[0-9]{{1,{scale}}}0*)?")
+    }
+}
+
+fn decimal_wire_schema(
+    maximum: i64,
+    pattern: String,
+    limits: AiGraphqlQueryCapabilityLimits,
+) -> Value {
     json!({"anyOf": [
         super::bounded_integer_schema(-maximum, maximum),
         {
             "type": "string",
             "maxLength": limits.maximum_string_bytes.min(64),
-            "pattern": format!("^-?{integer_part}{fraction}$"),
+            "pattern": pattern,
         }
     ]})
+}
+
+const MONEY_SCALE: u8 = 4;
+const MONEY_FACTOR: u64 = 10_u64.pow(MONEY_SCALE as u32);
+
+fn money_schema(limits: AiGraphqlQueryCapabilityLimits) -> Value {
+    let maximum = i64::MAX.unsigned_abs() / MONEY_FACTOR;
+    // Both signed endpoints share a whole part but differ by one unit at
+    // scale 4. All smaller whole parts accept the full fractional grammar.
+    let smaller = fixed_digits_at_most(&(maximum - 1).to_string(), b'1');
+    let any_fraction = decimal_fraction_pattern(MONEY_SCALE);
+    let edge = |scaled: i64| {
+        let fraction = format!("{:04}", scaled.unsigned_abs() % MONEY_FACTOR);
+        let mut widths = (1..fraction.len())
+            .map(|width| fixed_digits_at_most(&fraction[..width], b'0'))
+            .collect::<Vec<_>>();
+        widths.push(format!("{}0*", fixed_digits_at_most(&fraction, b'0')));
+        format!(r"{maximum}(?:\.(?:{}))?", widths.join("|"))
+    };
+    let positive = edge(i64::MAX);
+    let negative = edge(i64::MIN);
+    decimal_wire_schema(
+        maximum as i64,
+        format!("^(?:-?(?:0|[1-9][0-9]{{0,13}}|{smaller}){any_fraction}|{positive}|-{negative})$"),
+        limits,
+    )
 }
 
 fn exact_decimal(value: &Value, scale: u8) -> Option<i128> {
@@ -293,14 +331,14 @@ fn exact_decimal(value: &Value, scale: u8) -> Option<i128> {
     let unsigned = text.strip_prefix('-').unwrap_or(text);
     let (whole, fraction) = unsigned.split_once('.').unwrap_or((unsigned, ""));
     let significant = fraction.trim_end_matches('0');
-    if significant.len() > usize::from(scale)
-        || fraction.len() > 28
-        || format!("{whole}{fraction}").parse::<u128>().ok()? >= (1_u128 << 96)
-    {
+    if significant.len() > usize::from(scale) {
         return None;
     }
-    let fraction = significant.parse::<i128>().unwrap_or(0)
-        * 10_i128.pow(u32::from(scale) - significant.len() as u32);
+    let fraction = if significant.is_empty() {
+        0
+    } else {
+        significant.parse::<i128>().ok()? * 10_i128.pow(u32::from(scale) - significant.len() as u32)
+    };
     let scaled = whole.parse::<i128>().ok()? * factor + fraction;
     Some(if text.starts_with('-') {
         -scaled
@@ -328,6 +366,11 @@ mod tests {
             ("Signed64", json!(i64::MAX), json!("-0")),
             ("Decimal:4:2", json!("12.3400"), json!("12.341")),
             ("Decimal:4:2", json!(99), json!(100)),
+            (
+                "Decimal:18:2",
+                json!(format!("9999999999999999.99{}", "0".repeat(45))),
+                json!("10000000000000000.00"),
+            ),
             ("Decimal:2:0", json!("4.0"), json!("4.")),
             ("Decimal:2:2", json!("0.34"), json!("1.00")),
             (
@@ -376,5 +419,28 @@ fn signed64_schema_rejects_quoted_overflow() {
         let value = json!(text);
         assert_eq!(Operand::Signed64.accepts_exact(&value), expected, "{text}");
         assert_eq!(validator.is_valid(&value), expected, "{text}");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn money_schema_and_compiler_share_signed_scaled_bounds() {
+    let validator = jsonschema::validator_for(
+        &Operand::Money.schema(AiGraphqlQueryCapabilityLimits::default()),
+    )
+    .unwrap();
+    for (value, expected) in [
+        (json!("922337203685477.5807"), true),
+        (json!("-922337203685477.5808"), true),
+        (json!("922337203685477.580700"), true),
+        (json!("922337203685477.5808"), false),
+        (json!("-922337203685477.5809"), false),
+        (json!("999999999999999.0000"), false),
+        (json!(922337203685477_i64), true),
+        (json!(922337203685478_i64), false),
+        (json!(-922337203685478_i64), false),
+    ] {
+        assert_eq!(Operand::Money.accepts_exact(&value), expected, "{value}");
+        assert_eq!(validator.is_valid(&value), expected, "{value}");
     }
 }

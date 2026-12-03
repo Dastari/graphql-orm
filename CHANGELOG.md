@@ -18,6 +18,8 @@ for historical context.
 
 - **Breaking (#1004).** ORM/macros 0.261.0 emit `@changedWhere` on generated
   Changed roots with opted-in scalar predicates, changing schema fingerprints.
+  Decimal Changed operands accept redundant fractional zeros within the
+  input byte bound, including at the SQL Server MONEY endpoints.
   Operation catalogue 0.21.0 documents export from the owning subgraph.
   [Migration](MIGRATION.md#refresh-changed-subscription-schema-pins-1004)
 
