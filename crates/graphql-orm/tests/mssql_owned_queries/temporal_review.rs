@@ -841,6 +841,7 @@ struct CompositeRecord {
     #[primary_key]
     #[graphql_orm(auto_generated = false, mssql_type = "DATETIME")]
     stamp: String,
+    #[filterable]
     label: String,
 }
 
@@ -940,6 +941,119 @@ async fn composite_repository_after_hook_ids_use_the_stored_temporal_key()
     let after = ids.0.lock().unwrap().clone();
     assert_eq!(after.len(), 5);
     assert!(after.iter().all(|id| id == &after[2]), "{after:?}");
+    server.cleanup()?;
+    Ok(())
+}
+
+#[derive(Clone, Default)]
+struct CompositePhaseIds(Arc<std::sync::Mutex<Vec<(bool, ChangeAction, String)>>>);
+impl MutationHook<MssqlBackend> for CompositePhaseIds {
+    fn on_mutation<'a>(
+        &'a self,
+        _request: Option<&'a async_graphql::Context<'_>>,
+        _ctx: &'a mut MutationContext<'_, MssqlBackend>,
+        event: &'a MutationEvent,
+    ) -> BoxFuture<'a, async_graphql::Result<()>> {
+        Box::pin(async move {
+            self.0.lock().unwrap().push((
+                event.phase == MutationPhase::Before,
+                event.action,
+                event.id.clone(),
+            ));
+            Ok(())
+        })
+    }
+}
+
+#[tokio::test]
+#[ignore = "starts disposable SQL Server"]
+async fn composite_repository_before_and_after_hook_ids_match_stored_temporal_key()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut server = OwnedSqlServer::start().await?;
+    execute_batch(
+        &server.connection_string,
+        "CREATE TABLE CompositeRecords (
+            group_id nvarchar(64) NOT NULL, stamp datetime NOT NULL,
+            label nvarchar(64) NOT NULL, PRIMARY KEY (group_id, stamp)
+        );",
+    )
+    .await?;
+    let pool = open_pool(&server).await?;
+    let mut database = Database::<MssqlBackend>::builder(pool)
+        .schema_policy(SchemaPolicy::ExternalWritable)
+        .build();
+    database.set_entity_policy(AllowComposite);
+    let events = CompositePhaseIds::default();
+    database.set_mutation_hook(events.clone());
+
+    let supplied = CompositeRecordKey {
+        group_id: "group".into(),
+        stamp: "2026-04-09T00:00:00.002".into(),
+    };
+    let created = CompositeRecord::insert(
+        &database,
+        CreateCompositeRecordInput {
+            group_id: supplied.group_id.clone(),
+            stamp: supplied.stamp.clone(),
+            label: "created".into(),
+        },
+    )
+    .await?;
+    assert_eq!(created.stamp, "2026-04-09T00:00:00.003Z");
+
+    let updated = CompositeRecord::update_by_key(
+        &database,
+        &supplied,
+        UpdateCompositeRecordInput {
+            label: Some("updated".into()),
+        },
+    )
+    .await?;
+    assert!(updated.is_some());
+
+    let predicate = CompositeRecord::update_if(
+        &database,
+        &supplied,
+        CompositeRecordWhereInput {
+            label: Some(StringFilter {
+                eq: Some("updated".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        UpdateCompositeRecordInput {
+            label: Some("predicate".into()),
+        },
+    )
+    .await?;
+    assert!(matches!(predicate, PredicateUpdateOutcome::Updated(_)));
+
+    assert!(CompositeRecord::delete_by_key(&database, &supplied).await?);
+
+    let recorded = events.0.lock().unwrap().clone();
+    // Insert (Before, After), update_by_key (Before, After),
+    // update_if (Before, After), delete_by_key (Before, After).
+    assert_eq!(recorded.len(), 8, "{recorded:?}");
+    let stored_id = &recorded[1].2;
+    assert!(!recorded[1].0, "expected After event at index 1");
+    for (label, before, after) in [
+        ("update_by_key", &recorded[2], &recorded[3]),
+        ("update_if", &recorded[4], &recorded[5]),
+        ("delete_by_key", &recorded[6], &recorded[7]),
+    ] {
+        assert!(before.0, "{label} expected Before: {recorded:?}");
+        assert!(!after.0, "{label} expected After: {recorded:?}");
+        assert_eq!(
+            &before.2, &after.2,
+            "{label} Before/After IDs diverged: before={} after={}",
+            before.2, after.2
+        );
+        assert_eq!(
+            &before.2, stored_id,
+            "{label} Before ID did not match stored key: before={} stored={stored_id}",
+            before.2
+        );
+    }
     server.cleanup()?;
     Ok(())
 }

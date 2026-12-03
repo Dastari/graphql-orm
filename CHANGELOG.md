@@ -25,7 +25,8 @@ for historical context.
   declared timestamp clock. Generated mutations report out-of-range temporal
   inputs before mutation hooks run. Nested creates derive and preserve the
   stored parent key before opening the transaction and refuse the write when
-  the child column would change it.
+  the child column would change it. Composite repository mutation hooks
+  report the stored key in both Before and After events.
   [Migration](MIGRATION.md#declare-sql-server-temporal-storage-521)
 
 ## Unreleased - ORM/macros 0.260.0 (breaking release)

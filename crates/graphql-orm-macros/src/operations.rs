@@ -7455,16 +7455,20 @@ fn generate_graphql_operations_unfiltered(
     };
 
     let composite_mutation_surface = if composite_repository_mutations {
-        let after_event_id = |input_key| {
+        // SQL Server can store a temporal key in a different spelling from the
+        // caller's (for example after DATETIME tick rounding), so its hook IDs
+        // come from the stored row the hook is about.
+        let event_id = |row, input_key| {
             let key = if mssql_composite_writes {
-                quote! { &Self::__gom_entity_key(&entity) }
+                quote! { &Self::__gom_entity_key(&#row) }
             } else {
                 input_key
             };
             quote! { Self::__gom_event_id(#key) }
         };
-        let inserted_event_id = after_event_id(quote! { &key });
-        let targeted_event_id = after_event_id(quote! { key });
+        let inserted_event_id = event_id(quote! { entity }, quote! { &key });
+        let targeted_event_id = event_id(quote! { entity }, quote! { key });
+        let current_event_id = event_id(quote! { current_entity }, quote! { key });
         let key_from_entity = primary_key_fields
             .iter()
             .map(|key| {
@@ -7849,7 +7853,7 @@ fn generate_graphql_operations_unfiltered(
                         action: ::graphql_orm::graphql::orm::ChangeAction::Updated,
                         entity_name: #entity_name_lit, table_name: #table_name,
                         metadata: <Self as ::graphql_orm::graphql::orm::Entity>::metadata(),
-                        id: Self::__gom_event_id(key), changes: changes.clone(),
+                        id: #current_event_id, changes: changes.clone(),
                         before_state: ::std::option::Option::Some(before_state.clone()), after_state: ::std::option::Option::None,
                     }).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
                     let key_start = values.len() + 1;
@@ -7910,7 +7914,7 @@ fn generate_graphql_operations_unfiltered(
                         action: ::graphql_orm::graphql::orm::ChangeAction::Deleted,
                         entity_name: #entity_name_lit, table_name: #table_name,
                         metadata: <Self as ::graphql_orm::graphql::orm::Entity>::metadata(),
-                        id: Self::__gom_event_id(key), changes: ::std::vec::Vec::new(),
+                        id: #targeted_event_id, changes: ::std::vec::Vec::new(),
                         before_state: ::std::option::Option::Some(before_state.clone()), after_state: ::std::option::Option::None,
                     }).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
                     let dialect = <#backend_marker as OrmBackend>::DIALECT;
@@ -8128,7 +8132,7 @@ fn generate_graphql_operations_unfiltered(
                         action: ::graphql_orm::graphql::orm::ChangeAction::Updated,
                         entity_name: #entity_name_lit, table_name: #table_name,
                         metadata: <Self as ::graphql_orm::graphql::orm::Entity>::metadata(),
-                        id: Self::__gom_event_id(key), changes: changes.clone(),
+                        id: #current_event_id, changes: changes.clone(),
                         before_state: ::std::option::Option::Some(before_state.clone()), after_state: ::std::option::Option::None,
                     }).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
                     let key_start = values.len() + 1;
