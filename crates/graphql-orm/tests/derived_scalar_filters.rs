@@ -704,7 +704,7 @@ async fn derived_scalar_filter_order_keyset_clock_and_policy_contract()
         .execute(
             Request::new(
                 r#"query {
-                    deliveryWindowsKeyset(page: { first: 2, includeTotalCount: true }) {
+                    deliveryWindowsKeyset(page: { limit: 2, includeTotalCount: true }) {
                         edges { cursor node { id state } }
                         pageInfo { hasNextPage endCursor totalCount }
                     }
@@ -725,7 +725,7 @@ async fn derived_scalar_filter_order_keyset_clock_and_policy_contract()
         .execute(
             Request::new(format!(
                 r#"query {{
-                    deliveryWindowsKeyset(page: {{ after: "{dp1_end}", first: 2 }}) {{
+                    deliveryWindowsKeyset(page: {{ after: "{dp1_end}", limit: 2 }}) {{
                         edges {{ cursor node {{ id state }} }}
                         pageInfo {{ startCursor hasPreviousPage hasNextPage }}
                     }}
@@ -745,27 +745,24 @@ async fn derived_scalar_filter_order_keyset_clock_and_policy_contract()
         .as_str()
         .unwrap()
         .to_owned();
-    let back_page = schema
-        .execute(
-            Request::new(format!(
-                r#"query {{
-                    deliveryWindowsKeyset(page: {{ before: "{dp2_start}", last: 2 }}) {{
-                        edges {{ node {{ id state }} }}
-                        pageInfo {{ hasNextPage hasPreviousPage }}
-                    }}
-                }}"#
-            ))
-            .data(t1)
-            .data(Tenant("tenant-a".into())),
+    let back_page = EntityQuery::<DeliveryWindow, DefaultBackend>::new()
+        .with_policy_clock(t1)
+        .fetch_authorized_keyset_connection(
+            &fixture.db,
+            None,
+            None,
+            KeysetConnectionInput {
+                before: Some(dp2_start),
+                last: Some(2),
+                ..Default::default()
+            },
         )
-        .await;
-    assert!(back_page.errors.is_empty(), "{:?}", back_page.errors);
-    let bp = back_page.data.into_json()?;
-    let bp_ids: Vec<&str> = bp["deliveryWindowsKeyset"]["edges"]
-        .as_array()
-        .unwrap()
+        .await
+        .unwrap();
+    let bp_ids: Vec<&str> = back_page
+        .edges
         .iter()
-        .map(|e| e["node"]["id"].as_str().unwrap())
+        .map(|edge| edge.node.id.as_str())
         .collect();
     assert_eq!(bp_ids, vec!["w-cancelled", "w-expired"]);
 
@@ -778,7 +775,7 @@ async fn derived_scalar_filter_order_keyset_clock_and_policy_contract()
                     deliveryWindowsKeyset(
                         where: { state: { inList: [EXPIRED, OPEN] } }
                         orderBy: [{ id: ASC }]
-                        page: { first: 1, includeTotalCount: true }
+                        page: { limit: 1, includeTotalCount: true }
                     ) {
                         edges { node { id state } }
                         pageInfo { endCursor totalCount }
@@ -807,7 +804,7 @@ async fn derived_scalar_filter_order_keyset_clock_and_policy_contract()
                     deliveryWindowsKeyset(
                         where: {{ state: {{ inList: [EXPIRED, OPEN] }} }}
                         orderBy: [{{ id: ASC }}]
-                        page: {{ after: "{fp1_cursor}", first: 1 }}
+                        page: {{ after: "{fp1_cursor}", limit: 1 }}
                     ) {{
                         edges {{ node {{ id }} }}
                     }}
