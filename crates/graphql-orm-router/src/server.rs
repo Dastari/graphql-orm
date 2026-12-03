@@ -2117,6 +2117,77 @@ mod tests {
     }
 
     #[test]
+    fn introspection_detection_follows_parsed_fragment_spread_chains_iteratively() {
+        use hive_router::graphql_tools::parser::parse_query_with_token_limit;
+
+        // The parser caps bracket nesting, but a flat chain of named fragments
+        // (each one level deep) is bounded only by the parser token budget.
+        // Each link `fragment F1 on Query { ...F2 }` is eight tokens.
+        fn spread_chain(links: usize, leaf: &str) -> String {
+            let mut text = String::from("query Q { ...F0 }\n");
+            for index in 0..links {
+                text.push_str(&format!(
+                    "fragment F{index} on Query {{ ...F{} }}\n",
+                    index + 1
+                ));
+            }
+            text.push_str(&format!("fragment F{links} on Query {{ {leaf} }}\n"));
+            text
+        }
+        let parse = |text: &str, token_limit: usize| {
+            parse_query_with_token_limit::<String>(text, token_limit)
+                .unwrap()
+                .into_static()
+        };
+
+        // The longest chain the largest configurable `max_parser_tokens`
+        // budget admits.
+        let maximum_tokens = 1_000_000;
+        RouterConfig::new("127.0.0.1:4000".parse().unwrap())
+            .allow_plaintext_http(true)
+            .allow_anonymous_development(true)
+            .with_subgraph(StaticSubgraph::new(
+                "status",
+                "http://status.test/graphql",
+                "http://status.test/sdl",
+            ))
+            .with_request_limits(crate::RequestLimits::new().with_max_parser_tokens(maximum_tokens))
+            .validate()
+            .unwrap();
+        let budget_links = (maximum_tokens - 32) / 8;
+        let document = parse(
+            &spread_chain(budget_links, "__schema { queryType { name } }"),
+            maximum_tokens,
+        );
+        assert!(may_select_introspection(&document, None));
+
+        // A longer chain, parsed with a raised token limit.
+        let document = parse(
+            &spread_chain(200_000, "__schema { queryType { name } }"),
+            2_000_000,
+        );
+        assert!(may_select_introspection(&document, None));
+        let document = parse(&spread_chain(200_000, "__typename"), 2_000_000);
+        assert!(!may_select_introspection(&document, None));
+
+        // A fragment reached through two paths is still detected.
+        let diamond = parse(
+            "query Q { ...A ...B } fragment A on Query { ...C } fragment B on Query { ...C } \
+             fragment C on Query { ... on Query { __type(name: \"Q\") { name } } }",
+            10_000,
+        );
+        assert!(may_select_introspection(&diamond, None));
+
+        // `@skip` is not evaluated, so a skipped introspection selection
+        // still counts.
+        let skipped = parse(
+            "query Q { a: __typename ... @skip(if: true) { s: __schema { queryType { name } } } }",
+            10_000,
+        );
+        assert!(may_select_introspection(&skipped, None));
+    }
+
+    #[test]
     fn private_hive_telemetry_translation_enables_only_explicit_export() {
         let config = RouterConfig::new("127.0.0.1:4000".parse().unwrap())
             .allow_plaintext_http(true)
