@@ -528,3 +528,176 @@ fn generated_subscription_capabilities_refuse_ai_control_plane_roots() {
         assert_eq!(catalog.subscription_capabilities().count(), 0);
     }
 }
+
+#[tokio::test]
+async fn direct_broker_host_with_active_targets_rejects_stale_index() {
+    use std::sync::Arc;
+
+    use agql_auth::{
+        AccessTokenMetadata, AuthPrincipal, AuthUser, CurrentPrincipalResolver, PrincipalReference,
+        ResolvedPrincipal, SessionContext, SystemClock,
+    };
+    use async_trait::async_trait;
+    use time::{Duration, OffsetDateTime};
+    use uuid::Uuid;
+
+    struct StaticResolver(AuthPrincipal);
+
+    #[async_trait]
+    impl CurrentPrincipalResolver for StaticResolver {
+        async fn resolve(
+            &self,
+            reference: &PrincipalReference,
+        ) -> agql_auth::AuthResult<ResolvedPrincipal> {
+            ResolvedPrincipal::new(reference.clone(), self.0.clone(), OffsetDateTime::now_utc())
+        }
+    }
+
+    struct StaticIndex(Arc<AiCapabilityIndex>);
+
+    impl AiCurrentCapabilityIndex for StaticIndex {
+        fn current_index(
+            &self,
+            _run: &AiCapabilityRunBinding,
+        ) -> Result<Arc<AiCapabilityIndex>, AiError> {
+            Ok(Arc::clone(&self.0))
+        }
+    }
+
+    struct AllowAll;
+
+    #[async_trait]
+    impl AiCapabilityAuthorityPolicy for AllowAll {
+        async fn authorize(
+            &self,
+            _principal: &ResolvedPrincipal,
+            _owning_index: &AiCapabilityIndex,
+            _entry: &AiCapabilityIndexEntry,
+            _run: &AiCapabilityRunBinding,
+        ) -> Result<AiCapabilityAuthorityDecision, AiError> {
+            Ok(AiCapabilityAuthorityDecision {
+                allowed: true,
+                policy_fingerprint: "direct-host-policy-v1".to_owned(),
+            })
+        }
+    }
+
+    let old_sdl = "schema { query: Query } type Query { GeneratedRecord(recordId: ID!): Record! } type Record { recordId: ID!, subject: String! }";
+    let active_sdl = "schema { query: Query } type Query { GeneratedRecord(recordId: ID!): Record! } type Record { recordId: ID!, subject: String!, version: Int! }";
+    let semantics = GraphqlSemanticCatalog::compose_with_custom(
+        [record_entity()],
+        &GraphqlOperationCatalog::compose(std::iter::empty()),
+        [record_operation(
+            GraphqlOperationKind::Query,
+            "GeneratedRecord",
+        )],
+    )
+    .expect("semantics should compose");
+    let old_queries = AiGraphqlQueryCapabilityCatalog::compile(
+        "generated-read",
+        target(),
+        old_sdl,
+        &semantics,
+        AiGraphqlQueryCapabilityLimits::default(),
+    )
+    .expect("old query catalog should compile");
+    let old_index = Arc::new(
+        AiCapabilityIndex::compile(
+            target(),
+            old_queries.finished_schema_fingerprint(),
+            &semantics,
+            Some(&old_queries),
+            None,
+            None,
+            [],
+            "target-policy-v1",
+            AiCapabilityIndexLimits::default(),
+        )
+        .expect("old index should compile"),
+    );
+
+    let registry_for = |sdl: &str| {
+        let mut targets = GraphqlExecutionTargetRegistry::new();
+        targets
+            .register(GraphqlExecutionTarget {
+                id: target(),
+                class: GraphqlExecutionTargetClass::Local,
+                audience: None,
+                resource_type: None,
+                resource_id: None,
+                schema_fingerprint: finished_schema_fingerprint(sdl),
+            })
+            .expect("target should register");
+        Arc::new(targets)
+    };
+    let active_targets = registry_for(active_sdl);
+    let old_targets = registry_for(old_sdl);
+    assert!(active_targets.matches_schema(&target(), &finished_schema_fingerprint(active_sdl)));
+    assert!(!active_targets.matches_schema(&target(), old_index.schema_fingerprint()));
+
+    let mut catalog = AiToolCatalog::new();
+    catalog
+        .register_query_capability_catalog(&old_queries)
+        .expect("catalog should register");
+
+    let principal = AuthPrincipal::User(AuthUser {
+        user_id: "direct-broker-user".to_owned(),
+        session_id: Uuid::from_u128(912),
+        roles: Vec::new(),
+        scopes: Vec::new(),
+        session: SessionContext::default(),
+        token_claims: AccessTokenMetadata::default(),
+    });
+    let principal_ref = principal.reference();
+    let base_broker = AiCapabilityDiscoveryBroker::new(
+        Arc::new(StaticResolver(principal)),
+        Arc::new(StaticIndex(Arc::clone(&old_index))),
+        Arc::new(AllowAll),
+        Arc::new(SystemClock),
+        Duration::seconds(30),
+    )
+    .expect("broker should construct");
+    let active_broker = base_broker
+        .clone()
+        .with_active_targets(active_targets)
+        .with_active_tool_catalog(&catalog);
+    let matching_broker = base_broker
+        .with_active_targets(old_targets)
+        .with_active_tool_catalog(&catalog);
+
+    let session = AiCapabilityBrokerSession::new(AiCapabilityDeliveryLimits::default())
+        .expect("session should construct");
+    let run = AiCapabilityRunBinding {
+        session_id: AiSessionId(Uuid::from_u128(1)),
+        run_id: AiRunId(Uuid::from_u128(2)),
+        attempt_id: Uuid::from_u128(3),
+        lease_generation: 1,
+        provider_kind: ProviderKind::OpenAi,
+        provider_session_fingerprint: "a".repeat(64),
+    };
+    let search = json!({
+        "text": "record",
+        "namespace": "generated-read",
+        "kind": "generated_entity",
+        "maximumResults": 1
+    });
+
+    let err = active_broker
+        .dispatch_discover(&principal_ref, &run, &session, &search)
+        .await
+        .expect_err("direct broker bound to active targets must reject stale index");
+    assert!(
+        matches!(&err, AiError::InvalidInput(msg) if msg == AI_CAPABILITY_STALE),
+        "expected AI_CAPABILITY_STALE, got {err:?}"
+    );
+    assert_eq!(
+        classify_safe_application_tool_error(&err),
+        Some(AiApplicationToolFailureCode::CapabilityStale)
+    );
+
+    let ok = matching_broker
+        .dispatch_discover(&principal_ref, &run, &session, &search)
+        .await
+        .expect("direct broker bound to matching targets admits discovery");
+    assert_eq!(ok["candidates"].as_array().map(Vec::len), Some(1));
+}

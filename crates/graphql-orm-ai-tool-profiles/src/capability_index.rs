@@ -30,10 +30,14 @@ use crate::{
 
 /// Current compact capability-index contract version.
 ///
-/// Version 3 groups every generated query root of one entity into a single
+/// Version 3 grouped every generated query root of one entity into a single
 /// [`AiCapabilityKind::GeneratedEntity`] entry, so the index holds one entry
 /// per entity instead of one per root.
-pub const AI_CAPABILITY_INDEX_VERSION: u16 = 3;
+///
+/// Version 4 requires every compiled capability catalogue to match the index's
+/// declared logical target and rejects pre-version-4 persisted indexes on
+/// deserialization and set admission so hosts recompile them.
+pub const AI_CAPABILITY_INDEX_VERSION: u16 = 4;
 
 /// Version of the entity-capability identity and fingerprint.
 pub const AI_CAPABILITY_ENTITY_VERSION: u16 = 1;
@@ -320,7 +324,7 @@ pub struct AiCapabilityOperationMember {
 
 /// Complete deterministic compact index.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "SerializedAiCapabilityIndex")]
 pub struct AiCapabilityIndex {
     version: u16,
     target_id: GraphqlExecutionTargetId,
@@ -352,6 +356,48 @@ pub struct AiCapabilityIndex {
     /// An in-process subscription catalogue checked against its finished SDL.
     #[serde(skip)]
     compiled_subscriptions: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SerializedAiCapabilityIndex {
+    version: u16,
+    target_id: GraphqlExecutionTargetId,
+    schema_fingerprint: String,
+    semantic_catalogue_fingerprint: String,
+    target_policy_fingerprint: String,
+    entries: BTreeMap<AiToolId, AiCapabilityIndexEntry>,
+    fingerprint: String,
+    limits: AiCapabilityIndexLimits,
+}
+
+impl TryFrom<SerializedAiCapabilityIndex> for AiCapabilityIndex {
+    type Error = String;
+
+    fn try_from(raw: SerializedAiCapabilityIndex) -> Result<Self, Self::Error> {
+        if raw.version != AI_CAPABILITY_INDEX_VERSION {
+            return Err(format!(
+                "unsupported capability index version {} (expected {}); recompile the capability index from current catalogues",
+                raw.version, AI_CAPABILITY_INDEX_VERSION
+            ));
+        }
+        Ok(Self {
+            version: raw.version,
+            target_id: raw.target_id,
+            schema_fingerprint: raw.schema_fingerprint,
+            semantic_catalogue_fingerprint: raw.semantic_catalogue_fingerprint,
+            target_policy_fingerprint: raw.target_policy_fingerprint,
+            entries: raw.entries,
+            fingerprint: raw.fingerprint,
+            limits: raw.limits,
+            search_terms: SearchTermCache::default(),
+            operation_entries: OperationEntryCache::default(),
+            root_search: RootSearchCache::default(),
+            membership: MembershipCache::default(),
+            compiled_mutations: false,
+            compiled_subscriptions: false,
+        })
+    }
 }
 
 impl AiCapabilityIndex {
@@ -681,6 +727,11 @@ impl AiCapabilityIndex {
     fn admitted_entry_bytes(&self) -> Result<u64, AiError> {
         if let Some(bytes) = self.membership.0.get() {
             return Ok(*bytes);
+        }
+        if self.version != AI_CAPABILITY_INDEX_VERSION {
+            return Err(configuration_error(
+                "capability index version is unsupported; recompile the capability index",
+            ));
         }
         self.limits.validate()?;
         if self.entries.len() > usize::from(self.limits.maximum_entries) {
@@ -4957,6 +5008,116 @@ mod tests {
         assert!(
             subscription_refusal.to_string().contains("target differs"),
             "{subscription_refusal}"
+        );
+    }
+
+    #[test]
+    fn persisted_v3_index_from_wrong_target_is_refused_with_recompile_error() {
+        // Exact v3 index JSON produced before the target-match check existed:
+        // header target_id is `other-application`, while the grouped operation
+        // belongs to a query catalogue compiled for `served-application` with
+        // the same finished SDL.
+        let prefix_v3_json = r#"{
+  "version": 3,
+  "target_id": "other-application",
+  "schema_fingerprint": "18985d60d5b8f5bff1c02028e8098bad159de962feed50b1cea471677db10fc9",
+  "semantic_catalogue_fingerprint": "fc67ccdf4b7548a10f2d3b2b561ad3edbfb8eaea0842958fc8fa854fa0054133",
+  "target_policy_fingerprint": "target-policy-v1",
+  "entries": {
+    "records.entity.record.grouped-fa5182b2827c3b3f": {
+      "id": "records.entity.record.grouped-fa5182b2827c3b3f",
+      "kind": "generated_entity",
+      "name": "Record records",
+      "description": "A reviewed application record.",
+      "namespace": "records",
+      "entity_name": "Record",
+      "operation_name": "Record",
+      "operation_shape": "entity",
+      "scalar_fields": [
+        {
+          "name": "recordId",
+          "description": "Reviewed public recordId.",
+          "filterable": false,
+          "sortable": false,
+          "groupable": false,
+          "aggregates": []
+        },
+        {
+          "name": "subject",
+          "description": "Reviewed public subject.",
+          "filterable": false,
+          "sortable": false,
+          "groupable": false,
+          "aggregates": []
+        }
+      ],
+      "relationships": [],
+      "aggregate_features": {
+        "count": false,
+        "sum_fields": [],
+        "group_by_fields": []
+      },
+      "result_classification": "internal",
+      "result_description": "Bounded Record reads (use); choose one operation per call.",
+      "result_record_cost": {
+        "maximumRootRecords": 1,
+        "maximumTotalRecords": 100,
+        "rootBoundRequired": false
+      },
+      "risk": "read_only",
+      "approval": "none",
+      "capability_fingerprint": "a12e77661d1bfc3dac7974edde0a386fb9304c1b6b25df4ac32a833df8f6aa0a",
+      "contract_fingerprint": "285a7ab2f0b4aa0e943d11318cd4b48f2b1ff384512a02d39adc8214d1d2201c",
+      "catalogue_fingerprint": "ec69edfed4e04b2610ad716ed63a35b593bb23bfe146e9d7d07a3d59d41d0360",
+      "schema_fingerprint": "18985d60d5b8f5bff1c02028e8098bad159de962feed50b1cea471677db10fc9",
+      "target_policy_fingerprint": "target-policy-v1",
+      "operations": [
+        {
+          "capability_id": "records.query.generatedrecord.auto-61f84ce4338574e4",
+          "operation_name": "GeneratedRecord",
+          "operation_shape": "custom",
+          "description": "Operate on one reviewed application record.",
+          "result_description": "Bounded use result for GeneratedRecord.",
+          "result_record_cost": {
+            "maximumRootRecords": 1,
+            "maximumTotalRecords": 100,
+            "rootBoundRequired": false
+          },
+          "risk": "read_only",
+          "approval": "none",
+          "capability_fingerprint": "665cad7bf0f472bbcf017694f34bacb29808d9bc8c915e608c7612b91e23ce9e",
+          "contract_fingerprint": "5ade1e483f4bcbea80c84bdff2de11299d2af32edefbfec307ec4658cbd8b1d2",
+          "catalogue_fingerprint": "ec69edfed4e04b2610ad716ed63a35b593bb23bfe146e9d7d07a3d59d41d0360"
+        }
+      ],
+      "fingerprint": "e01527f7c2f51979ff786f6142520c3beff80b36d56e99e524297c80c91d83a1"
+    }
+  },
+  "fingerprint": "beb9cbea0d4ad58d491e1bdf6687e2008e54458605c1ec9dd408a188fb287b82",
+  "limits": {
+    "maximum_entries": 2048,
+    "maximum_entry_bytes": 32768,
+    "maximum_total_bytes": 2097152,
+    "maximum_search_results": 32
+  }
+}"#;
+        let error = serde_json::from_str::<AiCapabilityIndex>(prefix_v3_json)
+            .expect_err("pre-fix v3 persisted index must be refused on deserialize");
+        let message = error.to_string();
+        assert!(
+            message.contains("recompile") && message.contains("version"),
+            "expected clear recompile error, got: {message}"
+        );
+
+        // Defence in depth: even an in-memory index constructed with an older
+        // version is refused during set admission.
+        let mut stale = synthetic_entity_index(1);
+        stale.version = 3;
+        let set_error = AiCapabilityIndexSet::compile([Arc::new(stale)])
+            .expect_err("index set must refuse an older index version");
+        assert!(
+            set_error.to_string().contains("recompile"),
+            "expected recompile message on set admission, got: {set_error}"
         );
     }
 }

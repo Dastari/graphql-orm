@@ -201,6 +201,7 @@ pub struct AiRuntime {
     generated_graphql_target_policy: AiGeneratedGraphqlTargetPolicySet,
     dependent_effect_policy: Option<crate::AiDependentEffectPolicy>,
     tool_catalog: AiToolCatalog,
+    active_capability_targets: Arc<crate::capability_delivery::ActiveCapabilityTargets>,
     proposal_catalog: AiProposalCatalog,
     secret_store: Arc<dyn AiSecretStore>,
     content_protection_policy_resolver: Arc<dyn AiContentProtectionPolicyResolver>,
@@ -403,7 +404,10 @@ impl AiRuntime {
         &self,
         broker: &crate::AiCapabilityDiscoveryBroker,
     ) -> crate::AiCapabilityDiscoveryBroker {
-        broker.with_active_targets(self.tool_bridge.targets().clone())
+        broker
+            .clone()
+            .with_active_targets(self.tool_bridge.targets().clone())
+            .with_active_capability_targets(self.active_capability_targets.clone())
     }
 
     /// Returns the installed dependent-effect policy for generated deletes,
@@ -2649,6 +2653,10 @@ impl AiRuntimeBuilder {
             }
         }
 
+        let active_capability_targets = Arc::new(
+            crate::capability_delivery::ActiveCapabilityTargets::from_catalog(&self.tool_catalog),
+        );
+
         Ok(AiRuntime {
             principal_resolver: principal_resolver.into(),
             access_policy,
@@ -2661,6 +2669,7 @@ impl AiRuntimeBuilder {
             generated_graphql_target_policy: self.generated_graphql_target_policy,
             dependent_effect_policy: self.dependent_effect_policy,
             tool_catalog: self.tool_catalog,
+            active_capability_targets,
             proposal_catalog: self.proposal_catalog,
             secret_store,
             content_protection_policy_resolver,

@@ -99,7 +99,11 @@ impl GraphqlExecutionTargetRegistry {
         self.targets.get(id)
     }
 
-    pub(crate) fn matches_schema(&self, id: &GraphqlExecutionTargetId, fingerprint: &str) -> bool {
+    /// Returns `true` when `id` is registered and pinned to `fingerprint`.
+    ///
+    /// This checks only the registered finished-SDL pin; it grants no
+    /// execution authority.
+    pub fn matches_schema(&self, id: &GraphqlExecutionTargetId, fingerprint: &str) -> bool {
         self.target(id)
             .is_some_and(|target| target.schema_fingerprint == fingerprint)
     }

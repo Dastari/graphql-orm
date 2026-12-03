@@ -5373,11 +5373,19 @@ impl BrokerMetadataRequest<'_> {
 
         let maximum_bytes = broker_metadata_maximum_bytes(self.session, self.maximum_output_bytes);
         let limit = maximum_bytes as usize;
+        let bound_broker;
+        let broker =
+            if self.broker.has_active_targets() && !self.broker.has_active_capability_targets() {
+                bound_broker = self.broker.clone().with_active_tool_catalog(self.catalog);
+                &bound_broker
+            } else {
+                self.broker
+            };
         match operation {
             Discover => {
                 let deferred = mode == crate::AiCapabilityDeliveryMode::ClientDeferred;
                 let output = if deferred {
-                    self.broker
+                    broker
                         .dispatch_client_deferred_discover(
                             self.principal, self.run, self.session, arguments, limit,
                         )
@@ -5393,7 +5401,7 @@ impl BrokerMetadataRequest<'_> {
                             }
                         })?
                 } else {
-                    Box::pin(self.broker.dispatch_discover_with_catalog(
+                    Box::pin(broker.dispatch_discover_with_catalog(
                         self.principal,
                         self.run,
                         self.session,
@@ -5415,7 +5423,7 @@ impl BrokerMetadataRequest<'_> {
                 Ok(BrokerCallOutput::metadata(output, fingerprint)?)
             }
             Browse => {
-                let output = Box::pin(self.broker.dispatch_bounded_browse(
+                let output = Box::pin(broker.dispatch_bounded_browse(
                     self.principal,
                     self.run,
                     self.session,
@@ -5428,8 +5436,7 @@ impl BrokerMetadataRequest<'_> {
                     broker_disclosure_fingerprint(operation),
                 )?)
             }
-            Describe => Ok(self
-                .broker
+            Describe => Ok(broker
                 .dispatch_rendered_describe(
                     self.principal,
                     self.run,
@@ -5506,8 +5513,7 @@ impl BrokerMetadataRequest<'_> {
                     },
                 )
                 .await?),
-            DescribeType => Ok(self
-                .broker
+            DescribeType => Ok(broker
                 .dispatch_rendered_describe_type(
                     self.principal,
                     self.run,

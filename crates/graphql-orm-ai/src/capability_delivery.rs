@@ -17,8 +17,8 @@ use crate::{
     AiCapabilityIndexSetSearchResult, AiCapabilityKind, AiCapabilityRankedMatch,
     AiCapabilitySearchQuery, AiError, AiGraphqlQueryCapability, AiRunId, AiSessionId,
     AiSharedTypePlanSchema, AiToolCatalog, AiToolId, AiToolRisk, DataClassification,
-    GraphqlExecutionTargetRegistry, ModelReasoningEffort, ModelToolDefinition,
-    ProviderCapabilities, ProviderKind,
+    GraphqlExecutionTargetId, GraphqlExecutionTargetRegistry, ModelReasoningEffort,
+    ModelToolDefinition, ProviderCapabilities, ProviderKind,
 };
 
 /// Frozen broker tool identifier for bounded capability discovery.
@@ -1264,12 +1264,80 @@ struct CapabilityDiscoveryCache {
     maximum_searches: usize,
 }
 
+/// Snapshot of registered capability-to-target mappings from an
+/// [`AiToolCatalog`], used by [`AiCapabilityDiscoveryBroker`] as defence in
+/// depth to ensure every entry and grouped operation in a capability index
+/// belongs to that index's declared logical target.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ActiveCapabilityTargets {
+    query: BTreeMap<AiToolId, GraphqlExecutionTargetId>,
+    mutation: BTreeMap<AiToolId, GraphqlExecutionTargetId>,
+    subscription: BTreeMap<AiToolId, GraphqlExecutionTargetId>,
+    static_graphql: BTreeMap<AiToolId, GraphqlExecutionTargetId>,
+}
+
+impl ActiveCapabilityTargets {
+    pub(crate) fn from_catalog(catalog: &AiToolCatalog) -> Self {
+        let mut query = BTreeMap::new();
+        for capability in catalog.query_capabilities() {
+            query.insert(capability.id().clone(), capability.target_id().clone());
+        }
+        let mut mutation = BTreeMap::new();
+        for capability in catalog.mutation_capabilities() {
+            mutation.insert(capability.id().clone(), capability.target_id().clone());
+        }
+        let mut subscription = BTreeMap::new();
+        for capability in catalog.subscription_capabilities() {
+            subscription.insert(capability.id().clone(), capability.target_id().clone());
+        }
+        let mut static_graphql = BTreeMap::new();
+        for descriptor in catalog.descriptors() {
+            if let Some(contract) = &descriptor.graphql_contract {
+                static_graphql.insert(descriptor.id.clone(), contract.target_id.clone());
+            }
+        }
+        Self {
+            query,
+            mutation,
+            subscription,
+            static_graphql,
+        }
+    }
+
+    fn matches_capability(
+        &self,
+        id: &AiToolId,
+        expected_target: &GraphqlExecutionTargetId,
+    ) -> bool {
+        [
+            &self.query,
+            &self.mutation,
+            &self.subscription,
+            &self.static_graphql,
+        ]
+        .into_iter()
+        .all(|map| map.get(id).is_none_or(|target| target == expected_target))
+    }
+
+    pub(crate) fn matches_index(&self, index: &AiCapabilityIndex) -> bool {
+        let expected_target = index.target_id();
+        index.entries().all(|entry| {
+            self.matches_capability(&entry.id, expected_target)
+                && entry
+                    .operations
+                    .iter()
+                    .all(|member| self.matches_capability(&member.capability_id, expected_target))
+        })
+    }
+}
+
 /// Discovery and loaded-capability broker with fresh authority checks.
 #[derive(Clone)]
 pub struct AiCapabilityDiscoveryBroker {
     principal_resolver: crate::principal_projection::AiCurrentPrincipalResolver,
     current_indexes: Arc<dyn AiCurrentCapabilityIndexSet>,
     active_targets: Option<Arc<GraphqlExecutionTargetRegistry>>,
+    active_capability_targets: Option<Arc<ActiveCapabilityTargets>>,
     authority: Arc<dyn AiCapabilityAuthorityPolicy>,
     clock: Arc<dyn Clock>,
     loaded_ttl: Duration,
@@ -1303,6 +1371,7 @@ impl AiCapabilityDiscoveryBroker {
             .with_clock(clock.clone()),
             current_indexes,
             active_targets: None,
+            active_capability_targets: None,
             authority,
             clock,
             loaded_ttl,
@@ -1312,10 +1381,50 @@ impl AiCapabilityDiscoveryBroker {
         })
     }
 
-    pub(crate) fn with_active_targets(&self, targets: Arc<GraphqlExecutionTargetRegistry>) -> Self {
-        let mut broker = self.clone();
-        broker.active_targets = Some(targets);
-        broker
+    /// Binds the active logical-target schema pins checked before this broker
+    /// serves discovery, browse, describe, type-expansion, or execution
+    /// operations.
+    ///
+    /// When bound, every member index in the current index set must name a
+    /// registered target whose active finished-SDL fingerprint matches the
+    /// index; otherwise the broker fails closed with stale-capability
+    /// rejection instead of serving metadata or admitting execution. This
+    /// proves schema-pin consistency only and grants no execution authority.
+    #[must_use]
+    pub fn with_active_targets(mut self, targets: Arc<GraphqlExecutionTargetRegistry>) -> Self {
+        self.active_targets = Some(targets);
+        self
+    }
+
+    /// Binds the active [`AiToolCatalog`] capability-to-target mappings for
+    /// defence-in-depth index validation.
+    ///
+    /// When bound, every entry and grouped entity operation in each member
+    /// index that resolves to a registered capability in `catalog` must belong
+    /// to that index's declared logical target; otherwise the broker fails
+    /// closed with stale-capability rejection. This checks target consistency
+    /// only and grants no execution authority.
+    #[must_use]
+    pub fn with_active_tool_catalog(mut self, catalog: &AiToolCatalog) -> Self {
+        self.active_capability_targets =
+            Some(Arc::new(ActiveCapabilityTargets::from_catalog(catalog)));
+        self
+    }
+
+    pub(crate) fn with_active_capability_targets(
+        mut self,
+        targets: Arc<ActiveCapabilityTargets>,
+    ) -> Self {
+        self.active_capability_targets = Some(targets);
+        self
+    }
+
+    pub(crate) fn has_active_targets(&self) -> bool {
+        self.active_targets.is_some()
+    }
+
+    pub(crate) fn has_active_capability_targets(&self) -> bool {
+        self.active_capability_targets.is_some()
     }
 
     fn current_index_set(
@@ -1327,6 +1436,13 @@ impl AiCapabilityDiscoveryBroker {
             && !indexes
                 .indexes()
                 .all(|index| targets.matches_schema(index.target_id(), index.schema_fingerprint()))
+        {
+            return Err(stale_capability());
+        }
+        if let Some(capability_targets) = &self.active_capability_targets
+            && !indexes
+                .indexes()
+                .all(|index| capability_targets.matches_index(index))
         {
             return Err(stale_capability());
         }
@@ -4530,9 +4646,16 @@ impl AiCapabilityDiscoveryBroker {
         maximum_output_bytes: usize,
     ) -> Result<serde_json::Value, AiError> {
         const MAXIMUM_INLINE_DISCOVERY_BYTES: usize = 8 * 1024;
+        let bound;
+        let broker = if self.active_targets.is_some() && self.active_capability_targets.is_none() {
+            bound = self.clone().with_active_tool_catalog(catalog);
+            &bound
+        } else {
+            self
+        };
         let maximum_bytes =
             maximum_output_bytes.min(session.limits().maximum_describe_bytes as usize);
-        let (mut result, issued) = self
+        let (mut result, issued) = broker
             .prepare_discovery(principal_reference, run, session, arguments, maximum_bytes)
             .await?;
         let mut inline_loaded = None;
@@ -4552,7 +4675,7 @@ impl AiCapabilityDiscoveryBroker {
             )
             && candidate.namespace == namespace
             && candidate.entity_name.as_deref() == Some(entity)
-            && let Ok((description, mut loaded)) = self
+            && let Ok((description, mut loaded)) = broker
                 .describe_candidate(
                     principal_reference,
                     run,

@@ -14575,6 +14575,46 @@ type Record { recordId: ID!, subject: String! }
             assert!(output.get("candidates").is_none());
             assert!(output.get("signature").is_none());
             assert!(output.get("signatures").is_none());
+            // Seed a genuine run-bound loaded reference into the delivery
+            // session via the unbound broker so the execute step exercises
+            // the runtime-bound broker guard rather than unknown-reference
+            // rejection.
+            let stale_run = crate::AiCapabilityRunBinding::from_lease(
+                &lease,
+                discover.provider_kind().clone(),
+                delivery.session_binding(),
+            );
+            let unbound_discover = delivery
+                .broker()
+                .dispatch_discover(
+                    lease.principal_reference(),
+                    &stale_run,
+                    delivery.session(),
+                    &json!({
+                        "text": "reviewed generated record",
+                        "namespace": "generated-read",
+                        "kind": "generated_query",
+                        "entityOrClass": null,
+                        "maximumResults": 1
+                    }),
+                )
+                .await
+                .expect("unbound broker issues candidate from stale index");
+            let candidate = &unbound_discover["candidates"][0];
+            let unbound_describe = delivery
+                .broker()
+                .dispatch_describe(
+                    lease.principal_reference(),
+                    &stale_run,
+                    delivery.session(),
+                    &json!({
+                        "capabilityId": candidate["capabilityId"],
+                        "candidateReference": candidate["candidateReference"]
+                    }),
+                )
+                .await
+                .expect("unbound broker issues a genuine loaded reference");
+            let real_loaded_reference = unbound_describe.loaded_reference().to_owned();
             let execute = commit_broker_provider_budget(
                 &fixture,
                 broker_provider_result(
@@ -14584,7 +14624,7 @@ type Record { recordId: ID!, subject: String! }
                     "broker-execute-call",
                     execute_definition,
                     json!({
-                        "loadedReference": "f".repeat(64),
+                        "loadedReference": real_loaded_reference,
                         "arguments": [{"name": "recordId", "value": "record-42"}],
                         "selections": ["recordId", "subject"],
                         "relationshipArguments": [],
@@ -14599,11 +14639,7 @@ type Record { recordId: ID!, subject: String! }
                 .await;
             let execute_output = broker_output(&execute_call);
             assert!(execute_output.get("data").is_none());
-            assert!(
-                execute_output["code"]
-                    .as_str()
-                    .is_some_and(|code| code.contains("stale"))
-            );
+            assert_eq!(execute_output["code"], "selection_stale");
             assert_eq!(fixture.completed_executions.load(Ordering::SeqCst), 0);
             return;
         }

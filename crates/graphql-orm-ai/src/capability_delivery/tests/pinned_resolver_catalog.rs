@@ -455,8 +455,8 @@ async fn stale_typed_index_cannot_supply_provider_metadata_or_execution() {
     let old_targets = broker_for(&old_sdl);
     let active_targets = broker_for(&active_sdl);
     let fixture = EntityBrokerFixture::with_principal(principal(), index);
-    let active_broker = fixture.broker.with_active_targets(active_targets);
-    let original_broker = fixture.broker.with_active_targets(old_targets);
+    let active_broker = fixture.broker.clone().with_active_targets(active_targets);
+    let original_broker = fixture.broker.clone().with_active_targets(old_targets);
     let mut catalog = AiToolCatalog::new();
     catalog.register_query_capability_catalog(&typed).unwrap();
     let session = AiCapabilityBrokerSession::new(AiCapabilityDeliveryLimits::default()).unwrap();
@@ -526,6 +526,191 @@ async fn stale_typed_index_cannot_supply_provider_metadata_or_execution() {
             .authorize_broker_execution(&fixture.principal, &fixture.run, &session, &execute)
             .await
             .unwrap_err(),
+        AI_CAPABILITY_SELECTION_STALE,
+    );
+}
+
+#[tokio::test]
+async fn bound_broker_refuses_index_whose_entries_belong_to_another_logical_target() {
+    use crate::{
+        AiApplicationToolFailureCode, GraphqlExecutionTarget, GraphqlExecutionTargetClass,
+    };
+    use graphql_orm_operation_catalog::{
+        GraphqlEntitySemanticMetadata, GraphqlOperationCatalog, GraphqlOperationKind,
+        GraphqlSemanticArgumentDescriptor, GraphqlSemanticCatalog, GraphqlSemanticClassification,
+        GraphqlSemanticExport, GraphqlSemanticFieldMetadata, GraphqlSemanticOperationDescriptor,
+        GraphqlSemanticTypeKind, GraphqlSemanticTypeRef,
+    };
+
+    let scalar = |field_name: &str, scalar_name: &str| GraphqlSemanticFieldMetadata {
+        field_name: field_name.to_owned(),
+        description: format!("Reviewed public {field_name}."),
+        type_ref: GraphqlSemanticTypeRef::named(
+            scalar_name,
+            GraphqlSemanticTypeKind::Scalar,
+            false,
+        ),
+        selectable: true,
+        filter_operators: Vec::new(),
+        filter_input: None,
+        sortable: false,
+        groupable: false,
+        aggregate_operators: Vec::new(),
+        aggregate_value_kind: None,
+        relationship: None,
+        classification: GraphqlSemanticClassification::Internal,
+        export: GraphqlSemanticExport::Exportable,
+        has_field_policy: false,
+    };
+    let entity = GraphqlEntitySemanticMetadata {
+        generated_input_members: Vec::new(),
+        entity_name: "Record".to_owned(),
+        description: "A reviewed application record.".to_owned(),
+        default_classification: GraphqlSemanticClassification::Internal,
+        fields: vec![scalar("recordId", "ID"), scalar("subject", "String")].into_boxed_slice(),
+        label_fields: Vec::new(),
+        record_version: None,
+    };
+    let argument = GraphqlSemanticArgumentDescriptor {
+        graphql_name: "recordId".to_owned(),
+        description: "Reviewed record identifier.".to_owned(),
+        type_ref: GraphqlSemanticTypeRef::named("ID", GraphqlSemanticTypeKind::Scalar, false),
+    };
+    let operation = GraphqlSemanticOperationDescriptor::custom(
+        GraphqlOperationKind::Query,
+        "GeneratedRecord",
+        "Operate on one reviewed application record.",
+        vec![argument],
+        GraphqlSemanticTypeRef::named("Record", GraphqlSemanticTypeKind::Object, false),
+        true,
+    )
+    .unwrap();
+    let sdl = "schema { query: Query } type Query { GeneratedRecord(recordId: ID!): Record! } type Record { recordId: ID!, subject: String! }";
+    let semantics = GraphqlSemanticCatalog::compose_with_custom(
+        [entity],
+        &GraphqlOperationCatalog::compose(std::iter::empty()),
+        [operation],
+    )
+    .unwrap();
+    let queries = AiGraphqlQueryCapabilityCatalog::compile(
+        "records",
+        GraphqlExecutionTargetId::parse("served-application").unwrap(),
+        sdl,
+        &semantics,
+        AiGraphqlQueryCapabilityLimits::default(),
+    )
+    .unwrap();
+    let served_index = AiCapabilityIndex::compile(
+        GraphqlExecutionTargetId::parse("served-application").unwrap(),
+        queries.finished_schema_fingerprint(),
+        &semantics,
+        Some(&queries),
+        None,
+        None,
+        [],
+        "target-policy-v1",
+        AiCapabilityIndexLimits::default(),
+    )
+    .unwrap();
+
+    // Tamper the persisted JSON so the index header names `other-application`
+    // while retaining the `served-application` capability entry (same SDL).
+    let mut forged = serde_json::to_value(&served_index).unwrap();
+    forged["target_id"] = json!("other-application");
+    let forged_index: crate::AiCapabilityIndex = serde_json::from_value(forged).unwrap();
+    assert_eq!(forged_index.target_id().as_str(), "other-application");
+    assert_eq!(
+        forged_index.schema_fingerprint(),
+        crate::finished_schema_fingerprint(sdl)
+    );
+
+    let mut targets = GraphqlExecutionTargetRegistry::new();
+    for id in ["served-application", "other-application"] {
+        targets
+            .register(GraphqlExecutionTarget {
+                id: GraphqlExecutionTargetId::parse(id).unwrap(),
+                class: GraphqlExecutionTargetClass::Local,
+                audience: None,
+                resource_type: None,
+                resource_id: None,
+                schema_fingerprint: crate::finished_schema_fingerprint(sdl),
+            })
+            .unwrap();
+    }
+    let mut catalog = AiToolCatalog::new();
+    catalog.register_query_capability_catalog(&queries).unwrap();
+    catalog.validate_typed_target_bindings(&targets).unwrap();
+
+    let fixture = EntityBrokerFixture::with_principal(principal(), Arc::new(forged_index));
+    let bound_broker = fixture
+        .broker
+        .clone()
+        .with_active_targets(Arc::new(targets))
+        .with_active_tool_catalog(&catalog);
+    let session = AiCapabilityBrokerSession::new(AiCapabilityDeliveryLimits::default()).unwrap();
+    let unbound_request = BrokerMetadataRequest {
+        broker: &fixture.broker,
+        ..metadata(&fixture, &session, &catalog, 32 * 1024)
+    };
+    let bound_request = BrokerMetadataRequest {
+        broker: &bound_broker,
+        ..metadata(&fixture, &session, &catalog, 32 * 1024)
+    };
+    let mode = AiCapabilityDeliveryMode::FixedBroker;
+    let search = json!({"text": "record", "maximumResults": 1});
+
+    // Obtain a real candidate and loadedReference from the unbound broker so
+    // we can prove the bound broker blocks every stage (discover, browse,
+    // describe, and execute) even when `other-application` pins the same SDL.
+    let unbound_found = unbound_request
+        .dispatch(Discover, mode, &search)
+        .await
+        .expect("unbound broker accepts forged index");
+    let describe = describe_arguments(&unbound_found.output["candidates"][0]);
+    let unbound_described = unbound_request
+        .dispatch(Describe, mode, &describe)
+        .await
+        .expect("unbound broker describes forged entry");
+    let loaded = unbound_described.output["loadedReference"]
+        .as_str()
+        .expect("loadedReference");
+
+    for (operation, args, expected) in [
+        (
+            Discover,
+            search,
+            AiApplicationToolFailureCode::CapabilityStale,
+        ),
+        (
+            Browse,
+            json!({"level": "namespaces"}),
+            AiApplicationToolFailureCode::CapabilityStale,
+        ),
+        (
+            Describe,
+            describe,
+            AiApplicationToolFailureCode::CapabilityStale,
+        ),
+    ] {
+        let (code, _, _) = bound_request
+            .dispatch(operation, mode, &args)
+            .await
+            .expect_err("bound broker must refuse index entries belonging to another target")
+            .provider_failure(32 * 1024);
+        assert_eq!(code, expected, "{operation:?}");
+    }
+
+    let execute = json!({
+        "loadedReference": loaded,
+        "operation": "GeneratedRecord",
+        "arguments": [{"name": "recordId", "value": "record-1"}],
+        "selections": ["subject"]
+    });
+    assert_input_error(
+        &bound_broker
+            .authorize_broker_execution(&fixture.principal, &fixture.run, &session, &execute)
+            .await
+            .expect_err("bound broker must refuse execution for mismatched capability target"),
         AI_CAPABILITY_SELECTION_STALE,
     );
 }
