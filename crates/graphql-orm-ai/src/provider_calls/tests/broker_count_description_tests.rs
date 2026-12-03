@@ -10,6 +10,7 @@ mod surface {
         GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug,
     )]
     #[graphql_entity(
+        backend = "sqlite",
         table = "count_records",
         plural = "CountRecords",
         default_sort = "id ASC",
@@ -25,6 +26,8 @@ mod surface {
     }
 
     schema_roots! {
+        backend: "sqlite",
+        schema_policy: "managed",
         entities: [CountRecord],
     }
 }

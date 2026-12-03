@@ -162,7 +162,11 @@ mod filtered_changed {
     #[derive(
         GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug,
     )]
-    #[graphql_entity(table = "broker_changed_records", plural = "BrokerChangedRecords")]
+    #[graphql_entity(
+        backend = "sqlite",
+        table = "broker_changed_records",
+        plural = "BrokerChangedRecords"
+    )]
     pub struct BrokerChangedRecord {
         #[primary_key]
         #[graphql_orm(auto_generated = false)]
@@ -173,7 +177,11 @@ mod filtered_changed {
         pub status: String,
     }
 
-    schema_roots! { entities: [BrokerChangedRecord], }
+    schema_roots! {
+        backend: "sqlite",
+        schema_policy: "managed",
+        entities: [BrokerChangedRecord],
+    }
 }
 
 #[tokio::test]
