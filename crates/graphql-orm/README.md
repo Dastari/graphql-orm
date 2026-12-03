@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.262.0 converts portable SQL Server static metadata to the runtime
+schema IR. [Migration](../../MIGRATION.md#02620-sql-server-runtime-schema-conversion)
+
 Version 0.261.0 sanitizes errors from generated resolvers when the schema
 is missing the database registration, documents the runtime database and
 backend APIs, and groups migration apply and SQL Server federation tests.

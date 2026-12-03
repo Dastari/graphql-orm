@@ -83,6 +83,9 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   directives to implementing-type fields and inline fragments; and adds
   `AgqlAuthenticationProvider::with_accepted_audiences`.
   [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0230-to-0240-request-websocket-and-directive-hardening)
+- **No action** — ORM/macros 0.262.0 fixes runtime schema conversion for
+  portable SQL Server entities.
+  [Migration](../../MIGRATION.md#02620-sql-server-runtime-schema-conversion)
 
 ### workspace-2026.12.03.1
 

@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.262.0 aligns with
+[ORM 0.262.0](../../MIGRATION.md#02620-sql-server-runtime-schema-conversion).
+
 Version 0.261.0 qualifies generated standard-library and Serde paths,
 improves declaration diagnostics, and requires Rustdoc for exported macros.
 It aligns with ORM 0.261.0.
