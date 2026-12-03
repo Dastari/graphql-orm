@@ -33,7 +33,7 @@ where
 {
     Box::pin(async move {
         let mut query = EntityQuery::<T, B>::new();
-        if let Some(clock) = ctx.data_opt::<super::PolicyClock>().copied() {
+        if let Some(clock) = super::policy_clock_from_context(ctx) {
             query = query.with_policy_clock(clock);
         }
         if let Some(filter) = filter {

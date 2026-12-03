@@ -152,6 +152,15 @@ pub trait ReadVisibilityFilter: DatabaseFilter {
     fn __gom_row_bound_filter(&self) -> Option<RowBoundFilter> {
         None
     }
+
+    /// Macro-only. Variant of [`Self::__gom_row_bound_filter`] that evaluates
+    /// clock-dependent derived scalars at an explicit verified [`PolicyClock`]
+    /// so cursor-pinned authorized pages rebind nested relation filters to the
+    /// pinned clock.
+    #[doc(hidden)]
+    fn __gom_row_bound_filter_at_clock(&self, _clock: PolicyClock) -> Option<RowBoundFilter> {
+        self.__gom_row_bound_filter()
+    }
 }
 
 /// The qualifier a hand-written [`ReadVisibilityFilter`] writes for "the row
@@ -1144,6 +1153,19 @@ fn filter_policy<F: ReadVisibilityFilter>(
         .map(|expression| handwritten_policy(backend, &expression, &mut bound))
         .transpose()?;
     Ok((policy, bound))
+}
+
+fn filter_policy_at_clock<F: ReadVisibilityFilter>(
+    backend: DatabaseBackend,
+    filter: &F,
+    clock: PolicyClock,
+) -> async_graphql::Result<(Option<Policy>, bool)> {
+    if let Some(generated) = filter.__gom_row_bound_filter_at_clock(clock) {
+        let (conditions, values) = generated.conditions(READ_PREDICATE_ROW);
+        ensure_bind_count(backend, &conditions, values.len())?;
+        return Ok((generated.policy(backend), true));
+    }
+    filter_policy(backend, filter)
 }
 
 /// The name the governed row has at the root of a statement over `table`.
@@ -3681,6 +3703,50 @@ impl RelationFilterBudget {
     }
 }
 
+/// Request-authorized nested relation predicate stored on a generated
+/// `WhereInput`. When any nested alternative references a clock-dependent
+/// derived scalar, carries a clock-rebindable renderer so cursor-pinned
+/// authorized pages evaluate the nested `EXISTS` subquery at the verified
+/// pinned clock instead of the current request clock.
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct PreparedRelationFilter {
+    default: (Vec<RowBoundSql>, Vec<SqlValue>),
+    render_at_clock: Option<
+        std::sync::Arc<dyn Fn(PolicyClock) -> (Vec<RowBoundSql>, Vec<SqlValue>) + Send + Sync>,
+    >,
+}
+
+impl std::fmt::Debug for PreparedRelationFilter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreparedRelationFilter")
+            .field("default", &self.default)
+            .field("clock_rebindable", &self.render_at_clock.is_some())
+            .finish()
+    }
+}
+
+impl PreparedRelationFilter {
+    /// Whether every clause is stable for recursive read-predicate closures.
+    pub fn is_stable_for_closure(&self) -> bool {
+        !self.default.0.is_empty()
+            && self
+                .default
+                .0
+                .iter()
+                .all(RowBoundSql::is_stable_relation_clause)
+    }
+
+    /// Render the prepared relation clauses and bind values, re-evaluating any
+    /// clock-dependent nested filters at `clock` when supplied.
+    pub fn render(&self, clock: Option<PolicyClock>) -> (Vec<RowBoundSql>, Vec<SqlValue>) {
+        if let (Some(clock), Some(render)) = (clock, &self.render_at_clock) {
+            return render(clock);
+        }
+        self.default.clone()
+    }
+}
+
 /// Internal authorization bridge for generated static collection filters.
 /// Only complete SQL visibility is accepted; callback policies fail closed.
 ///
@@ -3693,12 +3759,12 @@ pub async fn prepare_static_relation_filter<B, S, T, F>(
     keys: &[(&str, &str)],
     alternatives: &[F],
     budget: &mut RelationFilterBudget,
-) -> async_graphql::Result<(Vec<RowBoundSql>, Vec<SqlValue>)>
+) -> async_graphql::Result<PreparedRelationFilter>
 where
     B: OrmBackend,
     S: Entity + 'static,
     T: Entity + super::RelationTraversalAuthorization + 'static,
-    F: ReadVisibilityFilter,
+    F: ReadVisibilityFilter + Clone + Send + Sync + 'static,
 {
     if F::entity_type_id() != TypeId::of::<T>() || F::backend() != B::DIALECT {
         return Err(invalid());
@@ -3726,11 +3792,13 @@ where
     }
     let mut policies = Vec::new();
     let mut stable = true;
+    let mut requires_clock = false;
     for filter in alternatives {
         filter.validate().map_err(query_error)?;
         if filter.requires_in_memory_filtering(B::DIALECT) {
             return Err(input_error());
         }
+        requires_clock |= filter.requires_policy_clock();
         super::authorize_read_fields::<T, B>(db, ctx, filter.referenced_fields()).await?;
         let (policy, bound) = filter_policy(B::DIALECT, filter)?;
         if !bound {
@@ -3781,7 +3849,66 @@ where
         return Err(input_error());
     }
     budget.charge::<B>(&clause.bind(&B::DIALECT.render_table_identifier_path(S::TABLE_NAME)))?;
-    Ok((vec![clause], values))
+    let render_at_clock = if requires_clock {
+        let owned_keys: Vec<(String, String)> = keys
+            .iter()
+            .map(|(src, dst)| ((*src).to_owned(), (*dst).to_owned()))
+            .collect();
+        let owned_alternatives = alternatives.to_vec();
+        let target_policy = visibility
+            .row_predicate()
+            .map(|target| target.policy.clone());
+        Some(std::sync::Arc::new(move |clock: PolicyClock| {
+            let mut rendered_policies = Vec::with_capacity(owned_alternatives.len());
+            for filter in &owned_alternatives {
+                match filter_policy_at_clock(B::DIALECT, filter, clock) {
+                    Ok((policy, true)) => {
+                        rendered_policies.push(policy.unwrap_or_else(|| Policy::sql("1 = 1")));
+                    }
+                    _ => return (vec![RowBoundSql::sql("1 = 0")], Vec::new()),
+                }
+            }
+            let mut combined = if rendered_policies.is_empty() {
+                Policy::sql("1 = 0")
+            } else {
+                Policy::Or(rendered_policies)
+            };
+            if let Some(target_policy) = &target_policy {
+                combined = Policy::And(vec![combined, target_policy.clone()]);
+            }
+            let key_refs: Vec<(&str, &str)> = owned_keys
+                .iter()
+                .map(|(src, dst)| (src.as_str(), dst.as_str()))
+                .collect();
+            let Ok(measured) = ReadPredicate::measured(
+                TypeId::of::<T>(),
+                B::DIALECT,
+                Some(T::TABLE_NAME),
+                combined,
+                Some(closures),
+            ) else {
+                return (vec![RowBoundSql::sql("1 = 0")], Vec::new());
+            };
+            let Ok(related) = ReadPredicate::related::<B, S, T>(&key_refs, measured) else {
+                return (vec![RowBoundSql::sql("1 = 0")], Vec::new());
+            };
+            let (mut rendered_clause, rendered_values) = related.policy.flatten();
+            rendered_clause.stable_relation_clause = stable;
+            if rendered_values.len() > 512 {
+                return (vec![RowBoundSql::sql("1 = 0")], Vec::new());
+            }
+            (vec![rendered_clause], rendered_values)
+        })
+            as std::sync::Arc<
+                dyn Fn(PolicyClock) -> (Vec<RowBoundSql>, Vec<SqlValue>) + Send + Sync,
+            >)
+    } else {
+        None
+    };
+    Ok(PreparedRelationFilter {
+        default: (vec![clause], values),
+        render_at_clock,
+    })
 }
 
 /// Internal authorization bridge for generated `order_aggregate` count terms.
@@ -4610,6 +4737,20 @@ pub struct AuthorizedClockPage<T> {
     pub policy_clock: PolicyClock,
 }
 
+impl<T> AuthorizedClockPage<T> {
+    /// Wrap every returned node in [`super::PinnedClockNode`] bound to
+    /// [`Self::policy_clock`], so GraphQL derived scalar getters and child
+    /// relation fields evaluate at the page's pinned clock rather than the
+    /// current request clock.
+    pub fn pinned_nodes(self) -> Vec<super::PinnedClockNode<T>> {
+        let clock = self.policy_clock;
+        self.nodes
+            .into_iter()
+            .map(|node| super::PinnedClockNode::new(node, clock))
+            .collect()
+    }
+}
+
 impl<T, B> EntityQuery<T, B>
 where
     B: OrmBackend,
@@ -4787,7 +4928,6 @@ where
     ) {
         query.order_clauses.clear();
         query.order_values.clear();
-        query.clear_clock_orders();
         for term in terms {
             let sort = if backward {
                 term.reversed().to_sort_expression()
@@ -5010,7 +5150,7 @@ where
         }
         let uses_clock = self.requires_policy_clock()
             || order.iter().any(|c| T::keyset_column_uses_clock(c.column));
-        let ctx_clock = ctx.and_then(|c| c.data_opt::<PolicyClock>().copied());
+        let ctx_clock = ctx.and_then(super::policy_clock_from_context);
         let effective_clock = match (self.policy_clock, ctx_clock) {
             (Some(a), Some(b)) if a != b => return Err(invalid()),
             (Some(c), _) | (_, Some(c)) => Some(c),
@@ -5354,7 +5494,7 @@ where
                 if base.has_clock_conflict() {
                     return Err(invalid());
                 }
-                let ctx_clock = ctx.and_then(|c| c.data_opt::<PolicyClock>().copied());
+                let ctx_clock = ctx.and_then(super::policy_clock_from_context);
                 let resolved = match (base.policy_clock, ctx_clock) {
                     (Some(a), Some(b)) if a != b => return Err(invalid()),
                     (Some(c), _) | (_, Some(c)) => Some(c),

@@ -754,6 +754,11 @@ pub(crate) fn generate_graphql_relations(
                 } else {
                     ::core::option::Option::None
                 };
+            let __gom_relation_sort = order_by
+                .as_ref()
+                .map(|order| order.to_sort_expression_with_context(ctx))
+                .transpose()?
+                .flatten();
             ::graphql_orm::graphql::loaders::CompositeRelationQueryKey::__generated(
                 #relation_loader_identity,
                 relation_loader_key.clone(),
@@ -763,9 +768,9 @@ pub(crate) fn generate_graphql_relations(
                 where_input
                     .as_ref()
                     .and_then(|filter| filter.to_filter_expression().map(|expr| format!("{expr:?}"))),
-                order_by
+                __gom_relation_sort
                     .as_ref()
-                    .and_then(|order| order.to_sort_expression().map(|expr| expr.clause)),
+                    .map(|expr| format!("{expr:?}")),
                 __gom_relation_pagination
                     .as_ref()
                     .map(|page| format!("limit={:?};offset={}", page.limit, page.offset)),
@@ -781,11 +786,7 @@ pub(crate) fn generate_graphql_relations(
                         (::core::option::Option::None, supplied) => supplied,
                     }
                 },
-                order_by
-                    .as_ref()
-                    .and_then(|order| order.to_sort_expression())
-                    .into_iter()
-                    .collect(),
+                __gom_relation_sort.into_iter().collect(),
                 __gom_relation_pagination,
                 auth_context.clone(),
             )
@@ -869,7 +870,15 @@ pub(crate) fn generate_graphql_relations(
                         ::core::option::Option::Some(ctx), ::graphql_orm::graphql::orm::EntityAccessSurface::GraphqlRelation,
                     ).await.map_err(::graphql_orm::graphql::loaders::relation_authorization_error)?;
 
-                    if let ::core::option::Option::Some(filter) = &where_input {
+                    let mut where_input = where_input;
+                    if let ::core::option::Option::Some(filter) = where_input.as_mut() {
+                        filter
+                            .__gom_prepare_read(
+                                ctx,
+                                0,
+                                &mut ::graphql_orm::graphql::orm::RelationFilterBudget::new(),
+                            )
+                            .await?;
                         filter
                             .validate()
                             .map_err(::graphql_orm::graphql::errors::graphql_error_from_sqlx)?;

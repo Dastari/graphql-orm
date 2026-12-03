@@ -364,13 +364,23 @@ pub struct DeliveryWindow {
   consistent `PolicyClock` to each GraphQL request's context data (or pass it
   to `EntityQuery::with_policy_clock` / `AuthorizedPageRequest::with_pinned_clock`
   / `AuthorizedPageRequest::with_exact_clock`).
-- If a request filters, orders, keyset-pages, or reads a `:now`-dependent
-  derived scalar without a `PolicyClock` in scope, the ORM fails closed with
+- If a request filters, orders, keyset-pages, traverses a relation field with
+  `where`/`orderBy`, or reads a `:now`-dependent derived scalar without a
+  `PolicyClock` in scope, the ORM fails closed with
   `AUTHORIZATION_MISCONFIGURED`.
-- Keyset cursors (`gomk1`) include the `PolicyClock` timestamp in their order
-  fingerprint, so presenting a cursor under a different clock is refused with
-  `CURSOR_INVALID`. For signed cursor-pinned pagination across advancing wall
-  clocks, use `EntityQuery::fetch_authorized_page_with_clock` (`gomp2`).
+- Unsigned keyset (`gomk1`) and scan (`goms1`) cursors include the
+  `PolicyClock` timestamp in their order fingerprint and refuse any clock
+  change with `CURSOR_INVALID`. When a host injects a fresh `PolicyClock::now()`
+  per request, generated `*Keyset` and `*Scan` roots over a clock-dependent
+  derived scalar (including when the entity's default `keyset = "..."` names
+  one) are therefore effectively single-page. For multi-page continuation
+  across advancing wall clocks, use `EntityQuery::fetch_authorized_page_with_clock`
+  with `AuthorizedPageRequest::with_pinned_clock(PolicyClock::now())` (`gomp2`,
+  bounded by `AuthorizedPageConfig::cursor_ttl`), and return
+  `AuthorizedClockPage::pinned_nodes()` (`PinnedClockNode`) so GraphQL getters
+  and child relation fields evaluate under the page's pinned clock rather than
+  the request's current clock. Nested related-row filters also re-evaluate at
+  the verified pinned clock.
 
 **Policy and safety guarantees.**
 
@@ -379,6 +389,12 @@ pub struct DeliveryWindow {
   `read_policy` and every referenced source column's `read_policy`. Referencing
   a `private`, `skip_graphql`, `input_only`, relation, `skip_db`, or
   `transform_read` column is rejected at compile time.
+- **Classification and export inheritance.** A derived scalar inherits the
+  strictest semantic classification (`Public` < `Internal` < `Confidential` <
+  `Restricted` < `Secret`), `NeverExport` export policy, and `sensitive` flag
+  from the entity and every referenced source column. Deriving over a
+  `sensitive`, `secret`, or `non_exportable` column never downgrades its
+  classification or advertises it as exportable.
 - **Row policy composition.** Derived predicates and orders compose inside the
   same SQL query as row visibility predicates before pagination and counts.
 - **Read-only surface.** Derived scalars are excluded from `CreateInput`,
@@ -397,12 +413,24 @@ pub struct DeliveryWindow {
   comments, semicolons, subqueries, table qualifiers, backend-specific
   functions (such as `NOW()` or `GETDATE()`), and unknown `:param` bindings are
   rejected at compile time.
+- **Cross-backend comparison parity.** String comparisons and string-valued
+  derived outputs use exact byte/code-point collations (`COLLATE BINARY` on
+  SQLite, `COLLATE pg_catalog."C"` on PostgreSQL, and
+  `Latin1_General_100_BIN2` with trailing-space preservation on SQL Server) to
+  match Rust `str` evaluation. Temporal comparisons (`#[date_field]` /
+  `#[filterable(type = "date")] String`, `chrono::DateTime<Utc>`, and
+  `time::OffsetDateTime`) compare UTC instants on both sides
+  (`strftime('%Y-%m-%dT%H:%M:%fZ', ...)` at millisecond resolution on SQLite,
+  `::pg_catalog.timestamptz` on PostgreSQL, `CAST(... AS DATETIMEOFFSET(7))` on
+  SQL Server, and parsed UTC instants in Rust).
 - `:now` comparisons are supported against integer Unix-epoch (`i64`) columns
   and UTC/RFC 3339 temporal columns (`chrono::DateTime<Utc>`,
   `time::OffsetDateTime`, or ISO-8601 `DateText` strings).
 - Generated filters support `eq`, `ne`, `inList`, and `notIn` (with bounded
-  list size). Derived scalars are not groupable or aggregatable and are not
-  indexed automatically by owned migrations.
+  list size and total statement bind budgets — bounded under 2,000 parameters
+  on SQL Server, returning `INVALID_INPUT` rather than a driver error). Derived
+  scalars are not groupable or aggregatable and are not indexed automatically
+  by owned migrations.
 
 ### Relations and foreign keys
 

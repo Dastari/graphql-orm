@@ -1013,3 +1013,1297 @@ async fn derived_scalar_filter_order_keyset_clock_and_policy_contract()
     fixture.owner.cleanup()?;
     Ok(())
 }
+
+// ============================================================================
+// Round-2 Review Regressions & Cross-Backend Parity Tests
+// ============================================================================
+
+mod round2_schema {
+    use graphql_orm::async_graphql::{Context, Object, SimpleObject};
+    use graphql_orm::prelude::*;
+
+    #[derive(
+        graphql_orm::async_graphql::Enum,
+        Copy,
+        Clone,
+        Debug,
+        Eq,
+        PartialEq,
+        serde::Serialize,
+        serde::Deserialize,
+    )]
+    pub enum WindowStatus {
+        Cancelled,
+        Expired,
+        Open,
+    }
+
+    #[derive(
+        GraphQLEntity,
+        GraphQLOperations,
+        GraphQLRelations,
+        SimpleObject,
+        Clone,
+        Debug,
+        serde::Serialize,
+        serde::Deserialize,
+    )]
+    #[graphql(complex)]
+    #[cfg_attr(
+        feature = "sqlite",
+        graphql_entity(
+            backend = "sqlite",
+            table = "r2_projects",
+            plural = "R2Projects",
+            auth = "none",
+            default_sort = "id ASC",
+            keyset = "id asc",
+            aggregate = true
+        )
+    )]
+    #[cfg_attr(
+        feature = "postgres",
+        graphql_entity(
+            backend = "postgres",
+            table = "r2_projects",
+            plural = "R2Projects",
+            auth = "none",
+            default_sort = "id ASC",
+            keyset = "id asc",
+            aggregate = true
+        )
+    )]
+    #[cfg_attr(
+        feature = "mssql",
+        graphql_entity(
+            backend = "mssql",
+            schema_policy = "external_writable",
+            table = "r2_projects",
+            plural = "R2Projects",
+            auth = "none",
+            default_sort = "id ASC",
+            keyset = "id asc",
+            aggregate = true
+        )
+    )]
+    pub struct R2Project {
+        #[primary_key]
+        #[graphql_orm(auto_generated = false)]
+        #[filterable(type = "string")]
+        #[sortable]
+        pub id: String,
+        #[graphql(skip)]
+        #[relation(
+            target = "R2Window",
+            from = "id",
+            to = "project_id",
+            multiple,
+            filter,
+            emit_fk = false
+        )]
+        pub windows: Vec<R2Window>,
+    }
+
+    #[derive(
+        GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize,
+    )]
+    #[cfg_attr(
+        feature = "sqlite",
+        graphql_entity(
+            backend = "sqlite",
+            table = "r2_windows",
+            plural = "R2Windows",
+            auth = "none",
+            default_sort = "id ASC",
+            keyset = "state asc, id asc",
+            aggregate = true
+        )
+    )]
+    #[cfg_attr(
+        feature = "postgres",
+        graphql_entity(
+            backend = "postgres",
+            table = "r2_windows",
+            plural = "R2Windows",
+            auth = "none",
+            default_sort = "id ASC",
+            keyset = "state asc, id asc",
+            aggregate = true
+        )
+    )]
+    #[cfg_attr(
+        feature = "mssql",
+        graphql_entity(
+            backend = "mssql",
+            schema_policy = "external_writable",
+            table = "r2_windows",
+            plural = "R2Windows",
+            auth = "none",
+            default_sort = "id ASC",
+            keyset = "state asc, id asc",
+            aggregate = true
+        )
+    )]
+    #[graphql_orm(derived_scalar(
+        name = "state",
+        enum_type = "WindowStatus",
+        variants = [Cancelled, Expired, Open],
+        expression = "CASE WHEN cancelled_at IS NOT NULL THEN Cancelled WHEN expires_at <= :now THEN Expired ELSE Open END",
+    ))]
+    #[graphql_orm(derived_scalar(
+        name = "liveness",
+        expression = "CASE WHEN cancelled_at IS NULL THEN 'live' ELSE 'dead' END",
+    ))]
+    pub struct R2Window {
+        #[primary_key]
+        #[graphql_orm(auto_generated = false)]
+        #[filterable(type = "string")]
+        #[sortable]
+        pub id: String,
+        #[filterable(type = "string")]
+        pub project_id: String,
+        #[filterable(type = "int64")]
+        #[sortable]
+        pub expires_at: i64,
+        #[filterable(type = "int64")]
+        #[graphql_orm(read_policy = "r2.cancelled_at")]
+        pub cancelled_at: Option<i64>,
+    }
+
+    impl BatchLoadEntity for R2Window {
+        fn batch_column() -> &'static str {
+            "project_id"
+        }
+
+        fn batch_key_from_row(row: &graphql_orm::DbRow) -> graphql_orm::Result<String> {
+            DefaultBackend::try_get_string(row, "project_id")
+        }
+    }
+
+    #[derive(
+        GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize,
+    )]
+    #[cfg_attr(
+        feature = "sqlite",
+        graphql_entity(
+            backend = "sqlite",
+            table = "r2_secrets",
+            plural = "R2Secrets",
+            auth = "none",
+            default_sort = "id ASC"
+        )
+    )]
+    #[cfg_attr(
+        feature = "postgres",
+        graphql_entity(
+            backend = "postgres",
+            table = "r2_secrets",
+            plural = "R2Secrets",
+            auth = "none",
+            default_sort = "id ASC"
+        )
+    )]
+    #[cfg_attr(
+        feature = "mssql",
+        graphql_entity(
+            backend = "mssql",
+            schema_policy = "external_writable",
+            table = "r2_secrets",
+            plural = "R2Secrets",
+            auth = "none",
+            default_sort = "id ASC"
+        )
+    )]
+    #[graphql_orm(derived_scalar(
+        name = "has_token",
+        expression = "CASE WHEN token IS NULL THEN 'no' WHEN token = 'admin' THEN 'admin' ELSE 'yes' END",
+    ))]
+    #[graphql_orm(derived_scalar(
+        name = "tier_summary",
+        expression = "CASE WHEN tier = 'gold' AND region = 'eu' THEN 'eu_gold' ELSE 'other' END",
+    ))]
+    #[graphql_orm(derived_scalar(
+        name = "code_present",
+        expression = "CASE WHEN internal_code IS NULL THEN 'absent' ELSE 'present' END",
+    ))]
+    pub struct R2Secret {
+        #[primary_key]
+        #[graphql_orm(auto_generated = false)]
+        #[filterable(type = "string")]
+        #[sortable]
+        pub id: String,
+        #[graphql_orm(sensitive)]
+        pub token: Option<String>,
+        #[graphql_orm(classification = "restricted")]
+        pub tier: String,
+        #[graphql_orm(classification = "confidential")]
+        pub region: String,
+        #[graphql_orm(non_exportable)]
+        pub internal_code: Option<String>,
+    }
+
+    #[derive(
+        GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize,
+    )]
+    #[cfg_attr(
+        feature = "sqlite",
+        graphql_entity(
+            backend = "sqlite",
+            table = "r2_parity_items",
+            plural = "R2ParityItems",
+            auth = "none",
+            default_sort = "id ASC",
+            keyset = "code_bucket asc, id asc"
+        )
+    )]
+    #[cfg_attr(
+        feature = "postgres",
+        graphql_entity(
+            backend = "postgres",
+            table = "r2_parity_items",
+            plural = "R2ParityItems",
+            auth = "none",
+            default_sort = "id ASC",
+            keyset = "code_bucket asc, id asc"
+        )
+    )]
+    #[cfg_attr(
+        feature = "mssql",
+        graphql_entity(
+            backend = "mssql",
+            schema_policy = "external_writable",
+            table = "r2_parity_items",
+            plural = "R2ParityItems",
+            auth = "none",
+            default_sort = "id ASC",
+            keyset = "code_bucket asc, id asc"
+        )
+    )]
+    #[graphql_orm(derived_scalar(
+        name = "code_bucket",
+        expression = "CASE WHEN code IS NULL THEN 'null' WHEN code = 'Closed' THEN 'exact_closed' WHEN code IN ('a', 'b') THEN 'exact_ab' WHEN code < 'a ' THEN 'lt_a_space' ELSE 'other' END",
+    ))]
+    #[graphql_orm(derived_scalar(
+        name = "space_order",
+        expression = "CASE WHEN code IS NULL THEN 'z_null' WHEN code < 'a ' THEN 'before_a_space' WHEN code = 'a ' THEN 'eq_a_space' ELSE 'after_a_space' END",
+    ))]
+    #[graphql_orm(derived_scalar(
+        name = "deadline_state",
+        expression = "CASE WHEN deadline_text <= :now THEN 'due' ELSE 'future' END",
+    ))]
+    #[cfg_attr(
+        any(feature = "postgres", feature = "mssql"),
+        graphql_orm(derived_scalar(
+            name = "chrono_state",
+            expression = "CASE WHEN expires_utc <= :now THEN 'due' ELSE 'future' END",
+        ))
+    )]
+    pub struct R2ParityItem {
+        #[primary_key]
+        #[graphql_orm(auto_generated = false)]
+        #[filterable(type = "string")]
+        #[sortable]
+        pub id: String,
+        #[filterable(type = "string")]
+        #[sortable]
+        pub code: Option<String>,
+        #[filterable(type = "date")]
+        pub deadline_text: String,
+        #[cfg(any(feature = "postgres", feature = "mssql"))]
+        #[filterable(type = "date")]
+        pub expires_utc: graphql_orm::chrono::DateTime<graphql_orm::chrono::Utc>,
+    }
+
+    #[derive(SimpleObject)]
+    pub struct PinnedWindowPageOutput {
+        pub nodes: Vec<PinnedClockNode<R2Window>>,
+        pub continuation: Option<String>,
+    }
+
+    #[derive(SimpleObject)]
+    pub struct PinnedProjectPageOutput {
+        pub nodes: Vec<PinnedClockNode<R2Project>>,
+        pub continuation: Option<String>,
+    }
+
+    #[derive(Default)]
+    pub struct PinnedClockCustomOpsCustomOperations;
+
+    #[graphql_orm_root_fields]
+    #[Object]
+    impl PinnedClockCustomOpsCustomOperations {
+        async fn pinned_windows_page(
+            &self,
+            ctx: &Context<'_>,
+            after: Option<String>,
+            limit: Option<i64>,
+        ) -> graphql_orm::async_graphql::Result<PinnedWindowPageOutput> {
+            let db = graphql_orm::db::request_database::<DefaultBackend>(ctx)?;
+            let now = require_policy_clock(ctx)?;
+            let binding = AuthorizedPageBinding::builder()
+                .component("endpoint", "pinned_windows")
+                .build()
+                .map_err(|e| e.into_graphql_error())?;
+            let filter = R2WindowWhereInput {
+                state: Some(R2WindowStateFilter {
+                    in_list: Some(vec![WindowStatus::Expired, WindowStatus::Open]),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let page = EntityQuery::<R2Window, DefaultBackend>::new()
+                .filter_with_entity_matching(&filter)
+                .fetch_authorized_page_with_clock(
+                    db,
+                    Some(ctx),
+                    None,
+                    AuthorizedPageRequest::new(binding)
+                        .after(after)
+                        .limit(limit)
+                        .with_pinned_clock(now),
+                )
+                .await?;
+            let continuation = page.page_info.continuation.clone();
+            Ok(PinnedWindowPageOutput {
+                nodes: page.pinned_nodes(),
+                continuation,
+            })
+        }
+
+        async fn pinned_projects_page(
+            &self,
+            ctx: &Context<'_>,
+            where_input: Option<R2ProjectWhereInput>,
+            after: Option<String>,
+            limit: Option<i64>,
+        ) -> graphql_orm::async_graphql::Result<PinnedProjectPageOutput> {
+            let db = graphql_orm::db::request_database::<DefaultBackend>(ctx)?;
+            let now = require_policy_clock(ctx)?;
+            let binding = AuthorizedPageBinding::builder()
+                .component("endpoint", "pinned_projects")
+                .build()
+                .map_err(|e| e.into_graphql_error())?;
+            let mut query = EntityQuery::<R2Project, DefaultBackend>::new();
+            if let Some(mut filter) = where_input {
+                filter
+                    .__gom_prepare_read(ctx, 0, &mut RelationFilterBudget::new())
+                    .await?;
+                query = query.filter_with_entity_matching(&filter);
+            }
+            let page = query
+                .fetch_authorized_page_with_clock(
+                    db,
+                    Some(ctx),
+                    None,
+                    AuthorizedPageRequest::new(binding)
+                        .after(after)
+                        .limit(limit)
+                        .with_pinned_clock(now),
+                )
+                .await?;
+            let continuation = page.page_info.continuation.clone();
+            Ok(PinnedProjectPageOutput {
+                nodes: page.pinned_nodes(),
+                continuation,
+            })
+        }
+
+        async fn live_window(
+            &self,
+            ctx: &Context<'_>,
+            id: String,
+        ) -> graphql_orm::async_graphql::Result<Option<R2Window>> {
+            let db = graphql_orm::db::request_database::<DefaultBackend>(ctx)?;
+            let filter = R2WindowWhereInput {
+                id: Some(StringFilter {
+                    eq: Some(id),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            EntityQuery::<R2Window, DefaultBackend>::new()
+                .filter(&filter)
+                .fetch_one(db)
+                .await
+                .map_err(graphql_orm::graphql::errors::graphql_error_from_sqlx)
+        }
+    }
+
+    #[cfg(feature = "sqlite")]
+    schema_roots! {
+        backend: "sqlite",
+        auth: "none",
+        query_custom_ops: [PinnedClockCustomOps],
+        entities: [R2Project, R2Window, R2Secret, R2ParityItem],
+    }
+    #[cfg(feature = "postgres")]
+    schema_roots! {
+        backend: "postgres",
+        auth: "none",
+        query_custom_ops: [PinnedClockCustomOps],
+        entities: [R2Project, R2Window, R2Secret, R2ParityItem],
+    }
+    #[cfg(feature = "mssql")]
+    schema_roots! {
+        backend: "mssql",
+        schema_policy: "external_writable",
+        auth: "none",
+        query_custom_ops: [PinnedClockCustomOps],
+        entities: [R2Project, R2Window, R2Secret, R2ParityItem],
+    }
+}
+
+#[derive(Clone, Default)]
+struct R2Authority {
+    deny_cancelled_at: Arc<AtomicBool>,
+}
+
+impl FieldPolicy for R2Authority {
+    fn can_read_field<'a>(
+        &'a self,
+        _: &'a Context<'_>,
+        _: &'a Database,
+        _: &'static str,
+        _: &'static str,
+        key: Option<&'static str>,
+        _: Option<&'a (dyn std::any::Any + Send + Sync)>,
+    ) -> graphql_orm::futures::future::BoxFuture<'a, async_graphql::Result<bool>> {
+        Box::pin(async move {
+            Ok(key != Some("r2.cancelled_at") || !self.deny_cancelled_at.load(Ordering::SeqCst))
+        })
+    }
+
+    fn can_write_field<'a>(
+        &'a self,
+        _: &'a Context<'_>,
+        _: &'a Database,
+        _: &'static str,
+        _: &'static str,
+        _: Option<&'static str>,
+        _: Option<&'a (dyn std::any::Any + Send + Sync)>,
+        _: Option<&'a (dyn std::any::Any + Send + Sync)>,
+    ) -> graphql_orm::futures::future::BoxFuture<'a, async_graphql::Result<bool>> {
+        Box::pin(async { Ok(true) })
+    }
+
+    fn can_read_repository_field<'a>(
+        &'a self,
+        _: Option<AccessContext<'a>>,
+        _: &'a Database,
+        _: &'static str,
+        _: &'static str,
+        key: Option<&'static str>,
+        _: Option<&'a (dyn std::any::Any + Send + Sync)>,
+    ) -> graphql_orm::futures::future::BoxFuture<'a, async_graphql::Result<bool>> {
+        Box::pin(async move {
+            Ok(key != Some("r2.cancelled_at") || !self.deny_cancelled_at.load(Ordering::SeqCst))
+        })
+    }
+}
+
+async fn setup_r2_db(label: &str) -> Result<(Database, FixtureOwner), Box<dyn std::error::Error>> {
+    let _ = label;
+    #[cfg(feature = "sqlite")]
+    let (db, owner) = (
+        Database::<SqliteBackend>::connect_sqlite("sqlite::memory:").await?,
+        FixtureOwner,
+    );
+    #[cfg(feature = "postgres")]
+    let (db, owner) = {
+        let owner = FixtureOwner::start(label)?;
+        let pool = graphql_orm::sqlx::postgres::PgPoolOptions::new()
+            .max_connections(4)
+            .connect(&owner.url)
+            .await?;
+        (Database::new(pool), owner)
+    };
+    #[cfg(feature = "mssql")]
+    let (db, owner) = {
+        let owner = FixtureOwner::start().await?;
+        let pool = graphql_orm::db::mssql::MssqlPool::connect_ado_external_writable(
+            &owner.connection_string,
+        )
+        .await?;
+        (
+            Database::builder(pool)
+                .schema_policy(SchemaPolicy::ExternalWritable)
+                .build(),
+            owner,
+        )
+    };
+    let keys = AuthorizedPageKeys::new("k1", PAGE_KEY)?;
+    let page_cfg = AuthorizedPageConfig::new(keys, 2, 16)?
+        .with_max_page_size(10)?
+        .with_cursor_ttl(Duration::from_secs(60))?;
+    Ok((db.with_authorized_page_config(page_cfg), owner))
+}
+
+/// Finding 4 (P10) + Nit 2: derived scalars inherit the strictest source
+/// classification, NeverExport, and `sensitive` flag, and derived filters
+/// bound SQL Server total parameters under 2,000 (INVALID_INPUT).
+#[test]
+fn derived_scalar_classification_and_parameter_bounds() {
+    use round2_schema::{R2Secret, R2WindowStateFilter, WindowStatus};
+
+    let meta = <R2Secret as Entity>::graphql_semantic_metadata().expect("semantic metadata");
+    let has_token = meta
+        .fields
+        .iter()
+        .find(|f| f.field_name == "hasToken")
+        .expect("hasToken derived field");
+    assert_eq!(
+        has_token.classification,
+        GraphqlSemanticClassification::Secret,
+        "derived scalar over sensitive source must inherit Secret classification"
+    );
+    assert_eq!(
+        has_token.export,
+        GraphqlSemanticExport::NeverExport,
+        "derived scalar over sensitive source must inherit NeverExport"
+    );
+
+    let tier_summary = meta
+        .fields
+        .iter()
+        .find(|f| f.field_name == "tierSummary")
+        .expect("tierSummary derived field");
+    assert_eq!(
+        tier_summary.classification,
+        GraphqlSemanticClassification::Restricted,
+        "derived scalar over restricted + confidential sources must inherit Restricted"
+    );
+    assert_eq!(tier_summary.export, GraphqlSemanticExport::Exportable);
+
+    let code_present = meta
+        .fields
+        .iter()
+        .find(|f| f.field_name == "codePresent")
+        .expect("codePresent derived field");
+    assert_eq!(
+        code_present.export,
+        GraphqlSemanticExport::NeverExport,
+        "derived scalar over non_exportable source must inherit NeverExport"
+    );
+
+    let repo_policy = <R2Secret as Entity>::repository_field_policies()
+        .iter()
+        .find(|f| f.api_name == "hasToken")
+        .expect("hasToken repository field policy");
+    assert!(
+        repo_policy.sensitive,
+        "derived scalar over sensitive source must mark RepositoryFieldPolicyDef.sensitive"
+    );
+
+    // Nit 2: 1000 in_list + 1000 not_in + eq + ne + 4 * expr_binds exceeds SQL Server's 2,000 bind budget.
+    let huge = R2WindowStateFilter {
+        eq: Some(WindowStatus::Open),
+        ne: Some(WindowStatus::Cancelled),
+        in_list: Some(vec![WindowStatus::Open; 1000]),
+        not_in: Some(vec![WindowStatus::Expired; 1000]),
+    };
+    if DefaultBackend::DIALECT == DatabaseBackend::Mssql {
+        let err = huge
+            .validate()
+            .expect_err("MSSQL must refuse derived filter exceeding 2,000 parameters");
+        let gql = graphql_orm::graphql::errors::graphql_error_from_sqlx(err);
+        assert_eq!(
+            gql.extensions.as_ref().and_then(|e| e.get("code")),
+            Some(&graphql_orm::async_graphql::Value::String(
+                "INVALID_INPUT".into()
+            ))
+        );
+    } else {
+        assert!(huge.validate().is_ok());
+    }
+}
+
+/// Findings 1, 2, 3, 6, 7 + verified-OK probes (P1–P9b) + Nit 2 live MSSQL check.
+#[tokio::test]
+#[cfg_attr(feature = "postgres", ignore = "starts disposable PostgreSQL")]
+#[cfg_attr(feature = "mssql", ignore = "starts disposable SQL Server")]
+async fn derived_scalar_relation_and_pinned_clock_regressions()
+-> Result<(), Box<dyn std::error::Error>> {
+    use round2_schema::*;
+
+    let (mut db, mut owner) = setup_r2_db("derived-scalar-r2-rel").await?;
+    for sql in [
+        "CREATE TABLE r2_projects (id VARCHAR(64) PRIMARY KEY)",
+        "CREATE TABLE r2_windows (\
+            id VARCHAR(64) PRIMARY KEY, \
+            project_id VARCHAR(64) NOT NULL, \
+            expires_at BIGINT NOT NULL, \
+            cancelled_at BIGINT NULL\
+        )",
+        "INSERT INTO r2_projects (id) VALUES ('p1'), ('p2')",
+        // At T1 = 1_700_000_100:
+        //   a-open      (p1): Open (expires at 1_700_000_200)
+        //   b-expired   (p1): Expired (expires at 1_700_000_090)
+        //   c-cancelled (p1): Cancelled (cancelled at 1_700_000_095)
+        //   d-open      (p2): Open (expires at 1_700_000_210)
+        "INSERT INTO r2_windows VALUES ('a-open', 'p1', 1700000200, NULL)",
+        "INSERT INTO r2_windows VALUES ('b-expired', 'p1', 1700000090, NULL)",
+        "INSERT INTO r2_windows VALUES ('c-cancelled', 'p1', 1700000600, 1700000095)",
+        "INSERT INTO r2_windows VALUES ('d-open', 'p2', 1700000210, NULL)",
+    ] {
+        <DefaultBackend as WriteBackend>::execute_with_binds(db.pool(), sql, &[]).await?;
+    }
+    let authority = R2Authority::default();
+    db.set_field_policy(authority.clone());
+    let schema = schema_builder(db).finish();
+
+    let t1 = PolicyClock::from_unix_seconds(1_700_000_100)?;
+    let run = |q: &str, clock: Option<PolicyClock>| {
+        let schema = &schema;
+        let mut req = Request::new(q);
+        if let Some(c) = clock {
+            req = req.data(c);
+        }
+        async move { schema.execute(req).await }
+    };
+
+    // P1 (Finding 3): relation-field `where` on a clock-dependent derived scalar.
+    let p1 = run(
+        r#"{ r2Projects(where: { id: { eq: "p1" } }) { edges { node { id windows(where: { state: { eq: OPEN } }) { edges { node { id state } } } } } } }"#,
+        Some(t1),
+    )
+    .await;
+    assert!(p1.errors.is_empty(), "P1 failed: {:?}", p1.errors);
+    let p1_ids: Vec<String> =
+        p1.data.into_json()?["r2Projects"]["edges"][0]["node"]["windows"]["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["node"]["id"].as_str().unwrap().to_owned())
+            .collect();
+    assert_eq!(p1_ids, vec!["a-open"]);
+
+    // P1 without clock must fail closed with AUTHORIZATION_MISCONFIGURED.
+    let p1_no_clock = run(
+        r#"{ r2Projects(where: { id: { eq: "p1" } }) { edges { node { windows(where: { state: { eq: OPEN } }) { edges { node { id } } } } } } }"#,
+        None,
+    )
+    .await;
+    assert_eq!(
+        error_code(&p1_no_clock).as_deref(),
+        Some("AUTHORIZATION_MISCONFIGURED")
+    );
+
+    // P2b (Finding 1): relation-field `orderBy` on non-clock derived scalar via batched loader.
+    let p2b = run(
+        r#"{ r2Projects(where: { id: { eq: "p1" } }) { edges { node { id windows(orderBy: { liveness: ASC }) { edges { node { id liveness } } } } } } }"#,
+        Some(t1),
+    )
+    .await;
+    assert!(p2b.errors.is_empty(), "P2b failed: {:?}", p2b.errors);
+    let p2b_ids: Vec<String> =
+        p2b.data.into_json()?["r2Projects"]["edges"][0]["node"]["windows"]["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["node"]["id"].as_str().unwrap().to_owned())
+            .collect();
+    assert_eq!(p2b_ids, vec!["c-cancelled", "a-open", "b-expired"]);
+
+    // P2f (Finding 1): bind alignment with OR + inList + derived orderBy on batched relation path.
+    let mut p2f_counts = Vec::new();
+    for lits in [r#"["x", "zz"]"#, r#"["x", "p1"]"#] {
+        let q = format!(
+            r#"{{ r2Projects(where: {{ id: {{ eq: "p1" }} }}) {{ edges {{ node {{ windows(where: {{ or: [{{ cancelledAt: {{ isNull: true }} }}, {{ id: {{ inList: {lits} }} }}] }}, orderBy: {{ liveness: ASC }}) {{ edges {{ node {{ id }} }} }} }} }} }} }}"#
+        );
+        let r = run(&q, Some(t1)).await;
+        assert!(r.errors.is_empty(), "P2f failed: {:?}", r.errors);
+        p2f_counts.push(
+            r.data.into_json()?["r2Projects"]["edges"][0]["node"]["windows"]["edges"]
+                .as_array()
+                .unwrap()
+                .len(),
+        );
+    }
+    assert_eq!(p2f_counts, vec![2, 2]);
+
+    // P2d & P2e (controls): root order and relation where on non-clock derived scalar.
+    let p2d = run(
+        r#"{ r2Windows(orderBy: [{ liveness: ASC }]) { edges { node { id liveness } } } }"#,
+        Some(t1),
+    )
+    .await;
+    assert!(p2d.errors.is_empty(), "{:?}", p2d.errors);
+    assert_eq!(
+        p2d.data.into_json()?["r2Windows"]["edges"][0]["node"]["id"],
+        "c-cancelled"
+    );
+    let p2e = run(
+        r#"{ r2Projects(where: { id: { eq: "p1" } }) { edges { node { windows(where: { liveness: { eq: "dead" } }) { edges { node { id } } } } } } }"#,
+        Some(t1),
+    )
+    .await;
+    assert!(p2e.errors.is_empty(), "{:?}", p2e.errors);
+    assert_eq!(
+        p2e.data.into_json()?["r2Projects"]["edges"][0]["node"]["windows"]["edges"][0]["node"]["id"],
+        "c-cancelled"
+    );
+
+    // P2 & P2c (Finding 2): relation-field `orderBy` on clock-dependent derived scalar (ASC & DESC)
+    // including paginated multi-parent batching.
+    let p2_desc = run(
+        r#"{ r2Projects(where: { id: { eq: "p1" } }) { edges { node { id windows(orderBy: { state: DESC }) { edges { node { id state } } } } } } }"#,
+        Some(t1),
+    )
+    .await;
+    assert!(p2_desc.errors.is_empty(), "P2 failed: {:?}", p2_desc.errors);
+    let p2_desc_states: Vec<String> =
+        p2_desc.data.into_json()?["r2Projects"]["edges"][0]["node"]["windows"]["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["node"]["state"].as_str().unwrap().to_owned())
+            .collect();
+    assert_eq!(p2_desc_states, vec!["OPEN", "EXPIRED", "CANCELLED"]);
+
+    let p2c_asc = run(
+        r#"{ r2Projects(orderBy: [{ id: ASC }]) { edges { node { id windows(orderBy: { state: ASC }, page: { limit: 2, offset: 0 }) { edges { node { id state } } pageInfo { hasNextPage } } } } } }"#,
+        Some(t1),
+    )
+    .await;
+    assert!(
+        p2c_asc.errors.is_empty(),
+        "P2c failed: {:?}",
+        p2c_asc.errors
+    );
+    let p2c_json = p2c_asc.data.into_json()?;
+    let p1_states: Vec<String> = p2c_json["r2Projects"]["edges"][0]["node"]["windows"]["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["node"]["state"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(p1_states, vec!["CANCELLED", "EXPIRED"]);
+    assert_eq!(
+        p2c_json["r2Projects"]["edges"][0]["node"]["windows"]["pageInfo"]["hasNextPage"],
+        true
+    );
+    assert_eq!(
+        p2c_json["r2Projects"]["edges"][1]["node"]["windows"]["edges"][0]["node"]["id"],
+        "d-open"
+    );
+
+    // P8 (Finding 2): relation-field `orderBy` on clock-dependent derived scalar WITHOUT clock fails closed.
+    let p8 = run(
+        r#"{ r2Projects(where: { id: { eq: "p1" } }) { edges { node { id windows(orderBy: { state: DESC }) { edges { node { id } } } } } } }"#,
+        None,
+    )
+    .await;
+    assert_eq!(
+        error_code(&p8).as_deref(),
+        Some("AUTHORIZATION_MISCONFIGURED"),
+        "P8 must fail closed without PolicyClock: {:?}",
+        p8.errors
+    );
+
+    // P3, P4, P9: source-column read policy denied -> FORBIDDEN across nested/relation/aggregate/keyset.
+    authority.deny_cancelled_at.store(true, Ordering::SeqCst);
+    for q in [
+        r#"{ r2Projects(where: { windows: [{ state: { eq: CANCELLED } }] }) { edges { node { id } } } }"#,
+        r#"{ r2Projects(where: { windows: [{ liveness: { eq: "dead" } }] }) { edges { node { id } } } }"#,
+        r#"{ r2Projects(where: { id: { eq: "p1" } }) { edges { node { windows(where: { liveness: { eq: "dead" } }) { edges { node { id } } } } } } }"#,
+        r#"{ r2Projects(where: { id: { eq: "p1" } }) { edges { node { windows(orderBy: { liveness: ASC }) { edges { node { id } } } } } } }"#,
+        r#"{ rows: r2WindowsAggregate(where: { liveness: { eq: "dead" } }, groupBy: [], metrics: [{ operator: COUNT }], groupLimit: 1) { metrics { value } } }"#,
+        r#"{ r2WindowsKeyset(orderBy: [{ state: ASC }], page: { limit: 2 }) { edges { cursor node { id } } } }"#,
+        r#"{ r2WindowsKeyset(page: { limit: 2 }) { edges { cursor node { id } } } }"#,
+    ] {
+        let r = run(q, Some(t1)).await;
+        assert_eq!(
+            error_code(&r).as_deref(),
+            Some("FORBIDDEN"),
+            "expected FORBIDDEN for {q}, got {:?}",
+            r.errors
+        );
+    }
+    authority.deny_cancelled_at.store(false, Ordering::SeqCst);
+
+    // P5, P6, P7: aggregate with clock, aggregate without clock under `not`, root without clock under `not`.
+    let p5 = run(
+        r#"{ rows: r2WindowsAggregate(where: { state: { eq: OPEN } }, groupBy: [], metrics: [{ operator: COUNT }], groupLimit: 1) { metrics { value } } }"#,
+        Some(t1),
+    )
+    .await;
+    assert!(p5.errors.is_empty(), "{:?}", p5.errors);
+    assert_eq!(p5.data.into_json()?["rows"][0]["metrics"][0]["value"], "2");
+    for q in [
+        r#"{ rows: r2WindowsAggregate(where: { not: { state: { eq: OPEN } } }, groupBy: [], metrics: [{ operator: COUNT }], groupLimit: 1) { metrics { value } } }"#,
+        r#"{ r2Windows(where: { not: { state: { eq: OPEN } } }) { edges { node { id } } } }"#,
+    ] {
+        let r = run(q, None).await;
+        assert_eq!(
+            error_code(&r).as_deref(),
+            Some("AUTHORIZATION_MISCONFIGURED")
+        );
+    }
+
+    // P9b (Finding 6): unsigned gomk1 cursor refuses +1s clock shift with CURSOR_INVALID.
+    let p9b_1 = run(
+        r#"{ r2WindowsKeyset(page: { limit: 1 }) { edges { cursor node { id state } } pageInfo { endCursor hasNextPage } } }"#,
+        Some(t1),
+    )
+    .await;
+    assert!(p9b_1.errors.is_empty(), "{:?}", p9b_1.errors);
+    let cursor_1 = p9b_1.data.into_json()?["r2WindowsKeyset"]["pageInfo"]["endCursor"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let t1_plus = PolicyClock::from_unix_seconds(1_700_000_101)?;
+    let p9b_2 = run(
+        &format!(
+            r#"{{ r2WindowsKeyset(page: {{ limit: 1, after: "{cursor_1}" }}) {{ edges {{ node {{ id state }} }} }} }}"#
+        ),
+        Some(t1_plus),
+    )
+    .await;
+    assert_eq!(error_code(&p9b_2).as_deref(), Some("CURSOR_INVALID"));
+
+    // Finding 7: Pinned-clock page consistency for BOTH GraphQL output getters (via PinnedClockNode)
+    // AND nested related-row filters (re-evaluated at the verified pinned clock on page 2).
+    // At T_pin = 1_700_000_195, a-open (expires 200) is OPEN.
+    // At T_later = 1_700_000_205 (+10s, within 60s TTL), a-open is EXPIRED under the request clock.
+    let t_pin = PolicyClock::from_unix_seconds(1_700_000_195)?;
+    let t_later = PolicyClock::from_unix_seconds(1_700_000_205)?;
+
+    // 7a. PinnedClockNode output getter vs sibling live field in the SAME GraphQL request.
+    let pin_w1 = run(
+        r#"{ pinnedWindowsPage(limit: 1) { nodes { id state } continuation } }"#,
+        Some(t_pin),
+    )
+    .await;
+    assert!(pin_w1.errors.is_empty(), "{:?}", pin_w1.errors);
+    let pin_w1_json = pin_w1.data.into_json()?;
+    assert_eq!(
+        pin_w1_json["pinnedWindowsPage"]["nodes"][0]["id"],
+        "b-expired"
+    );
+    let win_cursor = pin_w1_json["pinnedWindowsPage"]["continuation"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Page 2 runs at T_later: pinnedWindowsPage node `a-open` MUST display OPEN (at T_pin),
+    // while sibling `liveWindow(id: "a-open")` in the same request sees T_later (EXPIRED)!
+    let pin_w2 = run(
+        &format!(
+            r#"{{
+                pinnedWindowsPage(after: "{win_cursor}", limit: 2) {{
+                    nodes {{ id state }}
+                }}
+                liveWindow(id: "a-open") {{ id state }}
+            }}"#
+        ),
+        Some(t_later),
+    )
+    .await;
+    assert!(pin_w2.errors.is_empty(), "7a failed: {:?}", pin_w2.errors);
+    let pin_w2_json = pin_w2.data.into_json()?;
+    assert_eq!(pin_w2_json["pinnedWindowsPage"]["nodes"][0]["id"], "a-open");
+    assert_eq!(
+        pin_w2_json["pinnedWindowsPage"]["nodes"][0]["state"], "OPEN",
+        "PinnedClockNode must evaluate derived scalar getter at pinned T_pin, not request T_later"
+    );
+    assert_eq!(
+        pin_w2_json["liveWindow"]["state"], "EXPIRED",
+        "sibling field outside PinnedClockNode must keep request clock T_later"
+    );
+
+    // 7b. Nested related-row filter on a pinned-clock page (`windows: [{ state: { eq: OPEN } }]`).
+    // At T_pin = 1_700_000_195, both p1 (a-open, expires 200) and p2 (d-open, expires 210) match.
+    // Page 1 (limit 1) returns p1 and seals T_pin into the gomp2 continuation cursor.
+    let pin_p1 = run(
+        r#"{ pinnedProjectsPage(whereInput: { windows: [{ state: { eq: OPEN } }] }, limit: 1) { nodes { id windows(where: { state: { eq: OPEN } }) { edges { node { id state } } } } continuation } }"#,
+        Some(t_pin),
+    )
+    .await;
+    assert!(
+        pin_p1.errors.is_empty(),
+        "7b page 1 failed: {:?}",
+        pin_p1.errors
+    );
+    let pin_p1_json = pin_p1.data.into_json()?;
+    assert_eq!(pin_p1_json["pinnedProjectsPage"]["nodes"][0]["id"], "p1");
+    let proj_cursor = pin_p1_json["pinnedProjectsPage"]["continuation"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // At t_later_p2 = 1_700_000_215 (+20s, within 60s TTL), BOTH a-open (200) AND d-open (210)
+    // have expired under the request clock, so without pinned-clock rebinding on nested related-row
+    // filters page 2 would return `[]`! With rebinding, page 2 returns `p2` AND its child
+    // `windows(where: { state: { eq: OPEN } })` sees T_pin and returns `d-open` as `OPEN`!
+    let t_later_p2 = PolicyClock::from_unix_seconds(1_700_000_215)?;
+    let pin_p2 = run(
+        &format!(
+            r#"{{ pinnedProjectsPage(whereInput: {{ windows: [{{ state: {{ eq: OPEN }} }}] }}, after: "{proj_cursor}", limit: 1) {{ nodes {{ id windows(where: {{ state: {{ eq: OPEN }} }}) {{ edges {{ node {{ id state }} }} }} }} }} }}"#
+        ),
+        Some(t_later_p2),
+    )
+    .await;
+    assert!(
+        pin_p2.errors.is_empty(),
+        "7b page 2 failed: {:?}",
+        pin_p2.errors
+    );
+    let pin_p2_json = pin_p2.data.into_json()?;
+    let pin_p2_nodes = pin_p2_json["pinnedProjectsPage"]["nodes"]
+        .as_array()
+        .unwrap();
+    assert_eq!(
+        pin_p2_nodes.len(),
+        1,
+        "nested related-row filter on pinned page 2 must re-evaluate at pinned T_pin, not request T_later"
+    );
+    assert_eq!(pin_p2_nodes[0]["id"], "p2");
+    assert_eq!(
+        pin_p2_nodes[0]["windows"]["edges"][0]["node"]["id"],
+        "d-open"
+    );
+    assert_eq!(
+        pin_p2_nodes[0]["windows"]["edges"][0]["node"]["state"],
+        "OPEN"
+    );
+
+    // Nit 2 live GraphQL check on SQL Server: > 2,000 total parameters returns INVALID_INPUT, not a driver error.
+    #[cfg(feature = "mssql")]
+    {
+        let ones = vec!["OPEN"; 1000].join(", ");
+        let twos = vec!["EXPIRED"; 1000].join(", ");
+        let huge_q = format!(
+            r#"{{ r2Windows(where: {{ state: {{ eq: OPEN, ne: CANCELLED, inList: [{ones}], notIn: [{twos}] }} }}) {{ edges {{ node {{ id }} }} }} }}"#
+        );
+        let huge_resp = run(&huge_q, Some(t1)).await;
+        assert_eq!(
+            error_code(&huge_resp).as_deref(),
+            Some("INVALID_INPUT"),
+            "SQL Server over-2000 derived filter must return INVALID_INPUT: {:?}",
+            huge_resp.errors
+        );
+    }
+
+    owner.cleanup()?;
+    Ok(())
+}
+
+/// Finding 5: SQL vs Rust parity for String (case, trailing spaces, binary/C ordering)
+/// and temporal (`DateText` mixed ISO-8601/RFC 3339 spellings + `DateTime<Utc>`) sources
+/// across SQLite, owned PostgreSQL, and owned SQL Server.
+#[tokio::test]
+#[cfg_attr(feature = "postgres", ignore = "starts disposable PostgreSQL")]
+#[cfg_attr(feature = "mssql", ignore = "starts disposable SQL Server")]
+async fn derived_scalar_string_and_datetext_parity() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(any(feature = "postgres", feature = "mssql"))]
+    use graphql_orm::chrono::{DateTime, Utc};
+    use round2_schema::*;
+
+    let (db, mut owner) = setup_r2_db("derived-scalar-r2-parity").await?;
+    let ddl = match DefaultBackend::DIALECT {
+        DatabaseBackend::Postgres => {
+            "CREATE TABLE r2_parity_items (\
+                id VARCHAR(64) PRIMARY KEY, \
+                code TEXT NULL, \
+                deadline_text TEXT NOT NULL, \
+                expires_utc TIMESTAMPTZ NOT NULL\
+            )"
+        }
+        DatabaseBackend::Mssql => {
+            "CREATE TABLE r2_parity_items (\
+                id VARCHAR(64) PRIMARY KEY, \
+                code NVARCHAR(255) NULL, \
+                deadline_text NVARCHAR(64) NOT NULL, \
+                expires_utc DATETIME2(6) NOT NULL\
+            )"
+        }
+        _ => {
+            "CREATE TABLE r2_parity_items (\
+                id TEXT PRIMARY KEY, \
+                code TEXT NULL, \
+                deadline_text TEXT NOT NULL\
+            )"
+        }
+    };
+    <DefaultBackend as WriteBackend>::execute_with_binds(db.pool(), ddl, &[]).await?;
+
+    // Clock = 2026-01-01T00:00:00Z
+    let clock = PolicyClock::parse_rfc3339("2026-01-01T00:00:00Z")?;
+    let t_eq_z = "2026-01-01T00:00:00Z";
+    let t_eq_us = "2026-01-01T00:00:00.000000Z";
+    let t_eq_offset = "2026-01-01T01:00:00+01:00"; // same instant as 00:00:00Z!
+    let t_before = "2025-12-31T23:59:59Z";
+    let t_after = "2026-01-01T00:00:01Z";
+
+    let seed: &[(&str, Option<&str>, &str, &str)] = &[
+        ("01-closed-cap", Some("Closed"), t_eq_z, t_eq_z),
+        ("02-closed-low", Some("closed"), t_eq_us, t_eq_us),
+        ("03-a-plain", Some("a"), t_eq_offset, t_eq_offset),
+        ("04-a-space", Some("a "), t_before, t_before),
+        ("05-a-bang", Some("a!"), t_after, t_after),
+        ("06-upper-b", Some("B"), t_after, t_after),
+        ("07-lower-b", Some("b"), t_before, t_before),
+        ("08-null-code", None, t_eq_z, t_eq_z),
+    ];
+
+    for &(id, code, deadline_text, utc_str) in seed {
+        let code_val = match code {
+            Some(s) => SqlValue::String(s.to_owned()),
+            None => SqlValue::StringNull,
+        };
+        #[cfg(feature = "sqlite")]
+        {
+            let _ = utc_str;
+            <DefaultBackend as WriteBackend>::execute_with_binds(
+                db.pool(),
+                "INSERT INTO r2_parity_items (id, code, deadline_text) VALUES (?, ?, ?)",
+                &[
+                    SqlValue::String(id.to_owned()),
+                    code_val,
+                    SqlValue::String(deadline_text.to_owned()),
+                ],
+            )
+            .await?;
+        }
+        #[cfg(any(feature = "postgres", feature = "mssql"))]
+        {
+            let dt: DateTime<Utc> = DateTime::parse_from_rfc3339(utc_str)?.to_utc();
+            let insert_sql = match DefaultBackend::DIALECT {
+                DatabaseBackend::Postgres => {
+                    "INSERT INTO r2_parity_items (id, code, deadline_text, expires_utc) VALUES ($1, $2, $3, ($4)::timestamptz)"
+                }
+                DatabaseBackend::Mssql => {
+                    "INSERT INTO r2_parity_items (id, code, deadline_text, expires_utc) VALUES (@P1, @P2, @P3, @P4)"
+                }
+                _ => unreachable!(),
+            };
+            <DefaultBackend as WriteBackend>::execute_with_binds(
+                db.pool(),
+                insert_sql,
+                &[
+                    SqlValue::String(id.to_owned()),
+                    code_val,
+                    SqlValue::String(deadline_text.to_owned()),
+                    SqlValue::from(dt),
+                ],
+            )
+            .await?;
+        }
+    }
+
+    // Load all rows via ORM to get exact decoded Rust structs.
+    let all_rows = EntityQuery::<R2ParityItem, DefaultBackend>::new()
+        .default_order()
+        .fetch_all(&db)
+        .await?;
+    assert_eq!(all_rows.len(), seed.len());
+
+    // Sanity-check key Rust classifications that must hold on every backend:
+    let by_id = |id: &str| all_rows.iter().find(|r| r.id == id).unwrap();
+    assert_eq!(by_id("01-closed-cap").eval_code_bucket(), "exact_closed");
+    assert_eq!(by_id("02-closed-low").eval_code_bucket(), "other");
+    assert_eq!(by_id("03-a-plain").eval_code_bucket(), "exact_ab");
+    assert_eq!(by_id("04-a-space").eval_code_bucket(), "other");
+    assert_eq!(by_id("06-upper-b").eval_code_bucket(), "lt_a_space");
+    assert_eq!(by_id("08-null-code").eval_code_bucket(), "null");
+
+    assert_eq!(by_id("03-a-plain").eval_space_order(), "before_a_space");
+    assert_eq!(by_id("04-a-space").eval_space_order(), "eq_a_space");
+    assert_eq!(by_id("05-a-bang").eval_space_order(), "after_a_space");
+    assert_eq!(by_id("06-upper-b").eval_space_order(), "before_a_space");
+    assert_eq!(by_id("08-null-code").eval_space_order(), "z_null");
+
+    assert_eq!(by_id("01-closed-cap").eval_deadline_state(clock), "due");
+    assert_eq!(by_id("02-closed-low").eval_deadline_state(clock), "due");
+    assert_eq!(by_id("03-a-plain").eval_deadline_state(clock), "due");
+    assert_eq!(by_id("04-a-space").eval_deadline_state(clock), "due");
+    assert_eq!(by_id("05-a-bang").eval_deadline_state(clock), "future");
+
+    #[cfg(any(feature = "postgres", feature = "mssql"))]
+    {
+        assert_eq!(by_id("01-closed-cap").eval_chrono_state(clock), "due");
+        assert_eq!(by_id("03-a-plain").eval_chrono_state(clock), "due");
+        assert_eq!(by_id("05-a-bang").eval_chrono_state(clock), "future");
+    }
+
+    let schema = schema_builder(db).finish();
+
+    // 1. SQL `where` == Rust `eval_*` for EVERY bucket of EVERY derived scalar!
+    for bucket in ["null", "exact_closed", "exact_ab", "lt_a_space", "other"] {
+        let mut expected: Vec<String> = all_rows
+            .iter()
+            .filter(|r| r.eval_code_bucket() == bucket)
+            .map(|r| r.id.clone())
+            .collect();
+        expected.sort();
+        let resp = schema
+            .execute(
+                Request::new(format!(
+                    r#"{{ r2ParityItems(where: {{ codeBucket: {{ eq: "{bucket}" }} }}, orderBy: [{{ id: ASC }}]) {{ edges {{ node {{ id codeBucket }} }} }} }}"#
+                ))
+                .data(clock),
+            )
+            .await;
+        assert!(
+            resp.errors.is_empty(),
+            "codeBucket={bucket}: {:?}",
+            resp.errors
+        );
+        let actual: Vec<String> = resp.data.into_json()?["r2ParityItems"]["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| {
+                assert_eq!(e["node"]["codeBucket"], bucket);
+                e["node"]["id"].as_str().unwrap().to_owned()
+            })
+            .collect();
+        assert_eq!(
+            actual, expected,
+            "SQL/Rust mismatch for codeBucket={bucket}"
+        );
+    }
+
+    // String-valued derived scalar filter must also reject case/trailing-space mismatches on MSSQL.
+    for non_match in ["EXACT_CLOSED", "exact_closed ", "DUE", "due "] {
+        let resp = schema
+            .execute(
+                Request::new(format!(
+                    r#"{{ r2ParityItems(where: {{ codeBucket: {{ eq: "{non_match}" }} }}) {{ edges {{ node {{ id }} }} }} }}"#
+                ))
+                .data(clock),
+            )
+            .await;
+        assert!(resp.errors.is_empty(), "{:?}", resp.errors);
+        assert!(
+            resp.data.into_json()?["r2ParityItems"]["edges"]
+                .as_array()
+                .unwrap()
+                .is_empty(),
+            "exact string derived filter falsely matched `{non_match}`"
+        );
+    }
+
+    for bucket in ["before_a_space", "eq_a_space", "after_a_space", "z_null"] {
+        let mut expected: Vec<String> = all_rows
+            .iter()
+            .filter(|r| r.eval_space_order() == bucket)
+            .map(|r| r.id.clone())
+            .collect();
+        expected.sort();
+        let resp = schema
+            .execute(
+                Request::new(format!(
+                    r#"{{ r2ParityItems(where: {{ spaceOrder: {{ eq: "{bucket}" }} }}, orderBy: [{{ id: ASC }}]) {{ edges {{ node {{ id spaceOrder }} }} }} }}"#
+                ))
+                .data(clock),
+            )
+            .await;
+        assert!(
+            resp.errors.is_empty(),
+            "spaceOrder={bucket}: {:?}",
+            resp.errors
+        );
+        let actual: Vec<String> = resp.data.into_json()?["r2ParityItems"]["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| {
+                assert_eq!(e["node"]["spaceOrder"], bucket);
+                e["node"]["id"].as_str().unwrap().to_owned()
+            })
+            .collect();
+        assert_eq!(
+            actual, expected,
+            "SQL/Rust mismatch for spaceOrder={bucket}"
+        );
+    }
+
+    #[allow(unused_mut)]
+    let mut temporal_checks: Vec<(&str, fn(&R2ParityItem, PolicyClock) -> String)> =
+        vec![("deadlineState", |r: &R2ParityItem, c: PolicyClock| {
+            r.eval_deadline_state(c)
+        })];
+    #[cfg(any(feature = "postgres", feature = "mssql"))]
+    temporal_checks.push(("chronoState", |r: &R2ParityItem, c: PolicyClock| {
+        r.eval_chrono_state(c)
+    }));
+    for (field, eval_fn) in temporal_checks {
+        for state in ["due", "future"] {
+            let mut expected: Vec<String> = all_rows
+                .iter()
+                .filter(|r| eval_fn(r, clock) == state)
+                .map(|r| r.id.clone())
+                .collect();
+            expected.sort();
+            let resp = schema
+                .execute(
+                    Request::new(format!(
+                        r#"{{ r2ParityItems(where: {{ {field}: {{ eq: "{state}" }} }}, orderBy: [{{ id: ASC }}]) {{ edges {{ node {{ id {field} }} }} }} }}"#
+                    ))
+                    .data(clock),
+                )
+                .await;
+            assert!(resp.errors.is_empty(), "{field}={state}: {:?}", resp.errors);
+            let actual: Vec<String> = resp.data.into_json()?["r2ParityItems"]["edges"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| {
+                    assert_eq!(e["node"][field], state);
+                    e["node"]["id"].as_str().unwrap().to_owned()
+                })
+                .collect();
+            assert_eq!(actual, expected, "SQL/Rust mismatch for {field}={state}");
+        }
+    }
+
+    // 2. Keyset pagination over `code_bucket asc, id asc` visits every row in exact Rust order with zero skips/dups!
+    let mut expected_order: Vec<(String, String)> = all_rows
+        .iter()
+        .map(|r| (r.eval_code_bucket(), r.id.clone()))
+        .collect();
+    expected_order.sort();
+    let expected_ids: Vec<String> = expected_order.into_iter().map(|(_, id)| id).collect();
+
+    let mut visited = Vec::new();
+    let mut after: Option<String> = None;
+    loop {
+        let after_arg = match &after {
+            Some(c) => format!(r#", after: "{c}""#),
+            None => String::new(),
+        };
+        let resp = schema
+            .execute(
+                Request::new(format!(
+                    r#"{{ r2ParityItemsKeyset(page: {{ limit: 2{after_arg} }}) {{ edges {{ node {{ id codeBucket }} }} pageInfo {{ hasNextPage endCursor }} }} }}"#
+                ))
+                .data(clock),
+            )
+            .await;
+        assert!(
+            resp.errors.is_empty(),
+            "keyset parity failed: {:?}",
+            resp.errors
+        );
+        let json = resp.data.into_json()?;
+        let edges = json["r2ParityItemsKeyset"]["edges"].as_array().unwrap();
+        for e in edges {
+            visited.push(e["node"]["id"].as_str().unwrap().to_owned());
+        }
+        if json["r2ParityItemsKeyset"]["pageInfo"]["hasNextPage"] == true {
+            after = json["r2ParityItemsKeyset"]["pageInfo"]["endCursor"]
+                .as_str()
+                .map(ToOwned::to_owned);
+        } else {
+            break;
+        }
+    }
+    assert_eq!(
+        visited, expected_ids,
+        "keyset traversal over string-derived scalar must match Rust order with zero skips or duplicates"
+    );
+
+    owner.cleanup()?;
+    Ok(())
+}

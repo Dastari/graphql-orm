@@ -516,6 +516,14 @@ where
             crate::graphql::orm::ensure_composable_expression(B::DIALECT, filter)
                 .map_err(crate::graphql::errors::graphql_error_from_sqlx)?;
         }
+        for sort in &key.sorts {
+            crate::graphql::orm::ensure_composable_sort(
+                B::DIALECT,
+                &sort.clause,
+                sort.values.len(),
+            )
+            .map_err(crate::graphql::errors::graphql_error_from_sqlx)?;
+        }
         key.filter = Some(match key.filter {
             Some(filter) => crate::graphql::orm::FilterExpression::And(vec![filter, predicate]),
             None => predicate,
@@ -1011,11 +1019,24 @@ fn render_relation_page(
     query: crate::graphql::orm::SelectQuery,
     primary_keys: &[&str],
     partition_columns: &str,
-    sort_sql: &str,
+    sorts: &[crate::graphql::orm::SortExpression],
     relation_key_columns: &[String],
     pagination: &crate::graphql::orm::PaginationRequest,
 ) -> crate::graphql::orm::RenderedQuery {
     use crate::graphql::orm::SqlDialect;
+
+    // Sort placeholders sit inside SELECT's ROW_NUMBER() OVER (ORDER BY ...)
+    // ahead of WHERE, so normalize and collect their values first.
+    let mut row_values = Vec::new();
+    let sort_sql = sorts
+        .iter()
+        .map(|sort| {
+            let rendered = dialect.normalize_sql(&sort.clause, row_values.len() + 1);
+            row_values.extend(sort.values.iter().cloned());
+            rendered
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
 
     // Keep payload columns out of the window's sort/materialization. The complete
     // primary key identifies exactly one entity even for composite identities.
@@ -1031,26 +1052,32 @@ fn render_relation_page(
         .chain(relation_key_columns.iter().cloned())
         .collect::<Vec<_>>();
     paged_columns.push(format!(
-                "ROW_NUMBER() OVER (PARTITION BY {partition_columns} ORDER BY {sort_sql}) AS __gom_relation_row_number"
-            ));
+        "ROW_NUMBER() OVER (PARTITION BY {partition_columns} ORDER BY {sort_sql}) AS __gom_relation_row_number"
+    ));
 
-    let rendered_inner = crate::graphql::orm::render_select_query(
-        dialect,
-        &crate::graphql::orm::SelectQuery {
-            table: query.table,
-            columns: paged_columns,
-            filter: query.filter.clone(),
-            sorts: Vec::new(),
-            pagination: None,
-            count_only: false,
-        },
+    let mut inner_sql = format!(
+        "SELECT {} FROM {}",
+        paged_columns.join(", "),
+        dialect.render_identifier_path(query.table)
     );
+    if let Some(filter) = &query.filter {
+        let mut next_index = row_values.len() + 1;
+        let where_sql = crate::graphql::orm::render_filter_expression(
+            dialect,
+            filter,
+            &mut next_index,
+            &mut row_values,
+        );
+        if !where_sql.is_empty() {
+            inner_sql.push_str(" WHERE ");
+            inner_sql.push_str(&where_sql);
+        }
+    }
 
     let start = pagination.offset.max(0);
-    let mut row_values = rendered_inner.values.clone();
     let mut row_sql = format!(
         "SELECT * FROM ({}) __gom_relation_page WHERE __gom_relation_row_number > {}",
-        rendered_inner.sql,
+        inner_sql,
         dialect.placeholder(row_values.len() + 1)
     );
     row_values.push(crate::graphql::orm::SqlValue::Int(start));
@@ -1289,12 +1316,6 @@ where
             )));
         }
     }
-    let sort_sql = sorts
-        .iter()
-        .map(|sort| sort.clause.clone())
-        .collect::<Vec<_>>()
-        .join(", ");
-
     let relation_key_columns = sample
         .fk_columns
         .iter()
@@ -1333,7 +1354,7 @@ where
             },
             T::PRIMARY_KEYS,
             &partition_columns,
-            &sort_sql,
+            &sorts,
             &relation_key_columns,
             &PaginationRequest {
                 limit: if !selection.count && selection.has_next_page {
@@ -2690,7 +2711,9 @@ mod relation_page_tests {
             },
             &["tenant", "id"],
             "tenant, owner",
-            "tenant ASC, owner ASC, rank DESC, id ASC",
+            &[crate::graphql::orm::SortExpression::unbound(
+                "tenant ASC, owner ASC, rank DESC, id ASC".to_string(),
+            )],
             &[
                 format!(
                     "{} AS __gom_relation_key_0",
@@ -2791,6 +2814,84 @@ mod relation_page_tests {
         assert!(plan.contains("COVERING INDEX relation_order"), "{plan}");
         assert!(plan.contains("SEARCH __gom_relation_entity USING INDEX sqlite_autoindex_items_1 (tenant=? AND id=?)"), "{plan}");
         eprintln!("{plan}");
+    }
+
+    #[test]
+    fn relation_page_carries_bound_sort_values_before_filter_and_window_bounds() {
+        use crate::graphql::orm::{SortExpression, SqlDialect};
+
+        for dialect in [
+            DatabaseBackend::Sqlite,
+            DatabaseBackend::Postgres,
+            DatabaseBackend::Mssql,
+        ] {
+            let rendered = render_relation_page(
+                dialect,
+                SelectQuery {
+                    table: "items",
+                    columns: vec!["id".to_owned(), "owner".to_owned()],
+                    filter: Some(relation_key_filter(&["owner"], &[vec![SqlValue::Int(7)]])),
+                    sorts: vec![],
+                    pagination: None,
+                    count_only: false,
+                },
+                &["id"],
+                "owner",
+                &[
+                    SortExpression::unbound("owner ASC".to_owned()),
+                    SortExpression {
+                        clause: "(CASE WHEN rank <= ? THEN ? ELSE ? END) ASC".to_owned(),
+                        values: vec![SqlValue::Int(10), SqlValue::Int(1), SqlValue::Int(2)],
+                    },
+                    SortExpression::unbound("id ASC".to_owned()),
+                ],
+                &[format!(
+                    "{} AS __gom_relation_key_0",
+                    relation_key_projection(dialect, "owner", RelationKeyPartKind::Int)
+                )],
+                &PaginationRequest {
+                    limit: Some(5),
+                    offset: 1,
+                },
+            );
+            assert_eq!(
+                rendered.values,
+                vec![
+                    SqlValue::Int(10),
+                    SqlValue::Int(1),
+                    SqlValue::Int(2),
+                    SqlValue::Int(7),
+                    SqlValue::Int(1),
+                    SqlValue::Int(6),
+                ]
+            );
+            assert!(
+                rendered.sql.contains(&format!(
+                    "(CASE WHEN rank <= {} THEN {} ELSE {} END) ASC",
+                    dialect.placeholder(1),
+                    dialect.placeholder(2),
+                    dialect.placeholder(3)
+                )),
+                "{}",
+                rendered.sql
+            );
+            assert!(
+                rendered
+                    .sql
+                    .contains(&format!("WHERE owner IN ({})", dialect.placeholder(4))),
+                "{}",
+                rendered.sql
+            );
+            assert!(
+                rendered.sql.contains(&format!(
+                    "__gom_relation_row_number > {} AND __gom_relation_row_number <= {}",
+                    dialect.placeholder(5),
+                    dialect.placeholder(6)
+                )),
+                "{}",
+                rendered.sql
+            );
+        }
     }
 }
 

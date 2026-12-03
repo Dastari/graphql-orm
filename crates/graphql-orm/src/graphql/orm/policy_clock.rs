@@ -241,15 +241,132 @@ impl PolicyClock {
     }
 }
 
-/// Read the server-supplied [`PolicyClock`] from a GraphQL request context.
+std::thread_local! {
+    static SCOPED_POLICY_CLOCK: std::cell::Cell<Option<PolicyClock>> =
+        const { std::cell::Cell::new(None) };
+}
+
+struct ScopedPolicyClockFuture<F> {
+    clock: PolicyClock,
+    future: std::pin::Pin<Box<F>>,
+}
+
+impl<F: std::future::Future> std::future::Future for ScopedPolicyClockFuture<F> {
+    type Output = F::Output;
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        struct Guard(Option<PolicyClock>);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                SCOPED_POLICY_CLOCK.with(|cell| cell.set(self.0));
+            }
+        }
+        let previous = SCOPED_POLICY_CLOCK.with(|cell| cell.replace(Some(self.clock)));
+        let _guard = Guard(previous);
+        self.future.as_mut().poll(cx)
+    }
+}
+
+/// Evaluate an async block with `clock` bound as the active [`PolicyClock`] for
+/// derived scalar getters and nested relation resolvers executed within it.
+///
+/// The scope is restored whenever the future yields or unwinds, so sibling
+/// GraphQL fields and unrelated tasks never observe the pinned clock.
+pub async fn with_scoped_policy_clock<F, T>(clock: PolicyClock, future: F) -> T
+where
+    F: std::future::Future<Output = T>,
+{
+    ScopedPolicyClockFuture {
+        clock,
+        future: Box::pin(future),
+    }
+    .await
+}
+
+/// Transparent GraphQL output wrapper that resolves an entity node and its
+/// nested derived scalar getters / relation fields under a pinned
+/// [`PolicyClock`] (typically [`super::AuthorizedClockPage::policy_clock`]).
+///
+/// Advertises the exact same GraphQL type name and schema definition as `T`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PinnedClockNode<T> {
+    node: T,
+    clock: PolicyClock,
+}
+
+impl<T> PinnedClockNode<T> {
+    /// Wrap `node` so GraphQL field resolution uses `clock`.
+    pub fn new(node: T, clock: PolicyClock) -> Self {
+        Self { node, clock }
+    }
+
+    /// The pinned [`PolicyClock`] applied when resolving this node.
+    pub const fn policy_clock(&self) -> PolicyClock {
+        self.clock
+    }
+
+    /// Unwrap the underlying entity value.
+    pub fn into_inner(self) -> T {
+        self.node
+    }
+}
+
+impl<T> std::ops::Deref for PinnedClockNode<T> {
+    type Target = T;
+
+    fn deref(&self) -> &Self::Target {
+        &self.node
+    }
+}
+
+impl<T: async_graphql::OutputType> async_graphql::OutputType for PinnedClockNode<T> {
+    fn type_name() -> std::borrow::Cow<'static, str> {
+        T::type_name()
+    }
+
+    fn qualified_type_name() -> String {
+        T::qualified_type_name()
+    }
+
+    fn introspection_type_name(&self) -> std::borrow::Cow<'static, str> {
+        self.node.introspection_type_name()
+    }
+
+    fn create_type_info(registry: &mut async_graphql::registry::Registry) -> String {
+        T::create_type_info(registry)
+    }
+
+    async fn resolve(
+        &self,
+        ctx: &async_graphql::ContextSelectionSet<'_>,
+        field: &async_graphql::Positioned<async_graphql::parser::types::Field>,
+    ) -> async_graphql::ServerResult<async_graphql::Value> {
+        with_scoped_policy_clock(self.clock, self.node.resolve(ctx, field)).await
+    }
+}
+
+/// Read the active [`PolicyClock`] from a pinned-clock resolution scope (if
+/// inside [`PinnedClockNode`] / [`with_scoped_policy_clock`]) or from the
+/// GraphQL request context (`Request::data(clock)`).
+pub fn policy_clock_from_context(ctx: &async_graphql::Context<'_>) -> Option<PolicyClock> {
+    SCOPED_POLICY_CLOCK
+        .with(std::cell::Cell::get)
+        .or_else(|| ctx.data_opt::<PolicyClock>().copied())
+}
+
+/// Read the server-supplied [`PolicyClock`] from a GraphQL request context (or
+/// an enclosing [`PinnedClockNode`] / [`with_scoped_policy_clock`] scope).
 ///
 /// Fails closed with `AUTHORIZATION_MISCONFIGURED` when the host did not attach
-/// a `PolicyClock` to the request context, so a clock-dependent derived scalar
-/// never silently falls back to inconsistent wall-clock reads across clauses.
+/// a `PolicyClock`, so a clock-dependent derived scalar never silently falls
+/// back to inconsistent wall-clock reads across clauses.
 pub fn require_policy_clock(
     ctx: &async_graphql::Context<'_>,
 ) -> async_graphql::Result<PolicyClock> {
-    ctx.data_opt::<PolicyClock>().copied().ok_or_else(|| {
+    policy_clock_from_context(ctx).ok_or_else(|| {
         OrmPublicError::new(OrmErrorCode::AuthorizationMisconfigured)
             .with_internal("request PolicyClock is missing for clock-dependent derived scalar")
             .into_graphql_error()
@@ -285,6 +402,92 @@ pub fn __gom_validate_derived_filter_list(len: usize) -> crate::Result<()> {
     Ok(())
 }
 
+/// Validate derived-scalar filter list bounds and total parameter budget for
+/// the target dialect (keeping SQL Server statements below its 2,100-parameter
+/// RPC limit and returning `INVALID_INPUT` instead of a driver error).
+#[doc(hidden)]
+pub fn __gom_validate_derived_filter_bounds(
+    backend: DatabaseBackend,
+    expr_bind_count: usize,
+    has_eq: bool,
+    has_ne: bool,
+    in_list_len: Option<usize>,
+    not_in_len: Option<usize>,
+) -> crate::Result<()> {
+    if let Some(len) = in_list_len {
+        __gom_validate_derived_filter_list(len)?;
+    }
+    if let Some(len) = not_in_len {
+        __gom_validate_derived_filter_list(len)?;
+    }
+    let mut total_binds: usize = 0;
+    if has_eq {
+        total_binds = total_binds.saturating_add(expr_bind_count.saturating_add(1));
+    }
+    if has_ne {
+        total_binds = total_binds.saturating_add(expr_bind_count.saturating_add(1));
+    }
+    if let Some(len) = in_list_len
+        && len > 0
+    {
+        total_binds = total_binds.saturating_add(expr_bind_count.saturating_add(len));
+    }
+    if let Some(len) = not_in_len
+        && len > 0
+    {
+        total_binds = total_binds.saturating_add(expr_bind_count.saturating_add(len));
+    }
+    if total_binds > backend.max_statement_binds() {
+        return Err(crate::graphql::errors::sqlx_error_from_public(
+            OrmPublicError::new(OrmErrorCode::InvalidInput)
+                .with_internal("derived scalar filter exceeds backend bind parameter limit"),
+        ));
+    }
+    Ok(())
+}
+
+/// Parse a `DateText` / ISO-8601 / PostgreSQL timestamp string into a UTC
+/// instant so Rust derived-scalar evaluation matches SQL timestamp comparisons.
+#[doc(hidden)]
+pub fn __gom_parse_temporal_instant(text: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(trimmed) {
+        return Some(dt.to_utc());
+    }
+    let normalized = trimmed
+        .strip_suffix(" UTC")
+        .map(|prefix| format!("{prefix}Z"))
+        .unwrap_or_else(|| trimmed.to_owned());
+    for fmt in [
+        "%Y-%m-%d %H:%M:%S%.f%#z",
+        "%Y-%m-%dT%H:%M:%S%.f%#z",
+        "%Y-%m-%d %H:%M:%S%#z",
+        "%Y-%m-%dT%H:%M:%S%#z",
+    ] {
+        if let Ok(dt) = chrono::DateTime::parse_from_str(&normalized, fmt) {
+            return Some(dt.to_utc());
+        }
+    }
+    for fmt in [
+        "%Y-%m-%d %H:%M:%S%.f",
+        "%Y-%m-%dT%H:%M:%S%.f",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%dT%H:%M:%S",
+    ] {
+        if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(&normalized, fmt) {
+            return Some(naive.and_utc());
+        }
+    }
+    None
+}
+
+fn mssql_exact_derived_operand(expr: &str) -> String {
+    format!("(CONVERT(nvarchar(max), {expr}) + N'.') COLLATE Latin1_General_100_BIN2")
+}
+
 /// Render `eq` / `ne` / `inList` / `notIn` conditions against a derived SQL
 /// expression whose own bind values are in `expr_binds`.
 #[doc(hidden)]
@@ -301,44 +504,102 @@ pub fn __gom_render_derived_eq_in_filter(
     values: &mut Vec<SqlValue>,
 ) {
     if let Some(target) = eq {
+        let is_mssql_str =
+            backend == DatabaseBackend::Mssql && matches!(target, SqlValue::String(_));
         let rendered = backend.normalize_sql(expr_sql, values.len() + 1);
         values.extend_from_slice(expr_binds);
         let placeholder = backend.placeholder(values.len() + 1);
         values.push(target);
-        conditions.push(format!("{rendered} = {placeholder}"));
+        if is_mssql_str {
+            conditions.push(format!(
+                "{} = {}",
+                mssql_exact_derived_operand(&rendered),
+                mssql_exact_derived_operand(&placeholder)
+            ));
+        } else {
+            conditions.push(format!("{rendered} = {placeholder}"));
+        }
     }
     if let Some(target) = ne {
+        let is_mssql_str =
+            backend == DatabaseBackend::Mssql && matches!(target, SqlValue::String(_));
         let rendered = backend.normalize_sql(expr_sql, values.len() + 1);
         values.extend_from_slice(expr_binds);
         let placeholder = backend.placeholder(values.len() + 1);
         values.push(target);
-        conditions.push(format!("{rendered} != {placeholder}"));
+        if is_mssql_str {
+            conditions.push(format!(
+                "{} <> {}",
+                mssql_exact_derived_operand(&rendered),
+                mssql_exact_derived_operand(&placeholder)
+            ));
+        } else {
+            conditions.push(format!("{rendered} != {placeholder}"));
+        }
     }
     if let Some(list) = in_list {
         if list.is_empty() {
             conditions.push("1 = 0".to_owned());
         } else {
+            let is_mssql_str = backend == DatabaseBackend::Mssql
+                && list
+                    .first()
+                    .is_some_and(|v| matches!(v, SqlValue::String(_)));
             let rendered = backend.normalize_sql(expr_sql, values.len() + 1);
             values.extend_from_slice(expr_binds);
             let base = values.len() + 1;
             let placeholders: Vec<String> = (0..list.len())
-                .map(|offset| backend.placeholder(base + offset))
+                .map(|offset| {
+                    let ph = backend.placeholder(base + offset);
+                    if is_mssql_str {
+                        mssql_exact_derived_operand(&ph)
+                    } else {
+                        ph
+                    }
+                })
                 .collect();
             values.extend_from_slice(list);
-            conditions.push(format!("{rendered} IN ({})", placeholders.join(", ")));
+            if is_mssql_str {
+                conditions.push(format!(
+                    "{} IN ({})",
+                    mssql_exact_derived_operand(&rendered),
+                    placeholders.join(", ")
+                ));
+            } else {
+                conditions.push(format!("{rendered} IN ({})", placeholders.join(", ")));
+            }
         }
     }
     if let Some(list) = not_in
         && !list.is_empty()
     {
+        let is_mssql_str = backend == DatabaseBackend::Mssql
+            && list
+                .first()
+                .is_some_and(|v| matches!(v, SqlValue::String(_)));
         let rendered = backend.normalize_sql(expr_sql, values.len() + 1);
         values.extend_from_slice(expr_binds);
         let base = values.len() + 1;
         let placeholders: Vec<String> = (0..list.len())
-            .map(|offset| backend.placeholder(base + offset))
+            .map(|offset| {
+                let ph = backend.placeholder(base + offset);
+                if is_mssql_str {
+                    mssql_exact_derived_operand(&ph)
+                } else {
+                    ph
+                }
+            })
             .collect();
         values.extend_from_slice(list);
-        conditions.push(format!("{rendered} NOT IN ({})", placeholders.join(", ")));
+        if is_mssql_str {
+            conditions.push(format!(
+                "{} NOT IN ({})",
+                mssql_exact_derived_operand(&rendered),
+                placeholders.join(", ")
+            ));
+        } else {
+            conditions.push(format!("{rendered} NOT IN ({})", placeholders.join(", ")));
+        }
     }
 }
 
@@ -460,5 +721,86 @@ mod tests {
                 assert!(conditions[2].contains("IN (@P12, @P13)"));
             }
         }
+    }
+
+    #[test]
+    fn mssql_string_derived_filter_preserves_exact_case_and_trailing_spaces() {
+        let mut conditions = Vec::new();
+        let mut values = Vec::new();
+        let expr = "((CASE WHEN col = ? THEN ? ELSE ? END) COLLATE Latin1_General_100_BIN2)";
+        let expr_binds = [
+            SqlValue::String("a".into()),
+            SqlValue::String("live".into()),
+            SqlValue::String("dead".into()),
+        ];
+        __gom_render_derived_eq_in_filter(
+            DatabaseBackend::Mssql,
+            expr,
+            &expr_binds,
+            Some(SqlValue::String("live ".into())),
+            None,
+            Some(&[SqlValue::String("live".into())]),
+            None,
+            &mut conditions,
+            &mut values,
+        );
+        assert_eq!(conditions.len(), 2);
+        assert!(conditions[0].contains("+ N'.') COLLATE Latin1_General_100_BIN2 = (CONVERT(nvarchar(max), @P4) + N'.') COLLATE Latin1_General_100_BIN2"));
+        assert!(conditions[1].contains("+ N'.') COLLATE Latin1_General_100_BIN2 IN ((CONVERT(nvarchar(max), @P8) + N'.') COLLATE Latin1_General_100_BIN2)"));
+    }
+
+    #[test]
+    fn derived_filter_bounds_enforce_mssql_statement_bind_limit() {
+        // 1000 + 1000 + 2 * 5 expr binds = 2010 > 2000 on SQL Server -> INVALID_INPUT
+        let err = __gom_validate_derived_filter_bounds(
+            DatabaseBackend::Mssql,
+            5,
+            false,
+            false,
+            Some(1000),
+            Some(1000),
+        )
+        .unwrap_err();
+        let gql = crate::graphql::errors::graphql_error_from_sqlx(err);
+        assert_eq!(
+            gql.extensions.as_ref().and_then(|e| e.get("code")),
+            Some(&async_graphql::Value::String("INVALID_INPUT".into()))
+        );
+        // Same shape fits within PostgreSQL's 32,000 bind budget.
+        assert!(
+            __gom_validate_derived_filter_bounds(
+                DatabaseBackend::Postgres,
+                5,
+                false,
+                false,
+                Some(1000),
+                Some(1000),
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn parse_temporal_instant_normalizes_backend_timestamp_spellings() {
+        let expected = PolicyClock::parse_rfc3339("2026-01-01T00:00:00Z")
+            .unwrap()
+            .to_chrono_utc();
+        for text in [
+            "2026-01-01T00:00:00Z",
+            "2026-01-01T00:00:00.000000Z",
+            "2026-01-01T01:00:00+01:00",
+            "2025-12-31T19:00:00-05:00",
+            "2026-01-01 00:00:00+00",
+            "2026-01-01 00:00:00 UTC",
+            "2026-01-01 00:00:00",
+        ] {
+            assert_eq!(
+                __gom_parse_temporal_instant(text),
+                Some(expected),
+                "failed to normalize {text}"
+            );
+        }
+        assert_eq!(__gom_parse_temporal_instant(""), None);
+        assert_eq!(__gom_parse_temporal_instant("not-a-timestamp"), None);
     }
 }

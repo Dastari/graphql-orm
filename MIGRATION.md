@@ -22,20 +22,37 @@ can opt in with `#[graphql_orm(derived_scalar(...))]`.
 
 - Supply one consistent `PolicyClock` per request in GraphQL request data (or
   via `EntityQuery::with_policy_clock` / `AuthorizedPageRequest::with_pinned_clock`
-  / `AuthorizedPageRequest::with_exact_clock`) when filtering, ordering, or
-  reading a clock-dependent derived scalar. Requests that omit `PolicyClock`
-  fail closed with `AUTHORIZATION_MISCONFIGURED`.
-- Keyset cursors (`gomk1`) bind the clock in the cursor fingerprint and refuse
-  continuation under a different clock with `CURSOR_INVALID`.
+  / `AuthorizedPageRequest::with_exact_clock`) when filtering, ordering,
+  traversing relation `where`/`orderBy`, or reading a clock-dependent derived
+  scalar. Requests that omit `PolicyClock` fail closed with
+  `AUTHORIZATION_MISCONFIGURED`.
+- Unsigned keyset (`gomk1`) and scan (`goms1`) cursors bind the clock in the
+  cursor fingerprint and refuse continuation under a different clock with
+  `CURSOR_INVALID`. With a fresh `PolicyClock::now()` per request, generated
+  `*Keyset` and `*Scan` roots over a clock-dependent derived scalar are
+  effectively single-page; use `EntityQuery::fetch_authorized_page_with_clock`
+  with `AuthorizedPageRequest::with_pinned_clock(PolicyClock::now())` (`gomp2`)
+  for multi-page continuation across advancing wall clocks.
 - Signed authorized pages (`EntityQuery::fetch_authorized_page_with_clock`) use
   the additive `gomp2` AEAD codec to pin the server clock across pages within
   the cursor TTL (or require an exact match with `AuthorizedPageClock::Exact`),
   refusing incompatible clocks with `CURSOR_INVALID` and
-  `reason: "AUTHORIZED_PAGE_CURSOR_CLOCK_INCOMPATIBLE"`.
+  `reason: "AUTHORIZED_PAGE_CURSOR_CLOCK_INCOMPATIBLE"`. Nested related-row
+  filters re-evaluate at the verified pinned clock, and
+  `AuthorizedClockPage::pinned_nodes()` (`PinnedClockNode`) scopes GraphQL
+  derived scalar getters and child relation fields to that pinned clock.
 - Derived scalars are read-only: they are omitted from create/update inputs,
   migrations, backup, and `Changed` subscriptions, refused in bulk-write
-  filters, and require read authority on every referenced source column as well
-  as their own optional `read_policy`.
+  filters, inherit the strictest classification, `NeverExport` export policy,
+  and `sensitive` flag of their referenced source columns, and require read
+  authority on every referenced source column as well as their own optional
+  `read_policy`.
+- String and temporal derived expressions enforce exact cross-backend parity
+  with Rust evaluation (binary/`"C"`/`Latin1_General_100_BIN2` exact string
+  comparisons with SQL Server trailing-space preservation, and UTC instant
+  comparisons for `DateText`, `DateTime<Utc>`, and `OffsetDateTime`), and bound
+  statement parameters under backend limits (2,000 on SQL Server, returning
+  `INVALID_INPUT`).
 
 See [Server-derived scalars](docs/reference/graphql-orm/macros-and-attributes.md#server-derived-scalars)
 and [context-bound authorized pages](docs/reference/graphql-orm/pagination-migration.md#context-bound-authorized-pages-for-handwritten-resolvers-01620).

@@ -642,7 +642,7 @@ pub(in crate::operations) fn keyset(
     let keyset_query_exec = if has_clock_derived {
         quote! {
             let mut __gom_query = ::graphql_orm::graphql::orm::EntityQuery::<#struct_name, #backend_marker>::new();
-            if let ::std::option::Option::Some(__gom_clock) = ctx.data_opt::<::graphql_orm::graphql::orm::PolicyClock>().copied() {
+            if let ::std::option::Option::Some(__gom_clock) = ::graphql_orm::graphql::orm::policy_clock_from_context(ctx) {
                 __gom_query = __gom_query.with_policy_clock(__gom_clock);
             }
             let connection = __gom_query
@@ -659,7 +659,7 @@ pub(in crate::operations) fn keyset(
     let scan_query_exec = if has_clock_derived {
         quote! {
             let mut __gom_query = ::graphql_orm::graphql::orm::EntityQuery::<#struct_name, #backend_marker>::new();
-            if let ::std::option::Option::Some(__gom_clock) = ctx.data_opt::<::graphql_orm::graphql::orm::PolicyClock>().copied() {
+            if let ::std::option::Option::Some(__gom_clock) = ::graphql_orm::graphql::orm::policy_clock_from_context(ctx) {
                 __gom_query = __gom_query.with_policy_clock(__gom_clock);
             }
             let result = __gom_query

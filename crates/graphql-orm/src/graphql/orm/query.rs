@@ -3442,7 +3442,7 @@ pub(crate) fn composed_filter_expression<F: DatabaseFilter, B: OrmBackend>(
 /// exactly the bind values its placeholders take, and only placeholders the
 /// statement numbers itself. A relation-count ordering carries its target's
 /// read policy in the term.
-fn ensure_composable_sort(
+pub(crate) fn ensure_composable_sort(
     dialect: DatabaseBackend,
     clause: &str,
     binds: usize,
@@ -5122,7 +5122,6 @@ type EntityMatcher<T> = Arc<
     dyn Fn(&T, chrono::NaiveDate, Option<super::PolicyClock>) -> crate::Result<bool> + Send + Sync,
 >;
 type ClockFilterFn = Arc<dyn Fn(super::PolicyClock) -> (Vec<String>, Vec<SqlValue>) + Send + Sync>;
-type ClockOrderFn = Arc<dyn Fn(super::PolicyClock) -> Option<SortExpression> + Send + Sync>;
 
 struct PoolRef<'a, B: OrmBackend> {
     pool: &'a B::Pool,
@@ -5785,9 +5784,6 @@ pub struct EntityQuery<T, B: OrmBackend = DefaultBackend> {
     /// is resolved (allowing `fetch_authorized_page` to rebind to a verified
     /// cursor-pinned clock before SQL is generated).
     clock_filters: Vec<ClockFilterFn>,
-    /// Deferred clock-dependent order terms, tagged with the `order_clauses`
-    /// index at which they were added so relative precedence is preserved.
-    clock_orders: Vec<(usize, ClockOrderFn)>,
     /// True when a clock-dependent filter/order was added through an API that
     /// could not defer rendering and no `PolicyClock` was available.
     missing_policy_clock: bool,
@@ -5818,7 +5814,6 @@ impl<T, B: OrmBackend> Clone for EntityQuery<T, B> {
             max_limit: self.max_limit,
             policy_clock: self.policy_clock,
             clock_filters: self.clock_filters.clone(),
-            clock_orders: self.clock_orders.clone(),
             missing_policy_clock: self.missing_policy_clock,
             eager_clock_bound: self.eager_clock_bound,
             clock_conflict: self.clock_conflict,
@@ -5852,7 +5847,6 @@ where
             max_limit: None,
             policy_clock: None,
             clock_filters: Vec::new(),
-            clock_orders: Vec::new(),
             missing_policy_clock: false,
             eager_clock_bound: false,
             clock_conflict: false,
@@ -5904,18 +5898,11 @@ where
     }
 
     pub(crate) fn requires_policy_clock(&self) -> bool {
-        self.missing_policy_clock
-            || self.eager_clock_bound
-            || !self.clock_filters.is_empty()
-            || !self.clock_orders.is_empty()
+        self.missing_policy_clock || self.eager_clock_bound || !self.clock_filters.is_empty()
     }
 
     pub(crate) fn has_explicit_order(&self) -> bool {
-        !self.order_clauses.is_empty() || !self.clock_orders.is_empty()
-    }
-
-    pub(crate) fn clear_clock_orders(&mut self) {
-        self.clock_orders.clear();
+        !self.order_clauses.is_empty()
     }
 
     /// Add `conditions` with the bind `values` their placeholders take,
@@ -5949,7 +5936,7 @@ where
         if self.missing_policy_clock {
             return Err(super::policy_clock::missing_policy_clock_sqlx_error());
         }
-        let clock = if !self.clock_filters.is_empty() || !self.clock_orders.is_empty() {
+        let clock = if !self.clock_filters.is_empty() {
             Some(
                 self.policy_clock
                     .ok_or_else(super::policy_clock::missing_policy_clock_sqlx_error)?,
@@ -5966,6 +5953,30 @@ where
                 binds_paired &= binds_pair_up(B::DIALECT, &conds, vals.len());
                 where_clauses.extend(conds);
                 values.extend(vals);
+            }
+        }
+        if B::DIALECT == DatabaseBackend::Mssql {
+            let mut total_binds = values
+                .len()
+                .saturating_add(self.order_values.iter().map(Vec::len).sum::<usize>());
+            for policy in &self.policies {
+                let mut policy_values = Vec::new();
+                let mut next_index = 1usize;
+                let _ = render_filter_expression(
+                    B::DIALECT,
+                    policy,
+                    &mut next_index,
+                    &mut policy_values,
+                );
+                total_binds = total_binds.saturating_add(policy_values.len());
+            }
+            if total_binds > B::DIALECT.max_statement_binds() {
+                return Err(crate::graphql::errors::sqlx_error_from_public(
+                    crate::graphql::errors::OrmPublicError::new(
+                        crate::graphql::errors::OrmErrorCode::InvalidInput,
+                    )
+                    .with_internal("query exceeds SQL Server bind parameter limit"),
+                ));
             }
         }
         if self.policies.is_empty() && !self.carries_policy {
@@ -5986,13 +5997,6 @@ where
         for (index, clause) in self.order_clauses.iter().enumerate() {
             let binds = self.order_values.get(index).map_or(0, Vec::len);
             ensure_composable_sort(B::DIALECT, clause, binds)?;
-        }
-        if let Some(clock) = clock {
-            for (_, render) in &self.clock_orders {
-                if let Some(sort) = render(clock) {
-                    ensure_composable_sort(B::DIALECT, &sort.clause, sort.values.len())?;
-                }
-            }
         }
         let caller = split_filter_binds(B::DIALECT, &where_clauses, &values)?;
         let mut filters = match caller {
@@ -6240,40 +6244,15 @@ where
     ) -> crate::Result<SelectQuery> {
         self.ensure_filter_valid()?;
         let page = pagination_config.resolve_page(self.page.as_ref(), apply_default_limit);
-        let clock = if !self.clock_orders.is_empty() {
-            Some(
-                self.policy_clock
-                    .ok_or_else(super::policy_clock::missing_policy_clock_sqlx_error)?,
-            )
-        } else {
-            None
-        };
-        let mut sorts = Vec::with_capacity(self.order_clauses.len() + self.clock_orders.len());
-        for (index, clause) in self.order_clauses.iter().enumerate() {
-            if let Some(clock) = clock {
-                for (pos, render) in &self.clock_orders {
-                    if *pos == index
-                        && let Some(sort) = render(clock)
-                    {
-                        sorts.push(sort);
-                    }
-                }
-            }
-            sorts.push(SortExpression {
+        let mut sorts = self
+            .order_clauses
+            .iter()
+            .enumerate()
+            .map(|(index, clause)| SortExpression {
                 clause: clause.clone(),
                 values: self.order_values.get(index).cloned().unwrap_or_default(),
-            });
-        }
-        if let Some(clock) = clock {
-            let tail = self.order_clauses.len();
-            for (pos, render) in &self.clock_orders {
-                if *pos >= tail
-                    && let Some(sort) = render(clock)
-                {
-                    sorts.push(sort);
-                }
-            }
-        }
+            })
+            .collect::<Vec<_>>();
         for primary_key in T::PRIMARY_KEYS {
             if !sorts
                 .iter()

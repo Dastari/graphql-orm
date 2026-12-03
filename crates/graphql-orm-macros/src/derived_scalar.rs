@@ -57,6 +57,9 @@ pub(crate) struct DerivedColumnInfo<'a> {
     pub(crate) kind: DerivedColumnKind,
     pub(crate) mssql_type: Option<String>,
     pub(crate) read_policy: Option<String>,
+    pub(crate) classification: Option<String>,
+    pub(crate) non_exportable: bool,
+    pub(crate) sensitive: bool,
     pub(crate) graphql_readable: bool,
     pub(crate) is_relation: bool,
     pub(crate) skip_db: bool,
@@ -89,8 +92,11 @@ pub(crate) fn classify_column_kind(ty: &syn::Type, meta: &FieldMetadata) -> Deri
     if meta.time_offset_datetime {
         return DerivedColumnKind::TimeOffset;
     }
-    if chrono_temporal_type(inner) == Some("DATETIMEOFFSET") {
-        // Distinguish chrono::DateTime<Utc> from FixedOffset.
+    if matches!(
+        chrono_temporal_type(inner),
+        Some("DATETIME2" | "DATETIMEOFFSET")
+    ) {
+        // Distinguish chrono::DateTime<Utc> from NaiveDateTime and FixedOffset.
         if let syn::Type::Path(path) = inner
             && let Some(seg) = path.path.segments.last()
             && seg.ident == "DateTime"
@@ -1391,9 +1397,42 @@ fn ensure_literal_matches_column(
 // Token Emission (Filter Struct, SQL Renderer, Rust Evaluator, Object Getter)
 // ============================================================================
 
+fn bool_expr_bind_count(expr: &ResolvedBoolExpr) -> usize {
+    match expr {
+        ResolvedBoolExpr::Or(a, b) | ResolvedBoolExpr::And(a, b) => {
+            bool_expr_bind_count(a).saturating_add(bool_expr_bind_count(b))
+        }
+        ResolvedBoolExpr::Not(inner) => bool_expr_bind_count(inner),
+        ResolvedBoolExpr::IsNull { .. } => 0,
+        ResolvedBoolExpr::InList { values, .. } => values.len(),
+        ResolvedBoolExpr::Compare { lhs, rhs, .. } => {
+            let count_op = |op: &ResolvedOperand| match op {
+                ResolvedOperand::Column(_) => 0usize,
+                ResolvedOperand::Clock(_, _) | ResolvedOperand::Literal(_) => 1usize,
+            };
+            count_op(lhs).saturating_add(count_op(rhs))
+        }
+    }
+}
+
+impl ResolvedDerivedScalar {
+    /// Total bound SQL parameters emitted by one evaluation of this CASE expression.
+    pub(crate) fn sql_bind_count(&self) -> usize {
+        let branches: usize = self
+            .branches
+            .iter()
+            .map(|(cond, _)| bool_expr_bind_count(cond).saturating_add(1))
+            .sum();
+        branches.saturating_add(1)
+    }
+}
+
 /// Generate the typed GraphQL filter InputObject struct for a filterable
 /// derived scalar (`eq`, `ne`, `in_list`, `not_in`).
-pub(crate) fn emit_filter_struct(derived: &ResolvedDerivedScalar) -> TokenStream {
+pub(crate) fn emit_filter_struct(
+    derived: &ResolvedDerivedScalar,
+    backend: BackendKind,
+) -> TokenStream {
     if !derived.filterable {
         return quote! {};
     }
@@ -1401,6 +1440,12 @@ pub(crate) fn emit_filter_struct(derived: &ResolvedDerivedScalar) -> TokenStream
     let filter_name_str = filter_name.to_string();
     let field_case_rule = selected_field_case_rule();
     let value_ty = derived.output_type_tokens();
+    let expr_bind_count = derived.sql_bind_count();
+    let backend_dialect = match backend {
+        BackendKind::Sqlite => quote! { ::graphql_orm::graphql::orm::DatabaseBackend::Sqlite },
+        BackendKind::Postgres => quote! { ::graphql_orm::graphql::orm::DatabaseBackend::Postgres },
+        BackendKind::Mssql => quote! { ::graphql_orm::graphql::orm::DatabaseBackend::Mssql },
+    };
     let doc = format!(
         "Typed equality and set filter for the server-derived `{}` scalar.",
         derived.graphql_name
@@ -1439,15 +1484,16 @@ pub(crate) fn emit_filter_struct(derived: &ResolvedDerivedScalar) -> TokenStream
         }
 
         impl #filter_name {
-            /// Validate operand list bounds.
+            /// Validate operand list bounds and dialect parameter limits.
             pub fn validate(&self) -> ::graphql_orm::Result<()> {
-                if let ::core::option::Option::Some(ref list) = self.in_list {
-                    ::graphql_orm::graphql::orm::__gom_validate_derived_filter_list(list.len())?;
-                }
-                if let ::core::option::Option::Some(ref list) = self.not_in {
-                    ::graphql_orm::graphql::orm::__gom_validate_derived_filter_list(list.len())?;
-                }
-                ::core::result::Result::Ok(())
+                ::graphql_orm::graphql::orm::__gom_validate_derived_filter_bounds(
+                    #backend_dialect,
+                    #expr_bind_count,
+                    self.eq.is_some(),
+                    self.ne.is_some(),
+                    self.in_list.as_deref().map(<[_]>::len),
+                    self.not_in.as_deref().map(<[_]>::len),
+                )
             }
 
             #[doc(hidden)]
@@ -1521,6 +1567,10 @@ pub(crate) fn emit_entity_methods(
 
     // 2. SQL renderer body (dialect-aware, row-bound, 100% bound parameters!)
     let mut sql_stmts = Vec::new();
+    let wrap_string_output = derived.enum_type.is_none();
+    if wrap_string_output {
+        sql_stmts.push(quote! { __gom_sql.push('('); });
+    }
     sql_stmts.push(quote! { __gom_sql.push_str("(CASE"); });
     for (cond, outcome) in &derived.branches {
         sql_stmts.push(quote! { __gom_sql.push_str(" WHEN "); });
@@ -1531,6 +1581,14 @@ pub(crate) fn emit_entity_methods(
     sql_stmts.push(quote! { __gom_sql.push_str(" ELSE "); });
     sql_stmts.push(emit_sql_outcome(&derived.else_outcome));
     sql_stmts.push(quote! { __gom_sql.push_str(" END)"); });
+    if wrap_string_output {
+        let collation_suffix = match backend {
+            BackendKind::Sqlite => " COLLATE BINARY)",
+            BackendKind::Postgres => " COLLATE pg_catalog.\"C\")",
+            BackendKind::Mssql => " COLLATE Latin1_General_100_BIN2)",
+        };
+        sql_stmts.push(quote! { __gom_sql.push_str(#collation_suffix); });
+    }
 
     // 3. Keyset value extractor
     let keyset_body = {
@@ -1723,18 +1781,39 @@ fn emit_sql_col(col: &DerivedColumnInfo<'_>) -> TokenStream {
     }
 }
 
-fn emit_sql_literal(lit: &ParsedLiteral, backend: BackendKind) -> TokenStream {
+fn comparison_kind(
+    lhs: &ResolvedOperand,
+    rhs: &ResolvedOperand,
+    columns: &[DerivedColumnInfo<'_>],
+) -> DerivedColumnKind {
+    match (lhs, rhs) {
+        (ResolvedOperand::Column(idx), _) | (_, ResolvedOperand::Column(idx)) => columns[*idx].kind,
+        _ => DerivedColumnKind::Unsupported,
+    }
+}
+
+fn emit_sql_literal(lit: &ParsedLiteral, backend: BackendKind, temporal: bool) -> TokenStream {
     match lit {
         ParsedLiteral::Int(v) => quote! {
             let __gom_ph = backend.placeholder(__gom_values.len() + 1);
             __gom_sql.push_str(&__gom_ph);
             __gom_values.push(::graphql_orm::graphql::orm::SqlValue::Int(#v));
         },
-        ParsedLiteral::String(s) => quote! {
-            let __gom_ph = backend.placeholder(__gom_values.len() + 1);
-            __gom_sql.push_str(&__gom_ph);
-            __gom_values.push(::graphql_orm::graphql::orm::SqlValue::String(::std::string::String::from(#s)));
-        },
+        ParsedLiteral::String(s) => {
+            if temporal {
+                quote! {
+                    let __gom_ph = backend.placeholder(__gom_values.len() + 1);
+                    __gom_sql.push_str(&__gom_ph);
+                    __gom_values.push(::graphql_orm::graphql::orm::SqlValue::temporal_text(::std::string::String::from(#s)));
+                }
+            } else {
+                quote! {
+                    let __gom_ph = backend.placeholder(__gom_values.len() + 1);
+                    __gom_sql.push_str(&__gom_ph);
+                    __gom_values.push(::graphql_orm::graphql::orm::SqlValue::String(::std::string::String::from(#s)));
+                }
+            }
+        }
         ParsedLiteral::Bool(b) => {
             let val = if matches!(backend, BackendKind::Postgres | BackendKind::Mssql) {
                 quote! { ::graphql_orm::graphql::orm::SqlValue::Bool(#b) }
@@ -1754,8 +1833,9 @@ fn emit_sql_literal(lit: &ParsedLiteral, backend: BackendKind) -> TokenStream {
 fn emit_sql_clock(kind: DerivedColumnKind, mssql_type: Option<&str>) -> TokenStream {
     let base_val = match kind {
         DerivedColumnKind::Integer => quote! { __gom_clock.to_sql_int() },
-        DerivedColumnKind::DateText => quote! { __gom_clock.to_sql_temporal_text() },
-        DerivedColumnKind::ChronoUtc => quote! { __gom_clock.to_sql_chrono_utc() },
+        DerivedColumnKind::DateText | DerivedColumnKind::ChronoUtc => {
+            quote! { __gom_clock.to_sql_temporal_text() }
+        }
         DerivedColumnKind::TimeOffset => quote! { __gom_clock.to_sql_offset_datetime() },
         _ => unreachable!("clock compatibility checked during resolution"),
     };
@@ -1776,11 +1856,92 @@ fn emit_sql_operand(
     op: &ResolvedOperand,
     columns: &[DerivedColumnInfo<'_>],
     backend: BackendKind,
+    temporal: bool,
 ) -> TokenStream {
     match op {
         ResolvedOperand::Column(idx) => emit_sql_col(&columns[*idx]),
         ResolvedOperand::Clock(kind, mssql_type) => emit_sql_clock(*kind, mssql_type.as_deref()),
-        ResolvedOperand::Literal(lit) => emit_sql_literal(lit, backend),
+        ResolvedOperand::Literal(lit) => emit_sql_literal(lit, backend, temporal),
+    }
+}
+
+/// Wrap a String operand so SQL equality and ordering match Rust's exact
+/// UTF-8 byte / Unicode code-point comparison on every backend (disabling
+/// SQL Server's case-insensitive collation and ANSI trailing-space padding,
+/// PostgreSQL's locale collation, and any SQLite column collation).
+fn emit_sql_exact_string_operand(
+    op: &ResolvedOperand,
+    columns: &[DerivedColumnInfo<'_>],
+    backend: BackendKind,
+    ordering: bool,
+) -> TokenStream {
+    let inner = emit_sql_operand(op, columns, backend, false);
+    match backend {
+        BackendKind::Sqlite => quote! {
+            __gom_sql.push('(');
+            #inner
+            __gom_sql.push_str(" COLLATE BINARY)");
+        },
+        BackendKind::Postgres => quote! {
+            __gom_sql.push_str("((");
+            #inner
+            __gom_sql.push_str(") COLLATE pg_catalog.\"C\")");
+        },
+        BackendKind::Mssql => {
+            // SQL Server pads trailing spaces even under BIN2. Append N'.' for
+            // equality/set checks and NCHAR(0) for ordering (U+0000 < U+0020 so
+            // `'a' < 'a '` holds). CASE preserves SQL NULL / UNKNOWN under NOT.
+            let suffix = if ordering { " + NCHAR(0)" } else { " + N'.'" };
+            match op {
+                ResolvedOperand::Column(idx) => {
+                    let col_check = emit_sql_col(&columns[*idx]);
+                    let col_val = emit_sql_col(&columns[*idx]);
+                    quote! {
+                        __gom_sql.push_str("((CASE WHEN ");
+                        #col_check
+                        __gom_sql.push_str(" IS NOT NULL THEN CONVERT(nvarchar(max), ");
+                        #col_val
+                        __gom_sql.push(')');
+                        __gom_sql.push_str(#suffix);
+                        __gom_sql.push_str(" END) COLLATE Latin1_General_100_BIN2)");
+                    }
+                }
+                _ => quote! {
+                    __gom_sql.push_str("((CONVERT(nvarchar(max), ");
+                    #inner
+                    __gom_sql.push(')');
+                    __gom_sql.push_str(#suffix);
+                    __gom_sql.push_str(") COLLATE Latin1_General_100_BIN2)");
+                },
+            }
+        }
+    }
+}
+
+/// Wrap a temporal operand (`DateText`, `ChronoUtc`, `TimeOffset`) so SQL
+/// compares UTC instants across ISO-8601 spellings and typed columns.
+fn emit_sql_temporal_operand(
+    op: &ResolvedOperand,
+    columns: &[DerivedColumnInfo<'_>],
+    backend: BackendKind,
+) -> TokenStream {
+    let inner = emit_sql_operand(op, columns, backend, true);
+    match backend {
+        BackendKind::Sqlite => quote! {
+            __gom_sql.push_str("strftime('%Y-%m-%dT%H:%M:%fZ', replace(");
+            #inner
+            __gom_sql.push_str(", ' UTC', 'Z'))");
+        },
+        BackendKind::Postgres => quote! {
+            __gom_sql.push('(');
+            #inner
+            __gom_sql.push_str(")::pg_catalog.timestamptz");
+        },
+        BackendKind::Mssql => quote! {
+            __gom_sql.push_str("CAST(");
+            #inner
+            __gom_sql.push_str(" AS DATETIMEOFFSET(7))");
+        },
     }
 }
 
@@ -1829,8 +1990,29 @@ fn emit_sql_bool_expr(
             }
         }
         ResolvedBoolExpr::Compare { lhs, op, rhs } => {
-            let tl = emit_sql_operand(lhs, columns, backend);
-            let tr = emit_sql_operand(rhs, columns, backend);
+            let kind = comparison_kind(lhs, rhs, columns);
+            let (tl, tr) = match kind {
+                DerivedColumnKind::String => {
+                    let ordering = matches!(
+                        op,
+                        CompareOp::Lt | CompareOp::Lte | CompareOp::Gt | CompareOp::Gte
+                    );
+                    (
+                        emit_sql_exact_string_operand(lhs, columns, backend, ordering),
+                        emit_sql_exact_string_operand(rhs, columns, backend, ordering),
+                    )
+                }
+                DerivedColumnKind::DateText
+                | DerivedColumnKind::ChronoUtc
+                | DerivedColumnKind::TimeOffset => (
+                    emit_sql_temporal_operand(lhs, columns, backend),
+                    emit_sql_temporal_operand(rhs, columns, backend),
+                ),
+                _ => (
+                    emit_sql_operand(lhs, columns, backend, false),
+                    emit_sql_operand(rhs, columns, backend, false),
+                ),
+            };
             let op_sql = format!(" {} ", op.sql());
             quote! {
                 #tl
@@ -1843,14 +2025,38 @@ fn emit_sql_bool_expr(
             negated,
             values,
         } => {
-            let col_tokens = emit_sql_col(&columns[*col]);
+            let kind = columns[*col].kind;
+            let col_op = ResolvedOperand::Column(*col);
+            let col_tokens = match kind {
+                DerivedColumnKind::String => {
+                    emit_sql_exact_string_operand(&col_op, columns, backend, false)
+                }
+                DerivedColumnKind::DateText
+                | DerivedColumnKind::ChronoUtc
+                | DerivedColumnKind::TimeOffset => {
+                    emit_sql_temporal_operand(&col_op, columns, backend)
+                }
+                _ => emit_sql_col(&columns[*col]),
+            };
             let kw = if *negated { " NOT IN (" } else { " IN (" };
             let mut item_stmts = Vec::new();
             for (idx, lit) in values.iter().enumerate() {
                 if idx > 0 {
                     item_stmts.push(quote! { __gom_sql.push_str(", "); });
                 }
-                item_stmts.push(emit_sql_literal(lit, backend));
+                let lit_op = ResolvedOperand::Literal(lit.clone());
+                let item = match kind {
+                    DerivedColumnKind::String => {
+                        emit_sql_exact_string_operand(&lit_op, columns, backend, false)
+                    }
+                    DerivedColumnKind::DateText
+                    | DerivedColumnKind::ChronoUtc
+                    | DerivedColumnKind::TimeOffset => {
+                        emit_sql_temporal_operand(&lit_op, columns, backend)
+                    }
+                    _ => emit_sql_literal(lit, backend, false),
+                };
+                item_stmts.push(item);
             }
             quote! {
                 #col_tokens
@@ -1899,13 +2105,37 @@ fn emit_rust_bool_expr(expr: &ResolvedBoolExpr, columns: &[DerivedColumnInfo<'_>
         } => {
             let col_info = &columns[*col];
             let field = col_info.rust_ident;
+            if col_info.kind == DerivedColumnKind::DateText {
+                let col_instant = if col_info.is_optional {
+                    quote! {
+                        self.#field
+                            .as_deref()
+                            .and_then(::graphql_orm::graphql::orm::__gom_parse_temporal_instant)
+                    }
+                } else {
+                    quote! {
+                        ::graphql_orm::graphql::orm::__gom_parse_temporal_instant(self.#field.as_str())
+                    }
+                };
+                let checks = values.iter().map(|lit| {
+                    let lit_expr = emit_rust_literal_value(lit, col_info.kind);
+                    quote! {
+                        ::graphql_orm::graphql::orm::__gom_parse_temporal_instant(#lit_expr)
+                            .is_some_and(|__gom_lit| __gom_v == __gom_lit)
+                    }
+                });
+                let combined = if *negated {
+                    quote! { !(false #(|| (#checks))*) }
+                } else {
+                    quote! { false #(|| (#checks))* }
+                };
+                return quote! { (#col_instant).map(|__gom_v| #combined) };
+            }
             let checks = values.iter().map(|lit| {
                 let lit_expr = emit_rust_literal_value(lit, col_info.kind);
                 match col_info.kind {
                     DerivedColumnKind::Integer => quote! { (*__gom_v as i64) == #lit_expr },
-                    DerivedColumnKind::String | DerivedColumnKind::DateText => {
-                        quote! { __gom_v.as_str() == #lit_expr }
-                    }
+                    DerivedColumnKind::String => quote! { __gom_v.as_str() == #lit_expr },
                     DerivedColumnKind::Bool => quote! { *__gom_v == #lit_expr },
                     _ => quote! { false },
                 }
@@ -1930,8 +2160,9 @@ fn emit_rust_bool_expr(expr: &ResolvedBoolExpr, columns: &[DerivedColumnInfo<'_>
                 CompareOp::Gt => quote! { > },
                 CompareOp::Gte => quote! { >= },
             };
-            let lhs_opt = emit_rust_operand_opt(lhs, columns);
-            let rhs_opt = emit_rust_operand_opt(rhs, columns);
+            let cmp_kind = comparison_kind(lhs, rhs, columns);
+            let lhs_opt = emit_rust_operand_opt(lhs, columns, cmp_kind);
+            let rhs_opt = emit_rust_operand_opt(rhs, columns, cmp_kind);
             quote! {
                 match (#lhs_opt, #rhs_opt) {
                     (::core::option::Option::Some(__gom_l), ::core::option::Option::Some(__gom_r)) => {
@@ -1947,20 +2178,32 @@ fn emit_rust_bool_expr(expr: &ResolvedBoolExpr, columns: &[DerivedColumnInfo<'_>
 fn emit_rust_operand_opt(
     operand: &ResolvedOperand,
     columns: &[DerivedColumnInfo<'_>],
+    cmp_kind: DerivedColumnKind,
 ) -> TokenStream {
     match operand {
         ResolvedOperand::Column(idx) => {
             let col = &columns[*idx];
             let field = col.rust_ident;
+            if col.kind == DerivedColumnKind::DateText {
+                return if col.is_optional {
+                    quote! {
+                        self.#field
+                            .as_deref()
+                            .and_then(::graphql_orm::graphql::orm::__gom_parse_temporal_instant)
+                    }
+                } else {
+                    quote! {
+                        ::graphql_orm::graphql::orm::__gom_parse_temporal_instant(self.#field.as_str())
+                    }
+                };
+            }
             let convert = match col.kind {
                 DerivedColumnKind::Integer => quote! { *__gom_v as i64 },
-                DerivedColumnKind::String | DerivedColumnKind::DateText => {
-                    quote! { __gom_v.clone() }
-                }
+                DerivedColumnKind::String => quote! { __gom_v.clone() },
                 DerivedColumnKind::Bool => quote! { *__gom_v },
                 DerivedColumnKind::ChronoUtc => quote! { *__gom_v },
                 DerivedColumnKind::TimeOffset => quote! { *__gom_v },
-                DerivedColumnKind::Unsupported => unreachable!(),
+                DerivedColumnKind::DateText | DerivedColumnKind::Unsupported => unreachable!(),
             };
             if col.is_optional {
                 quote! { self.#field.as_ref().map(|__gom_v| #convert) }
@@ -1972,10 +2215,7 @@ fn emit_rust_operand_opt(
             DerivedColumnKind::Integer => {
                 quote! { ::core::option::Option::Some(clock.unix_seconds()) }
             }
-            DerivedColumnKind::DateText => {
-                quote! { ::core::option::Option::Some(clock.canonical_utc()) }
-            }
-            DerivedColumnKind::ChronoUtc => {
+            DerivedColumnKind::DateText | DerivedColumnKind::ChronoUtc => {
                 quote! { ::core::option::Option::Some(clock.to_chrono_utc()) }
             }
             DerivedColumnKind::TimeOffset => {
@@ -1986,7 +2226,11 @@ fn emit_rust_operand_opt(
         ResolvedOperand::Literal(lit) => match lit {
             ParsedLiteral::Int(v) => quote! { ::core::option::Option::Some(#v) },
             ParsedLiteral::String(s) => {
-                quote! { ::core::option::Option::Some(::std::string::String::from(#s)) }
+                if cmp_kind == DerivedColumnKind::DateText {
+                    quote! { ::graphql_orm::graphql::orm::__gom_parse_temporal_instant(#s) }
+                } else {
+                    quote! { ::core::option::Option::Some(::std::string::String::from(#s)) }
+                }
             }
             ParsedLiteral::Bool(b) => quote! { ::core::option::Option::Some(#b) },
         },

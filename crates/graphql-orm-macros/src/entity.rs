@@ -5775,10 +5775,9 @@ fn generate_entity_tokens(
                     });
                     closure_stability_checks.push(quote! {
                         (self.#field_name.is_none()
-                            || self.__gom_related.get(#graphql_name).is_some_and(|(clauses, _)| {
-                                !clauses.is_empty()
-                                    && clauses.iter().all(|clause| clause.is_stable_relation_clause())
-                            }))
+                            || self.__gom_related.get(#graphql_name).is_some_and(
+                                ::graphql_orm::graphql::orm::PreparedRelationFilter::is_stable_for_closure,
+                            ))
                     });
                     related_validate.push(quote! {
                         if self.#field_name.is_some() && !self.__gom_related.contains_key(#graphql_name) {
@@ -5787,7 +5786,8 @@ fn generate_entity_tokens(
                     });
                     related_render.push(quote! {
                         if self.#field_name.is_some() {
-                            if let ::core::option::Option::Some((clauses, binds)) = self.__gom_related.get(#graphql_name) {
+                            if let ::core::option::Option::Some(prepared) = self.__gom_related.get(#graphql_name) {
+                                let (clauses, binds) = prepared.render(_gom_clock);
                                 // The source keys refer to the governed
                                 // row as a value: bind it to the requested
                                 // row, or to this entity's table at the
@@ -5802,7 +5802,7 @@ fn generate_entity_tokens(
                                     ),
                                 };
                                 conditions.extend(clauses.iter().map(|clause| clause.bind(&row)));
-                                values.extend(binds.clone());
+                                values.extend(binds);
                             }
                         }
                     });
@@ -7057,7 +7057,8 @@ fn generate_entity_tokens(
         };
         let authorized_api_names = derived.authorized_api_names(&derived_column_infos);
 
-        derived_scalar_definitions.push(crate::derived_scalar::emit_filter_struct(derived));
+        derived_scalar_definitions
+            .push(crate::derived_scalar::emit_filter_struct(derived, backend));
         derived_scalar_entity_methods.push(crate::derived_scalar::emit_entity_methods(
             derived,
             &derived_column_infos,
@@ -7072,17 +7073,21 @@ fn generate_entity_tokens(
             &backend_marker,
         ));
 
+        let derived_sensitive = derived
+            .referenced_column_indices
+            .iter()
+            .any(|&idx| derived_column_infos[idx].sensitive);
         repository_field_policy_defs.push(quote! {
             ::graphql_orm::graphql::orm::RepositoryFieldPolicyDef {
                 rust_name: #rust_name,
                 api_name: #graphql_name,
                 read_policy: #read_policy_tokens,
                 write_policy: ::core::option::Option::None,
-                sensitive: false,
+                sensitive: #derived_sensitive,
             }
         });
         subscription_field_policy_arms.push(quote! {
-            #graphql_name => ::core::option::Option::Some((#graphql_name, false, #read_policy_tokens)),
+            #graphql_name => ::core::option::Option::Some((#graphql_name, #derived_sensitive, #read_policy_tokens)),
         });
 
         let has_field_policy = derived.read_policy.is_some()
@@ -7149,7 +7154,24 @@ fn generate_entity_tokens(
             quote! { ::core::option::Option::None }
         };
         let derived_sortable = derived.sortable;
-        let derived_export_tokens = if entity_classification == "secret" {
+        let mut derived_classification = entity_classification;
+        for &idx in &derived.referenced_column_indices {
+            if let Some(src_cls) = derived_column_infos[idx].classification.as_deref()
+                && semantic_classification_rank(src_cls)
+                    > semantic_classification_rank(derived_classification)
+            {
+                derived_classification = src_cls;
+            }
+        }
+        let derived_classification_tokens =
+            semantic_classification_tokens(derived_classification, derived.name_span)?;
+        let derived_non_exportable = derived_sensitive
+            || derived_classification == "secret"
+            || derived
+                .referenced_column_indices
+                .iter()
+                .any(|&idx| derived_column_infos[idx].non_exportable);
+        let derived_export_tokens = if derived_non_exportable {
             quote! { ::graphql_orm::graphql::orm::GraphqlSemanticExport::NeverExport }
         } else {
             quote! { ::graphql_orm::graphql::orm::GraphqlSemanticExport::Exportable }
@@ -7170,7 +7192,7 @@ fn generate_entity_tokens(
                     aggregate_operators: ::std::vec::Vec::new(),
                     aggregate_value_kind: ::core::option::Option::None,
                     relationship: ::core::option::Option::None,
-                    classification: #entity_classification_tokens,
+                    classification: #derived_classification_tokens,
                     export: #derived_export_tokens,
                     has_field_policy: #has_field_policy,
                 }
@@ -8056,7 +8078,7 @@ fn generate_entity_tokens(
             /// Request-authorized relation predicates. Internal to generated resolvers.
             #[doc(hidden)]
             #[graphql(skip)]
-            pub __gom_related: ::std::collections::BTreeMap<String, (::std::vec::Vec<::graphql_orm::graphql::orm::RowBoundSql>, ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>)>,
+            pub __gom_related: ::std::collections::BTreeMap<String, ::graphql_orm::graphql::orm::PreparedRelationFilter>,
         }
     };
     let related_clear = if related_prepare.is_empty() {
@@ -8292,6 +8314,9 @@ fn generate_entity_tokens(
                 budget: &mut ::graphql_orm::graphql::orm::RelationFilterBudget,
             ) -> ::graphql_orm::async_graphql::Result<()> {
                 let _ = (ctx, &budget);
+                if ::graphql_orm::graphql::orm::DatabaseOrderBy::requires_policy_clock(self) {
+                    let _ = ::graphql_orm::graphql::orm::require_policy_clock(ctx)?;
+                }
                 #relation_order_clear
                 #(#relation_order_prepare)*
                 ::core::result::Result::Ok(())
@@ -8389,7 +8414,7 @@ fn generate_entity_tokens(
                 let _gom_clock = if ::graphql_orm::graphql::orm::DatabaseOrderBy::requires_policy_clock(self) {
                     ::core::option::Option::Some(::graphql_orm::graphql::orm::require_policy_clock(ctx)?)
                 } else {
-                    ctx.data_opt::<::graphql_orm::graphql::orm::PolicyClock>().copied()
+                    ::graphql_orm::graphql::orm::policy_clock_from_context(ctx)
                 };
                 let mut parts: ::std::vec::Vec<String> = ::std::vec::Vec::new();
                 #[allow(unused_mut)]
@@ -8424,6 +8449,15 @@ fn generate_entity_tokens(
                 let filter = self.clone();
                 ::core::option::Option::Some(::graphql_orm::graphql::orm::RowBoundFilter::new(move |row| {
                     filter.__gom_sql_conditions(false, ::core::option::Option::Some(row), filter.__gom_find_policy_clock())
+                }))
+            }
+            fn __gom_row_bound_filter_at_clock(
+                &self,
+                clock: ::graphql_orm::graphql::orm::PolicyClock,
+            ) -> ::core::option::Option<::graphql_orm::graphql::orm::RowBoundFilter> {
+                let filter = self.clone();
+                ::core::option::Option::Some(::graphql_orm::graphql::orm::RowBoundFilter::new(move |row| {
+                    filter.__gom_sql_conditions(false, ::core::option::Option::Some(row), ::core::option::Option::Some(clock))
                 }))
             }
             fn table_name() -> ::core::option::Option<&'static str> {
@@ -9438,6 +9472,9 @@ pub(crate) fn build_derived_column_infos<'a>(
                 kind: crate::derived_scalar::classify_column_kind(&parsed.field.ty, &parsed.meta),
                 mssql_type: parsed.meta.mssql_type.clone(),
                 read_policy: parsed.meta.read_policy.clone(),
+                classification: parsed.meta.classification.clone(),
+                non_exportable: parsed.meta.non_exportable,
+                sensitive: parsed.meta.sensitive,
                 graphql_readable: parsed.meta.graphql_readable() && !parsed.meta.graphql_skip,
                 is_relation: parsed.meta.is_relation,
                 skip_db: parsed.meta.skip_db,
