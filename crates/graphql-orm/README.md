@@ -10,8 +10,11 @@ supersedes: []
 
 # `graphql-orm`
 
-Version 0.262.0 preserves typed read snapshot errors under Rust 1.99 Clippy.
-[Migration](../../MIGRATION.md#02620-rust-199-clippy-compatibility).
+Version 0.263.0 preserves typed read snapshot errors under Rust 1.99 Clippy.
+[Migration](../../MIGRATION.md#02630-rust-199-clippy-compatibility).
+
+Version 0.262.0 converts portable SQL Server static metadata to the runtime
+schema IR. [Migration](../../MIGRATION.md#02620-sql-server-runtime-schema-conversion)
 
 Version 0.261.0 sanitizes errors from generated resolvers when the schema
 is missing the database registration, documents the runtime database and
