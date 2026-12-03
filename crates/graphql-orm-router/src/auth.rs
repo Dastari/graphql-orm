@@ -238,6 +238,49 @@ pub trait AuthenticationProvider: Send + Sync + fmt::Debug + 'static {
         None
     }
 
+    /// Current generation of the credential-verification key set, such as the
+    /// loaded JWKS snapshot. Long-lived transports re-authenticate retained
+    /// bearer credentials when this generation changes so key rotations and
+    /// removals take effect on open connections before token expiry. `None`,
+    /// the default, means the provider does not report key-set generations.
+    /// A provider that reported a generation may return `None` while its key
+    /// set cannot verify credentials, such as a key cache past its freshness
+    /// limit; open connections that tracked a generation then close with
+    /// `4401` unless the retained credential still authenticates.
+    fn verification_generation(&self) -> Option<u64> {
+        None
+    }
+
+    /// Validates one raw bearer token and returns its principal with the
+    /// [`verification_generation`](Self::verification_generation) of the key
+    /// set that verified it.
+    ///
+    /// Long-lived transports record this generation and re-authenticate when
+    /// the provider later reports a different one, so it must describe the
+    /// keys this decision used, not a value sampled before or after it. The
+    /// default implementation brackets [`authenticate_bearer`] with two
+    /// generation reads and retries a few times while they differ, then fails
+    /// as unavailable. Providers whose key set can change concurrently should
+    /// override it and read the generation together with the verification
+    /// key, as `JwksAuthenticationProvider` does.
+    ///
+    /// [`authenticate_bearer`]: Self::authenticate_bearer
+    fn authenticate_bearer_with_generation(
+        &self,
+        token: &str,
+    ) -> Result<(AuthenticatedPrincipal, Option<u64>), AuthenticationError> {
+        for _ in 0..3 {
+            let before = self.verification_generation();
+            let principal = self.authenticate_bearer(token)?;
+            if self.verification_generation() == before {
+                return Ok((principal, before));
+            }
+        }
+        Err(AuthenticationError::unavailable(
+            "verification key set changed during authentication",
+        ))
+    }
+
     /// Periodic refresh interval for remote verification state.
     fn refresh_interval(&self) -> Option<Duration> {
         None
@@ -247,8 +290,11 @@ pub trait AuthenticationProvider: Send + Sync + fmt::Debug + 'static {
     ///
     /// The router refuses an administrative provider that accepts an audience
     /// the public provider also accepts. `None`, the default, means the
-    /// provider cannot state its audiences, and the operator is responsible
-    /// for keeping them distinct.
+    /// provider cannot state its audiences. A router with an administrative
+    /// listener refuses to start when either provider returns `None` or an
+    /// empty list, unless the host enables
+    /// [`AdminConfig::allow_unverified_audience_separation`](crate::AdminConfig::allow_unverified_audience_separation)
+    /// and keeps the audiences distinct itself.
     fn accepted_audiences(&self) -> Option<&[String]> {
         None
     }
@@ -1532,5 +1578,60 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Commits one key-set refresh per authentication, starting from an
+    /// unloaded key set, until `settles_after` refreshes have committed.
+    #[derive(Debug)]
+    struct RefreshingProvider {
+        refreshes: std::sync::atomic::AtomicU64,
+        settles_after: u64,
+    }
+
+    impl AuthenticationProvider for RefreshingProvider {
+        fn authenticate_bearer(
+            &self,
+            _token: &str,
+        ) -> Result<AuthenticatedPrincipal, AuthenticationError> {
+            let refreshes = &self.refreshes;
+            let _ = refreshes.fetch_update(
+                std::sync::atomic::Ordering::SeqCst,
+                std::sync::atomic::Ordering::SeqCst,
+                |count| (count < self.settles_after).then_some(count + 1),
+            );
+            AuthenticatedPrincipal::new("subject", ["scope"], None)
+        }
+
+        fn verification_generation(&self) -> Option<u64> {
+            match self.refreshes.load(std::sync::atomic::Ordering::SeqCst) {
+                0 => None,
+                count => Some(count),
+            }
+        }
+    }
+
+    #[test]
+    fn default_generation_binding_settles_on_the_generation_that_verified() {
+        // A refresh commits during the first authentication: the generation
+        // sampled before it (`None`) must not be recorded.
+        let provider = RefreshingProvider {
+            refreshes: 0.into(),
+            settles_after: 1,
+        };
+        let (_, generation) = provider.authenticate_bearer_with_generation("t").unwrap();
+        assert_eq!(generation, Some(1));
+
+        // A key set that keeps changing during every attempt is refused.
+        let provider = RefreshingProvider {
+            refreshes: 0.into(),
+            settles_after: u64::MAX,
+        };
+        assert_eq!(
+            provider
+                .authenticate_bearer_with_generation("t")
+                .unwrap_err()
+                .kind(),
+            AuthenticationErrorKind::Unavailable
+        );
     }
 }

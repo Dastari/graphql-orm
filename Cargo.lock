@@ -3259,7 +3259,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-router"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "agql-auth",
  "arc-swap",
