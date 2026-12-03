@@ -4,7 +4,6 @@ use std::any::TypeId;
 use std::collections::{BTreeMap, BTreeSet, VecDeque, btree_map::Entry};
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::{
     GeneratedGraphqlOperationCategory, GraphqlOperationCatalog, GraphqlOperationCatalogError,
@@ -2317,68 +2316,86 @@ fn has_positive_list_bound(type_ref: &GraphqlSemanticTypeRef) -> bool {
 ///
 /// # Errors
 ///
-/// Returns an error for malformed or unsupported type syntax.
+/// Returns an error for malformed, excessively nested, or unsupported type syntax.
 pub fn parse_graphql_type(value: &str) -> Result<GraphqlSemanticTypeRef, GraphqlSemanticError> {
-    fn parse(value: &str, nullable: bool) -> Result<GraphqlSemanticTypeRef, GraphqlSemanticError> {
-        let value = value.trim();
-        if let Some(inner) = value.strip_suffix('!') {
-            return parse(inner, false);
-        }
-        if let Some(inner) = value
-            .strip_prefix('[')
-            .and_then(|value| value.strip_suffix(']'))
-        {
-            return Ok(GraphqlSemanticTypeRef::list(
-                nullable,
-                None,
-                parse(inner, true)?,
+    const MAX_GRAPHQL_TYPE_DEPTH: usize = 64;
+
+    fn parse(value: &str, depth: usize) -> Result<GraphqlSemanticTypeRef, GraphqlSemanticError> {
+        if depth > MAX_GRAPHQL_TYPE_DEPTH {
+            return Err(GraphqlSemanticError::new(
+                "semantic GraphQL type exceeds maximum nesting depth",
             ));
         }
-        if !valid_graphql_name(value) {
+        let value = value.trim();
+        let (inner, nullable) = match value.strip_suffix('!') {
+            Some(stripped) => (stripped.trim(), false),
+            None => (value, true),
+        };
+        if inner.ends_with('!') {
             return Err(GraphqlSemanticError::new(
                 "semantic GraphQL type is invalid",
             ));
         }
-        let kind = match value {
+        if let Some(element) = inner.strip_prefix('[').and_then(|v| v.strip_suffix(']')) {
+            return Ok(GraphqlSemanticTypeRef::list(
+                nullable,
+                None,
+                parse(element, depth + 1)?,
+            ));
+        }
+        if !valid_graphql_name(inner) {
+            return Err(GraphqlSemanticError::new(
+                "semantic GraphQL type is invalid",
+            ));
+        }
+        let kind = match inner {
             "BigInt" | "Boolean" | "Bytes" | "Date" | "DateTime" | "Decimal" | "Float" | "ID"
             | "Int" | "JSON" | "Time" | "UUID" | "Upload" | "String" => {
                 GraphqlSemanticTypeKind::Scalar
             }
             _ => GraphqlSemanticTypeKind::Object,
         };
-        Ok(GraphqlSemanticTypeRef::named(value, kind, nullable))
+        Ok(GraphqlSemanticTypeRef::named(inner, kind, nullable))
     }
-    parse(value, true)
+    parse(value, 0)
 }
 
 pub(crate) fn canonical_json_bytes(value: &serde_json::Value) -> Vec<u8> {
-    fn canonicalize(value: &serde_json::Value) -> serde_json::Value {
-        match value {
-            serde_json::Value::Object(object) => serde_json::Value::Object(
-                object
-                    .iter()
-                    .map(|(key, value)| (key.clone(), canonicalize(value)))
-                    .collect::<BTreeMap<_, _>>()
-                    .into_iter()
-                    .collect(),
-            ),
-            serde_json::Value::Array(values) => {
-                serde_json::Value::Array(values.iter().map(canonicalize).collect())
-            }
-            scalar => scalar.clone(),
-        }
-    }
-    serde_json::to_vec(&canonicalize(value)).expect("canonical semantic JSON serializes")
+    crate::canonical::canonical_json_bytes(value)
 }
 
 fn hex_sha256(value: &[u8]) -> String {
-    let digest = Sha256::digest(value);
-    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+    crate::canonical::hex_sha256(value)
 }
 
 #[cfg(test)]
 mod entity_source_tests {
     use super::*;
+
+    #[test]
+    fn parse_graphql_type_rejects_repeated_non_null_and_excessive_nesting() {
+        assert_eq!(
+            parse_graphql_type("String!").unwrap(),
+            GraphqlSemanticTypeRef::named("String", GraphqlSemanticTypeKind::Scalar, false)
+        );
+        assert!(parse_graphql_type("[String!]!").is_ok());
+        for malformed in [
+            "String!!",
+            "String ! !",
+            "[Int]!!!",
+            "[String!!]",
+            "[String]!!",
+        ] {
+            assert!(
+                parse_graphql_type(malformed).is_err(),
+                "expected malformed type {malformed:?} to be rejected"
+            );
+        }
+        let deep = format!("{}String{}", "[".repeat(65), "]".repeat(65));
+        assert!(parse_graphql_type(&deep).is_err());
+        let at_limit = format!("{}String{}", "[".repeat(64), "]".repeat(64));
+        assert!(parse_graphql_type(&at_limit).is_ok());
+    }
 
     #[test]
     fn distinct_rust_types_cannot_share_identical_semantic_declarations() {

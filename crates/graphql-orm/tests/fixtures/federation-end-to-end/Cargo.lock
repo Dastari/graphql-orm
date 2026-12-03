@@ -2549,7 +2549,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-operation-catalog"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "graphql-orm-router-protocol",
  "serde",

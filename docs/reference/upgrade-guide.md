@@ -70,6 +70,12 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
+- **No action** — Operation catalog 0.20.0 adds an RFC 8785 safe-integer fast
+  path and depth bound, iterative streaming canonical JSON hashing, binary
+  search on sorted catalogue slices, stricter `parse_graphql_type` validation,
+  and `GeneratedOperationDescriptorSpec` (#1031).
+  [Operation catalog migration](../../MIGRATION.md#operation-catalog-0200-canonical-hashing-and-type-parsing)
+
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.261.0; `graphql-orm-macros` 0.261.0; `graphql-orm-operation-catalog` 0.19.0; `graphql-orm-storage` 0.21.0; `graphql-orm-backup` 0.34.0; `graphql-orm-ai-tool-profiles` 0.33.0; `graphql-orm-ai` 0.179.0; `graphql-orm-router-protocol` 0.4.0; `graphql-orm-router` 0.23.0.
 
 ### workspace-2026.12.03.1

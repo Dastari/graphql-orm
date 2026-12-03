@@ -15,7 +15,9 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
+use std::fmt::Write as _;
 
+mod canonical;
 mod rfc8785;
 mod semantic;
 
@@ -577,7 +579,102 @@ impl std::fmt::Debug for GeneratedGraphqlOperationDescriptor {
     }
 }
 
+/// Static argument specification for macro-emitted operation metadata.
+///
+/// This type is public only so `GraphQLOperations` expansions can store
+/// immutable argument metadata in `.rodata` and pass it to
+/// [`GeneratedGraphqlOperationDescriptor::from_static_spec`].
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GeneratedOperationArgumentSpec {
+    /// GraphQL argument name.
+    pub graphql_name: &'static str,
+    /// Rust argument type spelling.
+    pub rust_type: &'static str,
+    /// GraphQL argument type spelling.
+    pub graphql_type: &'static str,
+}
+
+/// Static specification for a macro-emitted
+/// [`GeneratedGraphqlOperationDescriptor`].
+///
+/// Replaces multi-argument telescoping constructors in macro output with one
+/// compact `.rodata` descriptor table plus dynamic authorization when needed.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GeneratedOperationDescriptorSpec {
+    /// Stable Rust entity type identifier.
+    pub entity_rust_type: &'static str,
+    /// Public GraphQL entity name.
+    pub entity_name: &'static str,
+    /// Database table name.
+    pub table_name: &'static str,
+    /// Backend identifier.
+    pub backend: &'static str,
+    /// GraphQL root operation kind.
+    pub kind: GraphqlOperationKind,
+    /// Generated operation category.
+    pub category: GeneratedGraphqlOperationCategory,
+    /// GraphQL root field name.
+    pub field_name: &'static str,
+    /// Optional explicit description; `None` uses the canonical default.
+    pub description: Option<&'static str>,
+    /// Static argument specifications in declaration order.
+    pub arguments: &'static [GeneratedOperationArgumentSpec],
+    /// Rust result type spelling.
+    pub rust_result_type: &'static str,
+    /// GraphQL result type spelling.
+    pub graphql_result_type: &'static str,
+    /// Stable schema signature.
+    pub schema_signature: &'static str,
+    /// Descriptive AI mutation policy.
+    pub ai_mutation_execution: AiMutationExecutionPolicy,
+}
+
 impl GeneratedGraphqlOperationDescriptor {
+    /// Constructs a [`GeneratedGraphqlOperationDescriptor`] from a static
+    /// `.rodata` spec and its static authorization requirement.
+    ///
+    /// Produces byte-identical descriptors and fingerprints to
+    /// [`Self::generated_with_authorization_description_and_ai_policy`].
+    #[doc(hidden)]
+    pub fn from_static_spec(
+        spec: &GeneratedOperationDescriptorSpec,
+        authorization: GraphqlAuthorizationRequirement,
+    ) -> Self {
+        let description = match spec.description {
+            Some(description) => description.to_owned(),
+            None => default_operation_description(spec.category, spec.entity_name),
+        };
+        let arguments = spec
+            .arguments
+            .iter()
+            .map(|argument| {
+                GraphqlOperationArgumentDescriptor::generated(
+                    argument.graphql_name,
+                    argument.rust_type,
+                    argument.graphql_type,
+                )
+            })
+            .collect();
+        Self::generated_with_authorization_description_and_ai_policy(
+            spec.entity_rust_type,
+            spec.entity_name,
+            spec.table_name,
+            spec.backend,
+            spec.kind,
+            spec.category,
+            spec.field_name,
+            description,
+            arguments,
+            spec.rust_result_type,
+            spec.graphql_result_type,
+            spec.schema_signature,
+            authorization,
+            spec.ai_mutation_execution,
+        )
+    }
+
     /// Constructs and fingerprints macro-generated resolver metadata.
     ///
     /// This constructor is public only so `GraphQLOperations` expansions in
@@ -807,7 +904,10 @@ impl GeneratedGraphqlOperationDescriptor {
         if self.kind == GraphqlOperationKind::Mutation {
             self.conditional_assurance =
                 Some(GraphqlConditionalAssurance::new(levels.iter().copied()));
-            self.refresh_fingerprints();
+            // Conditional assurance affects `fingerprint` and `router_export_fingerprint`,
+            // never `authorization_fingerprint`.
+            self.fingerprint = self.compute_fingerprint();
+            self.router_export_fingerprint = self.compute_router_export_fingerprint();
         }
         self
     }
@@ -975,15 +1075,18 @@ impl GeneratedGraphqlOperationDescriptor {
         hash.part("category", self.category.as_str());
         hash.part("root_type", self.kind.root_type());
         hash.part("field_name", self.field_name);
-        hash.part("argument_count", &self.arguments.len().to_string());
+        hash.part_usize("argument_count", self.arguments.len());
         for (index, argument) in self.arguments.iter().enumerate() {
-            hash.part(
-                &format!("argument[{index}].graphql_name"),
+            hash.part_fmt(
+                format_args!("argument[{index}].graphql_name"),
                 argument.graphql_name,
             );
-            hash.part(&format!("argument[{index}].rust_type"), argument.rust_type);
-            hash.part(
-                &format!("argument[{index}].graphql_type"),
+            hash.part_fmt(
+                format_args!("argument[{index}].rust_type"),
+                argument.rust_type,
+            );
+            hash.part_fmt(
+                format_args!("argument[{index}].graphql_type"),
                 &argument.graphql_type,
             );
         }
@@ -994,12 +1097,12 @@ impl GeneratedGraphqlOperationDescriptor {
         // fingerprints are unchanged.
         if let Some(conditional_assurance) = &self.conditional_assurance {
             hash.part("conditional_assurance", "conditional");
-            hash.part(
+            hash.part_usize(
                 "conditional_assurance.level_count",
-                &conditional_assurance.levels.len().to_string(),
+                conditional_assurance.levels.len(),
             );
             for (index, level) in conditional_assurance.levels.iter().enumerate() {
-                hash.part(&format!("conditional_assurance.level[{index}]"), level);
+                hash.part_fmt(format_args!("conditional_assurance.level[{index}]"), level);
             }
         }
         hash.finish()
@@ -1017,18 +1120,18 @@ impl GeneratedGraphqlOperationDescriptor {
             .filter(|argument| referenced_arguments.contains(argument.graphql_name))
             .collect::<Vec<_>>();
         arguments.sort_by_key(|argument| argument.graphql_name);
-        hash.part("referenced_argument_count", &arguments.len().to_string());
+        hash.part_usize("referenced_argument_count", arguments.len());
         for (index, argument) in arguments.into_iter().enumerate() {
-            hash.part(
-                &format!("referenced_argument[{index}].graphql_name"),
+            hash.part_fmt(
+                format_args!("referenced_argument[{index}].graphql_name"),
                 argument.graphql_name,
             );
-            hash.part(
-                &format!("referenced_argument[{index}].graphql_type"),
+            hash.part_fmt(
+                format_args!("referenced_argument[{index}].graphql_type"),
                 &argument.graphql_type,
             );
-            hash.part(
-                &format!("referenced_argument[{index}].required"),
+            hash.part_fmt(
+                format_args!("referenced_argument[{index}].required"),
                 if argument.graphql_type.trim_end().ends_with('!') {
                     "true"
                 } else {
@@ -1553,12 +1656,16 @@ fn protocol_authorization(
 
 struct FingerprintBuilder {
     hasher: Sha256,
+    label_scratch: String,
+    value_scratch: String,
 }
 
 impl FingerprintBuilder {
     fn new(domain: &str) -> Self {
         let mut builder = Self {
             hasher: Sha256::new(),
+            label_scratch: String::with_capacity(64),
+            value_scratch: String::with_capacity(32),
         };
         builder.part("domain", domain);
         builder
@@ -1571,6 +1678,43 @@ impl FingerprintBuilder {
         self.hasher.update(value.as_bytes());
     }
 
+    fn part_usize(&mut self, label: &str, value: usize) {
+        self.value_scratch.clear();
+        write!(&mut self.value_scratch, "{value}").expect("writing to String cannot fail");
+        self.hasher.update((label.len() as u64).to_be_bytes());
+        self.hasher.update(label.as_bytes());
+        self.hasher
+            .update((self.value_scratch.len() as u64).to_be_bytes());
+        self.hasher.update(self.value_scratch.as_bytes());
+    }
+
+    fn part_fmt(&mut self, label: std::fmt::Arguments<'_>, value: &str) {
+        self.label_scratch.clear();
+        self.label_scratch
+            .write_fmt(label)
+            .expect("writing to String cannot fail");
+        self.hasher
+            .update((self.label_scratch.len() as u64).to_be_bytes());
+        self.hasher.update(self.label_scratch.as_bytes());
+        self.hasher.update((value.len() as u64).to_be_bytes());
+        self.hasher.update(value.as_bytes());
+    }
+
+    fn part_fmt_usize(&mut self, label: std::fmt::Arguments<'_>, value: usize) {
+        self.label_scratch.clear();
+        self.label_scratch
+            .write_fmt(label)
+            .expect("writing to String cannot fail");
+        self.value_scratch.clear();
+        write!(&mut self.value_scratch, "{value}").expect("writing to String cannot fail");
+        self.hasher
+            .update((self.label_scratch.len() as u64).to_be_bytes());
+        self.hasher.update(self.label_scratch.as_bytes());
+        self.hasher
+            .update((self.value_scratch.len() as u64).to_be_bytes());
+        self.hasher.update(self.value_scratch.as_bytes());
+    }
+
     fn authorization(&mut self, authorization: &GraphqlAuthorizationRequirement) {
         match authorization.canonicalized() {
             GraphqlAuthorizationRequirement::Public => {
@@ -1581,25 +1725,22 @@ impl FingerprintBuilder {
             }
             GraphqlAuthorizationRequirement::AllScopes { scopes } => {
                 self.part("authorization.kind", "all_scopes");
-                self.part("authorization.scope_count", &scopes.len().to_string());
+                self.part_usize("authorization.scope_count", scopes.len());
                 for (index, scope) in scopes.iter().enumerate() {
-                    self.part(&format!("authorization.scope[{index}]"), scope);
+                    self.part_fmt(format_args!("authorization.scope[{index}]"), scope);
                 }
             }
             GraphqlAuthorizationRequirement::AnyScopes { alternatives } => {
                 self.part("authorization.kind", "any_scopes");
-                self.part(
-                    "authorization.alternative_count",
-                    &alternatives.len().to_string(),
-                );
+                self.part_usize("authorization.alternative_count", alternatives.len());
                 for (alternative_index, alternative) in alternatives.iter().enumerate() {
-                    self.part(
-                        &format!("authorization.alternative[{alternative_index}].scope_count"),
-                        &alternative.scopes.len().to_string(),
+                    self.part_fmt_usize(
+                        format_args!("authorization.alternative[{alternative_index}].scope_count"),
+                        alternative.scopes.len(),
                     );
                     for (scope_index, scope) in alternative.scopes.iter().enumerate() {
-                        self.part(
-                            &format!(
+                        self.part_fmt(
+                            format_args!(
                                 "authorization.alternative[{alternative_index}].scope[{scope_index}]"
                             ),
                             scope,
@@ -1616,13 +1757,7 @@ impl FingerprintBuilder {
     }
 
     fn finish(self) -> String {
-        let digest = self.hasher.finalize();
-        let mut encoded = String::with_capacity(digest.len() * 2);
-        for byte in digest {
-            use std::fmt::Write as _;
-            write!(&mut encoded, "{byte:02x}").expect("writing to String cannot fail");
-        }
-        encoded
+        format!("{:x}", self.hasher.finalize())
     }
 }
 
@@ -2284,6 +2419,67 @@ mod tests {
         assert!(hidden.contains("records.read"));
         assert!(!hidden.contains("records.purge"));
         assert!(!hidden.contains("deleteRecord"));
+    }
+
+    #[test]
+    fn from_static_spec_matches_telescoping_constructor_and_conditional_assurance() {
+        const ARGS: &[GeneratedOperationArgumentSpec] = &[GeneratedOperationArgumentSpec {
+            graphql_name: "id",
+            rust_type: "i64",
+            graphql_type: "Int!",
+        }];
+        const SPEC: GeneratedOperationDescriptorSpec = GeneratedOperationDescriptorSpec {
+            entity_rust_type: "example::Record",
+            entity_name: "Record",
+            table_name: "records",
+            backend: "sqlite",
+            kind: GraphqlOperationKind::Mutation,
+            category: GeneratedGraphqlOperationCategory::Update,
+            field_name: "updateRecord",
+            description: None,
+            arguments: ARGS,
+            rust_result_type: "Option<Record>",
+            graphql_result_type: "Record",
+            schema_signature: "record-shape-v1",
+            ai_mutation_execution: AiMutationExecutionPolicy::ApprovalRequired,
+        };
+        let authorization = GraphqlAuthorizationRequirement::AllScopes {
+            scopes: vec!["records.{id}.write".into()],
+        };
+        let via_spec =
+            GeneratedGraphqlOperationDescriptor::from_static_spec(&SPEC, authorization.clone())
+                .with_conditional_assurance(&["recent_mfa"]);
+        let via_legacy =
+            GeneratedGraphqlOperationDescriptor::generated_with_authorization_description_and_ai_policy(
+                "example::Record",
+                "Record",
+                "records",
+                "sqlite",
+                GraphqlOperationKind::Mutation,
+                GeneratedGraphqlOperationCategory::Update,
+                "updateRecord",
+                default_operation_description(GeneratedGraphqlOperationCategory::Update, "Record"),
+                vec![GraphqlOperationArgumentDescriptor::generated(
+                    "id", "i64", "Int!",
+                )],
+                "Option<Record>",
+                "Record",
+                "record-shape-v1",
+                authorization,
+                AiMutationExecutionPolicy::ApprovalRequired,
+            )
+            .with_conditional_assurance(&["recent_mfa"]);
+
+        assert_eq!(via_spec, via_legacy);
+        assert_eq!(via_spec.fingerprint(), via_legacy.fingerprint());
+        assert_eq!(
+            via_spec.authorization_fingerprint(),
+            via_legacy.authorization_fingerprint()
+        );
+        assert_eq!(
+            via_spec.router_export_fingerprint(),
+            via_legacy.router_export_fingerprint()
+        );
     }
 }
 

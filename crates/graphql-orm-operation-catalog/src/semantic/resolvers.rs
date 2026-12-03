@@ -1101,12 +1101,24 @@ impl GraphqlResolverCatalog {
         let mismatch = || {
             GraphqlSemanticError::new("resolver catalogue relation does not match the catalogue")
         };
-        let semantic_entity = |entity_name: &str| {
-            catalog
-                .entities
-                .iter()
-                .find(|entity| entity.entity_name == entity_name)
-        };
+        let semantic_entities: BTreeMap<&str, &GraphqlEntitySemanticMetadata> = catalog
+            .entities
+            .iter()
+            .map(|entity| (entity.entity_name.as_str(), entity))
+            .collect();
+        let semantic_fields: BTreeMap<(&str, &str), &GraphqlSemanticFieldMetadata> = catalog
+            .entities
+            .iter()
+            .flat_map(|entity| {
+                entity.fields.iter().map(move |field| {
+                    (
+                        (entity.entity_name.as_str(), field.field_name.as_str()),
+                        field,
+                    )
+                })
+            })
+            .collect();
+        let semantic_entity = |entity_name: &str| semantic_entities.get(entity_name).copied();
         // One served type per catalogue entity, and one entity per type.
         let mut served_by_entity = BTreeMap::new();
         let mut entity_by_served = BTreeMap::new();
@@ -1129,13 +1141,9 @@ impl GraphqlResolverCatalog {
                 .semantic_target
                 .as_deref()
                 .unwrap_or(&relation.target);
-            let field = semantic_entity(entity_name)
-                .and_then(|entity| {
-                    entity
-                        .fields
-                        .iter()
-                        .find(|field| field.field_name == relation.field_name)
-                })
+            let field = semantic_fields
+                .get(&(entity_name, relation.field_name.as_str()))
+                .copied()
                 .ok_or_else(mismatch)?;
             let relationship = field.relationship.as_ref().ok_or_else(mismatch)?;
             let root_valid = match &relation.authorization {
@@ -1214,16 +1222,24 @@ impl GraphqlResolverCatalog {
         field_name: &str,
     ) -> Option<&GraphqlRelationResolverDescriptor> {
         self.relations
-            .iter()
-            .find(|relation| relation.type_name == type_name && relation.field_name == field_name)
+            .binary_search_by(|relation| {
+                relation
+                    .type_name
+                    .as_str()
+                    .cmp(type_name)
+                    .then_with(|| relation.field_name.as_str().cmp(field_name))
+            })
+            .ok()
+            .map(|index| &self.relations[index])
     }
 
     /// Returns the entity resolvers of one served type, when it has a
     /// resolvable key.
     pub fn entity(&self, type_name: &str) -> Option<&GraphqlEntityResolverDescriptor> {
         self.entities
-            .iter()
-            .find(|entity| entity.type_name == type_name)
+            .binary_search_by(|entity| entity.type_name.as_str().cmp(type_name))
+            .ok()
+            .map(|index| &self.entities[index])
     }
 
     /// Encodes the validated document as RFC 8785 canonical JSON, for a

@@ -407,8 +407,9 @@ impl GraphqlClientMetadata {
     /// Returns the facts for one entity, when it has any.
     pub fn entity(&self, entity_name: &str) -> Option<&GraphqlClientEntityMetadata> {
         self.entities
-            .iter()
-            .find(|entity| entity.entity_name == entity_name)
+            .binary_search_by(|entity| entity.entity_name.as_str().cmp(entity_name))
+            .ok()
+            .map(|index| &self.entities[index])
     }
 
     /// Encodes the validated document as canonical JSON, for a build-time
@@ -528,8 +529,15 @@ fn semantic_entity<'a>(
 ) -> Result<&'a GraphqlEntitySemanticMetadata, GraphqlSemanticError> {
     catalog
         .entities
-        .iter()
-        .find(|entity| entity.entity_name == entity_name)
+        .binary_search_by(|entity| entity.entity_name.as_str().cmp(entity_name))
+        .ok()
+        .map(|index| &catalog.entities[index])
+        .or_else(|| {
+            catalog
+                .entities
+                .iter()
+                .find(|entity| entity.entity_name == entity_name)
+        })
         .ok_or_else(|| GraphqlSemanticError::new("client metadata entity is not catalogued"))
 }
 

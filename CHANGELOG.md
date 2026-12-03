@@ -14,6 +14,15 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - Operation catalog 0.20.0
+
+- **No action** (refs #1031). Add a safe-integer fast path and depth bound to
+  RFC 8785 canonicalization, stream canonical JSON directly into SHA-256
+  iteratively, switch sorted catalogue lookups to binary search, reject
+  repeated `!` and deep list nesting in `parse_graphql_type`, and add
+  `GeneratedOperationDescriptorSpec` for static derive descriptors.
+  [Migration](MIGRATION.md#operation-catalog-0200-canonical-hashing-and-type-parsing)
+
 ## Unreleased - ORM/macros 0.261.0
 
 - **No action** (refs #545). Document the runtime database handle, builder,

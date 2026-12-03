@@ -10,6 +10,12 @@ supersedes: []
 
 # `graphql-orm-operation-catalog`
 
+Version 0.20.0 adds an integer fast path and depth bound to RFC 8785
+canonicalization, streams canonical JSON directly into SHA-256 without cloning
+`Value` trees, switches sorted catalogue lookups to binary search, tightens
+`parse_graphql_type` against repeated `!` and excessive list nesting, and adds
+`GeneratedOperationDescriptorSpec` for static macro descriptors (#1031).
+
 Version 0.19.0 inherits the workspace lint baseline, including unsafe-code
 and public-documentation checks.
 

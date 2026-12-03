@@ -10,6 +10,14 @@ supersedes: []
 
 # Migration Guide
 
+## Operation catalog 0.20.0: Canonical hashing and type parsing
+
+**No action.** All canonical JSON bytes and SHA-256 fingerprints remain
+byte-identical for valid inputs. `parse_graphql_type` now rejects malformed
+repeated non-null markers (such as `String!!`) and list nesting deeper than 64
+levels, and `rfc8785_canonical_json` / `rfc8785_json_hash` reject container
+nesting deeper than 128 levels.
+
 ## 0.261.0: Public API documentation
 
 **No action.** Upgrade ORM and macros together. This release adds Rust API
