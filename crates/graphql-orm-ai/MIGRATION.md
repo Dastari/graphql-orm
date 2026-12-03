@@ -10,7 +10,7 @@ supersedes: []
 
 # Migration Guide
 
-## 0.179.0 to 0.180.0 disclosure, provider, and harness hardening
+## 0.180.0 to 0.181.0 disclosure, provider, and harness hardening
 
 **Action needed** if a host supplies altered `AiDisclosureSchema` instances,
 resolves empty or whitespace-only provider credentials, dispatches resolved

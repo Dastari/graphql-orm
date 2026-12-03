@@ -10,7 +10,7 @@ supersedes: []
 
 # Changelog
 
-## Unreleased - 0.180.0
+## Unreleased - 0.181.0
 
 - **Hardening:** validate `AiDisclosureSchema` shape invariants and canonical
   SHA-256 fingerprint binding during `AiToolCatalog` registration and execution
@@ -28,7 +28,7 @@ supersedes: []
 - **Hardening:** reject ASCII and Unicode control characters (including CR and
   LF) in `AiLocalHarnessRegistration` fixed arguments and executable versions
   at configuration time.
-  [Migration](MIGRATION.md#01790-to-01800-disclosure-provider-and-harness-hardening)
+  [Migration](MIGRATION.md#01800-to-01810-disclosure-provider-and-harness-hardening)
 
 ## Unreleased - 0.179.0
 

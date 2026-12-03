@@ -10,13 +10,13 @@ supersedes: []
 
 # graphql-orm-ai
 
-AI 0.180.0 validates `AiDisclosureSchema` integrity at tool registration and
+AI 0.181.0 validates `AiDisclosureSchema` integrity at tool registration and
 execution, marks Anthropic `x-api-key` headers sensitive and rejects empty or
 whitespace-only provider credentials, enforces entity-reference freshness
 deadlines across all built-in HTTP provider adapters (with optional
 `with_entity_reference_delivery_age` tightening), and rejects control
 characters in local-harness fixed arguments.
-See the [migration guide](MIGRATION.md#01790-to-01800-disclosure-provider-and-harness-hardening).
+See the [migration guide](MIGRATION.md#01800-to-01810-disclosure-provider-and-harness-hardening).
 
 AI 0.179.0 lists provider activity reexports explicitly at the crate root.
 See the [migration guide](MIGRATION.md#01780-to-01790-provider-activity-exports).

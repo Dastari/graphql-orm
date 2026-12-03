@@ -77,12 +77,12 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   deserialization, evaluation, profile compilation, and manifest validation,
   and inspects `@transientInput` on `InputObject` fields.
   [Tool profiles migration](../../crates/graphql-orm-ai-tool-profiles/MIGRATION.md#0340-disclosure-schema-and-transient-input-hardening)
-- **Action needed** — AI 0.180.0 validates `AiDisclosureSchema` integrity at
+- **Action needed** — AI 0.181.0 validates `AiDisclosureSchema` integrity at
   tool registration and execution, marks Anthropic `x-api-key` headers
   sensitive and rejects empty/whitespace provider secrets, enforces
   entity-reference `write_deadline` freshness across all built-in HTTP
   providers, and rejects control characters in local-harness fixed arguments.
-  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01790-to-01800-disclosure-provider-and-harness-hardening)
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01800-to-01810-disclosure-provider-and-harness-hardening)
 - **Action needed** — Router 0.24.0 rejects duplicate `Authorization` headers
   across GraphQL, admin, byte-route, and WebSocket upgrade endpoints; applies
   the identity, internal-router, transport, and underscore header deny-list to
