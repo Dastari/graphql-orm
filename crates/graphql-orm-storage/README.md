@@ -10,6 +10,10 @@ supersedes: []
 
 # graphql-orm-storage
 
+Version 0.22.0 preserves the SMB sweep error under Rust 1.99 Clippy and
+omits repository agent tooling from the Cargo package.
+[Migration](MIGRATION.md#0210-to-0220-rust-199-clippy-and-package-contents).
+
 Version 0.21.0 denies unsafe code across storage build targets and keeps the
 scoped Windows local rename exception. See
 [workspace lint coverage](../../docs/development/testing.md#workspace-lint-coverage).

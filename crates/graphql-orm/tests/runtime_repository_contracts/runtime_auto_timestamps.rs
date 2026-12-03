@@ -443,7 +443,7 @@ impl Fixture {
         &self,
         request: RuntimeMutationRequest,
         rollback: bool,
-    ) -> Result<RuntimeMutationEffect, TransactionError> {
+    ) -> Result<RuntimeMutationEffect, Box<TransactionError>> {
         self.try_run_as(request, rollback, false).await
     }
     /// With `narrow`, the write grant projects only the primary key.
@@ -452,7 +452,7 @@ impl Fixture {
         request: RuntimeMutationRequest,
         rollback: bool,
         narrow: bool,
-    ) -> Result<RuntimeMutationEffect, TransactionError> {
+    ) -> Result<RuntimeMutationEffect, Box<TransactionError>> {
         let environment = self.environment.clone();
         let authority = Authority(self.environment.schema().clone(), narrow);
         self.db
@@ -471,6 +471,7 @@ impl Fixture {
                 })
             })
             .await
+            .map_err(Box::new)
     }
     /// Wait until the database clock is past `previous`, so the next write's
     /// timestamp is strictly later on both backends regardless of load.

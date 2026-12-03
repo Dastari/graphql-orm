@@ -921,6 +921,10 @@ impl SmbStorageBackend {
     /// failures. An error after a removal request may have reached the
     /// server is a non-retryable single-attempt error. The sweep is never
     /// retried internally.
+    #[allow(
+        clippy::result_large_err,
+        reason = "the public sweep error exposes the first failure and partial progress report together"
+    )]
     pub async fn sweep_temp_files(
         &self,
         quiesced: SmbRepositoryQuiesced,
@@ -939,6 +943,10 @@ impl SmbStorageBackend {
     ///
     /// As for [`Self::sweep_temp_files`].
     #[cfg(feature = "smb-sweep-test-hooks")]
+    #[allow(
+        clippy::result_large_err,
+        reason = "the candidate barrier variant returns the same failure and progress report as the public sweep"
+    )]
     pub async fn sweep_temp_files_with_barrier(
         &self,
         quiesced: SmbRepositoryQuiesced,
@@ -965,6 +973,10 @@ impl SmbStorageBackend {
     ///
     /// As for [`Self::sweep_temp_files`].
     #[cfg(feature = "smb-sweep-test-hooks")]
+    #[allow(
+        clippy::result_large_err,
+        reason = "tests of close failures inspect the first error alongside the report of unconfirmed removals"
+    )]
     pub async fn sweep_temp_files_with_hooks(
         &self,
         quiesced: SmbRepositoryQuiesced,
@@ -1025,6 +1037,10 @@ impl SmbStorageBackend {
         }
     }
 
+    #[allow(
+        clippy::result_large_err,
+        reason = "the sweep assembles the first error and accumulated progress for all entry points"
+    )]
     async fn sweep_with(
         &self,
         quiesced: SmbRepositoryQuiesced,

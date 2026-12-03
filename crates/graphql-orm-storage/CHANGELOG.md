@@ -10,6 +10,13 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.22.0
+
+- Preserve the SMB temporary-file sweep error and its partial report under
+  Rust 1.99 Clippy (#980).
+- Exclude repository-only `.agents` files from the Cargo package (#545).
+  [Migration](MIGRATION.md#0210-to-0220-rust-199-clippy-and-package-contents)
+
 ## Unreleased - 0.21.0
 
 - Deny unsafe code in every storage Cargo target. The Windows local atomic

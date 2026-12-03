@@ -22,5 +22,5 @@ fn field_read_policies_require_the_policy_object() {
     cases.pass("tests/ui/simple_object_field_read_policy_policy.rs");
     cases.pass("tests/ui/simple_object_field_read_policy_skip.rs");
     cases.compile_fail("tests/ui/simple_object_field_read_policy_marker_only.rs");
-    cases.compile_fail("tests/ui/policy_object_in_macro_rules.rs");
+    crate::compile_fail_with_rust_199_snapshot(&cases, "tests/ui/policy_object_in_macro_rules.rs");
 }

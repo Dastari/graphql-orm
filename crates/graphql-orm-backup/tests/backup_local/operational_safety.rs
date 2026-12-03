@@ -422,7 +422,7 @@ impl BackupRepository for TruncatedListingRepository {
         if prefix == "snapshots"
             && self
                 .hidden_listings
-                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| match left {
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| match left {
                     0 => None,
                     usize::MAX => Some(usize::MAX),
                     left => Some(left - 1),

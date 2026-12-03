@@ -55,3 +55,23 @@ mod update_assurance_ui;
 mod upsert_validation_ui;
 mod write_pipeline_ui;
 mod zero_public_write_inputs_ui;
+
+#[cfg(feature = "sqlite")]
+fn compile_fail_with_rust_199_snapshot(cases: &ui::UiTests, path: &str) {
+    static USE_NEW_SNAPSHOTS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let use_new_snapshot = *USE_NEW_SNAPSHOTS.get_or_init(|| {
+        let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+        let output = std::process::Command::new(rustc)
+            .arg("--version")
+            .output()
+            .expect("get compiler version for UI snapshots");
+        assert!(output.status.success(), "rustc --version failed");
+        String::from_utf8_lossy(&output.stdout).starts_with("rustc 1.99.")
+    });
+    if use_new_snapshot {
+        let fixture = path.strip_suffix(".rs").expect("UI fixture is a Rust file");
+        cases.compile_fail(format!("{fixture}_rust_199.rs"));
+    } else {
+        cases.compile_fail(path);
+    }
+}

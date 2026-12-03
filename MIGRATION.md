@@ -19,6 +19,11 @@ heap stacks without narrowing accepted nesting depth. `parse_graphql_type` now
 rejects malformed repeated non-null markers (such as `String!!`), which the
 GraphQL type grammar already forbids.
 
+## 0.263.0: Rust 1.99 Clippy compatibility
+
+**No action.** Upgrade ORM and macros together. Read snapshot errors retain
+their existing variants and payloads. No schema or data migration is needed.
+
 ## 0.262.0: SQL Server runtime schema conversion
 
 **No action.** Upgrade ORM and macros together. SQL Server static metadata

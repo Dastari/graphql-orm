@@ -24,6 +24,11 @@ for historical context.
   allocations.
   [Migration](MIGRATION.md#operation-catalog-0200-canonical-hashing-and-type-parsing)
 
+## Unreleased - ORM/macros 0.263.0
+
+- **No action** (refs #980). Scope Rust 1.99 Clippy exceptions to read snapshot
+  operations that carry the existing typed transaction error.
+
 ## Unreleased - ORM/macros 0.262.0
 
 - **No action.** Runtime schema conversion uses portable physical names for
