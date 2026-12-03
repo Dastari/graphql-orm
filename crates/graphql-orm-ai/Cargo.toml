@@ -12,6 +12,7 @@ readme = "README.md"
 keywords = ["ai", "graphql", "agents", "orm", "async-graphql"]
 categories = ["web-programming", "api-bindings"]
 publish = false
+exclude = ["/.agents/"]
 
 [lints]
 workspace = true

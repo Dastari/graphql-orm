@@ -329,7 +329,11 @@ async fn update_placement_and_enqueue(
     Ok(())
 }
 
-async fn write_related(db: &Database, key: &str, rollback: bool) -> Result<(), TransactionError> {
+async fn write_related(
+    db: &Database,
+    key: &str,
+    rollback: bool,
+) -> Result<(), Box<TransactionError>> {
     let key = key.to_owned();
     db.transaction(TransactionMode::Default, |tx| {
         Box::pin(async move {
@@ -345,6 +349,7 @@ async fn write_related(db: &Database, key: &str, rollback: bool) -> Result<(), T
         })
     })
     .await
+    .map_err(Box::new)
 }
 
 async fn assert_quantity(schema: &TestSchema, expected: i32) {

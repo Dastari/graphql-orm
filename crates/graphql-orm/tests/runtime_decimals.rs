@@ -222,7 +222,7 @@ async fn write(
     environment: &Arc<RuntimeMutationEnvironment>,
     request: RuntimeMutationRequest,
     authority: Allow,
-) -> Result<RuntimeMutationEffect, TransactionError> {
+) -> Result<RuntimeMutationEffect, Box<TransactionError>> {
     let environment = environment.clone();
     db.transaction(TransactionMode::StateMachine, move |tx| {
         Box::pin(async move {
@@ -232,6 +232,7 @@ async fn write(
         })
     })
     .await
+    .map_err(Box::new)
 }
 
 const COLUMN_TYPE: &str = if cfg!(feature = "sqlite") {

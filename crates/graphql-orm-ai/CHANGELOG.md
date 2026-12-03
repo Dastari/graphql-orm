@@ -36,6 +36,13 @@ supersedes: []
   `FailedAfterPossibleDispatch`, matching OpenAI and Chat Completions.
   [Migration](MIGRATION.md#01800-to-01810-disclosure-provider-and-harness-hardening)
 
+## Unreleased - 0.180.0
+
+- Preserve the error types used by ORM-backed operations under Rust 1.99
+  Clippy (#980).
+- Exclude repository-only `.agents` files from the Cargo package (#545).
+  [Migration](MIGRATION.md#01790-to-01800-rust-199-clippy-and-package-contents)
+
 ## Unreleased - 0.179.0
 
 - List provider activity reexports explicitly at the crate root and move four

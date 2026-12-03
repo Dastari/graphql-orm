@@ -356,7 +356,7 @@ impl Fixture {
         request: RuntimeMutationRequest,
         authority: &Authority,
         hook: &Hook,
-    ) -> Result<Vec<String>, TransactionError> {
+    ) -> Result<Vec<String>, Box<TransactionError>> {
         let environment = self.environment.clone();
         let authority = authority.clone();
         let hook = hook.clone();
@@ -374,6 +374,7 @@ impl Fixture {
                 })
             })
             .await
+            .map_err(Box::new)
     }
     async fn finish(self) {
         self.db.pool().close().await;

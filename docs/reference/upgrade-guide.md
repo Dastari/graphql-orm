@@ -107,7 +107,13 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   `AdminConfig::allow_unverified_audience_separation` /
   `admin.allowUnverifiedAudienceSeparation`).
   [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0230-to-0240-request-websocket-and-directive-hardening)
-
+- **No action** — ORM/macros 0.263.0, AI 0.180.0 and storage 0.22.0 preserve
+  existing error types under Rust 1.99 Clippy (#980). AI 0.180.0, storage 0.22.0
+  and backup 0.35.0 exclude repository agent tooling from Cargo packages (#545).
+  [ORM migration](../../MIGRATION.md#02630-rust-199-clippy-compatibility),
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01790-to-01800-rust-199-clippy-and-package-contents),
+  [storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0210-to-0220-rust-199-clippy-and-package-contents),
+  [backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0340-to-0350-cargo-package-contents).
 - **No action** — ORM/macros 0.262.0 fixes runtime schema conversion for
   portable SQL Server entities.
   [Migration](../../MIGRATION.md#02620-sql-server-runtime-schema-conversion)

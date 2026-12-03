@@ -815,6 +815,10 @@ impl TransactionBackend for SqliteBackend {
     }
 }
 #[cfg(feature = "sqlite")]
+#[allow(
+    clippy::result_large_err,
+    reason = "SQLite snapshot validation returns the public snapshot error for both PRAGMA failures and unsupported settings"
+)]
 async fn require_sqlite_snapshot_schema(
     connection: &mut sqlx::SqliteConnection,
     schema: &str,
