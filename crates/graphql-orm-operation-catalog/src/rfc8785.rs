@@ -673,7 +673,10 @@ mod tests {
             assert_eq!(max_stack_len, depth);
             assert!(max_stack_len <= depth + 1);
             assert_eq!(tracked_bytes, expected.as_bytes());
-            assert_eq!(rfc8785_canonical_json(&nested).unwrap(), expected.as_bytes());
+            assert_eq!(
+                rfc8785_canonical_json(&nested).unwrap(),
+                expected.as_bytes()
+            );
             assert_eq!(
                 rfc8785_json_hash(&nested).unwrap(),
                 crate::canonical::hex_sha256(expected.as_bytes())
