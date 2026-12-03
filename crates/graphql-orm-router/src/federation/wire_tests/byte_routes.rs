@@ -39,8 +39,10 @@ pub(super) async fn run_child() {
         .with_subgraph(products)
         .with_subgraph(reviews)
         .with_admin(
+            // The fixed-token test provider has no audience concept.
             AdminConfig::new(admin_address, NetworkPolicy::new())
-                .with_authentication_provider(Arc::new(TestAuthenticationProvider)),
+                .with_authentication_provider(Arc::new(TestAuthenticationProvider))
+                .allow_unverified_audience_separation(true),
         )
         .with_byte_route(
             ByteRoute::new("/files", format!("{bytes}/files"))

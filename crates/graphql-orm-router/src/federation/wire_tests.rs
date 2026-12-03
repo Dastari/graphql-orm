@@ -192,8 +192,10 @@ fn router_child_entrypoint() {
                             .with_schema_header("authorization", "Bearer schema-secret"),
                     )
                     .with_admin(
+                        // The fixed-token test provider has no audience concept.
                         AdminConfig::new(admin_address, network)
                             .with_authentication_provider(Arc::new(TestAuthenticationProvider))
+                            .allow_unverified_audience_separation(true)
                             .trust_subgraph(trusted)
                             .with_max_request_body_bytes(256),
                     );

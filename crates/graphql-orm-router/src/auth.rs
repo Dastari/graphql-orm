@@ -256,8 +256,11 @@ pub trait AuthenticationProvider: Send + Sync + fmt::Debug + 'static {
     ///
     /// The router refuses an administrative provider that accepts an audience
     /// the public provider also accepts. `None`, the default, means the
-    /// provider cannot state its audiences, and the operator is responsible
-    /// for keeping them distinct.
+    /// provider cannot state its audiences. A router with an administrative
+    /// listener refuses to start when either provider returns `None` or an
+    /// empty list, unless the host enables
+    /// [`AdminConfig::allow_unverified_audience_separation`](crate::AdminConfig::allow_unverified_audience_separation)
+    /// and keeps the audiences distinct itself.
     fn accepted_audiences(&self) -> Option<&[String]> {
         None
     }

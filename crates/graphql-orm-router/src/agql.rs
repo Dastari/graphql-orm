@@ -24,7 +24,10 @@ use crate::{
 /// declares them with [`with_accepted_audiences`](Self::with_accepted_audiences).
 /// Declaring audiences both enables the router's disjoint-audience check
 /// between public and administrative providers and enforces that every
-/// verified token's `aud` claim matches one of the declared audiences.
+/// verified token's `aud` claim matches one of the declared audiences. A
+/// router with an administrative listener refuses to start when either
+/// provider reports no audiences, unless the host opts out with
+/// [`AdminConfig::allow_unverified_audience_separation`](crate::AdminConfig::allow_unverified_audience_separation).
 pub struct AgqlAuthenticationProvider {
     validator: Arc<AccessTokenValidator>,
     accepted_audiences: Option<Vec<String>>,
@@ -719,9 +722,10 @@ mod tests {
             Some(["public-api".to_owned()].as_slice())
         );
 
-        let router_with = |admin: Arc<dyn AuthenticationProvider>| {
+        let router_between = |public: Arc<dyn AuthenticationProvider>,
+                              admin: crate::AdminConfig| {
             crate::RouterConfig::new("127.0.0.1:4000".parse().unwrap())
-                .with_authentication_provider(public.clone())
+                .with_authentication_provider(public)
                 .with_subgraph(
                     crate::StaticSubgraph::new(
                         "products",
@@ -730,13 +734,17 @@ mod tests {
                     )
                     .with_protocol_url("http://127.0.0.1:4100/.well-known/graphql-router"),
                 )
-                .with_admin(
-                    crate::AdminConfig::new(
-                        "127.0.0.1:4001".parse().unwrap(),
-                        crate::NetworkPolicy::new(),
-                    )
-                    .with_authentication_provider(admin),
-                )
+                .with_admin(admin)
+        };
+        let admin_config = |admin: Arc<dyn AuthenticationProvider>| {
+            crate::AdminConfig::new(
+                "127.0.0.1:4001".parse().unwrap(),
+                crate::NetworkPolicy::new(),
+            )
+            .with_authentication_provider(admin)
+        };
+        let router_with = |admin: Arc<dyn AuthenticationProvider>| {
+            router_between(public.clone(), admin_config(admin))
         };
         assert_eq!(
             router_with(overlapping_admin)
@@ -745,7 +753,42 @@ mod tests {
                 .kind(),
             RouterErrorKind::InvalidConfiguration
         );
-        assert!(router_with(disjoint_admin).validate().is_ok());
+        assert!(router_with(disjoint_admin.clone()).validate().is_ok());
+
+        // Without declared audiences, two separate providers whose validators
+        // share an audience cannot be told apart, so startup fails closed.
+        let undeclared = |audiences: &[&str]| -> Arc<dyn AuthenticationProvider> {
+            Arc::new(AgqlAuthenticationProvider::new(make_validator(audiences)))
+        };
+        for (public_provider, admin_provider) in [
+            (undeclared(&["public-api"]), undeclared(&["public-api"])),
+            (undeclared(&["public-api"]), disjoint_admin.clone()),
+            (
+                public.clone() as Arc<dyn AuthenticationProvider>,
+                undeclared(&["router-admin"]),
+            ),
+        ] {
+            let error = router_between(public_provider, admin_config(admin_provider))
+                .validate()
+                .unwrap_err();
+            assert_eq!(error.kind(), RouterErrorKind::InvalidConfiguration);
+            assert!(
+                error
+                    .to_string()
+                    .contains("report their accepted audiences"),
+                "{error}"
+            );
+        }
+        // The explicit opt-out leaves separation to the host's validators.
+        assert!(
+            router_between(
+                undeclared(&["public-api"]),
+                admin_config(undeclared(&["router-admin"]))
+                    .allow_unverified_audience_separation(true),
+            )
+            .validate()
+            .is_ok()
+        );
 
         // Even though the underlying validator accepts "shared", the provider
         // only accepts its declared "public-api" audience.

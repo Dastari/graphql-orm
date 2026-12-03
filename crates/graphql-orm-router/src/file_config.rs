@@ -288,6 +288,8 @@ impl RouterFileConfig {
             if let Some(bytes) = admin.max_request_body_bytes {
                 value = value.with_max_request_body_bytes(bytes);
             }
+            value = value
+                .allow_unverified_audience_separation(admin.allow_unverified_audience_separation);
             for trusted in admin.trusted_subgraphs {
                 let mut binding = TrustedSubgraph::new(
                     trusted.service_subject,
@@ -794,6 +796,8 @@ struct FileAdmin {
     removal_scope: Option<String>,
     metrics_scope: Option<String>,
     max_request_body_bytes: Option<usize>,
+    #[serde(default)]
+    allow_unverified_audience_separation: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -1027,7 +1031,7 @@ mod tests {
 
     #[test]
     fn admin_authentication_and_outbound_transport_settings_are_loaded() {
-        let file = |admin_audience: &str| {
+        let file = |admin_audience: &str, admin_extra: &str| {
             RouterFileConfig::from_json(&format!(
                 r#"{{
                     "listener": "127.0.0.1:4000",
@@ -1053,7 +1057,7 @@ mod tests {
                             "issuer": "https://identity.example",
                             "audiences": ["{admin_audience}"]
                         }},
-                        "network": {{}}
+                        "network": {{}}{admin_extra}
                     }}
                 }}"#
             ))
@@ -1061,7 +1065,14 @@ mod tests {
             .into_router_config_with(|_| Ok(None))
             .unwrap()
         };
-        let config = file("router-admin").validate().unwrap();
+        let config = file("router-admin", "").validate().unwrap();
+        assert!(
+            !config
+                .admin
+                .as_ref()
+                .unwrap()
+                .allow_unverified_audience_separation
+        );
         assert!(config.allow_plaintext_http);
         assert!(config.use_environment_proxy);
         assert_eq!(
@@ -1072,7 +1083,22 @@ mod tests {
                 .and_then(|provider| provider.accepted_audiences()),
             Some(&["router-admin".to_owned()][..])
         );
-        let error = file("router").validate().unwrap_err();
+        let error = file("router", "").validate().unwrap_err();
+        assert!(
+            error.to_string().contains("public token audience"),
+            "{error}"
+        );
+        let opt_out = r#", "allowUnverifiedAudienceSeparation": true"#;
+        let config = file("router-admin", opt_out).validate().unwrap();
+        assert!(
+            config
+                .admin
+                .as_ref()
+                .unwrap()
+                .allow_unverified_audience_separation
+        );
+        // The opt-out never permits overlapping reported audiences.
+        let error = file("router", opt_out).validate().unwrap_err();
         assert!(
             error.to_string().contains("public token audience"),
             "{error}"
