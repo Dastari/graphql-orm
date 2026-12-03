@@ -72,10 +72,13 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.261.0; `graphql-orm-macros` 0.261.0; `graphql-orm-operation-catalog` 0.19.0; `graphql-orm-storage` 0.21.0; `graphql-orm-backup` 0.34.0; `graphql-orm-ai-tool-profiles` 0.33.0; `graphql-orm-ai` 0.179.0; `graphql-orm-router-protocol` 0.4.0; `graphql-orm-router` 0.23.0.
 
-- **No action** — ORM/macros 0.262.0 adds opt-in `#[graphql_orm(derived_scalar(...))]`
+- **No action** — ORM/macros 0.264.0 adds opt-in `#[graphql_orm(derived_scalar(...))]`
   read-only server-derived scalars with generated `where` filters, `orderBy`,
   keyset cursor clock binding, and `gomp2` clock-pinned authorized pages (#1026).
-  [Migration](../../MIGRATION.md#02620-server-derived-scalar-filters-and-keyset-ordering)
+  [Migration](../../MIGRATION.md#02640-server-derived-scalar-filters-and-keyset-ordering)
+- **No action** — ORM/macros 0.262.0 fixes runtime schema conversion for
+  portable SQL Server entities.
+  [Migration](../../MIGRATION.md#02620-sql-server-runtime-schema-conversion)
 
 ### workspace-2026.12.03.1
 

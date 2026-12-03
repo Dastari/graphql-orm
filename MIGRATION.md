@@ -10,7 +10,7 @@ supersedes: []
 
 # Migration Guide
 
-## 0.262.0: Server-derived scalar filters and keyset ordering
+## 0.264.0: Server-derived scalar filters and keyset ordering
 
 **No action.** Upgrade ORM and macros together. Existing entities and cursors
 are unaffected.
@@ -39,6 +39,20 @@ can opt in with `#[graphql_orm(derived_scalar(...))]`.
 
 See [Server-derived scalars](docs/reference/graphql-orm/macros-and-attributes.md#server-derived-scalars)
 and [context-bound authorized pages](docs/reference/graphql-orm/pagination-migration.md#context-bound-authorized-pages-for-handwritten-resolvers-01620).
+
+## 0.262.0: SQL Server runtime schema conversion
+
+**No action.** Upgrade ORM and macros together. SQL Server static metadata
+now converts to the runtime schema IR when its physical names are portable.
+Previously, validation refused the bracketed names generated for tables and
+primary-key references before it could produce a fingerprint. The fix
+preserves existing validated runtime fingerprints, static schema and backup
+hashes, and persisted runtime schemas. Hosts can keep existing bindings and
+durable waits.
+
+In a build with multiple backend features, use the
+[explicit backend conversion methods](docs/reference/graphql-orm/runtime-schema-ir.md#static-conversion)
+for SQL Server metadata.
 
 ## 0.261.0: Public API documentation
 

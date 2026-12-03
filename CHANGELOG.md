@@ -14,7 +14,7 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
-## Unreleased - ORM/macros 0.262.0
+## Unreleased - ORM/macros 0.264.0
 
 - **No action** (refs #1026). Add opt-in entity-level
   `#[graphql_orm(derived_scalar(...))]` declarations for compile-time,
@@ -26,7 +26,14 @@ for historical context.
   and counts, compose with row and source-column field policies, and refuse
   incompatible clock bounds. Derived scalars are excluded from write inputs,
   bulk-write filters, `Changed` subscriptions, migrations, and backup.
-  [Migration](MIGRATION.md#02620-server-derived-scalar-filters-and-keyset-ordering)
+  [Migration](MIGRATION.md#02640-server-derived-scalar-filters-and-keyset-ordering)
+
+## Unreleased - ORM/macros 0.262.0
+
+- **No action.** Runtime schema conversion uses portable physical names for
+  SQL Server entities, so equivalent static and catalog schemas agree on
+  their structural fingerprint.
+  [Migration](MIGRATION.md#02620-sql-server-runtime-schema-conversion)
 
 ## Unreleased - ORM/macros 0.261.0
 

@@ -10,12 +10,15 @@ supersedes: []
 
 # `graphql-orm`
 
-Version 0.262.0 adds opt-in `#[graphql_orm(derived_scalar(...))]` server-derived
+Version 0.264.0 adds opt-in `#[graphql_orm(derived_scalar(...))]` server-derived
 read scalars with generated `where` filters, `orderBy`, keyset cursor clock
 binding, and `gomp2` clock-pinned authorized pages (`PolicyClock`,
 `AuthorizedPageClock`, `EntityQuery::fetch_authorized_page_with_clock`).
-[Migration](../../MIGRATION.md#02620-server-derived-scalar-filters-and-keyset-ordering) ·
+[Migration](../../MIGRATION.md#02640-server-derived-scalar-filters-and-keyset-ordering) ·
 [Macros reference](../../docs/reference/graphql-orm/macros-and-attributes.md#server-derived-scalars)
+
+Version 0.262.0 converts portable SQL Server static metadata to the runtime
+schema IR. [Migration](../../MIGRATION.md#02620-sql-server-runtime-schema-conversion)
 
 Version 0.261.0 sanitizes errors from generated resolvers when the schema
 is missing the database registration, documents the runtime database and
