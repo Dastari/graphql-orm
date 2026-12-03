@@ -32,8 +32,8 @@ pub mod surface {
                 table = "broker_parity_records",
                 plural = "BrokerParityRecords",
                 default_sort = "id ASC",
-                 keyset = "id asc",
-                 aggregate = true,
+                keyset = "id asc",
+                aggregate = true,
                 description = "A reviewed record reached through the capability broker"
             )]
             pub struct BrokerParityRecord {
@@ -480,7 +480,7 @@ pub async fn entity_capability_round_trip(database: Database<AiOrmBackend>) {
 /// root two at a time through broker continuation handles, executing each
 /// page through the generated schema against `database`, which must be
 /// empty.
-pub async fn keyset_continuation_round_trip(database: Database) {
+pub async fn keyset_continuation_round_trip(database: Database<AiOrmBackend>) {
     use surface::{BrokerParityRecord, CreateBrokerParityRecordInput};
 
     let plan = database

@@ -10,6 +10,10 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.182.0 shares capability field and aggregate summaries across grouped
+roots to reduce discovery index memory.
+[Migration guide](MIGRATION.md#share-ai-capability-entry-metadata-551)
+
 AI 0.181.0 lets generated read targets opt in to a reviewed resolver
 catalogue. Broker discovery and metadata replies use the effective provider
 output cap. [Migration guide](MIGRATION.md#pin-a-reviewed-ai-query-resolver-export-934)

@@ -19,6 +19,12 @@ supersedes: []
   MONEY bounds. Inclusion lists use the effective target limit. Rebuild catalogues and pins.
   [Migration](MIGRATION.md#0450-changed-predicate-projection)
 
+- **Breaking (#551).** `AiCapabilityIndexEntry` exposes shared scalar and
+  relationship slices and shared aggregate features. Entity and exact
+  grouped-root entries share these allocations. Serialization and
+  fingerprints are unchanged.
+  [Migration](MIGRATION.md#0450-shared-capability-entry-metadata)
+
 ## Unreleased - 0.44.0
 
 - Pinned discovery indexes omit relationships without a selectable leaf

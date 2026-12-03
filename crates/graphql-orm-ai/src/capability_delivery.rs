@@ -10946,6 +10946,27 @@ mod tests {
             matches: &[AiCapabilityRankedMatch<'_>],
             _run: &AiCapabilityRunBinding,
         ) -> Result<Vec<AiCapabilityDiscoveryDecision>, AiError> {
+            for candidate in matches {
+                let root = candidate.entry();
+                if root.kind == AiCapabilityKind::GeneratedQuery {
+                    let entity = candidate
+                        .index()
+                        .entries()
+                        .find(|entry| {
+                            entry
+                                .operations
+                                .iter()
+                                .any(|operation| operation.capability_id == root.id)
+                        })
+                        .expect("grouped entity");
+                    assert!(Arc::ptr_eq(&root.scalar_fields, &entity.scalar_fields));
+                    assert!(Arc::ptr_eq(&root.relationships, &entity.relationships));
+                    assert!(Arc::ptr_eq(
+                        &root.aggregate_features,
+                        &entity.aggregate_features
+                    ));
+                }
+            }
             let mut batches = self.batches.lock().expect("batches");
             batches.push(matches.iter().map(|item| item.entry().id.clone()).collect());
             let mut decisions = matches

@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm-ai-tool-profiles`
 
+Tool profiles 0.45.0 shares capability summaries with grouped root entries.
+[Migration guide](MIGRATION.md#0450-shared-capability-entry-metadata)
+
 The next breaking tool-profile release adds continuable keyset pages, compact mutation
 and subscription signatures, and capability contract fingerprints.
 See the [migration guide](MIGRATION.md).

@@ -26,6 +26,16 @@ database limit to offer `in`. Update explicit
 `AiGraphqlSubscriptionCapabilityLimits` literals to include this field
 or use `..Default::default()`. No data migration is needed.
 
+### 0.45.0 shared capability entry metadata
+
+**Action needed** for hosts that build or edit `AiCapabilityIndexEntry`.
+Convert the scalar and relationship vectors and aggregate value with
+`.into()`. Read slices through `.as_ref()` or `.iter()`. Use
+`Arc::make_mut` for copy-on-write edits, and build a new slice for
+length-changing edits. Serialized entries and fingerprints remain
+compatible. No data migration is needed.
+[Construction and mutation examples](../graphql-orm-ai/MIGRATION.md#share-ai-capability-entry-metadata-551)
+
 ### 0.44.0 pinned query resolver catalogues
 
 Pinned discovery and both plan formats omit relationships without selectable

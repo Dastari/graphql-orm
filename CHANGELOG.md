@@ -23,6 +23,9 @@ for historical context.
   Operation catalogue 0.21.0 documents export from the owning subgraph.
   [Migration](MIGRATION.md#refresh-changed-subscription-schema-pins-1004)
 
+- Integrate the grouped SQLite generated-root test harness into the breaking
+  release branch. [Migration](MIGRATION.md#02600-sqlite-generated-root-tests)
+
 - **Breaking (#768).** Chrono host integrations require the `chrono` feature.
   `TemporalKind` is payload-free, and calendar predicates take the ORM's
   `CalendarDate`. Runtime and backup timestamp codecs use the internal time

@@ -30,6 +30,14 @@ replaced broker capability can also close the wait as `capability_stale`.
 Re-register the observation against the updated target and a fresh cursor.
 No database schema or data migration is needed.
 
+### Share AI capability entry metadata (#551)
+
+**Action needed** for hosts that construct or mutate
+`AiCapabilityIndexEntry`. Convert scalar and relationship vectors to
+shared slices and wrap aggregate features in an `Arc`. The wire format
+and fingerprints are unchanged. No data migration is needed.
+[Construction and mutation examples](crates/graphql-orm-ai/MIGRATION.md#share-ai-capability-entry-metadata-551)
+
 ### Pin a reviewed AI query resolver export (#934)
 
 **Action needed** for hosts who enable this opt-in. Provision the reviewed v1
@@ -39,7 +47,7 @@ export change, the provider must discover and describe the target again in
 its current session. No data migration is needed.
 [AI setup](crates/graphql-orm-ai/docs/capability-discovery-and-execution.md#pin-a-reviewed-query-resolver-catalogue)
 
-Upgrade ORM and macros together to 0.260.0.
+Upgrade ORM and macros together to 0.261.0.
 
 ### Opt into chrono host fields (#768)
 
