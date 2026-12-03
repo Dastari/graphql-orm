@@ -399,6 +399,13 @@ impl AiRuntime {
         &self.tool_catalog
     }
 
+    pub(crate) fn bind_capability_broker(
+        &self,
+        broker: &crate::AiCapabilityDiscoveryBroker,
+    ) -> crate::AiCapabilityDiscoveryBroker {
+        broker.with_active_targets(self.tool_bridge.targets().clone())
+    }
+
     /// Returns the installed dependent-effect policy for generated deletes,
     /// when the host installed one.
     pub fn dependent_effect_policy(&self) -> Option<&crate::AiDependentEffectPolicy> {
@@ -2542,8 +2549,8 @@ impl AiRuntimeBuilder {
     /// # Errors
     ///
     /// Returns an error for a missing or invalid security dependency or
-    /// schema-module contract, or a static GraphQL tool with a missing or
-    /// mismatched target schema pin.
+    /// schema-module contract, or a registered GraphQL tool or typed
+    /// capability with a missing or mismatched target schema pin.
     pub fn build(self) -> Result<AiRuntime, AiError> {
         let principal_resolver = self.principal_resolver.ok_or_else(|| {
             AiError::InvalidConfiguration("current-principal resolver is required".to_owned())
@@ -2595,6 +2602,8 @@ impl AiRuntimeBuilder {
                 ));
             }
         }
+
+        self.tool_catalog.validate_typed_target_bindings(&graphql_targets)?;
 
         let fingerprint = ai_schema_module_fingerprint()?;
         let tool_bridge = AuthenticatedToolBridge::new(

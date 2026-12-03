@@ -426,6 +426,87 @@ fn index(
 }
 
 #[tokio::test]
+async fn stale_typed_index_cannot_supply_provider_metadata_or_execution() {
+    use crate::{AiApplicationToolFailureCode, GraphqlExecutionTarget, GraphqlExecutionTargetClass};
+
+    let semantic = semantics();
+    let export = reviewed_export(&semantic, false);
+    let pin = GraphqlResolverCatalogBindingV1::new(&export.fingerprint).unwrap();
+    let old_sdl = schema(Arc::new(AtomicUsize::new(0))).sdl();
+    let active_sdl = format!("{old_sdl}\nextend type Query {{ version: Int! }}");
+    let typed = compile(&old_sdl, &semantic, &pin, &export.export_json().unwrap()).unwrap();
+    let index = index(&typed, &semantic);
+    let broker_for = |sdl| {
+        let mut targets = GraphqlExecutionTargetRegistry::new();
+        targets
+            .register(GraphqlExecutionTarget {
+                id: index.target_id().clone(),
+                class: GraphqlExecutionTargetClass::Local,
+                audience: None,
+                resource_type: None,
+                resource_id: None,
+                schema_fingerprint: crate::finished_schema_fingerprint(sdl),
+            })
+            .unwrap();
+        Arc::new(targets)
+    };
+    let old_targets = broker_for(&old_sdl);
+    let active_targets = broker_for(&active_sdl);
+    let fixture = EntityBrokerFixture::with_principal(principal(), index);
+    let active_broker = fixture.broker.with_active_targets(active_targets);
+    let original_broker = fixture.broker.with_active_targets(old_targets);
+    let mut catalog = AiToolCatalog::new();
+    catalog.register_query_capability_catalog(&typed).unwrap();
+    let session = AiCapabilityBrokerSession::new(AiCapabilityDeliveryLimits::default()).unwrap();
+    let original_request = BrokerMetadataRequest {
+        broker: &original_broker,
+        ..metadata(&fixture, &session, &catalog, 32 * 1024)
+    };
+    let active_request = BrokerMetadataRequest {
+        broker: &active_broker,
+        ..metadata(&fixture, &session, &catalog, 32 * 1024)
+    };
+    let mode = AiCapabilityDeliveryMode::FixedBroker;
+    let search = json!({"text": "customer", "maximumResults": 1});
+    let found = original_request.dispatch(Discover, mode, &search).await.unwrap();
+    let describe = describe_arguments(&found.output["candidates"][0]);
+    let described = original_request.dispatch(Describe, mode, &describe).await.unwrap();
+    let loaded = described.output["loadedReference"].as_str().unwrap();
+
+    for (operation, args, expected) in [
+        (Discover, search, AiApplicationToolFailureCode::CapabilityStale),
+        (Browse, json!({"level": "namespaces"}), AiApplicationToolFailureCode::CapabilityStale),
+        (Describe, describe, AiApplicationToolFailureCode::CapabilityStale),
+        (
+            DescribeType,
+            json!({"loadedReference": loaded, "operation": "customer", "type": "select", "limit": 2}),
+            AiApplicationToolFailureCode::SelectionStale,
+        ),
+    ] {
+        original_request.dispatch(operation, mode, &args).await.unwrap();
+        let (code, _, _) = active_request
+            .dispatch(operation, mode, &args)
+            .await
+            .unwrap_err()
+            .provider_failure(32 * 1024);
+        assert_eq!(code, expected, "{operation:?}");
+    }
+
+    let execute = json!({"loadedReference": loaded, "operation": "customer", "selections": ["name"]});
+    original_broker
+        .authorize_broker_execution(&fixture.principal, &fixture.run, &session, &execute)
+        .await
+        .unwrap();
+    assert_input_error(
+        &active_broker
+            .authorize_broker_execution(&fixture.principal, &fixture.run, &session, &execute)
+            .await
+            .unwrap_err(),
+        AI_CAPABILITY_SELECTION_STALE,
+    );
+}
+
+#[tokio::test]
 async fn pinned_composed_query_is_bounded_and_rediscoverable() {
     let semantic = semantics();
     let first = reviewed_export(&semantic, false);

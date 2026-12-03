@@ -268,6 +268,69 @@ fn runtime_refuses_stale_tool_sdl_before_it_can_offer_tools() {
     ));
 }
 
+#[test]
+fn runtime_refuses_stale_typed_catalog_before_it_can_offer_tools() {
+    use graphql_orm::graphql::orm::{
+        GraphqlOperationCatalog, GraphqlOperationKind, GraphqlSemanticCatalog,
+        GraphqlSemanticClassification, GraphqlSemanticExport, GraphqlSemanticOperationDescriptor,
+        GraphqlSemanticResultDisclosure, GraphqlSemanticTypeKind, GraphqlSemanticTypeRef,
+    };
+
+    let old_sdl = "type Query { current: String! }";
+    let active_sdl = "type Query { current: String! version: Int! }";
+    let semantics = GraphqlSemanticCatalog::compose_with_custom(
+        [],
+        &GraphqlOperationCatalog::compose([]),
+        [GraphqlSemanticOperationDescriptor::custom(
+            GraphqlOperationKind::Query,
+            "current",
+            "Read the current record.",
+            vec![],
+            GraphqlSemanticTypeRef::named("String", GraphqlSemanticTypeKind::Scalar, false),
+            true,
+        )
+        .unwrap()
+        .with_result_disclosure(GraphqlSemanticResultDisclosure::new(
+            GraphqlSemanticClassification::Public,
+            GraphqlSemanticExport::Exportable,
+        ))
+        .unwrap()],
+    )
+    .unwrap();
+    let typed = AiGraphqlQueryCapabilityCatalog::compile(
+        "records",
+        GraphqlExecutionTargetId::parse("local-app").unwrap(),
+        old_sdl,
+        &semantics,
+        AiGraphqlQueryCapabilityLimits::default(),
+    )
+    .unwrap();
+    let capability = typed.capabilities().next().unwrap();
+    let mut catalog = AiToolCatalog::new();
+    catalog.register_query_capability_catalog(&typed).unwrap();
+
+    runtime_with_catalog(
+        Arc::new(AllowTools),
+        AiToolOperationKind::Query,
+        old_sdl,
+        catalog.clone(),
+    )
+    .expect("a matching typed catalog should start");
+    let result = runtime_with_catalog(
+        Arc::new(AllowTools),
+        AiToolOperationKind::Query,
+        active_sdl,
+        catalog,
+    );
+    assert!(matches!(
+        result,
+        Err(AiError::InvalidConfiguration(message))
+            if message.contains(capability.id().as_str())
+                && !message.contains(active_sdl)
+                && !message.contains(typed.finished_schema_fingerprint())
+    ));
+}
+
 fn runtime_with_target_schema(
     policy: Arc<dyn AiToolAuthorizationPolicy>,
     kind: AiToolOperationKind,
@@ -336,6 +399,15 @@ fn runtime_with_target_schema(
     tool_catalog
         .register_with_disclosure(STATIC_TOOL_SDL, descriptor, disclosure)
         .expect("tool should register");
+    runtime_with_catalog(policy, kind, active_sdl, tool_catalog)
+}
+
+fn runtime_with_catalog(
+    policy: Arc<dyn AiToolAuthorizationPolicy>,
+    kind: AiToolOperationKind,
+    active_sdl: &str,
+    tool_catalog: AiToolCatalog,
+) -> Result<AiRuntime, AiError> {
     let mut targets = GraphqlExecutionTargetRegistry::new();
     targets
         .register(GraphqlExecutionTarget {

@@ -1459,11 +1459,10 @@ impl OrmAiApplicationToolCallService {
             provider_kind.clone(),
             delivery.session_binding(),
         );
+        let broker = self.runtime.bind_capability_broker(delivery.broker());
         let mut definitions = Vec::new();
         for binding in delivery.session().loaded_bindings() {
-            delivery
-                .broker()
-                .authorize_execution(lease.principal_reference(), &run, &binding)
+            broker.authorize_execution(lease.principal_reference(), &run, &binding)
                 .await?;
             let definition = self
                 .runtime
@@ -1863,10 +1862,11 @@ impl OrmAiApplicationToolCallService {
             provider_result.provider_kind().clone(),
             delivery.session_binding(),
         );
+        let broker = self.runtime.bind_capability_broker(delivery.broker());
         if operation != crate::AiCapabilityBrokerOperation::Execute {
             return Box::pin(
                 BrokerMetadataRequest {
-                    broker: delivery.broker(),
+                    broker: &broker,
                     principal: lease.principal_reference(),
                     run: &run,
                     session: delivery.session(),
@@ -1877,7 +1877,6 @@ impl OrmAiApplicationToolCallService {
             )
             .await;
         }
-        let broker = delivery.broker();
         let session = delivery.session();
         let execution = Box::pin(broker.authorize_broker_execution(
             lease.principal_reference(),
@@ -1934,7 +1933,7 @@ impl OrmAiApplicationToolCallService {
             .tool_calls()
             .get(context.tool_call_index)
             .ok_or(AiError::Conflict)?;
-        let broker = delivery.broker();
+        let broker = self.runtime.bind_capability_broker(delivery.broker());
         let session = delivery.session();
         let definition = self
             .runtime

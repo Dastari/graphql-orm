@@ -762,8 +762,11 @@ for complete inline plan schemas. The same candidate reference remains
 available for ordinary describe.
 
 Direct broker hosts use `dispatch_discover_with_catalog` with their current
-tool catalog and output bound. The ORM coordinator applies the opt-in when
-dispatching discovery. Discovery keeps its default response and the same
+tool catalog and output bound. Before using an index for provider metadata
+or execution, verify its logical target and finished SDL fingerprint against
+the active target pin. The ORM coordinator verifies the exact index snapshot
+it consumes and applies the opt-in when dispatching discovery. Discovery
+keeps its default response and the same
 tool definitions and session identity. Attached metadata uses the
 `capability-broker-discover-inline/v1` disclosure contract.
 

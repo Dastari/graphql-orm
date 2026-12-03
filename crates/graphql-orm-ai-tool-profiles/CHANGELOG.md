@@ -17,7 +17,8 @@ supersedes: []
   Admission walks nested input fields and reachable fragments, supports
   standalone interface and union selections, and reports only the schema
   coordinate for transient-input refusals. Typed capabilities check relationship
-  arguments and reachable input-object fields.
+  arguments and reachable input-object fields. Admission uses iterative
+  traversal for selections, named fragments, and inline input values.
   [Migration](MIGRATION.md#validate-ai-tools-against-finished-sdl-912)
 
 ## Unreleased - 0.44.0

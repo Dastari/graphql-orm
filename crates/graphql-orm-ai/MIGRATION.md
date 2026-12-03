@@ -48,11 +48,14 @@ non-null wrappers. Typed capabilities also refuse marked relationship
 arguments and reachable input-object members.
 
 Install the independently verified fingerprint in
-`GraphqlExecutionTargetRegistry`. Runtime construction refuses a static
-GraphQL descriptor whose target is missing or pinned to a different SDL.
-Provider dispatch also checks the offered definition against the runtime
-catalog and the active target pin. Use schema-aware registration for any
-descriptor carrying a GraphQL document or contract.
+`GraphqlExecutionTargetRegistry`. Runtime construction refuses static
+GraphQL descriptors and typed query, mutation, or subscription capabilities
+whose target is missing or pinned to a different SDL. Rebuild typed catalogs
+and broker indexes against the SDL actually served by each target. Provider
+dispatch checks offered definitions against the runtime catalog and active
+pin. The runtime also checks each current broker index against its target
+pin before returning metadata or admitting execution. Use schema-aware
+registration for any descriptor carrying a GraphQL document or contract.
 
 For direct descriptor registration, bind the operation contract's schema
 fingerprint with `finished_schema_fingerprint(finished_sdl)` and pass the

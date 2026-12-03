@@ -727,6 +727,42 @@ impl AiToolCatalog {
         self.tools.values().map(|tool| &tool.descriptor)
     }
 
+    pub(crate) fn validate_typed_target_bindings(
+        &self,
+        targets: &crate::GraphqlExecutionTargetRegistry,
+    ) -> Result<(), AiError> {
+        let bindings = self.query_capabilities().map(|capability| {
+            (
+                capability.id(),
+                capability.target_id(),
+                capability.finished_schema_fingerprint(),
+            )
+        })
+        .chain(self.mutation_capabilities().map(|capability| {
+            (
+                capability.id(),
+                capability.target_id(),
+                capability.finished_schema_fingerprint(),
+            )
+        }))
+        .chain(self.subscription_capabilities().map(|capability| {
+            (
+                capability.id(),
+                capability.target_id(),
+                capability.finished_schema_fingerprint(),
+            )
+        }));
+        for (id, target, fingerprint) in bindings {
+            if !targets.matches_schema(target, fingerprint) {
+                return Err(AiError::InvalidConfiguration(format!(
+                    "GraphQL capability {} schema binding does not match its active target",
+                    id.as_str()
+                )));
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn validate_offered_tool_binding(
         &self,
         definition: &ModelToolDefinition,

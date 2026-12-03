@@ -854,7 +854,7 @@ pub struct AuthenticatedToolBridge {
     authorization_policy: Arc<dyn AiToolAuthorizationPolicy>,
     context_factory: Arc<dyn GraphqlRequestContextFactory>,
     executor: Arc<dyn AuthenticatedGraphqlExecutor>,
-    targets: GraphqlExecutionTargetRegistry,
+    targets: Arc<GraphqlExecutionTargetRegistry>,
 }
 
 impl AuthenticatedToolBridge {
@@ -871,11 +871,11 @@ impl AuthenticatedToolBridge {
             authorization_policy,
             context_factory,
             executor,
-            targets,
+            targets: Arc::new(targets),
         }
     }
 
-    pub(crate) fn targets(&self) -> &GraphqlExecutionTargetRegistry {
+    pub(crate) fn targets(&self) -> &Arc<GraphqlExecutionTargetRegistry> {
         &self.targets
     }
 

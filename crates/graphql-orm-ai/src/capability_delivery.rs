@@ -17,6 +17,7 @@ use crate::{
     AiCapabilityIndexSetSearchResult, AiCapabilityKind, AiCapabilityRankedMatch,
     AiCapabilitySearchQuery, AiError, AiGraphqlQueryCapability, AiRunId, AiSessionId,
     AiSharedTypePlanSchema, AiToolCatalog, AiToolId, AiToolRisk, DataClassification,
+    GraphqlExecutionTargetRegistry,
     ModelReasoningEffort, ModelToolDefinition, ProviderCapabilities, ProviderKind,
 };
 
@@ -1268,6 +1269,7 @@ struct CapabilityDiscoveryCache {
 pub struct AiCapabilityDiscoveryBroker {
     principal_resolver: crate::principal_projection::AiCurrentPrincipalResolver,
     current_indexes: Arc<dyn AiCurrentCapabilityIndexSet>,
+    active_targets: Option<Arc<GraphqlExecutionTargetRegistry>>,
     authority: Arc<dyn AiCapabilityAuthorityPolicy>,
     clock: Arc<dyn Clock>,
     loaded_ttl: Duration,
@@ -1300,6 +1302,7 @@ impl AiCapabilityDiscoveryBroker {
             )
             .with_clock(clock.clone()),
             current_indexes,
+            active_targets: None,
             authority,
             clock,
             loaded_ttl,
@@ -1307,6 +1310,27 @@ impl AiCapabilityDiscoveryBroker {
             maximum_discovery_authorizations: None,
             revocation_version: None,
         })
+    }
+
+    pub(crate) fn with_active_targets(&self, targets: Arc<GraphqlExecutionTargetRegistry>) -> Self {
+        let mut broker = self.clone();
+        broker.active_targets = Some(targets);
+        broker
+    }
+
+    fn current_index_set(
+        &self,
+        run: &AiCapabilityRunBinding,
+    ) -> Result<Arc<AiCapabilityIndexSet>, AiError> {
+        let indexes = self.current_indexes.current_index_set(run)?;
+        if let Some(targets) = &self.active_targets
+            && !indexes.indexes().all(|index| {
+                targets.matches_schema(index.target_id(), index.schema_fingerprint())
+            })
+        {
+            return Err(stale_capability());
+        }
+        Ok(indexes)
     }
 
     /// Supplies the host's revocation version of this broker's policy and
@@ -1342,7 +1366,6 @@ impl AiCapabilityDiscoveryBroker {
         run: &AiCapabilityRunBinding,
     ) -> Result<String, AiError> {
         Ok(self
-            .current_indexes
             .current_index_set(run)?
             .fingerprint()
             .to_owned())
@@ -1499,7 +1522,7 @@ impl AiCapabilityDiscoveryBroker {
         admit: impl Fn(&AiCapabilityIndex, &AiCapabilityIndexEntry) -> bool,
     ) -> Result<(AiCapabilityIndexSetSearchResult, Vec<String>), AiError> {
         let principal = self.rehydrate(principal_reference).await?;
-        let indexes = self.current_indexes.current_index_set(run)?;
+        let indexes = self.current_index_set(run)?;
         let mut ranked = if per_root {
             indexes.ranked_operation_matches(query)?
         } else {
@@ -1714,7 +1737,7 @@ impl AiCapabilityDiscoveryBroker {
         capability_id: &AiToolId,
     ) -> Result<AiLoadedCapabilityBinding, AiError> {
         let principal = self.rehydrate(principal_reference).await?;
-        let indexes = self.current_indexes.current_index_set(run)?;
+        let indexes = self.current_index_set(run)?;
         verify_search_binding(&indexes, search)?;
         let candidate = search
             .candidates
@@ -1866,7 +1889,7 @@ impl AiCapabilityDiscoveryBroker {
     ) -> Result<(ResolvedPrincipal, Arc<AiCapabilityIndexSet>), AiError> {
         self.verify_loaded_fence(principal_reference, run, loaded)?;
         let principal = self.rehydrate(principal_reference).await?;
-        let indexes = self.current_indexes.current_index_set(run)?;
+        let indexes = self.current_index_set(run)?;
         {
             let (index, entry) = indexes
                 .entry(&loaded.capability_id)
@@ -1952,7 +1975,6 @@ impl AiCapabilityDiscoveryBroker {
         reference: &str,
     ) -> Result<LoadedOperationSnapshot, AiError> {
         let indexes = self
-            .current_indexes
             .current_index_set(run)
             .map_err(|_| stale_selection())?;
         let loaded = session
@@ -2128,7 +2150,7 @@ impl AiCapabilityDiscoveryBroker {
         capability_fingerprint: &str,
     ) -> Result<String, AiError> {
         let principal = self.rehydrate(principal_reference).await?;
-        let indexes = self.current_indexes.current_index_set(run)?;
+        let indexes = self.current_index_set(run)?;
         let (index, entry) =
             current_subscription_entry(&indexes, capability_id, capability_fingerprint)?;
         let decision = self
@@ -2152,7 +2174,7 @@ impl AiCapabilityDiscoveryBroker {
         // Host policy awaited: the entry it admitted must still be current.
         // The index is read again after the last await, so an entry removed
         // or replaced while policy was decided is stale.
-        let indexes = self.current_indexes.current_index_set(run)?;
+        let indexes = self.current_index_set(run)?;
         current_subscription_entry(&indexes, capability_id, capability_fingerprint)?;
         // The index set this admission was finally decided against, so a
         // caller can prove later that it is still current.
@@ -4655,7 +4677,7 @@ impl AiCapabilityDiscoveryBroker {
             return Err(malformed_broker_arguments());
         }
         let principal = self.rehydrate(principal_reference).await?;
-        let indexes = self.current_indexes.current_index_set(run)?;
+        let indexes = self.current_index_set(run)?;
         let mut listed = indexes.browse_matches(namespace, entity)?;
         listed.retain(|candidate| {
             let entry = candidate.entry();
@@ -5021,7 +5043,7 @@ impl AiCapabilityDiscoveryBroker {
             return Err(stale_selection());
         }
         let principal = self.rehydrate(principal_reference).await?;
-        let indexes = self.current_indexes.current_index_set(run)?;
+        let indexes = self.current_index_set(run)?;
         // The run holds this exact candidate, so reporting catalogue drift
         // discloses nothing the principal was not already shown.
         let (index, entry) = indexes.entry(capability_id).ok_or_else(stale_capability)?;

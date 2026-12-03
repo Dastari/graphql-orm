@@ -1410,34 +1410,41 @@ impl FinishedSchema {
         value: &GraphqlValue,
         variables: &BTreeMap<&str, String>,
     ) -> Result<(), AiError> {
-        if let GraphqlValue::Variable(name) = value {
-            let variable_type = variables.get(name.as_str()).ok_or_else(|| {
-                configuration_error("GraphQL tool document uses an undefined variable")
-            })?;
-            self.check_variable_type(variable_type)?;
-            return self.check_variable_type(ty);
-        }
-        if let Some(item_type) = list_item_type(ty) {
-            // GraphQL also accepts a single value in a list position.
-            return match value {
-                GraphqlValue::List(values) => values
-                    .iter()
-                    .try_for_each(|value| self.check_input_value(item_type, value, variables)),
-                value => self.check_input_value(item_type, value, variables),
-            };
-        }
-        let name = innermost_type(ty);
-        if let (Some(SchemaType::InputObject(fields)), GraphqlValue::Object(values)) =
-            (self.types.get(name), value)
-        {
-            for (member, value) in values {
-                let field = fields.get(member.as_str()).ok_or_else(|| {
-                    configuration_error("GraphQL input field is missing from finished schema")
+        let mut pending = vec![(ty, value)];
+        while let Some((ty, value)) = pending.pop() {
+            if let GraphqlValue::Variable(name) = value {
+                let variable_type = variables.get(name.as_str()).ok_or_else(|| {
+                    configuration_error("GraphQL tool document uses an undefined variable")
                 })?;
-                if field.transient {
-                    return Err(transient_input_error(name, member.as_str()));
+                self.check_variable_type(variable_type)?;
+                self.check_variable_type(ty)?;
+                continue;
+            }
+            if let Some(item_type) = list_item_type(ty) {
+                // GraphQL also accepts a single value in a list position.
+                match value {
+                    GraphqlValue::List(values) => {
+                        pending.extend(values.iter().rev().map(|value| (item_type, value)));
+                    }
+                    value => pending.push((item_type, value)),
                 }
-                self.check_input_value(&field.ty, value, variables)?;
+                continue;
+            }
+            let name = innermost_type(ty);
+            if let (Some(SchemaType::InputObject(fields)), GraphqlValue::Object(values)) =
+                (self.types.get(name), value)
+            {
+                let start = pending.len();
+                for (member, value) in values {
+                    let field = fields.get(member.as_str()).ok_or_else(|| {
+                        configuration_error("GraphQL input field is missing from finished schema")
+                    })?;
+                    if field.transient {
+                        return Err(transient_input_error(name, member.as_str()));
+                    }
+                    pending.push((&field.ty, value));
+                }
+                pending[start..].reverse();
             }
         }
         Ok(())
@@ -1515,123 +1522,11 @@ impl FinishedSchema {
         document: &str,
         allow_named_fragments: bool,
     ) -> Result<(), AiError> {
-        use async_graphql_parser::types::{
-            ExecutableDocument, OperationType, Selection, SelectionSet,
-        };
-        fn walk<'schema, 'doc>(
-            schema: &'schema FinishedSchema,
-            parent: &str,
-            runtime_parents: &BTreeSet<&'schema str>,
-            selections: &'doc SelectionSet,
-            fragments: Option<&'doc ExecutableDocument>,
-            variables: &BTreeMap<&str, String>,
-            visited_fragments: &mut BTreeSet<(&'doc str, &'schema str)>,
-        ) -> Result<(), AiError> {
-            if runtime_parents.is_empty() {
-                return Ok(());
-            }
-            for selection in &selections.items {
-                match &selection.node {
-                    Selection::Field(field) => {
-                        let name = field.node.name.node.as_str();
-                        if name.starts_with("__") {
-                            continue;
-                        }
-                        let schema_field = schema.selection_field(parent, name)?;
-                        schema.check_field_arguments(
-                            parent,
-                            schema_field,
-                            &field.node,
-                            variables,
-                        )?;
-                        let mut nested_runtime_types = BTreeSet::new();
-                        for &runtime_parent in runtime_parents {
-                            let actual = schema.selection_field(runtime_parent, name)?;
-                            if runtime_parent != parent {
-                                schema.check_field_arguments(
-                                    runtime_parent,
-                                    actual,
-                                    &field.node,
-                                    variables,
-                                )?;
-                            }
-                            if !field.node.selection_set.node.items.is_empty() {
-                                nested_runtime_types
-                                    .extend(schema.runtime_objects(innermost_type(&actual.ty))?);
-                            }
-                        }
-                        if !field.node.selection_set.node.items.is_empty() {
-                            let output = innermost_type(&schema_field.ty);
-                            walk(
-                                schema,
-                                output,
-                                &nested_runtime_types,
-                                &field.node.selection_set.node,
-                                fragments,
-                                variables,
-                                visited_fragments,
-                            )?;
-                        }
-                    }
-                    Selection::InlineFragment(fragment) => {
-                        let narrowed;
-                        let (parent, runtime_parents) =
-                            if let Some(condition) = &fragment.node.type_condition {
-                                let parent = condition.node.on.node.as_str();
-                                narrowed = runtime_parents
-                                    .intersection(&schema.runtime_objects(parent)?)
-                                    .copied()
-                                    .collect();
-                                (parent, &narrowed)
-                            } else {
-                                (parent, runtime_parents)
-                            };
-                        walk(
-                            schema,
-                            parent,
-                            runtime_parents,
-                            &fragment.node.selection_set.node,
-                            fragments,
-                            variables,
-                            visited_fragments,
-                        )?;
-                    }
-                    Selection::FragmentSpread(spread) => {
-                        let name = &spread.node.fragment_name.node;
-                        let fragment = fragments
-                            .and_then(|document| document.fragments.get(name))
-                            .ok_or_else(|| {
-                                configuration_error(
-                                    "GraphQL tool document uses an unsupported fragment spread",
-                                )
-                            })?;
-                        let parent = fragment.node.type_condition.node.on.node.as_str();
-                        // Scan only reachable implementations, at most once per
-                        // fragment and concrete type for this operation.
-                        let narrowed = runtime_parents
-                            .intersection(&schema.runtime_objects(parent)?)
-                            .copied()
-                            .filter(|&runtime_parent| {
-                                visited_fragments.insert((name.as_str(), runtime_parent))
-                            })
-                            .collect();
-                        walk(
-                            schema,
-                            parent,
-                            &narrowed,
-                            &fragment.node.selection_set.node,
-                            fragments,
-                            variables,
-                            visited_fragments,
-                        )?;
-                    }
-                }
-            }
-            Ok(())
-        }
+        use async_graphql_parser::types::{OperationType, Selection};
+
         let document = async_graphql_parser::parse_query(document)
             .map_err(|_| configuration_error("GraphQL tool document is invalid"))?;
-        let fragments = allow_named_fragments.then_some(&document);
+        let fragments = allow_named_fragments.then_some(&document.fragments);
         for (_, operation) in document.operations.iter() {
             let root = match (operation.node.ty, kind) {
                 (OperationType::Query, AiToolOperationKind::Query) => {
@@ -1663,15 +1558,86 @@ impl FinishedSchema {
                     )
                 })
                 .collect();
-            walk(
-                self,
+            // Named spreads can connect arbitrarily many shallow selection
+            // sets. Keep their traversal on the heap, like inline selections.
+            let mut pending = vec![(
                 root,
-                &self.runtime_objects(root)?,
-                &operation.node.selection_set.node,
-                fragments,
-                &variables,
-                &mut BTreeSet::new(),
-            )?;
+                self.runtime_objects(root)?,
+                operation.node.selection_set.node.items.iter(),
+            )];
+            let mut visited_fragments = BTreeSet::new();
+            while let Some((parent, runtime_parents, selections)) = pending.last_mut() {
+                let Some(selection) = selections.next() else {
+                    pending.pop();
+                    continue;
+                };
+                let parent = *parent;
+                let (child_parent, child_types, child_selections) = match &selection.node {
+                    Selection::Field(field) => {
+                        let name = field.node.name.node.as_str();
+                        if name.starts_with("__") {
+                            continue;
+                        }
+                        let schema_field = self.selection_field(parent, name)?;
+                        self.check_field_arguments(parent, schema_field, &field.node, &variables)?;
+                        let children = &field.node.selection_set.node.items;
+                        let mut child_types = BTreeSet::new();
+                        for &runtime_parent in runtime_parents.iter() {
+                            let actual = self.selection_field(runtime_parent, name)?;
+                            if runtime_parent != parent {
+                                self.check_field_arguments(
+                                    runtime_parent,
+                                    actual,
+                                    &field.node,
+                                    &variables,
+                                )?;
+                            }
+                            if !children.is_empty() {
+                                child_types.extend(self.runtime_objects(innermost_type(&actual.ty))?);
+                            }
+                        }
+                        (innermost_type(&schema_field.ty), child_types, children)
+                    }
+                    Selection::InlineFragment(fragment) => {
+                        let (parent, narrowed) =
+                            if let Some(condition) = &fragment.node.type_condition {
+                                let parent = condition.node.on.node.as_str();
+                                let narrowed = runtime_parents
+                                    .intersection(&self.runtime_objects(parent)?)
+                                    .copied()
+                                    .collect();
+                                (parent, narrowed)
+                            } else {
+                                (parent, runtime_parents.clone())
+                            };
+                        (parent, narrowed, &fragment.node.selection_set.node.items)
+                    }
+                    Selection::FragmentSpread(spread) => {
+                        let name = &spread.node.fragment_name.node;
+                        let fragment = fragments
+                            .and_then(|fragments| fragments.get(name))
+                            .ok_or_else(|| {
+                                configuration_error(
+                                    "GraphQL tool document uses an unsupported fragment spread",
+                                )
+                            })?;
+                        let parent = fragment.node.type_condition.node.on.node.as_str();
+                        // Scan only reachable implementations, at most once per
+                        // fragment and concrete type for this operation.
+                        let narrowed = runtime_parents
+                            .intersection(&self.runtime_objects(parent)?)
+                            .copied()
+                            .filter(|&runtime_parent| {
+                                visited_fragments.insert((name.as_str(), runtime_parent))
+                            })
+                            .collect();
+                        (parent, narrowed, &fragment.node.selection_set.node.items)
+                    }
+                };
+                if !child_types.is_empty() {
+                    pending.push((child_parent, child_types, child_selections.iter()));
+                }
+            }
         }
         Ok(())
     }
@@ -2595,6 +2561,30 @@ mod transient_admission_tests {
                 "{ change(proof: \"x\") { id } }",
             )
             .unwrap();
+    }
+
+    #[test]
+    fn long_named_fragment_chain_checks_the_terminal_field() {
+        use std::fmt::Write;
+
+        let schema = FinishedSchema::parse(
+            "type Query { record: Record! } type Record { id(proof: String @transientInput): ID! }",
+        )
+        .unwrap();
+        let mut document = "{ record { ...Fields0 } }".to_owned();
+        for n in 0..8_000 {
+            writeln!(document, "fragment Fields{n} on Record {{ ...Fields{} }}", n + 1)
+                .unwrap();
+        }
+        document.push_str("fragment Fields8000 on Record { id }");
+        schema
+            .check_document(AiToolOperationKind::Query, &document, true)
+            .unwrap();
+        let marked = document.replace("{ id }", "{ id(proof: \"private\") }");
+        assert!(matches!(
+            schema.check_document(AiToolOperationKind::Query, &marked, true),
+            Err(AiError::InvalidConfiguration(message)) if message.ends_with("Record.id")
+        ));
     }
 
     #[test]
