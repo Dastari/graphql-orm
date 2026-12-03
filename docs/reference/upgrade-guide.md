@@ -72,6 +72,18 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.261.0; `graphql-orm-macros` 0.261.0; `graphql-orm-operation-catalog` 0.19.0; `graphql-orm-storage` 0.21.0; `graphql-orm-backup` 0.34.0; `graphql-orm-ai-tool-profiles` 0.33.0; `graphql-orm-ai` 0.179.0; `graphql-orm-router-protocol` 0.4.0; `graphql-orm-router` 0.23.0.
 
+- **Action needed** — AI tool profiles 0.34.0 validates `AiDisclosureSchema`
+  shape invariants and recomputes its canonical SHA-256 fingerprint on
+  deserialization, evaluation, profile compilation, and manifest validation,
+  and inspects `@transientInput` on `InputObject` fields.
+  [Tool profiles migration](../../crates/graphql-orm-ai-tool-profiles/MIGRATION.md#0340-disclosure-schema-and-transient-input-hardening)
+- **Action needed** — AI 0.180.0 validates `AiDisclosureSchema` integrity at
+  tool registration and execution, marks Anthropic `x-api-key` headers
+  sensitive and rejects empty/whitespace provider secrets, enforces
+  entity-reference `write_deadline` freshness across all built-in HTTP
+  providers, and rejects control characters in local-harness fixed arguments.
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01790-to-01800-disclosure-provider-and-harness-hardening)
+
 ### workspace-2026.12.03.1
 
 Commit `949547ca296b` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.03.1)

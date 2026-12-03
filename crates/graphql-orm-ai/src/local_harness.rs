@@ -316,11 +316,12 @@ impl AiLocalHarnessRegistration {
             || self.arguments.iter().any(|argument| {
                 argument.is_empty()
                     || argument.len() > MAXIMUM_ARGUMENT_BYTES
-                    || argument.contains('\0')
+                    || argument.chars().any(char::is_control)
             })
             || !crate::valid_sha256(&self.executable_sha256)
             || self.executable_version.is_empty()
             || self.executable_version.len() > MAXIMUM_VERSION_BYTES
+            || self.executable_version.chars().any(char::is_control)
             || !valid_identifier(&self.sandbox_profile)
             || !safe_capabilities(&self.capabilities)
         {

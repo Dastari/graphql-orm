@@ -2190,7 +2190,11 @@ impl AiGraphqlMutationCapabilityCatalog {
             .filter(|operation| classified_for_ai(operation))
         {
             let root = schema.mutation_root_field(&operation.field_name)?;
-            if root.arguments.values().any(|input| input.transient) {
+            if root
+                .arguments
+                .values()
+                .any(|input| schema.input_has_transient(input))
+            {
                 return Err(configuration_error(
                     "operation takes a transient argument and cannot be an AI capability",
                 ));
@@ -3519,7 +3523,9 @@ impl FinishedSchema {
                                         .node
                                         .description
                                         .map(|description| description.node.to_string()),
-                                    transient: false,
+                                    transient: field.node.directives.iter().any(|directive| {
+                                        directive.node.name.node == "transientInput"
+                                    }),
                                 },
                             )
                         })
@@ -3551,6 +3557,38 @@ impl FinishedSchema {
             types,
             custom_inputs: None,
         })
+    }
+
+    /// Returns whether `input` itself or any nested input-object field is
+    /// declared `@transientInput`.
+    fn input_has_transient(&self, input: &SchemaInput) -> bool {
+        fn type_has_transient(
+            schema: &FinishedSchema,
+            graphql_type: &str,
+            visited: &mut BTreeSet<String>,
+            depth: usize,
+        ) -> bool {
+            if depth > 64 {
+                return true;
+            }
+            let inner = graphql_type
+                .trim_matches(|c: char| matches!(c, '[' | ']' | '!') || c.is_whitespace());
+            if inner.is_empty() {
+                return false;
+            }
+            let Some(SchemaType::InputObject(fields)) = schema.types.get(inner) else {
+                return false;
+            };
+            if !visited.insert(inner.to_owned()) {
+                return false;
+            }
+            let found = fields.values().any(|field| {
+                field.transient || type_has_transient(schema, &field.ty, visited, depth + 1)
+            });
+            visited.remove(inner);
+            found
+        }
+        input.transient || type_has_transient(self, &input.ty, &mut BTreeSet::new(), 0)
     }
 
     /// Binds the host's explicit handwritten-input disclosure to this schema.
@@ -3680,7 +3718,11 @@ fn compile_capability(
     // A plan's arguments are retained with the run, so a root that takes a
     // transient argument has no typed capability: not with the argument in
     // its plan schema, and not with it silently left out.
-    if root_field.arguments.values().any(|input| input.transient) {
+    if root_field
+        .arguments
+        .values()
+        .any(|input| schema.input_has_transient(input))
+    {
         return Err(configuration_error(
             "operation takes a transient argument and cannot be an AI capability",
         ));
@@ -11926,6 +11968,32 @@ mod tests {
             let schema = serde_json::to_string(capability.argument_schema()).expect("schema");
             assert!(!schema.contains("transient"), "{schema}");
         }
+    }
+
+    #[test]
+    fn mutation_capabilities_refuse_transient_input_object_fields() {
+        let semantics = mutation_semantic_catalog();
+        assert!(SDL.contains("name: String!"));
+        let marked_sdl = SDL.replace("name: String!", "name: String! @transientInput");
+        let result = AiGraphqlMutationCapabilityCatalog::compile_with_options(
+            "inventory",
+            GraphqlExecutionTargetId::parse("inventory.graphql").expect("target"),
+            &marked_sdl,
+            &semantics,
+            AiGraphqlQueryCapabilityLimits::default(),
+            AiGraphqlQueryCapabilityOptions::default().with_custom_input_disclosure(
+                AiCustomInputDisclosure::new()
+                    .with_exportable_field("ParentMutationInput", "name")
+                    .expect("declared field"),
+            ),
+        );
+        assert!(
+            matches!(
+                result,
+                Err(AiError::InvalidConfiguration(message)) if message.contains("transient")
+            ),
+            "mutation capability referencing an input object with an @transientInput field must be refused"
+        );
     }
 
     #[test]

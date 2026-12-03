@@ -400,6 +400,33 @@ fn deployment_registration_is_fixed_redacted_and_capability_narrow() {
         ),
         Err(ProviderError::InvalidConfiguration(_))
     ));
+
+    for bad_arg in [
+        "--flag\r--injected",
+        "--flag\n--injected",
+        "--flag\r\n--injected",
+        "--flag\tvalue",
+        "--flag\x1b[31m",
+        "--flag\0value",
+    ] {
+        assert!(
+            matches!(
+                AiLocalHarnessRegistration::new(
+                    "local/synthetic",
+                    "/opt/harness",
+                    vec![bad_arg.to_owned()],
+                    "/var/empty",
+                    registration.executable_sha256(),
+                    "1.0.0",
+                    "sandbox",
+                    AiLocalHarnessLimits::default(),
+                    capabilities(),
+                ),
+                Err(ProviderError::InvalidConfiguration(_))
+            ),
+            "fixed argument containing control character must be refused: {bad_arg:?}"
+        );
+    }
 }
 
 #[tokio::test]

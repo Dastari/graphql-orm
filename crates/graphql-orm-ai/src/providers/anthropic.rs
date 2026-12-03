@@ -6,8 +6,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use futures::StreamExt;
-use reqwest::header::{CONTENT_TYPE, HeaderValue};
-use secrecy::ExposeSecret;
+use reqwest::header::CONTENT_TYPE;
 use serde_json::{Value, json};
 
 use super::sse::SseDecoder;
@@ -68,6 +67,8 @@ pub struct AnthropicProvider {
     endpoint_guard: Option<super::endpoint::ProviderEndpointGuard>,
     /// Requested model identifier to the one pinned snapshot it may resolve to.
     model_snapshots: BTreeMap<String, String>,
+    /// Freshness bound for resolved entity-reference delivery.
+    entity_reference_delivery_age: Duration,
 }
 
 impl std::fmt::Debug for AnthropicProvider {
@@ -168,7 +169,29 @@ impl AnthropicProvider {
             bound_destination,
             endpoint_guard: None,
             model_snapshots: BTreeMap::new(),
+            entity_reference_delivery_age: super::http::HTTP_ENTITY_REFERENCE_DELIVERY_AGE,
         })
+    }
+
+    /// Tightens the freshness bound for resolved entity-reference delivery on
+    /// this adapter.
+    ///
+    /// By default HTTP adapters enforce
+    /// [`crate::AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE`] (60 seconds).
+    /// When the bound passes before HTTP dispatch begins, entity references
+    /// are sent as unavailable markers instead of resolved data.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProviderError::InvalidConfiguration`] when `maximum_age` is
+    /// zero or exceeds [`crate::AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE`].
+    pub fn with_entity_reference_delivery_age(
+        mut self,
+        maximum_age: Duration,
+    ) -> Result<Self, ProviderError> {
+        self.entity_reference_delivery_age =
+            super::http::validate_entity_reference_delivery_age(maximum_age)?;
+        Ok(self)
     }
 
     /// Declares the one pinned snapshot a requested model identifier may
@@ -350,6 +373,21 @@ impl AnthropicProvider {
         }
         Ok(body)
     }
+
+    fn build_stream_request(
+        &self,
+        body: &Value,
+        secret: &secrecy::SecretString,
+    ) -> Result<reqwest::Request, ProviderError> {
+        let api_key = super::http::sensitive_header_secret(secret)?;
+        self.client
+            .post(&self.endpoint)
+            .header("x-api-key", api_key)
+            .header("anthropic-version", ANTHROPIC_API_VERSION)
+            .json(body)
+            .build()
+            .map_err(|_| ProviderError::InvalidRequest)
+    }
 }
 
 #[async_trait]
@@ -391,7 +429,12 @@ impl AiProvider for AnthropicProvider {
         if request.reasoning_summary.maximum_bytes().is_some() {
             return Err(ProviderError::Unsupported);
         }
-        let body = self.dispatch_body(&request, &references)?;
+        let prepared = super::http::PreparedHttpBody::encode(
+            &request,
+            references,
+            self.entity_reference_delivery_age,
+            |refs| self.dispatch_body(&request, refs),
+        )?;
         if let Some(guard) = &self.endpoint_guard {
             guard.recheck()?;
         }
@@ -400,15 +443,12 @@ impl AiProvider for AnthropicProvider {
             .resolve(&self.config.credential)
             .await
             .map_err(|_| ProviderError::CredentialUnavailable)?;
-        let api_key = HeaderValue::from_str(secret.expose_secret())
-            .map_err(|_| ProviderError::CredentialUnavailable)?;
+        let body =
+            prepared.finalize_before_send(&request, |refs| self.dispatch_body(&request, refs))?;
+        let http_request = self.build_stream_request(&body, &secret)?;
         let response = self
             .client
-            .post(&self.endpoint)
-            .header("x-api-key", api_key)
-            .header("anthropic-version", ANTHROPIC_API_VERSION)
-            .json(&body)
-            .send()
+            .execute(http_request)
             .await
             .map_err(|_| ProviderError::Unavailable)?;
         if !response.status().is_success() {
@@ -2063,5 +2103,108 @@ mod tests {
             }),
             Err(ProviderError::Rejected)
         ));
+    }
+
+    #[test]
+    fn debug_formatted_request_does_not_reveal_api_key() {
+        let provider = test_provider("http://127.0.0.1:1/v1/messages");
+        let body = provider
+            .request_body(&initial_request())
+            .expect("request body should build");
+        let sentinel = "sk-ant-synthetic-secret-value-never-log";
+        let secret = SecretString::from(sentinel.to_owned());
+        let built = provider
+            .build_stream_request(&body, &secret)
+            .expect("stream request should build");
+        let header = built
+            .headers()
+            .get("x-api-key")
+            .expect("x-api-key header should be present");
+        assert!(header.is_sensitive(), "x-api-key must be marked sensitive");
+        let debug_request = format!("{built:?}");
+        let debug_headers = format!("{:?}", built.headers());
+        assert!(
+            !debug_request.contains(sentinel),
+            "Debug output of Anthropic request must not reveal API key: {debug_request}"
+        );
+        assert!(
+            !debug_headers.contains(sentinel),
+            "Debug output of Anthropic headers must not reveal API key: {debug_headers}"
+        );
+    }
+
+    #[tokio::test]
+    async fn empty_and_whitespace_secrets_are_refused() {
+        let request = initial_request();
+        let reference = SecretRef::parse("anthropic/empty-test").expect("reference should parse");
+        for bad_secret in ["", "   ", "\t  "] {
+            let (endpoint, _request_rx, server) =
+                mock_server("200 OK", "text/event-stream", String::new()).await;
+            let provider = AnthropicProvider::with_endpoint(
+                AnthropicProviderConfig::new(reference.clone()),
+                Arc::new(LoopbackPolicy(endpoint.clone())),
+                Arc::new(TestSecrets(reference.clone(), bad_secret.to_owned())),
+                &endpoint,
+            )
+            .expect("provider should build");
+            let result = provider
+                .stream(request.clone().into(), context(&request, &endpoint))
+                .await;
+            server.abort();
+            assert!(
+                matches!(result, Err(ProviderError::InvalidConfiguration(_))),
+                "empty or whitespace secret {bad_secret:?} must be refused"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn expired_entity_reference_deadline_sends_unavailable_marker() {
+        let sse_body = concat!(
+            "event: message_start\n",
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg-ref\",\"role\":\"assistant\",\"model\":\"test-model\",\"content\":[],\"usage\":{\"input_tokens\":5,\"output_tokens\":1}}}\n\n",
+            "event: content_block_start\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\n",
+            "event: content_block_stop\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "event: message_delta\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":2}}\n\n",
+            "event: message_stop\n",
+            "data: {\"type\":\"message_stop\"}\n\n"
+        )
+        .to_owned();
+        let mut dispatch = crate::ModelDispatchRequest::resolved_for_test(
+            initial_request(),
+            crate::AiEntityReferenceInput {
+                kind: "record".to_owned(),
+                id: "rec-1".to_owned(),
+            },
+            json!({"secret_note": "anthropic-resolved-sentinel"}),
+        )
+        .await;
+        dispatch.expire_for_test();
+        let (endpoint, request_rx, server) =
+            mock_server("200 OK", "text/event-stream", sse_body).await;
+        let provider = test_provider(&endpoint);
+        let ctx = context(dispatch.request(), &endpoint);
+        let _events = provider
+            .stream(dispatch, ctx)
+            .await
+            .expect("expired reference falls back to unavailable marker")
+            .try_collect::<Vec<_>>()
+            .await
+            .expect("stream completes");
+        let captured = String::from_utf8(request_rx.await.expect("captured")).expect("utf8");
+        server.await.expect("server completes");
+        assert!(
+            !captured.contains("anthropic-resolved-sentinel"),
+            "expired entity reference data must not be sent: {captured}"
+        );
+        assert!(
+            captured.contains("unavailable"),
+            "expired entity reference must degrade to unavailable marker: {captured}"
+        );
     }
 }
