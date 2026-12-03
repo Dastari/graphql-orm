@@ -1,11 +1,10 @@
 //! The order of policy, transform and hook callbacks of every generated write
 //! shape, and what each refusal answers (#724).
 //!
-//! `tests/goldens/write_pipeline_sequence.txt` was captured on main before the
-//! generated write admission moved into the runtime pipeline
-//! (`graphql_orm::graphql::orm::write_pipeline`). The transcript must not
-//! change: each mutation shape asks the same decisions in the same order,
-//! refuses with the same error, and leaves the same rows and events behind.
+//! `tests/goldens/write_pipeline_sequence.txt` captures each case before its
+//! move into the runtime pipeline (`graphql_orm::graphql::orm::write_pipeline`).
+//! The transcript checks decision order, refusal errors, persisted rows, and
+//! change events.
 //!
 //! Regenerate with `GOM_UPDATE_WRITE_PIPELINE_GOLDEN=1` only for a deliberate
 //! change to that order, and review the diff line by line.
@@ -105,7 +104,7 @@ struct SeqLine {
     upsert = "mac",
     upsert_acknowledge = true
 )]
-#[graphql_orm(operation_authorization(categories = ["upsert"], all_scopes = ["devices.write"]))]
+#[graphql_orm(operation_authorization(categories = ["create", "upsert"], all_scopes = ["devices.write"]))]
 struct SeqDevice {
     #[primary_key]
     #[sortable]
@@ -585,7 +584,11 @@ impl AssuranceRequirementEvaluator for Assurance {
     }
 }
 
-const MUTATIONS: [(&str, &str); 11] = [
+const MUTATIONS: [(&str, &str); 12] = [
+    (
+        "standalone create",
+        r#"mutation { createSeqDevice(input: { id: "d9", mac: "m9", name: "fresh" }) { success error seqDevice { name } } }"#,
+    ),
     (
         "create",
         r#"mutation { createSeqOrder(input: { id: "new", tenant: "west", note: "n" }) { success error } }"#,
@@ -681,6 +684,7 @@ async fn scenario(out: &mut String, name: &str, query: &str, mode: Refuse) {
         ("updateSeqOrders", "order.assured"),
         ("deleteSeqOrder", "order.assured"),
         ("deleteSeqOrders", "order.assured"),
+        ("createSeqDevice", "device.assured"),
         ("upsertSeqDevice", "device.assured"),
     ] {
         assurance

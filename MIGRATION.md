@@ -10,6 +10,13 @@ supersedes: []
 
 # Migration Guide
 
+## 0.264.0: Standalone GraphQL creates
+
+**No action.** Upgrade ORM and macros together. Standalone generated create
+mutations use the shared runtime pipeline through commit. Authorization,
+input transformation, hooks, change recording, and notifications run in the
+same order.
+
 ## Operation catalog 0.20.0: Canonical hashing and type parsing
 
 **No action.** All canonical JSON bytes, RFC 8785 encodings, SHA-256
