@@ -620,6 +620,12 @@ Client-deferred discovery is unchanged: it keeps `version: 2`,
 `indexFingerprint` and `candidateFingerprint` under its version 2 contract.
 No GraphQL SDL, AI schema-module or data migration is needed.
 
+## 0.182.0 to 0.183.0 breaking branch test backends
+
+**No action.** The breaking branch's test and benchmark fixtures select their
+ORM backends explicitly. Continue selecting one AI persistence backend. No
+schema or data migration is needed.
+
 ## 0.178.0 to 0.179.0 provider activity exports
 
 **No action.** Existing provider activity imports and feature selections
