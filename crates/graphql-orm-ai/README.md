@@ -40,6 +40,10 @@ handles. Fixed-broker sessions rebind once.
 AI 0.178.0 reduces allocations while building discovery policy batches.
 [Migration guide](MIGRATION.md#internal-discovery-batching-551)
 
+AI 0.178.0 gives the SQLite test and benchmark fixtures explicit backends
+so they compile when the host also enables SQL Server support in the ORM.
+See the [migration guide](MIGRATION.md#01770-to-01780-mixed-backend-test-fixtures).
+
 AI 0.176.0 lets fixed-broker hosts opt in to bounded discovery descriptions
 for scoped list and keyset ID reads.
 [Scoped discovery descriptions](docs/capability-discovery-and-execution.md#scoped-discovery-descriptions)

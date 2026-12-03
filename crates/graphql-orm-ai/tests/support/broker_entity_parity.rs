@@ -116,7 +116,7 @@ fn principal() -> AuthPrincipal {
 
 /// Runs the version 2 broker round trip against `database`, which must be
 /// empty.
-pub async fn entity_capability_round_trip(database: Database) {
+pub async fn entity_capability_round_trip(database: Database<AiOrmBackend>) {
     use surface::{BrokerParityRecord, CreateBrokerParityRecordInput};
 
     let plan = database
@@ -480,7 +480,7 @@ pub async fn entity_capability_round_trip(database: Database) {
 /// root two at a time through broker continuation handles, executing each
 /// page through the generated schema against `database`, which must be
 /// empty.
-pub async fn keyset_continuation_round_trip(database: Database) {
+pub async fn keyset_continuation_round_trip(database: Database<AiOrmBackend>) {
     use surface::{BrokerParityRecord, CreateBrokerParityRecordInput};
 
     let plan = database
