@@ -47,12 +47,22 @@ can opt in with `#[graphql_orm(derived_scalar(...))]`.
   and `sensitive` flag of their referenced source columns, and require read
   authority on every referenced source column as well as their own optional
   `read_policy`.
-- String and temporal derived expressions enforce exact cross-backend parity
-  with Rust evaluation (binary/`"C"`/`Latin1_General_100_BIN2` exact string
-  comparisons with SQL Server trailing-space preservation, and UTC instant
-  comparisons for `DateText`, `DateTime<Utc>`, and `OffsetDateTime`), and bound
-  statement parameters under backend limits (2,000 on SQL Server, returning
-  `INVALID_INPUT`).
+- String derived expressions use binary/code-point collations (`COLLATE BINARY`
+  on SQLite, `COLLATE pg_catalog."C"` on PostgreSQL, and
+  `Latin1_General_100_BIN2` with trailing-space preservation on SQL Server;
+  note that SQL Server orders by UTF-16 code units rather than UTF-8 scalar
+  value for supplementary-plane characters above U+FFFF compared against
+  U+E000..=U+FFFF). Temporal derived expressions (`DateText`, `DateTime<Utc>`,
+  and `OffsetDateTime`) normalize accepted ISO-8601/RFC 3339 shapes (date-only
+  `YYYY-MM-DD` as midnight UTC, offset-less timestamps as UTC regardless of
+  PostgreSQL session `TimeZone`, `Z`/`UTC`, and `±HH`/`±HHMM`/`±HH:MM` offsets
+  within `±14:00`) to microsecond UTC instants on both SQL and Rust, mapping
+  unparseable stored text to SQL `NULL` / Rust `UNKNOWN` (`ELSE` branch)
+  instead of raising a cast error, and validating `DateText` literals at
+  compile time. Queries containing derived-scalar filter or order terms (root
+  list, keyset, relation, and aggregate queries) cap total SQL Server statement
+  parameters at 2,000 and return `INVALID_INPUT`; non-derived queries are
+  unchanged.
 
 See [Server-derived scalars](docs/reference/graphql-orm/macros-and-attributes.md#server-derived-scalars)
 and [context-bound authorized pages](docs/reference/graphql-orm/pagination-migration.md#context-bound-authorized-pages-for-handwritten-resolvers-01620).

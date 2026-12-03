@@ -5179,6 +5179,7 @@ fn generate_entity_tokens(
     let mut related_validate = Vec::new();
     let mut related_present = Vec::new();
     let mut related_clock_checks = Vec::new();
+    let mut related_derived_checks = Vec::new();
     let mut related_clock_find = Vec::new();
     let mut closure_stability_checks = Vec::new();
     let mut filter_contains_spatial_checks = Vec::new();
@@ -5255,6 +5256,7 @@ fn generate_entity_tokens(
     let mut derived_clock_filter_present_checks = Vec::new();
     let mut derived_order_field_variants = Vec::new();
     let mut derived_order_field_arms = Vec::new();
+    let mut derived_order_present_checks = Vec::new();
     let mut derived_order_clock_checks = Vec::new();
     let mut derived_order_sort_arms = Vec::new();
     if let Some(table) = entity_meta.table_name.as_deref() {
@@ -5762,6 +5764,11 @@ fn generate_entity_tokens(
                             alts.iter().any(::graphql_orm::graphql::orm::DatabaseFilter::requires_policy_clock)
                         })
                     });
+                    related_derived_checks.push(quote! {
+                        self.#field_name.as_ref().is_some_and(|alts| {
+                            alts.iter().any(::graphql_orm::graphql::orm::DatabaseFilter::has_derived_filters)
+                        })
+                    });
                     related_clock_find.push(quote! {
                         if let ::core::option::Option::Some(ref alts) = self.#field_name {
                             for alt in alts {
@@ -5775,9 +5782,12 @@ fn generate_entity_tokens(
                     });
                     closure_stability_checks.push(quote! {
                         (self.#field_name.is_none()
-                            || self.__gom_related.get(#graphql_name).is_some_and(
-                                ::graphql_orm::graphql::orm::PreparedRelationFilter::is_stable_for_closure,
-                            ))
+                            || self.__gom_related.get(#graphql_name).is_some_and(|(clauses, _)| {
+                                !clauses.is_empty()
+                                    && clauses
+                                        .iter()
+                                        .all(::graphql_orm::graphql::orm::RowBoundSql::is_stable_relation_clause)
+                            }))
                     });
                     related_validate.push(quote! {
                         if self.#field_name.is_some() && !self.__gom_related.contains_key(#graphql_name) {
@@ -5786,8 +5796,20 @@ fn generate_entity_tokens(
                     });
                     related_render.push(quote! {
                         if self.#field_name.is_some() {
-                            if let ::core::option::Option::Some(prepared) = self.__gom_related.get(#graphql_name) {
-                                let (clauses, binds) = prepared.render(_gom_clock);
+                            if let ::core::option::Option::Some((default_clauses, default_binds)) = self.__gom_related.get(#graphql_name) {
+                                let (rendered_clauses, rendered_binds);
+                                let (clauses, binds) = if let (
+                                    ::core::option::Option::Some(clock),
+                                    ::core::option::Option::Some(clock_renderer),
+                                ) = (_gom_clock, self.__gom_related_clock.get(#graphql_name))
+                                {
+                                    let rendered = clock_renderer.render(clock);
+                                    rendered_clauses = rendered.0;
+                                    rendered_binds = rendered.1;
+                                    (&rendered_clauses, &rendered_binds)
+                                } else {
+                                    (default_clauses, default_binds)
+                                };
                                 // The source keys refer to the governed
                                 // row as a value: bind it to the requested
                                 // row, or to this entity's table at the
@@ -5802,7 +5824,7 @@ fn generate_entity_tokens(
                                     ),
                                 };
                                 conditions.extend(clauses.iter().map(|clause| clause.bind(&row)));
-                                values.extend(binds);
+                                values.extend(binds.iter().cloned());
                             }
                         }
                     });
@@ -5821,7 +5843,11 @@ fn generate_entity_tokens(
                             let predicate = ::graphql_orm::graphql::orm::prepare_static_relation_filter::<
                                 #backend_marker, #struct_name, #target, #target_where
                             >(ctx, &[#((#source_physical, #target_columns)),*], alternatives, budget).await?;
-                            self.__gom_related.insert(#graphql_name.to_owned(), predicate);
+                            let (default_predicate, clock_renderer) = predicate.into_parts();
+                            self.__gom_related.insert(#graphql_name.to_owned(), default_predicate);
+                            if let ::core::option::Option::Some(renderer) = clock_renderer {
+                                self.__gom_related_clock.insert(#graphql_name.to_owned(), renderer);
+                            }
                         }
                     });
                 }
@@ -7316,6 +7342,7 @@ fn generate_entity_tokens(
                     #(fields.push(#authorized_api_names);)*
                 }
             });
+            derived_order_present_checks.push(quote! { self.#rust_ident.is_some() });
             if derived.uses_clock {
                 derived_order_clock_checks.push(quote! { self.#rust_ident.is_some() });
             }
@@ -8078,13 +8105,20 @@ fn generate_entity_tokens(
             /// Request-authorized relation predicates. Internal to generated resolvers.
             #[doc(hidden)]
             #[graphql(skip)]
-            pub __gom_related: ::std::collections::BTreeMap<String, ::graphql_orm::graphql::orm::PreparedRelationFilter>,
+            pub __gom_related: ::std::collections::BTreeMap<String, (::std::vec::Vec<::graphql_orm::graphql::orm::RowBoundSql>, ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>)>,
+            /// Clock-rebindable renderers for prepared relation predicates. Internal to generated resolvers.
+            #[doc(hidden)]
+            #[graphql(skip)]
+            pub __gom_related_clock: ::std::collections::BTreeMap<String, ::graphql_orm::graphql::orm::PreparedRelationClock>,
         }
     };
     let related_clear = if related_prepare.is_empty() {
         quote! {}
     } else {
-        quote! { self.__gom_related.clear(); }
+        quote! {
+            self.__gom_related.clear();
+            self.__gom_related_clock.clear();
+        }
     };
     let relation_order_storage = if relation_order_prepare.is_empty() {
         quote! {}
@@ -8350,6 +8384,10 @@ fn generate_entity_tokens(
                 false #(|| #derived_order_clock_checks)*
             }
 
+            fn has_derived_orders(&self) -> bool {
+                false #(|| #derived_order_present_checks)*
+            }
+
             fn validate_order(&self) -> ::graphql_orm::Result<()> {
                 #(#relation_order_validate)*
                 ::core::result::Result::Ok(())
@@ -8478,6 +8516,10 @@ fn generate_entity_tokens(
 
             fn requires_policy_clock(&self) -> bool {
                 self.__gom_requires_policy_clock()
+            }
+
+            fn has_derived_filters(&self) -> bool {
+                self.__gom_has_derived_filters()
             }
 
             fn policy_clock(&self) -> ::core::option::Option<::graphql_orm::graphql::orm::PolicyClock> {
@@ -8637,6 +8679,22 @@ fn generate_entity_tokens(
             /// Resolve related-row predicates under the current request authority.
             /// Relation filters require complete SQL visibility and reject residual row policies.
             #[doc(hidden)]
+            /// Bind the request [`PolicyClock`] for clock-dependent derived scalar
+            /// filters without preparing nested related-row predicates. Used by
+            /// generated relation-field `where` resolvers so nested relation
+            /// filters on relation fields continue to be refused by `validate()`.
+            #[doc(hidden)]
+            pub fn __gom_prepare_policy_clock(
+                &mut self,
+                ctx: &::graphql_orm::async_graphql::Context<'_>,
+            ) -> ::graphql_orm::async_graphql::Result<()> {
+                let _ = ctx;
+                if !self.__gom_has_related_filters() {
+                    #derived_clock_prepare
+                }
+                ::core::result::Result::Ok(())
+            }
+
             pub fn __gom_prepare_read<'a>(
                 &'a mut self,
                 ctx: &'a ::graphql_orm::async_graphql::Context<'_>,
@@ -8691,6 +8749,7 @@ fn generate_entity_tokens(
 
             fn __gom_has_derived_filters(&self) -> bool {
                 false #(|| #derived_filter_present_checks)*
+                    #(|| #related_derived_checks)*
                     || self.and.as_ref().is_some_and(|fs| fs.iter().any(Self::__gom_has_derived_filters))
                     || self.or.as_ref().is_some_and(|fs| fs.iter().any(Self::__gom_has_derived_filters))
                     || self.not.as_ref().is_some_and(|f| f.__gom_has_derived_filters())

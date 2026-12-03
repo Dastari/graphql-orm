@@ -1168,6 +1168,60 @@ mod round2_schema {
         #[filterable(type = "int64")]
         #[graphql_orm(read_policy = "r2.cancelled_at")]
         pub cancelled_at: Option<i64>,
+        #[graphql(skip)]
+        #[relation(
+            target = "R2WindowNote",
+            from = "id",
+            to = "window_id",
+            multiple,
+            filter,
+            emit_fk = false
+        )]
+        pub notes: Vec<R2WindowNote>,
+    }
+
+    #[derive(
+        GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize,
+    )]
+    #[cfg_attr(
+        feature = "sqlite",
+        graphql_entity(
+            backend = "sqlite",
+            table = "r2_window_notes",
+            plural = "R2WindowNotes",
+            auth = "none",
+            default_sort = "id ASC"
+        )
+    )]
+    #[cfg_attr(
+        feature = "postgres",
+        graphql_entity(
+            backend = "postgres",
+            table = "r2_window_notes",
+            plural = "R2WindowNotes",
+            auth = "none",
+            default_sort = "id ASC"
+        )
+    )]
+    #[cfg_attr(
+        feature = "mssql",
+        graphql_entity(
+            backend = "mssql",
+            schema_policy = "external_writable",
+            table = "r2_window_notes",
+            plural = "R2WindowNotes",
+            auth = "none",
+            default_sort = "id ASC"
+        )
+    )]
+    pub struct R2WindowNote {
+        #[primary_key]
+        #[graphql_orm(auto_generated = false)]
+        #[filterable(type = "string")]
+        #[sortable]
+        pub id: String,
+        #[filterable(type = "string")]
+        pub window_id: String,
     }
 
     impl BatchLoadEntity for R2Window {
@@ -1291,11 +1345,22 @@ mod round2_schema {
         name = "deadline_state",
         expression = "CASE WHEN deadline_text <= :now THEN 'due' ELSE 'future' END",
     ))]
+    #[graphql_orm(derived_scalar(
+        name = "deadline_literal_state",
+        expression = "CASE WHEN deadline_text <= '2023-11-14' THEN 'on_or_before' ELSE 'after' END",
+    ))]
     #[cfg_attr(
         any(feature = "postgres", feature = "mssql"),
         graphql_orm(derived_scalar(
             name = "chrono_state",
             expression = "CASE WHEN expires_utc <= :now THEN 'due' ELSE 'future' END",
+        ))
+    )]
+    #[cfg_attr(
+        feature = "time",
+        graphql_orm(derived_scalar(
+            name = "offset_state",
+            expression = "CASE WHEN expires_offset <= :now THEN 'due' ELSE 'future' END",
         ))
     )]
     pub struct R2ParityItem {
@@ -1312,6 +1377,10 @@ mod round2_schema {
         #[cfg(any(feature = "postgres", feature = "mssql"))]
         #[filterable(type = "date")]
         pub expires_utc: graphql_orm::chrono::DateTime<graphql_orm::chrono::Utc>,
+        #[cfg(feature = "time")]
+        #[graphql_orm(time_offset_datetime)]
+        #[filterable(type = "date")]
+        pub expires_offset: time::OffsetDateTime,
     }
 
     #[derive(SimpleObject)]
@@ -1434,14 +1503,14 @@ mod round2_schema {
         backend: "sqlite",
         auth: "none",
         query_custom_ops: [PinnedClockCustomOps],
-        entities: [R2Project, R2Window, R2Secret, R2ParityItem],
+        entities: [R2Project, R2Window, R2WindowNote, R2Secret, R2ParityItem],
     }
     #[cfg(feature = "postgres")]
     schema_roots! {
         backend: "postgres",
         auth: "none",
         query_custom_ops: [PinnedClockCustomOps],
-        entities: [R2Project, R2Window, R2Secret, R2ParityItem],
+        entities: [R2Project, R2Window, R2WindowNote, R2Secret, R2ParityItem],
     }
     #[cfg(feature = "mssql")]
     schema_roots! {
@@ -1449,7 +1518,7 @@ mod round2_schema {
         schema_policy: "external_writable",
         auth: "none",
         query_custom_ops: [PinnedClockCustomOps],
-        entities: [R2Project, R2Window, R2Secret, R2ParityItem],
+        entities: [R2Project, R2Window, R2WindowNote, R2Secret, R2ParityItem],
     }
 }
 
@@ -2002,27 +2071,56 @@ async fn derived_scalar_string_and_datetext_parity() -> Result<(), Box<dyn std::
     let (db, mut owner) = setup_r2_db("derived-scalar-r2-parity").await?;
     let ddl = match DefaultBackend::DIALECT {
         DatabaseBackend::Postgres => {
-            "CREATE TABLE r2_parity_items (\
-                id VARCHAR(64) PRIMARY KEY, \
-                code TEXT NULL, \
-                deadline_text TEXT NOT NULL, \
-                expires_utc TIMESTAMPTZ NOT NULL\
-            )"
+            if cfg!(feature = "time") {
+                "CREATE TABLE r2_parity_items (\
+                    id VARCHAR(64) PRIMARY KEY, \
+                    code TEXT NULL, \
+                    deadline_text TEXT NOT NULL, \
+                    expires_utc TIMESTAMPTZ NOT NULL, \
+                    expires_offset TIMESTAMPTZ NOT NULL\
+                )"
+            } else {
+                "CREATE TABLE r2_parity_items (\
+                    id VARCHAR(64) PRIMARY KEY, \
+                    code TEXT NULL, \
+                    deadline_text TEXT NOT NULL, \
+                    expires_utc TIMESTAMPTZ NOT NULL\
+                )"
+            }
         }
         DatabaseBackend::Mssql => {
-            "CREATE TABLE r2_parity_items (\
-                id VARCHAR(64) PRIMARY KEY, \
-                code NVARCHAR(255) NULL, \
-                deadline_text NVARCHAR(64) NOT NULL, \
-                expires_utc DATETIME2(6) NOT NULL\
-            )"
+            if cfg!(feature = "time") {
+                "CREATE TABLE r2_parity_items (\
+                    id VARCHAR(64) PRIMARY KEY, \
+                    code NVARCHAR(255) NULL, \
+                    deadline_text NVARCHAR(64) NOT NULL, \
+                    expires_utc DATETIME2(6) NOT NULL, \
+                    expires_offset DATETIMEOFFSET(6) NOT NULL\
+                )"
+            } else {
+                "CREATE TABLE r2_parity_items (\
+                    id VARCHAR(64) PRIMARY KEY, \
+                    code NVARCHAR(255) NULL, \
+                    deadline_text NVARCHAR(64) NOT NULL, \
+                    expires_utc DATETIME2(6) NOT NULL\
+                )"
+            }
         }
         _ => {
-            "CREATE TABLE r2_parity_items (\
-                id TEXT PRIMARY KEY, \
-                code TEXT NULL, \
-                deadline_text TEXT NOT NULL\
-            )"
+            if cfg!(feature = "time") {
+                "CREATE TABLE r2_parity_items (\
+                    id TEXT PRIMARY KEY, \
+                    code TEXT NULL, \
+                    deadline_text TEXT NOT NULL, \
+                    expires_offset TEXT NOT NULL\
+                )"
+            } else {
+                "CREATE TABLE r2_parity_items (\
+                    id TEXT PRIMARY KEY, \
+                    code TEXT NULL, \
+                    deadline_text TEXT NOT NULL\
+                )"
+            }
         }
     };
     <DefaultBackend as WriteBackend>::execute_with_binds(db.pool(), ddl, &[]).await?;
@@ -2054,40 +2152,92 @@ async fn derived_scalar_string_and_datetext_parity() -> Result<(), Box<dyn std::
         #[cfg(feature = "sqlite")]
         {
             let _ = utc_str;
-            <DefaultBackend as WriteBackend>::execute_with_binds(
-                db.pool(),
-                "INSERT INTO r2_parity_items (id, code, deadline_text) VALUES (?, ?, ?)",
-                &[
-                    SqlValue::String(id.to_owned()),
-                    code_val,
-                    SqlValue::String(deadline_text.to_owned()),
-                ],
-            )
-            .await?;
+            #[cfg(feature = "time")]
+            {
+                let odt = time::OffsetDateTime::parse(
+                    utc_str,
+                    &time::format_description::well_known::Rfc3339,
+                )?;
+                <DefaultBackend as WriteBackend>::execute_with_binds(
+                    db.pool(),
+                    "INSERT INTO r2_parity_items (id, code, deadline_text, expires_offset) VALUES (?, ?, ?, ?)",
+                    &[
+                        SqlValue::String(id.to_owned()),
+                        code_val,
+                        SqlValue::String(deadline_text.to_owned()),
+                        SqlValue::from(odt),
+                    ],
+                )
+                .await?;
+            }
+            #[cfg(not(feature = "time"))]
+            {
+                <DefaultBackend as WriteBackend>::execute_with_binds(
+                    db.pool(),
+                    "INSERT INTO r2_parity_items (id, code, deadline_text) VALUES (?, ?, ?)",
+                    &[
+                        SqlValue::String(id.to_owned()),
+                        code_val,
+                        SqlValue::String(deadline_text.to_owned()),
+                    ],
+                )
+                .await?;
+            }
         }
         #[cfg(any(feature = "postgres", feature = "mssql"))]
         {
             let dt: DateTime<Utc> = DateTime::parse_from_rfc3339(utc_str)?.to_utc();
-            let insert_sql = match DefaultBackend::DIALECT {
-                DatabaseBackend::Postgres => {
-                    "INSERT INTO r2_parity_items (id, code, deadline_text, expires_utc) VALUES ($1, $2, $3, ($4)::timestamptz)"
-                }
-                DatabaseBackend::Mssql => {
-                    "INSERT INTO r2_parity_items (id, code, deadline_text, expires_utc) VALUES (@P1, @P2, @P3, @P4)"
-                }
-                _ => unreachable!(),
-            };
-            <DefaultBackend as WriteBackend>::execute_with_binds(
-                db.pool(),
-                insert_sql,
-                &[
-                    SqlValue::String(id.to_owned()),
-                    code_val,
-                    SqlValue::String(deadline_text.to_owned()),
-                    SqlValue::from(dt),
-                ],
-            )
-            .await?;
+            #[cfg(feature = "time")]
+            {
+                let odt = time::OffsetDateTime::parse(
+                    utc_str,
+                    &time::format_description::well_known::Rfc3339,
+                )?;
+                let insert_sql = match DefaultBackend::DIALECT {
+                    DatabaseBackend::Postgres => {
+                        "INSERT INTO r2_parity_items (id, code, deadline_text, expires_utc, expires_offset) VALUES ($1, $2, $3, ($4)::timestamptz, $5)"
+                    }
+                    DatabaseBackend::Mssql => {
+                        "INSERT INTO r2_parity_items (id, code, deadline_text, expires_utc, expires_offset) VALUES (@P1, @P2, @P3, @P4, @P5)"
+                    }
+                    _ => unreachable!(),
+                };
+                <DefaultBackend as WriteBackend>::execute_with_binds(
+                    db.pool(),
+                    insert_sql,
+                    &[
+                        SqlValue::String(id.to_owned()),
+                        code_val,
+                        SqlValue::String(deadline_text.to_owned()),
+                        SqlValue::from(dt),
+                        SqlValue::from(odt),
+                    ],
+                )
+                .await?;
+            }
+            #[cfg(not(feature = "time"))]
+            {
+                let insert_sql = match DefaultBackend::DIALECT {
+                    DatabaseBackend::Postgres => {
+                        "INSERT INTO r2_parity_items (id, code, deadline_text, expires_utc) VALUES ($1, $2, $3, ($4)::timestamptz)"
+                    }
+                    DatabaseBackend::Mssql => {
+                        "INSERT INTO r2_parity_items (id, code, deadline_text, expires_utc) VALUES (@P1, @P2, @P3, @P4)"
+                    }
+                    _ => unreachable!(),
+                };
+                <DefaultBackend as WriteBackend>::execute_with_binds(
+                    db.pool(),
+                    insert_sql,
+                    &[
+                        SqlValue::String(id.to_owned()),
+                        code_val,
+                        SqlValue::String(deadline_text.to_owned()),
+                        SqlValue::from(dt),
+                    ],
+                )
+                .await?;
+            }
         }
     }
 
@@ -2229,6 +2379,10 @@ async fn derived_scalar_string_and_datetext_parity() -> Result<(), Box<dyn std::
     temporal_checks.push(("chronoState", |r: &R2ParityItem, c: PolicyClock| {
         r.eval_chrono_state(c)
     }));
+    #[cfg(feature = "time")]
+    temporal_checks.push(("offsetState", |r: &R2ParityItem, c: PolicyClock| {
+        r.eval_offset_state(c)
+    }));
     for (field, eval_fn) in temporal_checks {
         for state in ["due", "future"] {
             let mut expected: Vec<String> = all_rows
@@ -2304,6 +2458,609 @@ async fn derived_scalar_string_and_datetext_parity() -> Result<(), Box<dyn std::
         visited, expected_ids,
         "keyset traversal over string-derived scalar must match Rust order with zero skips or duplicates"
     );
+
+    owner.cleanup()?;
+    Ok(())
+}
+
+/// Round-3 Finding 1: DateText, DateTime<Utc>, and OffsetDateTime parity across
+/// date-only, every offset spelling (+HH, +HHMM, +HH:MM, +HH:MM:00, UTC),
+/// offset-less (evaluated as UTC even under a non-UTC PostgreSQL session
+/// TimeZone), sub-millisecond clock vs fractional microseconds, and unparseable
+/// stored text (yielding SQL NULL / Rust UNKNOWN -> ELSE, never a cast error).
+#[tokio::test]
+#[cfg_attr(feature = "postgres", ignore = "starts disposable PostgreSQL")]
+#[cfg_attr(feature = "mssql", ignore = "starts disposable SQL Server")]
+async fn derived_scalar_temporal_parity_shapes_subms_non_utc_and_unparseable()
+-> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(any(feature = "postgres", feature = "mssql"))]
+    use graphql_orm::chrono::{DateTime, Utc};
+    use round2_schema::*;
+
+    #[cfg(feature = "sqlite")]
+    let (db, mut owner) = setup_r2_db("derived-scalar-r3-temporal").await?;
+    #[cfg(feature = "mssql")]
+    let (db, mut owner) = setup_r2_db("derived-scalar-r3-temporal").await?;
+    #[cfg(feature = "postgres")]
+    let (db, mut owner) = {
+        use graphql_orm::sqlx::Executor as _;
+        let owner = FixtureOwner::start("derived-scalar-r3-temporal")?;
+        let pool = graphql_orm::sqlx::postgres::PgPoolOptions::new()
+            .max_connections(4)
+            .after_connect(|conn, _meta| {
+                Box::pin(async move {
+                    conn.execute("SET TIME ZONE 'America/New_York'").await?;
+                    Ok(())
+                })
+            })
+            .connect(&owner.url)
+            .await?;
+        let tz: String = graphql_orm::sqlx::query_scalar("SHOW TIME ZONE")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(
+            tz, "America/New_York",
+            "PostgreSQL test session must run under a non-UTC TimeZone"
+        );
+        (Database::new(pool), owner)
+    };
+
+    let ddl = match DefaultBackend::DIALECT {
+        DatabaseBackend::Postgres => {
+            if cfg!(feature = "time") {
+                "CREATE TABLE r2_parity_items (\
+                    id VARCHAR(64) PRIMARY KEY, \
+                    code TEXT NULL, \
+                    deadline_text TEXT NOT NULL, \
+                    expires_utc TIMESTAMPTZ NOT NULL, \
+                    expires_offset TIMESTAMPTZ NOT NULL\
+                )"
+            } else {
+                "CREATE TABLE r2_parity_items (\
+                    id VARCHAR(64) PRIMARY KEY, \
+                    code TEXT NULL, \
+                    deadline_text TEXT NOT NULL, \
+                    expires_utc TIMESTAMPTZ NOT NULL\
+                )"
+            }
+        }
+        DatabaseBackend::Mssql => {
+            if cfg!(feature = "time") {
+                "CREATE TABLE r2_parity_items (\
+                    id VARCHAR(64) PRIMARY KEY, \
+                    code NVARCHAR(255) NULL, \
+                    deadline_text NVARCHAR(128) NOT NULL, \
+                    expires_utc DATETIME2(6) NOT NULL, \
+                    expires_offset DATETIMEOFFSET(6) NOT NULL\
+                )"
+            } else {
+                "CREATE TABLE r2_parity_items (\
+                    id VARCHAR(64) PRIMARY KEY, \
+                    code NVARCHAR(255) NULL, \
+                    deadline_text NVARCHAR(128) NOT NULL, \
+                    expires_utc DATETIME2(6) NOT NULL\
+                )"
+            }
+        }
+        _ => {
+            if cfg!(feature = "time") {
+                "CREATE TABLE r2_parity_items (\
+                    id TEXT PRIMARY KEY, \
+                    code TEXT NULL, \
+                    deadline_text TEXT NOT NULL, \
+                    expires_offset TEXT NOT NULL\
+                )"
+            } else {
+                "CREATE TABLE r2_parity_items (\
+                    id TEXT PRIMARY KEY, \
+                    code TEXT NULL, \
+                    deadline_text TEXT NOT NULL\
+                )"
+            }
+        }
+    };
+    <DefaultBackend as WriteBackend>::execute_with_binds(db.pool(), ddl, &[]).await?;
+
+    // Sub-millisecond clock: 2023-11-14T22:15:00.000400Z (T1 + 400us)
+    let t1: i64 = 1_700_000_100;
+    let clock = PolicyClock::from_unix_micros(t1 * 1_000_000 + 400)?;
+
+    // (id, deadline_text, expires_utc_rfc3339, expected_deadline_state, expected_chrono_state)
+    let seed: &[(&str, &str, &str, &str, &str)] = &[
+        (
+            "01-date-only",
+            "2023-11-14",
+            "2023-11-14T22:15:00.000350Z",
+            "due",
+            "due",
+        ),
+        (
+            "02-offset-hh-zero",
+            "2023-11-14 22:15:00+00",
+            "2023-11-14T22:15:00.000400Z",
+            "due",
+            "due",
+        ),
+        (
+            "03-offset-hh-pos",
+            "2023-11-14T23:15:00+01",
+            "2023-11-14T22:15:00.000450Z",
+            "due",
+            "future",
+        ),
+        (
+            "04-offset-hhmm-eq",
+            "2023-11-14T23:15:00.000400+0100",
+            "2023-11-14T22:15:00.000500Z",
+            "due",
+            "future",
+        ),
+        (
+            "05-offset-hhmm-after",
+            "2023-11-14T16:45:00.000450-0530",
+            "2023-11-15T00:15:00.000450+02:00",
+            "future",
+            "future",
+        ),
+        (
+            "06-offset-colon-before",
+            "2023-11-14T23:15:00.000399+01:00",
+            "2023-11-15T00:15:00.000400+02:00",
+            "due",
+            "due",
+        ),
+        (
+            "07-offset-hms-after",
+            "2023-11-14 22:15:00.000450 +00:00:00",
+            "2023-11-14T22:15:00.000450Z",
+            "future",
+            "future",
+        ),
+        // Offset-less must be interpreted as UTC regardless of PostgreSQL session TimeZone (America/New_York = UTC-5)
+        (
+            "08-no-offset-due",
+            "2023-11-14T22:15:00",
+            "2023-11-14T22:15:00.000399Z",
+            "due",
+            "due",
+        ),
+        (
+            "09-no-offset-future",
+            "2023-11-14 22:15:00.000450",
+            "2023-11-14T22:15:00.000401Z",
+            "future",
+            "future",
+        ),
+        (
+            "10-utc-suffix",
+            "2023-11-14 22:15:00.000400 UTC",
+            "2023-11-14T22:15:00.000400Z",
+            "due",
+            "due",
+        ),
+        // Sub-millisecond SQLite boundary cases (+450us, +500us, +400999ns truncated to +400us)
+        (
+            "11-subms-450us",
+            "2023-11-14T22:15:00.000450Z",
+            "2023-11-14T22:15:00.000450Z",
+            "future",
+            "future",
+        ),
+        (
+            "12-subms-500us",
+            "2023-11-14T22:15:00.000500Z",
+            "2023-11-14T22:15:00.000500Z",
+            "future",
+            "future",
+        ),
+        (
+            "13-subus-trunc",
+            "2023-11-14T22:15:00.000400999Z",
+            "2023-11-14T22:15:00.000400Z",
+            "due",
+            "due",
+        ),
+        // Unparseable stored text: SQL yields NULL, Rust yields UNKNOWN -> ELSE ('future'), never a query error
+        (
+            "14-bad-text",
+            "not-a-date",
+            "2023-11-14T22:15:00.000400Z",
+            "future",
+            "due",
+        ),
+        (
+            "15-bad-cal",
+            "2023-02-30",
+            "2023-11-14T22:15:00.000400Z",
+            "future",
+            "due",
+        ),
+        (
+            "16-empty",
+            "",
+            "2023-11-14T22:15:00.000400Z",
+            "future",
+            "due",
+        ),
+    ];
+
+    for &(id, deadline_text, utc_str, _, _) in seed {
+        #[cfg(feature = "sqlite")]
+        {
+            let _ = utc_str;
+            #[cfg(feature = "time")]
+            {
+                let odt = time::OffsetDateTime::parse(
+                    utc_str,
+                    &time::format_description::well_known::Rfc3339,
+                )?;
+                <DefaultBackend as WriteBackend>::execute_with_binds(
+                    db.pool(),
+                    "INSERT INTO r2_parity_items (id, code, deadline_text, expires_offset) VALUES (?, ?, ?, ?)",
+                    &[
+                        SqlValue::String(id.to_owned()),
+                        SqlValue::StringNull,
+                        SqlValue::String(deadline_text.to_owned()),
+                        SqlValue::from(odt),
+                    ],
+                )
+                .await?;
+            }
+            #[cfg(not(feature = "time"))]
+            {
+                <DefaultBackend as WriteBackend>::execute_with_binds(
+                    db.pool(),
+                    "INSERT INTO r2_parity_items (id, code, deadline_text) VALUES (?, ?, ?)",
+                    &[
+                        SqlValue::String(id.to_owned()),
+                        SqlValue::StringNull,
+                        SqlValue::String(deadline_text.to_owned()),
+                    ],
+                )
+                .await?;
+            }
+        }
+        #[cfg(any(feature = "postgres", feature = "mssql"))]
+        {
+            let dt: DateTime<Utc> = DateTime::parse_from_rfc3339(utc_str)?.to_utc();
+            #[cfg(feature = "time")]
+            {
+                let odt = time::OffsetDateTime::parse(
+                    utc_str,
+                    &time::format_description::well_known::Rfc3339,
+                )?;
+                let insert_sql = match DefaultBackend::DIALECT {
+                    DatabaseBackend::Postgres => {
+                        "INSERT INTO r2_parity_items (id, code, deadline_text, expires_utc, expires_offset) VALUES ($1, $2, $3, ($4)::timestamptz, $5)"
+                    }
+                    DatabaseBackend::Mssql => {
+                        "INSERT INTO r2_parity_items (id, code, deadline_text, expires_utc, expires_offset) VALUES (@P1, @P2, @P3, @P4, @P5)"
+                    }
+                    _ => unreachable!(),
+                };
+                <DefaultBackend as WriteBackend>::execute_with_binds(
+                    db.pool(),
+                    insert_sql,
+                    &[
+                        SqlValue::String(id.to_owned()),
+                        SqlValue::StringNull,
+                        SqlValue::String(deadline_text.to_owned()),
+                        SqlValue::from(dt),
+                        SqlValue::from(odt),
+                    ],
+                )
+                .await?;
+            }
+            #[cfg(not(feature = "time"))]
+            {
+                let insert_sql = match DefaultBackend::DIALECT {
+                    DatabaseBackend::Postgres => {
+                        "INSERT INTO r2_parity_items (id, code, deadline_text, expires_utc) VALUES ($1, $2, $3, ($4)::timestamptz)"
+                    }
+                    DatabaseBackend::Mssql => {
+                        "INSERT INTO r2_parity_items (id, code, deadline_text, expires_utc) VALUES (@P1, @P2, @P3, @P4)"
+                    }
+                    _ => unreachable!(),
+                };
+                <DefaultBackend as WriteBackend>::execute_with_binds(
+                    db.pool(),
+                    insert_sql,
+                    &[
+                        SqlValue::String(id.to_owned()),
+                        SqlValue::StringNull,
+                        SqlValue::String(deadline_text.to_owned()),
+                        SqlValue::from(dt),
+                    ],
+                )
+                .await?;
+            }
+        }
+    }
+
+    let all_rows = EntityQuery::<R2ParityItem, DefaultBackend>::new()
+        .default_order()
+        .fetch_all(&db)
+        .await?;
+    assert_eq!(all_rows.len(), seed.len());
+
+    // Verify expected Rust evaluator classification on every single seeded row.
+    for &(id, _, _, exp_deadline, exp_chrono) in seed {
+        let _ = exp_chrono;
+        let row = all_rows.iter().find(|r| r.id == id).unwrap();
+        assert_eq!(
+            row.eval_deadline_state(clock),
+            exp_deadline,
+            "Rust eval_deadline_state mismatch for {id}"
+        );
+        #[cfg(any(feature = "postgres", feature = "mssql"))]
+        assert_eq!(
+            row.eval_chrono_state(clock),
+            exp_chrono,
+            "Rust eval_chrono_state mismatch for {id}"
+        );
+        #[cfg(feature = "time")]
+        assert_eq!(
+            row.eval_offset_state(clock),
+            exp_chrono,
+            "Rust eval_offset_state mismatch for {id}"
+        );
+    }
+    // Date-only literal comparison (`deadline_text <= '2023-11-14'`): only 01-date-only matches.
+    assert_eq!(
+        all_rows
+            .iter()
+            .find(|r| r.id == "01-date-only")
+            .unwrap()
+            .eval_deadline_literal_state(),
+        "on_or_before"
+    );
+    assert_eq!(
+        all_rows
+            .iter()
+            .find(|r| r.id == "14-bad-text")
+            .unwrap()
+            .eval_deadline_literal_state(),
+        "after"
+    );
+
+    let schema = schema_builder(db).finish();
+
+    type ParityEval = fn(&R2ParityItem, PolicyClock) -> String;
+    #[allow(unused_mut)]
+    let mut fields: Vec<(&str, &[&str], ParityEval)> = vec![
+        ("deadlineState", &["due", "future"], |r, c| {
+            r.eval_deadline_state(c)
+        }),
+        (
+            "deadlineLiteralState",
+            &["on_or_before", "after"],
+            |r, _| r.eval_deadline_literal_state(),
+        ),
+    ];
+    #[cfg(any(feature = "postgres", feature = "mssql"))]
+    fields.push(("chronoState", &["due", "future"], |r, c| {
+        r.eval_chrono_state(c)
+    }));
+    #[cfg(feature = "time")]
+    fields.push(("offsetState", &["due", "future"], |r, c| {
+        r.eval_offset_state(c)
+    }));
+
+    for (field, buckets, eval_fn) in fields {
+        let mut total_seen = 0usize;
+        for &bucket in buckets {
+            let mut expected: Vec<String> = all_rows
+                .iter()
+                .filter(|r| eval_fn(r, clock) == bucket)
+                .map(|r| r.id.clone())
+                .collect();
+            expected.sort();
+
+            let resp = schema
+                .execute(
+                    Request::new(format!(
+                        r#"{{ r2ParityItems(where: {{ {field}: {{ eq: "{bucket}" }} }}, orderBy: [{{ id: ASC }}]) {{ edges {{ node {{ id {field} }} }} }} }}"#
+                    ))
+                    .data(clock),
+                )
+                .await;
+            assert!(
+                resp.errors.is_empty(),
+                "query failed for {field}={bucket}: {:?}",
+                resp.errors
+            );
+            let actual: Vec<String> = resp.data.into_json()?["r2ParityItems"]["edges"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| {
+                    assert_eq!(
+                        e["node"][field].as_str(),
+                        Some(bucket),
+                        "displayed {field} disagreed with SQL filter bucket {bucket} for row {}",
+                        e["node"]["id"]
+                    );
+                    e["node"]["id"].as_str().unwrap().to_owned()
+                })
+                .collect();
+            total_seen += actual.len();
+            assert_eq!(
+                actual, expected,
+                "SQL filter set disagreed with Rust evaluator for {field}={bucket}"
+            );
+        }
+        assert_eq!(
+            total_seen,
+            seed.len(),
+            "{field} buckets must form an exact partition of all seeded rows"
+        );
+    }
+
+    owner.cleanup()?;
+    Ok(())
+}
+
+/// Round-3 Finding 2: SQL Server's 2,000-parameter cap applies ONLY to queries
+/// carrying derived-scalar terms (leaving existing non-derived queries with
+/// >2,000 binds unchanged, R8) AND is enforced on aggregate queries carrying
+/// derived-scalar filters (returning INVALID_INPUT instead of a driver
+/// INTERNAL_ERROR, R7 / R7b).
+#[tokio::test]
+#[cfg_attr(feature = "postgres", ignore = "starts disposable PostgreSQL")]
+#[cfg_attr(feature = "mssql", ignore = "starts disposable SQL Server")]
+async fn derived_scalar_mssql_bind_cap_scoping_and_aggregate()
+-> Result<(), Box<dyn std::error::Error>> {
+    use round2_schema::*;
+
+    let (mut db, mut owner) = setup_r2_db("derived-scalar-r3-bindcap").await?;
+    for stmt in [
+        "CREATE TABLE r2_projects (id VARCHAR(64) PRIMARY KEY, name VARCHAR(64) NOT NULL)",
+        "CREATE TABLE r2_windows (id VARCHAR(64) PRIMARY KEY, project_id VARCHAR(64) NOT NULL, expires_at BIGINT NOT NULL, cancelled_at BIGINT NULL)",
+        "INSERT INTO r2_projects (id, name) VALUES ('p1', 'Alpha')",
+        "INSERT INTO r2_windows (id, project_id, expires_at, cancelled_at) VALUES ('w1', 'p1', 2000, NULL)",
+    ] {
+        <DefaultBackend as WriteBackend>::execute_with_binds(db.pool(), stmt, &[]).await?;
+    }
+    db.set_field_policy(R2Authority::default());
+
+    let clock = PolicyClock::from_unix_seconds(1_500)?;
+    let schema = schema_builder(db).finish();
+    let list_1000 = (0..1000)
+        .map(|i| format!("\"v{i}\""))
+        .collect::<Vec<_>>()
+        .join(",");
+
+    // R8: Non-derived root list query with 2,001 binds must succeed unchanged on all backends
+    // (including SQL Server, where 2,001 is below SQL Server's 2,100 RPC limit).
+    let r8_query = format!(
+        r#"{{ r2Windows(where: {{ id: {{ inList: [{list_1000}] }}, projectId: {{ inList: [{list_1000}] }}, expiresAt: {{ gt: 0 }} }}) {{ edges {{ node {{ id }} }} }} }}"#
+    );
+    let r8 = schema.execute(Request::new(r8_query)).await;
+    assert!(
+        r8.errors.is_empty(),
+        "R8 non-derived query with 2,001 binds must remain unaffected: {:?}",
+        r8.errors
+    );
+
+    // R7: Derived filters exceeding 2,000 binds on root list, relation, and aggregate paths ->
+    // INVALID_INPUT on SQL Server, success on SQLite/PostgreSQL.
+    let derived_w = format!(
+        "liveness: {{ inList: [{list_1000}] }}, state: {{ inList: [{}] }}",
+        vec!["OPEN"; 1000].join(",")
+    );
+    for q in [
+        format!(r#"{{ r2Windows(where: {{ {derived_w} }}) {{ edges {{ node {{ id }} }} }} }}"#),
+        format!(
+            r#"{{ r2Projects {{ edges {{ node {{ windows(where: {{ {derived_w} }}) {{ edges {{ node {{ id }} }} }} }} }} }} }}"#
+        ),
+        format!(
+            r#"{{ r2WindowsAggregate(where: {{ {derived_w} }}, groupBy: [], metrics: [{{ operator: COUNT }}], groupLimit: 1) {{ metrics {{ value }} }} }}"#
+        ),
+    ] {
+        let resp = schema.execute(Request::new(q.clone()).data(clock)).await;
+        if DefaultBackend::DIALECT == DatabaseBackend::Mssql {
+            assert_eq!(
+                error_code(&resp).as_deref(),
+                Some("INVALID_INPUT"),
+                "R7 SQL Server over-2000 derived query must return INVALID_INPUT: {:?}",
+                resp.errors
+            );
+        } else {
+            assert!(
+                resp.errors.is_empty(),
+                "R7 unexpected error: {:?}",
+                resp.errors
+            );
+        }
+    }
+
+    // R7b: Aggregate path with >2,098 total binds (regular list + two derived lists ~ 3,008 binds)
+    // must return INVALID_INPUT (not INTERNAL_ERROR) on SQL Server, and succeed on SQLite/PostgreSQL.
+    let r7b_query = format!(
+        r#"{{ r2WindowsAggregate(where: {{ id: {{ inList: [{list_1000}] }}, {derived_w} }}, groupBy: [], metrics: [{{ operator: COUNT }}], groupLimit: 1) {{ metrics {{ value }} }} }}"#
+    );
+    let r7b = schema.execute(Request::new(r7b_query).data(clock)).await;
+    if DefaultBackend::DIALECT == DatabaseBackend::Mssql {
+        assert_eq!(
+            error_code(&r7b).as_deref(),
+            Some("INVALID_INPUT"),
+            "R7b SQL Server over-2098 derived aggregate must return INVALID_INPUT, not driver INTERNAL_ERROR: {:?}",
+            r7b.errors
+        );
+    } else {
+        assert!(
+            r7b.errors.is_empty(),
+            "R7b unexpected error: {:?}",
+            r7b.errors
+        );
+    }
+
+    owner.cleanup()?;
+    Ok(())
+}
+
+/// Round-3 Finding 3: Relation-field `where` continues to refuse nested
+/// relation filters (as on main), while still binding PolicyClock for
+/// clock-dependent derived scalar filters on the relation field itself.
+#[tokio::test]
+#[cfg_attr(feature = "postgres", ignore = "starts disposable PostgreSQL")]
+#[cfg_attr(feature = "mssql", ignore = "starts disposable SQL Server")]
+async fn relation_field_where_refuses_nested_relation_filter()
+-> Result<(), Box<dyn std::error::Error>> {
+    use round2_schema::*;
+
+    let (mut db, mut owner) = setup_r2_db("derived-scalar-r3-relwhere").await?;
+    for stmt in [
+        "CREATE TABLE r2_projects (id VARCHAR(64) PRIMARY KEY, name VARCHAR(64) NOT NULL)",
+        "CREATE TABLE r2_windows (id VARCHAR(64) PRIMARY KEY, project_id VARCHAR(64) NOT NULL, expires_at BIGINT NOT NULL, cancelled_at BIGINT NULL)",
+        "CREATE TABLE r2_window_notes (id VARCHAR(64) PRIMARY KEY, window_id VARCHAR(64) NOT NULL)",
+        "INSERT INTO r2_projects (id, name) VALUES ('p1', 'Alpha')",
+        "INSERT INTO r2_windows (id, project_id, expires_at, cancelled_at) VALUES ('w1', 'p1', 2000, NULL)",
+        "INSERT INTO r2_window_notes (id, window_id) VALUES ('n1', 'w1')",
+    ] {
+        <DefaultBackend as WriteBackend>::execute_with_binds(db.pool(), stmt, &[]).await?;
+    }
+    db.set_field_policy(R2Authority::default());
+
+    let clock = PolicyClock::from_unix_seconds(1_500)?;
+    let schema = schema_builder(db).finish();
+
+    // Nested relation filter inside relation-field `where` must be refused.
+    let nested = schema
+        .execute(
+            Request::new(
+                r#"{ r2Projects { edges { node { id windows(where: { notes: [{ id: { eq: "n1" } }] }) { edges { node { id } } } } } } }"#,
+            )
+            .data(clock),
+        )
+        .await;
+    assert!(
+        !nested.errors.is_empty(),
+        "nested relation filter inside relation-field `where` must be refused"
+    );
+
+    // Derived scalar filter directly on relation-field `where` still works.
+    let direct_derived = schema
+        .execute(
+            Request::new(
+                r#"{ r2Projects { edges { node { id windows(where: { state: { eq: OPEN } }) { edges { node { id state } } } } } } }"#,
+            )
+            .data(clock),
+        )
+        .await;
+    assert!(
+        direct_derived.errors.is_empty(),
+        "direct derived scalar filter on relation-field `where` must still succeed: {:?}",
+        direct_derived.errors
+    );
+    let edges =
+        direct_derived.data.into_json()?["r2Projects"]["edges"][0]["node"]["windows"]["edges"]
+            .as_array()
+            .unwrap()
+            .clone();
+    assert_eq!(edges.len(), 1);
+    assert_eq!(edges[0]["node"]["id"], "w1");
+    assert_eq!(edges[0]["node"]["state"], "OPEN");
 
     owner.cleanup()?;
     Ok(())

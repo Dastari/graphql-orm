@@ -573,8 +573,7 @@ fn cursor_identity_excludes_private_prepared_policy_parameters() {
         (
             vec!["EXISTS (private policy)".into()],
             vec![SqlValue::String("private-policy-value".into())],
-        )
-            .into(),
+        ),
     );
     assert_eq!(filter.keyset_filter_identity().unwrap(), identity);
     assert!(!identity.contains("private-policy-value"));
@@ -588,7 +587,7 @@ fn prepared_filter() -> FilterParentWhereInput {
     };
     filter
         .__gom_related
-        .insert(f("links").into(), (vec!["1 = 1".into()], vec![]).into());
+        .insert(f("links").into(), (vec!["1 = 1".into()], vec![]));
     filter
 }
 

@@ -446,42 +446,297 @@ pub fn __gom_validate_derived_filter_bounds(
     Ok(())
 }
 
-/// Parse a `DateText` / ISO-8601 / PostgreSQL timestamp string into a UTC
-/// instant so Rust derived-scalar evaluation matches SQL timestamp comparisons.
+/// Truncate a `chrono::DateTime<chrono::Utc>` to whole microseconds so Rust
+/// derived-scalar comparisons match SQLite, PostgreSQL, SQL Server, and
+/// [`PolicyClock`] precision.
+#[doc(hidden)]
+#[inline]
+pub fn __gom_truncate_chrono_utc_micros(
+    value: chrono::DateTime<chrono::Utc>,
+) -> chrono::DateTime<chrono::Utc> {
+    use chrono::Timelike as _;
+    let nanos = (value.nanosecond() / 1_000) * 1_000;
+    value.with_nanosecond(nanos).unwrap_or(value)
+}
+
+/// Truncate a `time::OffsetDateTime` to whole microseconds so Rust
+/// derived-scalar comparisons match SQLite, PostgreSQL, SQL Server, and
+/// [`PolicyClock`] precision.
+#[cfg(feature = "time")]
+#[doc(hidden)]
+#[inline]
+pub fn __gom_truncate_offset_datetime_micros(value: time::OffsetDateTime) -> time::OffsetDateTime {
+    let nanos = value.unix_timestamp_nanos();
+    let truncated = nanos - nanos.rem_euclid(1_000);
+    time::OffsetDateTime::from_unix_timestamp_nanos(truncated).unwrap_or(value)
+}
+
+fn parse_ascii_digits_u32(bytes: &[u8]) -> Option<u32> {
+    let mut acc: u32 = 0;
+    for &b in bytes {
+        if !b.is_ascii_digit() {
+            return None;
+        }
+        acc = acc.checked_mul(10)?.checked_add(u32::from(b - b'0'))?;
+    }
+    Some(acc)
+}
+
+/// Parse a `DateText` / ISO-8601 / RFC 3339 / PostgreSQL / `time` timestamp
+/// string into a microsecond-precision UTC instant in years `0001..=9999`,
+/// matching the exact grammar normalized by derived-scalar SQL across SQLite,
+/// PostgreSQL, and SQL Server.
+///
+/// Accepted shapes (after trimming ASCII whitespace):
+/// - Date-only `YYYY-MM-DD` (interpreted as midnight UTC).
+/// - Timestamp `YYYY-MM-DD[T|t| ]HH:MM:SS[.<1..=9 digits>]` followed by:
+///   - empty (offset-less, interpreted as UTC regardless of session timezone),
+///   - `Z` / `z` or ` UTC` / ` utc`,
+///   - optional single space plus `±HH`, `±HHMM`, `±HH:MM`, or `±HH:MM:00`
+///     within `-14:00..=+14:00`.
+///
+/// Sub-microsecond fractional digits (digits 7–9) are truncated to whole
+/// microseconds. Unparseable values and out-of-range dates return `None`
+/// (evaluating as SQL `UNKNOWN`).
 #[doc(hidden)]
 pub fn __gom_parse_temporal_instant(text: &str) -> Option<chrono::DateTime<chrono::Utc>> {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
+    use chrono::Datelike as _;
+
+    let trimmed = text.trim_matches(|c: char| matches!(c, ' ' | '\t' | '\r' | '\n'));
+    if !trimmed.is_ascii() {
         return None;
     }
-    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(trimmed) {
-        return Some(dt.to_utc());
-    }
-    let normalized = trimmed
-        .strip_suffix(" UTC")
-        .map(|prefix| format!("{prefix}Z"))
-        .unwrap_or_else(|| trimmed.to_owned());
-    for fmt in [
-        "%Y-%m-%d %H:%M:%S%.f%#z",
-        "%Y-%m-%dT%H:%M:%S%.f%#z",
-        "%Y-%m-%d %H:%M:%S%#z",
-        "%Y-%m-%dT%H:%M:%S%#z",
-    ] {
-        if let Ok(dt) = chrono::DateTime::parse_from_str(&normalized, fmt) {
-            return Some(dt.to_utc());
+    let bytes = trimmed.as_bytes();
+    if bytes.len() == 10 {
+        if bytes[4] != b'-' || bytes[7] != b'-' {
+            return None;
         }
-    }
-    for fmt in [
-        "%Y-%m-%d %H:%M:%S%.f",
-        "%Y-%m-%dT%H:%M:%S%.f",
-        "%Y-%m-%d %H:%M:%S",
-        "%Y-%m-%dT%H:%M:%S",
-    ] {
-        if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(&normalized, fmt) {
-            return Some(naive.and_utc());
+        let year = parse_ascii_digits_u32(&bytes[0..4])?;
+        if !(1..=9999).contains(&year) {
+            return None;
         }
+        let month = parse_ascii_digits_u32(&bytes[5..7])?;
+        let day = parse_ascii_digits_u32(&bytes[8..10])?;
+        let date = chrono::NaiveDate::from_ymd_opt(year as i32, month, day)?;
+        return Some(date.and_hms_opt(0, 0, 0)?.and_utc());
     }
-    None
+    if bytes.len() < 19
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || !matches!(bytes[10], b'T' | b't' | b' ')
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+    {
+        return None;
+    }
+    let year = parse_ascii_digits_u32(&bytes[0..4])?;
+    if !(1..=9999).contains(&year) {
+        return None;
+    }
+    let month = parse_ascii_digits_u32(&bytes[5..7])?;
+    let day = parse_ascii_digits_u32(&bytes[8..10])?;
+    let hour = parse_ascii_digits_u32(&bytes[11..13])?;
+    let minute = parse_ascii_digits_u32(&bytes[14..16])?;
+    let second = parse_ascii_digits_u32(&bytes[17..19])?;
+    if hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+    let date = chrono::NaiveDate::from_ymd_opt(year as i32, month, day)?;
+
+    let mut rest = &trimmed[19..];
+    let micros: u32 = if let Some(after_dot) = rest.strip_prefix('.') {
+        let flen = after_dot
+            .as_bytes()
+            .iter()
+            .take_while(|b| b.is_ascii_digit())
+            .count();
+        if flen == 0 || flen > 9 {
+            return None;
+        }
+        let mut acc: u32 = 0;
+        let frac_bytes = &after_dot.as_bytes()[..flen];
+        for i in 0..6 {
+            let digit = frac_bytes.get(i).map_or(0, |b| u32::from(b - b'0'));
+            acc = acc * 10 + digit;
+        }
+        rest = &after_dot[flen..];
+        acc
+    } else {
+        0
+    };
+
+    let offset_secs: i32 =
+        if rest.is_empty() || rest.eq_ignore_ascii_case("z") || rest.eq_ignore_ascii_case(" utc") {
+            0
+        } else {
+            let tz = rest.strip_prefix(' ').unwrap_or(rest);
+            let tz_bytes = tz.as_bytes();
+            let sign: i32 = match *tz_bytes.first()? {
+                b'+' => 1,
+                b'-' => -1,
+                _ => return None,
+            };
+            let digits = &tz_bytes[1..];
+            let (oh, om) = match digits.len() {
+                2 => (parse_ascii_digits_u32(digits)?, 0),
+                4 => (
+                    parse_ascii_digits_u32(&digits[0..2])?,
+                    parse_ascii_digits_u32(&digits[2..4])?,
+                ),
+                5 if digits[2] == b':' => (
+                    parse_ascii_digits_u32(&digits[0..2])?,
+                    parse_ascii_digits_u32(&digits[3..5])?,
+                ),
+                8 if digits[2] == b':' && &digits[5..8] == b":00" => (
+                    parse_ascii_digits_u32(&digits[0..2])?,
+                    parse_ascii_digits_u32(&digits[3..5])?,
+                ),
+                _ => return None,
+            };
+            if om > 59 || oh > 14 || (oh == 14 && om != 0) {
+                return None;
+            }
+            sign * ((oh as i32) * 3600 + (om as i32) * 60)
+        };
+
+    let naive = date.and_hms_micro_opt(hour, minute, second, micros)?;
+    let utc = naive
+        .and_utc()
+        .checked_sub_signed(chrono::Duration::seconds(i64::from(offset_secs)))?;
+    if !(1..=9999).contains(&utc.year()) {
+        return None;
+    }
+    Some(utc)
+}
+
+/// Build a dialect-portable pure-scalar SQL expression that normalizes a
+/// `DateText` column (`col_sql`) into a comparable UTC instant at microsecond
+/// precision (`YYYY-MM-DDTHH:MM:SS.ffffffZ` on SQLite, `timestamptz` on
+/// PostgreSQL, `DATETIMEOFFSET(6)` on SQL Server), yielding `NULL` for
+/// unparseable text instead of raising a cast error.
+#[doc(hidden)]
+pub fn __gom_sql_temporal_text_expr(backend: DatabaseBackend, col_sql: &str) -> String {
+    match backend {
+        DatabaseBackend::Sqlite => {
+            let s = format!("trim({col_sql}, char(9, 10, 13, 32))");
+            let tz_raw =
+                format!("ltrim(substr({s}, 20 + (substr({s}, 20, 1) = '.')), '0123456789')");
+            let t = format!("ltrim({tz_raw}, ' ')");
+            let tz_norm = format!(
+                "(CASE \
+                 WHEN {tz_raw} = '' OR upper({tz_raw}) = 'Z' OR upper({tz_raw}) = ' UTC' THEN '+00:00' \
+                 WHEN {tz_raw} GLOB '  *' THEN NULL \
+                 WHEN {t} GLOB '[+-][01][0-9]:[0-5][0-9]' AND substr({t}, 2, 5) <= '14:00' THEN {t} \
+                 WHEN {t} GLOB '[+-][01][0-9][0-5][0-9]' AND substr({t}, 2, 4) <= '1400' THEN substr({t}, 1, 3) || ':' || substr({t}, 4, 2) \
+                 WHEN {t} GLOB '[+-][01][0-9]' AND substr({t}, 2, 2) <= '14' THEN {t} || ':00' \
+                 WHEN {t} GLOB '[+-][01][0-9]:[0-5][0-9]:00' AND substr({t}, 2, 5) <= '14:00' THEN substr({t}, 1, 6) \
+                 END)"
+            );
+            let flen =
+                format!("(length(substr({s}, 21)) - length(ltrim(substr({s}, 21), '0123456789')))");
+            let frac6 = format!(
+                "(CASE WHEN substr({s}, 20, 1) = '.' THEN substr(substr({s}, 21, {flen}) || '000000', 1, 6) ELSE '000000' END)"
+            );
+            let utc_sec = format!(
+                "strftime('%Y-%m-%dT%H:%M:%S', substr({s}, 1, 10) || 'T' || substr({s}, 12, 8) || {tz_norm})"
+            );
+            format!(
+                "((CASE \
+                 WHEN {s} GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]' \
+                   AND substr({s}, 1, 4) <> '0000' AND strftime('%Y-%m-%d', {s}) = {s} \
+                   THEN {s} || 'T00:00:00.000000Z' \
+                 WHEN substr({s}, 1, 19) GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9][Tt ][0-9][0-9]:[0-9][0-9]:[0-9][0-9]' \
+                   AND substr({s}, 1, 4) <> '0000' AND strftime('%Y-%m-%d', substr({s}, 1, 10)) = substr({s}, 1, 10) \
+                   AND substr({s}, 12, 2) <= '23' AND substr({s}, 15, 2) <= '59' AND substr({s}, 18, 2) <= '59' \
+                   AND substr({s}, 20, 1) NOT GLOB '[0-9]' \
+                   AND (substr({s}, 20, 1) <> '.' OR ({flen} BETWEEN 1 AND 9)) \
+                   THEN {utc_sec} || '.' || {frac6} || 'Z' \
+                 END) COLLATE BINARY)"
+            )
+        }
+        DatabaseBackend::Postgres => {
+            let s = format!(
+                "pg_catalog.btrim(({col_sql})::pg_catalog.text, pg_catalog.chr(9) || pg_catalog.chr(10) || pg_catalog.chr(13) || ' ')"
+            );
+            let valid_date = format!(
+                "(pg_catalog.substr({s}, 1, 4) <> '0000' AND (\
+                 pg_catalog.substr({s}, 6, 2) IN ('01','03','05','07','08','10','12') \
+                 OR (pg_catalog.substr({s}, 6, 2) IN ('04','06','09','11') AND pg_catalog.substr({s}, 9, 2) <= '30') \
+                 OR (pg_catalog.substr({s}, 6, 2) = '02' AND (pg_catalog.substr({s}, 9, 2) <= '28' \
+                   OR (pg_catalog.substr({s}, 9, 2) = '29' AND (\
+                     (CAST(pg_catalog.substr({s}, 1, 4) AS INTEGER) % 4 = 0 AND CAST(pg_catalog.substr({s}, 1, 4) AS INTEGER) % 100 <> 0) \
+                     OR CAST(pg_catalog.substr({s}, 1, 4) AS INTEGER) % 400 = 0))))))"
+            );
+            let trunc6 =
+                format!("pg_catalog.regexp_replace({s}, '^(.{{19}}\\.[0-9]{{6}})[0-9]+', '\\1')");
+            let offset_cleaned = format!("pg_catalog.regexp_replace({trunc6}, ' ([+-])', '\\1')");
+            format!(
+                "(CASE \
+                 WHEN {s} ~ '^[0-9]{{4}}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$' AND {valid_date} \
+                   THEN ({s} || 'T00:00:00.000000+00:00')::pg_catalog.timestamptz \
+                 WHEN {s} ~ '^[0-9]{{4}}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])[Tt ]([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{{1,9}}){{0,1}}(|[Zz]| [Uu][Tt][Cc]| {{0,1}}[+-](0[0-9]|1[0-3])(:[0-5][0-9](:00){{0,1}}|[0-5][0-9]){{0,1}}| {{0,1}}[+-]14(:00(:00){{0,1}}|00){{0,1}})$' AND {valid_date} \
+                   THEN (CASE \
+                     WHEN {s} ~ '^[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}[Tt ][0-9]{{2}}:[0-9]{{2}}:[0-9]{{2}}(\\.[0-9]{{1,9}}){{0,1}}$' \
+                       THEN ({trunc6} || '+00:00')::pg_catalog.timestamptz \
+                     ELSE ({offset_cleaned})::pg_catalog.timestamptz \
+                   END) \
+                 ELSE NULL \
+                 END)"
+            )
+        }
+        DatabaseBackend::Mssql => {
+            let s = format!(
+                "TRIM(CHAR(9) + CHAR(10) + CHAR(13) + N' ' FROM CONVERT(nvarchar(max), {col_sql}))"
+            );
+            let flen = format!("(PATINDEX(N'%[^0-9]%', SUBSTRING({s}, 21, LEN({s})) + N'!') - 1)");
+            let frac6 = format!(
+                "(CASE WHEN SUBSTRING({s}, 20, 1) = N'.' THEN \
+                 (CASE WHEN {flen} BETWEEN 1 AND 9 THEN LEFT(SUBSTRING({s}, 21, {flen}) + N'000000', 6) END) \
+                 ELSE N'000000' END)"
+            );
+            let tz = format!(
+                "SUBSTRING({s}, 20 + CASE WHEN SUBSTRING({s}, 20, 1) = N'.' THEN PATINDEX(N'%[^0-9]%', SUBSTRING({s}, 21, LEN({s})) + N'!') ELSE 0 END, LEN({s}))"
+            );
+            let tz_norm = format!(
+                "(CASE \
+                 WHEN {tz} = N'' OR UPPER({tz}) = N'Z' OR UPPER({tz}) = N' UTC' THEN N'+00:00' \
+                 WHEN {tz} COLLATE Latin1_General_100_BIN2 LIKE N'[+-][0-9][0-9]:[0-9][0-9]' THEN {tz} \
+                 WHEN {tz} COLLATE Latin1_General_100_BIN2 LIKE N' [+-][0-9][0-9]:[0-9][0-9]' THEN SUBSTRING({tz}, 2, 6) \
+                 WHEN {tz} COLLATE Latin1_General_100_BIN2 LIKE N'[+-][0-9][0-9][0-9][0-9]' THEN LEFT({tz}, 3) + N':' + RIGHT({tz}, 2) \
+                 WHEN {tz} COLLATE Latin1_General_100_BIN2 LIKE N' [+-][0-9][0-9][0-9][0-9]' THEN SUBSTRING({tz}, 2, 3) + N':' + RIGHT({tz}, 2) \
+                 WHEN {tz} COLLATE Latin1_General_100_BIN2 LIKE N'[+-][0-9][0-9]' THEN {tz} + N':00' \
+                 WHEN {tz} COLLATE Latin1_General_100_BIN2 LIKE N' [+-][0-9][0-9]' THEN SUBSTRING({tz}, 2, 3) + N':00' \
+                 WHEN {tz} COLLATE Latin1_General_100_BIN2 LIKE N'[+-][0-9][0-9]:[0-9][0-9]:00' THEN LEFT({tz}, 6) \
+                 WHEN {tz} COLLATE Latin1_General_100_BIN2 LIKE N' [+-][0-9][0-9]:[0-9][0-9]:00' THEN SUBSTRING({tz}, 2, 6) \
+                 END)"
+            );
+            format!(
+                "(CASE \
+                 WHEN LEN({s}) = 10 AND {s} COLLATE Latin1_General_100_BIN2 LIKE N'[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]' \
+                   THEN TRY_CAST({s} + N'T00:00:00.000000+00:00' AS DATETIMEOFFSET(6)) \
+                 WHEN LEN({s}) >= 19 AND LEFT({s}, 19) COLLATE Latin1_General_100_BIN2 LIKE N'[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9][Tt ][0-9][0-9]:[0-9][0-9]:[0-9][0-9]' \
+                   THEN TRY_CAST(LEFT({s}, 10) + N'T' + SUBSTRING({s}, 12, 8) + N'.' + {frac6} + {tz_norm} AS DATETIMEOFFSET(6)) \
+                 ELSE NULL \
+                 END)"
+            )
+        }
+        DatabaseBackend::Mysql => col_sql.to_owned(),
+    }
+}
+
+/// Build a dialect-portable pure-scalar SQL expression that normalizes a typed
+/// temporal column (`chrono::DateTime<Utc>` or `time::OffsetDateTime`) to
+/// microsecond precision on every backend.
+#[doc(hidden)]
+pub fn __gom_sql_temporal_typed_expr(backend: DatabaseBackend, col_sql: &str) -> String {
+    match backend {
+        DatabaseBackend::Sqlite => __gom_sql_temporal_text_expr(backend, col_sql),
+        DatabaseBackend::Postgres => format!("({col_sql})::pg_catalog.timestamptz"),
+        DatabaseBackend::Mssql => format!(
+            "DATEADD(nanosecond, -(DATEPART(nanosecond, CAST({col_sql} AS DATETIMEOFFSET(7))) % 1000), CAST({col_sql} AS DATETIMEOFFSET(7)))"
+        ),
+        DatabaseBackend::Mysql => col_sql.to_owned(),
+    }
 }
 
 fn mssql_exact_derived_operand(expr: &str) -> String {
@@ -786,13 +1041,22 @@ mod tests {
             .unwrap()
             .to_chrono_utc();
         for text in [
+            "2026-01-01",
+            "  2026-01-01  ",
             "2026-01-01T00:00:00Z",
+            "2026-01-01t00:00:00z",
             "2026-01-01T00:00:00.000000Z",
             "2026-01-01T01:00:00+01:00",
+            "2026-01-01T01:00:00+0100",
+            "2026-01-01T01:00:00+01",
             "2025-12-31T19:00:00-05:00",
+            "2025-12-31T19:00:00-0500",
+            "2025-12-31T19:00:00-05",
             "2026-01-01 00:00:00+00",
+            "2026-01-01 00:00:00 +00:00:00",
             "2026-01-01 00:00:00 UTC",
             "2026-01-01 00:00:00",
+            "2026-01-01T00:00:00",
         ] {
             assert_eq!(
                 __gom_parse_temporal_instant(text),
@@ -800,7 +1064,48 @@ mod tests {
                 "failed to normalize {text}"
             );
         }
-        assert_eq!(__gom_parse_temporal_instant(""), None);
-        assert_eq!(__gom_parse_temporal_instant("not-a-timestamp"), None);
+
+        // Sub-microsecond digits truncate rather than round.
+        let expected_us = PolicyClock::parse_rfc3339("2023-11-14T22:15:00.000450Z")
+            .unwrap()
+            .to_chrono_utc();
+        assert_eq!(
+            __gom_parse_temporal_instant("2023-11-14T22:15:00.000450999Z"),
+            Some(expected_us)
+        );
+        assert_eq!(
+            __gom_parse_temporal_instant("2023-11-14 23:15:00.0004509+0100"),
+            Some(expected_us)
+        );
+        // Valid leap day accepted; non-leap Feb 29 and Feb 30 rejected.
+        assert!(__gom_parse_temporal_instant("2024-02-29").is_some());
+        for invalid in [
+            "",
+            "not-a-timestamp",
+            "2023-02-29",
+            "2023-02-30",
+            "2023-04-31",
+            "0000-01-01",
+            "2023-11-14T25:00:00Z",
+            "2023-11-14T22:15:00+14:01",
+            "2023-11-14T22:15:00+25:00",
+            "2023-11-14T22:15:00.Z",
+            "2023-11-14T22:15:00.1234567890Z",
+            "2023-11-14T22:15:00  +00:00",
+            "0001-01-01T00:00:00+05:00",
+            "9999-12-31T23:59:59-05:00",
+        ] {
+            assert_eq!(
+                __gom_parse_temporal_instant(invalid),
+                None,
+                "expected invalid temporal text to yield None: {invalid}"
+            );
+        }
+
+        let with_nanos = chrono::DateTime::from_timestamp(1_700_000_100, 450_999).unwrap();
+        assert_eq!(
+            __gom_truncate_chrono_utc_micros(with_nanos),
+            chrono::DateTime::from_timestamp(1_700_000_100, 450_000).unwrap()
+        );
     }
 }

@@ -3706,6 +3706,29 @@ impl RelationFilterBudget {
 type ClockRelationRenderer =
     std::sync::Arc<dyn Fn(PolicyClock) -> (Vec<RowBoundSql>, Vec<SqlValue>) + Send + Sync>;
 
+/// Clock-rebindable renderer paired with a prepared relation filter entry in
+/// `__gom_related`, stored separately so `__gom_related` keeps its original
+/// `(Vec<RowBoundSql>, Vec<SqlValue>)` map type.
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct PreparedRelationClock {
+    render_at_clock: ClockRelationRenderer,
+}
+
+impl std::fmt::Debug for PreparedRelationClock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreparedRelationClock")
+            .finish_non_exhaustive()
+    }
+}
+
+impl PreparedRelationClock {
+    /// Render the prepared relation clauses and bind values at `clock`.
+    pub fn render(&self, clock: PolicyClock) -> (Vec<RowBoundSql>, Vec<SqlValue>) {
+        (self.render_at_clock)(clock)
+    }
+}
+
 /// Request-authorized nested relation predicate stored on a generated
 /// `WhereInput`. When any nested alternative references a clock-dependent
 /// derived scalar, carries a clock-rebindable renderer so cursor-pinned
@@ -3745,6 +3768,21 @@ impl PreparedRelationFilter {
             return render(clock);
         }
         self.default.clone()
+    }
+
+    /// Split into the default `(Vec<RowBoundSql>, Vec<SqlValue>)` tuple and
+    /// optional clock-rebindable renderer.
+    pub fn into_parts(
+        self,
+    ) -> (
+        (Vec<RowBoundSql>, Vec<SqlValue>),
+        Option<PreparedRelationClock>,
+    ) {
+        (
+            self.default,
+            self.render_at_clock
+                .map(|render_at_clock| PreparedRelationClock { render_at_clock }),
+        )
     }
 }
 

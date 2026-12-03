@@ -1369,6 +1369,192 @@ fn ensure_clock_compatible(kind: DerivedColumnKind, col_name: &str, span: Span) 
     }
 }
 
+fn parse_ascii_digits_u32(bytes: &[u8]) -> Option<u32> {
+    let mut acc: u32 = 0;
+    for &b in bytes {
+        if !b.is_ascii_digit() {
+            return None;
+        }
+        acc = acc.checked_mul(10)?.checked_add(u32::from(b - b'0'))?;
+    }
+    Some(acc)
+}
+
+fn is_leap_year(year: i32) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+fn days_in_month(year: i32, month: u32) -> Option<u32> {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => Some(31),
+        4 | 6 | 9 | 11 => Some(30),
+        2 => Some(if is_leap_year(year) { 29 } else { 28 }),
+        _ => None,
+    }
+}
+
+/// Howard Hinnant's Gregorian civil-date to days-since-Unix-epoch conversion.
+fn days_from_civil(year: i32, month: u32, day: u32) -> i64 {
+    let y = i64::from(year) - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400; // [0, 399]
+    let m = i64::from(month);
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + i64::from(day) - 1; // [0, 365]
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy; // [0, 146096]
+    era * 146_097 + doe - 719_468
+}
+
+/// Howard Hinnant's days-since-Unix-epoch to Gregorian civil `(year, month, day)`.
+fn civil_from_days(z: i64) -> (i32, u32, u32) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097; // [0, 146096]
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365; // [0, 399]
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
+    let mp = (5 * doy + 2) / 153; // [0, 11]
+    let d = doy - (153 * mp + 2) / 5 + 1; // [1, 31]
+    let m = mp + if mp < 10 { 3 } else { -9 }; // [1, 12]
+    let year = y + i64::from(m <= 2);
+    (year as i32, m as u32, d as u32)
+}
+
+/// Validate and canonicalize a `DateText` literal at macro-expansion time using
+/// the exact same grammar as `graphql_orm::graphql::orm::__gom_parse_temporal_instant`.
+///
+/// Returns canonical UTC `YYYY-MM-DDTHH:MM:SS.ffffffZ` (microsecond precision,
+/// truncated) or a static diagnostic explaining why the literal is invalid.
+fn parse_temporal_literal_utc(text: &str) -> Result<String, &'static str> {
+    let trimmed = text.trim_matches(|c: char| matches!(c, ' ' | '\t' | '\r' | '\n'));
+    if trimmed.is_empty() {
+        return Err("temporal literal cannot be empty");
+    }
+    if !trimmed.is_ascii() {
+        return Err("temporal literal must be ASCII ISO-8601 / RFC 3339");
+    }
+    let bytes = trimmed.as_bytes();
+    if bytes.len() == 10 {
+        if bytes[4] != b'-' || bytes[7] != b'-' {
+            return Err("expected YYYY-MM-DD date");
+        }
+        let year = parse_ascii_digits_u32(&bytes[0..4]).ok_or("invalid year in date literal")?;
+        if !(1..=9999).contains(&year) {
+            return Err("year must be in 0001..=9999");
+        }
+        let month = parse_ascii_digits_u32(&bytes[5..7]).ok_or("invalid month in date literal")?;
+        let day = parse_ascii_digits_u32(&bytes[8..10]).ok_or("invalid day in date literal")?;
+        let max_day = days_in_month(year as i32, month).ok_or("month must be in 01..=12")?;
+        if day == 0 || day > max_day {
+            return Err("calendar day is out of range for the given year and month");
+        }
+        return Ok(format!("{year:04}-{month:02}-{day:02}T00:00:00.000000Z"));
+    }
+    if bytes.len() < 19
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || !matches!(bytes[10], b'T' | b't' | b' ')
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+    {
+        return Err(
+            "expected YYYY-MM-DD or YYYY-MM-DD[T| ]HH:MM:SS[.frac][Z|UTC|±HH|±HHMM|±HH:MM]",
+        );
+    }
+    let year = parse_ascii_digits_u32(&bytes[0..4]).ok_or("invalid year")?;
+    if !(1..=9999).contains(&year) {
+        return Err("year must be in 0001..=9999");
+    }
+    let month = parse_ascii_digits_u32(&bytes[5..7]).ok_or("invalid month")?;
+    let day = parse_ascii_digits_u32(&bytes[8..10]).ok_or("invalid day")?;
+    let max_day = days_in_month(year as i32, month).ok_or("month must be in 01..=12")?;
+    if day == 0 || day > max_day {
+        return Err("calendar day is out of range for the given year and month");
+    }
+    let hour = parse_ascii_digits_u32(&bytes[11..13]).ok_or("invalid hour")?;
+    let minute = parse_ascii_digits_u32(&bytes[14..16]).ok_or("invalid minute")?;
+    let second = parse_ascii_digits_u32(&bytes[17..19]).ok_or("invalid second")?;
+    if hour > 23 || minute > 59 || second > 59 {
+        return Err("time-of-day component is out of range");
+    }
+
+    let mut rest = &trimmed[19..];
+    let micros: u32 = if let Some(after_dot) = rest.strip_prefix('.') {
+        let flen = after_dot
+            .as_bytes()
+            .iter()
+            .take_while(|b| b.is_ascii_digit())
+            .count();
+        if flen == 0 || flen > 9 {
+            return Err("fractional seconds must have 1 to 9 ASCII digits");
+        }
+        let mut acc: u32 = 0;
+        let frac_bytes = &after_dot.as_bytes()[..flen];
+        for i in 0..6 {
+            let digit = frac_bytes.get(i).map_or(0, |b| u32::from(b - b'0'));
+            acc = acc * 10 + digit;
+        }
+        rest = &after_dot[flen..];
+        acc
+    } else {
+        0
+    };
+
+    let offset_secs: i64 =
+        if rest.is_empty() || rest.eq_ignore_ascii_case("z") || rest.eq_ignore_ascii_case(" utc") {
+            0
+        } else {
+            let tz = rest.strip_prefix(' ').unwrap_or(rest);
+            let tz_bytes = tz.as_bytes();
+            let sign: i64 = match tz_bytes.first().copied() {
+                Some(b'+') => 1,
+                Some(b'-') => -1,
+                _ => return Err("unrecognized timezone offset suffix"),
+            };
+            let digits = &tz_bytes[1..];
+            let (oh, om) = match digits.len() {
+                2 => (
+                    parse_ascii_digits_u32(digits).ok_or("invalid offset hour")?,
+                    0,
+                ),
+                4 => (
+                    parse_ascii_digits_u32(&digits[0..2]).ok_or("invalid offset hour")?,
+                    parse_ascii_digits_u32(&digits[2..4]).ok_or("invalid offset minute")?,
+                ),
+                5 if digits[2] == b':' => (
+                    parse_ascii_digits_u32(&digits[0..2]).ok_or("invalid offset hour")?,
+                    parse_ascii_digits_u32(&digits[3..5]).ok_or("invalid offset minute")?,
+                ),
+                8 if digits[2] == b':' && &digits[5..8] == b":00" => (
+                    parse_ascii_digits_u32(&digits[0..2]).ok_or("invalid offset hour")?,
+                    parse_ascii_digits_u32(&digits[3..5]).ok_or("invalid offset minute")?,
+                ),
+                _ => return Err("offset must be ±HH, ±HHMM, ±HH:MM, or ±HH:MM:00"),
+            };
+            if om > 59 || oh > 14 || (oh == 14 && om != 0) {
+                return Err("timezone offset must be within -14:00..=+14:00");
+            }
+            sign * (i64::from(oh) * 3600 + i64::from(om) * 60)
+        };
+
+    let local_secs = days_from_civil(year as i32, month, day) * 86_400
+        + i64::from(hour) * 3600
+        + i64::from(minute) * 60
+        + i64::from(second);
+    let utc_secs = local_secs - offset_secs;
+    let utc_days = utc_secs.div_euclid(86_400);
+    let secs_of_day = utc_secs.rem_euclid(86_400) as u32;
+    let (uy, um, ud) = civil_from_days(utc_days);
+    if !(1..=9999).contains(&uy) {
+        return Err("UTC instant lies outside portable years 0001..=9999");
+    }
+    let uh = secs_of_day / 3600;
+    let umin = (secs_of_day % 3600) / 60;
+    let usec = secs_of_day % 60;
+    Ok(format!(
+        "{uy:04}-{um:02}-{ud:02}T{uh:02}:{umin:02}:{usec:02}.{micros:06}Z"
+    ))
+}
+
 fn ensure_literal_matches_column(
     kind: DerivedColumnKind,
     lit: &ParsedLiteral,
@@ -1388,6 +1574,16 @@ fn ensure_literal_matches_column(
         return Err(syn::Error::new(
             span,
             format!("derived_scalar literal does not match the scalar type of column `{col_name}`"),
+        ));
+    }
+    if let (DerivedColumnKind::DateText, ParsedLiteral::String(raw)) = (kind, lit)
+        && let Err(reason) = parse_temporal_literal_utc(raw)
+    {
+        return Err(syn::Error::new(
+            span,
+            format!(
+                "derived_scalar temporal literal `{raw}` for date column `{col_name}` is invalid: {reason}"
+            ),
         ));
     }
     Ok(())
@@ -1803,10 +1999,12 @@ fn emit_sql_literal(lit: &ParsedLiteral, backend: BackendKind, temporal: bool) -
         },
         ParsedLiteral::String(s) => {
             if temporal {
+                let canonical = parse_temporal_literal_utc(s)
+                    .expect("temporal literal validated during resolution");
                 quote! {
                     let __gom_ph = backend.placeholder(__gom_values.len() + 1);
                     __gom_sql.push_str(&__gom_ph);
-                    __gom_values.push(::graphql_orm::graphql::orm::SqlValue::temporal_text(::std::string::String::from(#s)));
+                    __gom_values.push(::graphql_orm::graphql::orm::SqlValue::temporal_text(::std::string::String::from(#canonical)));
                 }
             } else {
                 quote! {
@@ -1832,13 +2030,24 @@ fn emit_sql_literal(lit: &ParsedLiteral, backend: BackendKind, temporal: bool) -
     }
 }
 
-fn emit_sql_clock(kind: DerivedColumnKind, mssql_type: Option<&str>) -> TokenStream {
+fn emit_sql_clock(
+    kind: DerivedColumnKind,
+    mssql_type: Option<&str>,
+    backend: BackendKind,
+) -> TokenStream {
     let base_val = match kind {
         DerivedColumnKind::Integer => quote! { __gom_clock.to_sql_int() },
         DerivedColumnKind::DateText | DerivedColumnKind::ChronoUtc => {
             quote! { __gom_clock.to_sql_temporal_text() }
         }
-        DerivedColumnKind::TimeOffset => quote! { __gom_clock.to_sql_offset_datetime() },
+        DerivedColumnKind::TimeOffset => {
+            if backend == BackendKind::Sqlite {
+                // SQLite stores temporal columns as normalized canonical UTC text.
+                quote! { __gom_clock.to_sql_temporal_text() }
+            } else {
+                quote! { __gom_clock.to_sql_offset_datetime() }
+            }
+        }
         _ => unreachable!("clock compatibility checked during resolution"),
     };
     let typed_val = match mssql_type {
@@ -1862,7 +2071,9 @@ fn emit_sql_operand(
 ) -> TokenStream {
     match op {
         ResolvedOperand::Column(idx) => emit_sql_col(&columns[*idx]),
-        ResolvedOperand::Clock(kind, mssql_type) => emit_sql_clock(*kind, mssql_type.as_deref()),
+        ResolvedOperand::Clock(kind, mssql_type) => {
+            emit_sql_clock(*kind, mssql_type.as_deref(), backend)
+        }
         ResolvedOperand::Literal(lit) => emit_sql_literal(lit, backend, temporal),
     }
 }
@@ -1921,18 +2132,41 @@ fn emit_sql_exact_string_operand(
 }
 
 /// Wrap a temporal operand (`DateText`, `ChronoUtc`, `TimeOffset`) so SQL
-/// compares UTC instants across ISO-8601 spellings and typed columns.
+/// compares UTC instants at microsecond precision across ISO-8601 spellings and
+/// typed columns, treating offset-less text as UTC regardless of PostgreSQL
+/// session `TimeZone` and yielding `NULL` for unparseable stored text instead
+/// of raising a cast error.
 fn emit_sql_temporal_operand(
     op: &ResolvedOperand,
     columns: &[DerivedColumnInfo<'_>],
     backend: BackendKind,
 ) -> TokenStream {
+    if let ResolvedOperand::Column(idx) = op {
+        let col = &columns[*idx];
+        let col_sql = &col.db_column_sql;
+        let helper = if col.kind == DerivedColumnKind::DateText {
+            quote! { ::graphql_orm::graphql::orm::__gom_sql_temporal_text_expr }
+        } else {
+            quote! { ::graphql_orm::graphql::orm::__gom_sql_temporal_typed_expr }
+        };
+        return quote! {
+            {
+                let __gom_col = match row {
+                    ::core::option::Option::Some(__gom_row) => {
+                        backend.row_bound_filter_column(__gom_row, #col_sql)
+                    }
+                    ::core::option::Option::None => ::std::string::String::from(#col_sql),
+                };
+                __gom_sql.push_str(&#helper(backend, &__gom_col));
+            }
+        };
+    }
     let inner = emit_sql_operand(op, columns, backend, true);
     match backend {
         BackendKind::Sqlite => quote! {
-            __gom_sql.push_str("strftime('%Y-%m-%dT%H:%M:%fZ', replace(");
+            __gom_sql.push('(');
             #inner
-            __gom_sql.push_str(", ' UTC', 'Z'))");
+            __gom_sql.push_str(" COLLATE BINARY)");
         },
         BackendKind::Postgres => quote! {
             __gom_sql.push('(');
@@ -1942,7 +2176,7 @@ fn emit_sql_temporal_operand(
         BackendKind::Mssql => quote! {
             __gom_sql.push_str("CAST(");
             #inner
-            __gom_sql.push_str(" AS DATETIMEOFFSET(7))");
+            __gom_sql.push_str(" AS DATETIMEOFFSET(6))");
         },
     }
 }
@@ -2203,8 +2437,12 @@ fn emit_rust_operand_opt(
                 DerivedColumnKind::Integer => quote! { *__gom_v as i64 },
                 DerivedColumnKind::String => quote! { __gom_v.clone() },
                 DerivedColumnKind::Bool => quote! { *__gom_v },
-                DerivedColumnKind::ChronoUtc => quote! { *__gom_v },
-                DerivedColumnKind::TimeOffset => quote! { *__gom_v },
+                DerivedColumnKind::ChronoUtc => {
+                    quote! { ::graphql_orm::graphql::orm::__gom_truncate_chrono_utc_micros(*__gom_v) }
+                }
+                DerivedColumnKind::TimeOffset => {
+                    quote! { ::graphql_orm::graphql::orm::__gom_truncate_offset_datetime_micros(*__gom_v) }
+                }
                 DerivedColumnKind::DateText | DerivedColumnKind::Unsupported => unreachable!(),
             };
             if col.is_optional {
@@ -2291,6 +2529,44 @@ mod tests {
             assert!(
                 parse(bad).is_err(),
                 "expected non-portable expression to be rejected: {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn validates_and_canonicalizes_date_text_literals() {
+        assert_eq!(
+            parse_temporal_literal_utc("2023-11-14").unwrap(),
+            "2023-11-14T00:00:00.000000Z"
+        );
+        assert_eq!(
+            parse_temporal_literal_utc("2023-11-14 22:15:00+00").unwrap(),
+            "2023-11-14T22:15:00.000000Z"
+        );
+        assert_eq!(
+            parse_temporal_literal_utc("2023-11-14T23:15:00.000450999+0100").unwrap(),
+            "2023-11-14T22:15:00.000450Z"
+        );
+        assert_eq!(
+            parse_temporal_literal_utc("2023-11-14 16:45:00-05:30").unwrap(),
+            "2023-11-14T22:15:00.000000Z"
+        );
+        assert_eq!(
+            parse_temporal_literal_utc("2024-02-29").unwrap(),
+            "2024-02-29T00:00:00.000000Z"
+        );
+        for bad in [
+            "",
+            "not-a-date",
+            "2023-02-29",
+            "2023-02-30",
+            "2023-11-14T25:00:00Z",
+            "2023-11-14T22:15:00+14:01",
+            "0001-01-01T00:00:00+05:00",
+        ] {
+            assert!(
+                parse_temporal_literal_utc(bad).is_err(),
+                "expected invalid temporal literal to be rejected: {bad}"
             );
         }
     }

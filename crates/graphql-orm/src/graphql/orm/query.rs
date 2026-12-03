@@ -373,6 +373,12 @@ pub trait DatabaseFilter {
         false
     }
 
+    /// Whether active predicates in this filter reference any derived scalar.
+    #[doc(hidden)]
+    fn has_derived_filters(&self) -> bool {
+        false
+    }
+
     /// The server-supplied [`super::PolicyClock`] bound to this filter, if any.
     fn policy_clock(&self) -> Option<super::PolicyClock> {
         None
@@ -555,6 +561,12 @@ pub trait DatabaseOrderBy {
     /// Whether active ordering terms depend on a server-supplied
     /// [`super::PolicyClock`].
     fn requires_policy_clock(&self) -> bool {
+        false
+    }
+
+    /// Whether active ordering terms reference any derived scalar.
+    #[doc(hidden)]
+    fn has_derived_orders(&self) -> bool {
         false
     }
 
@@ -4506,6 +4518,22 @@ where
         }
         let rendered =
             render_grouped_aggregate_query_page(B::DIALECT, &query, Some((options.order, after)));
+        if B::DIALECT == DatabaseBackend::Mssql
+            && self
+                .filter
+                .as_ref()
+                .is_some_and(DatabaseFilter::has_derived_filters)
+            && rendered.values.len() > B::DIALECT.max_statement_binds()
+        {
+            return Err(crate::graphql::errors::sqlx_error_from_public(
+                crate::graphql::errors::OrmPublicError::new(
+                    crate::graphql::errors::OrmErrorCode::InvalidInput,
+                )
+                .with_internal(
+                    "aggregate query with derived scalar filters exceeds SQL Server bind parameter limit",
+                ),
+            ));
+        }
         let fetched = B::fetch_rows_with_auth(
             self.db.pool(),
             &rendered.sql,
@@ -4607,6 +4635,22 @@ where
             group_limit: self.group_limit,
         };
         let rendered = render_grouped_aggregate_query(B::DIALECT, &query);
+        if B::DIALECT == DatabaseBackend::Mssql
+            && self
+                .filter
+                .as_ref()
+                .is_some_and(DatabaseFilter::has_derived_filters)
+            && rendered.values.len() > B::DIALECT.max_statement_binds()
+        {
+            return Err(crate::graphql::errors::sqlx_error_from_public(
+                crate::graphql::errors::OrmPublicError::new(
+                    crate::graphql::errors::OrmErrorCode::InvalidInput,
+                )
+                .with_internal(
+                    "aggregate query with derived scalar filters exceeds SQL Server bind parameter limit",
+                ),
+            ));
+        }
         let rows = B::fetch_rows_with_auth(
             self.db.pool(),
             &rendered.sql,
@@ -5794,6 +5838,8 @@ pub struct EntityQuery<T, B: OrmBackend = DefaultBackend> {
     /// True when two conflicting `PolicyClock` values were supplied to the same
     /// query.
     clock_conflict: bool,
+    /// True when any derived-scalar filter or order term was added to this query.
+    has_derived_terms: bool,
     _marker: PhantomData<(T, B)>,
 }
 
@@ -5817,6 +5863,7 @@ impl<T, B: OrmBackend> Clone for EntityQuery<T, B> {
             missing_policy_clock: self.missing_policy_clock,
             eager_clock_bound: self.eager_clock_bound,
             clock_conflict: self.clock_conflict,
+            has_derived_terms: self.has_derived_terms,
             _marker: PhantomData,
         }
     }
@@ -5850,6 +5897,7 @@ where
             missing_policy_clock: false,
             eager_clock_bound: false,
             clock_conflict: false,
+            has_derived_terms: false,
             _marker: PhantomData,
         }
     }
@@ -5955,7 +6003,7 @@ where
                 values.extend(vals);
             }
         }
-        if B::DIALECT == DatabaseBackend::Mssql {
+        if B::DIALECT == DatabaseBackend::Mssql && self.has_derived_terms {
             let mut total_binds = values
                 .len()
                 .saturating_add(self.order_values.iter().map(Vec::len).sum::<usize>());
@@ -6043,6 +6091,7 @@ where
             self.keyset_filter_identities.push(identity);
         }
         self.carries_policy |= filter.has_request_authorized_predicates();
+        self.has_derived_terms |= filter.has_derived_filters();
         if let Some(clock) = filter.policy_clock() {
             self.record_policy_clock(clock);
         }
@@ -6084,6 +6133,7 @@ where
             self.keyset_filter_identities.push(identity);
         }
         self.carries_policy |= filter.has_request_authorized_predicates();
+        self.has_derived_terms |= filter.has_derived_filters();
         if let Some(clock) = filter.policy_clock() {
             self.record_policy_clock(clock);
         }
@@ -6127,6 +6177,7 @@ where
     {
         self.filter_is_valid &= order.validate_order().is_ok();
         self.carries_policy |= order.requires_context();
+        self.has_derived_terms |= order.has_derived_orders();
         if order.requires_policy_clock() {
             if let Some(clock) = self.policy_clock {
                 if let Some(sort) = order.to_sort_expression_at_clock(clock) {
@@ -6182,6 +6233,7 @@ where
         // A relation-count ordering carries its target's read policy and
         // binds in the term: the query is checked as a policed one.
         self.carries_policy |= order.requires_context();
+        self.has_derived_terms |= order.has_derived_orders();
         if order.requires_policy_clock() {
             let clock = super::require_policy_clock(ctx)?;
             self.record_policy_clock(clock);

@@ -413,22 +413,30 @@ pub struct DeliveryWindow {
   comments, semicolons, subqueries, table qualifiers, backend-specific
   functions (such as `NOW()` or `GETDATE()`), and unknown `:param` bindings are
   rejected at compile time.
-- **Cross-backend comparison parity.** String comparisons and string-valued
-  derived outputs use exact byte/code-point collations (`COLLATE BINARY` on
-  SQLite, `COLLATE pg_catalog."C"` on PostgreSQL, and
-  `Latin1_General_100_BIN2` with trailing-space preservation on SQL Server) to
-  match Rust `str` evaluation. Temporal comparisons (`#[date_field]` /
+- **Cross-backend comparison semantics.** String comparisons and string-valued
+  derived outputs use binary/code-point collations (`COLLATE BINARY` on SQLite,
+  `COLLATE pg_catalog."C"` on PostgreSQL, and `Latin1_General_100_BIN2` with
+  trailing-space preservation on SQL Server; note that SQL Server orders by
+  UTF-16 code units, which agrees with Rust `str` across U+0000..=U+D7FF and
+  differs only when comparing supplementary-plane characters above U+FFFF
+  against U+E000..=U+FFFF). Temporal comparisons (`#[date_field]` /
   `#[filterable(type = "date")] String`, `chrono::DateTime<Utc>`, and
-  `time::OffsetDateTime`) compare UTC instants on both sides
-  (`strftime('%Y-%m-%dT%H:%M:%fZ', ...)` at millisecond resolution on SQLite,
-  `::pg_catalog.timestamptz` on PostgreSQL, `CAST(... AS DATETIMEOFFSET(7))` on
-  SQL Server, and parsed UTC instants in Rust).
+  `time::OffsetDateTime`) normalize accepted ISO-8601/RFC 3339 shapes —
+  date-only `YYYY-MM-DD` (midnight UTC), offset-less timestamps (interpreted as
+  UTC regardless of PostgreSQL session `TimeZone`), `Z`/`UTC`, and
+  `±HH`/`±HHMM`/`±HH:MM` offsets within `±14:00` — to microsecond UTC instants
+  on SQLite, PostgreSQL, SQL Server, and Rust. Sub-microsecond digits are
+  truncated, unparseable stored text evaluates to SQL `NULL` / Rust `UNKNOWN`
+  (falling through to `ELSE`) rather than failing the query with a cast error,
+  and `DateText` literals in `expression` are validated at compile time.
 - `:now` comparisons are supported against integer Unix-epoch (`i64`) columns
   and UTC/RFC 3339 temporal columns (`chrono::DateTime<Utc>`,
   `time::OffsetDateTime`, or ISO-8601 `DateText` strings).
-- Generated filters support `eq`, `ne`, `inList`, and `notIn` (with bounded
-  list size and total statement bind budgets — bounded under 2,000 parameters
-  on SQL Server, returning `INVALID_INPUT` rather than a driver error). Derived
+- Generated filters support `eq`, `ne`, `inList`, and `notIn` (up to 1,000
+  items per list operand). Queries containing derived-scalar filter or order
+  terms — including root list, keyset, relation, and aggregate queries — cap
+  total SQL Server statement parameters at 2,000 and return `INVALID_INPUT`
+  rather than a driver error; non-derived queries are unchanged. Derived
   scalars are not groupable or aggregatable and are not indexed automatically
   by owned migrations.
 

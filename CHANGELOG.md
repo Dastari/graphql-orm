@@ -23,12 +23,14 @@ for historical context.
   root and relation `where` filters (`eq`, `ne`, `inList`, `notIn`), `orderBy`,
   keyset cursors, and signed clock-pinned authorized pages
   (`fetch_authorized_page_with_clock`, `AuthorizedPageClock`, `PinnedClockNode`,
-  `gomp2`) evaluate the derived scalar with exact cross-backend string and
-  temporal parity before pagination and counts, compose with row and
-  source-column field policies, inherit source classification and export policy,
-  and refuse incompatible clock or parameter bounds. Derived scalars are
-  excluded from write inputs, bulk-write filters, `Changed` subscriptions,
-  migrations, and backup.
+  `gomp2`) evaluate the derived scalar with aligned cross-backend string
+  (binary/`"C"`/SQL Server `BIN2` with trailing-space preservation) and
+  microsecond UTC temporal comparisons (normalizing ISO-8601/RFC 3339 shapes
+  and mapping unparseable stored text to `NULL`/`UNKNOWN`) before pagination
+  and counts, compose with row and source-column field policies, inherit source
+  classification and export policy, and refuse incompatible clock or derived
+  statement parameter bounds. Derived scalars are excluded from write inputs,
+  bulk-write filters, `Changed` subscriptions, migrations, and backup.
   [Migration](MIGRATION.md#02650-server-derived-scalar-filters-and-keyset-ordering)
 
 ## Unreleased - Operation catalog 0.20.0

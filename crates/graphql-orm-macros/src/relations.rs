@@ -872,13 +872,7 @@ pub(crate) fn generate_graphql_relations(
 
                     let mut where_input = where_input;
                     if let ::core::option::Option::Some(filter) = where_input.as_mut() {
-                        filter
-                            .__gom_prepare_read(
-                                ctx,
-                                0,
-                                &mut ::graphql_orm::graphql::orm::RelationFilterBudget::new(),
-                            )
-                            .await?;
+                        filter.__gom_prepare_policy_clock(ctx)?;
                         filter
                             .validate()
                             .map_err(::graphql_orm::graphql::errors::graphql_error_from_sqlx)?;
