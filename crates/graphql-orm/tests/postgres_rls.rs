@@ -218,24 +218,30 @@ async fn concurrent_auth_contexts_do_not_cross_contaminate()
     async fn read_tenant(
         pool: &sqlx::PgPool,
         tenant_id: &'static str,
+        contexts_set: &tokio::sync::Barrier,
     ) -> Result<String, sqlx::Error> {
         let auth = auth_context(tenant_id, &["notes.read"]);
         let mut tx = pool.begin().await?;
         apply_db_auth_context_to_transaction::<PostgresBackend>(&mut tx, Some(&auth)).await?;
-        let row =
-            sqlx::query("SELECT pg_sleep(0.05), graphql_orm.current_tenant_id() AS tenant_id")
-                .fetch_one(&mut *tx)
-                .await?;
+        // Keep both transactions open until each has set its tenant.
+        contexts_set.wait().await;
+        let row = sqlx::query("SELECT graphql_orm.current_tenant_id() AS tenant_id")
+            .fetch_one(&mut *tx)
+            .await?;
         tx.commit().await?;
         row.try_get("tenant_id")
     }
 
-    let (left, right) = tokio::join!(
-        read_tenant(&pool, "tenant-a"),
-        read_tenant(&pool, "tenant-b")
-    );
-    assert_eq!(left?, "tenant-a");
-    assert_eq!(right?, "tenant-b");
+    let contexts_set = tokio::sync::Barrier::new(2);
+    let (left, right) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::try_join!(
+            read_tenant(&pool, "tenant-a", &contexts_set),
+            read_tenant(&pool, "tenant-b", &contexts_set),
+        )
+    })
+    .await??;
+    assert_eq!(left, "tenant-a");
+    assert_eq!(right, "tenant-b");
     Ok(())
 }
 

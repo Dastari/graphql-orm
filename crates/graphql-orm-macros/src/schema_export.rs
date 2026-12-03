@@ -134,6 +134,7 @@ fn witness(ty: &Type) -> syn::Result<Option<TokenStream>> {
     if let Type::ImplTrait(opaque) = ty {
         for bound in &opaque.bounds {
             if let TypeParamBound::Trait(bound) = bound {
+                // A parsed trait bound contains at least one path segment.
                 let segment = bound.path.segments.last().unwrap();
                 let associated = match segment.ident.to_string().as_str() {
                     "Stream" => "Item",
@@ -159,6 +160,7 @@ fn witness(ty: &Type) -> syn::Result<Option<TokenStream>> {
         }
     }
     if let Type::Path(path) = ty {
+        // A parsed type path contains at least one segment.
         let segment = path.path.segments.last().unwrap();
         // Error and other type arguments must remain concrete.
         if segment.ident == "Result"

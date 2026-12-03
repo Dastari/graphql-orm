@@ -244,12 +244,12 @@ pub struct AiCapabilityIndexEntry {
     pub operation_name: String,
     /// Supported operation shape.
     pub operation_shape: AiCapabilityOperationShape,
-    /// Public selectable scalar summary.
-    pub scalar_fields: Vec<AiCapabilityScalarSummary>,
-    /// Public selectable relationship summary.
-    pub relationships: Vec<AiCapabilityRelationshipSummary>,
-    /// Count, sum, and grouping features.
-    pub aggregate_features: AiCapabilityAggregateFeatures,
+    /// Public selectable scalar summaries shared with grouped operation entries.
+    pub scalar_fields: Arc<[AiCapabilityScalarSummary]>,
+    /// Public selectable relationship summaries shared with grouped operation entries.
+    pub relationships: Arc<[AiCapabilityRelationshipSummary]>,
+    /// Count, sum, and grouping features shared with grouped operation entries.
+    pub aggregate_features: Arc<AiCapabilityAggregateFeatures>,
     /// Highest model-facing result classification.
     pub result_classification: DataClassification,
     /// Bounded result description.
@@ -2220,9 +2220,9 @@ fn generated_entry(
         entity_name: entity_name.map(str::to_owned),
         operation_name: operation.field_name.clone(),
         operation_shape: shape,
-        scalar_fields,
-        relationships,
-        aggregate_features,
+        scalar_fields: scalar_fields.into(),
+        relationships: relationships.into(),
+        aggregate_features: Arc::new(aggregate_features),
         result_classification,
         result_description: generated_result_description(operation),
         result_record_cost,
@@ -2343,9 +2343,9 @@ fn entity_entry(
         entity_name: Some(entity.to_owned()),
         operation_name: entity.to_owned(),
         operation_shape: AiCapabilityOperationShape::Entity,
-        scalar_fields: first.scalar_fields.clone(),
-        relationships: first.relationships.clone(),
-        aggregate_features: first.aggregate_features.clone(),
+        scalar_fields: Arc::clone(&first.scalar_fields),
+        relationships: Arc::clone(&first.relationships),
+        aggregate_features: Arc::clone(&first.aggregate_features),
         result_classification: first.result_classification,
         result_description,
         result_record_cost,
@@ -2482,9 +2482,11 @@ fn member_entry(
         entity_name,
         operation_name: member.operation_name.clone(),
         operation_shape: member.operation_shape,
-        scalar_fields: entity.scalar_fields.clone(),
-        relationships: entity.relationships.clone(),
-        aggregate_features: entity.aggregate_features.clone(),
+        // The eager root cache keeps exact root entries for lookups and policy.
+        // Each root shares the entity summaries validated when it was grouped.
+        scalar_fields: Arc::clone(&entity.scalar_fields),
+        relationships: Arc::clone(&entity.relationships),
+        aggregate_features: Arc::clone(&entity.aggregate_features),
         result_classification: entity.result_classification,
         result_description: member.result_description.clone(),
         result_record_cost: member.result_record_cost,
@@ -2579,9 +2581,9 @@ fn static_entry(
         entity_name: None,
         operation_name,
         operation_shape: AiCapabilityOperationShape::Custom,
-        scalar_fields: Vec::new(),
-        relationships: Vec::new(),
-        aggregate_features: AiCapabilityAggregateFeatures::default(),
+        scalar_fields: Arc::default(),
+        relationships: Arc::default(),
+        aggregate_features: Arc::default(),
         result_classification: descriptor.maximum_classification,
         result_description: format!(
             "Bounded result: at most {} records and {} bytes.",
@@ -3303,7 +3305,8 @@ mod tests {
             target_entity: "Assignment".to_owned(),
             to_many: true,
             arguments: BTreeSet::new(),
-        }];
+        }]
+        .into();
         records.fingerprint = entry_fingerprint(&records);
 
         let entries =
@@ -4346,6 +4349,68 @@ mod tests {
                 .all(|candidate| candidate.entry().kind == AiCapabilityKind::GeneratedQuery)
         );
         assert_eq!(roots.entries().len(), 25);
+    }
+
+    #[test]
+    fn grouped_roots_share_metadata_and_preserve_the_wire_format() {
+        let roots = synthetic_shape_index(1);
+        let mut encoded = serde_json::to_value(roots).expect("wire index");
+        for entry in encoded["entries"]
+            .as_object_mut()
+            .expect("entries")
+            .values_mut()
+        {
+            entry["scalar_fields"] = json!([{
+                "name": "amount",
+                "description": "Recorded amount",
+                "filterable": true,
+                "sortable": true,
+                "groupable": false,
+                "aggregates": ["sum"],
+            }]);
+            entry["relationships"] = json!([{
+                "name": "items",
+                "description": "Related items",
+                "target_entity": "Item",
+                "to_many": true,
+                "arguments": ["first"],
+            }]);
+            entry["aggregate_features"] = json!({
+                "count": true,
+                "sum_fields": ["amount"],
+                "group_by_fields": [],
+            });
+        }
+        let index = group_synthetic_roots(serde_json::from_value(encoded).expect("index"));
+        let encoded = serde_json::to_vec(&index).expect("wire index");
+        let decoded: AiCapabilityIndex = serde_json::from_slice(&encoded).expect("decoded index");
+        assert_eq!(serde_json::to_vec(&decoded).expect("wire index"), encoded);
+
+        let mut wire_digest = Sha256::new();
+        wire_digest.update(&encoded);
+        let entity = decoded.entries().next().expect("entity");
+        for member in &entity.operations {
+            let root = decoded.entry(&member.capability_id).expect("grouped root");
+            wire_digest.update(serde_json::to_vec(root).expect("wire root"));
+        }
+        // Serialized index and reconstructed roots from the Vec-backed baseline.
+        assert_eq!(
+            hex::encode(wire_digest.finalize()),
+            "a2df7dd0b33e89e9eb76af90a71c0e22323d135412992802ab30243bc0aa8bd1"
+        );
+        for member in &entity.operations {
+            let root = decoded.entry(&member.capability_id).expect("grouped root");
+            let operation = decoded
+                .operation_entry(&entity.id, &member.operation_name)
+                .expect("operation lookup");
+            assert!(std::ptr::eq(root, operation));
+            assert!(Arc::ptr_eq(&root.scalar_fields, &entity.scalar_fields));
+            assert!(Arc::ptr_eq(&root.relationships, &entity.relationships));
+            assert!(Arc::ptr_eq(
+                &root.aggregate_features,
+                &entity.aggregate_features
+            ));
+        }
     }
 
     #[test]

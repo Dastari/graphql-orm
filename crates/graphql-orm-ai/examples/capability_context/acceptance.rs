@@ -36,6 +36,7 @@ mod distractor {
         Debug,
     )]
     #[graphql_entity(
+        backend = "sqlite",
         table = "archive_records",
         plural = "Zqxwides",
         default_sort = "id ASC",
@@ -50,6 +51,8 @@ mod distractor {
     }
 
     schema_roots! {
+        backend: "sqlite",
+        schema_policy: "managed",
         entities: [Zqxwide],
     }
 }
@@ -897,12 +900,14 @@ mod tests {
 
     #[tokio::test]
     async fn scoped_discovery_falls_back_at_every_budget_or_scope_boundary() -> BenchResult<()> {
+        const SMALL_DESCRIBE_BUDGET: u32 = 1024;
+
         let fixture = Fixture::compile(400).await?;
         let host = broker(Arc::new(CachedSet(Arc::clone(&fixture.indexes))), None)?;
         let reference = principal().reference();
         let run = run_binding();
         for (query, describe_bytes, output_bytes) in [
-            (scoped_query(), 1024, 8192),
+            (scoped_query(), SMALL_DESCRIBE_BUDGET, 8192),
             (scoped_query(), 512 * 1024, 1024),
             (
                 json!({"text": "list IDs for Zqxwide", "namespace": "target0000", "kind": "generated_entity", "maximumResults": 8}),
@@ -936,8 +941,21 @@ mod tests {
             assert_eq!(session.amplification().describe_calls, 0);
             let fallback = host
                 .dispatch_describe(&reference, &run, &session, &describe_args(candidate))
-                .await?;
-            assert_ne!(fallback.loaded_reference(), candidate["candidateReference"]);
+                .await;
+            if describe_bytes == SMALL_DESCRIBE_BUDGET {
+                // Discovery still returns a candidate when the session cannot
+                // fit the explicit describe response.
+                assert!(matches!(
+                    fallback,
+                    Err(AiError::InvalidInput(message))
+                        if message == "capability description exceeds its byte limit"
+                ));
+            } else {
+                assert_ne!(
+                    fallback?.loaded_reference(),
+                    candidate["candidateReference"]
+                );
+            }
         }
         let session = AiCapabilityBrokerSession::new(AiCapabilityDeliveryLimits {
             maximum_loaded_bindings: 1,
@@ -1227,6 +1245,13 @@ mod tests {
             trial.discover(scoped_query()).await?["candidates"],
             json!([])
         );
+        policy.0.store(0, Ordering::Relaxed);
+        let regranted = trial.discover(scoped_query()).await?;
+        assert_eq!(regranted["candidates"][0]["operations"], json!(metadata));
+        let inline = &regranted["candidates"][0]["inlineDescription"];
+        assert_eq!(inline["operations"].as_array().unwrap().len(), 2);
+        execute["loadedReference"] = inline["loadedReference"].clone();
+        assert!(trial.execute(&execute).await.is_ok());
         Ok(())
     }
 }

@@ -10,6 +10,9 @@ supersedes: []
 
 # graphql-orm-backup
 
+The library requires Rustdoc for its public API. Build the API reference
+with `orm-sqlite` or `orm-postgres` to include the matching ORM adapter.
+
 Version 0.32.0 groups integration tests by lane. See the
 [migration guide](MIGRATION.md#0310-to-0320-integration-test-binaries).
 

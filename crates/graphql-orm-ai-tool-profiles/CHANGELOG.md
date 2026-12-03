@@ -10,6 +10,21 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.45.0 (breaking release)
+
+- **Breaking (#1004).** Compile public Changed predicates into one closed
+  schema for descriptions and both subscription plan formats. Projection
+  requires unguarded target authorization. The compiler binds each predicate's
+  classification to the result disclosure and uses exact signed SQL Server
+  MONEY bounds. Inclusion lists use the effective target limit. Rebuild catalogues and pins.
+  [Migration](MIGRATION.md#0450-changed-predicate-projection)
+
+- **Breaking (#551).** `AiCapabilityIndexEntry` exposes shared scalar and
+  relationship slices and shared aggregate features. Entity and exact
+  grouped-root entries share these allocations. Serialization and
+  fingerprints are unchanged.
+  [Migration](MIGRATION.md#0450-shared-capability-entry-metadata)
+
 ## Unreleased - 0.44.0
 
 - Pinned discovery indexes omit relationships without a selectable leaf
@@ -67,7 +82,7 @@ supersedes: []
 
 ## Unreleased - 0.35.0 (breaking release)
 
-- Brokered Changed roots omit the opt-in scalar `where` filter from capability signatures and reject it in plans.
+- Eligible brokered Changed roots support the opt-in scalar `where` filter via the #1004 projection in this batch.
 
 - A capability index tracks whether its mutation catalogue was compiled
   against the finished SDL in this process. The fixed broker uses that check

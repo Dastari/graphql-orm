@@ -82,7 +82,7 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
     let custom_op_types: Vec<proc_macro2::TokenStream> = query_custom_ops
         .iter()
         .map(|entity| {
-            let name = syn::Ident::new(&format!("{}CustomOperations", entity), span);
+            let name = quote::format_ident!("{}CustomOperations", entity, span = span);
             quote! { #name }
         })
         .chain(
@@ -99,7 +99,7 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
     let query_types: Vec<proc_macro2::TokenStream> = entities
         .iter()
         .map(|entity| {
-            let name = syn::Ident::new(&format!("{}Queries", entity), span);
+            let name = quote::format_ident!("{}Queries", entity, span = span);
             quote! { #name }
         })
         .collect();
@@ -144,7 +144,7 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
         .iter()
         .filter(|entity| generated_mutation_is_exposed(entity))
         .map(|entity| {
-            let name = syn::Ident::new(&format!("{}Mutations", entity), span);
+            let name = quote::format_ident!("{}Mutations", entity, span = span);
             quote! { #name }
         })
         .collect();
@@ -590,7 +590,7 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
     let subscription_types: Vec<proc_macro2::TokenStream> = entities
         .iter()
         .map(|entity| {
-            let name = syn::Ident::new(&format!("{}Subscriptions", entity), span);
+            let name = quote::format_ident!("{}Subscriptions", entity, span = span);
             quote! { #name }
         })
         .collect();
@@ -689,7 +689,7 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
             pub type AppSchema = ::graphql_orm::async_graphql::Schema<QueryRoot, MutationRoot, #subscription_schema_type>;
             type __GomSchemaBuilder = ::graphql_orm::async_graphql::SchemaBuilder<QueryRoot, MutationRoot, #subscription_schema_type>;
 
-            pub const GRAPHQL_ORM_SCHEMA_POLICY: Option<::graphql_orm::graphql::orm::SchemaPolicy> = #schema_policy_const;
+            pub const GRAPHQL_ORM_SCHEMA_POLICY: ::core::option::Option<::graphql_orm::graphql::orm::SchemaPolicy> = #schema_policy_const;
 
             #page_maximum_const
 
@@ -709,8 +709,8 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
                 limits: ::graphql_orm::graphql::orm::SchemaLimits,
             ) -> __GomSchemaBuilder {
                 match try_schema_builder_with_limits(database, limits) {
-                    Ok(builder) => builder,
-                    Err(error) => panic!("{}", error),
+                    ::core::result::Result::Ok(builder) => builder,
+                    ::core::result::Result::Err(error) => panic!("{}", error),
                 }
             }
 
@@ -778,18 +778,18 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
                 #federation_enable
                 #schema_auth_data
                 #(#schema_loader_data)*
-                Ok(builder)
+                ::core::result::Result::Ok(builder)
             }
 
             pub fn graphql_orm_entity_metadata(
-            ) -> Vec<&'static ::graphql_orm::graphql::orm::EntityMetadata> {
+            ) -> ::std::vec::Vec<&'static ::graphql_orm::graphql::orm::EntityMetadata> {
                 vec![
                     #(#entity_metadata_items),*
                 ]
             }
 
             pub fn graphql_orm_backup_entities(
-            ) -> Vec<::graphql_orm::graphql::orm::EntityBackupDescriptor> {
+            ) -> ::std::vec::Vec<::graphql_orm::graphql::orm::EntityBackupDescriptor> {
                 ::graphql_orm::graphql::orm::backup_descriptors_from_entities(
                     &graphql_orm_entity_metadata(),
                 )
@@ -904,7 +904,7 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
         pub type AppSchema = ::graphql_orm::async_graphql::Schema<QueryRoot, #mutation_schema_type, #subscription_schema_type>;
         type __GomSchemaBuilder = ::graphql_orm::async_graphql::SchemaBuilder<QueryRoot, #mutation_schema_type, #subscription_schema_type>;
 
-        pub const GRAPHQL_ORM_SCHEMA_POLICY: Option<::graphql_orm::graphql::orm::SchemaPolicy> = #schema_policy_const;
+        pub const GRAPHQL_ORM_SCHEMA_POLICY: ::core::option::Option<::graphql_orm::graphql::orm::SchemaPolicy> = #schema_policy_const;
 
             #page_maximum_const
 
@@ -924,8 +924,8 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
             limits: ::graphql_orm::graphql::orm::SchemaLimits,
         ) -> __GomSchemaBuilder {
             match try_schema_builder_with_limits(database, limits) {
-                Ok(builder) => builder,
-                Err(error) => panic!("{}", error),
+                ::core::result::Result::Ok(builder) => builder,
+                ::core::result::Result::Err(error) => panic!("{}", error),
             }
         }
 
@@ -993,18 +993,18 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
             #federation_enable
             #schema_auth_data
             #(#schema_loader_data)*
-            Ok(builder)
+            ::core::result::Result::Ok(builder)
         }
 
         pub fn graphql_orm_entity_metadata(
-        ) -> Vec<&'static ::graphql_orm::graphql::orm::EntityMetadata> {
+        ) -> ::std::vec::Vec<&'static ::graphql_orm::graphql::orm::EntityMetadata> {
             vec![
                 #(#entity_metadata_items),*
             ]
         }
 
         pub fn graphql_orm_backup_entities(
-        ) -> Vec<::graphql_orm::graphql::orm::EntityBackupDescriptor> {
+        ) -> ::std::vec::Vec<::graphql_orm::graphql::orm::EntityBackupDescriptor> {
             ::graphql_orm::graphql::orm::backup_descriptors_from_entities(
                 &graphql_orm_entity_metadata(),
             )

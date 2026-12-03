@@ -10,9 +10,15 @@ supersedes: []
 
 # `graphql-orm`
 
-Version 0.261.0 binds generated SQL Server writes to declared physical
+Version 0.262.0 binds generated SQL Server writes to declared physical
 temporal columns natively by default.
 [Field migration](MIGRATION.md#declare-sql-server-temporal-storage-521).
+
+Version 0.261.0 sanitizes errors from generated resolvers when the schema
+is missing the database registration, documents the runtime database and
+backend APIs, and groups migration apply and SQL Server federation tests.
+[Migration](../../MIGRATION.md#02610-generated-code-hygiene) ·
+[Testing guide](../../docs/development/testing.md#orm-integration-test-harnesses)
 
 Version 0.260.0 groups SQLite generated root tests in the
 [`sqlite_generated_root_contracts` harness](../../docs/development/testing.md#orm-integration-test-harnesses).
@@ -144,6 +150,10 @@ Version 0.222.0 lets a generated upsert bind a private conflict key from the
 verified request, carry a typed transient input for its transform and hooks,
 and acknowledge a retry without writing.
 See [principal-bound upserts](../../docs/reference/graphql-orm/runtime-and-writes.md#principal-bound-upserts).
+
+Version 0.261.0 emits `@changedWhere` in the finished SDL for generated Changed
+roots with opted-in scalar predicates. See
+[Changed filter metadata](../../MIGRATION.md#refresh-changed-subscription-schema-pins-1004).
 
 Version 0.221.0 adds `changed_replay = true` for generated Changed streams
 with `changed_started = true`. Clients can resume from an opaque cursor
@@ -1383,6 +1393,11 @@ manifest as authorization. Install an `AuthSubject`/policy integration and
 enforce row/field/database limits appropriate to the application.
 
 ## Documentation
+
+The Rust API reference documents the database handle and builder in `db`
+and the backend contracts in `graphql::orm`. Enable the backend you use when
+building the reference locally, for example
+`cargo doc -p graphql-orm --no-default-features --features sqlite --no-deps`.
 
 - [Core reference index](../../docs/reference/graphql-orm/README.md)
 - [Macro and attribute reference](../../docs/reference/graphql-orm/macros-and-attributes.md)

@@ -25,7 +25,7 @@ fn changed_where_field(
     field: &syn::Field,
     meta: &FieldMetadata,
     graphql_name: &str,
-) -> syn::Result<(String, proc_macro2::TokenStream)> {
+) -> syn::Result<(String, String, proc_macro2::TokenStream)> {
     let inner = option_inner_type(&field.ty).unwrap_or(&field.ty);
     let kind = meta.filterable.as_deref();
     let scalar = match kind {
@@ -75,8 +75,24 @@ fn changed_where_field(
         }
         _ => quote! { operands.compile(#read) },
     };
+    let scalar = match kind {
+        Some("string") => "String".to_owned(),
+        Some("uuid") => "UUID".to_owned(),
+        Some("bool" | "boolean") => "Boolean".to_owned(),
+        Some("int64") => "Signed64".to_owned(),
+        Some("number") => type_path_last_ident(inner)
+            .expect("validated integer type")
+            .to_string(),
+        Some("decimal") => match meta.decimal {
+            _ if meta.mssql_money => "Money".to_owned(),
+            Some((precision, scale)) => format!("Decimal:{precision}:{scale}"),
+            None => unreachable!("validated decimal definition"),
+        },
+        _ => unreachable!("validated Changed filter scalar"),
+    };
     Ok((
         graphql_name.to_owned(),
+        format!("{graphql_name}:{scalar}"),
         quote! {
             ::graphql_orm::graphql::subscriptions::ChangedWhereField {
                 name: #graphql_name,
@@ -833,6 +849,7 @@ fn scope_enforcement_tokens(
             let rust_ident = argument
                 .rust_ident
                 .as_ref()
+                // The scalar constructor supplies both a Rust type and an identifier.
                 .expect("scalar template arguments have Rust identifiers");
             quote! {
                 let #value_ident = ::std::string::ToString::to_string(&#rust_ident);
@@ -892,6 +909,7 @@ fn write_scope_tokens(
             }
             FixedOperationAuthorization::AllScopeTemplates(_)
             | FixedOperationAuthorization::AnyScopeTemplates(_) => {
+                // template_alternatives returns Some for both template variants.
                 unreachable!("templates are handled above")
             }
         });
@@ -1103,6 +1121,7 @@ fn resolve_upsert_config(
         let mut resolved_fields = Vec::new();
 
         for field in fields {
+            // The caller has already restricted fields to syn::Fields::Named.
             let field_name = field.ident.clone().expect("named field");
             let meta = parse_field_metadata(field)?;
             let rust_name = field_name.to_string();
@@ -1541,6 +1560,7 @@ fn push_field_sql_value_tokens(
                 &spatial.geometry_type,
                 proc_macro2::Span::call_site(),
             )
+            // parse_field_metadata checked the geometry type when constructing the metadata.
             .expect("spatial metadata was already validated");
             let srid = spatial.srid;
             if is_option_type(field_type) {
@@ -1693,6 +1713,7 @@ fn push_field_sql_value_tokens(
     match &meta.mssql_type {
         Some(sql_type) => quote! {{
             #push
+            // Each successful generated bind above pushes exactly one value.
             let value = bind_values.pop().expect("one generated field bind");
             bind_values.push(value.with_mssql_write_type(#sql_type));
         }},
@@ -1711,6 +1732,7 @@ fn generated_resolver_schema_signature(
 ) -> syn::Result<String> {
     let mut field_signatures = Vec::new();
     for field in fields {
+        // The operations derive has already rejected non-named fields.
         let field_name = field.ident.as_ref().expect("named fields validated");
         let rust_name = field_name.to_string();
         let meta = parse_field_metadata(field)?;
@@ -2220,7 +2242,7 @@ fn generate_graphql_operations_unfiltered(
     crate::backend::validate_declared_identifier_path(
         backend,
         table_name,
-        struct_name.span(),
+        entity_meta.table_span.unwrap_or_else(|| struct_name.span()),
         "table",
     )?;
     // Generated DML names the table with the backend's rendered identifier;
@@ -2239,9 +2261,9 @@ fn generate_graphql_operations_unfiltered(
     // `async fn(&::graphql_orm::async_graphql::Context<'_>, &#pool_type, &#Entity, ChangeAction)
     //      -> ::graphql_orm::async_graphql::Result<()>`
     let notify_handler_path = if let Some(ref notify_handler) = entity_meta.notify_handler {
-        Some(syn::parse_str::<syn::Path>(notify_handler).map_err(|_| {
+        Some(notify_handler.parse::<syn::Path>().map_err(|_| {
             syn::Error::new(
-                struct_name.span(),
+                notify_handler.span(),
                 "graphql_entity notify/notify_with must be a valid Rust path string",
             )
         })?)
@@ -2496,6 +2518,7 @@ fn generate_graphql_operations_unfiltered(
     }
     let first_primary_key = primary_key_fields
         .first()
+        // The primary-key collection always emits an explicit or fallback key.
         .expect("primary key collection includes fallback id");
     let pk_field = first_primary_key.field_name.clone();
     let pk_column = first_primary_key
@@ -2549,6 +2572,7 @@ fn generate_graphql_operations_unfiltered(
         ));
     }
     let version_field = version_fields.first().map(|(field, meta)| {
+        // The operations derive reaches this loop only for syn::Fields::Named.
         let ident = field.ident.clone().expect("named entity field");
         let rust_name = ident.to_string();
         let column = meta.db_column.clone().unwrap_or(rust_name);
@@ -2876,6 +2900,7 @@ fn generate_graphql_operations_unfiltered(
             continue;
         }
 
+        // The operations derive reaches this loop only for syn::Fields::Named.
         let field_name = field.ident.clone().unwrap();
         let rust_name = field_name.to_string();
         let graphql_name =
@@ -2912,15 +2937,16 @@ fn generate_graphql_operations_unfiltered(
                 ));
             }
             source_fields.push((
+                // The lookup searches only the validated named entity fields.
                 candidate.ident.clone().expect("named field"),
                 candidate.ty.clone(),
                 metadata,
             ));
         }
-        let target_type = syn::Ident::new(
+        let target_type = crate::entity::relation_target_ident(
             meta.relation_target.as_deref().unwrap_or("Unknown"),
-            field.span(),
-        );
+            meta.relation_target_span.unwrap_or_else(|| field.span()),
+        )?;
         propagated_relations.push(PropagatedRelation {
             graphql_name,
             report_as_updated: meta.relation_propagate_as_updated,
@@ -2931,35 +2957,19 @@ fn generate_graphql_operations_unfiltered(
     }
 
     // Generate type names
-    let queries_struct = syn::Ident::new(&format!("{}Queries", struct_name), struct_name.span());
-    let mutations_struct =
-        syn::Ident::new(&format!("{}Mutations", struct_name), struct_name.span());
-    let subscriptions_struct =
-        syn::Ident::new(&format!("{}Subscriptions", struct_name), struct_name.span());
-    let where_input = syn::Ident::new(&format!("{}WhereInput", struct_name), struct_name.span());
-    let aggregate_field = syn::Ident::new(
-        &format!("{}AggregateField", struct_name),
-        struct_name.span(),
-    );
-    let aggregate_metric_input = syn::Ident::new(
-        &format!("{}AggregateMetricInput", struct_name),
-        struct_name.span(),
-    );
-    let order_by_input =
-        syn::Ident::new(&format!("{}OrderByInput", struct_name), struct_name.span());
-    let create_input = syn::Ident::new(&format!("Create{}Input", struct_name), struct_name.span());
-    let update_input = syn::Ident::new(&format!("Update{}Input", struct_name), struct_name.span());
-    let graphql_create_input = syn::Ident::new(
-        &format!("GraphQLCreate{}Input", struct_name),
-        struct_name.span(),
-    );
-    let graphql_update_input = syn::Ident::new(
-        &format!("GraphQLUpdate{}Input", struct_name),
-        struct_name.span(),
-    );
-    let result_type = syn::Ident::new(&format!("{}Result", struct_name), struct_name.span());
-    let changed_event =
-        syn::Ident::new(&format!("{}ChangedEvent", struct_name), struct_name.span());
+    let queries_struct = quote::format_ident!("{}Queries", struct_name);
+    let mutations_struct = quote::format_ident!("{}Mutations", struct_name);
+    let subscriptions_struct = quote::format_ident!("{}Subscriptions", struct_name);
+    let where_input = quote::format_ident!("{}WhereInput", struct_name);
+    let aggregate_field = quote::format_ident!("{}AggregateField", struct_name);
+    let aggregate_metric_input = quote::format_ident!("{}AggregateMetricInput", struct_name);
+    let order_by_input = quote::format_ident!("{}OrderByInput", struct_name);
+    let create_input = quote::format_ident!("Create{}Input", struct_name);
+    let update_input = quote::format_ident!("Update{}Input", struct_name);
+    let graphql_create_input = quote::format_ident!("GraphQLCreate{}Input", struct_name);
+    let graphql_update_input = quote::format_ident!("GraphQLUpdate{}Input", struct_name);
+    let result_type = quote::format_ident!("{}Result", struct_name);
+    let changed_event = quote::format_ident!("{}ChangedEvent", struct_name);
 
     // GraphQL type names remain PascalCase; public fields follow crate naming features.
     let resolver_case = selected_resolver_case();
@@ -3070,8 +3080,7 @@ fn generate_graphql_operations_unfiltered(
     let source_id_field_name = apply_graphql_case("sourceId", field_case);
     let deleted_count_field_name = apply_graphql_case("deletedCount", field_case);
     let affected_count_field_name = apply_graphql_case("affectedCount", field_case);
-    let upsert_result_type =
-        syn::Ident::new(&format!("Upsert{}Result", struct_name), struct_name.span());
+    let upsert_result_type = quote::format_ident!("Upsert{}Result", struct_name);
     let plural_span = entity_meta
         .plural_name
         .as_ref()
@@ -3099,7 +3108,7 @@ fn generate_graphql_operations_unfiltered(
     let subscription_keys_arg_description = format!(
         "Complete primary keys to observe, at most Database::subscription_key_limit (default 500); duplicates are ignored, an empty list matches nothing, and it cannot be combined with {subscription_key_arg_name}"
     );
-    let key_type = syn::Ident::new(&format!("{}Key", struct_name), struct_name.span());
+    let key_type = quote::format_ident!("{}Key", struct_name);
     let key_input_name = format!("{}KeyInput", struct_name);
     let key_type_definition = if has_composite_primary_key {
         let fields = primary_key_fields
@@ -3112,7 +3121,8 @@ fn generate_graphql_operations_unfiltered(
             })
             .collect::<Vec<_>>();
         quote! {
-            #[derive(Clone, Debug, PartialEq, ::serde::Serialize, ::serde::Deserialize, ::graphql_orm::async_graphql::SimpleObject, ::graphql_orm::async_graphql::InputObject)]
+            #[derive(Clone, Debug, PartialEq, ::graphql_orm::serde::Serialize, ::graphql_orm::serde::Deserialize, ::graphql_orm::async_graphql::SimpleObject, ::graphql_orm::async_graphql::InputObject)]
+            #[serde(crate = "::graphql_orm::serde")]
             #[graphql(input_name = #key_input_name)]
             pub struct #key_type {
                 #(#fields)*
@@ -3222,6 +3232,7 @@ fn generate_graphql_operations_unfiltered(
         "subscription" => {
             vec![ScopeTemplateArgumentSpec::complex(filter_arg_name.clone())]
         }
+        // The call sites use the known generated categories or parser-validated ones.
         _ => unreachable!("validated generated operation category"),
     };
     let scope_enforcement = |category: &str| {
@@ -3302,7 +3313,7 @@ fn generate_graphql_operations_unfiltered(
                         dialect.placeholder(index + 1),
                     )
                 })
-                .collect::<Vec<_>>()
+                .collect::<::std::vec::Vec<_>>()
                 .join(" AND ")
         }
 
@@ -3588,7 +3599,7 @@ fn generate_graphql_operations_unfiltered(
                         let dedupe_key = ::graphql_orm::serde_json::to_string(&(
                             <#target_type as ::graphql_orm::graphql::orm::Entity>::entity_name(),
                             parent_id_string, source_entity, source_id,
-                            next_provenance.iter().map(|source| source.propagation_identity()).collect::<Vec<_>>(),
+                            next_provenance.iter().map(|source| source.propagation_identity()).collect::<::std::vec::Vec<_>>(),
                         )).map_err(|error| ::graphql_orm::sqlx::Error::Protocol(error.to_string()))?;
                         if visited.insert(dedupe_key) {
                             <#target_type>::__gom_queue_propagated_changed_event(hook_ctx, #parent_action, action, parent_id,
@@ -3659,6 +3670,7 @@ fn generate_graphql_operations_unfiltered(
 
     let mut changed_where_fields = Vec::new();
     for field in fields {
+        // The operations derive reaches this loop only for syn::Fields::Named.
         let field_name = field.ident.as_ref().unwrap();
         let field_type = &field.ty;
         let meta = parse_field_metadata(field)?;
@@ -4217,6 +4229,7 @@ fn generate_graphql_operations_unfiltered(
             insert_default_exprs.push(
                 meta.default
                     .clone()
+                    // include_generated_default_in_create requires an explicit default.
                     .expect("generated create default must exist"),
             );
         }
@@ -5058,15 +5071,10 @@ fn generate_graphql_operations_unfiltered(
     let _columns_str = column_names.join(", ");
 
     // Generate additional type names
-    let edge_type = syn::Ident::new(&format!("{}Edge", struct_name), struct_name.span());
-    let connection_type =
-        syn::Ident::new(&format!("{}Connection", struct_name), struct_name.span());
-    let search_edge_type =
-        syn::Ident::new(&format!("{}SearchEdge", struct_name), struct_name.span());
-    let search_connection_type = syn::Ident::new(
-        &format!("{}SearchConnection", struct_name),
-        struct_name.span(),
-    );
+    let edge_type = quote::format_ident!("{}Edge", struct_name);
+    let connection_type = quote::format_ident!("{}Connection", struct_name);
+    let search_edge_type = quote::format_ident!("{}SearchEdge", struct_name);
+    let search_connection_type = quote::format_ident!("{}SearchConnection", struct_name);
     let edge_type_str = format!("{}Edge", struct_name);
     let connection_type_str = format!("{}Connection", struct_name);
     let search_edge_type_str = format!("{}SearchEdge", struct_name);
@@ -5086,8 +5094,7 @@ fn generate_graphql_operations_unfiltered(
     // frame cannot fill (`Action`, `ChangeKind`, `Id`, `Key`) become nullable.
     // The internal event DTO and broadcast channel are unchanged.
     let changed_started = entity_meta.changed_started;
-    let changed_frame =
-        syn::Ident::new(&format!("{}ChangedFrame", struct_name), struct_name.span());
+    let changed_frame = quote::format_ident!("{}ChangedFrame", struct_name);
     let changed_payload_type = if changed_started {
         quote! { #changed_frame }
     } else {
@@ -6367,7 +6374,7 @@ fn generate_graphql_operations_unfiltered(
                             quoted
                         }
                     })
-                    .collect::<Vec<_>>()
+                    .collect::<::std::vec::Vec<_>>()
                     .join(", ");
                 let quoted_table = dialect.render_table_identifier_path(#table_name);
                 let update = ::std::format!(
@@ -6403,7 +6410,7 @@ fn generate_graphql_operations_unfiltered(
                     <Self as DatabaseEntity>::column_names()
                         .iter()
                         .map(|column| dialect.quote_identifier_path(column))
-                        .collect::<Vec<_>>()
+                        .collect::<::std::vec::Vec<_>>()
                         .join(", "),
                 )
             }
@@ -7027,8 +7034,11 @@ fn generate_graphql_operations_unfiltered(
         };
         let key_only_deletes = entity_meta.key_only_deletes.is_some();
         let adapter = quote::format_ident!("__Gom{}ChangedSubscriptionAdapter", struct_name);
-        let (where_arg, where_adapter, open_subscription) = if changed_where_fields.is_empty() {
+        let (where_arg, where_directive, where_adapter, open_subscription) = if changed_where_fields
+            .is_empty()
+        {
             (
+                quote! {},
                 quote! {},
                 quote! {},
                 quote! {
@@ -7045,13 +7055,14 @@ fn generate_graphql_operations_unfiltered(
                 "Restrict delivery by {}. Use {} or a list with {} on each field. All predicates must match.",
                 changed_where_fields
                     .iter()
-                    .map(|(name, _)| name.as_str())
+                    .map(|(name, _, _)| name.as_str())
                     .collect::<Vec<_>>()
                     .join(", "),
                 eq_name,
                 in_name,
             );
-            let fields = changed_where_fields.iter().map(|(_, field)| field);
+            let fields = changed_where_fields.iter().map(|(_, _, field)| field);
+            let operands = changed_where_fields.iter().map(|(_, operand, _)| operand);
             let after = if changed_replay {
                 quote! { after }
             } else {
@@ -7062,6 +7073,14 @@ fn generate_graphql_operations_unfiltered(
                     #[__gom_catalogue_type(Option<::graphql_orm::graphql::subscriptions::ChangedWhereInput>)]
                     #[graphql(name = #where_name, desc = #description)]
                     where_input: ::std::option::Option<::graphql_orm::graphql::subscriptions::ChangedWhereInput>,
+                },
+                quote! {
+                    directive = ::graphql_orm::graphql::subscriptions::changed_where_directive::apply(
+                        ::std::vec![#(::std::string::String::from(#operands)),*],
+                        ::std::string::String::from(#eq_name),
+                        ::std::string::String::from(#in_name),
+                        ::graphql_orm::db::DEFAULT_SUBSCRIPTION_KEY_LIMIT as u32,
+                    ),
                 },
                 quote! {
                     const WHERE_OPERATORS: (&'static str, &'static str) = (#eq_name, #in_name);
@@ -7093,7 +7112,7 @@ fn generate_graphql_operations_unfiltered(
             impl #subscriptions_struct {
                 #[doc = #subscription_operation_description]
                 #where_replay_lint
-                #[graphql(name = #subscription_name, #subscription_requires_scopes #authenticated_directive)]
+                #[graphql(name = #subscription_name, #subscription_requires_scopes #authenticated_directive #where_directive)]
                 async fn on_changed(
                     &self,
                     ctx: &::graphql_orm::async_graphql::Context<'_>,
@@ -7241,7 +7260,8 @@ fn generate_graphql_operations_unfiltered(
             }
         };
         let changed_event_object = crate::wrapper_object::wrapper_object(quote! {
-            #[derive(Debug, Clone, ::serde::Serialize, ::serde::Deserialize)]
+            #[derive(Debug, Clone, ::graphql_orm::serde::Serialize, ::graphql_orm::serde::Deserialize)]
+            #[serde(crate = "::graphql_orm::serde")]
             #[graphql(name = #changed_event_str, rename_fields = #field_case_rule)]
             pub struct #changed_event {
                 pub action: ::graphql_orm::graphql::orm::ChangeAction,
@@ -7561,7 +7581,7 @@ fn generate_graphql_operations_unfiltered(
                             dialect.quote_identifier_path(column),
                             dialect.placeholder(start + index),
                         ))
-                        .collect::<Vec<_>>()
+                        .collect::<::std::vec::Vec<_>>()
                         .join(" AND ")
                 }
 
@@ -7609,7 +7629,7 @@ fn generate_graphql_operations_unfiltered(
                                 dialect.quote_identifier_path(column)
                             }
                         })
-                        .collect::<Vec<_>>().join(", ");
+                        .collect::<::std::vec::Vec<_>>().join(", ");
                     let sql = ::std::format!(
                         "SELECT {columns} FROM {}{} WHERE {}{}",
                         dialect.render_table_identifier_path(#table_name),
@@ -7991,7 +8011,7 @@ fn generate_graphql_operations_unfiltered(
                     }
                     let selected = u32::try_from(rows.len())
                         .map_err(|_| Self::__gom_runtime_error("bounded update selected-row count overflow"))?;
-                    let keys = rows.iter().map(Self::__gom_entity_key).collect::<Vec<_>>();
+                    let keys = rows.iter().map(Self::__gom_entity_key).collect::<::std::vec::Vec<_>>();
                     let mut affected = 0u32;
                     for key in keys {
                         if Self::__gom_update_by_key_with_mutation_context(hook_ctx, &key, input.clone()).await?.is_some() {
@@ -8045,7 +8065,7 @@ fn generate_graphql_operations_unfiltered(
                     }
                     let selected = u32::try_from(rows.len())
                         .map_err(|_| Self::__gom_runtime_error("bounded delete selected-row count overflow"))?;
-                    let keys = rows.iter().map(Self::__gom_entity_key).collect::<Vec<_>>();
+                    let keys = rows.iter().map(Self::__gom_entity_key).collect::<::std::vec::Vec<_>>();
                     let mut affected = 0u32;
                     for key in keys {
                         if Self::__gom_delete_by_key_with_mutation_context(hook_ctx, &key).await? {
@@ -8465,7 +8485,7 @@ fn generate_graphql_operations_unfiltered(
                 }
                 let selected = u32::try_from(rows.len())
                     .map_err(|_| Self::__gom_runtime_error("bounded update selected-row count overflow"))?;
-                let ids = rows.iter().map(|row| row.#pk_field.clone()).collect::<Vec<_>>();
+                let ids = rows.iter().map(|row| row.#pk_field.clone()).collect::<::std::vec::Vec<_>>();
                 let mut affected = 0u32;
                 for id in ids {
                     if Self::__gom_update_by_id_with_mutation_context(hook_ctx, &id, input.clone()).await?.is_some() {
@@ -8516,7 +8536,7 @@ fn generate_graphql_operations_unfiltered(
                 }
                 let selected = u32::try_from(rows.len())
                     .map_err(|_| Self::__gom_runtime_error("bounded delete selected-row count overflow"))?;
-                let ids = rows.iter().map(|row| row.#pk_field.clone()).collect::<Vec<_>>();
+                let ids = rows.iter().map(|row| row.#pk_field.clone()).collect::<::std::vec::Vec<_>>();
                 let mut affected = 0u32;
                 for id in ids {
                     if Self::__gom_delete_by_id_with_mutation_context(hook_ctx, &id).await? {
@@ -8659,6 +8679,7 @@ fn generate_graphql_operations_unfiltered(
             .borrow_mut()
             .push((kind, field_name.to_owned()));
         let arguments = root_arguments(kind, field_name);
+        // Keep the published catalogue spelling independent of Rust path qualification.
         let catalogue_result_type = catalogue_result_type.as_ref().unwrap_or(&rust_result_type);
         quote! {
             ::graphql_orm::graphql::orm::GeneratedGraphqlOperationDescriptor::generated_with_authorization_and_description(
@@ -9213,49 +9234,51 @@ fn generate_graphql_operations_unfiltered(
             }
 
     };
-    let readonly_composite_changed =
-        if (has_composite_primary_key || schema_policy_read_only || !backend_writable)
-            && !entity_meta.append_only
-        {
-            let changed_event_object = crate::wrapper_object::wrapper_object(quote! {
-                #[derive(Debug, Clone, ::serde::Serialize, ::serde::Deserialize)]
-                #[graphql(name = #changed_event_str, rename_fields = #field_case_rule)]
-                pub struct #changed_event {
-                    pub action: ::graphql_orm::graphql::orm::ChangeAction,
-                    #[graphql(name = #change_kind_field_name)]
-                    pub change_kind: ::graphql_orm::graphql::orm::ChangeKind,
-                    pub id: #subscription_identity_type,
-                    #subscription_extra_key_field
-                    #[graphql(name = #source_entity_field_name)]
-                    pub source_entity: ::std::option::Option<::std::string::String>,
-                    #[graphql(name = #source_id_field_name)]
-                    pub source_id: ::std::option::Option<::std::string::String>,
-                    pub path: ::std::vec::Vec<::std::string::String>,
-                    #[graphql(name = #entity_result_field_name)]
-                    pub entity: ::std::option::Option<#struct_name>,
-                }
-            });
-            quote! {
-                #changed_event_object
-                #changed_frame_object
-                #generated_subscription_surface
-                impl #struct_name {
-                    #subscription_key_method
-                    #propagated_subscription_emitter
-                    #generated_propagation_driver
-                }
+    let readonly_composite_changed = if (has_composite_primary_key
+        || schema_policy_read_only
+        || !backend_writable)
+        && !entity_meta.append_only
+    {
+        let changed_event_object = crate::wrapper_object::wrapper_object(quote! {
+            #[derive(Debug, Clone, ::graphql_orm::serde::Serialize, ::graphql_orm::serde::Deserialize)]
+            #[serde(crate = "::graphql_orm::serde")]
+            #[graphql(name = #changed_event_str, rename_fields = #field_case_rule)]
+            pub struct #changed_event {
+                pub action: ::graphql_orm::graphql::orm::ChangeAction,
+                #[graphql(name = #change_kind_field_name)]
+                pub change_kind: ::graphql_orm::graphql::orm::ChangeKind,
+                pub id: #subscription_identity_type,
+                #subscription_extra_key_field
+                #[graphql(name = #source_entity_field_name)]
+                pub source_entity: ::std::option::Option<::std::string::String>,
+                #[graphql(name = #source_id_field_name)]
+                pub source_id: ::std::option::Option<::std::string::String>,
+                pub path: ::std::vec::Vec<::std::string::String>,
+                #[graphql(name = #entity_result_field_name)]
+                pub entity: ::std::option::Option<#struct_name>,
             }
-        } else {
-            quote! {}
-        };
+        });
+        quote! {
+            #changed_event_object
+            #changed_frame_object
+            #generated_subscription_surface
+            impl #struct_name {
+                #subscription_key_method
+                #propagated_subscription_emitter
+                #generated_propagation_driver
+            }
+        }
+    } else {
+        quote! {}
+    };
 
     let computed_field_invalidation_target = (!repository_entity_hook_asks).then(|| quote! {
         impl ::graphql_orm::graphql::subscriptions::ComputedFieldInvalidationTarget<#backend_marker, #key_type> for #struct_name {
-            fn invalidation_key_values(key: &#key_type) -> Vec<::graphql_orm::graphql::orm::SqlValue> {
+            fn invalidation_key_values(key: &#key_type) -> ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue> {
                 Self::__gom_key_values(key)
             }
 
-            fn invalidation_row_key_values(&self) -> Vec<::graphql_orm::graphql::orm::SqlValue> {
+            fn invalidation_row_key_values(&self) -> ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue> {
                 Self::__gom_subscription_key_values(self)
             }
 
@@ -9435,7 +9458,8 @@ fn generate_graphql_operations_unfiltered(
     };
     let changed_event_object = crate::wrapper_object::wrapper_object(quote! {
         /// Subscription change event for this entity.
-        #[derive(Debug, Clone, ::serde::Serialize, ::serde::Deserialize)]
+        #[derive(Debug, Clone, ::graphql_orm::serde::Serialize, ::graphql_orm::serde::Deserialize)]
+        #[serde(crate = "::graphql_orm::serde")]
         #[graphql(name = #changed_event_str, rename_fields = #field_case_rule)]
         pub struct #changed_event {
             pub action: ::graphql_orm::graphql::orm::ChangeAction,

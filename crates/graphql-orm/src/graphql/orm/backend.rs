@@ -1,3 +1,5 @@
+#![deny(missing_docs)]
+
 use super::core::{
     AppliedMigrationRecord, DbAuthContext, MigrationApplicationMetadata, SchemaModel, SqlValue,
 };
@@ -5,11 +7,16 @@ use super::dialect::{DatabaseBackend, SqlDialect};
 use super::rls::{LiveRlsEnforcement, LiveRlsTable, LiveRlsTarget, RlsTableProbe};
 use futures::future::BoxFuture;
 
+/// Backend contract for fetching rows, decoding common values, and rendering SQL placeholders.
 pub trait OrmBackend: Copy + Clone + Send + Sync + 'static {
+    /// Driver pool or equivalent shared connection handle.
     type Pool: Clone + Send + Sync + 'static;
+    /// Driver row returned by a read.
     type Row: Send + Sync + 'static;
 
+    /// SQL dialect used by this backend.
     const DIALECT: DatabaseBackend;
+    /// Whether this backend is read-only by default.
     const READ_ONLY: bool;
 
     /// Whether a bare pool was deliberately opened for entity writes when the
@@ -29,12 +36,22 @@ pub trait OrmBackend: Copy + Clone + Send + Sync + 'static {
         Ok(())
     }
 
+    /// Execute a bound statement and return all rows.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from preparing or executing the statement.
     fn fetch_rows<'a>(
         pool: &'a Self::Pool,
         sql: &'a str,
         values: &'a [SqlValue],
     ) -> BoxFuture<'a, crate::Result<Vec<Self::Row>>>;
 
+    /// Fetch rows with optional database authorization context. The default delegates to `fetch_rows`.
+    ///
+    /// # Errors
+    ///
+    /// Propagates read errors and any failure to establish the backend's authorization context.
     fn fetch_rows_with_auth<'a>(
         pool: &'a Self::Pool,
         sql: &'a str,
@@ -48,6 +65,11 @@ pub trait OrmBackend: Copy + Clone + Send + Sync + 'static {
         clippy::type_complexity,
         reason = "maintain the public backend trait signature for paired reads"
     )]
+    /// Fetch results for two statements using optional database authorization context.
+    ///
+    /// # Errors
+    ///
+    /// Propagates failures from either read or from establishing the backend's authorization context.
     fn fetch_rows_pair_with_auth<'a>(
         pool: &'a Self::Pool,
         first_sql: &'a str,
@@ -100,13 +122,44 @@ pub trait OrmBackend: Copy + Clone + Send + Sync + 'static {
         })
     }
 
+    /// Decode a named column as a signed 64-bit integer.
+    ///
+    /// # Errors
+    ///
+    /// Returns a driver error if the column is missing or cannot be decoded.
     fn try_get_i64(row: &Self::Row, column: &str) -> crate::Result<i64>;
+    /// Decode a named column as a 64-bit floating-point number.
+    ///
+    /// # Errors
+    ///
+    /// Returns a driver error if the column is missing or cannot be decoded.
     fn try_get_f64(row: &Self::Row, column: &str) -> crate::Result<f64>;
+    /// Decode a named column as a string.
+    ///
+    /// # Errors
+    ///
+    /// Returns a driver error if the column is missing or cannot be decoded.
     fn try_get_string(row: &Self::Row, column: &str) -> crate::Result<String>;
+    /// Decode a named column as a signed 64-bit integer and return `None` for SQL `NULL`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a driver error if the column is missing or cannot be decoded.
     fn try_get_optional_i64(row: &Self::Row, column: &str) -> crate::Result<Option<i64>>;
+    /// Decode a named column as a 64-bit floating-point number and return `None` for SQL `NULL`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a driver error if the column is missing or cannot be decoded.
     fn try_get_optional_f64(row: &Self::Row, column: &str) -> crate::Result<Option<f64>>;
+    /// Decode a named column as a string and return `None` for SQL `NULL`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a driver error if the column is missing or cannot be decoded.
     fn try_get_optional_string(row: &Self::Row, column: &str) -> crate::Result<Option<String>>;
 
+    /// Render the dialect's placeholder for a one-based bind index.
     fn placeholder(index: usize) -> String {
         Self::DIALECT.placeholder(index)
     }
@@ -127,8 +180,11 @@ pub trait OrmBackend: Copy + Clone + Send + Sync + 'static {
     }
 }
 
+/// Backend operations that use SQLx pools, executors, or transactions.
 pub trait SqlxBackend: OrmBackend {
+    /// SQLx database driver type.
     type Database: sqlx::Database;
+    /// Driver result from executing a statement without fetching rows.
     type QueryResult;
 
     /// Exact affected-row count for a backend query result.
@@ -140,6 +196,11 @@ pub trait SqlxBackend: OrmBackend {
         0
     }
 
+    /// Execute a bound statement on the supplied SQLx executor and collect its rows.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from binding or executing the statement.
     fn fetch_rows_on<'e, E>(
         executor: E,
         sql: String,
@@ -148,12 +209,22 @@ pub trait SqlxBackend: OrmBackend {
     where
         E: sqlx::Executor<'e, Database = Self::Database> + Send + 'e;
 
+    /// Execute a bound statement through the pool and return the SQLx query result.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from binding or executing the statement.
     fn execute_with_binds<'a>(
         pool: &'a Self::Pool,
         sql: &'a str,
         values: &'a [SqlValue],
     ) -> BoxFuture<'a, crate::Result<Self::QueryResult>>;
 
+    /// Execute a bound statement on the supplied SQLx executor and return its query result.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from binding or executing the statement.
     fn execute_with_binds_on<'e, E>(
         executor: E,
         sql: String,
@@ -162,6 +233,11 @@ pub trait SqlxBackend: OrmBackend {
     where
         E: sqlx::Executor<'e, Database = Self::Database> + Send + 'e;
 
+    /// Apply authorization context to an open SQLx transaction. The default is a no-op.
+    ///
+    /// # Errors
+    ///
+    /// Propagates any failure to establish the backend's transaction-local context.
     fn apply_auth_context_to_transaction<'a>(
         _tx: &'a mut sqlx::Transaction<'_, Self::Database>,
         _auth: Option<&'a DbAuthContext>,
@@ -411,27 +487,35 @@ pub trait MigrationBackend: IntrospectionBackend + WriteBackend {
     where
         S: AsRef<str> + Send + Sync;
 }
+/// Marker for write backends that support generated subscriptions.
 pub trait SubscriptionBackend: WriteBackend {}
 
 #[derive(Copy, Clone, Debug)]
+/// Backend marker for SQLite.
 pub struct SqliteBackend;
 
 #[derive(Copy, Clone, Debug)]
+/// Backend marker for PostgreSQL.
 pub struct PostgresBackend;
 
 #[derive(Copy, Clone, Debug)]
+/// Backend marker for SQL Server.
 pub struct MssqlBackend;
 
 #[derive(Copy, Clone, Debug)]
+/// Placeholder backend used when no single read backend is selected.
 pub struct NoDefaultBackend;
 
 #[cfg(all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))))]
+/// Default backend when only SQLite is enabled.
 pub type DefaultBackend = SqliteBackend;
 
 #[cfg(all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql"))))]
+/// Default backend when only PostgreSQL is enabled.
 pub type DefaultBackend = PostgresBackend;
 
 #[cfg(all(feature = "mssql", not(any(feature = "sqlite", feature = "postgres"))))]
+/// Default backend when only SQL Server is enabled.
 pub type DefaultBackend = MssqlBackend;
 
 #[cfg(not(any(
@@ -439,18 +523,23 @@ pub type DefaultBackend = MssqlBackend;
     all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql"))),
     all(feature = "mssql", not(any(feature = "sqlite", feature = "postgres")))
 )))]
+/// Placeholder default when an explicit backend is required.
 pub type DefaultBackend = NoDefaultBackend;
 
 #[cfg(feature = "sqlite")]
+/// Compatibility write backend when SQLite is enabled.
 pub type DefaultWriteBackend = SqliteBackend;
 
 #[cfg(all(feature = "postgres", not(feature = "sqlite")))]
+/// Compatibility write backend when PostgreSQL is enabled without SQLite.
 pub type DefaultWriteBackend = PostgresBackend;
 
 #[cfg(all(feature = "mssql", not(any(feature = "sqlite", feature = "postgres"))))]
+/// Compatibility write backend in SQL Server-only builds.
 pub type DefaultWriteBackend = MssqlBackend;
 
 #[cfg(not(any(feature = "sqlite", feature = "postgres", feature = "mssql")))]
+/// Placeholder write backend when no database backend is enabled.
 pub type DefaultWriteBackend = NoDefaultBackend;
 
 impl OrmBackend for NoDefaultBackend {

@@ -10,6 +10,10 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.182.0 shares capability field and aggregate summaries across grouped
+roots to reduce discovery index memory.
+[Migration guide](MIGRATION.md#share-ai-capability-entry-metadata-551)
+
 AI 0.181.0 lets generated read targets opt in to a reviewed resolver
 catalogue. Broker discovery and metadata replies use the effective provider
 output cap. [Migration guide](MIGRATION.md#pin-a-reviewed-ai-query-resolver-export-934)
@@ -59,6 +63,9 @@ host registers as durable waits classified by the resolved subscription;
 the wait answers the provider's broker call.
 [Generated subscriptions through the broker](docs/capability-discovery-and-execution.md#generated-subscriptions-through-the-fixed-broker) ·
 [migration](MIGRATION.md#generated-subscriptions-through-the-capability-broker-551)
+
+AI 0.179.0 lists provider activity reexports explicitly at the crate root.
+See the [migration guide](MIGRATION.md#01780-to-01790-provider-activity-exports).
 
 AI 0.178.0 gives the SQLite test and benchmark fixtures explicit backends
 so they compile when the host also enables SQL Server support in the ORM.
@@ -628,6 +635,13 @@ waits require a host revocation version and final admission before provider
 dispatch. Stateless checkpoint adoption verifies each replayed tool turn
 against its original attempt, including when a later worker takes over.
 See [durable bounded subscription waits](docs/durable-subscription-waits.md).
+
+Eligible generated Changed subscriptions can carry a typed `where` argument
+for opted-in scalar fields. The broker offers only unguarded predicates within
+the provider's ceiling. The compiler checks each operand, and the resolver
+checks field access before matching events. Wait outcomes carry the highest
+classification of the selected and predicate fields. See
+[typed Changed filters](MIGRATION.md#refresh-subscriptions-with-changed-filters-1004).
 
 ## Actionable application refusals
 

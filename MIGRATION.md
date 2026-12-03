@@ -14,7 +14,7 @@ supersedes: []
 
 ### Declare SQL Server temporal storage (#521)
 
-**Action needed.** Before upgrading ORM and macros together to 0.261.0,
+**Action needed.** Before upgrading ORM and macros together to 0.262.0,
 inspect the deployed column types for writable SQL Server fields marked
 `#[date_field]` or `#[filterable(type = "date")]`. Fields other than native
 chrono or explicitly mapped `time::OffsetDateTime` types require `mssql_type`.
@@ -63,6 +63,32 @@ the physical value back. Compare text-stored values to the exact input.
 Review historical rows separately if a deployment used date-sensitive
 text conversion. Upgrading changes future writes only.
 
+### Refresh Changed subscription schema pins (#1004)
+
+**Action needed** for deployments with opted-in scalar Changed predicates.
+Generated subgraphs now emit `@changedWhere`, changing their SDL bytes and
+schema fingerprints. Re-export the finished subgraph SDL and regenerate the
+capability catalogue, index, and pinned descriptors. Update target schema
+pins and fingerprint-based rule or approval references together, then
+rediscover and describe the capabilities in active broker sessions. For
+brokered filters, compile the subscription catalogue with trusted target
+authorization metadata and bind the current provider's predicate ceiling
+as described in the [AI migration guide](crates/graphql-orm-ai/MIGRATION.md#refresh-subscriptions-with-changed-filters-1004).
+
+Drain or cancel affected durable waits before upgrading. A wait whose stored
+schema binding no longer matches can return `Conflict`. A removed or
+replaced broker capability can also close the wait as `capability_stale`.
+Re-register the observation against the updated target and a fresh cursor.
+No database schema or data migration is needed.
+
+### Share AI capability entry metadata (#551)
+
+**Action needed** for hosts that construct or mutate
+`AiCapabilityIndexEntry`. Convert scalar and relationship vectors to
+shared slices and wrap aggregate features in an `Arc`. The wire format
+and fingerprints are unchanged. No data migration is needed.
+[Construction and mutation examples](crates/graphql-orm-ai/MIGRATION.md#share-ai-capability-entry-metadata-551)
+
 ### Pin a reviewed AI query resolver export (#934)
 
 **Action needed** for hosts who enable this opt-in. Provision the reviewed v1
@@ -72,7 +98,7 @@ export change, the provider must discover and describe the target again in
 its current session. No data migration is needed.
 [AI setup](crates/graphql-orm-ai/docs/capability-discovery-and-execution.md#pin-a-reviewed-query-resolver-catalogue)
 
-Upgrade ORM and macros together to 0.261.0.
+Upgrade ORM and macros together to 0.262.0.
 
 ### Opt into chrono host fields (#768)
 
@@ -290,7 +316,29 @@ This completes the #551 broker scope. See the
 [AI migration guide](crates/graphql-orm-ai/MIGRATION.md#generated-subscriptions-through-the-capability-broker-551).
 No schema or data migration is needed.
 
-Use the opt-in scalar Changed `where` filter through direct GraphQL subscriptions. Brokered waits omit it from their contracts and refuse plans that supply it.
+This batch also adds [typed Changed filters for eligible brokered waits](#refresh-changed-subscription-schema-pins-1004).
+Direct GraphQL clients can continue using the opt-in scalar Changed `where` filter.
+
+## 0.261.0: Public API documentation
+
+**No action.** Upgrade ORM and macros together. This release adds Rust API
+documentation and enforces it in the completed modules and the macro library.
+
+## 0.261.0: Integration test harnesses
+
+**No action.** Upgrade ORM and macros together. Repository contributors can
+select the tests with `--test migration_apply_contracts` or
+`--test mssql_federation_contracts`.
+[Testing guide](docs/development/testing.md#orm-integration-test-harnesses)
+
+## 0.261.0: Generated code hygiene
+
+**No action.** Upgrade ORM and macros together. Generated types and resolvers
+resolve standard-library names and Serde through qualified paths. Declaration
+errors for table and column names, relation targets, ordering names,
+projections, and notification paths point to their literals. Generated
+resolvers report a missing database registration as `INTERNAL_ERROR`, with
+setup details available through the ORM's opt-in internal error logging.
 
 ## 0.260.0: SQLite generated root tests
 

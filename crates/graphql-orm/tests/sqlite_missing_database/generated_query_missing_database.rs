@@ -4,7 +4,6 @@ use graphql_orm::graphql::input_validation::GeneratedInputValidation;
 use graphql_orm::graphql::subscriptions::GeneratedSubscriptionAdmission;
 use graphql_orm::prelude::*;
 
-const DATABASE_ERROR: &str = "graphql-orm Database runtime not registered; build the schema with schema_builder(database) or add Database to schema data";
 const LOADER_ERROR: &str =
     "graphql-orm Federation loader not registered; build the schema with schema_builder(database)";
 
@@ -39,7 +38,7 @@ async fn assert_missing_database(field: &str) {
     let response = schema.execute(format!("{{ {field} }}")).await;
     assert_eq!(response.errors.len(), 1, "{field}: {response:?}");
     let error = &response.errors[0];
-    assert_eq!(error.message, DATABASE_ERROR, "{field}: {error:?}");
+    super::assert_sanitized_database_error(error);
     assert_eq!(error.path.len(), 1, "{field}: {error:?}");
 }
 
@@ -95,24 +94,23 @@ async fn federation_reads_report_missing_database_and_loader() {
             builder = builder.data(Database::connect_sqlite("sqlite::memory:").await.unwrap());
         }
         let schema = builder.finish();
-        let expected = if register_database {
-            LOADER_ERROR
-        } else {
-            DATABASE_ERROR
-        };
         for query in &queries {
             let response = schema.execute(query).await;
             assert_eq!(response.errors.len(), 1, "{query}: {response:?}");
-            assert_eq!(
-                response.errors[0].message, expected,
-                "{query}: {response:?}"
-            );
+            if register_database {
+                assert_eq!(
+                    response.errors[0].message, LOADER_ERROR,
+                    "{query}: {response:?}"
+                );
+            } else {
+                super::assert_sanitized_database_error(&response.errors[0]);
+            }
         }
     }
 }
 
 #[tokio::test]
-async fn changed_subscription_uses_the_same_curated_database_error() {
+async fn changed_subscription_uses_the_same_sanitized_database_error() {
     use graphql_orm::futures::StreamExt;
 
     let schema = async_graphql::Schema::build(
@@ -129,7 +127,7 @@ async fn changed_subscription_uses_the_same_curated_database_error() {
         schema.execute_stream("subscription { missingDatabaseRecordChanged { action } }");
     let response = stream.next().await.expect("missing database response");
     assert_eq!(response.errors.len(), 1, "{response:?}");
-    assert_eq!(response.errors[0].message, DATABASE_ERROR);
+    super::assert_sanitized_database_error(&response.errors[0]);
 }
 
 struct DirectRecordQuery;
@@ -145,7 +143,7 @@ impl DirectRecordQuery {
 }
 
 #[tokio::test]
-async fn node_id_object_field_reports_the_curated_database_error() {
+async fn node_id_object_field_reports_the_sanitized_database_error() {
     let schema = async_graphql::Schema::build(
         DirectRecordQuery,
         async_graphql::EmptyMutation,
@@ -154,5 +152,5 @@ async fn node_id_object_field_reports_the_curated_database_error() {
     .finish();
     let response = schema.execute("{ record { NodeId } }").await;
     assert_eq!(response.errors.len(), 1, "{response:?}");
-    assert_eq!(response.errors[0].message, DATABASE_ERROR);
+    super::assert_sanitized_database_error(&response.errors[0]);
 }

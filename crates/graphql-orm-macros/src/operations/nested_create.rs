@@ -53,6 +53,7 @@ impl Declaration {
         serde_rename_all: Option<&str>,
     ) -> syn::Result<Self> {
         let mut child_columns = Vec::new();
+        // The operations derive only passes fields from syn::Fields::Named.
         let parsed = fields
             .iter()
             .map(|field| Ok((field, parse_field_metadata(field)?)))
