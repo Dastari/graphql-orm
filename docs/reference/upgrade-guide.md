@@ -72,6 +72,13 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.261.0; `graphql-orm-macros` 0.261.0; `graphql-orm-operation-catalog` 0.19.0; `graphql-orm-storage` 0.21.0; `graphql-orm-backup` 0.34.0; `graphql-orm-ai-tool-profiles` 0.33.0; `graphql-orm-ai` 0.179.0; `graphql-orm-router-protocol` 0.4.0; `graphql-orm-router` 0.23.0.
 
+- **No action** — Operation catalog 0.20.0 makes RFC 8785 canonicalization,
+  legacy canonical JSON hashing, and `parse_graphql_type` iterative with a
+  safe-integer RFC 8785 fast path, rejects malformed repeated `!` markers,
+  indexes `validate_against` semantic lookups with first-match preservation,
+  and reduces fingerprint buffer allocations (#1031).
+  [Operation catalog migration](../../MIGRATION.md#operation-catalog-0200-canonical-hashing-and-type-parsing)
+
 - **Action needed** — Router 0.24.0 rejects duplicate `Authorization` headers
   across GraphQL, admin, byte-route, and WebSocket upgrade endpoints; applies
   the identity, internal-router, transport, and underscore header deny-list to
@@ -88,6 +95,7 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   `AdminConfig::allow_unverified_audience_separation` /
   `admin.allowUnverifiedAudienceSeparation`).
   [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0230-to-0240-request-websocket-and-directive-hardening)
+
 - **No action** — ORM/macros 0.262.0 fixes runtime schema conversion for
   portable SQL Server entities.
   [Migration](../../MIGRATION.md#02620-sql-server-runtime-schema-conversion)

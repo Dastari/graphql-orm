@@ -93,23 +93,7 @@ pub fn exact_document_hash(document: &str) -> String {
 /// [`crate::rfc8785_json_hash`] is the RFC 8785 hash for new formats; this
 /// function's output never changes.
 pub fn canonical_json_hash(value: &Value) -> String {
-    fn sorted(value: &Value) -> Value {
-        match value {
-            Value::Object(map) => Value::Object(
-                map.iter()
-                    .map(|(k, v)| (k.clone(), sorted(v)))
-                    .collect::<std::collections::BTreeMap<_, _>>()
-                    .into_iter()
-                    .collect(),
-            ),
-            Value::Array(values) => Value::Array(values.iter().map(sorted).collect()),
-            value => value.clone(),
-        }
-    }
-    format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(&sorted(value)).expect("JSON value serializes"))
-    )
+    crate::canonical::canonical_json_hash(value)
 }
 
 #[cfg(test)]
@@ -296,5 +280,21 @@ mod tests {
         let mut encoded = serde_json::to_value(&base).unwrap();
         encoded["extra"] = serde_json::json!(true);
         assert!(serde_json::from_value::<ReceiverPurposeV1>(encoded).is_err());
+    }
+
+    #[test]
+    fn canonical_json_hash_handles_deep_nesting_iteratively() {
+        let mut value = Value::from(1);
+        for _ in 0..512 {
+            value = Value::Array(vec![value]);
+        }
+        let mut expected = String::with_capacity(1025);
+        expected.extend(std::iter::repeat_n('[', 512));
+        expected.push('1');
+        expected.extend(std::iter::repeat_n(']', 512));
+        assert_eq!(
+            canonical_json_hash(&value),
+            format!("{:x}", Sha256::digest(expected.as_bytes()))
+        );
     }
 }
