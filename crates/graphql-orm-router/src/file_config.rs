@@ -739,6 +739,8 @@ struct FileSubscriptions {
     subgraph_buffer_capacity: Option<usize>,
     max_client_message_bytes: Option<usize>,
     connection_init_timeout_ms: Option<u64>,
+    idle_timeout_ms: Option<u64>,
+    ping_interval_ms: Option<u64>,
 }
 
 impl FileSubscriptions {
@@ -767,6 +769,12 @@ impl FileSubscriptions {
         }
         if let Some(milliseconds) = self.connection_init_timeout_ms {
             value = value.with_connection_init_timeout(Duration::from_millis(milliseconds));
+        }
+        if let Some(milliseconds) = self.idle_timeout_ms {
+            value = value.with_idle_timeout(Duration::from_millis(milliseconds));
+        }
+        if let Some(milliseconds) = self.ping_interval_ms {
+            value = value.with_ping_interval(Duration::from_millis(milliseconds));
         }
         value
     }

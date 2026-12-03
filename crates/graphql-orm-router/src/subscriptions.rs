@@ -8,19 +8,24 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
-    time::{Instant, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 use hive_router::ntex::{
-    SharedCfg, chain, rt,
-    service::{Service, fn_factory_with_config, fn_service, fn_shutdown},
+    SharedCfg, chain,
+    http::{StatusCode, body::BodySize, h1, header},
+    io::{DispatchItem, Dispatcher, IoConfig, IoRef, OnDisconnect, Reason},
+    rt,
+    service::{Service, ServiceCtx, fn_service, fn_shutdown},
+    time::Seconds,
     web::{self, HttpRequest, HttpResponse, ws},
+    ws as ntex_ws,
 };
 use serde_json::{Value, json};
 
 use crate::{
-    AuthenticationProvider, RouterError, RouterErrorKind, SubscriptionConfig,
-    metrics::RouterMetrics,
+    AuthenticationErrorKind, AuthenticationProvider, RouterError, RouterErrorKind,
+    SubscriptionConfig, metrics::RouterMetrics,
 };
 
 pub(crate) const INTERNAL_SUBSCRIPTION_HEADER: &str = "x-graphql-orm-router-internal";
@@ -299,33 +304,75 @@ struct ConnectionState {
     next_operation: u64,
     local_loss: hive_router::tokio::sync::watch::Sender<u64>,
     permit: Option<ConnectionPermit>,
-    /// Present only while the connection's scopes came from an external
-    /// authority with a deadline, such as role-scope catalogue expansion.
+    /// Present when the connection's scopes or verification key set can change
+    /// while the socket stays open.
     authority: Option<ConnectionAuthority>,
     /// The public socket, once initialised, so any authority check can end
     /// subscriptions on it.
-    public_sink: Option<ws::WsSink>,
+    public_sink: Option<PublicWsSink>,
+    /// Timestamp of the most recent valid client frame (including protocol pong).
+    last_activity: Instant,
 }
 
-/// The retained bearer of a connection whose expanded scopes expire with, or
-/// change with, the authority snapshot they came from. Never logged.
+/// Sink for the public WebSocket transport configured with the router's
+/// bounded `ws::Codec`.
+#[derive(Clone, Debug)]
+struct PublicWsSink {
+    io: IoRef,
+    codec: ntex_ws::Codec,
+}
+
+impl PublicWsSink {
+    fn new(io: IoRef, codec: ntex_ws::Codec) -> Self {
+        Self { io, codec }
+    }
+
+    fn io(&self) -> &IoRef {
+        &self.io
+    }
+
+    async fn send(&self, item: ws::Message) -> Result<(), ntex_ws::error::ProtocolError> {
+        let close = matches!(item, ws::Message::Close(_)) && self.codec.is_closed();
+        self.io.encode(item, &self.codec)?;
+        if close {
+            self.io.close();
+        }
+        Ok(())
+    }
+
+    fn on_disconnect(&self) -> OnDisconnect {
+        self.io.on_disconnect()
+    }
+}
+
+/// The retained bearer of a connection whose expanded scopes or verification
+/// key set may change while the socket stays open. Never logged.
 struct ConnectionAuthority {
     bearer: String,
-    valid_until: std::time::Instant,
-    generation: Option<u64>,
+    valid_until: Option<std::time::Instant>,
+    authority_generation: Option<u64>,
+    verification_generation: Option<u64>,
     scopes: Vec<String>,
 }
 
 impl ConnectionAuthority {
-    fn from_principal(bearer: &str, principal: &crate::AuthenticatedPrincipal) -> Option<Self> {
-        principal
-            .authority_valid_until()
-            .map(|valid_until| ConnectionAuthority {
-                bearer: bearer.to_owned(),
-                valid_until,
-                generation: principal.authority_generation(),
-                scopes: principal.scopes().to_vec(),
-            })
+    fn from_principal(
+        bearer: &str,
+        principal: &crate::AuthenticatedPrincipal,
+        verification_generation: Option<u64>,
+    ) -> Option<Self> {
+        let valid_until = principal.authority_valid_until();
+        let authority_generation = principal.authority_generation();
+        (valid_until.is_some()
+            || authority_generation.is_some()
+            || verification_generation.is_some())
+        .then(|| ConnectionAuthority {
+            bearer: bearer.to_owned(),
+            valid_until,
+            authority_generation,
+            verification_generation,
+            scopes: principal.scopes().to_vec(),
+        })
     }
 }
 
@@ -338,6 +385,8 @@ enum AuthorityCheck {
     ScopesChanged,
     /// Could not be confirmed (stale or unavailable).
     Unavailable,
+    /// Credential is no longer valid (for example, signing key rotated/removed).
+    InvalidCredential,
 }
 
 /// How often a connection whose authority has lapsed checks it again.
@@ -376,26 +425,36 @@ impl ConnectionState {
             .send_modify(|epoch| *epoch = epoch.wrapping_add(1));
     }
 
-    /// Re-checks the connection's externally expanded scopes. The retained
-    /// bearer is authenticated again once their deadline passes or the
-    /// provider reports a newer authority generation, so the current snapshot
-    /// decides: the result replaces the old scopes, never adds to them.
+    /// Re-checks the connection's credential and externally expanded scopes.
+    /// The retained bearer is authenticated again once a deadline passes or
+    /// the provider reports a newer authority or verification key generation,
+    /// so removals and key rotations apply to established sockets.
     fn confirm_authority(&mut self) -> AuthorityCheck {
         let provider = self.gateway.authentication.clone();
         let Some(authority) = &mut self.authority else {
             return AuthorityCheck::Unchanged;
         };
-        let generation_changed = authority.generation.is_some()
-            && provider.authority_generation() != authority.generation;
-        if !generation_changed && provider.monotonic_now() < authority.valid_until {
+        let authority_generation_changed = authority.authority_generation.is_some()
+            && provider.authority_generation() != authority.authority_generation;
+        let verification_generation_changed = authority.verification_generation.is_some()
+            && provider.verification_generation() != authority.verification_generation;
+        let deadline_elapsed = authority
+            .valid_until
+            .is_some_and(|valid_until| provider.monotonic_now() >= valid_until);
+        if !authority_generation_changed && !verification_generation_changed && !deadline_elapsed {
             return AuthorityCheck::Unchanged;
         }
-        let Ok(principal) = provider.authenticate_bearer(&authority.bearer) else {
-            return AuthorityCheck::Unavailable;
+        let current_verification = provider.verification_generation();
+        let principal = match provider.authenticate_bearer(&authority.bearer) {
+            Ok(principal) => principal,
+            Err(error) if error.kind() == AuthenticationErrorKind::InvalidCredential => {
+                return AuthorityCheck::InvalidCredential;
+            }
+            Err(_) => return AuthorityCheck::Unavailable,
         };
         let changed = principal.scopes() != authority.scopes.as_slice();
         let bearer = std::mem::take(&mut authority.bearer);
-        match ConnectionAuthority::from_principal(&bearer, &principal) {
+        match ConnectionAuthority::from_principal(&bearer, &principal, current_verification) {
             Some(renewed) => *authority = renewed,
             None => self.authority = None,
         }
@@ -485,6 +544,13 @@ pub(crate) async fn websocket_index(
     req: HttpRequest,
     gateway: Arc<SubscriptionGateway>,
 ) -> Result<HttpResponse, web::Error> {
+    // Reject requests carrying duplicate Authorization headers consistently
+    // with the HTTP GraphQL, admin, and byte-route endpoints.
+    let mut authorizations = req.headers().get_all(header::AUTHORIZATION);
+    if authorizations.next().is_some() && authorizations.next().is_some() {
+        gateway.metrics.websocket_rejected();
+        return Ok(HttpResponse::Unauthorized().finish());
+    }
     if !gateway.try_reserve_connection_attempt() {
         gateway.metrics.websocket_rejected();
         return Ok(HttpResponse::TooManyRequests()
@@ -504,32 +570,136 @@ pub(crate) async fn websocket_index(
     let accepted = ws::subprotocols(&req)
         .any(|protocol| protocol == GRAPHQL_TRANSPORT_WS)
         .then_some(GRAPHQL_TRANSPORT_WS);
-    let permit = Rc::new(RefCell::new(Some(permit)));
-    ws::start(
-        req,
-        accepted,
-        fn_factory_with_config(move |sink: ws::WsSink| {
-            let permit = permit.clone();
-            let gateway = gateway.clone();
-            async move {
-                let permit = permit
-                    .borrow_mut()
-                    .take()
-                    .expect("WebSocket service factory is called once");
-                create_connection_service(sink, gateway, permit, accepted.is_some()).await
+    start_websocket(req, accepted, gateway, permit).await
+}
+
+thread_local! {
+    static WS_IO_CFG: SharedCfg = SharedCfg::new("WS")
+        .add(IoConfig::new().set_keepalive_timeout(Seconds::ZERO))
+        .into();
+}
+
+/// Starts the public WebSocket dispatcher with `ws::Codec` bounded to the
+/// configured `max_client_message_bytes` so oversized frames are refused from
+/// their header before their payload is buffered into memory.
+async fn start_websocket(
+    req: HttpRequest,
+    subprotocol: Option<&str>,
+    gateway: Arc<SubscriptionGateway>,
+    permit: ConnectionPermit,
+) -> Result<HttpResponse, web::Error> {
+    let mut res = ntex_ws::handshake(req.head())?;
+    if let Some(protocol) = subprotocol {
+        res.set_header(header::SEC_WEBSOCKET_PROTOCOL, protocol);
+    }
+    let res = res.finish().into_parts().0;
+    let item = req
+        .head()
+        .take_io()
+        .ok_or(ntex_ws::error::HandshakeError::NoWebsocketUpgrade)?;
+    let io = item.0;
+    let h1_codec = item.1;
+    io.encode(h1::Message::Item((res, BodySize::Empty)), &h1_codec)
+        .map_err(|_| ntex_ws::error::HandshakeError::NoWebsocketUpgrade)?;
+
+    let codec = ntex_ws::Codec::new().max_size(gateway.config.max_client_message_bytes);
+    let sink = PublicWsSink::new(io.get_ref(), codec.clone());
+    let service =
+        create_connection_service(sink.clone(), gateway, permit, subprotocol.is_some()).await?;
+    io.set_config(WS_IO_CFG.with(Clone::clone));
+    io.stop_timer();
+
+    rt::spawn(async move {
+        let _ = Dispatcher::new(io, codec, service).await;
+    });
+    Ok(HttpResponse::new(StatusCode::OK))
+}
+
+struct WebSocketDispatchService<S> {
+    srv: S,
+    sink: PublicWsSink,
+    state: SharedConnectionState,
+}
+
+impl<S> Service<DispatchItem<ntex_ws::Codec>> for WebSocketDispatchService<S>
+where
+    S: Service<ws::Frame, Response = Option<ws::Message>, Error = io::Error>,
+{
+    type Response = Option<ws::Message>;
+    type Error = ntex_ws::error::WsError<io::Error>;
+
+    async fn ready(&self, ctx: ServiceCtx<'_, Self>) -> Result<(), Self::Error> {
+        ctx.ready(&self.srv)
+            .await
+            .map_err(ntex_ws::error::WsError::Service)
+    }
+
+    fn poll(&self, cx: &mut std::task::Context<'_>) -> Result<(), Self::Error> {
+        self.srv.poll(cx).map_err(ntex_ws::error::WsError::Service)
+    }
+
+    async fn shutdown(&self) {
+        self.srv.shutdown().await;
+    }
+
+    async fn call(
+        &self,
+        req: DispatchItem<ntex_ws::Codec>,
+        ctx: ServiceCtx<'_, Self>,
+    ) -> Result<Self::Response, Self::Error> {
+        match req {
+            DispatchItem::Item(item) => {
+                let close_after = matches!(item, ws::Frame::Close(_));
+                let result = ctx
+                    .call(&self.srv, item)
+                    .await
+                    .map_err(ntex_ws::error::WsError::Service);
+                if close_after {
+                    let sink = self.sink.clone();
+                    rt::spawn(async move { sink.io().close() });
+                }
+                result
             }
-        }),
-    )
-    .await
+            DispatchItem::Control(_) => Ok(None),
+            DispatchItem::Stop(Reason::Decoder(ntex_ws::error::ProtocolError::Overflow)) => {
+                Ok(self
+                    .state
+                    .borrow_mut()
+                    .terminate_with_public_close(4400, "Client message is too large"))
+            }
+            DispatchItem::Stop(Reason::Decoder(error) | Reason::Encoder(error)) => {
+                self.state.borrow_mut().terminate_and_close_internal();
+                Err(ntex_ws::error::WsError::Protocol(error))
+            }
+            DispatchItem::Stop(Reason::KeepAliveTimeout) => {
+                self.state.borrow_mut().terminate_and_close_internal();
+                Err(ntex_ws::error::WsError::KeepAlive)
+            }
+            DispatchItem::Stop(Reason::ReadTimeout) => {
+                self.state.borrow_mut().terminate_and_close_internal();
+                Err(ntex_ws::error::WsError::ReadTimeout)
+            }
+            DispatchItem::Stop(Reason::Io(error)) => {
+                self.state.borrow_mut().terminate_and_close_internal();
+                Err(ntex_ws::error::WsError::Disconnected(error))
+            }
+        }
+    }
 }
 
 async fn create_connection_service(
-    sink: ws::WsSink,
+    sink: PublicWsSink,
     gateway: Arc<SubscriptionGateway>,
     permit: ConnectionPermit,
     accepted_subprotocol: bool,
-) -> Result<impl Service<ws::Frame, Response = Option<ws::Message>, Error = io::Error>, web::Error>
-{
+) -> Result<
+    impl Service<
+        DispatchItem<ntex_ws::Codec>,
+        Response = Option<ws::Message>,
+        Error = ntex_ws::error::WsError<io::Error>,
+    >,
+    web::Error,
+> {
     let state = Rc::new(RefCell::new(ConnectionState {
         gateway: gateway.clone(),
         phase: ConnectionPhase::WaitingForInit,
@@ -540,6 +710,7 @@ async fn create_connection_service(
         permit: Some(permit),
         authority: None,
         public_sink: None,
+        last_activity: Instant::now(),
     }));
 
     spawn_continuity_watch(
@@ -571,10 +742,11 @@ async fn create_connection_service(
         let sink = service_sink.clone();
         async move { handle_frame(frame, sink, state).await }
     });
+    let shutdown_state = state.clone();
     let shutdown = fn_shutdown(async move || {
-        let termination = state.borrow_mut().terminate();
+        let termination = shutdown_state.borrow_mut().terminate();
         if let Some(internal) = termination.internal_sink {
-            let metrics = state.borrow().gateway.metrics.clone();
+            let metrics = shutdown_state.borrow().gateway.metrics.clone();
             send_best_effort(
                 &internal,
                 close_message(1000, "Client disconnected"),
@@ -583,12 +755,16 @@ async fn create_connection_service(
             .await;
         }
     });
-    Ok(chain(service).and_then(shutdown))
+    Ok(WebSocketDispatchService {
+        srv: chain(service).and_then(shutdown),
+        sink,
+        state,
+    })
 }
 
 fn spawn_connection_init_timeout(
     state: Weak<RefCell<ConnectionState>>,
-    sink: ws::WsSink,
+    sink: PublicWsSink,
     timeout: std::time::Duration,
 ) {
     rt::spawn(async move {
@@ -624,7 +800,7 @@ fn spawn_connection_init_timeout(
 
 fn spawn_expiry(
     state: Weak<RefCell<ConnectionState>>,
-    sink: ws::WsSink,
+    sink: PublicWsSink,
     expires_at: SystemTime,
     now: SystemTime,
 ) {
@@ -657,11 +833,12 @@ fn spawn_expiry(
 
 async fn handle_frame(
     frame: ws::Frame,
-    sink: ws::WsSink,
+    sink: PublicWsSink,
     state: SharedConnectionState,
 ) -> Result<Option<ws::Message>, io::Error> {
     match frame {
         ws::Frame::Text(bytes) => {
+            state.borrow_mut().last_activity = Instant::now();
             let max_bytes = state.borrow().gateway.config.max_client_message_bytes;
             if bytes.len() > max_bytes {
                 return Ok(state
@@ -675,8 +852,14 @@ async fn handle_frame(
             };
             Ok(handle_text(text, sink, state).await)
         }
-        ws::Frame::Ping(bytes) => Ok(Some(ws::Message::Pong(bytes))),
-        ws::Frame::Pong(_) => Ok(None),
+        ws::Frame::Ping(bytes) => {
+            state.borrow_mut().last_activity = Instant::now();
+            Ok(Some(ws::Message::Pong(bytes)))
+        }
+        ws::Frame::Pong(_) => {
+            state.borrow_mut().last_activity = Instant::now();
+            Ok(None)
+        }
         ws::Frame::Close(reason) => {
             let termination = state.borrow_mut().terminate();
             if let Some(internal) = termination.internal_sink {
@@ -693,7 +876,7 @@ async fn handle_frame(
 
 async fn handle_text(
     text: &str,
-    sink: ws::WsSink,
+    sink: PublicWsSink,
     state: SharedConnectionState,
 ) -> Option<ws::Message> {
     let Ok(message) = serde_json::from_str::<Value>(text) else {
@@ -728,7 +911,7 @@ async fn handle_text(
 
 async fn initialize_connection(
     message: &Value,
-    external_sink: ws::WsSink,
+    external_sink: PublicWsSink,
     state: SharedConnectionState,
 ) -> Option<ws::Message> {
     if state.borrow().phase != ConnectionPhase::WaitingForInit {
@@ -747,6 +930,7 @@ async fn initialize_connection(
             .terminate_with_public_close(4401, "Invalid bearer credential");
     };
     let gateway = state.borrow().gateway.clone();
+    let verification_generation = gateway.authentication.verification_generation();
     let principal = match gateway.authentication.authenticate_bearer(token) {
         Ok(principal) => principal,
         Err(_) => {
@@ -781,17 +965,25 @@ async fn initialize_connection(
             .borrow_mut()
             .terminate_with_public_close(1013, "Too many connections");
     };
-    let watch_authority = principal.authority_valid_until().is_some();
+    let authority = ConnectionAuthority::from_principal(token, &principal, verification_generation);
+    let watch_authority = authority.is_some();
     {
         let mut state = state.borrow_mut();
         state.permit = Some(permit);
         state.phase = ConnectionPhase::Connecting;
-        state.authority = ConnectionAuthority::from_principal(token, &principal);
+        state.authority = authority;
         state.public_sink = Some(external_sink.clone());
+        state.last_activity = Instant::now();
     }
     if watch_authority {
         spawn_authority_watch(Rc::downgrade(&state), external_sink.clone());
     }
+    spawn_idle_watchdog(
+        Rc::downgrade(&state),
+        external_sink.clone(),
+        gateway.config.idle_timeout,
+        gateway.config.effective_ping_interval(),
+    );
     spawn_expiry(
         Rc::downgrade(&state),
         external_sink.clone(),
@@ -904,7 +1096,7 @@ fn enqueue_subscription_frame(
 async fn connect_internal(
     gateway: &Arc<SubscriptionGateway>,
     token: &str,
-    external_sink: ws::WsSink,
+    external_sink: PublicWsSink,
     state: SharedConnectionState,
 ) -> Result<(), ()> {
     let mut builder = hive_router::ntex::ws::WsClient::builder(&gateway.internal_url);
@@ -1004,7 +1196,7 @@ async fn connect_internal(
 async fn forward_internal_messages(
     mut receiver: hive_router::tokio::sync::mpsc::Receiver<BridgeFrame>,
     internal_sink: ws::WsSink,
-    external_sink: ws::WsSink,
+    external_sink: PublicWsSink,
     state: SharedConnectionState,
 ) {
     enum ForwardEnd {
@@ -1148,10 +1340,16 @@ async fn forward_subscribe(
             .borrow_mut()
             .terminate_with_public_close(4409, "Subscriber already exists");
     }
-    if enforce_authority(&state).await == AuthorityCheck::Unavailable {
-        return Some(ws::Message::Text(
-            authority_unavailable_error(&id).to_string().into(),
-        ));
+    match enforce_authority(&state).await {
+        AuthorityCheck::Unavailable => {
+            return Some(ws::Message::Text(
+                authority_unavailable_error(&id).to_string().into(),
+            ));
+        }
+        AuthorityCheck::InvalidCredential => {
+            return None;
+        }
+        AuthorityCheck::Unchanged | AuthorityCheck::ScopesChanged => {}
     }
     {
         let mut state = state.borrow_mut();
@@ -1441,6 +1639,13 @@ impl ControlSink for ws::WsSink {
     }
 }
 
+impl ControlSink for PublicWsSink {
+    fn send_control(&self, message: ws::Message) -> impl std::future::Future<Output = bool> {
+        let sink = self.clone();
+        async move { sink.send(message).await.is_ok() }
+    }
+}
+
 /// The operation-scoped refusal when a connection's expanded scopes can no
 /// longer be confirmed, matching the HTTP refusal.
 fn authority_unavailable_error(id: &str) -> Value {
@@ -1459,61 +1664,127 @@ fn authorization_changed_error(id: &str) -> Value {
     }]})
 }
 
-/// Re-checks the connection's authority and, when it lapsed or its effective
-/// scopes changed, ends the connection's subscriptions with the matching
-/// terminal error. Subscriptions keep running when the scopes are unchanged.
+/// Re-checks the connection's authority and verification key set. When a
+/// credential is revoked (`InvalidCredential`), closes the socket with `4401`.
+/// When expanded scopes lapse or change, ends the connection's subscriptions
+/// with the matching terminal error. Subscriptions keep running when unchanged.
 async fn enforce_authority(state: &SharedConnectionState) -> AuthorityCheck {
-    let (check, ended, public, internal, metrics) = {
+    enum Action {
+        None,
+        CloseInvalid {
+            termination: ConnectionTermination,
+            public: Option<PublicWsSink>,
+            metrics: Arc<RouterMetrics>,
+        },
+        EndSubscriptions {
+            check: AuthorityCheck,
+            ended: Vec<(String, String)>,
+            public: Option<PublicWsSink>,
+            internal: Option<ws::WsSink>,
+            metrics: Arc<RouterMetrics>,
+        },
+    }
+
+    let action = {
         let mut state = state.borrow_mut();
         if state.phase == ConnectionPhase::Closed {
             return AuthorityCheck::Unchanged;
         }
         let check = state.confirm_authority();
-        if check == AuthorityCheck::Unchanged {
-            return check;
+        match check {
+            AuthorityCheck::Unchanged => Action::None,
+            AuthorityCheck::InvalidCredential => {
+                let public = state.public_sink.clone();
+                let metrics = state.gateway.metrics.clone();
+                let termination = state.terminate();
+                Action::CloseInvalid {
+                    termination,
+                    public,
+                    metrics,
+                }
+            }
+            AuthorityCheck::ScopesChanged | AuthorityCheck::Unavailable => {
+                Action::EndSubscriptions {
+                    check,
+                    ended: state.end_subscriptions_for_lapsed_authority(),
+                    public: state.public_sink.clone(),
+                    internal: state.internal_sink.clone(),
+                    metrics: state.gateway.metrics.clone(),
+                }
+            }
         }
-        (
+    };
+    match action {
+        Action::None => AuthorityCheck::Unchanged,
+        Action::CloseInvalid {
+            termination,
+            public,
+            metrics,
+        } => {
+            if let Some(internal) = termination.internal_sink {
+                send_best_effort(
+                    &internal,
+                    close_message(1000, "Bearer credential revoked"),
+                    &metrics,
+                )
+                .await;
+            }
+            if termination.first
+                && let Some(public) = &public
+            {
+                send_best_effort(
+                    public,
+                    close_message(4401, "Invalid bearer credential"),
+                    &metrics,
+                )
+                .await;
+            }
+            AuthorityCheck::InvalidCredential
+        }
+        Action::EndSubscriptions {
             check,
-            state.end_subscriptions_for_lapsed_authority(),
-            state.public_sink.clone(),
-            state.internal_sink.clone(),
-            state.gateway.metrics.clone(),
-        )
-    };
-    let error = if check == AuthorityCheck::ScopesChanged {
-        authorization_changed_error
-    } else {
-        authority_unavailable_error
-    };
-    for (id, internal_id) in ended {
-        if let Some(public) = &public {
-            send_best_effort(
-                public,
-                ws::Message::Text(error(&id).to_string().into()),
-                &metrics,
-            )
-            .await;
-        }
-        if let Some(internal) = &internal {
-            let complete = json!({"id": internal_id, "type": "complete"});
-            send_best_effort(
-                internal,
-                ws::Message::Text(complete.to_string().into()),
-                &metrics,
-            )
-            .await;
+            ended,
+            public,
+            internal,
+            metrics,
+        } => {
+            let error = if check == AuthorityCheck::ScopesChanged {
+                authorization_changed_error
+            } else {
+                authority_unavailable_error
+            };
+            for (id, internal_id) in ended {
+                if let Some(public) = &public {
+                    send_best_effort(
+                        public,
+                        ws::Message::Text(error(&id).to_string().into()),
+                        &metrics,
+                    )
+                    .await;
+                }
+                if let Some(internal) = &internal {
+                    let complete = json!({"id": internal_id, "type": "complete"});
+                    send_best_effort(
+                        internal,
+                        ws::Message::Text(complete.to_string().into()),
+                        &metrics,
+                    )
+                    .await;
+                }
+            }
+            check
         }
     }
-    check
 }
 
-/// Watches a connection with expanded scopes without client activity: at its
+/// Watches an authenticated connection without client activity: at its
 /// authority deadline, and every [`AUTHORITY_GENERATION_POLL`] for a newer
-/// authority generation. A lapse ends its subscriptions with
+/// authority or verification key generation. A revoked credential closes the
+/// socket with `4401`; a lapse ends its subscriptions with
 /// [`authority_unavailable_error`] (the connection stays open and recovers
 /// with the authority); changed effective scopes end them with
 /// [`authorization_changed_error`].
-fn spawn_authority_watch(state: Weak<RefCell<ConnectionState>>, sink: ws::WsSink) {
+fn spawn_authority_watch(state: Weak<RefCell<ConnectionState>>, sink: PublicWsSink) {
     rt::spawn(async move {
         loop {
             let delay = {
@@ -1527,10 +1798,12 @@ fn spawn_authority_watch(state: Weak<RefCell<ConnectionState>>, sink: ws::WsSink
                 let Some(authority) = &state.authority else {
                     return;
                 };
-                authority
-                    .valid_until
-                    .saturating_duration_since(state.gateway.authentication.monotonic_now())
-                    .min(AUTHORITY_GENERATION_POLL)
+                match authority.valid_until {
+                    Some(valid_until) => valid_until
+                        .saturating_duration_since(state.gateway.authentication.monotonic_now())
+                        .min(AUTHORITY_GENERATION_POLL),
+                    None => AUTHORITY_GENERATION_POLL,
+                }
             };
             hive_router::tokio::select! {
                 _ = hive_router::tokio::time::sleep(delay.max(std::time::Duration::from_millis(10))) => {}
@@ -1539,11 +1812,116 @@ fn spawn_authority_watch(state: Weak<RefCell<ConnectionState>>, sink: ws::WsSink
             let Some(shared) = state.upgrade() else {
                 return;
             };
-            if enforce_authority(&shared).await == AuthorityCheck::Unavailable {
-                drop(shared);
+            match enforce_authority(&shared).await {
+                AuthorityCheck::InvalidCredential => return,
+                AuthorityCheck::Unavailable => {
+                    drop(shared);
+                    hive_router::tokio::select! {
+                        _ = hive_router::tokio::time::sleep(AUTHORITY_RETRY) => {}
+                        _ = sink.on_disconnect() => return,
+                    }
+                }
+                AuthorityCheck::Unchanged | AuthorityCheck::ScopesChanged => {}
+            }
+        }
+    });
+}
+
+/// Sends periodic WebSocket `Ping` frames on quiet connections and closes
+/// sockets that stay unresponsive past `idle_timeout` with code `4408`.
+fn spawn_idle_watchdog(
+    state: Weak<RefCell<ConnectionState>>,
+    sink: PublicWsSink,
+    idle_timeout: Duration,
+    ping_interval: Duration,
+) {
+    enum IdleAction {
+        Continue,
+        Ping(Arc<RouterMetrics>),
+        Close(ConnectionTermination, Arc<RouterMetrics>),
+    }
+
+    rt::spawn(async move {
+        let mut ping_sent_at: Option<Instant> = None;
+        loop {
+            let sleep_for = {
+                let Some(state) = state.upgrade() else {
+                    return;
+                };
+                let state = state.borrow();
+                if state.phase == ConnectionPhase::Closed {
+                    return;
+                }
+                let now = Instant::now();
+                let elapsed = now.saturating_duration_since(state.last_activity);
+                if elapsed >= idle_timeout {
+                    Duration::ZERO
+                } else {
+                    let until_idle = idle_timeout.saturating_sub(elapsed);
+                    let until_ping = match ping_sent_at {
+                        Some(sent) if sent >= state.last_activity => until_idle,
+                        _ => ping_interval.saturating_sub(elapsed),
+                    };
+                    until_idle.min(until_ping)
+                }
+            };
+            if !sleep_for.is_zero() {
                 hive_router::tokio::select! {
-                    _ = hive_router::tokio::time::sleep(AUTHORITY_RETRY) => {}
+                    _ = hive_router::tokio::time::sleep(sleep_for) => {}
                     _ = sink.on_disconnect() => return,
+                }
+            }
+            let Some(shared) = state.upgrade() else {
+                return;
+            };
+            let action = {
+                let mut state = shared.borrow_mut();
+                if state.phase == ConnectionPhase::Closed {
+                    return;
+                }
+                let now = Instant::now();
+                let elapsed = now.saturating_duration_since(state.last_activity);
+                if elapsed >= idle_timeout {
+                    IdleAction::Close(state.terminate(), state.gateway.metrics.clone())
+                } else if elapsed >= ping_interval
+                    && !ping_sent_at.is_some_and(|sent| sent >= state.last_activity)
+                {
+                    ping_sent_at = Some(now);
+                    IdleAction::Ping(state.gateway.metrics.clone())
+                } else {
+                    IdleAction::Continue
+                }
+            };
+            match action {
+                IdleAction::Continue => {}
+                IdleAction::Ping(metrics) => {
+                    if !sink
+                        .send_control(ws::Message::Ping(Default::default()))
+                        .await
+                    {
+                        metrics.websocket_send_failed();
+                        shared.borrow_mut().terminate_and_close_internal();
+                        return;
+                    }
+                }
+                IdleAction::Close(termination, metrics) => {
+                    if let Some(internal) = termination.internal_sink {
+                        send_best_effort(
+                            &internal,
+                            close_message(1000, "Connection idle timeout"),
+                            &metrics,
+                        )
+                        .await;
+                    }
+                    if termination.first {
+                        send_best_effort(
+                            &sink,
+                            close_message(4408, "Connection idle timeout"),
+                            &metrics,
+                        )
+                        .await;
+                    }
+                    return;
                 }
             }
         }
@@ -1559,7 +1937,7 @@ fn continuity_error(id: &str) -> Value {
 
 fn spawn_continuity_watch(
     state: Weak<RefCell<ConnectionState>>,
-    sink: ws::WsSink,
+    sink: PublicWsSink,
     mut receiver: hive_router::tokio::sync::watch::Receiver<u64>,
 ) {
     let Some(initial) = state.upgrade() else {
@@ -1671,6 +2049,7 @@ mod tests {
             authority: None,
             public_sink: None,
             local_loss: hive_router::tokio::sync::watch::channel(0).0,
+            last_activity: Instant::now(),
         }))
     }
 
@@ -1891,6 +2270,7 @@ mod tests {
             permit: None,
             authority: None,
             public_sink: None,
+            last_activity: Instant::now(),
         }));
         gateway.add_operation();
         if continuity_lost {

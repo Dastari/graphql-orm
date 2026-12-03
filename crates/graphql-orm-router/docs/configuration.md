@@ -3,7 +3,7 @@ title: graphql-orm-router configuration reference
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-11-17
+last_reviewed: 2026-12-03
 review_by: 2027-02-07
 supersedes: []
 ---
@@ -79,7 +79,7 @@ an unbounded value.
 | `subgraphs` | At least one static source is required. |
 | `allowPlaintextHttp` | `false`. Outbound `http` URLs are accepted only for `localhost` and loopback IP literals; `true` also accepts them for other hosts. See [Outbound transport](#outbound-transport). |
 | `useEnvironmentProxy` | `false`. The schema client ignores proxy environment variables; `true` routes it through them. See [Outbound transport](#outbound-transport). |
-| `forwardedHeaders` | Empty. Sensitive, hop-by-hop, cookie, and authorization names are rejected. |
+| `forwardedHeaders` | Empty. Credential, cookie, hop-by-hop, transport, caller-identity, router-internal (`x-graphql-orm-router*`, `graphql-orm-router*`), and underscore-containing names are rejected. |
 | `schemaFetchTimeoutMs` | 10000. |
 | `maxSdlBytes` | 2097152 per SDL or protocol response. |
 | `schemaPollIntervalMs` | 30000. |
@@ -488,8 +488,10 @@ The default `subscriptions` limits are 1024 process-wide authenticated
 connections, 384 process-wide connections waiting for `connection_init`, 128
 connection attempts per second with one second of burst capacity, 32
 operations per connection, downstream broadcast capacity 32, upstream buffer
-capacity 1024, 64 KiB client messages, and a 3000 ms `connection_init`
-deadline. Configure the attempt budget with
+capacity 1024, 64 KiB client messages (enforced in the WebSocket frame codec),
+a 3000 ms `connection_init` deadline, a 60000 ms idle timeout (`idleTimeoutMs`),
+and a 30000 ms server keepalive `Ping` interval (`pingIntervalMs`, defaulting
+to half of `idleTimeoutMs`). Configure the attempt budget with
 `maxConnectionAttemptsPerSecond`. Excess attempts return HTTP 429 with
 `Retry-After: 1`. All queues are bounded. Delivery is ephemeral and
 unreplayed.
@@ -659,11 +661,11 @@ apply to the router's whole origin cannot be added: `Strict-Transport-Security`,
 `Origin-Agent-Cluster`, and `Service-Worker-Allowed`. Byte routes never relay
 redirects or linked resources, so `Location`, `Refresh`, and `Link` cannot be
 added either; an upstream 3xx passes through without its `Location`.
-Every relayed response also gets `X-Content-Type-Options: nosniff`, and, unless
-an allowed upstream header supplies one,
-`Content-Security-Policy: default-src 'none'; sandbox`. A route without
-`allowRange` sends `Accept-Ranges: none`. These stop a relayed file from
-running as active content on the router's origin.
+Every relayed response also gets `X-Content-Type-Options: nosniff` and
+`Content-Security-Policy: default-src 'none'; sandbox`; `Content-Security-Policy`
+and `Content-Security-Policy-Report-Only` cannot be added to
+`passResponseHeaders`. A route without `allowRange` sends `Accept-Ranges: none`.
+These stop a relayed file from running as active content on the router's origin.
 
 The body is streamed with at most one chunk queued between the upstream and the
 client. An HTTP/1 upstream response gets 502 `BYTE_ROUTE_UPSTREAM_UNAVAILABLE`
@@ -736,11 +738,12 @@ include any public audience; the issuer may be the same. Programmatic hosts use
 `AdminConfig::with_authentication_provider`. Validation refuses the public
 provider itself, and refuses overlapping audiences whenever both providers
 state them through `AuthenticationProvider::accepted_audiences`, as
-`JwksAuthenticationProvider` does. The router does not check
-`AgqlAuthenticationProvider` audiences: the pinned `agql-auth` validator does
-not expose them, so two providers built from the same or equivalent validators
-pass validation. Configure their validators with distinct audiences yourself,
-as you must for any custom provider that cannot state its audiences. A token
+`JwksAuthenticationProvider` does. For `AgqlAuthenticationProvider`, call
+`with_accepted_audiences` on both providers to participate in this disjointness
+check and enforce the declared audiences on validated tokens; without it, the
+pinned `agql-auth` validator does not expose its audiences, so you must
+configure distinct audiences yourself, as you must for any custom provider that
+cannot state its audiences. A token
 whose `aud` lists both a public and an administrative audience is accepted by
 both providers, so issuers must never mint a token with both audiences.
 

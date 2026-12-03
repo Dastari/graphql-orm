@@ -3,12 +3,64 @@ title: graphql-orm-router migration guide
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-11-18
+last_reviewed: 2026-12-03
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # graphql-orm-router migration guide
+
+## 0.23.0 to 0.24.0: request, WebSocket, and directive hardening
+
+**Action needed** for hosts that configure forwarded identity/internal headers,
+pass `Content-Security-Policy` on byte routes, rely on silent WebSocket clients
+that do not answer protocol `Ping` frames, or have clients selecting
+implementing-type fields or inline fragments without the interface's type-level
+directive authority.
+
+1. **Duplicate `Authorization` headers:** GraphQL HTTP, admin, byte-route, and
+   WebSocket upgrade endpoints now refuse any request carrying more than one
+   `Authorization` header with HTTP `401` before authentication. Ensure proxies
+   and clients send at most one `Authorization` header.
+2. **`forward_header` (`forwardedHeaders`) deny-list:** Startup validation now
+   refuses credential, cookie, hop-by-hop, transport, caller-identity (such as
+   `x-forwarded-*`, `x-original-*`, `x-auth*`, `x-authenticated-*`,
+   `x-user-id`, `x-remote-user`, `forwarded`, `x-jwt-assertion`,
+   `cf-access-jwt-assertion`), router-internal (`x-graphql-orm-router*`,
+   `graphql-orm-router*`), and underscore-containing header names in
+   `RouterConfig::forward_header` / `forwardedHeaders`. Remove any now-denied
+   header from router configuration before upgrading, or startup validation
+   will fail with `InvalidConfiguration`.
+3. **Byte-route `Content-Security-Policy`:** `pass_response_header`
+   (`passResponseHeaders`) now rejects `content-security-policy` and
+   `content-security-policy-report-only`, and relayed responses always carry
+   `Content-Security-Policy: default-src 'none'; sandbox`. Remove those header
+   names from byte-route configuration if present.
+4. **WebSocket frame limits, idle watchdog, and key-rotation revocation:**
+   - `maxClientMessageBytes` is now enforced in the WebSocket frame codec
+     before buffering frame payloads (closing with `4400`).
+   - Authenticated WebSocket connections now receive protocol `Ping` frames
+     every 30 s by default (`pingIntervalMs` / `with_ping_interval`) and close
+     with `4408` after 60 s (`idleTimeoutMs` / `with_idle_timeout`) without any
+     incoming client frame (including protocol `Pong`). Standards-compliant
+     WebSocket clients answer `Ping` automatically; tune `idleTimeoutMs` or
+     `pingIntervalMs` if your network requires longer intervals.
+   - Open direct-scope and role-bearing WebSocket connections now watch JWKS
+     key-set rotations and close immediately with `4401` when re-authentication
+     fails with `InvalidCredential`. Clients should obtain a fresh credential
+     and reconnect on `4401`.
+5. **Interface type-level directives:** Type-level `@authenticated` and
+   `@requiresScopes` directives on an interface now apply to every field of
+   every implementing type and to inline fragments narrowing to those types
+   (including `... on ImplementingType { __typename }`). Verify callers have
+   the interface's required authority before upgrading.
+6. **`AgqlAuthenticationProvider` audiences (opt-in):** Hosts using
+   `auth-agql` can call `AgqlAuthenticationProvider::with_accepted_audiences`
+   on public and administrative providers so startup validation checks that
+   their audiences are disjoint and enforces the declared audiences on every
+   validated token.
+
+No schema, descriptor, or stored-data migration is needed.
 
 ## 0.22.0 to 0.23.0 workspace lints
 

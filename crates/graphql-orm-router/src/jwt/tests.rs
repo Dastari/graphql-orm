@@ -1682,3 +1682,33 @@ fn a_dropped_unknown_key_refresh_task_clears_its_in_flight_flag() {
     // The runtime ended with the refresh task still waiting on its fetch.
     assert!(!provider.key_refresh_in_flight.load(Ordering::Acquire));
 }
+
+#[test]
+fn jwks_key_rotation_advances_verification_generation() {
+    let fixture = JwksFixture::start(jwks("key-a"));
+    let clock = Arc::new(TestClock::at(2_000));
+    let provider = provider(&fixture, clock, LegacyScopeClaims::Reject);
+    assert_eq!(provider.verification_generation(), Some(0));
+    initialize(&provider).unwrap();
+    assert_eq!(provider.verification_generation(), Some(1));
+
+    // Refreshing an unchanged key set keeps the verification generation stable.
+    refresh(&provider).unwrap();
+    assert_eq!(provider.verification_generation(), Some(1));
+
+    let credential = token("key-a", claims(3_000));
+    assert!(provider.authenticate_bearer(&credential).is_ok());
+
+    // Rotating to a new key set advances verification_generation and revokes
+    // credentials signed by the removed key.
+    fixture.replace(jwks("key-b"));
+    refresh(&provider).unwrap();
+    assert_eq!(provider.verification_generation(), Some(2));
+    assert_eq!(
+        provider
+            .authenticate_bearer(&credential)
+            .unwrap_err()
+            .kind(),
+        AuthenticationErrorKind::InvalidCredential
+    );
+}

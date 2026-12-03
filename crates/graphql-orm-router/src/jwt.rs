@@ -4,13 +4,12 @@ use std::{
     net::IpAddr,
     sync::{
         Arc, RwLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-#[cfg(feature = "auth-agql")]
-use std::sync::atomic::AtomicU64;
+use sha2::{Digest as _, Sha256};
 
 #[cfg(feature = "auth-agql")]
 use agql_auth::{
@@ -501,6 +500,8 @@ pub struct JwksAuthenticationProvider {
     config: JwksAuthenticationConfig,
     client: Client,
     cache: Arc<RwLock<Option<JwksCache>>>,
+    /// Incremented under the cache lock each time the loaded JWKS key set changes.
+    key_generation: Arc<AtomicU64>,
     key_refresh_in_flight: Arc<AtomicBool>,
     /// Serializes JWKS fetch-and-commit so a slow older fetch can never
     /// replace a newer key set.
@@ -544,6 +545,7 @@ impl JwksAuthenticationProvider {
             config,
             client,
             cache: Arc::new(RwLock::new(None)),
+            key_generation: Arc::new(AtomicU64::new(0)),
             key_refresh_in_flight: Arc::new(AtomicBool::new(false)),
             key_refresh_round: Arc::new(futures::lock::Mutex::new(())),
             last_unknown_key_refresh: Arc::new(RwLock::new(None)),
@@ -578,13 +580,32 @@ impl JwksAuthenticationProvider {
                 None,
             )
             .await?;
-        let keys = parse_jwks(&body)?;
+        let (keys, fingerprint) = parse_jwks(&body)?;
         let loaded_at = self.config.clock.now();
+        self.commit_key_set(keys, fingerprint, loaded_at)
+    }
+
+    fn commit_key_set(
+        &self,
+        keys: BTreeMap<String, DecodingKey>,
+        fingerprint: [u8; 32],
+        loaded_at: SystemTime,
+    ) -> Result<(), AuthenticationError> {
         let mut cache = self
             .cache
             .write()
             .map_err(|_| AuthenticationError::unavailable("JWKS cache is unavailable"))?;
-        *cache = Some(JwksCache { loaded_at, keys });
+        let changed = cache
+            .as_ref()
+            .is_none_or(|previous| previous.fingerprint != fingerprint);
+        *cache = Some(JwksCache {
+            loaded_at,
+            keys,
+            fingerprint,
+        });
+        if changed {
+            self.key_generation.fetch_add(1, Ordering::AcqRel);
+        }
         Ok(())
     }
 
@@ -1088,6 +1109,10 @@ impl AuthenticationProvider for JwksAuthenticationProvider {
             .then(|| self.role_scope_generation.load(Ordering::Acquire))
     }
 
+    fn verification_generation(&self) -> Option<u64> {
+        Some(self.key_generation.load(Ordering::Acquire))
+    }
+
     fn refresh_interval(&self) -> Option<Duration> {
         Some(self.config.refresh_interval)
     }
@@ -1129,6 +1154,7 @@ struct RawJwkSet {
 struct JwksCache {
     loaded_at: SystemTime,
     keys: BTreeMap<String, DecodingKey>,
+    fingerprint: [u8; 32],
 }
 
 /// The refusal deadline and generation of the snapshot a role expansion used.
@@ -1220,7 +1246,9 @@ pub(crate) fn refuse_protected_header(token: &str) -> bool {
         .is_none_or(|members| members.contains_key("crit"))
 }
 
-fn parse_jwks(body: &[u8]) -> Result<BTreeMap<String, DecodingKey>, AuthenticationError> {
+fn parse_jwks(
+    body: &[u8],
+) -> Result<(BTreeMap<String, DecodingKey>, [u8; 32]), AuthenticationError> {
     let document = serde_json::from_slice::<RawJwkSet>(body)
         .map_err(|_| AuthenticationError::unavailable("JWKS document is malformed"))?;
     validate_jwks(document)
@@ -1233,14 +1261,9 @@ impl JwksAuthenticationProvider {
         &self,
         document: &str,
     ) -> Result<(), AuthenticationError> {
-        let keys = parse_jwks(document.as_bytes())?;
+        let (keys, fingerprint) = parse_jwks(document.as_bytes())?;
         let loaded_at = self.config.clock.now();
-        *self
-            .cache
-            .write()
-            .map_err(|_| AuthenticationError::unavailable("JWKS cache is unavailable"))? =
-            Some(JwksCache { loaded_at, keys });
-        Ok(())
+        self.commit_key_set(keys, fingerprint, loaded_at)
     }
 }
 
@@ -1249,7 +1272,7 @@ impl JwksAuthenticationProvider {
 pub(crate) fn key_set_from_document_for_harness(
     document: &[u8],
 ) -> Result<usize, AuthenticationError> {
-    parse_jwks(document).map(|keys| keys.len())
+    parse_jwks(document).map(|(keys, _)| keys.len())
 }
 
 /// Keeps every RS256 verification key with an ID and skips every other key.
@@ -1261,19 +1284,22 @@ pub(crate) fn key_set_from_document_for_harness(
 /// fails closed and preserves the previous key set.
 fn validate_jwks(
     document: RawJwkSet,
-) -> Result<BTreeMap<String, DecodingKey>, AuthenticationError> {
+) -> Result<(BTreeMap<String, DecodingKey>, [u8; 32]), AuthenticationError> {
     if document.keys.is_empty() || document.keys.len() > MAX_JWKS_KEYS {
         return Err(AuthenticationError::unavailable(
             "JWKS document contains an invalid number of keys",
         ));
     }
     let mut keys = BTreeMap::new();
+    let mut material = BTreeMap::<String, (String, String)>::new();
     for value in document.keys {
         let Ok(jwk) = serde_json::from_value::<Jwk>(value) else {
             continue;
         };
-        if !matches!(jwk.algorithm, AlgorithmParameters::RSA(_))
-            || !matches!(jwk.common.key_algorithm, None | Some(KeyAlgorithm::RS256))
+        let AlgorithmParameters::RSA(rsa) = &jwk.algorithm else {
+            continue;
+        };
+        if !matches!(jwk.common.key_algorithm, None | Some(KeyAlgorithm::RS256))
             || matches!(
                 jwk.common.public_key_use,
                 Some(PublicKeyUse::Encryption | PublicKeyUse::Other(_))
@@ -1298,13 +1324,23 @@ fn validate_jwks(
                 "JWKS document contains duplicate key IDs",
             ));
         }
+        material.insert(kid.to_owned(), (rsa.n.clone(), rsa.e.clone()));
     }
     if keys.is_empty() {
         return Err(AuthenticationError::unavailable(
             "JWKS document contains no RS256 verification key",
         ));
     }
-    Ok(keys)
+    let mut hasher = Sha256::new();
+    for (kid, (n, e)) in material {
+        hasher.update((kid.len() as u64).to_be_bytes());
+        hasher.update(kid.as_bytes());
+        hasher.update((n.len() as u64).to_be_bytes());
+        hasher.update(n.as_bytes());
+        hasher.update((e.len() as u64).to_be_bytes());
+        hasher.update(e.as_bytes());
+    }
+    Ok((keys, hasher.finalize().into()))
 }
 
 fn validate_time_claims(

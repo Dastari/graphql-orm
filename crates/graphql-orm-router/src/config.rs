@@ -24,15 +24,11 @@ const DEFAULT_GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_PUBLIC_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const DEFAULT_SUBGRAPH_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_WEBSOCKET_MESSAGE_BYTES: usize = 64 * 1024;
+const DEFAULT_WEBSOCKET_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+const MAX_WEBSOCKET_IDLE_TIMEOUT: Duration = Duration::from_secs(3_600);
 /// Safety ceiling for every subscription count. Values above it are refused
 /// rather than reaching allocation or channel construction.
 const MAX_SUBSCRIPTION_LIMIT: usize = 1 << 20;
-const RESERVED_PUBLIC_HEADERS: &[&str] = &[
-    "authorization",
-    "cookie",
-    "proxy-authorization",
-    "set-cookie",
-];
 const HOP_BY_HOP_HEADERS: &[&str] = &[
     "connection",
     "keep-alive",
@@ -228,8 +224,9 @@ impl RouterConfig {
 
     /// Allows one non-sensitive incoming header to be copied to subgraphs.
     ///
-    /// Bearer credentials and cookies have a separate authenticated forwarding
-    /// path and cannot be enabled through this development allowlist.
+    /// Credential, cookie, hop-by-hop, transport, caller-identity, and
+    /// router-internal headers (and names containing `_`) are refused at
+    /// startup validation.
     #[must_use]
     pub fn forward_header(mut self, name: impl Into<String>) -> Self {
         self.forwarded_headers.insert(name.into());
@@ -600,12 +597,25 @@ impl RouterConfig {
                 )
             })?;
             let name = parsed.as_str().to_owned();
+            // Underscores can alias hyphenated identity/internal headers on
+            // CGI-style upstreams, matching the byte-route policy.
+            if name.contains('_') {
+                return Err(RouterError::new(
+                    RouterErrorKind::InvalidConfiguration,
+                    format!("downstream header `{name}` must not contain `_`"),
+                ));
+            }
             if HOP_BY_HOP_HEADERS.contains(&name.as_str())
-                || RESERVED_PUBLIC_HEADERS.contains(&name.as_str())
+                || crate::byte_route::DENIED_REQUEST_HEADERS.contains(&name.as_str())
+                || crate::byte_route::DENIED_REQUEST_HEADER_PREFIXES
+                    .iter()
+                    .any(|prefix| name.starts_with(prefix))
             {
                 return Err(RouterError::new(
                     RouterErrorKind::InvalidConfiguration,
-                    format!("downstream header `{name}` is reserved or security-sensitive"),
+                    format!(
+                        "downstream header `{name}` is reserved or security-sensitive and cannot be forwarded"
+                    ),
                 ));
             }
             normalized.insert(name);
@@ -744,6 +754,8 @@ pub struct SubscriptionConfig {
     pub(crate) subgraph_buffer_capacity: usize,
     pub(crate) max_client_message_bytes: usize,
     pub(crate) connection_init_timeout: Duration,
+    pub(crate) idle_timeout: Duration,
+    pub(crate) ping_interval: Option<Duration>,
 }
 
 impl SubscriptionConfig {
@@ -843,8 +855,8 @@ impl SubscriptionConfig {
 
     /// Sets the maximum accepted client WebSocket message size.
     ///
-    /// Ntex applies a hard 64 KiB frame bound; smaller configured limits are
-    /// additionally enforced by the router protocol gateway.
+    /// Enforced by the WebSocket frame codec before buffering the frame payload,
+    /// up to the 64 KiB ceiling.
     #[must_use]
     pub fn with_max_client_message_bytes(mut self, value: usize) -> Self {
         self.max_client_message_bytes = value;
@@ -860,6 +872,42 @@ impl SubscriptionConfig {
     pub fn with_connection_init_timeout(mut self, value: Duration) -> Self {
         self.connection_init_timeout = value;
         self
+    }
+
+    /// Sets how long an authenticated WebSocket connection may remain without
+    /// any incoming client frame (including protocol `Pong`) before the router
+    /// closes it with code `4408`.
+    ///
+    /// Defaults to 60 seconds and must be greater than zero and at most 3600
+    /// seconds.
+    #[must_use]
+    pub fn with_idle_timeout(mut self, value: Duration) -> Self {
+        self.idle_timeout = value;
+        self
+    }
+
+    /// Sets how often the router sends a protocol WebSocket `Ping` frame to
+    /// check liveness on quiet authenticated connections.
+    ///
+    /// When unset, defaults to half of [`with_idle_timeout`](Self::with_idle_timeout)
+    /// (30 seconds by default). When set, it must be greater than zero and
+    /// strictly less than the idle timeout.
+    #[must_use]
+    pub fn with_ping_interval(mut self, value: Duration) -> Self {
+        self.ping_interval = Some(value);
+        self
+    }
+
+    /// Effective keepalive ping interval for an authenticated WebSocket.
+    pub(crate) fn effective_ping_interval(&self) -> Duration {
+        self.ping_interval.unwrap_or_else(|| {
+            let half = self.idle_timeout / 2;
+            if half.is_zero() {
+                Duration::from_millis(1)
+            } else {
+                half
+            }
+        })
     }
 
     fn validate(&self) -> Result<(), RouterError> {
@@ -914,6 +962,20 @@ impl SubscriptionConfig {
                 "WebSocket connection-init timeout must be between zero and 60 seconds",
             ));
         }
+        if self.idle_timeout.is_zero() || self.idle_timeout > MAX_WEBSOCKET_IDLE_TIMEOUT {
+            return Err(RouterError::new(
+                RouterErrorKind::InvalidConfiguration,
+                "WebSocket idle timeout must be greater than zero and at most 3600 seconds",
+            ));
+        }
+        if let Some(ping_interval) = self.ping_interval
+            && (ping_interval.is_zero() || ping_interval >= self.idle_timeout)
+        {
+            return Err(RouterError::new(
+                RouterErrorKind::InvalidConfiguration,
+                "WebSocket ping interval must be greater than zero and less than the idle timeout",
+            ));
+        }
         Ok(())
     }
 }
@@ -929,6 +991,8 @@ impl Default for SubscriptionConfig {
             subgraph_buffer_capacity: 1_024,
             max_client_message_bytes: MAX_WEBSOCKET_MESSAGE_BYTES,
             connection_init_timeout: Duration::from_secs(3),
+            idle_timeout: DEFAULT_WEBSOCKET_IDLE_TIMEOUT,
+            ping_interval: None,
         }
     }
 }
@@ -1886,6 +1950,114 @@ mod tests {
             .validate()
             .unwrap_err();
         assert_eq!(error.kind(), RouterErrorKind::InvalidConfiguration);
+    }
+
+    #[test]
+    fn forward_header_rejects_identity_internal_and_transport_headers() {
+        for name in [
+            "authorization",
+            "Authorization",
+            "proxy-authorization",
+            "proxy-authenticate",
+            "cookie",
+            "set-cookie",
+            "set-cookie2",
+            "host",
+            "content-length",
+            "content-type",
+            "content-encoding",
+            "transfer-encoding",
+            "expect",
+            "connection",
+            "keep-alive",
+            "proxy-connection",
+            "te",
+            "trailer",
+            "upgrade",
+            "forwarded",
+            "via",
+            "x-forwarded-for",
+            "X-Forwarded-User",
+            "x-original-url",
+            "x-real-ip",
+            "x-client-ip",
+            "true-client-ip",
+            "cf-connecting-ip",
+            "x-cluster-client-ip",
+            "fastly-client-ip",
+            "x-remote-user",
+            "remote-user",
+            "x-user",
+            "x-user-id",
+            "x-auth-request-user",
+            "x-authenticated-userid",
+            "x-envoy-original-path",
+            "x-amzn-oidc-data",
+            "x-ms-client-principal",
+            "x-consumer-username",
+            "x-ssl-client-dn",
+            "x-client-cert",
+            "x-forwarded-client-cert",
+            "x-goog-iap-jwt-assertion",
+            "cf-access-jwt-assertion",
+            "x-jwt-assertion",
+            "x-http-method-override",
+            "x-http-method",
+            "x-method-override",
+            "x-rewrite-url",
+            "x-host",
+            "x-graphql-orm-router-internal",
+            "graphql-orm-router-error",
+            "x_forwarded_for",
+            "x_custom",
+        ] {
+            let error = base()
+                .forward_header(name)
+                .validate()
+                .expect_err(&format!("downstream header `{name}` must be refused"));
+            assert_eq!(
+                error.kind(),
+                RouterErrorKind::InvalidConfiguration,
+                "downstream header `{name}`"
+            );
+        }
+        for allowed in ["x-request-id", "x-correlation-id", "accept-language"] {
+            assert!(
+                base().forward_header(allowed).validate().is_ok(),
+                "downstream header `{allowed}` should remain allowed"
+            );
+        }
+    }
+
+    #[test]
+    fn subscription_idle_and_ping_timeouts_are_bounded() {
+        for invalid in [
+            SubscriptionConfig::new().with_idle_timeout(Duration::ZERO),
+            SubscriptionConfig::new().with_idle_timeout(Duration::from_secs(3_601)),
+            SubscriptionConfig::new().with_ping_interval(Duration::ZERO),
+            SubscriptionConfig::new()
+                .with_idle_timeout(Duration::from_secs(10))
+                .with_ping_interval(Duration::from_secs(10)),
+            SubscriptionConfig::new()
+                .with_idle_timeout(Duration::from_secs(10))
+                .with_ping_interval(Duration::from_secs(15)),
+        ] {
+            assert_eq!(
+                invalid.validate().unwrap_err().kind(),
+                RouterErrorKind::InvalidConfiguration
+            );
+        }
+        let valid = SubscriptionConfig::new()
+            .with_idle_timeout(Duration::from_secs(30))
+            .with_ping_interval(Duration::from_secs(10));
+        assert!(valid.validate().is_ok());
+        assert_eq!(valid.effective_ping_interval(), Duration::from_secs(10));
+        assert_eq!(
+            SubscriptionConfig::new()
+                .with_idle_timeout(Duration::from_secs(20))
+                .effective_ping_interval(),
+            Duration::from_secs(10)
+        );
     }
 
     #[test]

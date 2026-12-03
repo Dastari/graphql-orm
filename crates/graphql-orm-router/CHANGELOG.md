@@ -3,12 +3,52 @@ title: graphql-orm-router changelog
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-11-18
+last_reviewed: 2026-12-03
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.24.0
+
+- **Action needed.** Reject requests carrying more than one `Authorization`
+  header before authentication across GraphQL HTTP, admin, byte-route, and
+  WebSocket upgrade endpoints, ensuring forwarded credentials match the single
+  authenticated header.
+- **Action needed.** Apply the byte-route request-header deny-list (credential,
+  cookie, hop-by-hop, transport, caller-identity, and `x-graphql-orm-router*` /
+  `graphql-orm-router*` headers, plus names containing `_`) to
+  `RouterConfig::forward_header` (`forwardedHeaders`), refusing forbidden
+  entries at startup validation.
+- **Action needed.** Add `content-security-policy` and
+  `content-security-policy-report-only` to the byte-route response-header
+  deny-list and always enforce `Content-Security-Policy: default-src 'none'; sandbox`
+  on relayed byte responses.
+- Replace recursive fragment traversal in `may_select_introspection` with an
+  iterative stack and cycle-safe visited set so deeply nested inline fragments
+  are scanned without call-stack recursion before `max_depth` validation.
+- Replace the fixed subgraph error-masking extension key with a per-runtime
+  random marker verified in constant time, and mask disallowed messages
+  immediately in `on_subgraph_execute`.
+- Enforce `SubscriptionConfig::with_max_client_message_bytes` directly in the
+  WebSocket frame codec before buffering payloads, closing oversized frames
+  with `4400`.
+- Add a WebSocket server `Ping`/`Pong` keepalive and idle-timeout watchdog
+  (`SubscriptionConfig::with_idle_timeout` / `idleTimeoutMs`, default 60 s;
+  `SubscriptionConfig::with_ping_interval` / `pingIntervalMs`, default half of
+  idle timeout), closing unresponsive sockets with `4408`.
+- Track JWKS key-set generations via `AuthenticationProvider::verification_generation`
+  so open direct-scope and role-bearing WebSocket connections re-authenticate
+  on signing key rotation, and close sockets with `4401` whenever
+  re-authentication returns `AuthenticationErrorKind::InvalidCredential`.
+- Propagate type-level `@authenticated` and `@requiresScopes` directives from
+  interfaces transitively onto every implementing type's fields and inline
+  fragments.
+- Add `AgqlAuthenticationProvider::with_accepted_audiences` to declare and
+  enforce accepted token audiences and participate in the router's disjoint
+  public-vs-admin audience check.
+  [Migration](MIGRATION.md#0230-to-0240-request-websocket-and-directive-hardening)
 
 ## Unreleased - 0.23.0
 

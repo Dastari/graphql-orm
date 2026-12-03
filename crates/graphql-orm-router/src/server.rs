@@ -51,7 +51,7 @@ use crate::{
     byte_route::{ByteRouteMiddleware, ByteRouteRuntime},
     federation::ActiveGraph,
     lifecycle::{GraphLifecycle, RouterHandle, fetch_initial},
-    subgraph_errors::{SubgraphErrorLogger, record_client_operation_name},
+    subgraph_errors::{SubgraphErrorLogger, SubgraphErrorMasker, record_client_operation_name},
     subscriptions::{
         INTERNAL_SUBSCRIPTION_HEADER, INTERNAL_SUBSCRIPTION_VARIABLES_EXTENSION,
         InternalSubscriptionEndpoint, SubscriptionGateway, websocket_index,
@@ -375,6 +375,8 @@ impl PreparedRouter {
         };
         let subgraph_error_logger =
             Arc::new(SubgraphErrorLogger::new(self.config.subgraph_error_logging));
+        let subgraph_error_masking =
+            SubgraphErrorMasker::new(self.config.subgraph_error_masking.clone())?;
         let runtime = PluginRuntime {
             lifecycle: self.lifecycle.clone(),
             authentication: self.config.authentication.clone(),
@@ -388,7 +390,7 @@ impl PreparedRouter {
             request_limits: self.config.request_limits.clone(),
             introspection: self.config.introspection,
             refusal_outcome: self.config.refusal_outcome,
-            subgraph_error_masking: self.config.subgraph_error_masking.clone(),
+            subgraph_error_masking,
             subgraph_error_logger: subgraph_error_logger.clone(),
             persisted_documents_enabled: self.config.persisted_documents.is_some(),
             persisted_documents: self.config.persisted_documents.clone(),
@@ -642,9 +644,15 @@ struct TrustedInternalSubscription;
 #[derive(Clone, Copy)]
 struct ExecutionStarted;
 
-/// Bearer of a private subscription connection whose scopes expire with an
-/// external authority snapshot. Kept in memory only, never formatted.
+/// Bearer of a private subscription connection whose scopes or signing keys
+/// may change while the connection stays open. Kept in memory only, never
+/// formatted.
 struct RetainedConnectionBearer(String);
+
+/// Verification key-set generation observed when a private subscription
+/// connection authenticated.
+#[derive(Clone, Copy)]
+struct RetainedVerificationGeneration(u64);
 
 /// A refusal names its code and, for a refused selection, only its response
 /// path by response key. It never names the rule or the missing scope.
@@ -664,8 +672,23 @@ fn authorization_denial_error(denial: crate::auth::AuthorizationDenial) -> Graph
 }
 
 /// Why an operation's principal could not be confirmed.
-fn authority_unavailable() -> GraphQLError {
-    GraphQLError::from_message_and_code("authentication service unavailable", "UNAUTHENTICATED")
+fn authority_failure(
+    error: &crate::AuthenticationError,
+) -> (GraphQLError, hive_router::http::StatusCode) {
+    if error.kind() == crate::AuthenticationErrorKind::InvalidCredential {
+        (
+            GraphQLError::from_message_and_code("invalid bearer credential", "UNAUTHENTICATED"),
+            hive_router::http::StatusCode::UNAUTHORIZED,
+        )
+    } else {
+        (
+            GraphQLError::from_message_and_code(
+                "authentication service unavailable",
+                "UNAUTHENTICATED",
+            ),
+            hive_router::http::StatusCode::SERVICE_UNAVAILABLE,
+        )
+    }
 }
 
 type InstallVerifiedRuntime = Arc<dyn Fn(&web::HttpRequest) + Send + Sync>;
@@ -687,7 +710,7 @@ struct PluginRuntime {
     request_limits: crate::RequestLimits,
     introspection: bool,
     refusal_outcome: bool,
-    subgraph_error_masking: crate::SubgraphErrorMasking,
+    subgraph_error_masking: SubgraphErrorMasker,
     subgraph_error_logger: Arc<SubgraphErrorLogger>,
     strict_persisted_documents: bool,
     persisted_documents_enabled: bool,
@@ -797,15 +820,20 @@ impl StaticGraphPlugin {
         let Some(principal) = principal else {
             return Ok(None);
         };
-        let (Some(deadline), Some(provider)) = (
-            principal.authority_valid_until(),
-            &self.runtime.authentication,
-        ) else {
+        let Some(provider) = &self.runtime.authentication else {
             return Ok(Some(principal));
         };
+        let verification_generation = context
+            .get_ref::<RetainedVerificationGeneration>()
+            .map(|generation| generation.0);
+        let verification_changed = verification_generation.is_some()
+            && provider.verification_generation() != verification_generation;
         let generation_changed = principal.authority_generation().is_some()
             && provider.authority_generation() != principal.authority_generation();
-        if !generation_changed && provider.monotonic_now() < deadline {
+        let deadline_elapsed = principal
+            .authority_valid_until()
+            .is_some_and(|deadline| provider.monotonic_now() >= deadline);
+        if !verification_changed && !generation_changed && !deadline_elapsed {
             return Ok(Some(principal));
         }
         // Ordinary HTTP requests authenticate per request and retain nothing.
@@ -815,8 +843,12 @@ impl StaticGraphPlugin {
         let Some(bearer) = bearer else {
             return Ok(Some(principal));
         };
+        let current_verification = provider.verification_generation();
         let refreshed = provider.authenticate_bearer(&bearer)?;
         context.insert(refreshed.clone());
+        if let Some(generation) = current_verification {
+            context.insert(RetainedVerificationGeneration(generation));
+        }
         Ok(Some(refreshed))
     }
 }
@@ -887,10 +919,15 @@ impl RouterPlugin for StaticGraphPlugin {
                 .insert(SelectedNodeLookup(selected.graph.node_lookup.clone()));
             if let Some(internal) = &self.runtime.internal_subscription {
                 let is_internal_subscription = payload.router_http_request.path() == internal.path;
-                let supplied = payload
+                let mut internal_headers = payload
                     .router_http_request
                     .headers()
-                    .get(INTERNAL_SUBSCRIPTION_HEADER)
+                    .get_all(INTERNAL_SUBSCRIPTION_HEADER);
+                let first_internal = internal_headers.next();
+                if is_internal_subscription && internal_headers.next().is_some() {
+                    return invalid_bearer_response(payload, self.runtime.refusal_outcome);
+                }
+                let supplied = first_internal
                     // Non-text credentials are refused by the authorization check.
                     .and_then(|value| value.to_str().ok());
                 if !internal.authorizes(payload.router_http_request.path(), supplied) {
@@ -900,6 +937,17 @@ impl RouterPlugin for StaticGraphPlugin {
                     payload.context.insert(TrustedInternalSubscription);
                 }
             }
+            // Reject duplicate Authorization headers before authentication or
+            // downstream propagation on every GraphQL request.
+            let mut supplied_authorizations = payload
+                .router_http_request
+                .headers()
+                .get_all(hive_router::http::header::AUTHORIZATION);
+            let first_authorization = supplied_authorizations.next();
+            if supplied_authorizations.next().is_some() {
+                return invalid_bearer_response(payload, self.runtime.refusal_outcome);
+            }
+            let first_authorization = first_authorization.cloned();
             let payload = if self.runtime.persisted_documents_enabled {
                 let (request, body) = payload.router_http_request.into_parts();
                 let verified = self.pin_verified_runtime(&request, &selected).await.is_ok();
@@ -929,11 +977,7 @@ impl RouterPlugin for StaticGraphPlugin {
             let Some(provider) = &self.runtime.authentication else {
                 return payload.proceed();
             };
-            let Some(authorization) = payload
-                .router_http_request
-                .headers()
-                .get(hive_router::http::header::AUTHORIZATION)
-            else {
+            let Some(authorization) = first_authorization else {
                 return payload.proceed();
             };
             let Ok(authorization) = authorization.to_str() else {
@@ -942,12 +986,16 @@ impl RouterPlugin for StaticGraphPlugin {
             let Some(token) = strict_bearer_token(authorization) else {
                 return invalid_bearer_response(payload, self.runtime.refusal_outcome);
             };
+            let verification_generation = provider.verification_generation();
             match provider.authenticate_bearer(token) {
                 Ok(principal) => {
                     // A private subscription connection keeps this principal for
-                    // every later operation; retain its bearer when the scopes
-                    // expire with an external authority, to re-expand them.
-                    if principal.authority_valid_until().is_some()
+                    // every later operation; retain its bearer when its scopes
+                    // or verification keys can change while the socket stays open.
+                    let needs_recheck = principal.authority_valid_until().is_some()
+                        || principal.authority_generation().is_some()
+                        || verification_generation.is_some();
+                    if needs_recheck
                         && payload
                             .context
                             .get_ref::<TrustedInternalSubscription>()
@@ -956,6 +1004,11 @@ impl RouterPlugin for StaticGraphPlugin {
                         payload
                             .context
                             .insert(RetainedConnectionBearer(token.to_owned()));
+                        if let Some(generation) = verification_generation {
+                            payload
+                                .context
+                                .insert(RetainedVerificationGeneration(generation));
+                        }
                     }
                     payload.context.insert(principal);
                     payload.proceed()
@@ -1123,11 +1176,12 @@ impl RouterPlugin for StaticGraphPlugin {
         };
         let principal = match self.operation_principal(payload.context) {
             Ok(principal) => principal,
-            Err(_) => {
+            Err(error) => {
+                let (graphql_error, status) = authority_failure(&error);
                 return OnGraphqlAnalysisHookResult::EndWithResponse(
                     PlanExecutionOutput::from_graphql_errors_to_response(
-                        vec![self.refusal(authority_unavailable())],
-                        hive_router::http::StatusCode::SERVICE_UNAVAILABLE,
+                        vec![self.refusal(graphql_error)],
+                        status,
                     ),
                 );
             }
@@ -1213,11 +1267,9 @@ impl RouterPlugin for StaticGraphPlugin {
         };
         let principal = match self.operation_principal(payload.context) {
             Ok(principal) => principal,
-            Err(_) => {
-                return payload.end_with_graphql_error(
-                    self.refusal(authority_unavailable()),
-                    hive_router::http::StatusCode::SERVICE_UNAVAILABLE,
-                );
+            Err(error) => {
+                let (graphql_error, status) = authority_failure(&error);
+                return payload.end_with_graphql_error(self.refusal(graphql_error), status);
             }
         };
         // WebSocket plugin context is connection-scoped, so never cache an
@@ -1503,29 +1555,8 @@ fn may_select_introspection(
     operation_name: Option<&str>,
 ) -> bool {
     use hive_router::graphql_tools::static_graphql::query::{
-        Definition, FragmentDefinition, OperationDefinition, Selection, SelectionSet,
+        Definition, OperationDefinition, Selection,
     };
-
-    fn selects<'a>(
-        set: &'a SelectionSet,
-        fragments: &BTreeMap<&'a str, &'a FragmentDefinition>,
-        visited: &mut std::collections::BTreeSet<&'a str>,
-    ) -> bool {
-        set.items.iter().any(|selection| match selection {
-            Selection::Field(field) => field.name.starts_with("__") && field.name != "__typename",
-            Selection::InlineFragment(fragment) => {
-                selects(&fragment.selection_set, fragments, visited)
-            }
-            Selection::FragmentSpread(spread) => {
-                visited.insert(spread.fragment_name.as_str())
-                    && fragments
-                        .get(spread.fragment_name.as_str())
-                        .is_some_and(|fragment| {
-                            selects(&fragment.selection_set, fragments, visited)
-                        })
-            }
-        })
-    }
 
     let fragments = document
         .definitions
@@ -1536,13 +1567,38 @@ fn may_select_introspection(
         })
         .collect::<BTreeMap<_, _>>();
     selectable_operations(document, operation_name).any(|operation| {
-        let set = match operation {
+        let root = match operation {
             OperationDefinition::Query(query) => &query.selection_set,
             OperationDefinition::Mutation(mutation) => &mutation.selection_set,
             OperationDefinition::Subscription(subscription) => &subscription.selection_set,
             OperationDefinition::SelectionSet(set) => set,
         };
-        selects(set, &fragments, &mut std::collections::BTreeSet::new())
+        let mut visited = std::collections::BTreeSet::new();
+        // Use an explicit stack so deeply nested inline fragments never turn
+        // into call-stack depth before GraphQL validation enforces `max_depth`.
+        let mut stack = vec![root];
+        while let Some(set) = stack.pop() {
+            for selection in &set.items {
+                match selection {
+                    Selection::Field(field) => {
+                        if field.name.starts_with("__") && field.name != "__typename" {
+                            return true;
+                        }
+                    }
+                    Selection::InlineFragment(fragment) => {
+                        stack.push(&fragment.selection_set);
+                    }
+                    Selection::FragmentSpread(spread) => {
+                        if visited.insert(spread.fragment_name.as_str())
+                            && let Some(fragment) = fragments.get(spread.fragment_name.as_str())
+                        {
+                            stack.push(&fragment.selection_set);
+                        }
+                    }
+                }
+            }
+        }
+        false
     })
 }
 
@@ -1988,6 +2044,76 @@ mod tests {
                 "{query} {operation:?}"
             );
         }
+    }
+
+    #[test]
+    fn introspection_detection_handles_deeply_nested_inline_fragments_iteratively() {
+        use hive_router::graphql_tools::{
+            parser::Pos,
+            static_graphql::query::{
+                Definition, Document, Field, InlineFragment, OperationDefinition, Selection,
+                SelectionSet,
+            },
+        };
+
+        fn build_deep_inline_document(depth: usize, leaf_field: &str) -> Document {
+            let mut set = SelectionSet {
+                span: (Pos::default(), Pos::default()),
+                items: vec![Selection::Field(Field {
+                    position: Pos::default(),
+                    alias: None,
+                    name: leaf_field.to_owned(),
+                    arguments: Vec::new(),
+                    directives: Vec::new(),
+                    selection_set: SelectionSet {
+                        span: (Pos::default(), Pos::default()),
+                        items: Vec::new(),
+                    },
+                })],
+            };
+            for _ in 0..depth {
+                set = SelectionSet {
+                    span: (Pos::default(), Pos::default()),
+                    items: vec![Selection::InlineFragment(InlineFragment {
+                        position: Pos::default(),
+                        type_condition: None,
+                        directives: Vec::new(),
+                        selection_set: set,
+                    })],
+                };
+            }
+            Document {
+                definitions: vec![Definition::Operation(OperationDefinition::SelectionSet(
+                    set,
+                ))],
+            }
+        }
+
+        // Disassemble the nested AST iteratively so recursive Drop does not
+        // exhaust the test thread's stack either.
+        fn drop_iteratively(mut document: Document) {
+            let mut stack = Vec::new();
+            for definition in document.definitions.drain(..) {
+                if let Definition::Operation(OperationDefinition::SelectionSet(set)) = definition {
+                    stack.push(set);
+                }
+            }
+            while let Some(mut set) = stack.pop() {
+                for item in set.items.drain(..) {
+                    if let Selection::InlineFragment(fragment) = item {
+                        stack.push(fragment.selection_set);
+                    }
+                }
+            }
+        }
+
+        let deep_introspection = build_deep_inline_document(100_000, "__schema");
+        assert!(may_select_introspection(&deep_introspection, None));
+        drop_iteratively(deep_introspection);
+
+        let deep_typename = build_deep_inline_document(100_000, "__typename");
+        assert!(!may_select_introspection(&deep_typename, None));
+        drop_iteratively(deep_typename);
     }
 
     #[test]

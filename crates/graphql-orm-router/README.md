@@ -3,12 +3,28 @@ title: graphql-orm-router
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-11-18
+last_reviewed: 2026-12-03
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # graphql-orm-router
+
+Version 0.24.0 hardens request, WebSocket, and directive handling: rejects
+duplicate `Authorization` headers across GraphQL, admin, byte-route, and
+WebSocket upgrade endpoints before authentication; applies the identity,
+hop-by-hop, internal-router, and underscore header deny-list to
+`RouterConfig::forward_header` (`forwardedHeaders`); blocks overriding
+`Content-Security-Policy` on byte routes; makes introspection selection
+detection iterative; uses per-runtime unforgeable markers for subgraph error
+masking; enforces the configured `maxClientMessageBytes` limit in the WebSocket
+frame codec, adds a server ping/pong idle watchdog (default 60 s idle / 30 s
+ping), watches JWKS key rotations on open WebSocket connections, and closes
+sockets with `4401` on invalid credentials; inherits type-level interface
+directives onto implementing-type fields and inline fragments; and adds
+`AgqlAuthenticationProvider::with_accepted_audiences` for disjoint-audience
+checks and token audience enforcement. See
+[MIGRATION.md](MIGRATION.md#0230-to-0240-request-websocket-and-directive-hardening).
 
 Version 0.23.0 forbids unsafe code across router build targets. See
 [workspace lint coverage](../../docs/development/testing.md#workspace-lint-coverage).

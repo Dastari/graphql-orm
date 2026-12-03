@@ -74,6 +74,8 @@ const AUTHORITY_CONTROL_ENV: &str = "GRAPHQL_ORM_ROUTER_WIRE_AUTHORITY_CONTROL";
 /// Each fresh `role-events` expansion stays valid this long.
 const ROLE_AUTHORITY_LIFETIME: Duration = Duration::from_millis(300);
 const SUBGRAPH_ERROR_SETTINGS_ENV: &str = "GRAPHQL_ORM_ROUTER_WIRE_SUBGRAPH_ERROR_SETTINGS";
+const WS_MAX_CLIENT_MESSAGE_BYTES_ENV: &str = "GRAPHQL_ORM_ROUTER_WIRE_WS_MAX_CLIENT_MESSAGE_BYTES";
+const WS_IDLE_TIMEOUT_MS_ENV: &str = "GRAPHQL_ORM_ROUTER_WIRE_WS_IDLE_TIMEOUT_MS";
 const TEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 const PRODUCTS_V1: &str = r#"
@@ -293,15 +295,24 @@ fn router_child_entrypoint() {
                     }));
                 }
                 if subscriptions {
-                    config = config.with_subscriptions(
-                        SubscriptionConfig::new()
-                            .with_max_connections(2)
-                            .with_max_pending_connections(2)
-                            .with_max_operations_per_connection(2)
-                            .with_broadcast_capacity(2)
-                            .with_subgraph_buffer_capacity(2)
-                            .with_connection_init_timeout(Duration::from_millis(500)),
-                    );
+                    let mut sub_config = SubscriptionConfig::new()
+                        .with_max_connections(2)
+                        .with_max_pending_connections(2)
+                        .with_max_operations_per_connection(2)
+                        .with_broadcast_capacity(2)
+                        .with_subgraph_buffer_capacity(2)
+                        .with_connection_init_timeout(Duration::from_millis(500));
+                    if let Ok(limit) = env::var(WS_MAX_CLIENT_MESSAGE_BYTES_ENV) {
+                        sub_config = sub_config.with_max_client_message_bytes(
+                            limit.parse().expect("valid max_client_message_bytes"),
+                        );
+                    }
+                    if let Ok(idle_ms) = env::var(WS_IDLE_TIMEOUT_MS_ENV) {
+                        sub_config = sub_config.with_idle_timeout(Duration::from_millis(
+                            idle_ms.parse().expect("valid idle_timeout_ms"),
+                        ));
+                    }
+                    config = config.with_subscriptions(sub_config);
                 }
                 if polling {
                     config = config
@@ -517,7 +528,10 @@ struct TestAuthenticationProvider;
 /// space-separated `scopes`, `lifetime_ms`, and optional controlled `clock_ms`.
 struct TestAuthority {
     stale: bool,
+    revoked: bool,
+    key_revoked: bool,
     generation: u64,
+    key_generation: u64,
     scopes: Vec<String>,
     lifetime: Duration,
     clock_ms: Option<u64>,
@@ -535,7 +549,10 @@ impl TestAuthority {
     fn read() -> Self {
         let mut authority = Self {
             stale: false,
+            revoked: false,
+            key_revoked: false,
             generation: 1,
+            key_generation: 1,
             scopes: vec![
                 "products.p1.events".to_owned(),
                 "products.failure.events".to_owned(),
@@ -549,9 +566,19 @@ impl TestAuthority {
             .unwrap_or_default();
         for line in content.lines().map(str::trim) {
             match line.split_once('=') {
-                Some(("state", state)) => authority.stale = state == "stale",
-                None if !line.is_empty() => authority.stale = line == "stale",
+                Some(("state", state)) => {
+                    authority.stale = state == "stale";
+                    authority.revoked = state == "revoked";
+                }
+                None if !line.is_empty() => {
+                    authority.stale = line == "stale";
+                    authority.revoked = line == "revoked";
+                }
                 Some(("generation", value)) => authority.generation = value.parse().unwrap(),
+                Some(("key_generation", value)) => {
+                    authority.key_generation = value.parse().unwrap();
+                }
+                Some(("key_revoked", value)) => authority.key_revoked = value == "true",
                 Some(("scopes", value)) => {
                     authority.scopes = value.split_whitespace().map(str::to_owned).collect();
                 }
@@ -593,12 +620,21 @@ impl AuthenticationProvider for TestAuthenticationProvider {
         Some(TestAuthority::read().generation)
     }
 
+    fn verification_generation(&self) -> Option<u64> {
+        Some(TestAuthority::read().key_generation)
+    }
+
     fn authenticate_bearer(
         &self,
         token: &str,
     ) -> Result<AuthenticatedPrincipal, AuthenticationError> {
         if token == "role-events" {
             let authority = TestAuthority::read();
+            if authority.revoked {
+                return Err(AuthenticationError::invalid_credential(
+                    "signing key was revoked",
+                ));
+            }
             if authority.stale {
                 return Err(AuthenticationError::unavailable(
                     "role-scope catalogue snapshot exceeded its maximum staleness",
@@ -630,6 +666,11 @@ impl AuthenticationProvider for TestAuthenticationProvider {
                     .unwrap();
             }
             return Ok(principal);
+        }
+        if token == "product-events" && TestAuthority::read().key_revoked {
+            return Err(AuthenticationError::invalid_credential(
+                "signing key rotated out of JWKS",
+            ));
         }
         let (subject, scopes) = match token {
             "product-p1" => ("test-subject", vec!["products.p1.read"]),
@@ -3708,6 +3749,308 @@ fn refreshed_role_catalogue_applies_to_established_websockets() {
     catalogue(4, "products.p1.events products.failure.events");
     role.subscribe("restored", p1);
     role.wait_for_operation_message("restored", "next");
+    router.stop();
+}
+
+#[test]
+fn websocket_revoked_credential_closes_with_4401() {
+    let products = LoopbackSubgraph::start(SubgraphKind::Products);
+    let reviews = LoopbackSubgraph::start(SubgraphKind::Reviews);
+    let products_sdl = LoopbackSdl::start(PRODUCTS_V1);
+    let reviews_sdl = LoopbackSdl::start(REVIEWS);
+    let products_protocol = LoopbackProtocol::start(protocol_descriptor(
+        "products",
+        products.endpoint(),
+        products_sdl.endpoint(),
+        authenticated_product_operations(false),
+    ));
+    let reviews_protocol = LoopbackProtocol::start(protocol_descriptor(
+        "reviews",
+        reviews.endpoint(),
+        reviews_sdl.endpoint(),
+        Vec::new(),
+    ));
+    let temp = TemporaryConfig::new();
+    let control = temp.directory.join("authority");
+    publish_authority(
+        &control,
+        "state=fresh\ngeneration=1\nscopes=products.p1.events products.failure.events\nlifetime_ms=600000\n",
+    );
+    let child = Command::new(env::current_exe().expect("test executable path"))
+        .args([
+            "--exact",
+            "federation::wire_tests::router_child_entrypoint",
+            "--nocapture",
+        ])
+        .env(CHILD_ENV, "auth-subscriptions")
+        .env(AUTHORITY_CONTROL_ENV, &control)
+        .env(PRODUCTS_ENDPOINT_ENV, products.endpoint())
+        .env(REVIEWS_ENDPOINT_ENV, reviews.endpoint())
+        .env(PRODUCTS_SDL_ENDPOINT_ENV, products_sdl.endpoint())
+        .env(REVIEWS_SDL_ENDPOINT_ENV, reviews_sdl.endpoint())
+        .env(PRODUCTS_PROTOCOL_ENDPOINT_ENV, products_protocol.endpoint())
+        .env(REVIEWS_PROTOCOL_ENDPOINT_ENV, reviews_protocol.endpoint())
+        .env("RUST_TEST_THREADS", "1")
+        .env("RUST_LOG", "error")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .expect("authority router child should start");
+    let mut router = TestRouter::from_child(child, false).0;
+    router.wait_until_ready();
+    let p1 = r#"subscription { productChanged(id: "p1") { id } }"#;
+
+    let mut role = TestWebSocket::connect_at(router.address, "/api/graphql");
+    role.connection_init_bearer("role-events");
+    role.subscribe("held", p1);
+    role.wait_for_operation_message("held", "next");
+
+    // Revoking the credential must close the socket with 4401 rather than
+    // leaving it open as temporarily unavailable.
+    publish_authority(
+        &control,
+        "state=revoked\ngeneration=2\nscopes=products.p1.events\nlifetime_ms=600000\n",
+    );
+    let code = role.wait_for_close_before(Instant::now() + Duration::from_secs(3));
+    assert_eq!(code, 4401, "revoked credential must close with 4401");
+
+    // Direct-scope connections (no authority_valid_until) must also close with
+    // 4401 when the verification key generation advances and revokes the key.
+    let mut direct = TestWebSocket::connect_at(router.address, "/api/graphql");
+    direct.connection_init_bearer("product-events");
+    direct.subscribe("direct-held", p1);
+    direct.wait_for_operation_message("direct-held", "next");
+
+    publish_authority(&control, "key_generation=2\nkey_revoked=true\n");
+    let direct_code = direct.wait_for_close_before(Instant::now() + Duration::from_secs(3));
+    assert_eq!(
+        direct_code, 4401,
+        "direct-scope socket must close with 4401 on signing key revocation"
+    );
+    router.stop();
+}
+
+#[test]
+fn websocket_idle_watchdog_pings_and_closes_unresponsive_connections() {
+    let products = LoopbackSubgraph::start(SubgraphKind::Products);
+    let reviews = LoopbackSubgraph::start(SubgraphKind::Reviews);
+    let products_sdl = LoopbackSdl::start(PRODUCTS_V1);
+    let reviews_sdl = LoopbackSdl::start(REVIEWS);
+    let products_protocol = LoopbackProtocol::start(protocol_descriptor(
+        "products",
+        products.endpoint(),
+        products_sdl.endpoint(),
+        authenticated_product_operations(false),
+    ));
+    let reviews_protocol = LoopbackProtocol::start(protocol_descriptor(
+        "reviews",
+        reviews.endpoint(),
+        reviews_sdl.endpoint(),
+        Vec::new(),
+    ));
+    let child = Command::new(env::current_exe().expect("test executable path"))
+        .args([
+            "--exact",
+            "federation::wire_tests::router_child_entrypoint",
+            "--nocapture",
+        ])
+        .env(CHILD_ENV, "auth-subscriptions")
+        .env(WS_IDLE_TIMEOUT_MS_ENV, "400")
+        .env(PRODUCTS_ENDPOINT_ENV, products.endpoint())
+        .env(REVIEWS_ENDPOINT_ENV, reviews.endpoint())
+        .env(PRODUCTS_SDL_ENDPOINT_ENV, products_sdl.endpoint())
+        .env(REVIEWS_SDL_ENDPOINT_ENV, reviews_sdl.endpoint())
+        .env(PRODUCTS_PROTOCOL_ENDPOINT_ENV, products_protocol.endpoint())
+        .env(REVIEWS_PROTOCOL_ENDPOINT_ENV, reviews_protocol.endpoint())
+        .env("RUST_TEST_THREADS", "1")
+        .env("RUST_LOG", "error")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .expect("subscription router child should start");
+    let mut router = TestRouter::from_child(child, false).0;
+    router.wait_until_ready();
+
+    // A client that ignores server pings is closed with 4408 after idle_timeout.
+    let mut silent = TestWebSocket::connect_at(router.address, "/api/graphql");
+    silent.connection_init_bearer("product-events");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut saw_ping = false;
+    let close_code = loop {
+        let (opcode, payload) = read_websocket_frame_before(&mut silent.stream, deadline)
+            .expect("router should send ping and idle close");
+        match opcode {
+            0x9 => saw_ping = true, // intentionally do not reply with Pong
+            0x8 if payload.len() >= 2 => {
+                break u16::from_be_bytes([payload[0], payload[1]]);
+            }
+            _ => {}
+        }
+    };
+    assert!(
+        saw_ping,
+        "router watchdog should send a protocol Ping before idle close"
+    );
+    assert_eq!(
+        close_code, 4408,
+        "idle unresponsive socket must close with 4408"
+    );
+
+    // A client that answers server pings with Pong stays alive past idle_timeout.
+    let mut responsive = TestWebSocket::connect_at(router.address, "/api/graphql");
+    responsive.connection_init_bearer("product-events");
+    let keepalive_until = Instant::now() + Duration::from_millis(650);
+    let mut pongs_sent = 0_usize;
+    while Instant::now() < keepalive_until {
+        let (opcode, payload) = read_websocket_frame_before(
+            &mut responsive.stream,
+            Instant::now() + Duration::from_secs(2),
+        )
+        .expect("responsive socket should receive pings without closing");
+        assert_ne!(
+            opcode, 0x8,
+            "responsive socket must not close on idle timeout"
+        );
+        if opcode == 0x9 {
+            write_websocket_frame(&mut responsive.stream, 0xA, &payload).unwrap();
+            pongs_sent += 1;
+        }
+    }
+    assert!(
+        pongs_sent >= 2,
+        "expected multiple ping/pong cycles, got {pongs_sent}"
+    );
+    responsive.subscribe("still-open", r#"query { product(id: "p1") { id } }"#);
+    let reply = responsive.wait_for_operation_message("still-open", "next");
+    assert_eq!(reply["payload"]["data"]["product"]["id"], "p1");
+    router.stop();
+}
+
+#[test]
+fn websocket_oversized_frame_header_is_rejected_before_payload_arrives() {
+    let products = LoopbackSubgraph::start(SubgraphKind::Products);
+    let reviews = LoopbackSubgraph::start(SubgraphKind::Reviews);
+    let products_sdl = LoopbackSdl::start(PRODUCTS_V1);
+    let reviews_sdl = LoopbackSdl::start(REVIEWS);
+    let products_protocol = LoopbackProtocol::start(protocol_descriptor(
+        "products",
+        products.endpoint(),
+        products_sdl.endpoint(),
+        authenticated_product_operations(false),
+    ));
+    let reviews_protocol = LoopbackProtocol::start(protocol_descriptor(
+        "reviews",
+        reviews.endpoint(),
+        reviews_sdl.endpoint(),
+        Vec::new(),
+    ));
+    let child = Command::new(env::current_exe().expect("test executable path"))
+        .args([
+            "--exact",
+            "federation::wire_tests::router_child_entrypoint",
+            "--nocapture",
+        ])
+        .env(CHILD_ENV, "auth-subscriptions")
+        .env(WS_MAX_CLIENT_MESSAGE_BYTES_ENV, "256")
+        .env(PRODUCTS_ENDPOINT_ENV, products.endpoint())
+        .env(REVIEWS_ENDPOINT_ENV, reviews.endpoint())
+        .env(PRODUCTS_SDL_ENDPOINT_ENV, products_sdl.endpoint())
+        .env(REVIEWS_SDL_ENDPOINT_ENV, reviews_sdl.endpoint())
+        .env(PRODUCTS_PROTOCOL_ENDPOINT_ENV, products_protocol.endpoint())
+        .env(REVIEWS_PROTOCOL_ENDPOINT_ENV, reviews_protocol.endpoint())
+        .env("RUST_TEST_THREADS", "1")
+        .env("RUST_LOG", "error")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .expect("subscription router child should start");
+    let mut router = TestRouter::from_child(child, false).0;
+    router.wait_until_ready();
+
+    let mut ws = TestWebSocket::connect_at(router.address, "/api/graphql");
+    ws.connection_init_bearer("product-events");
+
+    // Send only the masked frame header declaring 512 payload bytes (> 256 limit,
+    // < 65536 default) with zero payload bytes. The codec must reject it immediately.
+    let declared_len: u16 = 512;
+    let mut header = Vec::with_capacity(8);
+    header.push(0x81); // FIN + Text
+    header.push(0x80 | 126); // Masked + 16-bit extended length
+    header.extend_from_slice(&declared_len.to_be_bytes());
+    header.extend_from_slice(&[0x13, 0x37, 0xC0, 0xDE]); // Masking key
+    ws.stream.write_all(&header).unwrap();
+    ws.stream.flush().unwrap();
+
+    let code = ws.wait_for_close_before(Instant::now() + Duration::from_secs(2));
+    assert_eq!(
+        code, 4400,
+        "codec frame limit must close oversized frame header with 4400"
+    );
+    router.stop();
+}
+
+#[test]
+fn websocket_upgrade_rejects_duplicate_authorization_headers() {
+    let products = LoopbackSubgraph::start(SubgraphKind::Products);
+    let reviews = LoopbackSubgraph::start(SubgraphKind::Reviews);
+    let products_sdl = LoopbackSdl::start(PRODUCTS_V1);
+    let reviews_sdl = LoopbackSdl::start(REVIEWS);
+    let products_protocol = LoopbackProtocol::start(protocol_descriptor(
+        "products",
+        products.endpoint(),
+        products_sdl.endpoint(),
+        authenticated_product_operations(false),
+    ));
+    let reviews_protocol = LoopbackProtocol::start(protocol_descriptor(
+        "reviews",
+        reviews.endpoint(),
+        reviews_sdl.endpoint(),
+        Vec::new(),
+    ));
+    let child = Command::new(env::current_exe().expect("test executable path"))
+        .args([
+            "--exact",
+            "federation::wire_tests::router_child_entrypoint",
+            "--nocapture",
+        ])
+        .env(CHILD_ENV, "auth-subscriptions")
+        .env(PRODUCTS_ENDPOINT_ENV, products.endpoint())
+        .env(REVIEWS_ENDPOINT_ENV, reviews.endpoint())
+        .env(PRODUCTS_SDL_ENDPOINT_ENV, products_sdl.endpoint())
+        .env(REVIEWS_SDL_ENDPOINT_ENV, reviews_sdl.endpoint())
+        .env(PRODUCTS_PROTOCOL_ENDPOINT_ENV, products_protocol.endpoint())
+        .env(REVIEWS_PROTOCOL_ENDPOINT_ENV, reviews_protocol.endpoint())
+        .env("RUST_TEST_THREADS", "1")
+        .env("RUST_LOG", "error")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .expect("subscription router child should start");
+    let mut router = TestRouter::from_child(child, false).0;
+    router.wait_until_ready();
+
+    let mut stream = TcpStream::connect_timeout(&router.address, Duration::from_secs(2))
+        .expect("router should accept loopback connection");
+    stream.set_read_timeout(Some(TEST_TIMEOUT)).unwrap();
+    write!(
+        stream,
+        "GET /api/graphql HTTP/1.1\r\n\
+         Host: {}\r\n\
+         Upgrade: websocket\r\n\
+         Connection: Upgrade\r\n\
+         Sec-WebSocket-Version: 13\r\n\
+         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+         Sec-WebSocket-Protocol: graphql-transport-ws\r\n\
+         Authorization: Bearer product-events\r\n\
+         Authorization: Bearer product-admin\r\n\r\n",
+        router.address
+    )
+    .unwrap();
+    let (head, _) = read_head_and_body(&mut stream).expect("upgrade refusal response");
+    assert!(
+        head.starts_with("HTTP/1.1 401 "),
+        "duplicate Authorization on WebSocket upgrade must return 401: {head}"
+    );
     router.stop();
 }
 

@@ -238,6 +238,15 @@ pub trait AuthenticationProvider: Send + Sync + fmt::Debug + 'static {
         None
     }
 
+    /// Current generation of the credential-verification key set, such as the
+    /// loaded JWKS snapshot. Long-lived transports re-authenticate retained
+    /// bearer credentials when this generation changes so key rotations and
+    /// removals take effect on open connections before token expiry. `None`,
+    /// the default, means the provider does not report key-set generations.
+    fn verification_generation(&self) -> Option<u64> {
+        None
+    }
+
     /// Periodic refresh interval for remote verification state.
     fn refresh_interval(&self) -> Option<Duration> {
         None

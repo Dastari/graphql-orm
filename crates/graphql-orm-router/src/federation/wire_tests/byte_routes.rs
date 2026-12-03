@@ -1311,3 +1311,86 @@ fn byte_routes_refuse_ambiguous_framing_and_close_aborted_connections() {
             .all(|(index, byte)| *byte == (index % 251) as u8)
     );
 }
+
+#[test]
+fn duplicate_authorization_headers_are_rejected_on_graphql_admin_and_byte_routes() {
+    let fixture = Fixture::start();
+
+    // Control: a single valid bearer succeeds on GraphQL and admin endpoints.
+    let single_graphql = fixture.router.graphql_response_at(
+        "/api/graphql",
+        json!({"query": r#"{ product(id: "p1") { id } }"#}),
+        &[("authorization", "Bearer product-p1")],
+    );
+    assert_eq!(single_graphql.0, 200, "{}", single_graphql.1);
+    let single_admin = raw_http(
+        fixture.admin,
+        "GET",
+        "/_router/status",
+        &[("authorization", "Bearer admin")],
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        single_admin.status,
+        200,
+        "{}",
+        String::from_utf8_lossy(&single_admin.body)
+    );
+
+    // Two Authorization headers must be rejected with 401 before authentication
+    // on GraphQL, admin, and byte routes (both authenticated and public).
+    let duplicate_graphql = fixture.router.graphql_response_at(
+        "/api/graphql",
+        json!({"query": r#"{ product(id: "p1") { id } }"#}),
+        &[
+            ("authorization", "Bearer product-p1"),
+            ("authorization", "Bearer product-admin"),
+        ],
+    );
+    assert_eq!(
+        duplicate_graphql.0, 401,
+        "GraphQL must reject duplicate Authorization headers: {}",
+        duplicate_graphql.1
+    );
+    assert_eq!(
+        duplicate_graphql.1["errors"][0]["extensions"]["code"],
+        "UNAUTHENTICATED"
+    );
+
+    let duplicate_admin = raw_http(
+        fixture.admin,
+        "GET",
+        "/_router/status",
+        &[
+            ("authorization", "Bearer admin"),
+            ("authorization", "Bearer product-p1"),
+        ],
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        duplicate_admin.status,
+        401,
+        "Admin must reject duplicate Authorization headers: {}",
+        String::from_utf8_lossy(&duplicate_admin.body)
+    );
+
+    for path in ["/files/echo", "/public/echo"] {
+        let duplicate_byte = fixture.get(
+            path,
+            &[
+                ("authorization", "Bearer product-p1"),
+                ("authorization", "Bearer product-admin"),
+            ],
+        );
+        assert_eq!(
+            duplicate_byte.status,
+            401,
+            "Byte route `{path}` must reject duplicate Authorization headers: {}",
+            duplicate_byte.text()
+        );
+        assert_eq!(duplicate_byte.router_error(), Some("UNAUTHENTICATED"));
+    }
+    assert_eq!(fixture.upstream.request_count(), 0);
+}
