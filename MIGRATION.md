@@ -12,6 +12,14 @@ supersedes: []
 
 ## Breaking release (unreleased)
 
+### Limit semantic type reference nesting (#1047)
+
+**Action needed** in operation catalog 0.22.0 for code that decodes standalone
+`GraphqlSemanticTypeRef` values with more than 16 nested lists. Regenerate those
+values with at most 16 list wrappers around the named type before decoding them.
+Valid catalogues already meet this limit and retain their wire format and
+fingerprints.
+
 ### Validate AI tools against finished SDL (#912)
 
 **Action needed** in AI 0.184.0 and tool profiles 0.46.0. Supply the finished

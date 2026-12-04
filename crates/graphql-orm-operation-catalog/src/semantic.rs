@@ -15,6 +15,7 @@ mod client;
 pub use client::*;
 mod resolvers;
 pub use resolvers::*;
+mod type_ref;
 
 /// Current semantic-catalogue wire version.
 pub const GRAPHQL_SEMANTIC_CATALOG_VERSION: u16 = 3;
@@ -31,6 +32,7 @@ const MAXIMUM_ENTITIES: usize = 4_096;
 const MAXIMUM_FIELDS_PER_ENTITY: usize = 2_048;
 const MAXIMUM_OPERATIONS: usize = 8_192;
 const MAXIMUM_ARGUMENTS: usize = 256;
+const MAXIMUM_TYPE_LIST_DEPTH: usize = 16;
 /// Maximum ordered label fields of one semantic entity.
 pub const GRAPHQL_SEMANTIC_MAXIMUM_LABEL_FIELDS: usize = 4;
 
@@ -276,8 +278,10 @@ pub enum GraphqlSemanticTypeKind {
 }
 
 /// Closed public GraphQL type reference.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(tag = "shape", rename_all = "snake_case", deny_unknown_fields)]
+///
+/// Deserialization accepts up to 16 nested lists, matching catalogue validation.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(tag = "shape", rename_all = "snake_case")]
 pub enum GraphqlSemanticTypeRef {
     /// Named scalar, enum, or object.
     Named {
@@ -293,7 +297,7 @@ pub enum GraphqlSemanticTypeRef {
         /// Whether the list itself may be null.
         nullable: bool,
         /// Required positive ceiling for selectable relationship collections.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(skip_serializing_if = "Option::is_none")]
         maximum_items: Option<u32>,
         /// Public item type.
         item: Box<GraphqlSemanticTypeRef>,
@@ -320,9 +324,12 @@ impl GraphqlSemanticTypeRef {
     }
 
     fn leaf_kind(&self) -> Option<GraphqlSemanticTypeKind> {
-        match self {
-            Self::Named { kind, .. } => Some(*kind),
-            Self::List { item, .. } => item.leaf_kind(),
+        let mut current = self;
+        loop {
+            match current {
+                Self::Named { kind, .. } => return Some(*kind),
+                Self::List { item, .. } => current = item,
+            }
         }
     }
 
@@ -331,32 +338,42 @@ impl GraphqlSemanticTypeRef {
     }
 
     fn set_leaf_kind(&mut self, replacement: GraphqlSemanticTypeKind) {
-        match self {
-            Self::Named { kind, .. } => *kind = replacement,
-            Self::List { item, .. } => item.set_leaf_kind(replacement),
+        let mut current = self;
+        loop {
+            match current {
+                Self::Named { kind, .. } => {
+                    *kind = replacement;
+                    return;
+                }
+                Self::List { item, .. } => current = item,
+            }
         }
     }
 
-    fn validate(&self, depth: usize) -> Result<(), GraphqlSemanticError> {
-        if depth > 16 {
-            return Err(GraphqlSemanticError::new(
-                "semantic type nesting is invalid",
-            ));
-        }
-        match self {
-            Self::Named { name, .. } if !valid_graphql_name(name) => {
-                Err(GraphqlSemanticError::new("semantic type name is invalid"))
+    fn validate(&self, mut depth: usize) -> Result<(), GraphqlSemanticError> {
+        let mut current = self;
+        loop {
+            if depth > MAXIMUM_TYPE_LIST_DEPTH {
+                return Err(GraphqlSemanticError::new(
+                    "semantic type nesting is invalid",
+                ));
             }
-            Self::Named { .. } => Ok(()),
-            Self::List {
-                maximum_items,
-                item,
-                ..
-            } => {
-                if maximum_items.is_some_and(|limit| limit == 0) {
-                    return Err(GraphqlSemanticError::new("semantic list bound is invalid"));
+            match current {
+                Self::Named { name, .. } if !valid_graphql_name(name) => {
+                    return Err(GraphqlSemanticError::new("semantic type name is invalid"));
                 }
-                item.validate(depth + 1)
+                Self::Named { .. } => return Ok(()),
+                Self::List {
+                    maximum_items,
+                    item,
+                    ..
+                } => {
+                    if maximum_items.is_some_and(|limit| limit == 0) {
+                        return Err(GraphqlSemanticError::new("semantic list bound is invalid"));
+                    }
+                    current = item;
+                    depth += 1;
+                }
             }
         }
     }

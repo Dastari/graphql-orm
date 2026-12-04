@@ -68,6 +68,10 @@ changelog to decide.
 
 ### Unreleased
 
+- **Action needed** — Operation catalog 0.22.0 rejects standalone semantic type
+  references with more than 16 nested lists.
+  [Migration](../../MIGRATION.md#limit-semantic-type-reference-nesting-1047)
+
 - **Action needed** — AI 0.184.0 and tool profiles 0.46.0 require the owning
   subgraph SDL for GraphQL tool registration and manifest decoding, bump
   `AI_CAPABILITY_INDEX_VERSION` to `4` (recompile persisted capability
