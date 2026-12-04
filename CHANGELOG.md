@@ -14,7 +14,7 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
-## Unreleased - Operation catalog 0.22.0 (breaking release)
+## Unreleased - ORM/macros 0.263.0, operation catalog 0.22.0 (breaking release)
 
 - **Breaking (#1047).** Semantic type references enforce the catalogue's
   16-list nesting limit: decoding stops before reading a deeper item, and

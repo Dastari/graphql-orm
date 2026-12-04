@@ -14,10 +14,11 @@ supersedes: []
 
 ### Limit semantic type reference nesting (#1047)
 
-**Action needed** in operation catalog 0.22.0 for code that moves a field out of
-a `GraphqlSemanticTypeRef` by value, or that decodes or serializes standalone
-values with more than 16 nested lists. Valid catalogues already meet the limit
-and retain their wire format and fingerprints.
+**Action needed** in operation catalog 0.22.0, which ORM 0.263.0 re-exports, for
+code that moves a field out of a `GraphqlSemanticTypeRef` by value, or that
+decodes or serializes standalone values with more than 16 nested lists. Upgrade
+ORM and macros together. Valid catalogues already meet the limit and retain
+their wire format and fingerprints.
 
 - `GraphqlSemanticTypeRef` implements `Drop`, so a pattern that binds `item` or
   `name` by value no longer compiles (E0509). Match by reference, and clone the

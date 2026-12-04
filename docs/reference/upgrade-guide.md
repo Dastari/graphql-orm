@@ -68,7 +68,7 @@ changelog to decide.
 
 ### Unreleased
 
-- **Action needed** — Operation catalog 0.22.0 refuses to decode or serialize
+- **Action needed** — Operation catalog 0.22.0 (ORM/macros 0.263.0) refuses to decode or serialize
   semantic type references with more than 16 nested lists, and
   `GraphqlSemanticTypeRef` fields can no longer be moved out by value.
   [Migration](../../MIGRATION.md#limit-semantic-type-reference-nesting-1047)

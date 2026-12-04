@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.263.0 aligns with
+[ORM 0.263.0](../../MIGRATION.md#limit-semantic-type-reference-nesting-1047).
+
 Version 0.262.0 extends SQL Server `mssql_type` to temporal columns and
 requires it on ambiguous writable date-annotated String fields.
 [Field migration](../../MIGRATION.md#declare-sql-server-temporal-storage-521).

@@ -10,6 +10,10 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.263.0 re-exports operation catalog 0.22.0, whose
+`GraphqlSemanticTypeRef` now implements `Drop` and is limited to 16 nested
+lists. [Migration](../../MIGRATION.md#limit-semantic-type-reference-nesting-1047)
+
 Version 0.262.0 binds generated SQL Server writes to declared physical
 temporal columns natively by default.
 [Field migration](MIGRATION.md#declare-sql-server-temporal-storage-521).
