@@ -49,6 +49,7 @@ mod egress;
 mod entity_references;
 mod execution;
 mod execution_rejection;
+mod harness_control_plane;
 mod inbox;
 mod live_delta;
 #[cfg(feature = "local-harness")]
@@ -159,6 +160,7 @@ pub use execution::*;
 pub use graphql_orm_ai_tool_profiles::*;
 // Disambiguate the public helper from the crate-private ORM wrapper.
 pub use graphql_orm_ai_tool_profiles::canonical_json_hash;
+pub use harness_control_plane::*;
 pub use inbox::*;
 pub use live_delta::{
     AiLiveDeltaBatch, AiLiveDeltaCoalescer, AiLiveDeltaCoalescerLimits, AiLiveDeltaKind,
@@ -269,7 +271,11 @@ pub mod prelude {
         AiAttachmentScanner, AiAttachmentService, AiAttachmentUploadService,
         AiBrowserResultPreviewPolicy, AiBudgetReservation, AiBudgetService,
         AiContentProtectionPolicy, AiDataSourceRef, AiDisclosureSchema, AiEgressDecision,
-        AiEgressDecisionAudit, AiEgressManifest, AiEgressPolicy, AiError, AiInboxPruningService,
+        AiEgressDecisionAudit, AiEgressManifest, AiEgressPolicy, AiError, AiHarnessAccountService,
+        AiHarnessControlPlaneAccessPolicy, AiHarnessControlPlaneAction, AiHarnessDiscoveryService,
+        AiHarnessDriverKind, AiHarnessInstanceId, AiHarnessInstanceLockRegistry,
+        AiHarnessMaintenanceService, AiHarnessModelCatalogService, AiHarnessMutationRoot,
+        AiHarnessQueryRoot, AiHarnessQuotaService, AiHarnessUsageAccess, AiInboxPruningService,
         AiInboxService, AiLiveDeltaCoalescerLimits, AiOperationalTelemetry,
         AiOperationalTelemetryEvent, AiOperationalTelemetrySink, AiPricingCatalogService,
         AiPricingQuoteService, AiProposalAccessPolicy, AiProposalCatalog, AiProposalTypeDescriptor,

@@ -10,13 +10,20 @@ supersedes: []
 
 # `graphql-orm`
 
-Version 0.266.0 adds periodic authority rechecks to idle runtime live streams,
+Version 0.271.0 adds periodic authority rechecks to idle runtime live streams,
 rechecks `where`-filter field policies on derived `Changed` authority ticks,
 binds PostgreSQL full-text search language as a `regconfig` parameter while
 escaping backslashes in PostgreSQL RLS, journal, and migration DDL string
 literals, enforces per-row field policies on local and `search_relation`
 full-text search hits, and adds `FieldPolicy::is_read_field_row_independent`.
-[Migration](../../MIGRATION.md#02660-live-subscription-rechecks-and-search-field-policies).
+[Migration](../../MIGRATION.md#02710-live-subscription-rechecks-and-search-field-policies).
+
+Version 0.265.0 adds opt-in `#[graphql_orm(derived_scalar(...))]` server-derived
+read scalars with generated `where` filters, `orderBy`, keyset cursor clock
+binding, and `gomp2` clock-pinned authorized pages (`PolicyClock`,
+`AuthorizedPageClock`, `EntityQuery::fetch_authorized_page_with_clock`).
+[Migration](../../MIGRATION.md#02650-server-derived-scalar-filters-and-keyset-ordering) ·
+[Macros reference](../../docs/reference/graphql-orm/macros-and-attributes.md#server-derived-scalars)
 
 Version 0.264.0 runs standalone generated single-row GraphQL creates through a
 shared runtime pipeline for authorization, insert, readback, and commit.

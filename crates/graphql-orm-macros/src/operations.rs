@@ -2691,6 +2691,20 @@ fn generate_graphql_operations_unfiltered(
             "#[graphql_orm(version)] currently requires an i64 field",
         ));
     }
+    let parsed_for_derived = crate::entity::collect_parsed_fields(fields.iter())?;
+    let derived_column_infos = crate::entity::build_derived_column_infos(
+        &parsed_for_derived,
+        backend,
+        graphql_rename_fields,
+        serde_rename_all,
+    );
+    let resolved_derived_scalars = crate::derived_scalar::resolve_derived_scalars(
+        struct_name,
+        &entity_meta.derived_scalars,
+        &derived_column_infos,
+        graphql_rename_fields,
+        serde_rename_all,
+    )?;
     let keyset_parts: Option<Vec<queries::KeysetPart>> = if let Some(config) =
         entity_meta.keyset.as_deref()
     {
@@ -2706,25 +2720,6 @@ fn generate_graphql_operations_unfiltered(
                 return Err(syn::Error::new(
                     keyset_span,
                     "keyset entries must use `field asc|desc [nulls first|last]`",
-                ));
-            }
-            let (field, ident) = fields
-                .iter()
-                .find_map(|field| {
-                    let ident = field.ident.as_ref()?;
-                    (ident == tokens[0]).then_some((field, ident))
-                })
-                .ok_or_else(|| {
-                    syn::Error::new(
-                        keyset_span,
-                        format!("keyset references unknown field `{}`", tokens[0]),
-                    )
-                })?;
-            let meta = parse_field_metadata(field)?;
-            if meta.is_relation || meta.skip_db {
-                return Err(syn::Error::new_spanned(
-                    field,
-                    "keyset fields must be persisted scalar fields",
                 ));
             }
             let nulls_first = match tokens.get(2..4) {
@@ -2747,15 +2742,50 @@ fn generate_graphql_operations_unfiltered(
                     ));
                 }
             };
-            parts.push((
-                ident.clone(),
-                field.ty.clone(),
-                meta.db_column
-                    .clone()
-                    .unwrap_or_else(|| tokens[0].to_string()),
-                tokens[1].eq_ignore_ascii_case("asc"),
-                nulls_first,
-            ));
+            if let Some((field, ident)) = fields.iter().find_map(|field| {
+                let ident = field.ident.as_ref()?;
+                (ident == tokens[0]).then_some((field, ident))
+            }) {
+                let meta = parse_field_metadata(field)?;
+                if meta.is_relation || meta.skip_db {
+                    return Err(syn::Error::new_spanned(
+                        field,
+                        "keyset fields must be persisted scalar fields",
+                    ));
+                }
+                parts.push((
+                    ident.clone(),
+                    field.ty.clone(),
+                    meta.db_column
+                        .clone()
+                        .unwrap_or_else(|| tokens[0].to_string()),
+                    tokens[1].eq_ignore_ascii_case("asc"),
+                    nulls_first,
+                ));
+            } else if let Some(derived) = resolved_derived_scalars
+                .iter()
+                .find(|d| d.rust_name == tokens[0] || d.graphql_name == tokens[0])
+            {
+                if !derived.sortable {
+                    return Err(syn::Error::new(
+                        keyset_span,
+                        format!("keyset derived_scalar `{}` must be sortable", tokens[0]),
+                    ));
+                }
+                let ty: syn::Type = syn::parse2(derived.output_type_tokens())?;
+                parts.push((
+                    derived.rust_ident.clone(),
+                    ty,
+                    derived.keyset_column.clone(),
+                    tokens[1].eq_ignore_ascii_case("asc"),
+                    nulls_first,
+                ));
+            } else {
+                return Err(syn::Error::new(
+                    keyset_span,
+                    format!("keyset references unknown field `{}`", tokens[0]),
+                ));
+            }
         }
         let complete_key_suffix = parts.len() >= primary_key_fields.len()
             && parts[parts.len().saturating_sub(primary_key_fields.len())..]
@@ -6518,6 +6548,8 @@ fn generate_graphql_operations_unfiltered(
             serde_rename_all,
             backend,
             keyset_parts: keyset_parts.as_deref(),
+            derived_scalars: &resolved_derived_scalars,
+            derived_columns: &derived_column_infos,
         },
     )?;
 

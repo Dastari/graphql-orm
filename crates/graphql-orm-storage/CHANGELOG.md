@@ -10,6 +10,14 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.24.0
+
+- Windows local storage refuses reserved device names and trailing dots or spaces
+  using the same component rules as portable blob keys. Windows local listings
+  and multipart cleanup skip nonportable names.
+- The owned S3 security suite exercises explicit plaintext HTTP opt-in on
+  loopback.
+
 ## Unreleased - 0.23.0
 
 - **Local multipart and filesystem hardening:**

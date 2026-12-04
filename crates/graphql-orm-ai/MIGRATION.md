@@ -10,6 +10,46 @@ supersedes: []
 
 # Migration Guide
 
+## 0.181.0 to 0.182.0 AI harness control plane Phase 1
+
+**No action** for existing hosts. This release is strictly additive and does
+not alter existing provider traits, `ProviderCapabilities`, existing GraphQL
+roots, or ORM persistence.
+
+- **Opt-in harness control-plane contracts:** Hosts that want to surface local
+  or multi-account AI harness discovery, model/option catalogs, update
+  advisories/reviewed updates, redacted account/login flows, or lightweight
+  quota snapshots and pooling may implement the new traits
+  (`AiHarnessDiscoveryService`, `AiHarnessModelCatalogService`,
+  `AiHarnessMaintenanceService`, `AiHarnessAccountService`,
+  `AiHarnessQuotaService`), install `Arc<dyn AiHarnessControlPlaneAccessPolicy>`
+  in GraphQL schema data, and compose `AiHarnessQueryRoot` and
+  `AiHarnessMutationRoot` via `schema_roots!`.
+- **Library-enforced fail-closed policy and sign-in material gating:** Every
+  resolver on `AiHarnessQueryRoot` and `AiHarnessMutationRoot` enforces
+  `AiHarnessControlPlaneAccessPolicy` from the GraphQL schema context before
+  invoking any host service, failing closed with `AI_FORBIDDEN` when no policy
+  is installed or when access is denied. Live interactive sign-in material
+  (`Browser` URLs, `DeviceCode` `user_code`s, `Credentials` prompts, and
+  `Terminal` excerpts) is projected from `aiHarnessAuthFlow` only to principals
+  authorized for `AiHarnessControlPlaneAction::ManageAccountAuth`; callers with
+  `ReadAccountStatus` alone receive status metadata with `interaction = null`.
+- **Control-plane tool isolation:** All fields on `AiHarnessQueryRoot` and
+  `AiHarnessMutationRoot` are automatically included in
+  `ai_control_plane_root_fields()` and refused to model-invoked tools.
+- **Credential custody and URL bounds:** Secret GraphQL inputs
+  (`callbackPayload` and credential `value` fields) are marked
+  `#[graphql(secret)]` and omit `Debug`/`Clone` so GraphQL logging extensions
+  emit `<secret>`. Interactive browser URLs accept only `https://` or exact
+  loopback `http://` (`127.0.0.1`, `[::1]`, `localhost`) without userinfo;
+  device-code verification URLs accept `https://` only; raw credentials and
+  callback codes are never stored in the ORM database. Quota
+  `credential_fingerprint` values require a 64-character lowercase hex SHA-256
+  digest.
+
+No schema or data migration is needed (`AI_SCHEMA_MODULE_VERSION` remains
+`0.85.0`).
+
 ## 0.180.0 to 0.181.0 disclosure, provider, and harness hardening
 
 **Action needed** if a host supplies altered `AiDisclosureSchema` instances,

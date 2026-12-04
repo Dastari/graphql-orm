@@ -488,3 +488,91 @@ fn explicit_subgraph_only_policy_is_valid_without_router_permission() {
     descriptor.fingerprints.combined = descriptor.combined_fingerprint();
     descriptor.validate_compatible().unwrap();
 }
+
+#[test]
+fn extension_payload_rejects_nesting_depth_above_limit() {
+    use serde_json::{Value, json};
+
+    fn nested_array(depth: usize) -> Value {
+        let mut value = json!(true);
+        for _ in 0..depth {
+            value = Value::Array(vec![value]);
+        }
+        value
+    }
+
+    fn nested_object(depth: usize) -> Value {
+        let mut value = json!(true);
+        for _ in 0..depth {
+            let mut map = serde_json::Map::new();
+            map.insert("nested".to_string(), value);
+            value = Value::Object(map);
+        }
+        value
+    }
+
+    // Depth 124 (`serde_json`'s 127-level document limit minus the 3 wrapping
+    // descriptor containers) is accepted AND round-trips over JSON wire decode.
+    for (label, name, payload) in [
+        ("array", "nested-ok-array", nested_array(124)),
+        ("object", "nested-ok-object", nested_object(124)),
+    ] {
+        let extension = DescriptorExtension::new(name, 1, payload).unwrap_or_else(|error| {
+            panic!("{label} payload at depth 124 must be accepted: {error}")
+        });
+        let built = SubgraphDescriptorBuilder::new(
+            "inventory-service",
+            "inventory",
+            "https://inventory.example/graphql",
+            "https://inventory.example/schema.graphql",
+            Fingerprint::sha256("schema"),
+        )
+        .unwrap()
+        .extension(extension)
+        .build()
+        .unwrap_or_else(|error| panic!("{label} depth 124 must build descriptor: {error}"));
+        let wire_json = serde_json::to_string(&built).unwrap();
+        let decoded =
+            SubgraphDescriptor::from_json_compatible(&wire_json).unwrap_or_else(|error| {
+                panic!("{label} depth 124 must round-trip through from_json_compatible: {error}")
+            });
+        assert_eq!(decoded, built);
+    }
+
+    // Depth 125 is rejected across constructor, builder, and descriptor validation.
+    for (label, payload) in [("array", nested_array(125)), ("object", nested_object(125))] {
+        let error = DescriptorExtension::new("too-deep", 1, payload.clone())
+            .expect_err(&format!("{label} payload at depth 125 must be rejected"));
+        assert_eq!(
+            error.kind(),
+            ProtocolErrorKind::InvalidDescriptor,
+            "{label} depth rejection must report InvalidDescriptor"
+        );
+
+        let raw_extension = DescriptorExtension {
+            name: "too-deep".to_string(),
+            version: 1,
+            payload: payload.clone(),
+            fingerprint: Fingerprint::sha256("placeholder"),
+        };
+        let mut descriptor = descriptor();
+        descriptor.extensions.push(raw_extension.clone());
+        let error = descriptor
+            .validate_compatible()
+            .expect_err(&format!("{label} depth 125 must fail validate_compatible"));
+        assert_eq!(error.kind(), ProtocolErrorKind::InvalidDescriptor);
+
+        let error = SubgraphDescriptorBuilder::new(
+            "inventory-service",
+            "inventory",
+            "https://inventory.example/graphql",
+            "https://inventory.example/schema.graphql",
+            Fingerprint::sha256("schema"),
+        )
+        .unwrap()
+        .extension(raw_extension)
+        .build()
+        .expect_err(&format!("{label} depth 125 must fail builder"));
+        assert_eq!(error.kind(), ProtocolErrorKind::InvalidDescriptor);
+    }
+}

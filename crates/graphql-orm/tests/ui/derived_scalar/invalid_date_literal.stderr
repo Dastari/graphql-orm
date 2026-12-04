@@ -1,0 +1,5 @@
+error: derived_scalar temporal literal `2023-02-30` for date column `due_text` is invalid: calendar day is out of range for the given year and month
+ --> tests/ui/derived_scalar/invalid_date_literal.rs:7:18
+  |
+7 |     expression = "CASE WHEN due_text <= '2023-02-30' THEN 'due' ELSE 'future' END",
+  |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
