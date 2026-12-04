@@ -10,11 +10,14 @@ supersedes: []
 
 # graphql-orm-ai
 
-AI 0.185.0 clamps the fixed broker's Changed predicate ceiling to the runtime's
-deployment egress boundary, closes durable waits with terminal code
-`subscription_egress_denied` when destination egress refuses an outcome class,
-and returns uniform `InvalidInput` errors for hidden and unknown predicate
-fields during wait registration.
+AI 0.188.0 clamps the fixed broker's Changed predicate ceiling to the runtime's
+deployment egress boundary, closes audited egress-denied durable waits at
+queueing or adoption with terminal code `subscription_egress_denied` (advancing
+`AI_SCHEMA_MODULE_VERSION` to `0.87.0` for the persisted `"failed"` adoption
+state and requiring custom checkpoint adapters/wrappers to implement
+`subscription_adoption_egress_denied_closed`), and validates hidden and unknown
+predicate fields through the same pre-compilation path with uniform
+`InvalidInput` errors during wait registration.
 [Migration guide](MIGRATION.md#clamp-broker-changed-predicate-ceiling-and-unify-registration-errors-1043)
 
 AI 0.184.0 validates manifest and standalone GraphQL tools against the exact

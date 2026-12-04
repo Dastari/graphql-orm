@@ -5028,6 +5028,13 @@ mod tests {
             Ok(Vec::new())
         }
 
+        async fn subscription_adoption_egress_denied_closed(
+            &self,
+            _lease: &AiRunLease,
+        ) -> Result<bool, AiError> {
+            Ok(false)
+        }
+
         async fn adopt(
             &self,
             _lease: &AiRunLease,

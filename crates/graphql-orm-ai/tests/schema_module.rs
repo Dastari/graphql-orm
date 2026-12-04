@@ -10,7 +10,7 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
 
     assert_eq!(catalog.modules().len(), 1);
     assert_eq!(catalog.modules()[0].version, AI_SCHEMA_MODULE_VERSION);
-    assert_eq!(AI_SCHEMA_MODULE_VERSION, "0.86.0");
+    assert_eq!(AI_SCHEMA_MODULE_VERSION, "0.87.0");
     assert_eq!(catalog.entities().len(), 50);
     // The stored-response ledger keeps its identifiers in backups so a
     // restored deletion debt is not lost.
@@ -807,4 +807,99 @@ async fn tool_call_provider_identity_upgrade_is_additive_and_keeps_rows_direct()
     .expect("the legacy call should read");
     assert_eq!((provider_tool_id, provider_tool_fingerprint), (None, None));
     assert_eq!(tool_id, "records.update");
+}
+
+/// Schema module 0.87.0 introduces the persisted `"failed"` subscription wait
+/// adoption state with no physical DDL changes. Its advertised module version
+/// and fingerprint must differ from 0.86.0 so older 0.86.0 restore code rejects
+/// 0.87.0 backups by module version/fingerprint instead of treating `"failed"`
+/// as an unknown state value, while `protected_outcome` stays backup-redacted.
+#[test]
+fn schema_module_0_87_0_advertises_new_version_and_refuses_downgrade_by_fingerprint() {
+    use graphql_orm::graphql::orm::{
+        EntityMetadata, OrmSchemaModule, SchemaModuleDescriptor, SchemaModuleRestoreHook,
+    };
+    use graphql_orm_ai::{AI_SCHEMA_MODULE_ID, AiRestoreReconciler, AiRestoreSnapshotFacts};
+
+    struct LegacyAiSchemaModule086;
+
+    static LEGACY_DESCRIPTOR: SchemaModuleDescriptor =
+        SchemaModuleDescriptor::new(AI_SCHEMA_MODULE_ID, "0.86.0", AI_TABLE_NAMESPACE);
+
+    impl OrmSchemaModule for LegacyAiSchemaModule086 {
+        fn descriptor(&self) -> &SchemaModuleDescriptor {
+            &LEGACY_DESCRIPTOR
+        }
+
+        fn entities(&self) -> &[&'static EntityMetadata] {
+            AiSchemaModule.entities()
+        }
+
+        fn restore_hooks(&self) -> &[SchemaModuleRestoreHook] {
+            AiSchemaModule.restore_hooks()
+        }
+    }
+
+    let current_catalog =
+        SchemaModuleCatalog::compose(&[&AiSchemaModule]).expect("0.87.0 AI module should compose");
+    let legacy_catalog = SchemaModuleCatalog::compose(&[&LegacyAiSchemaModule086])
+        .expect("0.86.0 AI module should compose");
+    let current = &current_catalog.modules()[0];
+    let legacy = &legacy_catalog.modules()[0];
+
+    assert_eq!(current.version, "0.87.0");
+    assert_eq!(legacy.version, "0.86.0");
+    assert_ne!(
+        current.fingerprint, legacy.fingerprint,
+        "bumping AI_SCHEMA_MODULE_VERSION must change the backup module fingerprint"
+    );
+
+    let adoption_entity = current_catalog
+        .entities()
+        .iter()
+        .find(|entity| entity.table_name == "graphql_orm_ai_subscription_wait_adoptions")
+        .expect("adoption entity must be module-owned");
+    assert_eq!(
+        adoption_entity
+            .fields
+            .iter()
+            .find(|field| field.name == "protected_outcome")
+            .expect("protected_outcome column")
+            .backup_policy,
+        ColumnBackupPolicy::Redact
+    );
+
+    // An older 0.86.0 reconciler refuses a 0.87.0 backup snapshot by module
+    // fingerprint mismatch.
+    let legacy_reconciler = AiRestoreReconciler::new(legacy.fingerprint.clone());
+    let plan = legacy_reconciler.plan(&AiRestoreSnapshotFacts {
+        module_fingerprint: current.fingerprint.clone(),
+        missing_key_versions: Vec::new(),
+        runs: Vec::new(),
+        pending_approval_count: 0,
+        pending_egress_consent_count: 0,
+        invalid_attachment_metadata_count: 0,
+        invalid_attachment_object_count: 0,
+        invalid_usage_fact_count: 0,
+        invalid_budget_policy_count: 0,
+        invalid_pricing_policy_count: 0,
+        invalid_skill_catalog_count: 0,
+        invalid_rule_policy_count: 0,
+        invalid_coordinator_checkpoint_count: 0,
+        invalid_context_checkpoint_count: 0,
+        invalid_provider_webhook_receipt_count: 0,
+        invalid_provider_background_submission_count: 0,
+        invalid_provider_session_binding_count: 0,
+        invalid_ui_intent_event_count: 0,
+        invalid_session_retention_count: 0,
+        duplicate_stream_sequence_count: 0,
+        stream_gap_count: 0,
+    });
+    assert!(
+        plan.issues
+            .iter()
+            .any(|issue| issue.code == "AI_RESTORE_SCHEMA_FINGERPRINT_MISMATCH"),
+        "0.86.0 reconciler must refuse 0.87.0 backup by fingerprint: {:?}",
+        plan.issues
+    );
 }

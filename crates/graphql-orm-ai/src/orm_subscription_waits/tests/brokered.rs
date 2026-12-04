@@ -2304,6 +2304,13 @@ impl crate::AiAgentSupervisedCheckpointControl for ChangingFallback {
         tokio::task::yield_now().await;
         Ok(Vec::new())
     }
+
+    async fn subscription_adoption_egress_denied_closed(
+        &self,
+        _lease: &AiRunLease,
+    ) -> Result<bool, AiError> {
+        Ok(false)
+    }
 }
 
 fn withheld_ids(
@@ -3458,6 +3465,13 @@ impl crate::AiAgentCheckpointAdopter for UnusedCoordinatorStub {
         _lease: &AiRunLease,
     ) -> Result<Vec<crate::AiWithheldSubscriptionResult>, AiError> {
         Ok(Vec::new())
+    }
+
+    async fn subscription_adoption_egress_denied_closed(
+        &self,
+        _lease: &AiRunLease,
+    ) -> Result<bool, AiError> {
+        Ok(false)
     }
 }
 

@@ -14,10 +14,41 @@ supersedes: []
 
 ### Clamp broker Changed predicate ceiling and unify registration errors (#1043)
 
-**Action needed** in AI 0.185.0 for callers that match `AiError::EgressDenied`
-on `OrmAiSubscriptionWaitService::register_wait` or inspect durable wait
-terminal codes. No AI schema-module or database migration is needed.
+**Action needed** in AI 0.188.0 for ORM deployments (AI schema module `0.87.0`),
+custom `AiAgentCheckpointAdopter` / `AiAgentSupervisedCheckpointControl`
+implementations and wrappers, and callers that match `AiError::EgressDenied` on
+`OrmAiSubscriptionWaitService::register_wait` or inspect durable wait terminal
+codes.
 
+- **AI schema module `0.87.0` (upgrade, downgrade boundary, and `0.86.0` backup
+  restore).** `AI_SCHEMA_MODULE_VERSION` advances from `0.86.0` to `0.87.0`
+  because adoption-time egress denials now persist `state = "failed"` on
+  `graphql_orm_ai_subscription_wait_adoptions`. No table, column, index, or row
+  backfill migration is needed (`plan_migration_to_entities` emits zero DDL
+  steps from `0.86.0`). Let in-flight runs finish before upgrading so the new
+  live `0.87.0` successor epoch recorded by `readiness_proof()` does not
+  invalidate active leases. Because `0.87.0` changes the module fingerprint,
+  older `0.86.0` builds refuse `0.87.0` backups with fatal
+  `AI_RESTORE_SCHEMA_FINGERPRINT_MISMATCH` rather than misclassifying `"failed"`
+  adoptions as invalid coordinator checkpoints; do not downgrade a store or
+  restore a `0.87.0` backup onto `0.86.0` software. To restore an older `0.86.0`
+  backup onto `0.87.0`, restore the `0.86.0` database tables, verify zero DDL
+  steps against `AiSchemaModule`, and run `reconcile_restore` and
+  `acknowledge_reviewed_restore` under the `0.87.0` module fingerprint; every
+  previously valid `0.86.0` adoption state (`consumed`, `cancelled`,
+  `recovery_required`, and pending states reconciled by closure) remains valid
+  under `0.87.0`.
+- **Required checkpoint-trait method for custom adapters and wrappers.**
+  `AiAgentCheckpointAdopter` and `AiAgentSupervisedCheckpointControl` add a
+  required `subscription_adoption_egress_denied_closed(&self, lease: &AiRunLease)
+  -> Result<bool, AiError>` method with no default implementation. Adapters that
+  resume no durable waits must return `Ok(false)`. Any custom wrapper that
+  delegates to `AiSubscriptionCheckpointAdopter` or
+  `AiSupervisedSubscriptionCheckpointControl` **must** forward
+  `subscription_adoption_egress_denied_closed` to the inner adapter; failing to
+  forward it causes the coordinator to attempt a `RecoveryRequired` write after
+  the inner adapter already committed `Failed`, surfacing `AiError::Conflict`
+  and passing `LeaseLost` to provider cleanup.
 - `AiCapabilityBrokerSession::with_changed_where_ceiling` clamps `Secret` to
   `Restricted`, and the runtime clamps the session ceiling to
   `AiDeploymentEgressBoundary::maximum_classification` during broker describe,
@@ -32,12 +63,10 @@ terminal codes. No AI schema-module or database migration is needed.
   egress audit decision, the waiter, adoption (when present), tool call, run
   step, and run close atomically in state `Failed` with terminal code
   `subscription_egress_denied`, and both read-only and supervised coordinators
-  return `Failed` rather than `RecoveryRequired`. Audit-sink or pre-decision
+  return `Failed` rather than `RecoveryRequired` when using the bundled
+  subscription checkpoint adapters (or a wrapper that forwards
+  `subscription_adoption_egress_denied_closed`). Audit-sink or pre-decision
   errors are never mapped to `subscription_egress_denied`.
-- `AiAgentCheckpointAdopter` and `AiAgentSupervisedCheckpointControl` add a
-  defaulted `subscription_adoption_egress_denied_closed` method; custom
-  wrappers that delegate to `AiSubscriptionCheckpointAdopter` or
-  `AiSupervisedSubscriptionCheckpointControl` should forward it.
 
 See also the
 [tool-profiles migration](../graphql-orm-ai-tool-profiles/MIGRATION.md#uniform-changed-predicate-ceiling-refusal-1043).

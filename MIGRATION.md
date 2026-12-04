@@ -14,11 +14,27 @@ supersedes: []
 
 ### Clamp broker Changed predicate ceiling and unify registration errors (#1043)
 
-**Action needed** in AI 0.185.0 and tool profiles 0.47.0 for callers that match
-`AiError::EgressDenied` on brokered Changed subscription registration or
-`check_changed_where_ceiling`, or inspect durable wait terminal codes. No AI
-schema-module or database migration is needed.
+**Action needed** in AI 0.188.0 and tool profiles 0.48.0 for ORM deployments
+(AI schema module `0.87.0`), custom `AiAgentCheckpointAdopter` /
+`AiAgentSupervisedCheckpointControl` implementations and wrappers, and callers
+that match `AiError::EgressDenied` on brokered Changed subscription registration
+or `check_changed_where_ceiling`, or inspect durable wait terminal codes.
 
+- **AI schema module `0.87.0`.** `AI_SCHEMA_MODULE_VERSION` advances from
+  `0.86.0` to `0.87.0` for the persisted `"failed"` adoption state on
+  `graphql_orm_ai_subscription_wait_adoptions`. No DDL changes or row backfill
+  are needed; `readiness_proof()` records a live `0.87.0` successor epoch on
+  in-place upgrade. Older `0.86.0` builds reject `0.87.0` backups by module
+  fingerprint (`AI_RESTORE_SCHEMA_FINGERPRINT_MISMATCH`); to restore a `0.86.0`
+  backup onto `0.87.0`, restore the tables, verify zero DDL steps under
+  `AiSchemaModule`, and run `reconcile_restore` + `acknowledge_reviewed_restore`
+  under `0.87.0`.
+- **Required checkpoint-trait method.** `AiAgentCheckpointAdopter` and
+  `AiAgentSupervisedCheckpointControl` require
+  `subscription_adoption_egress_denied_closed` with no default implementation;
+  non-subscription adapters return `Ok(false)` and wrappers around the bundled
+  subscription checkpoint adapters must forward it to avoid `AiError::Conflict`
+  and `LeaseLost` cleanup after an adoption-time egress denial closes the run.
 - `AiCapabilityBrokerSession::with_changed_where_ceiling`,
   `AiGraphqlSubscriptionCapability::broker_projection`, and
   `AiGraphqlSubscriptionCapability::check_changed_where_ceiling` clamp `Secret`
@@ -35,8 +51,9 @@ schema-module or database migration is needed.
   egress audit decision, the waiter, adoption (when present), tool call, step,
   and run close atomically in state `Failed` with terminal code
   `subscription_egress_denied`, and both read-only and supervised coordinators
-  return `Failed` instead of `RecoveryRequired`. Audit-sink or pre-decision
-  errors are never mapped to `subscription_egress_denied`.
+  return `Failed` instead of `RecoveryRequired` (assuming any custom wrapper
+  forwards `subscription_adoption_egress_denied_closed`). Audit-sink or
+  pre-decision errors are never mapped to `subscription_egress_denied`.
 
 See the
 [AI migration](crates/graphql-orm-ai/MIGRATION.md#clamp-broker-changed-predicate-ceiling-and-unify-registration-errors-1043)

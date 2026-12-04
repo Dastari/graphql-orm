@@ -14,7 +14,7 @@ supersedes: []
 
 ### Uniform Changed predicate ceiling refusal (#1043)
 
-**Action needed** in tool profiles 0.47.0 for callers that match
+**Action needed** in tool profiles 0.48.0 for callers that match
 `AiError::EgressDenied` from
 `AiGraphqlSubscriptionCapability::check_changed_where_ceiling`. No database
 migration is needed.
