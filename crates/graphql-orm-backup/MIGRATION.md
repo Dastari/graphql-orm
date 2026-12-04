@@ -10,6 +10,17 @@ supersedes: []
 
 # Migration Guide
 
+## 0.39.0: Storage 0.26 compatibility
+
+**Action needed** for hosts that pass a storage backend to
+`BlobStoreBackupRepository` or `BlobStoreRestoreObjectSink`. Upgrade the
+host's direct `graphql-orm-storage` dependency to 0.26 from the same release
+or workspace revision as backup so that the host and adapters share a single
+`BlobStore` trait identity. Hosts that construct S3 configs also need to wrap
+their keys in `secrecy::SecretString`. See the
+[storage migration](../graphql-orm-storage/MIGRATION.md#0260-zeroizing-s3-secret-access-keys).
+Existing backup snapshots require no data migration.
+
 ## 0.35.0 to 0.36.0: bounded verification and restore reads
 
 **Action needed** only if your repository stores table or change-log payloads

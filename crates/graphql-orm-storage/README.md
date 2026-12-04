@@ -10,6 +10,10 @@ supersedes: []
 
 # graphql-orm-storage
 
+Version 0.26.0 wraps S3 config secrets in `secrecy::SecretString` so keys are
+redacted in debug output and zeroized when their config is dropped.
+[Migration](MIGRATION.md#0260-zeroizing-s3-secret-access-keys).
+
 Version 0.23.0 hardens local multipart staging, native SMB reparse-point
 handling, and S3 transport and copy-source encoding: local multipart receipts
 strictly validate single-component part filenames, bind `abort_multipart` to

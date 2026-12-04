@@ -10,6 +10,13 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.39.0
+
+- **Breaking (Action needed):** Upgrade to `graphql-orm-storage` 0.26.0 for
+  repository and restore adapters that expose `BlobStore`. Storage 0.26
+  uses `secrecy::SecretString` for S3 secret access keys.
+  [Migration](MIGRATION.md#0390-storage-026-compatibility)
+
 ## Unreleased - 0.36.0
 
 - **Bounded verification and restore payload reads (Action needed if table or

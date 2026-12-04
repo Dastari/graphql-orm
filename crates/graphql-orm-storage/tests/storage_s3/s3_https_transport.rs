@@ -156,7 +156,7 @@ async fn owned_https_client() {
         bucket: "fixture".to_string(),
         key_prefix: None,
         access_key_id: "owned-fixture".to_string(),
-        secret_access_key: "owned-fixture-secret".to_string(),
+        secret_access_key: "owned-fixture-secret".into(),
         path_style: true,
     });
     let result = tokio::time::timeout(Duration::from_secs(12), async {

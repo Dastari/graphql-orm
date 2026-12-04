@@ -94,6 +94,16 @@ codes.
 See also the
 [tool-profiles migration](../graphql-orm-ai-tool-profiles/MIGRATION.md#uniform-changed-predicate-ceiling-refusal-1043).
 
+### Align storage types used by attachment APIs
+
+**Action needed** in AI 0.186.0. If your host supplies a `BlobStore` to
+`OrmAiAttachmentService` or uses `StorageByteStream` in the attachment APIs,
+upgrade the host's direct `graphql-orm-storage` dependency to 0.26 from the
+same release or workspace revision as AI. Hosts that construct S3 configs
+should follow the
+[storage migration](../graphql-orm-storage/MIGRATION.md#0260-zeroizing-s3-secret-access-keys).
+No attachment data or schema migration is needed.
+
 ### Validate AI tools against finished SDL (#912)
 
 **Action needed** in AI 0.184.0. Supply the owning SDL before a manifest entry
