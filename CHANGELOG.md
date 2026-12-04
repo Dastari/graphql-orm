@@ -14,6 +14,16 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.269.0
+
+- **Action needed** (#880). PostgreSQL and SQL Server introspection retain
+  included columns as opaque catalog metadata. Migration diffs leave indexes
+  with opaque metadata in place. Validation still reports a mismatch against
+  a different declared index.
+  [Migration](MIGRATION.md#02690-opaque-catalog-indexes)
+- **No action** (#1038). Runtime static conversion decodes portable PostgreSQL
+  quoted names. CI exercises explicit SQLite and SQL Server conversion in one build.
+
 ## Unreleased - ORM/macros 0.264.0
 
 - **No action** (refs #724). Standalone generated single-row GraphQL creates

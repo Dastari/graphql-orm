@@ -303,6 +303,8 @@ jobs:
       - name: Execute owned runtime migration preservation and compatibility
         run: |
           cargo test -p graphql-orm --locked --no-default-features --features postgres --test runtime_mutations --test runtime_migrations --test runtime_schema_ir --test runtime_migration_memory --test migration_planner --test migration_apply_contracts --test migration_safety -- --test-threads=1
+          cargo test -p graphql-orm --locked --no-default-features --features postgres --test conditional_indexes -- --include-ignored --test-threads=1
+          cargo test -p graphql-orm --locked --no-default-features --features sqlite,mssql --test runtime_schema_ir
           cargo test -p graphql-orm --locked --no-default-features --features mssql --test runtime_migrations_unsupported
           for backend in postgres mssql; do
             cargo test --manifest-path crates/graphql-orm/tests/fixtures/migration-api-compatibility/Cargo.toml --target-dir target/fixtures --locked --no-default-features --features "$backend"

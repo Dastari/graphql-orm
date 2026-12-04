@@ -10,6 +10,23 @@ supersedes: []
 
 # Migration Guide
 
+## 0.269.0: Opaque catalog indexes
+
+**Action needed** if a migration depended on automatically dropping or
+replacing a live index with an opaque filter. Schema diffs omit automatic
+drops and replacements for these indexes on retained tables. PostgreSQL and
+SQL Server covering indexes now retain their
+`INCLUDE` columns and filter as opaque catalog metadata, separate from their
+ordered key columns. Validation and the schema manager report an index
+mismatch when a declared index shares the name and differs from the live
+index. Review previous plans that touch these indexes, and use a
+backend-specific migration if you intend to remove or replace one.
+
+## 0.269.0: Quoted PostgreSQL identifiers
+
+**No action.** PostgreSQL metadata such as `"records"` now converts to the
+portable physical name `records` before runtime IDs are synthesized.
+
 ## 0.264.0: Standalone GraphQL creates
 
 **No action.** Upgrade ORM and macros together. Standalone generated create

@@ -5666,8 +5666,8 @@ pub struct IndexDef {
     pub is_unique: bool,
     pub method: IndexMethod,
     pub is_spatial: bool,
-    /// Optional partial-index predicate. Declarations use the portable
-    /// closed-set form.
+    /// Optional partial-index predicate or opaque catalog index metadata.
+    /// Declarations use the portable closed-set form.
     pub predicate: Option<IndexPredicateDef>,
 }
 
@@ -5679,11 +5679,13 @@ impl PartialEq for IndexDef {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IndexPredicateDef {
-    /// Physical column, or empty for an opaque catalog filter.
+    /// Physical column, or empty for opaque catalog index metadata.
     pub column: &'static str,
     /// Closed-set literals. An empty list represents `IS NOT NULL` when a
     /// column is present. For an opaque filter this holds the catalog
-    /// expression or definition, if available.
+    /// expression or definition, if available. For a covering index the
+    /// values are `"INCLUDE"` and a JSON object with `columns` (in catalog
+    /// order), `has_filter`, and `filter` (null when absent or unavailable).
     pub values: &'static [&'static str],
 }
 

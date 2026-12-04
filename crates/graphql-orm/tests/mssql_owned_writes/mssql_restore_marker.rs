@@ -903,37 +903,78 @@ async fn unique_index_preflight_obeys_restore_gate() -> Result<(), Box<dyn std::
 #[tokio::test]
 #[ignore = "starts a test-owned SQL Server 2022 container"]
 async fn opaque_partial_index_differs_from_plain_index() -> Result<(), Box<dyn std::error::Error>> {
-    use graphql_orm::graphql::orm::{MigrationStep, build_migration_plan, introspect_mssql_schema};
+    use graphql_orm::graphql::orm::{
+        IndexDef, IndexDirection, MigrationStep, build_migration_plan, introspect_mssql_schema,
+        try_render_migration_step,
+    };
 
     let mut server = OwnedSqlServer::start().await?;
     execute_batch(
         &server.connection_string,
-        "CREATE TABLE dbo.GraphqlOrmRestoredRecords (id INT PRIMARY KEY, value BIGINT NOT NULL);
-         CREATE INDEX idx_restored_value ON dbo.GraphqlOrmRestoredRecords (value) WHERE value > 1;",
+        "CREATE TABLE dbo.GraphqlOrmRestoredRecords (
+             id INT PRIMARY KEY, value BIGINT NOT NULL, note NVARCHAR(32), priority INT
+         );
+         CREATE INDEX idx_restored_value ON dbo.GraphqlOrmRestoredRecords (value) WHERE value > 1;
+         CREATE INDEX idx_covering ON dbo.GraphqlOrmRestoredRecords (value DESC) INCLUDE (priority, note);
+         CREATE INDEX idx_filtered_covering ON dbo.GraphqlOrmRestoredRecords (value DESC) INCLUDE (priority, note)
+             WHERE value > 2;",
     )
     .await?;
     let db = writable(&server.connection_string).await?;
     let live = introspect_mssql_schema(&db).await?;
     let mut target = live.clone();
-    let index = target
+    for (name, has_filter) in [("idx_covering", false), ("idx_filtered_covering", true)] {
+        let index = target
+            .tables
+            .iter_mut()
+            .flat_map(|table| &mut table.indexes)
+            .find(|index| index.name == name)
+            .expect("index should be introspected");
+        assert_eq!(index.columns, ["value"]);
+        assert_eq!(index.column_directions, [IndexDirection::Desc]);
+        let filter = index.predicate.take().expect("covering index marker");
+        assert!(filter.column.is_empty());
+        assert_eq!(filter.values[0], "INCLUDE");
+        let details: serde_json::Value = serde_json::from_str(filter.values[1])?;
+        assert_eq!(details["columns"], serde_json::json!(["priority", "note"]));
+        assert_eq!(details["has_filter"], has_filter);
+        if has_filter {
+            assert!(details["filter"].as_str().unwrap().contains("2"));
+        } else {
+            assert!(details["filter"].is_null());
+        }
+        let step = MigrationStep::CreateIndex {
+            table_name: "dbo.GraphqlOrmRestoredRecords".into(),
+            index: IndexDef {
+                predicate: Some(filter),
+                ..index.clone()
+            },
+        };
+        assert!(try_render_migration_step(DatabaseBackend::Mssql, &step).is_err());
+    }
+    let filtered = target
         .tables
         .iter_mut()
         .flat_map(|table| &mut table.indexes)
         .find(|index| index.name == "idx_restored_value")
-        .expect("index should be introspected");
-    let filter = index.predicate.take().expect("partial index filter");
+        .expect("filtered index should be introspected");
+    let filter = filtered.predicate.take().expect("partial index filter");
     assert!(filter.column.is_empty());
-
-    let plan = build_migration_plan(DatabaseBackend::Mssql, &live, &target);
-    assert!(plan.steps.iter().any(|step| matches!(
-        step,
-        MigrationStep::DropIndex { index_name, .. } if index_name == "idx_restored_value"
-    )));
-    assert!(plan.steps.iter().any(|step| matches!(
-        step,
-        MigrationStep::CreateIndex { index, .. }
-            if index.name == "idx_restored_value" && index.predicate.is_none()
-    )));
+    assert!(filter.values[0].contains("1"));
+    assert_ne!(live.stable_hash(), target.stable_hash());
+    assert!(
+        build_migration_plan(DatabaseBackend::Mssql, &live, &target)
+            .steps
+            .is_empty()
+    );
+    for table in &mut target.tables {
+        table.indexes.clear();
+    }
+    assert!(
+        build_migration_plan(DatabaseBackend::Mssql, &live, &target)
+            .steps
+            .is_empty()
+    );
     server.cleanup()?;
     Ok(())
 }

@@ -10,6 +10,10 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.269.0 preserves covering indexes and opaque filters in schema
+diffs, and converts quoted portable PostgreSQL names to runtime schema IR.
+[Migration](../../MIGRATION.md#02690-opaque-catalog-indexes).
+
 Version 0.264.0 runs standalone generated single-row GraphQL creates through a
 shared runtime pipeline for authorization, insert, readback, and commit.
 [Migration](../../MIGRATION.md#02640-standalone-graphql-creates).

@@ -955,12 +955,18 @@ pub(super) fn validate_schema_views(
                 continue;
             };
             if *current_index != target_index {
+                let name = target_index.name;
+                let message = if current_index.has_opaque_catalog_metadata() {
+                    opaque_index_mismatch_message(table_name, name)
+                } else {
+                    format!("Index mismatch on {table_name}.{name}")
+                };
                 diagnostics.push(diagnostic(
                     SchemaDiagnosticSeverity::Error,
                     SchemaDiagnosticKind::IndexMismatch,
                     Some((*table_name).to_string()),
                     None,
-                    format!("Index mismatch on {table_name}.{}", target_index.name),
+                    message,
                 ));
             }
         }
@@ -1211,6 +1217,28 @@ fn plan_migration_for_backend<B: OrmBackend>(
     ) {
         return Err(conflict.into_error());
     }
+    for live in &current.tables {
+        for index in &live.indexes {
+            if index
+                .predicate
+                .as_ref()
+                .is_some_and(|p| p.column.is_empty())
+                && let Some(declared) = target
+                    .tables
+                    .iter()
+                    .find(|table| table.table_name == live.table_name)
+                && declared
+                    .indexes
+                    .iter()
+                    .any(|target| target.name == index.name && target != index)
+            {
+                return Err(sqlx::Error::Protocol(opaque_index_mismatch_message(
+                    &live.table_name,
+                    index.name,
+                )));
+            }
+        }
+    }
     let plan = build_migration_plan(B::DIALECT, current, target);
     validate_migration_step_capabilities(B::DIALECT, plan.steps.iter().map(StepRef::from))?;
     let steps = classify_migration_steps_for_backend(B::DIALECT, &plan.steps, current);
@@ -1225,6 +1253,10 @@ fn plan_migration_for_backend<B: OrmBackend>(
         steps,
         statements: plan.statements,
     })
+}
+
+fn opaque_index_mismatch_message(table: &str, name: &str) -> String {
+    format!("Index {table}.{name} has opaque catalog metadata and differs from the declaration")
 }
 
 fn reject_disallowed_risks(

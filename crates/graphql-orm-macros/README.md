@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.269.0 aligns with the ORM schema introspection and runtime IR update.
+[Migration](../../MIGRATION.md#02690-opaque-catalog-indexes).
+
 Version 0.264.0 delegates standalone generated single-row GraphQL creates
 to the ORM runtime. [Migration](../../MIGRATION.md#02640-standalone-graphql-creates).
 

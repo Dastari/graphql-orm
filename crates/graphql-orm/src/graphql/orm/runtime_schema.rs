@@ -3003,8 +3003,8 @@ impl RuntimeSchema {
     ///
     /// Pass the backend that generated the metadata. Use this in a
     /// multi-backend build for a graph of SQL Server entities.
-    /// SQL Server metadata can contain delimited identifiers, which are decoded
-    /// before synthesizing IDs for portable names.
+    /// SQL Server and PostgreSQL metadata can contain delimited identifiers.
+    /// Portable names are decoded before synthesizing IDs.
     ///
     /// # Errors
     ///
@@ -3485,15 +3485,19 @@ impl RuntimeSchema {
 // A portable inner name is exactly one identifier with no escaped delimiters.
 // Leave other names intact for validation, including schema-qualified paths.
 fn static_identifier(name: &str, backend: DatabaseBackend) -> &str {
-    if backend != DatabaseBackend::Mssql {
-        return name;
-    }
-    name.strip_prefix('[')
-        .and_then(|inner| inner.strip_suffix(']'))
-        .or_else(|| {
-            name.strip_prefix('"')
-                .and_then(|inner| inner.strip_suffix('"'))
-        })
+    let double_quoted = || {
+        name.strip_prefix('"')
+            .and_then(|inner| inner.strip_suffix('"'))
+    };
+    let inner = match backend {
+        DatabaseBackend::Mssql => name
+            .strip_prefix('[')
+            .and_then(|inner| inner.strip_suffix(']'))
+            .or_else(double_quoted),
+        DatabaseBackend::Postgres => double_quoted(),
+        _ => None,
+    };
+    inner
         .filter(|inner| valid_physical_name(inner))
         .unwrap_or(name)
 }

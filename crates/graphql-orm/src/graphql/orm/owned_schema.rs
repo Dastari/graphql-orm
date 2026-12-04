@@ -9,12 +9,14 @@ use std::fmt;
 /// Owned partial-index predicate.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IndexPredicateModel {
-    /// Physical column. Introspection uses an empty column for an opaque
-    /// catalog filter that cannot be expressed as a closed set.
+    /// Physical column. An empty column marks opaque catalog index metadata.
     pub column: String,
     /// Literal values, quoted by the database dialect. An empty list represents
     /// `IS NOT NULL` when a column is present. For an opaque filter this
-    /// holds the catalog expression or definition, if available.
+    /// holds the catalog expression or definition, if available. For a
+    /// covering index the values are `"INCLUDE"` and a JSON object with
+    /// `columns` (in catalog order), `has_filter`, and `filter` (null when
+    /// absent or unavailable).
     pub values: Vec<String>,
 }
 
@@ -24,6 +26,22 @@ impl IndexPredicateModel {
         Self {
             column: String::new(),
             values: expression.into_iter().collect(),
+        }
+    }
+
+    #[cfg(any(feature = "postgres", feature = "mssql"))]
+    pub(super) fn covering(columns: Vec<String>, has_filter: bool, filter: Option<String>) -> Self {
+        Self {
+            column: String::new(),
+            values: vec![
+                "INCLUDE".to_owned(),
+                serde_json::json!({
+                    "columns": columns,
+                    "has_filter": has_filter,
+                    "filter": filter,
+                })
+                .to_string(),
+            ],
         }
     }
 }
@@ -43,7 +61,7 @@ pub struct IndexModel {
     pub method: IndexMethod,
     /// Whether this is a spatial index.
     pub is_spatial: bool,
-    /// Optional closed-set predicate or opaque catalog filter.
+    /// Optional closed-set predicate or opaque catalog index metadata.
     pub predicate: Option<IndexPredicateModel>,
 }
 impl IndexModel {
@@ -310,6 +328,10 @@ pub(super) struct IndexRef<'a> {
     pub predicate: Option<IndexPredicateRef<'a>>,
 }
 impl IndexRef<'_> {
+    pub fn has_opaque_catalog_metadata(&self) -> bool {
+        self.predicate.as_ref().is_some_and(|p| p.column.is_empty())
+    }
+
     pub fn direction_at(&self, index: usize) -> IndexDirection {
         self.column_directions
             .get(index)
