@@ -621,6 +621,13 @@ MSSQL:
   `notify_with`. For a bulk GraphQL write that is all rows' events, all rows' actions, then all rows'
   handler calls. Repository helpers and `Database::transaction` have no `notify_with`, so their order is
   events and then actions.
+- **Cancellation during commit.** On SQLite, PostgreSQL and SQL Server,
+  standalone generated writes finish their commit, queued events, and deferred
+  actions after cancellation. A live request still waits for and runs that work
+  on its own task. To use caller task-local values after cancellation, capture
+  them when deferring the action. GraphQL `notify_with` handlers borrow the
+  request context and run only while that request is active. Use the change
+  journal or a transactional job row for durable delivery.
 - **Awaited, at most once, not persisted.** Actions run one at a time before the write returns, so a
   slow action delays the response. They are not retried, and nothing records them. The callback isn't
   durable: a crash after commit loses it. That is why the durable job goes in the transaction and the

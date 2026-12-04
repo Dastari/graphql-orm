@@ -10,6 +10,21 @@ supersedes: []
 
 # Migration Guide
 
+## 0.273.0: Generated write dispatch and transaction-bound policies
+
+Upgrade ORM and macros together.
+
+- **No action** for batched SQL Server temporal relations. SQL Server uses
+  database equality to associate relation results for string-shaped keys
+  with undeclared SQL types.
+- **No action** for existing live request behavior. To use caller task-local
+  data in work that continues after cancellation, capture the required
+  values when registering the deferred action.
+- **Action needed** for post-image row policies that query state written by
+  the active transaction. Move those reads to `RowPolicy::can_write_post_image`
+  and use its transaction-bound reader. Other policies keep their existing
+  callbacks. See [written-row authorization](docs/reference/graphql-orm/strict-authorization.md#row-policy-on-generated-writes).
+
 ## 0.265.0: Server-derived scalar filters and keyset ordering
 
 **No action.** Upgrade ORM and macros together. Existing entities and cursors

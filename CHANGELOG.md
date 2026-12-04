@@ -14,6 +14,18 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.273.0
+
+- Preserve queued change events, generated subscription delivery, and deferred
+  actions after request cancellation once a standalone generated write starts
+  committing (#1021).
+- Associate batched SQL Server relation rows and counts by database equality
+  when a string-shaped key can represent a native temporal value (#1049).
+- Add `RowPolicy::can_write_post_image` with a transaction-bound reader for
+  policy decisions that depend on uncommitted writes (#1050).
+
+[Migration](MIGRATION.md#02730-generated-write-dispatch-and-transaction-bound-policies)
+
 ## Unreleased - ORM/macros 0.265.0
 
 - **No action** (refs #1026). Add opt-in entity-level

@@ -10,6 +10,11 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.273.0 preserves queued dispatch during cancelled generated writes,
+corrects batched SQL Server temporal relations, and gives post-image row policies
+a reader on the active write transaction.
+[Migration](../../MIGRATION.md#02730-generated-write-dispatch-and-transaction-bound-policies).
+
 Version 0.265.0 adds opt-in `#[graphql_orm(derived_scalar(...))]` server-derived
 read scalars with generated `where` filters, `orderBy`, keyset cursor clock
 binding, and `gomp2` clock-pinned authorized pages (`PolicyClock`,

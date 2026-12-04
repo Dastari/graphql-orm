@@ -119,12 +119,19 @@ enum Mode {
     RefuseWrittenRow,
     CancelAfter,
     ChangeVersionBefore,
+    #[cfg(any(feature = "sqlite", feature = "postgres"))]
+    CancelDuringCommit,
+    PauseDispatch,
+    ReadPostImage,
 }
 
 #[derive(Default)]
 struct Probe {
     entered_after: Notify,
     dropped_after: Notify,
+    deferred_after: Notify,
+    entered_deferred: Notify,
+    release_deferred: Notify,
     calls: Mutex<Vec<&'static str>>,
     input_lease_held: Arc<AtomicBool>,
 }
@@ -293,6 +300,20 @@ impl RowPolicy for Policy {
                     .data_unchecked::<Arc<Probe>>()
                     .record("written-row");
             }
+            if ctx.and_then(|ctx| ctx.data_opt::<Mode>()) == Some(&Mode::ReadPostImage) {
+                // Reproduce the legacy callback's separate-connection read.
+                // A separate connection cannot see the uncommitted insert.
+                // Bound the wait on backends that take a read lock.
+                return tokio::time::timeout(
+                    Duration::from_millis(200),
+                    DefaultBackend::fetch_rows(db.pool(), CREATED, &[]),
+                )
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .map(|rows| !rows.is_empty())
+                .ok_or_else(|| async_graphql::Error::new("post-image pool read timed out"));
+            }
             if ctx.and_then(|ctx| ctx.data_opt::<Mode>()) == Some(&Mode::RefuseWrittenRow)
                 && record.label == "changed"
             {
@@ -300,6 +321,34 @@ impl RowPolicy for Policy {
             }
             self.can_read_row(ctx, db, entity, policy, surface, row)
                 .await
+        })
+    }
+
+    fn can_write_post_image<'a>(
+        &'a self,
+        authority: graphql_orm::graphql::auth::PolicyAuthority<'a>,
+        ctx: Option<&'a async_graphql::Context<'_>>,
+        db: &'a Database,
+        entity: &'static str,
+        policy: Option<&'static str>,
+        surface: EntityAccessSurface,
+        row: &'a (dyn Any + Send + Sync),
+        mut reader: graphql_orm::graphql::orm::PostImageReader<'a, '_>,
+    ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+        if ctx.and_then(|ctx| ctx.data_opt::<Mode>()) != Some(&Mode::ReadPostImage) {
+            return self
+                .can_write_row_with_authority(authority, ctx, db, entity, policy, surface, row);
+        }
+        Box::pin(async move {
+            let written = row.downcast_ref::<OrdinaryWriteRecord>().unwrap();
+            let visible = reader
+                .query::<OrdinaryWriteRecord>()
+                .fetch_all()
+                .await
+                .map_err(graphql_orm::graphql::errors::graphql_error_from_sqlx)?;
+            Ok(visible
+                .iter()
+                .any(|record| record.id == written.id && record.label == written.label))
         })
     }
 }
@@ -356,14 +405,21 @@ impl MutationHook for Policy {
             // discard everything queued in either phase.
             let deferred = Arc::clone(probe);
             tx.defer(move |_| async move {
-                if created {
+                if created && mode == Mode::Commit {
                     deferred.assert_input_lease_held();
+                }
+                if after && mode == Mode::PauseDispatch {
+                    deferred.entered_deferred.notify_one();
+                    deferred.release_deferred.notified().await;
                 }
                 deferred.record(if after {
                     "deferred-after"
                 } else {
                     "deferred-before"
                 });
+                if after {
+                    deferred.deferred_after.notify_one();
+                }
                 Ok::<(), std::convert::Infallible>(())
             });
             if after && mode == Mode::CancelAfter {
@@ -484,14 +540,18 @@ struct Fixture {
 }
 
 async fn database() -> Fixture {
+    database_with_connections(1).await
+}
+
+async fn database_with_connections(connections: u32) -> Fixture {
     #[cfg(feature = "sqlite")]
     let pool = sqlx::sqlite::SqlitePoolOptions::new()
-        .max_connections(1)
+        .max_connections(connections)
         .connect("sqlite::memory:")
         .await
         .unwrap();
     #[cfg(feature = "postgres")]
-    let pool = owned_postgres::OwnedPostgres::pool("ordinary-write", 1)
+    let pool = owned_postgres::OwnedPostgres::pool("ordinary-write", connections)
         .await
         .unwrap();
     #[cfg(feature = "mssql")]
@@ -500,7 +560,7 @@ async fn database() -> Fixture {
     let pool = graphql_orm::db::mssql::MssqlPool::connect_ado_external_writable_with(
         &owned.connection_string,
         graphql_orm::db::mssql::MssqlPoolOptions::new()
-            .max_connections(1)
+            .max_connections(connections as usize)
             .query_timeout(Some(TIMEOUT)),
     )
     .await
@@ -982,12 +1042,15 @@ async fn ordinary_create_refusal_and_cancellation_roll_back() {
 
 #[cfg(feature = "sqlite")]
 #[tokio::test]
-async fn cancelling_create_during_commit_drops_the_queued_event() {
+async fn cancelling_create_during_commit_keeps_the_queued_event() {
     let mut db = database().await.db;
     db.set_row_policy(Policy);
     let probe = Arc::new(Probe::default());
     let mut events = db
         .ensure_event_sender::<OrdinaryWriteRecordChangedEvent>()
+        .subscribe();
+    let mut subscriptions = db
+        .ensure_event_sender::<graphql_orm::graphql::subscriptions::SubscriptionEvent<OrdinaryWriteRecordChangedEvent>>()
         .subscribe();
     let committing = Arc::new(Notify::new());
     let (release_commit, finish_commit) = std::sync::mpsc::channel();
@@ -1002,7 +1065,7 @@ async fn cancelling_create_during_commit_drops_the_queued_event() {
 
     let schema = schema_builder(db.clone()).data(Arc::clone(&probe)).finish();
     let request = async_graphql::Request::new(CREATE_MUTATION)
-        .data(Mode::Commit)
+        .data(Mode::CancelDuringCommit)
         .data(create_subject());
     {
         let execution = schema.execute(request);
@@ -1017,25 +1080,238 @@ async fn cancelling_create_during_commit_drops_the_queued_event() {
     assert!(!probe.input_lease_held.load(Ordering::SeqCst));
     release_commit.send(()).unwrap();
 
-    // SQLite's worker can finish the commit after the GraphQL future is dropped.
+    // The commit and dispatch finish even though the request and its
+    // transformed input have already been dropped.
     let persisted =
         tokio::time::timeout(TIMEOUT, DefaultBackend::fetch_rows(db.pool(), CREATED, &[]))
             .await
             .unwrap()
             .unwrap();
     assert_eq!(persisted.len(), 1);
+    tokio::time::timeout(TIMEOUT, events.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(TIMEOUT, subscriptions.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(TIMEOUT, probe.deferred_after.notified())
+        .await
+        .unwrap();
     assert!(events.try_recv().is_err());
+    assert!(
+        probe
+            .take_calls()
+            .ends_with(&["deferred-before", "deferred-after"])
+    );
+}
+
+#[tokio::test]
+#[cfg_attr(
+    any(feature = "postgres", feature = "mssql"),
+    ignore = "requires a test-owned backend container"
+)]
+async fn cancelling_after_commit_keeps_in_flight_deferred_work() {
+    let fixture = database().await;
+    let mut db = fixture.db.clone();
+    db.set_row_policy(Policy);
+    let probe = Arc::new(Probe::default());
+    let schema = schema_builder(db.clone()).data(Arc::clone(&probe)).finish();
+    let request = async_graphql::Request::new(CREATE_MUTATION)
+        .data(Mode::PauseDispatch)
+        .data(create_subject());
+    {
+        let execution = schema.execute(request);
+        tokio::pin!(execution);
+        tokio::select! {
+            response = &mut execution => panic!("create completed early: {response:?}"),
+            entered = tokio::time::timeout(TIMEOUT, probe.entered_deferred.notified()) => entered.unwrap(),
+        }
+        assert_eq!(
+            DefaultBackend::fetch_rows(db.pool(), CREATED, &[])
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+    probe.release_deferred.notify_one();
+    tokio::time::timeout(TIMEOUT, probe.deferred_after.notified())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[cfg_attr(
+    any(feature = "postgres", feature = "mssql"),
+    ignore = "requires a test-owned backend container"
+)]
+async fn post_image_policy_can_read_its_uncommitted_insert() {
+    let fixture = database_with_connections(2).await;
+    let mut db = fixture.db.clone();
+    db.set_row_policy(Policy);
+    let probe = Arc::new(Probe::default());
+    let schema = schema_builder(db.clone()).data(Arc::clone(&probe)).finish();
+    let response = schema
+        .execute(
+            async_graphql::Request::new(CREATE_MUTATION)
+                .data(Mode::ReadPostImage)
+                .data(create_subject()),
+        )
+        .await;
+    assert!(response.errors.is_empty(), "{response:?}");
     assert_eq!(
-        probe.take_calls(),
-        [
-            "entity",
-            "transform",
-            "field",
-            "entity",
-            "before",
-            "written-row",
-            "entity",
-            "after"
-        ]
+        DefaultBackend::fetch_rows(db.pool(), CREATED, &[])
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(probe.take_calls().contains(&"after"));
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+#[ignore = "requires a test-owned PostgreSQL container"]
+async fn cancelling_create_during_postgres_commit_keeps_dispatch() {
+    use sqlx::Connection;
+
+    let fixture = database().await;
+    let mut db = fixture.db.clone();
+    db.set_row_policy(Policy);
+    // A deferred constraint trigger waits at COMMIT on a lock owned by the
+    // test connection. Observe that server wait before dropping the request.
+    for statement in [
+        "CREATE FUNCTION wait_at_commit() RETURNS trigger LANGUAGE plpgsql AS \
+         $$ BEGIN PERFORM pg_advisory_xact_lock(1021); RETURN NEW; END; $$",
+        "CREATE CONSTRAINT TRIGGER wait_at_commit AFTER INSERT ON ordinary_write_records \
+         DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION wait_at_commit()",
+    ] {
+        sqlx::query(statement).execute(db.pool()).await.unwrap();
+    }
+    let writer: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+    let mut blocker = sqlx::PgConnection::connect_with(&db.pool().connect_options())
+        .await
+        .unwrap();
+    sqlx::query("SELECT pg_advisory_lock(1021)")
+        .execute(&mut blocker)
+        .await
+        .unwrap();
+    let mut events = db
+        .ensure_event_sender::<OrdinaryWriteRecordChangedEvent>()
+        .subscribe();
+    let probe = Arc::new(Probe::default());
+    let schema = schema_builder(db.clone()).data(Arc::clone(&probe)).finish();
+    let request = async_graphql::Request::new(CREATE_MUTATION)
+        .data(Mode::CancelDuringCommit)
+        .data(create_subject());
+    {
+        let waiting = async {
+            loop {
+                let blocked: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = $1 AND locktype = 'advisory' AND NOT granted)"
+                ).bind(writer).fetch_one(&mut blocker).await.unwrap();
+                if blocked {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        let execution = schema.execute(request);
+        tokio::pin!(execution);
+        tokio::select! {
+            response = &mut execution => panic!("create completed early: {response:?}"),
+            entered = tokio::time::timeout(TIMEOUT, waiting) => entered.unwrap(),
+        }
+        assert!(events.try_recv().is_err());
+    }
+    sqlx::query("SELECT pg_advisory_unlock(1021)")
+        .execute(&mut blocker)
+        .await
+        .unwrap();
+    tokio::time::timeout(TIMEOUT, events.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(TIMEOUT, probe.deferred_after.notified())
+        .await
+        .unwrap();
+    assert_eq!(
+        DefaultBackend::fetch_rows(db.pool(), CREATED, &[])
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[cfg(feature = "mssql")]
+#[tokio::test]
+#[ignore = "requires a test-owned SQL Server container"]
+async fn dropping_sql_server_commit_waiter_keeps_dispatch() {
+    use graphql_orm::graphql::errors::{MutationOutcome, MutationOutcomeTracker};
+
+    let fixture = database().await;
+    let db = &fixture.db;
+    let mut tx = MutationContext::begin(db, TransactionMode::Default)
+        .await
+        .unwrap();
+    tx.execute(
+        "INSERT INTO ordinary_write_records (id, version, label) VALUES ('created', 0, 'changed')",
+        &[],
+    )
+    .await
+    .unwrap();
+    #[derive(Clone)]
+    struct Committed;
+    let mut events = db.ensure_event_sender::<Committed>().subscribe();
+    tx.queue_event(Committed);
+    let release = Arc::new(Notify::new());
+    let delivered = Arc::new(Notify::new());
+    tx.defer({
+        let release = Arc::clone(&release);
+        let delivered = Arc::clone(&delivered);
+        move |_| async move {
+            release.notified().await;
+            delivered.notify_one();
+            Ok::<(), std::convert::Infallible>(())
+        }
+    });
+    let outcome = MutationOutcomeTracker::new();
+    outcome.write_attempted();
+    {
+        let commit = tx.commit_and_emit_tracked(Some(&outcome));
+        tokio::pin!(commit);
+        tokio::time::timeout(TIMEOUT, async {
+            // Observe COMMIT entering the driver without a timing delay.
+            // Even a fast acknowledgement cannot finish the waiting future
+            // before the test allows the deferred action to complete.
+            loop {
+                assert!(graphql_orm::futures::poll!(commit.as_mut()).is_pending());
+                if outcome.outcome() != MutationOutcome::Failed {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+    release.notify_one();
+    tokio::time::timeout(TIMEOUT, delivered.notified())
+        .await
+        .unwrap();
+    events.try_recv().unwrap();
+    assert_eq!(outcome.outcome(), MutationOutcome::Committed);
+    assert_eq!(
+        DefaultBackend::fetch_rows(db.pool(), CREATED, &[])
+            .await
+            .unwrap()
+            .len(),
+        1
     );
 }

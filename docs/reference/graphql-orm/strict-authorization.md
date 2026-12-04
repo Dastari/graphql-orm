@@ -443,9 +443,10 @@ its conflict key from the verified request instead of the input. It narrows
 which row the upsert can reach and replaces no check: the entity, row and field
 write decisions below apply to it unchanged, after the key is bound.
 
-**The written row.** Generated creates, updates, upserts and bulk updates check
-`can_write_row` on the row as written (the post-image), inside the transaction
-and before the `After` hook. This covers GraphQL and repository writes,
+**The written row.** Generated creates, updates, upserts and bulk updates call
+`RowPolicy::can_write_post_image` on the persisted row inside the transaction
+and before the `After` hook. Its default delegates to
+`can_write_row_with_authority`. This covers GraphQL and repository writes,
 single-column and composite keys, append-only creates, `insert_many`,
 `insert_if_absent`, `upsert_many`, `update_if`, `compare_and_swap`, bounded
 updates, transaction helpers and dependent `set_null` updates. A refusal is
@@ -461,6 +462,16 @@ uncommittable. A refusal before any row changes leaves the transaction usable,
 including an `insert_if_absent` that finds an existing row the caller may not
 write. Updates and upserts still check the existing row first. A client-writable owner or tenant column therefore can't
 create a row outside the caller's write scope or move one out of it.
+
+When the decision needs another read, implement `can_write_post_image` and
+query through its `PostImageReader`. For example,
+`reader.query::<RelatedRecord>().filter(filter).fetch_one().await` reads using
+the pinned connection and applies the transaction's repository read policies.
+The callback can also inspect the supplied row directly. Queries through
+`db.pool()` acquire another connection, which can see older data, wait on locks
+held by the write, or wait for a pool slot. If such a query errors or times out,
+the post-image check fails closed and the write rolls back. A generic driver
+timeout may be reported to GraphQL as `INTERNAL_ERROR`.
 
 **The returned row.** Generated GraphQL create, update and upsert payloads
 contain the committed row only when the caller has entity read access and the
