@@ -33,6 +33,10 @@ pub(crate) const INTERNAL_SUBSCRIPTION_VARIABLES_EXTENSION: &str = "graphqlOrmRo
 const GRAPHQL_TRANSPORT_WS: &str = "graphql-transport-ws";
 const MAX_AUTHORIZATION_VARIABLE_BYTES: usize = 4 * 1024;
 const MAX_AUTHORIZATION_VARIABLE_VALUE_BYTES: usize = 1024;
+/// Grace period after a server-initiated WebSocket `Close` frame for the
+/// client to complete the closing handshake before the router shuts down the
+/// underlying transport.
+const CLOSE_HANDSHAKE_GRACE: Duration = Duration::from_secs(1);
 
 #[derive(Clone)]
 pub(crate) struct InternalSubscriptionEndpoint {
@@ -332,12 +336,29 @@ impl PublicWsSink {
     }
 
     async fn send(&self, item: ws::Message) -> Result<(), ntex_ws::error::ProtocolError> {
-        let close = matches!(item, ws::Message::Close(_)) && self.codec.is_closed();
-        self.io.encode(item, &self.codec)?;
-        if close {
-            self.io.close();
+        let is_close = matches!(item, ws::Message::Close(_));
+        let already_closed = self.codec.is_closed();
+        let result = self.io.encode(item, &self.codec);
+        if is_close {
+            if already_closed || result.is_err() {
+                self.io.close();
+            } else {
+                self.schedule_transport_close();
+            }
         }
-        Ok(())
+        result
+    }
+
+    fn schedule_transport_close(&self) {
+        let io = self.io.clone();
+        rt::spawn(async move {
+            hive_router::tokio::select! {
+                _ = hive_router::tokio::time::sleep(CLOSE_HANDSHAKE_GRACE) => {
+                    io.close();
+                }
+                _ = io.on_disconnect() => {}
+            }
+        });
     }
 
     fn on_disconnect(&self) -> OnDisconnect {
@@ -674,15 +695,21 @@ where
                 if close_after {
                     let sink = self.sink.clone();
                     rt::spawn(async move { sink.io().close() });
+                } else if matches!(result, Ok(Some(ws::Message::Close(_)))) {
+                    self.sink.schedule_transport_close();
                 }
                 result
             }
             DispatchItem::Control(_) => Ok(None),
             DispatchItem::Stop(Reason::Decoder(ntex_ws::error::ProtocolError::Overflow)) => {
-                Ok(self
+                let close = self
                     .state
                     .borrow_mut()
-                    .terminate_with_public_close(4400, "Client message is too large"))
+                    .terminate_with_public_close(4400, "Client message is too large");
+                if close.is_some() {
+                    self.sink.schedule_transport_close();
+                }
+                Ok(close)
             }
             DispatchItem::Stop(Reason::Decoder(error) | Reason::Encoder(error)) => {
                 self.state.borrow_mut().terminate_and_close_internal();
@@ -853,6 +880,9 @@ async fn handle_frame(
     sink: PublicWsSink,
     state: SharedConnectionState,
 ) -> Result<Option<ws::Message>, io::Error> {
+    if !matches!(frame, ws::Frame::Close(_)) && state.borrow().phase == ConnectionPhase::Closed {
+        return Ok(None);
+    }
     match frame {
         ws::Frame::Text(bytes) => {
             state.borrow_mut().last_activity = Instant::now();

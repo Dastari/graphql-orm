@@ -3,12 +3,66 @@ title: graphql-orm-router migration guide
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-03
+last_reviewed: 2026-12-04
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # graphql-orm-router migration guide
+
+## 0.24.0 to 0.25.0: WebSocket transport close, header deny-list, and reliability fixes
+
+**Action needed** for hosts whose `RouterConfig::forward_header`
+(`forwardedHeaders`) or byte-route `forward_request_header`
+(`forwardRequestHeaders`) configuration lists any of the newly denied
+proxy-set identity, client-certificate/mTLS, or forwarding headers below.
+
+1. **Extended shared request-header deny-list (Action needed):** Startup
+   validation for both `RouterConfig::forward_header` (`forwardedHeaders`) and
+   `ByteRoute::forward_request_header` (`forwardRequestHeaders`) now also
+   refuses:
+   - Proxy-set identity and credential headers and prefixes: `remote-*`,
+     `x-remote-*`, `cf-access-*`, `x-goog-iap-*`,
+     `x-goog-authenticated-user-*`, `x-pomerium-*`, `tailscale-*`,
+     `impersonate-*`, `x-vouch-*`, `shib-*`, `x-ms-token-*`, `x-appengine-*`,
+     `x-credential-*`, `teleport-jwt-assertion`, `x-serverless-authorization`,
+     `x-endpoint-api-userinfo`, `x-apigateway-api-userinfo`, `x-userinfo`,
+     `x-id-token`, `x-access-token`, `gap-auth`, `x-username`, `x-user-email`,
+     `x-user-name`, `x-user-roles`, `x-user-groups`, `x-user-principal`,
+     `x-anonymous-consumer`, `iv-user`, `iv-groups`, `iv-creds`, `sm-user`,
+     `sm-universalid`, and `x-webauth-user`.
+   - Client-certificate / mTLS headers and prefixes: `client-cert`,
+     `client-cert-chain`, `cf-client-cert-*`, `x-arr-clientcert`, `x-ssl-cert`,
+     `x-client-certificate`, `x-client-cert-*`, `x-client-verify`,
+     `x-client-dn`, `x-client-s-dn`, `x-client-serial`, `x-client-fingerprint`,
+     `ssl-client-*`, `x-tls-client-*`, and `x-amzn-mtls-*`.
+   - Forwarding, client-IP, and scheme/routing headers: `client-ip`,
+     `cf-connecting-ipv6`, `cf-pseudo-ipv4`, `cloudfront-viewer-address`,
+     `cloudfront-forwarded-proto`, `x-originating-ip`, `x-proxyuser-ip`,
+     `x-azure-clientip`, `x-azure-socketip`, `x-scheme`, `x-url-scheme`,
+     `front-end-https`, and `x-custom-ip-authorization`.
+
+   Remove any newly denied header from `forwardedHeaders` or
+   `forwardRequestHeaders` before upgrading, or startup validation will fail
+   with `InvalidConfiguration`. Non-identity headers such as `x-request-id`,
+   `x-correlation-id`, `accept-language`, and `x-user-agent` remain allowed.
+2. **Server-initiated WebSocket transport shutdown (No action):** After sending
+   a server-initiated WebSocket `Close` frame (including `connection_init`
+   timeout `4408`, idle timeout `4408`, credential expiry/revocation `4401`,
+   max-connections refusal `1013`, or protocol rejections), the router now
+   shuts down the underlying TCP transport after a 1 s grace period if the
+   client does not complete the closing handshake.
+3. **Hot-reload target pinning, bounded admission history, and JWKS/catalogue
+   refresh decoupling (No action):** Subgraph execution targets are now pinned
+   to each immutable `ActiveRouterGraph` (preventing `503`s for in-flight
+   requests during dynamic hot reloads or failed dynamic registrations),
+   process-local dynamic registration `admission_attempts` status history is
+   capped at 256 entries (evicting the oldest `Rejected` rows first in
+   deployments with more than 256 configured trusted subgraphs), and transient
+   JWKS fetch failures no longer skip role-scope catalogue refreshes under
+   `auth-agql`.
+
+No schema, descriptor, or stored-data migration is needed.
 
 ## 0.23.0 to 0.24.0: request, WebSocket, and directive hardening
 

@@ -26,6 +26,7 @@ use crate::{
 };
 
 const MAX_PROTOCOL_BYTES: usize = 2 * 1024 * 1024;
+const MAX_ADMISSION_ATTEMPTS: usize = 256;
 
 /// Durable source category for one process-local subgraph record.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -227,6 +228,7 @@ impl RouterHandle {
 pub(crate) struct ActiveRouterGraph {
     pub(crate) graph: Arc<ActiveGraph>,
     pub(crate) authorization: Option<Arc<AuthorizationCatalog>>,
+    pub(crate) execution_targets: Arc<ExecutionTargets>,
 }
 
 #[derive(Clone)]
@@ -286,12 +288,14 @@ struct AdmissionAttempt {
     id: String,
     state: SubgraphRuntimeState,
     last_error: Option<String>,
+    sequence: u64,
 }
 
 struct LifecycleState {
     sources: BTreeMap<String, SourceRecord>,
     next_generation: u64,
     admission_attempts: BTreeMap<String, AdmissionAttempt>,
+    next_admission_sequence: u64,
     last_successful_composition: SystemTime,
     last_composition_error: Option<String>,
     last_persisted_documents_error: Option<String>,
@@ -302,6 +306,37 @@ struct LifecycleState {
 struct ExecutionTarget {
     endpoint: String,
     policy: NetworkPolicy,
+}
+
+/// Execution targets pinned to one immutable [`ActiveRouterGraph`].
+/// `None` marks a static source; `Some` carries a dynamic source's admitted
+/// endpoint and network policy.
+#[derive(Clone, Default)]
+pub(crate) struct ExecutionTargets(BTreeMap<String, Option<ExecutionTarget>>);
+
+impl ExecutionTargets {
+    pub(crate) async fn validate(&self, name: &str, endpoint: &str) -> Result<(), RouterError> {
+        let Some(target) = self.0.get(name) else {
+            return Err(RouterError::new(
+                RouterErrorKind::NetworkPolicy,
+                "subgraph execution target is not registered",
+            ));
+        };
+        let Some(target) = target else {
+            return Ok(());
+        };
+        if target.endpoint != endpoint {
+            return Err(RouterError::new(
+                RouterErrorKind::NetworkPolicy,
+                "dynamic GraphQL endpoint changed after admission",
+            ));
+        }
+        target
+            .policy
+            .resolve_url(endpoint, "dynamic GraphQL endpoint")
+            .await
+            .map(|_| ())
+    }
 }
 
 #[derive(Clone, Default)]
@@ -328,9 +363,6 @@ pub(crate) struct GraphLifecycle {
     state: Mutex<LifecycleState>,
     /// Serializes refresh rounds, including their network I/O.
     refresh_round: Mutex<()>,
-    /// Every known source, read by subgraph execution without the lifecycle
-    /// mutex. `None` marks a static source.
-    execution_targets: ArcSwap<BTreeMap<String, Option<ExecutionTarget>>>,
     client: Client,
     max_sdl_bytes: usize,
     refresh_attempts: usize,
@@ -369,6 +401,12 @@ impl GraphLifecycle {
                 "fetched subgraph inputs do not match configured sources",
             ));
         }
+        let initial_targets = ExecutionTargets(
+            subgraphs
+                .iter()
+                .map(|config| (config.name.clone(), None))
+                .collect(),
+        );
         let graph = build_snapshot(
             fetched.iter().map(|input| &input.candidate),
             fetched.iter().filter_map(|input| input.descriptor.as_ref()),
@@ -377,6 +415,7 @@ impl GraphLifecycle {
             subscriptions_enabled,
             &graph_options,
             node_lookup.as_ref(),
+            initial_targets,
         )?;
         let now = SystemTime::now();
         let metrics = Arc::new(RouterMetrics::default());
@@ -407,19 +446,18 @@ impl GraphLifecycle {
                 )
             })
             .collect::<BTreeMap<_, _>>();
-        let execution_targets = ArcSwap::from_pointee(execution_targets(&sources));
         Ok(Arc::new(Self {
             active: ArcSwap::from(graph),
             state: Mutex::new(LifecycleState {
                 next_generation: sources.len() as u64,
                 sources,
                 admission_attempts: BTreeMap::new(),
+                next_admission_sequence: 0,
                 last_successful_composition: now,
                 last_composition_error: None,
                 last_persisted_documents_error: None,
             }),
             refresh_round: Mutex::new(()),
-            execution_targets,
             client,
             max_sdl_bytes,
             refresh_attempts,
@@ -553,6 +591,7 @@ impl GraphLifecycle {
             self.subscriptions_enabled,
             &self.graph_options,
             self.node_lookup.as_ref(),
+            active_execution_targets(&state.sources, None),
         );
         let candidate = match candidate {
             Ok(candidate) => candidate,
@@ -653,6 +692,7 @@ impl GraphLifecycle {
             self.subscriptions_enabled,
             &self.graph_options,
             self.node_lookup.as_ref(),
+            active_execution_targets(&state.sources, Some(name)),
         );
         let candidate = match candidate {
             Ok(candidate) => candidate,
@@ -718,6 +758,14 @@ impl GraphLifecycle {
             .map(|source| source.fetched.clone())
             .collect::<Vec<_>>();
         inputs.push(fetched.clone());
+        let mut candidate_targets = active_execution_targets(&state.sources, None);
+        candidate_targets.0.insert(
+            config.name.clone(),
+            Some(ExecutionTarget {
+                endpoint: config.graphql_url.clone(),
+                policy: execution_policy.clone(),
+            }),
+        );
         let candidate = build_snapshot(
             inputs.iter().map(|input| &input.candidate),
             inputs.iter().filter_map(|input| input.descriptor.as_ref()),
@@ -726,6 +774,7 @@ impl GraphLifecycle {
             self.subscriptions_enabled,
             &self.graph_options,
             self.node_lookup.as_ref(),
+            candidate_targets,
         );
         let name = fetched.candidate.name.clone();
         let fingerprint = fetched.fingerprint.clone();
@@ -759,8 +808,6 @@ impl GraphLifecycle {
                         Some(details.clone()),
                     ),
                 );
-                self.execution_targets
-                    .store(Arc::new(execution_targets(&state.sources)));
                 self.record_candidate_error(&mut state, &error);
                 return Err(error);
             }
@@ -768,8 +815,6 @@ impl GraphLifecycle {
         state
             .sources
             .insert(name, record(SubgraphRuntimeState::Active, true, None, None));
-        self.execution_targets
-            .store(Arc::new(execution_targets(&state.sources)));
         let identity = ActiveGraphIdentity::from(candidate.graph.as_ref());
         self.metrics.graph_activated(candidate.graph.version);
         self.active.store(candidate);
@@ -806,14 +851,7 @@ impl GraphLifecycle {
             state.admission_attempts.remove(name);
             return;
         }
-        state.admission_attempts.insert(
-            name.to_owned(),
-            AdmissionAttempt {
-                id: id.to_owned(),
-                state: registration_state,
-                last_error: None,
-            },
-        );
+        insert_admission_attempt(&mut state, name, id, registration_state, None);
     }
 
     pub(crate) async fn record_registration_rejected(
@@ -832,44 +870,26 @@ impl GraphLifecycle {
             state.admission_attempts.remove(name);
             return;
         }
-        state.admission_attempts.insert(
-            name.to_owned(),
-            AdmissionAttempt {
-                id: id.to_owned(),
-                state: SubgraphRuntimeState::Rejected,
-                last_error: Some(error.to_string()),
-            },
+        insert_admission_attempt(
+            &mut state,
+            name,
+            id,
+            SubgraphRuntimeState::Rejected,
+            Some(error.to_string()),
         );
     }
 
+    #[cfg(test)]
     pub(crate) async fn validate_execution_target(
         &self,
         name: &str,
         endpoint: &str,
     ) -> Result<(), RouterError> {
-        let policy = {
-            let targets = self.execution_targets.load();
-            let Some(target) = targets.get(name) else {
-                return Err(RouterError::new(
-                    RouterErrorKind::NetworkPolicy,
-                    "subgraph execution target is not registered",
-                ));
-            };
-            let Some(target) = target else {
-                return Ok(());
-            };
-            if target.endpoint != endpoint {
-                return Err(RouterError::new(
-                    RouterErrorKind::NetworkPolicy,
-                    "dynamic GraphQL endpoint changed after admission",
-                ));
-            }
-            target.policy.clone()
-        };
-        policy
-            .resolve_url(endpoint, "dynamic GraphQL endpoint")
+        self.active
+            .load_full()
+            .execution_targets
+            .validate(name, endpoint)
             .await
-            .map(|_| ())
     }
 
     pub(crate) async fn status(&self) -> RouterStatus {
@@ -950,22 +970,61 @@ impl GraphLifecycle {
     }
 }
 
-fn execution_targets(
+fn insert_admission_attempt(
+    state: &mut LifecycleState,
+    name: &str,
+    id: &str,
+    attempt_state: SubgraphRuntimeState,
+    last_error: Option<String>,
+) {
+    if !state.admission_attempts.contains_key(name)
+        && state.admission_attempts.len() >= MAX_ADMISSION_ATTEMPTS
+        && let Some(evict) = state
+            .admission_attempts
+            .iter()
+            .min_by_key(|(_, entry)| {
+                (
+                    entry.state != SubgraphRuntimeState::Rejected,
+                    entry.sequence,
+                )
+            })
+            .map(|(key, _)| key.clone())
+    {
+        state.admission_attempts.remove(&evict);
+    }
+    let sequence = state.next_admission_sequence;
+    state.next_admission_sequence = state.next_admission_sequence.wrapping_add(1);
+    state.admission_attempts.insert(
+        name.to_owned(),
+        AdmissionAttempt {
+            id: id.to_owned(),
+            state: attempt_state,
+            last_error,
+            sequence,
+        },
+    );
+}
+
+fn active_execution_targets(
     sources: &BTreeMap<String, SourceRecord>,
-) -> BTreeMap<String, Option<ExecutionTarget>> {
-    sources
-        .iter()
-        .map(|(name, source)| {
-            let target = source
-                .execution_policy
-                .as_ref()
-                .map(|policy| ExecutionTarget {
-                    endpoint: source.config.graphql_url.clone(),
-                    policy: policy.clone(),
-                });
-            (name.clone(), target)
-        })
-        .collect()
+    excluding: Option<&str>,
+) -> ExecutionTargets {
+    ExecutionTargets(
+        sources
+            .iter()
+            .filter(|(name, source)| source.active && excluding != Some(name.as_str()))
+            .map(|(name, source)| {
+                let target = source
+                    .execution_policy
+                    .as_ref()
+                    .map(|policy| ExecutionTarget {
+                        endpoint: source.config.graphql_url.clone(),
+                        policy: policy.clone(),
+                    });
+                (name.clone(), target)
+            })
+            .collect(),
+    )
 }
 
 pub(crate) async fn fetch_initial(
@@ -1227,6 +1286,7 @@ fn write_fingerprint_part(hasher: &mut Sha256, bytes: &[u8]) {
     hasher.update(bytes);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_snapshot<'a>(
     inputs: impl IntoIterator<Item = &'a CandidateSubgraph>,
     descriptors: impl IntoIterator<Item = &'a SubgraphDescriptor>,
@@ -1235,6 +1295,7 @@ fn build_snapshot<'a>(
     subscriptions_enabled: bool,
     graph_options: &GraphOptions,
     node_lookup: Option<&NodeLookupConfig>,
+    execution_targets: ExecutionTargets,
 ) -> Result<Arc<ActiveRouterGraph>, RouterError> {
     graph_options.verify_manifest()?;
     let inputs = inputs.into_iter().cloned().collect::<Vec<_>>();
@@ -1259,6 +1320,7 @@ fn build_snapshot<'a>(
     Ok(Arc::new(ActiveRouterGraph {
         graph,
         authorization,
+        execution_targets: Arc::new(execution_targets),
     }))
 }
 
@@ -1848,6 +1910,220 @@ mod tests {
         assert_eq!(review_status.state(), SubgraphRuntimeState::Disabled);
         assert!(!review_status.is_active());
         assert!(!lifecycle.load().graph.supergraph_sdl.contains("stars"));
+    }
+
+    #[ntex::test]
+    async fn failed_dynamic_registration_does_not_overwrite_execution_targets() {
+        let products = MutableEndpoint::new(PRODUCT, "products-v1");
+        let configs = [StaticSubgraph::new(
+            "products",
+            "http://products.test/graphql",
+            products.url(),
+        )];
+        let lifecycle = lifecycle(&configs, 1).await;
+
+        let make_dynamic = |graphql_url: &str, sdl: &str| {
+            let config = StaticSubgraph::new("reviews", graphql_url, "http://127.0.0.1:41000/sdl");
+            let descriptor = graphql_orm_router_protocol::SubgraphDescriptorBuilder::new(
+                "reviews-service",
+                "reviews",
+                graphql_url,
+                "http://127.0.0.1:41000/sdl",
+                Fingerprint::sha256(sdl),
+            )
+            .unwrap()
+            .build()
+            .unwrap();
+            let fetched = FetchedSubgraph::from_dynamic_parts(
+                &config,
+                sdl.to_owned(),
+                descriptor,
+                None,
+                None,
+            )
+            .unwrap();
+            let policy = NetworkPolicy::new()
+                .allow_host("127.0.0.1")
+                .allow_port(41001)
+                .allow_port(41002)
+                .allow_network("127.0.0.0/8".parse().unwrap())
+                .allow_loopback(true);
+            let client = Client::builder().no_proxy().build().unwrap();
+            (config, fetched, client, policy)
+        };
+
+        let endpoint_v1 = "http://127.0.0.1:41001/graphql";
+        let (cfg1, fetched1, client1, policy1) = make_dynamic(endpoint_v1, REVIEWS);
+        lifecycle
+            .register_dynamic(cfg1, fetched1, client1, policy1)
+            .await
+            .expect("initial dynamic registration succeeds");
+        let pinned_v2 = lifecycle.load();
+        pinned_v2
+            .execution_targets
+            .validate("reviews", endpoint_v1)
+            .await
+            .expect("active dynamic endpoint validates on pinned graph");
+
+        // Remove `reviews`, then attempt a failed dynamic registration at a
+        // new endpoint (composition fails because Product key is incompatible).
+        lifecycle.remove_dynamic_subgraph("reviews").await.unwrap();
+        let endpoint_bad = "http://127.0.0.1:41002/graphql";
+        let bad_sdl = r#"
+            extend schema @link(url: "https://specs.apollo.dev/federation/v2.7", import: ["@key"])
+            type Product @key(fields: "missingField") { id: ID! }
+        "#;
+        let (cfg_bad, fetched_bad, client_bad, policy_bad) = make_dynamic(endpoint_bad, bad_sdl);
+        let err = lifecycle
+            .register_dynamic(cfg_bad, fetched_bad, client_bad, policy_bad)
+            .await
+            .expect_err("incompatible dynamic SDL must fail composition");
+        assert_eq!(err.kind(), RouterErrorKind::Composition);
+
+        // The rejected candidate's endpoint must NOT be admitted into
+        // execution_targets, and the pinned prior graph remains intact.
+        assert!(
+            lifecycle
+                .validate_execution_target("reviews", endpoint_bad)
+                .await
+                .is_err(),
+            "failed dynamic registration must not admit its endpoint into execution_targets"
+        );
+        pinned_v2
+            .execution_targets
+            .validate("reviews", endpoint_v1)
+            .await
+            .expect("in-flight graph pinned to v2 must keep validating endpoint_v1");
+
+        // Re-registering `reviews` at a new valid endpoint publishes a new
+        // graph without breaking in-flight requests pinned to v2.
+        let (cfg2, fetched2, client2, policy2) = make_dynamic(endpoint_bad, REVIEWS);
+        lifecycle
+            .register_dynamic(cfg2, fetched2, client2, policy2)
+            .await
+            .expect("valid dynamic re-registration succeeds");
+        let pinned_v4 = lifecycle.load();
+        pinned_v4
+            .execution_targets
+            .validate("reviews", endpoint_bad)
+            .await
+            .expect("new graph validates new dynamic endpoint");
+        assert!(
+            pinned_v4
+                .execution_targets
+                .validate("reviews", endpoint_v1)
+                .await
+                .is_err(),
+            "new graph must reject superseded dynamic endpoint"
+        );
+        pinned_v2
+            .execution_targets
+            .validate("reviews", endpoint_v1)
+            .await
+            .expect(
+                "in-flight graph pinned to v2 must keep validating endpoint_v1 after hot reload",
+            );
+        assert!(
+            pinned_v2
+                .execution_targets
+                .validate("reviews", endpoint_bad)
+                .await
+                .is_err(),
+            "in-flight graph pinned to v2 must not accept the later endpoint"
+        );
+    }
+
+    #[ntex::test]
+    async fn admission_attempts_are_bounded_and_evict_oldest_rejected_entries() {
+        let products = MutableEndpoint::new(PRODUCT, "products-v1");
+        let configs = [StaticSubgraph::new(
+            "products",
+            "http://products.test/graphql",
+            products.url(),
+        )];
+        let lifecycle = lifecycle(&configs, 1).await;
+        let error = RouterError::new(RouterErrorKind::Registration, "rejected in test");
+
+        // Record one in-progress candidate plus 300 distinct rejected names.
+        lifecycle
+            .record_registration_candidate("active-candidate", "active-candidate-id")
+            .await;
+        for index in 0..300_usize {
+            lifecycle
+                .record_registration_rejected(
+                    &format!("rejected-{index:03}"),
+                    &format!("rejected-id-{index:03}"),
+                    &error,
+                )
+                .await;
+        }
+
+        let status = lifecycle.status().await;
+        // 1 static source (`products`) + at most 256 admission attempts.
+        assert!(
+            status.subgraphs().len() <= 1 + 256,
+            "admission_attempts must stay bounded, got {} total subgraphs",
+            status.subgraphs().len()
+        );
+        let names = status
+            .subgraphs()
+            .iter()
+            .map(SubgraphStatus::name)
+            .collect::<std::collections::BTreeSet<_>>();
+        assert!(
+            names.contains("active-candidate"),
+            "in-progress candidate attempt should be retained over old rejected entries"
+        );
+        assert!(
+            names.contains("rejected-299"),
+            "most recent rejected attempt should be retained"
+        );
+        assert!(
+            !names.contains("rejected-000"),
+            "oldest rejected attempt should have been evicted"
+        );
+    }
+
+    #[ntex::test]
+    async fn router_decodes_max_depth_extension_payload_over_the_wire() {
+        let mut payload = serde_json::Value::Bool(true);
+        for _ in 0..124_usize {
+            let mut map = serde_json::Map::new();
+            map.insert("n".to_owned(), payload);
+            payload = serde_json::Value::Object(map);
+        }
+        let extension =
+            graphql_orm_router_protocol::DescriptorExtension::new("max-depth", 1, payload)
+                .expect("depth 124 extension must pass protocol validation");
+        let sdl_endpoint = MutableEndpoint::new(PRODUCT, "products-v1");
+        let descriptor = graphql_orm_router_protocol::SubgraphDescriptorBuilder::new(
+            "products-service",
+            "products",
+            "http://products.test/graphql",
+            sdl_endpoint.url(),
+            Fingerprint::sha256(PRODUCT),
+        )
+        .unwrap()
+        .extension(extension)
+        .build()
+        .expect("descriptor with depth 124 extension must build");
+        let protocol_endpoint =
+            MutableEndpoint::new(&serde_json::to_string(&descriptor).unwrap(), "d-1");
+        let config = StaticSubgraph::new(
+            "products",
+            "http://products.test/graphql",
+            sdl_endpoint.url(),
+        )
+        .with_protocol_url(protocol_endpoint.url());
+        let client = Client::builder().no_proxy().build().unwrap();
+        let fetched = fetch_initial(&client, &config, 1024 * 1024)
+            .await
+            .expect("router must decode depth 124 extension payload over the wire");
+        assert_eq!(
+            fetched.descriptor.as_ref().unwrap().extensions.len(),
+            1,
+            "decoded descriptor must retain the depth 124 extension"
+        );
     }
 
     async fn lifecycle(configs: &[StaticSubgraph], attempts: usize) -> Arc<GraphLifecycle> {
