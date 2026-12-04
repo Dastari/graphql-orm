@@ -13,7 +13,10 @@ use aws_sdk_s3::{
     types::{CompletedMultipartUpload, CompletedPart},
 };
 use bytes::{Buf, Bytes, BytesMut};
-use futures_util::{StreamExt, TryStreamExt, stream};
+use futures_util::{
+    StreamExt,
+    stream::{self, FuturesOrdered},
+};
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 use tokio::sync::OnceCell;
@@ -470,14 +473,32 @@ impl S3StorageBackend {
             .create_multipart_upload(&provider_key, &options)
             .await?;
         let guard = MultipartAbortGuard::new(self, &provider_key, &state);
-        let provider_key_ref = provider_key.as_str();
-        let upload_id = state.upload_id.as_str();
-        let parts = stream::once(async { Ok((1, first)) }).chain(stream::try_unfold(
-            (&mut reader, 2),
-            |(reader, number)| async move {
-                let bytes = reader.next_part(streaming_part_size(number, hint)).await?;
+        // Keep at most four requests in flight and retain their receipts in
+        // part order even if the server completes requests out of order.
+        let streamed: Result<(), StorageError> = async {
+            let mut pending = FuturesOrdered::new();
+            pending.push_back(self.upload_part(&provider_key, &state.upload_id, 1, first));
+            let mut number = 2;
+            loop {
+                if pending.len() == MULTIPART_IN_FLIGHT {
+                    let part = pending.next().await.expect("a full queue has a part")?;
+                    state.completed_parts.push(part);
+                }
+
+                // Keep polling earlier requests even if the body stalls.
+                // A completed upload must not cancel the reader mid-part.
+                let reading = reader.next_part(streaming_part_size(number, hint));
+                tokio::pin!(reading);
+                let bytes = loop {
+                    tokio::select! {
+                        bytes = &mut reading => break bytes?,
+                        Some(part) = pending.next(), if !pending.is_empty() => {
+                            state.completed_parts.push(part?);
+                        }
+                    }
+                };
                 if bytes.is_empty() {
-                    return Ok(None);
+                    break;
                 }
                 if number > MAX_PART_NUMBER {
                     return Err(crate::multipart::multipart_error(
@@ -485,22 +506,18 @@ impl S3StorageBackend {
                         crate::MultipartErrorKind::PartNumberOutOfRange,
                     ));
                 }
-                Ok(Some(((number, bytes), (reader, number + 1))))
-            },
-        ));
-        // Keep at most four part requests in flight and yield their receipts
-        // in part order, even if a later request completes first.
-        let completed = parts
-            .map_ok(|(number, bytes)| self.upload_part(provider_key_ref, upload_id, number, bytes))
-            .try_buffered(MULTIPART_IN_FLIGHT)
-            .try_collect()
-            .await;
-        match completed {
-            Ok(parts) => state.completed_parts = parts,
-            Err(error) => {
-                guard.abort().await;
-                return Err(error);
+                pending.push_back(self.upload_part(&provider_key, &state.upload_id, number, bytes));
+                number += 1;
             }
+            while let Some(part) = pending.next().await {
+                state.completed_parts.push(part?);
+            }
+            Ok(())
+        }
+        .await;
+        if let Err(error) = streamed {
+            guard.abort().await;
+            return Err(error);
         }
         // Completion aborts the upload itself when it fails.
         let completed = self
