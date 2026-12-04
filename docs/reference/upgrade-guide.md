@@ -88,12 +88,16 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   enforces per-row field policies on local and batched observed
   `search_relation` full-text search hits (returning `PAGE_LIMIT_EXCEEDED` on
   field-policy scan budget exhaustion, honouring
-  `PaginationConfig::max_scanned_rows: None`, and failing closed with
-  `AUTHORIZATION_MISCONFIGURED` for hand-written `SearchableEntity` /
-  `schema_only` relation sources), and adds
+  `PaginationConfig::max_scanned_rows: None`, attributing denied target rows
+  fail-closed across case-insensitive and trailing-space-insensitive key
+  collations, and failing closed with `AUTHORIZATION_MISCONFIGURED` for
+  hand-written `SearchableEntity` / `schema_only` relation sources), and adds
   `FieldPolicy::is_read_field_row_independent` to opt row-independent policies
   back into the single-query native search fast path.
   [ORM migration](../../MIGRATION.md#02710-live-subscription-rechecks-and-search-field-policies)
+- **No action** for existing data and SMB cursors. Storage 0.25.0 reduces SMB write requests and resumes paged listing from the last key. It also improves local and S3 streaming. [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0240-to-0250-provider-io-and-paging)
+- **Action needed** for SSE-KMS hosts whose credentials lack KMS permissions for checksum-enabled `HeadObject`. Grant the provider's required permissions before retrying completed multipart uploads. [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0240-to-0250-provider-io-and-paging)
+- **Action needed** for memory-constrained S3 hosts. Automatic multipart writes budget 32 MiB per upload for queued and assembling parts. Larger parts run alone and can reach 64 MiB, plus caller stream frames and HTTP client overhead. Adjust overlap with `S3StorageBackend::with_multipart_buffer_budget`. [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0240-to-0250-provider-io-and-paging)
 - **Action needed** for keys that depend on Windows filename aliases. Storage 0.24.0 refuses them and skips nonportable entries during local listing and multipart cleanup. [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0230-to-0240-portable-windows-local-keys)
 - **No action** for existing manifests. Backup 0.37.0 adds opt-in read ceilings for authenticated format-3 manifests. Hosts can designate their current key for library-written manifests with measured sizes. [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0360-to-0370-authenticated-object-read-ceilings-and-index-limits)
 - **No action** for deduplication. Backup 0.37.0 bounds dedupe comparison reads by the confirmed source size. [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0360-to-0370-authenticated-object-read-ceilings-and-index-limits)

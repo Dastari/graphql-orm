@@ -62,7 +62,11 @@ and macros together.
   candidate hit for local search sources (`searchable`, `search_json`, and local
   `search_relation` policies) and batch-load matching target rows of
   `search_relation` sources once per relation per candidate batch through the
-  observed read path, omitting denied hits from both edges and `totalCount`.
+  observed read path, attributing denied target rows fail-closed across
+  conservative case- and trailing-space-normalized chunk keys (so non-binary
+  database collations such as SQL Server default collations, SQLite
+  `NOCASE`/`RTRIM`, or PostgreSQL `citext` cannot leave equivalent hits visible)
+  and omitting denied hits from both edges and `totalCount`.
   Repository searches (`Entity::search_db`) also check local search source
   policy keys and batch-check matching `search_relation` target rows per
   candidate batch. Relation-target rows that the caller cannot see under

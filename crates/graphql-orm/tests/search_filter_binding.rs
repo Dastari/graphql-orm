@@ -266,7 +266,8 @@ mod mssql_collation_search {
             Box::pin(async move {
                 if entity == "MssqlCollationLabel"
                     && field == "label"
-                    && let Some(label) = record.and_then(|r| r.downcast_ref::<MssqlCollationLabel>())
+                    && let Some(label) =
+                        record.and_then(|r| r.downcast_ref::<MssqlCollationLabel>())
                 {
                     return Ok(label.id != self.0);
                 }

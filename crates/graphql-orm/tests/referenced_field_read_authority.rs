@@ -2009,7 +2009,8 @@ async fn search_relation_batch_denies_case_and_trailing_space_collation_variants
         }
     }
 
-    for (collation, exact_key, variant_key) in [("NOCASE", "abc", "ABC"), ("RTRIM", "pad", "pad   ")]
+    for (collation, exact_key, variant_key) in
+        [("NOCASE", "abc", "ABC"), ("RTRIM", "pad", "pad   ")]
     {
         let mut db = Database::connect_sqlite("sqlite::memory:").await.unwrap();
         let target = SchemaModel::from_entities(&[RefCatalog::metadata(), RefLabel::metadata()]);
@@ -2022,19 +2023,19 @@ async fn search_relation_batch_denies_case_and_trailing_space_collation_variants
             &target,
         );
         for statement in &plan.statements {
-            let statement = if statement.contains("CREATE TABLE") && statement.contains("ref_labels")
-            {
-                assert!(
-                    statement.contains("catalog_id TEXT NOT NULL"),
-                    "unexpected ref_labels DDL: {statement}"
-                );
-                statement.replace(
-                    "catalog_id TEXT NOT NULL",
-                    &format!("catalog_id TEXT NOT NULL COLLATE {collation}"),
-                )
-            } else {
-                statement.clone()
-            };
+            let statement =
+                if statement.contains("CREATE TABLE") && statement.contains("ref_labels") {
+                    assert!(
+                        statement.contains("catalog_id TEXT NOT NULL"),
+                        "unexpected ref_labels DDL: {statement}"
+                    );
+                    statement.replace(
+                        "catalog_id TEXT NOT NULL",
+                        &format!("catalog_id TEXT NOT NULL COLLATE {collation}"),
+                    )
+                } else {
+                    statement.clone()
+                };
             graphql_orm::sqlx::query(&statement)
                 .execute(db.pool())
                 .await
