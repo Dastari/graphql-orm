@@ -4,13 +4,12 @@ use std::{
     net::IpAddr,
     sync::{
         Arc, RwLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-#[cfg(feature = "auth-agql")]
-use std::sync::atomic::AtomicU64;
+use sha2::{Digest as _, Sha256};
 
 #[cfg(feature = "auth-agql")]
 use agql_auth::{
@@ -501,6 +500,8 @@ pub struct JwksAuthenticationProvider {
     config: JwksAuthenticationConfig,
     client: Client,
     cache: Arc<RwLock<Option<JwksCache>>>,
+    /// Incremented under the cache lock each time the loaded JWKS key set changes.
+    key_generation: Arc<AtomicU64>,
     key_refresh_in_flight: Arc<AtomicBool>,
     /// Serializes JWKS fetch-and-commit so a slow older fetch can never
     /// replace a newer key set.
@@ -544,6 +545,7 @@ impl JwksAuthenticationProvider {
             config,
             client,
             cache: Arc::new(RwLock::new(None)),
+            key_generation: Arc::new(AtomicU64::new(0)),
             key_refresh_in_flight: Arc::new(AtomicBool::new(false)),
             key_refresh_round: Arc::new(futures::lock::Mutex::new(())),
             last_unknown_key_refresh: Arc::new(RwLock::new(None)),
@@ -578,13 +580,32 @@ impl JwksAuthenticationProvider {
                 None,
             )
             .await?;
-        let keys = parse_jwks(&body)?;
+        let (keys, fingerprint) = parse_jwks(&body)?;
         let loaded_at = self.config.clock.now();
+        self.commit_key_set(keys, fingerprint, loaded_at)
+    }
+
+    fn commit_key_set(
+        &self,
+        keys: BTreeMap<String, DecodingKey>,
+        fingerprint: [u8; 32],
+        loaded_at: SystemTime,
+    ) -> Result<(), AuthenticationError> {
         let mut cache = self
             .cache
             .write()
             .map_err(|_| AuthenticationError::unavailable("JWKS cache is unavailable"))?;
-        *cache = Some(JwksCache { loaded_at, keys });
+        let changed = cache
+            .as_ref()
+            .is_none_or(|previous| previous.fingerprint != fingerprint);
+        *cache = Some(JwksCache {
+            loaded_at,
+            keys,
+            fingerprint,
+        });
+        if changed {
+            self.key_generation.fetch_add(1, Ordering::AcqRel);
+        }
         Ok(())
     }
 
@@ -819,15 +840,88 @@ impl JwksAuthenticationProvider {
         Ok(())
     }
 
+    /// Verifies a bearer and returns its principal with the generation of
+    /// the key set whose key verified its signature.
+    fn authenticate_verified(
+        &self,
+        token: &str,
+    ) -> Result<(AuthenticatedPrincipal, u64), AuthenticationError> {
+        // Refuse an oversized header, or one that names `crit` at all (RFC
+        // 7515 4.1.11), before the library decodes it or any key lookup.
+        if refuse_protected_header(token) {
+            return Err(invalid_token());
+        }
+        let header = decode_header(token).map_err(|_| invalid_token())?;
+        if header.alg != Algorithm::RS256 {
+            return Err(invalid_token());
+        }
+        let kid = header.kid.as_deref().ok_or_else(invalid_token)?;
+        if kid.is_empty() {
+            return Err(invalid_token());
+        }
+        let (key, key_generation) = self.decoding_key_with_generation(kid)?;
+        let mut validation = Validation::new(Algorithm::RS256);
+        validation.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
+        validation.set_issuer(&[self.config.issuer.as_str()]);
+        validation.set_audience(&self.config.audiences);
+        // Time policy uses the explicit router clock below.
+        validation.validate_exp = false;
+        validation.validate_nbf = false;
+        let claims = decode::<JwtClaims>(token, &key, &validation)
+            .map_err(|_| invalid_token())?
+            .claims;
+        // `iss` is one string (RFC 7519 4.1.1). The library also accepts an
+        // array that contains the issuer; the typed claim refuses one.
+        if claims.iss != self.config.issuer {
+            return Err(invalid_token());
+        }
+        validate_time_claims(&claims, self.config.clock.as_ref(), self.config.leeway)?;
+        let scopes = parse_scope_claims(&claims.additional, self.config.legacy_scope_claims)?;
+        #[cfg(feature = "auth-agql")]
+        let (scopes, authority_valid_until) =
+            self.expand_roles(&claims.authorization_roles, scopes)?;
+        let expires_at = UNIX_EPOCH.checked_add(Duration::from_secs(claims.exp));
+        let expires_at = expires_at.ok_or_else(invalid_token)?;
+        let principal = AuthenticatedPrincipal::new(claims.sub, scopes, Some(expires_at))?;
+        #[cfg(feature = "auth-agql")]
+        let principal = match authority_valid_until {
+            Some((deadline, generation)) => principal
+                .with_authority_valid_until(deadline)
+                .with_authority_generation(generation),
+            None => principal,
+        };
+        Ok((principal, key_generation))
+    }
+
+    #[cfg(feature = "auth-agql")]
     fn decoding_key(&self, kid: &str) -> Result<DecodingKey, AuthenticationError> {
-        let key = self.cached_decoding_key(kid)?;
-        key.ok_or_else(|| {
+        self.decoding_key_with_generation(kid).map(|(key, _)| key)
+    }
+
+    /// Returns the key with the generation of the key set it was read from.
+    /// Both are read under the cache lock that key-set commits hold while
+    /// they advance the generation, so they always agree.
+    fn decoding_key_with_generation(
+        &self,
+        kid: &str,
+    ) -> Result<(DecodingKey, u64), AuthenticationError> {
+        let (key, generation) = self.with_fresh_cache(|cache| {
+            (
+                cache.keys.get(kid).cloned(),
+                self.key_generation.load(Ordering::Acquire),
+            )
+        })?;
+        key.map(|key| (key, generation)).ok_or_else(|| {
             self.request_unknown_key_refresh();
             AuthenticationError::invalid_credential("bearer credential references an unknown key")
         })
     }
 
-    fn cached_decoding_key(&self, kid: &str) -> Result<Option<DecodingKey>, AuthenticationError> {
+    /// Runs `read` on the loaded key set while it is younger than `cache_ttl`.
+    fn with_fresh_cache<T>(
+        &self,
+        read: impl FnOnce(&JwksCache) -> T,
+    ) -> Result<T, AuthenticationError> {
         let now = self.config.clock.now();
         let cache = self
             .cache
@@ -842,7 +936,7 @@ impl JwksAuthenticationProvider {
         if age >= self.config.cache_ttl {
             return Err(AuthenticationError::unavailable("JWKS cache is stale"));
         }
-        Ok(cache.keys.get(kid).cloned())
+        Ok(read(cache))
     }
 
     /// Starts one background JWKS refresh after a bearer names an unknown key
@@ -1025,51 +1119,16 @@ impl AuthenticationProvider for JwksAuthenticationProvider {
         &self,
         token: &str,
     ) -> Result<AuthenticatedPrincipal, AuthenticationError> {
-        // Refuse an oversized header, or one that names `crit` at all (RFC
-        // 7515 4.1.11), before the library decodes it or any key lookup.
-        if refuse_protected_header(token) {
-            return Err(invalid_token());
-        }
-        let header = decode_header(token).map_err(|_| invalid_token())?;
-        if header.alg != Algorithm::RS256 {
-            return Err(invalid_token());
-        }
-        let kid = header.kid.as_deref().ok_or_else(invalid_token)?;
-        if kid.is_empty() {
-            return Err(invalid_token());
-        }
-        let key = self.decoding_key(kid)?;
-        let mut validation = Validation::new(Algorithm::RS256);
-        validation.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
-        validation.set_issuer(&[self.config.issuer.as_str()]);
-        validation.set_audience(&self.config.audiences);
-        // Time policy uses the explicit router clock below.
-        validation.validate_exp = false;
-        validation.validate_nbf = false;
-        let claims = decode::<JwtClaims>(token, &key, &validation)
-            .map_err(|_| invalid_token())?
-            .claims;
-        // `iss` is one string (RFC 7519 4.1.1). The library also accepts an
-        // array that contains the issuer; the typed claim refuses one.
-        if claims.iss != self.config.issuer {
-            return Err(invalid_token());
-        }
-        validate_time_claims(&claims, self.config.clock.as_ref(), self.config.leeway)?;
-        let scopes = parse_scope_claims(&claims.additional, self.config.legacy_scope_claims)?;
-        #[cfg(feature = "auth-agql")]
-        let (scopes, authority_valid_until) =
-            self.expand_roles(&claims.authorization_roles, scopes)?;
-        let expires_at = UNIX_EPOCH.checked_add(Duration::from_secs(claims.exp));
-        let expires_at = expires_at.ok_or_else(invalid_token)?;
-        let principal = AuthenticatedPrincipal::new(claims.sub, scopes, Some(expires_at))?;
-        #[cfg(feature = "auth-agql")]
-        let principal = match authority_valid_until {
-            Some((deadline, generation)) => principal
-                .with_authority_valid_until(deadline)
-                .with_authority_generation(generation),
-            None => principal,
-        };
-        Ok(principal)
+        self.authenticate_verified(token)
+            .map(|(principal, _)| principal)
+    }
+
+    fn authenticate_bearer_with_generation(
+        &self,
+        token: &str,
+    ) -> Result<(AuthenticatedPrincipal, Option<u64>), AuthenticationError> {
+        self.authenticate_verified(token)
+            .map(|(principal, generation)| (principal, Some(generation)))
     }
 
     fn current_time(&self) -> Result<SystemTime, AuthenticationError> {
@@ -1086,6 +1145,14 @@ impl AuthenticationProvider for JwksAuthenticationProvider {
             .role_scope_catalogue
             .is_some()
             .then(|| self.role_scope_generation.load(Ordering::Acquire))
+    }
+
+    /// Reports `None` while the key set cannot verify credentials (not yet
+    /// loaded, or older than `cache_ttl` after failed refreshes), so open
+    /// connections re-check instead of outliving the stale key set.
+    fn verification_generation(&self) -> Option<u64> {
+        self.with_fresh_cache(|_| self.key_generation.load(Ordering::Acquire))
+            .ok()
     }
 
     fn refresh_interval(&self) -> Option<Duration> {
@@ -1129,6 +1196,7 @@ struct RawJwkSet {
 struct JwksCache {
     loaded_at: SystemTime,
     keys: BTreeMap<String, DecodingKey>,
+    fingerprint: [u8; 32],
 }
 
 /// The refusal deadline and generation of the snapshot a role expansion used.
@@ -1220,7 +1288,9 @@ pub(crate) fn refuse_protected_header(token: &str) -> bool {
         .is_none_or(|members| members.contains_key("crit"))
 }
 
-fn parse_jwks(body: &[u8]) -> Result<BTreeMap<String, DecodingKey>, AuthenticationError> {
+fn parse_jwks(
+    body: &[u8],
+) -> Result<(BTreeMap<String, DecodingKey>, [u8; 32]), AuthenticationError> {
     let document = serde_json::from_slice::<RawJwkSet>(body)
         .map_err(|_| AuthenticationError::unavailable("JWKS document is malformed"))?;
     validate_jwks(document)
@@ -1233,14 +1303,9 @@ impl JwksAuthenticationProvider {
         &self,
         document: &str,
     ) -> Result<(), AuthenticationError> {
-        let keys = parse_jwks(document.as_bytes())?;
+        let (keys, fingerprint) = parse_jwks(document.as_bytes())?;
         let loaded_at = self.config.clock.now();
-        *self
-            .cache
-            .write()
-            .map_err(|_| AuthenticationError::unavailable("JWKS cache is unavailable"))? =
-            Some(JwksCache { loaded_at, keys });
-        Ok(())
+        self.commit_key_set(keys, fingerprint, loaded_at)
     }
 }
 
@@ -1249,7 +1314,7 @@ impl JwksAuthenticationProvider {
 pub(crate) fn key_set_from_document_for_harness(
     document: &[u8],
 ) -> Result<usize, AuthenticationError> {
-    parse_jwks(document).map(|keys| keys.len())
+    parse_jwks(document).map(|(keys, _)| keys.len())
 }
 
 /// Keeps every RS256 verification key with an ID and skips every other key.
@@ -1261,19 +1326,22 @@ pub(crate) fn key_set_from_document_for_harness(
 /// fails closed and preserves the previous key set.
 fn validate_jwks(
     document: RawJwkSet,
-) -> Result<BTreeMap<String, DecodingKey>, AuthenticationError> {
+) -> Result<(BTreeMap<String, DecodingKey>, [u8; 32]), AuthenticationError> {
     if document.keys.is_empty() || document.keys.len() > MAX_JWKS_KEYS {
         return Err(AuthenticationError::unavailable(
             "JWKS document contains an invalid number of keys",
         ));
     }
     let mut keys = BTreeMap::new();
+    let mut material = BTreeMap::<String, (String, String)>::new();
     for value in document.keys {
         let Ok(jwk) = serde_json::from_value::<Jwk>(value) else {
             continue;
         };
-        if !matches!(jwk.algorithm, AlgorithmParameters::RSA(_))
-            || !matches!(jwk.common.key_algorithm, None | Some(KeyAlgorithm::RS256))
+        let AlgorithmParameters::RSA(rsa) = &jwk.algorithm else {
+            continue;
+        };
+        if !matches!(jwk.common.key_algorithm, None | Some(KeyAlgorithm::RS256))
             || matches!(
                 jwk.common.public_key_use,
                 Some(PublicKeyUse::Encryption | PublicKeyUse::Other(_))
@@ -1298,13 +1366,23 @@ fn validate_jwks(
                 "JWKS document contains duplicate key IDs",
             ));
         }
+        material.insert(kid.to_owned(), (rsa.n.clone(), rsa.e.clone()));
     }
     if keys.is_empty() {
         return Err(AuthenticationError::unavailable(
             "JWKS document contains no RS256 verification key",
         ));
     }
-    Ok(keys)
+    let mut hasher = Sha256::new();
+    for (kid, (n, e)) in material {
+        hasher.update((kid.len() as u64).to_be_bytes());
+        hasher.update(kid.as_bytes());
+        hasher.update((n.len() as u64).to_be_bytes());
+        hasher.update(n.as_bytes());
+        hasher.update((e.len() as u64).to_be_bytes());
+        hasher.update(e.as_bytes());
+    }
+    Ok((keys, hasher.finalize().into()))
 }
 
 fn validate_time_claims(

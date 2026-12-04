@@ -1172,6 +1172,10 @@ impl OrmAiRunService {
     /// lease fence, so a retry after an attempt that committed but whose
     /// acknowledgement was lost finds the run already closed and is refused
     /// with `Conflict` instead of writing a second outcome.
+    #[allow(
+        clippy::result_large_err,
+        reason = "the completion future passes the original ORM transaction failure to the fenced retry helper"
+    )]
     fn finish_once(
         &self,
         lease: AiRunLease,
@@ -4620,6 +4624,10 @@ impl OrmAiRunService {
         .map_err(map_transaction)
     }
 
+    #[allow(
+        clippy::result_large_err,
+        reason = "candidate selection feeds the original ORM failure to run claim retry classification"
+    )]
     async fn load_claim_candidates(
         &self,
         now: OffsetDateTime,
@@ -4674,6 +4682,10 @@ impl OrmAiRunService {
             .await
     }
 
+    #[allow(
+        clippy::result_large_err,
+        reason = "run claiming separates business outcomes from the ORM failure that drives transaction retries"
+    )]
     async fn claim_once(
         &self,
         worker_id: String,
@@ -4788,6 +4800,10 @@ impl OrmAiRunService {
             .await
     }
 
+    #[allow(
+        clippy::result_large_err,
+        reason = "approved run claims preserve ORM failure classification across a fenced retry"
+    )]
     async fn claim_approved_once(
         &self,
         worker_id: String,
@@ -5252,6 +5268,10 @@ impl OrmAiRunService {
             .await
     }
 
+    #[allow(
+        clippy::result_large_err,
+        reason = "approval wait reconciliation preserves the ORM failure for replay of the full fenced operation"
+    )]
     async fn reconcile_approval_wait_once(
         &self,
         reconciliation: PreparedApprovalWaitReconciliation,
@@ -5824,6 +5844,10 @@ impl OrmAiRunService {
         Err(AiError::PersistenceFailed)
     }
 
+    #[allow(
+        clippy::result_large_err,
+        reason = "lease updates preserve transaction failure classification for the fenced retry path"
+    )]
     async fn update_active_lease_once(
         &self,
         lease: &AiRunLease,
@@ -7879,6 +7903,10 @@ pub(crate) fn canonical_second(value: OffsetDateTime) -> OffsetDateTime {
 /// `attempt` must build a fresh transaction each time. Every callback in this
 /// crate re-reads and re-validates its fence inside the transaction, so a
 /// retry can never act on state observed by an aborted attempt.
+#[allow(
+    clippy::result_large_err,
+    reason = "the retry helper matches the original ORM failure and returns it by value if the operation cannot retry"
+)]
 pub(crate) async fn retry_transaction<T, F, Fut>(
     maximum_retries: usize,
     mut attempt: F,

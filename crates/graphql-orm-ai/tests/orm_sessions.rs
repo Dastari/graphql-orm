@@ -1344,7 +1344,7 @@ impl AiAccessPolicy for ChangeInboxDuringList {
         if matches!(action, AiSessionAction::List)
             && self
                 .remaining
-                .fetch_update(
+                .try_update(
                     std::sync::atomic::Ordering::SeqCst,
                     std::sync::atomic::Ordering::SeqCst,
                     |left| left.checked_sub(1),

@@ -214,7 +214,7 @@ impl Harness {
     async fn run(
         &self,
         request: RuntimeMutationRequest,
-    ) -> Result<RuntimeMutationEffect, TransactionError> {
+    ) -> Result<RuntimeMutationEffect, Box<TransactionError>> {
         let environment = self.environment.clone();
         let authority = Allow(self.projection());
         self.db
@@ -226,6 +226,7 @@ impl Harness {
                 })
             })
             .await
+            .map_err(Box::new)
     }
 
     async fn create(
@@ -234,7 +235,7 @@ impl Harness {
         title: &str,
         body: &str,
         summary: &str,
-    ) -> Result<RuntimeMutationEffect, TransactionError> {
+    ) -> Result<RuntimeMutationEffect, Box<TransactionError>> {
         let request = self
             .schema()
             .runtime_create_request(
@@ -435,7 +436,7 @@ impl Harness {
         self.try_retitle(id, title).await.unwrap();
     }
 
-    async fn try_retitle(&self, id: i64, title: &str) -> Result<(), TransactionError> {
+    async fn try_retitle(&self, id: i64, title: &str) -> Result<(), Box<TransactionError>> {
         let update = self
             .schema()
             .runtime_update_request(
@@ -638,7 +639,7 @@ async fn a_writer_concurrent_with_a_running_batch_waits_and_leaves_no_stale_docu
     let progress = progress.unwrap();
     assert!(progress.ready, "{progress:?}");
     assert!(
-        matches!(written, Err(TransactionError::Retryable(_))),
+        matches!(written, Err(ref error) if error.is_retryable()),
         "{written:?}"
     );
     // The batch committed the documents of the rows it read; the failed writer

@@ -830,6 +830,10 @@ impl MssqlPool {
         self.begin_transaction_on_lease(lease, isolation).await
     }
 
+    #[allow(
+        clippy::result_large_err,
+        reason = "SQL Server snapshot startup returns the ORM snapshot error with its isolation refusal and transaction failure intact"
+    )]
     pub(crate) async fn begin_read_snapshot(
         &self,
     ) -> Result<MssqlTransaction, crate::graphql::orm::ReadSnapshotError> {
