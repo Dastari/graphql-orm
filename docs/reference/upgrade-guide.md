@@ -75,9 +75,11 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
 - **No action** — Router 0.26.0 adds an operation-scoped Hive subscription loss
   hook (attributing client WebSocket broadcast lag and HTTP SSE / multipart
   subgraph drops to the affected operation while leaving unrelated subscribers'
-  WebSockets open) and bounded descriptor/extension payload byte limits
-  (`maxDescriptorBytes` and `maxExtensionPayloadBytes`, defaults 2 MiB / 1 MiB,
-  ceiling 16 MiB).
+  WebSockets open; `subscribe` handoffs on one socket are serialized until bound
+  and unbound subscriptions on the supported private-bridge path are refused
+  fail-closed with `503` / `SUBSCRIPTION_CONTINUITY_LOST`) and bounded
+  descriptor/extension payload byte limits (`maxDescriptorBytes` and
+  `maxExtensionPayloadBytes`, defaults 2 MiB / 1 MiB, ceiling 16 MiB).
   [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0250-to-0260-operation-scoped-subscription-loss-and-bounded-descriptor-limits)
 - **No action** — Router protocol 0.6.0 exports
   `DEFAULT_MAX_EXTENSION_PAYLOAD_BYTES` (1 MiB) and

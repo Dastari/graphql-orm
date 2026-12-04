@@ -5872,6 +5872,204 @@ fn scope_template_subscription_at_byte_boundary_preserves_projection_and_continu
     }
 }
 
+#[test]
+fn pipelined_subscribe_and_complete_cancels_queued_operation_without_emitting() {
+    let products = LoopbackSubgraph::start(SubgraphKind::Products);
+    let reviews = LoopbackSubgraph::start(SubgraphKind::Reviews);
+    let products_sdl = LoopbackSdl::start(PRODUCTS_V1);
+    let reviews_sdl = LoopbackSdl::start(REVIEWS);
+    let products_protocol = LoopbackProtocol::start(protocol_descriptor(
+        "products",
+        products.endpoint(),
+        products_sdl.endpoint(),
+        authenticated_product_operations(false),
+    ));
+    let reviews_protocol = LoopbackProtocol::start(protocol_descriptor(
+        "reviews",
+        reviews.endpoint(),
+        reviews_sdl.endpoint(),
+        Vec::new(),
+    ));
+    let mut router = TestRouter::spawn_authenticated_subscriptions(
+        products.endpoint(),
+        reviews.endpoint(),
+        products_sdl.endpoint(),
+        reviews_sdl.endpoint(),
+        products_protocol.endpoint(),
+        reviews_protocol.endpoint(),
+    );
+    router.wait_until_ready();
+
+    // `auth-subscriptions` sets `max_operations_per_connection = 2`, so any
+    // orphaned slot for B immediately surfaces as `SUBSCRIPTION_LIMIT_EXCEEDED`
+    // when C subscribes alongside A.
+    let mut socket = TestWebSocket::connect_at(router.address, "/api/graphql");
+    socket.connection_init_bearer("product-events");
+    let query = "subscription { productChanged(id: \"p1\") { id name } }";
+
+    for iteration in 0..50 {
+        let id_a = format!("a-{iteration}");
+        let id_b = format!("b-{iteration}");
+        let id_c = format!("c-{iteration}");
+        let id_barrier = format!("barrier-{iteration}");
+
+        // Deliver `subscribe A`, `subscribe B`, and `complete B` in one TCP
+        // write so B queues at the per-connection subscribe gate while
+        // `complete B` arrives concurrently.
+        socket.send_json_batch(&[
+            json!({"id": id_a, "type": "subscribe", "payload": {"query": query}}),
+            json!({"id": id_b, "type": "subscribe", "payload": {"query": query}}),
+            json!({"id": id_b, "type": "complete"}),
+        ]);
+
+        let first_a = socket.next_message();
+        assert_ne!(
+            first_a["id"], id_b,
+            "iteration {iteration}: completed operation B must never emit: {first_a}"
+        );
+        assert_eq!(first_a["id"], id_a, "iteration {iteration}: {first_a}");
+        assert_eq!(first_a["type"], "next", "iteration {iteration}: {first_a}");
+
+        // Slot 2 of 2 must still be free for C.
+        socket.subscribe(&id_c, query);
+        let first_c = loop {
+            let message = socket.next_message();
+            assert_ne!(
+                message["id"], id_b,
+                "iteration {iteration}: completed operation B must never emit: {message}"
+            );
+            if message["id"] == id_c {
+                break message;
+            }
+        };
+        assert_eq!(
+            first_c["type"], "next",
+            "iteration {iteration}: B must not hold an operation slot after complete: {first_c}"
+        );
+
+        // Tear down A and C and flush through a one-shot query barrier to prove
+        // no late frame for B ever arrives.
+        socket.send_json_batch(&[
+            json!({"id": id_a, "type": "complete"}),
+            json!({"id": id_c, "type": "complete"}),
+            json!({
+                "id": id_barrier,
+                "type": "subscribe",
+                "payload": {"query": "query { product(id: \"p1\") { id } }"}
+            }),
+        ]);
+        loop {
+            let message = socket.next_message();
+            assert_ne!(
+                message["id"], id_b,
+                "iteration {iteration}: late frame emitted for completed operation B: {message}"
+            );
+            if message["id"] == id_barrier && message["type"] == "complete" {
+                break;
+            }
+        }
+    }
+
+    socket.close();
+}
+
+#[test]
+fn public_listener_ignores_and_strips_internal_connection_token_header() {
+    let products = LoopbackSubgraph::start(SubgraphKind::Products);
+    let reviews = LoopbackSubgraph::start(SubgraphKind::Reviews);
+    let products_sdl = LoopbackSdl::start(PRODUCTS_V1);
+    let reviews_sdl = LoopbackSdl::start(REVIEWS);
+    let products_protocol = LoopbackProtocol::start(protocol_descriptor(
+        "products",
+        products.endpoint(),
+        products_sdl.endpoint(),
+        authenticated_product_operations(false),
+    ));
+    let reviews_protocol = LoopbackProtocol::start(protocol_descriptor(
+        "reviews",
+        reviews.endpoint(),
+        reviews_sdl.endpoint(),
+        Vec::new(),
+    ));
+    let mut router = TestRouter::spawn_authenticated_subscriptions(
+        products.endpoint(),
+        reviews.endpoint(),
+        products_sdl.endpoint(),
+        reviews_sdl.endpoint(),
+        products_protocol.endpoint(),
+        reviews_protocol.endpoint(),
+    );
+    router.wait_until_ready();
+
+    // 1. Public GraphQL HTTP query with spoofed `x-graphql-orm-router-connection`
+    //    succeeds normally, ignores the header, and never forwards it to subgraphs.
+    let query_response = router.graphql_at(
+        "/api/graphql",
+        json!({"query": "query { product(id: \"p1\") { id name } }"}),
+        &[
+            ("authorization", "Bearer product-p1"),
+            (
+                "x-graphql-orm-router-connection",
+                "spoofed-connection-token",
+            ),
+        ],
+    );
+    assert_eq!(query_response["data"]["product"]["id"], "p1");
+    assert!(
+        !products.saw_internal_connection_header(),
+        "public listener must never forward x-graphql-orm-router-connection to subgraphs"
+    );
+
+    // 2. Public HTTP subscription carrying spoofed internal headers is still
+    //    refused with SUBSCRIPTIONS_NOT_SUPPORTED (never treated as trusted).
+    let (status, body) = router.graphql_response_at(
+        "/api/graphql",
+        json!({"query": "subscription { productChanged(id: \"p1\") { id } }"}),
+        &[
+            ("authorization", "Bearer product-events"),
+            (
+                "x-graphql-orm-router-connection",
+                "spoofed-connection-token",
+            ),
+            ("x-graphql-orm-router-internal", "spoofed-secret"),
+        ],
+    );
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(
+        body["errors"][0]["extensions"]["code"], "SUBSCRIPTIONS_NOT_SUPPORTED",
+        "{body}"
+    );
+
+    // 3. Public WebSocket upgrade carrying a spoofed connection token header
+    //    ignores it, establishes its own private bridge token, streams normally,
+    //    and never forwards the header to subgraphs.
+    let mut stream = TcpStream::connect_timeout(&router.address, Duration::from_secs(2)).unwrap();
+    stream.set_read_timeout(Some(TEST_TIMEOUT)).unwrap();
+    stream.set_write_timeout(Some(TEST_TIMEOUT)).unwrap();
+    write!(
+        stream,
+        "GET /api/graphql HTTP/1.1\r\nHost: {}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Protocol: graphql-transport-ws\r\nx-graphql-orm-router-connection: spoofed-ws-token\r\n\r\n",
+        router.address
+    )
+    .unwrap();
+    let (head, body) = read_head_and_body(&mut stream).unwrap();
+    assert!(body.is_empty(), "{head}");
+    assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+    let mut socket = TestWebSocket { stream };
+    socket.connection_init_bearer("product-events");
+    socket.subscribe(
+        "ws-sub",
+        "subscription { productChanged(id: \"p1\") { id name } }",
+    );
+    let next = socket.wait_for_operation_message("ws-sub", "next");
+    assert_eq!(next["payload"]["data"]["productChanged"]["id"], "p1");
+    assert!(
+        !products.saw_internal_connection_header(),
+        "WebSocket upgrade must never forward x-graphql-orm-router-connection to subgraphs"
+    );
+    socket.close();
+}
+
 fn assert_burst_continuity(quiet_tail: bool) {
     let products = LoopbackSubgraph::start(SubgraphKind::Products);
     products.quiet.burst.store(true, Ordering::Release);
@@ -6226,6 +6424,18 @@ impl TestWebSocket {
             .expect("WebSocket client frame should be written");
     }
 
+    fn send_json_batch(&mut self, values: &[Value]) {
+        let mut buffer = Vec::new();
+        for value in values {
+            let bytes = serde_json::to_vec(value).expect("WebSocket JSON should serialize");
+            encode_websocket_frame(&mut buffer, 0x1, &bytes);
+        }
+        self.stream
+            .write_all(&buffer)
+            .and_then(|()| self.stream.flush())
+            .expect("WebSocket client frame batch should be written");
+    }
+
     fn send_oversized_text_frame(&mut self) {
         let message = json!({
             "id": "oversized",
@@ -6332,24 +6542,30 @@ impl TestWebSocket {
     }
 }
 
-fn write_websocket_frame(stream: &mut TcpStream, opcode: u8, payload: &[u8]) -> io::Result<()> {
+fn encode_websocket_frame(buffer: &mut Vec<u8>, opcode: u8, payload: &[u8]) {
     const MASK: [u8; 4] = [0x13, 0x37, 0xC0, 0xDE];
-    stream.write_all(&[0x80 | opcode])?;
+    buffer.push(0x80 | opcode);
     match payload.len() {
-        0..=125 => stream.write_all(&[0x80 | payload.len() as u8])?,
+        0..=125 => buffer.push(0x80 | payload.len() as u8),
         126..=65_535 => {
-            stream.write_all(&[0x80 | 126])?;
-            stream.write_all(&(payload.len() as u16).to_be_bytes())?;
+            buffer.push(0x80 | 126);
+            buffer.extend_from_slice(&(payload.len() as u16).to_be_bytes());
         }
         _ => {
-            stream.write_all(&[0x80 | 127])?;
-            stream.write_all(&(payload.len() as u64).to_be_bytes())?;
+            buffer.push(0x80 | 127);
+            buffer.extend_from_slice(&(payload.len() as u64).to_be_bytes());
         }
     }
-    stream.write_all(&MASK)?;
+    buffer.extend_from_slice(&MASK);
     for (index, byte) in payload.iter().enumerate() {
-        stream.write_all(&[byte ^ MASK[index % MASK.len()]])?;
+        buffer.push(byte ^ MASK[index % MASK.len()]);
     }
+}
+
+fn write_websocket_frame(stream: &mut TcpStream, opcode: u8, payload: &[u8]) -> io::Result<()> {
+    let mut buffer = Vec::with_capacity(payload.len() + 14);
+    encode_websocket_frame(&mut buffer, opcode, payload);
+    stream.write_all(&buffer)?;
     stream.flush()
 }
 
@@ -6976,6 +7192,7 @@ struct LoopbackSubgraph {
     saw_approved_header: Arc<AtomicBool>,
     saw_blocked_header: Arc<AtomicBool>,
     saw_bearer_header: Arc<AtomicBool>,
+    saw_internal_connection_header: Arc<AtomicBool>,
     slow_gate: Arc<SlowGate>,
     quiet: Arc<QuietSubscriptions>,
     stopping: Arc<AtomicBool>,
@@ -6988,6 +7205,7 @@ struct SubgraphHandlerState {
     saw_approved_header: Arc<AtomicBool>,
     saw_blocked_header: Arc<AtomicBool>,
     saw_bearer_header: Arc<AtomicBool>,
+    saw_internal_connection_header: Arc<AtomicBool>,
     slow_gate: Arc<SlowGate>,
     quiet: Arc<QuietSubscriptions>,
     stopping: Arc<AtomicBool>,
@@ -7001,6 +7219,7 @@ impl LoopbackSubgraph {
         let saw_approved_header = Arc::new(AtomicBool::new(false));
         let saw_blocked_header = Arc::new(AtomicBool::new(false));
         let saw_bearer_header = Arc::new(AtomicBool::new(false));
+        let saw_internal_connection_header = Arc::new(AtomicBool::new(false));
         let slow_gate = Arc::new(SlowGate::default());
         let quiet = Arc::new(QuietSubscriptions::default());
         let stopping = Arc::new(AtomicBool::new(false));
@@ -7009,6 +7228,7 @@ impl LoopbackSubgraph {
             saw_approved_header: saw_approved_header.clone(),
             saw_blocked_header: saw_blocked_header.clone(),
             saw_bearer_header: saw_bearer_header.clone(),
+            saw_internal_connection_header: saw_internal_connection_header.clone(),
             slow_gate: slow_gate.clone(),
             quiet: quiet.clone(),
             stopping: stopping.clone(),
@@ -7029,6 +7249,7 @@ impl LoopbackSubgraph {
             saw_approved_header,
             saw_blocked_header,
             saw_bearer_header,
+            saw_internal_connection_header,
             slow_gate,
             quiet,
             stopping,
@@ -7054,6 +7275,10 @@ impl LoopbackSubgraph {
 
     fn saw_bearer_header(&self) -> bool {
         self.saw_bearer_header.load(Ordering::Acquire)
+    }
+
+    fn saw_internal_connection_header(&self) -> bool {
+        self.saw_internal_connection_header.load(Ordering::Acquire)
     }
 
     fn wait_for_slow_request(&self) {
@@ -7514,6 +7739,16 @@ fn handle_subgraph(stream: TcpStream, kind: SubgraphKind, state: SubgraphHandler
     let Ok(request) = read_http_request(stream) else {
         return;
     };
+    if request.head.lines().any(|line| {
+        line.split_once(':').is_some_and(|(name, _)| {
+            name.trim()
+                .eq_ignore_ascii_case(crate::subscriptions::INTERNAL_SUBSCRIPTION_CONNECTION_HEADER)
+        })
+    }) {
+        state
+            .saw_internal_connection_header
+            .store(true, Ordering::Release);
+    }
     if matches!(kind, SubgraphKind::Products) && has_header(&request.head, "upgrade", "websocket") {
         // The client may close this fixture connection early.
         let _ = handle_subgraph_websocket(request, &state);

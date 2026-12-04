@@ -657,6 +657,16 @@ fn selected_execution_targets(
         .map(|selected| (*selected).clone())
 }
 
+// Clone the connection continuity handle out of the context so no shard read
+// lock is held while taking or binding the pending operation slot.
+fn selected_connection_continuity(
+    context: &hive_router::plugins::plugin_context::PluginContext,
+) -> Option<Arc<InternalConnectionContinuity>> {
+    context
+        .get_ref::<Arc<InternalConnectionContinuity>>()
+        .map(|slot| Arc::clone(&slot))
+}
+
 #[derive(Clone, Copy)]
 struct TrustedInternalSubscription;
 
@@ -1109,10 +1119,7 @@ impl RouterPlugin for StaticGraphPlugin {
                     hive_router::http::StatusCode::SERVICE_UNAVAILABLE,
                 );
             };
-            let Some(slot) = payload
-                .context
-                .get_ref::<Arc<InternalConnectionContinuity>>()
-            else {
+            let Some(slot) = selected_connection_continuity(payload.context) else {
                 return payload.end_with_graphql_error(
                     self.refusal(GraphQLError::from_message_and_code(
                         "Subscription continuity binding is unavailable",
@@ -2061,6 +2068,537 @@ mod tests {
         drop(selected);
         renewal.join().unwrap();
         result.expect("execution targets snapshot must not retain a context shard read lock");
+    }
+
+    #[test]
+    fn selected_connection_continuity_snapshot_releases_the_context_shard_before_renewal() {
+        let context = Arc::new(hive_router::plugins::plugin_context::PluginContext::default());
+        let slot = Arc::new(InternalConnectionContinuity::default());
+        context.insert(slot.clone());
+        let selected =
+            selected_connection_continuity(&context).expect("selected connection continuity");
+        let (sent, received) = std::sync::mpsc::channel();
+        let writer = context.clone();
+        let renewal = std::thread::spawn(move || {
+            writer.insert(slot);
+            sent.send(()).unwrap();
+        });
+        let result = received.recv_timeout(std::time::Duration::from_secs(5));
+        drop(selected);
+        renewal.join().unwrap();
+        result.expect("connection continuity snapshot must not retain a context shard read lock");
+    }
+
+    fn test_static_graph_plugin(internal: InternalSubscriptionEndpoint) -> StaticGraphPlugin {
+        let subgraph = StaticSubgraph::new(
+            "status",
+            "http://127.0.0.1:4001/graphql",
+            "http://127.0.0.1:4001/sdl",
+        );
+        let config = RouterConfig::new("127.0.0.1:4000".parse().unwrap())
+            .allow_plaintext_http(true)
+            .allow_anonymous_development(true)
+            .with_subgraph(subgraph.clone())
+            .validate()
+            .unwrap();
+        let sdl = "extend schema @link(url: \"https://specs.apollo.dev/federation/v2.3\", import: [\"@key\"])\ntype Query { ok: Boolean! }";
+        let fetched = vec![crate::lifecycle::FetchedSubgraph::for_test_sdl(
+            &subgraph, sdl,
+        )];
+        let lifecycle = GraphLifecycle::new(
+            &[subgraph],
+            fetched,
+            Client::new(),
+            FetchLimits {
+                max_sdl_bytes: config.max_sdl_bytes,
+                max_descriptor_bytes: config.max_descriptor_bytes,
+                max_extension_payload_bytes: config.max_extension_payload_bytes,
+            },
+            1,
+            std::time::Duration::from_millis(1),
+            std::time::Duration::from_secs(60),
+            false,
+            false,
+            build_graph_options(&config).unwrap(),
+            None,
+        )
+        .unwrap();
+        StaticGraphPlugin {
+            runtime: PluginRuntime {
+                lifecycle,
+                authentication: None,
+                admin_authentication: None,
+                scope_matcher: Arc::new(crate::ExactScopeMatcher),
+                internal_subscription: Some(internal),
+                request_limits: crate::RequestLimits::default(),
+                introspection: false,
+                refusal_outcome: false,
+                subgraph_error_masking: SubgraphErrorMasker::new(
+                    crate::SubgraphErrorMasking::default(),
+                )
+                .unwrap(),
+                subgraph_error_logger: Arc::new(SubgraphErrorLogger::new(
+                    crate::SubgraphErrorLogConfig::default(),
+                )),
+                strict_persisted_documents: false,
+                persisted_documents_enabled: false,
+                persisted_documents: None,
+                verified_runtimes: Arc::new(hive_router::tokio::sync::Mutex::new(BTreeMap::new())),
+            },
+        }
+    }
+
+    fn read_response_json(mut response: hive_router::ntex::http::Response) -> serde_json::Value {
+        use hive_router::ntex::http::body::ResponseBody;
+        let bytes = match response.take_body() {
+            ResponseBody::Body(body) => match body {
+                hive_router::ntex::http::body::Body::Bytes(bytes) => bytes.to_vec(),
+                other => panic!("unexpected response body variant: {other:?}"),
+            },
+            ResponseBody::Other(body) => match body {
+                hive_router::ntex::http::body::Body::Bytes(bytes) => bytes.to_vec(),
+                other => panic!("unexpected response other body variant: {other:?}"),
+            },
+        };
+        serde_json::from_slice(&bytes).expect("JSON GraphQL error response")
+    }
+
+    #[hive_router::ntex::test]
+    async fn private_bridge_rejects_missing_wrong_reused_and_duplicated_connection_tokens() {
+        use hive_router::plugins::plugin_trait::StartControlFlow;
+
+        let internal = InternalSubscriptionEndpoint::generate().unwrap();
+        let plugin = test_static_graph_plugin(internal.clone());
+        let (valid_token, _registered_slot, _guard) = internal.register_connection_for_test();
+        assert_eq!(internal.pending_connection_count(), 1);
+
+        async fn run_http(
+            plugin: &StaticGraphPlugin,
+            path: &str,
+            headers: &[(&str, &str)],
+        ) -> (
+            Option<(hive_router::http::StatusCode, serde_json::Value)>,
+            bool,
+            bool,
+        ) {
+            let mut builder = web::test::TestRequest::get().uri(path);
+            for (name, value) in headers {
+                builder = builder.header(*name, *value);
+            }
+            let web_req = builder.to_srv_request();
+            let context = hive_router::plugins::plugin_context::PluginContext::default();
+            let request_context =
+                hive_router::executor::request_context::SharedRequestContext::default()
+                    .for_plugin::<hive_router::executor::hooks::OnHttpRequest>();
+            let payload = OnHttpRequestHookPayload {
+                router_http_request: web_req,
+                context: &context,
+                request_context,
+            };
+            let result = plugin.on_http_request(payload).await;
+            let trusted = context.get_ref::<TrustedInternalSubscription>().is_some();
+            let has_slot = selected_connection_continuity(&context).is_some();
+            let response = match result.control_flow {
+                StartControlFlow::Proceed => None,
+                StartControlFlow::EndWithResponse(response) => {
+                    let status = response.status();
+                    Some((status, read_response_json(response)))
+                }
+                StartControlFlow::OnEnd(_) => panic!("unexpected OnEnd control flow"),
+            };
+            (response, trusted, has_slot)
+        }
+
+        // 1. Missing connection token on the private bridge is refused (401).
+        let (response, trusted, has_slot) = run_http(
+            &plugin,
+            &internal.path,
+            &[(INTERNAL_SUBSCRIPTION_HEADER, internal.secret())],
+        )
+        .await;
+        let (status, body) = response.expect("missing connection token must be refused");
+        assert_eq!(status, hive_router::http::StatusCode::UNAUTHORIZED);
+        assert_eq!(body["errors"][0]["extensions"]["code"], "UNAUTHENTICATED");
+        assert!(!trusted && !has_slot);
+        assert_eq!(internal.pending_connection_count(), 1);
+
+        // 2. Wrong connection token is refused without consuming the valid token.
+        let (response, trusted, has_slot) = run_http(
+            &plugin,
+            &internal.path,
+            &[
+                (INTERNAL_SUBSCRIPTION_HEADER, internal.secret()),
+                (INTERNAL_SUBSCRIPTION_CONNECTION_HEADER, "wrong-token"),
+            ],
+        )
+        .await;
+        let (status, _) = response.expect("wrong connection token must be refused");
+        assert_eq!(status, hive_router::http::StatusCode::UNAUTHORIZED);
+        assert!(!trusted && !has_slot);
+        assert_eq!(internal.pending_connection_count(), 1);
+
+        // 3. Duplicated connection token header is refused even when valid.
+        let (response, trusted, has_slot) = run_http(
+            &plugin,
+            &internal.path,
+            &[
+                (INTERNAL_SUBSCRIPTION_HEADER, internal.secret()),
+                (
+                    INTERNAL_SUBSCRIPTION_CONNECTION_HEADER,
+                    valid_token.as_str(),
+                ),
+                (
+                    INTERNAL_SUBSCRIPTION_CONNECTION_HEADER,
+                    valid_token.as_str(),
+                ),
+            ],
+        )
+        .await;
+        let (status, _) = response.expect("duplicated connection token header must be refused");
+        assert_eq!(status, hive_router::http::StatusCode::UNAUTHORIZED);
+        assert!(!trusted && !has_slot);
+        assert_eq!(internal.pending_connection_count(), 1);
+
+        // 4. Public path ignores the connection token header and leaves the
+        //    registered private token untouched.
+        let (response, trusted, has_slot) = run_http(
+            &plugin,
+            "/graphql",
+            &[
+                (
+                    INTERNAL_SUBSCRIPTION_CONNECTION_HEADER,
+                    valid_token.as_str(),
+                ),
+                (INTERNAL_SUBSCRIPTION_CONNECTION_HEADER, "second-ignored"),
+            ],
+        )
+        .await;
+        assert!(
+            response.is_none(),
+            "public listener must ignore the internal connection token header"
+        );
+        assert!(!trusted && !has_slot);
+        assert_eq!(
+            internal.pending_connection_count(),
+            1,
+            "public request must never consume a registered private connection token"
+        );
+
+        // 5. Valid single-use token succeeds and removes the entry from the map.
+        let (response, trusted, has_slot) = run_http(
+            &plugin,
+            &internal.path,
+            &[
+                (INTERNAL_SUBSCRIPTION_HEADER, internal.secret()),
+                (
+                    INTERNAL_SUBSCRIPTION_CONNECTION_HEADER,
+                    valid_token.as_str(),
+                ),
+            ],
+        )
+        .await;
+        assert!(response.is_none(), "valid single-use token must proceed");
+        assert!(trusted && has_slot);
+        assert_eq!(internal.pending_connection_count(), 0);
+
+        // 6. Reusing the same token is refused (single-use).
+        let (response, trusted, has_slot) = run_http(
+            &plugin,
+            &internal.path,
+            &[
+                (INTERNAL_SUBSCRIPTION_HEADER, internal.secret()),
+                (
+                    INTERNAL_SUBSCRIPTION_CONNECTION_HEADER,
+                    valid_token.as_str(),
+                ),
+            ],
+        )
+        .await;
+        let (status, _) = response.expect("reused connection token must be refused");
+        assert_eq!(status, hive_router::http::StatusCode::UNAUTHORIZED);
+        assert!(!trusted && !has_slot);
+    }
+
+    #[hive_router::ntex::test]
+    async fn internal_subscription_params_refuses_missing_consumed_or_unscoped_binding() {
+        use hive_router::plugins::hooks::on_graphql_params::OnGraphQLParamsStartHookPayload;
+        use hive_router::plugins::plugin_context::RouterHttpRequest;
+        use hive_router::plugins::plugin_trait::StartControlFlow;
+
+        async fn run_params(
+            plugin: &StaticGraphPlugin,
+            router_req: &RouterHttpRequest<'_>,
+            context: &hive_router::plugins::plugin_context::PluginContext,
+        ) -> Option<(hive_router::http::StatusCode, serde_json::Value)> {
+            let request_context =
+                hive_router::executor::request_context::SharedRequestContext::default()
+                    .for_plugin::<hive_router::executor::hooks::OnGraphqlParams>();
+            let payload = OnGraphQLParamsStartHookPayload {
+                router_http_request: router_req,
+                context,
+                request_context,
+                body: hive_router::ntex::util::Bytes::from_static(
+                    br#"{"query":"subscription { changed }"}"#,
+                ),
+                graphql_params: None,
+            };
+            match plugin.on_graphql_params(payload).await.control_flow {
+                StartControlFlow::Proceed => None,
+                StartControlFlow::EndWithResponse(response) => {
+                    let status = response.status();
+                    Some((status, read_response_json(response)))
+                }
+                StartControlFlow::OnEnd(_) => panic!("unexpected OnEnd control flow"),
+            }
+        }
+
+        let internal = InternalSubscriptionEndpoint::generate().unwrap();
+        let plugin = test_static_graph_plugin(internal.clone());
+        let http_req = web::test::TestRequest::post()
+            .uri(&internal.path)
+            .to_http_request();
+        let router_req = RouterHttpRequest::from(&http_req);
+
+        // 1. Trusted internal subscription missing its continuity slot -> 503 SUBSCRIPTION_CONTINUITY_LOST.
+        let missing_slot = hive_router::plugins::plugin_context::PluginContext::default();
+        missing_slot.insert(TrustedInternalSubscription);
+        let (status, body) = run_params(&plugin, &router_req, &missing_slot)
+            .await
+            .expect("missing continuity slot must fail closed");
+        assert_eq!(status, hive_router::http::StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            body["errors"][0]["extensions"]["code"],
+            "SUBSCRIPTION_CONTINUITY_LOST"
+        );
+
+        // 2. Empty (already-consumed or never-installed) slot -> 503 SUBSCRIPTION_CONTINUITY_LOST.
+        let slot = Arc::new(InternalConnectionContinuity::default());
+        let empty_slot = hive_router::plugins::plugin_context::PluginContext::default();
+        empty_slot.insert(TrustedInternalSubscription);
+        empty_slot.insert(slot.clone());
+        let (status, body) = run_params(&plugin, &router_req, &empty_slot)
+            .await
+            .expect("consumed continuity slot must fail closed");
+        assert_eq!(status, hive_router::http::StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            body["errors"][0]["extensions"]["code"],
+            "SUBSCRIPTION_CONTINUITY_LOST"
+        );
+
+        // 3. Installed subscription binding outside REQUEST_IDENTIFIERS -> 503 SUBSCRIPTION_CONTINUITY_LOST
+        //    and still wakes the bound oneshot so the gate does not hang.
+        let (loss_tx, _loss_rx) = hive_router::tokio::sync::watch::channel(0_u64);
+        let handle = internal.continuity.register_operation(loss_tx);
+        let mut bound_rx = slot.install(Some(handle.id()));
+        let (status, body) = run_params(&plugin, &router_req, &empty_slot)
+            .await
+            .expect("binding without REQUEST_IDENTIFIERS must fail closed");
+        assert_eq!(status, hive_router::http::StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            body["errors"][0]["extensions"]["code"],
+            "SUBSCRIPTION_CONTINUITY_LOST"
+        );
+        assert!(
+            bound_rx.try_recv().is_ok(),
+            "refused binding must still release the subscribe gate"
+        );
+
+        // 4. Installed subscription binding inside REQUEST_IDENTIFIERS succeeds once,
+        //    binds the request, and refuses a second call on the consumed slot.
+        let mut bound_rx = slot.install(Some(handle.id()));
+        let extractor =
+            hive_router::telemetry::logging::request_id::RequestIdentifierExtractor::default();
+        let ids = Arc::new(extractor.extract(
+            &hive_router::http::HeaderMap::new(),
+            &opentelemetry::Context::new(),
+        ));
+        let first = hive_router::telemetry::logging::request_id::REQUEST_IDENTIFIERS
+            .scope(ids.clone(), run_params(&plugin, &router_req, &empty_slot))
+            .await;
+        assert!(first.is_none());
+        assert!(bound_rx.try_recv().is_ok());
+        assert!(internal.continuity.is_request_bound(&ids));
+
+        let (status, body) = hive_router::telemetry::logging::request_id::REQUEST_IDENTIFIERS
+            .scope(ids, run_params(&plugin, &router_req, &empty_slot))
+            .await
+            .expect("consumed slot must be refused on reuse");
+        assert_eq!(status, hive_router::http::StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            body["errors"][0]["extensions"]["code"],
+            "SUBSCRIPTION_CONTINUITY_LOST"
+        );
+    }
+
+    #[hive_router::ntex::test]
+    async fn unbound_trusted_subscription_is_refused_in_on_graphql_analysis() {
+        use hive_router::executor::execution::client_request_details::{
+            ClientRequestDetails, JwtRequestDetails, OperationDetails, PathParams,
+        };
+        use hive_router::executor::execution::plan::CoerceVariablesPayload;
+        use hive_router::executor::introspection::schema::SchemaMetadata;
+        use hive_router::plugins::hooks::on_graphql_params::GraphQLParams;
+        use hive_router::plugins::plugin_context::RouterHttpRequest;
+        use hive_router::query_planner::ast::operation::OperationDefinition;
+        use hive_router::query_planner::ast::selection_set::SelectionSet;
+        use hive_router::query_planner::state::supergraph_state::OperationKind;
+
+        #[allow(clippy::too_many_arguments)]
+        async fn run_analysis<'a>(
+            plugin: &'a StaticGraphPlugin,
+            router_req: &'a RouterHttpRequest<'a>,
+            context: &'a hive_router::plugins::plugin_context::PluginContext,
+            operation: &'a OperationDefinition,
+            client_details: Arc<ClientRequestDetails<'a>>,
+            graphql_params: &'a GraphQLParams,
+            schema_metadata: &'a SchemaMetadata,
+            variable_payload: &'a CoerceVariablesPayload,
+        ) -> OnGraphqlAnalysisHookResult {
+            let request_context =
+                hive_router::executor::request_context::SharedRequestContext::default()
+                    .for_plugin::<hive_router::executor::hooks::OnGraphqlAnalysis>();
+            let mut payload = OnGraphqlAnalysisHookPayload::new(
+                router_req,
+                context,
+                request_context,
+                operation,
+                client_details,
+                graphql_params,
+                schema_metadata,
+                variable_payload,
+            );
+            plugin.on_graphql_analysis(&mut payload).await
+        }
+
+        let internal = InternalSubscriptionEndpoint::generate().unwrap();
+        let plugin = test_static_graph_plugin(internal.clone());
+        let http_req = web::test::TestRequest::post()
+            .uri(&internal.path)
+            .to_http_request();
+        let router_req = RouterHttpRequest::from(&http_req);
+        let context = hive_router::plugins::plugin_context::PluginContext::default();
+        context.insert(TrustedInternalSubscription);
+        let operation = OperationDefinition {
+            name: Some("Watch".to_owned()),
+            operation_kind: Some(OperationKind::Subscription),
+            selection_set: SelectionSet { items: Vec::new() },
+            variable_definitions: None,
+        };
+        let method = hive_router::http::Method::POST;
+        let uri: hive_router::http::Uri = internal.path.parse().unwrap();
+        let client_details = Arc::new(ClientRequestDetails {
+            method: &method,
+            url: &uri,
+            headers: Arc::new(hive_router::ntex::http::HeaderMap::new()),
+            operation: OperationDetails {
+                name: Some("Watch"),
+                query: "subscription Watch { changed }",
+                kind: "subscription",
+            },
+            jwt: Arc::new(JwtRequestDetails::Unauthenticated),
+            path_params: PathParams::default(),
+        });
+        let graphql_params = GraphQLParams::default();
+        let schema_metadata = SchemaMetadata::default();
+        let variable_payload = CoerceVariablesPayload::default();
+
+        // 1. Unbound trusted subscription outside REQUEST_IDENTIFIERS -> 503 SUBSCRIPTION_CONTINUITY_LOST.
+        match run_analysis(
+            &plugin,
+            &router_req,
+            &context,
+            &operation,
+            client_details.clone(),
+            &graphql_params,
+            &schema_metadata,
+            &variable_payload,
+        )
+        .await
+        {
+            OnGraphqlAnalysisHookResult::EndWithResponse(output) => {
+                assert_eq!(
+                    output.status_code,
+                    hive_router::http::StatusCode::SERVICE_UNAVAILABLE
+                );
+                let body: serde_json::Value = serde_json::from_slice(&output.body).unwrap();
+                assert_eq!(
+                    body["errors"][0]["extensions"]["code"],
+                    "SUBSCRIPTION_CONTINUITY_LOST"
+                );
+            }
+            OnGraphqlAnalysisHookResult::Proceed => {
+                panic!("unbound trusted subscription outside REQUEST_IDENTIFIERS must be refused")
+            }
+        }
+
+        // 2. Unbound trusted subscription inside an unbound REQUEST_IDENTIFIERS -> 503 SUBSCRIPTION_CONTINUITY_LOST.
+        let extractor =
+            hive_router::telemetry::logging::request_id::RequestIdentifierExtractor::default();
+        let unbound_ids = Arc::new(extractor.extract(
+            &hive_router::http::HeaderMap::new(),
+            &opentelemetry::Context::new(),
+        ));
+        match hive_router::telemetry::logging::request_id::REQUEST_IDENTIFIERS
+            .scope(
+                unbound_ids,
+                run_analysis(
+                    &plugin,
+                    &router_req,
+                    &context,
+                    &operation,
+                    client_details.clone(),
+                    &graphql_params,
+                    &schema_metadata,
+                    &variable_payload,
+                ),
+            )
+            .await
+        {
+            OnGraphqlAnalysisHookResult::EndWithResponse(output) => {
+                assert_eq!(
+                    output.status_code,
+                    hive_router::http::StatusCode::SERVICE_UNAVAILABLE
+                );
+                let body: serde_json::Value = serde_json::from_slice(&output.body).unwrap();
+                assert_eq!(
+                    body["errors"][0]["extensions"]["code"],
+                    "SUBSCRIPTION_CONTINUITY_LOST"
+                );
+            }
+            OnGraphqlAnalysisHookResult::Proceed => {
+                panic!(
+                    "unbound trusted subscription with unregistered REQUEST_IDENTIFIERS must be refused"
+                )
+            }
+        }
+
+        // 3. Once bound in continuity, the same subscription passes the continuity guard.
+        let bound_ids = Arc::new(extractor.extract(
+            &hive_router::http::HeaderMap::new(),
+            &opentelemetry::Context::new(),
+        ));
+        let (loss_tx, _loss_rx) = hive_router::tokio::sync::watch::channel(0_u64);
+        let handle = internal.continuity.register_operation(loss_tx);
+        internal.continuity.bind_request(&bound_ids, handle.id());
+        let bound_result = hive_router::telemetry::logging::request_id::REQUEST_IDENTIFIERS
+            .scope(
+                bound_ids,
+                run_analysis(
+                    &plugin,
+                    &router_req,
+                    &context,
+                    &operation,
+                    client_details,
+                    &graphql_params,
+                    &schema_metadata,
+                    &variable_payload,
+                ),
+            )
+            .await;
+        assert!(
+            matches!(bound_result, OnGraphqlAnalysisHookResult::Proceed),
+            "bound trusted subscription should pass the continuity guard"
+        );
     }
 
     #[test]

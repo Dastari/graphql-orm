@@ -321,6 +321,18 @@ impl FetchedSubgraph {
             fingerprint,
         })
     }
+
+    #[cfg(test)]
+    pub(crate) fn for_test_sdl(config: &StaticSubgraph, sdl: &str) -> Self {
+        let fingerprint = canonical_input_fingerprint(sdl, None).unwrap();
+        Self {
+            candidate: CandidateSubgraph::new(&config.name, &config.graphql_url, sdl),
+            descriptor: None,
+            sdl_etag: None,
+            descriptor_etag: None,
+            fingerprint,
+        }
+    }
 }
 
 #[derive(Clone)]

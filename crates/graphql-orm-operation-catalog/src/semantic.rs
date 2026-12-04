@@ -3230,16 +3230,132 @@ mod filter_contract_tests {
 
     #[test]
     fn streaming_catalogue_fingerprint_matches_materialized_canonical_json() {
-        let catalog = catalog_with_unique_type_refs(32);
-        let reference = serde_json::json!({
-            "algorithm": GRAPHQL_SEMANTIC_FINGERPRINT_ALGORITHM,
-            "version": catalog.version,
-            "entities": catalog.entities,
-            "operations": catalog.operations,
-        });
-        assert_eq!(
-            catalog.fingerprint,
-            hex_sha256(&canonical_json_bytes(&reference))
-        );
+        #[derive(Serialize)]
+        struct PrePrOperationFingerprintInput<'a> {
+            kind: GraphqlOperationKind,
+            field_name: &'a str,
+            source: GraphqlSemanticOperationSource,
+            generated_category: Option<GeneratedGraphqlOperationCategory>,
+            generated_entity_name: &'a Option<String>,
+            description: &'a str,
+            arguments: &'a [GraphqlSemanticArgumentDescriptor],
+            result_type: &'a GraphqlSemanticTypeRef,
+            result_disclosure: &'a Option<GraphqlSemanticResultDisclosure>,
+            is_exposed: bool,
+            has_authorization_policy: bool,
+            ai_mutation_execution: Option<AiMutationExecutionPolicy>,
+            subscription_observation: &'a Option<GraphqlSubscriptionObservationDescriptor>,
+        }
+
+        #[derive(Serialize)]
+        struct PrePrFingerprintInput<'a> {
+            algorithm: &'static str,
+            version: u16,
+            entities: &'a [GraphqlEntitySemanticMetadata],
+            operations: Vec<PrePrOperationFingerprintInput<'a>>,
+        }
+
+        let base = catalog_with_unique_type_refs(32);
+        let entities = base.entities;
+        let query_op = GraphqlSemanticOperationDescriptor::generated(
+            GraphqlOperationKind::Query,
+            GeneratedGraphqlOperationCategory::SingleRead,
+            "E000",
+            "e000",
+            "Fetch one E000.",
+            vec![GraphqlSemanticArgumentDescriptor {
+                graphql_name: "id".into(),
+                description: "Identifier.".into(),
+                type_ref: GraphqlSemanticTypeRef::named(
+                    "ID",
+                    GraphqlSemanticTypeKind::Scalar,
+                    false,
+                ),
+            }],
+            GraphqlSemanticTypeRef::named("E000", GraphqlSemanticTypeKind::Object, true),
+            true,
+        )
+        .unwrap();
+        let mutation_op = GraphqlSemanticOperationDescriptor::custom(
+            GraphqlOperationKind::Mutation,
+            "archiveE000",
+            "Archive an E000 record.",
+            vec![GraphqlSemanticArgumentDescriptor {
+                graphql_name: "id".into(),
+                description: "Identifier.".into(),
+                type_ref: GraphqlSemanticTypeRef::named(
+                    "ID",
+                    GraphqlSemanticTypeKind::Scalar,
+                    false,
+                ),
+            }],
+            GraphqlSemanticTypeRef::named("Boolean", GraphqlSemanticTypeKind::Scalar, false),
+            true,
+        )
+        .unwrap()
+        .with_ai_mutation_execution(AiMutationExecutionPolicy::ApprovalRequired)
+        .unwrap();
+        let subscription_op = GraphqlSemanticOperationDescriptor::custom(
+            GraphqlOperationKind::Subscription,
+            "e000Changed",
+            "Observe E000 changes.",
+            vec![GraphqlSemanticArgumentDescriptor {
+                graphql_name: "id".into(),
+                description: "Identifier.".into(),
+                type_ref: GraphqlSemanticTypeRef::named(
+                    "ID",
+                    GraphqlSemanticTypeKind::Scalar,
+                    true,
+                ),
+            }],
+            GraphqlSemanticTypeRef::named("E000", GraphqlSemanticTypeKind::Object, false),
+            true,
+        )
+        .unwrap()
+        .with_subscription_observation(GraphqlSubscriptionObservationDescriptor {
+            replay_mode: GraphqlSubscriptionReplayMode::BestEffort,
+            maximum_duration_seconds: Some(60),
+            maximum_events: Some(100),
+            condition_fields: vec![GraphqlSubscriptionConditionField {
+                field_name: "f0".into(),
+                operators: vec![GraphqlSubscriptionConditionOperator::Equal],
+            }],
+        })
+        .unwrap();
+
+        let catalog = GraphqlSemanticCatalog::compose_descriptors(
+            entities,
+            vec![query_op, mutation_op, subscription_op],
+        )
+        .unwrap();
+        assert_eq!(catalog.operations.len(), 3);
+
+        let reference = PrePrFingerprintInput {
+            algorithm: GRAPHQL_SEMANTIC_FINGERPRINT_ALGORITHM,
+            version: catalog.version,
+            entities: &catalog.entities,
+            operations: catalog
+                .operations
+                .iter()
+                .map(|operation| PrePrOperationFingerprintInput {
+                    kind: operation.kind,
+                    field_name: &operation.field_name,
+                    source: operation.source,
+                    generated_category: operation.generated_category,
+                    generated_entity_name: &operation.generated_entity_name,
+                    description: &operation.description,
+                    arguments: &operation.arguments,
+                    result_type: &operation.result_type,
+                    result_disclosure: &operation.result_disclosure,
+                    is_exposed: operation.is_exposed,
+                    has_authorization_policy: operation.has_authorization_policy,
+                    ai_mutation_execution: operation.ai_mutation_execution,
+                    subscription_observation: &operation.subscription_observation,
+                })
+                .collect(),
+        };
+        let reference_value = serde_json::to_value(reference).unwrap();
+        let expected = hex_sha256(&canonical_json_bytes(&reference_value));
+        assert_eq!(catalog.fingerprint, expected);
     }
 }

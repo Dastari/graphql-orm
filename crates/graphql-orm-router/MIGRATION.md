@@ -21,9 +21,13 @@ unchanged.
    broadcast lag and HTTP SSE / multipart subgraph buffer drops terminate only
    the affected operation with `SUBSCRIPTION_CONTINUITY_LOST` while leaving
    sibling operations, unrelated subscribers' WebSockets, and subscription
-   admission open. Unattributed losses (including Hive 0.2.19's
-   WebSocket-subgraph executor drainer) continue to fail closed via the
-   runtime-wide fallback.
+   admission open. `subscribe` handoffs on a single public WebSocket are
+   serialized until Hive claims the per-operation continuity binding (bounded by
+   `connectionInitTimeout`), and any subscription on the supported
+   private-bridge path without a valid continuity binding is refused fail-closed
+   with `503` / `SUBSCRIPTION_CONTINUITY_LOST` before planning. Unattributed
+   losses (including Hive 0.2.19's WebSocket-subgraph executor drainer) continue
+   to fail closed via the runtime-wide fallback.
 2. **Configurable bounded descriptor and extension payload caps (No action):**
    Defaults remain 2 MiB for descriptor responses (`maxDescriptorBytes` /
    `RouterConfig::with_max_descriptor_bytes`) and 1 MiB per extension payload

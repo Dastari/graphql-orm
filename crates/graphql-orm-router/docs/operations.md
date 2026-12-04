@@ -193,7 +193,15 @@ independently of exporters, sampling, or polling intervals. Exported metrics are
 preserved. The router hands off an out-of-band per-operation continuity binding
 on the authenticated private WebSocket bridge (consuming no WebSocket frame or
 authorization-projection bytes) and binds it to Hive's per-operation
-`REQUEST_IDENTIFIERS` task scope before GraphQL parsing:
+`REQUEST_IDENTIFIERS` task scope before GraphQL parsing. `subscribe` handoffs on
+one public WebSocket socket are serialized until Hive claims the binding in
+`on_graphql_params` (bounded by `connectionInitTimeout`; a stalled handoff fails
+closed with `SUBSCRIPTION_CONTINUITY_LOST` and frees the gate, and a pipelined
+`complete` cancels a queued `subscribe` before it reaches Hive). Any
+subscription on the supported private-bridge path that arrives without an active
+continuity binding is refused fail-closed with HTTP `503` /
+`SUBSCRIPTION_CONTINUITY_LOST` before planning or execution rather than falling
+back to the runtime-wide epoch:
 
 - Client WebSocket broadcast lag
   (`hive.router.subscriptions.clients.lagged_messages_total`, across HTTP SSE,

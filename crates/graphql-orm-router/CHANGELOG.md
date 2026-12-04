@@ -18,10 +18,14 @@ supersedes: []
   broadcast lag and HTTP SSE / multipart subgraph buffer drops now terminate
   only the affected operation with `SUBSCRIPTION_CONTINUITY_LOST` without
   closing sibling operations, unrelated subscribers' WebSockets, or gating new
-  subscription admission. Weak-reference request tombstones absorb trailing
-  burst drops until Hive tears down the task, while unattributed losses (such
-  as Hive 0.2.19's WebSocket-subgraph executor drainer) retain the fail-closed
-  runtime-wide fallback.
+  subscription admission. `subscribe` handoffs on a single public WebSocket are
+  serialized until Hive binds the operation (bounded by
+  `connectionInitTimeout`), and any subscription on the supported private-bridge
+  path without an active continuity binding is refused fail-closed with `503` /
+  `SUBSCRIPTION_CONTINUITY_LOST` before planning. Weak-reference request
+  tombstones absorb trailing burst drops until Hive tears down the task, while
+  unattributed losses (such as Hive 0.2.19's WebSocket-subgraph executor
+  drainer) retain the fail-closed runtime-wide fallback.
   [Migration](MIGRATION.md#0250-to-0260-operation-scoped-subscription-loss-and-bounded-descriptor-limits)
 - **No action** (refs #1067). Add bounded configuration knobs for router
   descriptor and extension payload byte caps:

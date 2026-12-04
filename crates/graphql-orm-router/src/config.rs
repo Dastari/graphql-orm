@@ -2131,6 +2131,7 @@ mod tests {
             "x-rewrite-url",
             "x-host",
             "x-graphql-orm-router-internal",
+            "x-graphql-orm-router-connection",
             "graphql-orm-router-error",
             "x_forwarded_for",
             "x_custom",
