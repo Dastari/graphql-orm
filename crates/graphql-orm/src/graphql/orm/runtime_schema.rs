@@ -2682,6 +2682,7 @@ impl ValidatedRuntimeSchema {
 fn static_search(
     definition: &super::core::SearchIndexDef,
     cid: &CollectionId,
+    backend: DatabaseBackend,
     diagnostics: &mut Vec<RuntimeSchemaDiagnostic>,
 ) -> Option<RuntimeSearch> {
     use super::core::{SearchIndexStrategy, SearchWeight};
@@ -2734,7 +2735,7 @@ fn static_search(
         SearchWeight::D => RuntimeSearchWeight::D,
     };
     let field = |column: &str, diagnostics: &mut Vec<RuntimeSchemaDiagnostic>| {
-        FieldId::new(format!("{}.{column}", definition.table_name))
+        static_field_id(cid, column, backend)
             .map_err(|diagnostic| diagnostics.push(diagnostic))
             .ok()
     };
@@ -3446,7 +3447,7 @@ impl RuntimeSchema {
 
             let search = entity
                 .search
-                .and_then(|definition| static_search(definition, &cid, &mut diagnostics));
+                .and_then(|definition| static_search(definition, &cid, backend, &mut diagnostics));
 
             collections.push(RuntimeCollection {
                 node_identity: None,

@@ -19,6 +19,9 @@ use graphql_orm_macros::GraphQLSchemaEntity;
 struct PostgresRecord {
     #[primary_key]
     id: i64,
+    title: String,
+    #[json_field]
+    details: serde_json::Value,
 }
 
 #[cfg(feature = "postgres")]
@@ -40,6 +43,64 @@ fn postgres_quoted_metadata_converts_to_portable_names() {
         let actual = convert(&[&quoted], backend).unwrap().validate().unwrap();
         assert_eq!(expected.fingerprint(), actual.fingerprint());
     }
+}
+
+#[cfg(feature = "postgres")]
+#[test]
+fn postgres_quoted_search_sources_use_decoded_field_ids() {
+    use graphql_orm::graphql::orm::{
+        SearchFieldDef, SearchIndexDef, SearchIndexStrategy, SearchJsonPathDef, SearchWeight,
+    };
+
+    static SEARCH: SearchIndexDef = SearchIndexDef {
+        entity_name: "PostgresRecord",
+        table_name: r#""records""#,
+        primary_key: "id",
+        index_name: "records_search",
+        strategy: SearchIndexStrategy::PostgresTsvector,
+        enabled: true,
+        language: "english",
+        tokenizer: "unicode61",
+        min_token_len: 1,
+        fallback_enabled: true,
+        fields: &[SearchFieldDef {
+            field_name: "title",
+            column_name: r#""title""#,
+            weight: SearchWeight::A,
+            alias: None,
+            policy: None,
+        }],
+        json_paths: &[SearchJsonPathDef {
+            field_name: "details",
+            column_name: r#""details""#,
+            path: "$.summary",
+            weight: SearchWeight::B,
+            policy: None,
+        }],
+        relations: &[],
+    };
+    let mut metadata = PostgresRecord::metadata().clone();
+    metadata.table_name = SEARCH.table_name;
+    metadata.search = Some(&SEARCH);
+    let schema =
+        RuntimeSchema::from_static_entities_with_backend(&[&metadata], DatabaseBackend::Postgres)
+            .unwrap()
+            .validate()
+            .unwrap();
+    let search = schema.schema().collections[0].search.as_ref().unwrap();
+    assert!(
+        search
+            .fields
+            .iter()
+            .any(|entry| entry.field.as_str() == "records.title" && entry.json_path.is_none())
+    );
+    assert!(
+        search
+            .fields
+            .iter()
+            .any(|entry| entry.field.as_str() == "records.details"
+                && entry.json_path.as_deref() == Some("$.summary"))
+    );
 }
 
 #[cfg(all(feature = "sqlite", feature = "mssql"))]

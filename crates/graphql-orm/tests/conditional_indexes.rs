@@ -528,7 +528,7 @@ async fn opaque_partial_index_differs_from_plain_index() -> graphql_orm::Result<
             .and_then(|index| index.predicate.as_ref())
             .expect("filtered index with nondefault operator class");
         assert!(predicate.column.is_empty());
-        assert!(predicate.values[0].contains("ANY"));
+        assert!(predicate.values.iter().any(|part| part.contains("ANY")));
     }
     Ok(())
 }
@@ -604,6 +604,240 @@ async fn postgres_covering_index_preserves_key_and_include_columns() -> graphql_
     assert_ne!(index, &target.tables[0].indexes[0]);
     assert!(
         build_migration_plan(DatabaseBackend::Postgres, &live, &target)
+            .steps
+            .is_empty()
+    );
+    Ok(())
+}
+
+fn plain_index_metadata() -> EntityMetadata {
+    let mut metadata = ConditionalPreflightRecord::metadata().clone();
+    metadata.fields[0].is_generated = false;
+    metadata.indexes = Box::new([IndexDef::new("uidx_preflight_digest", &["digest"]).unique()]);
+    metadata
+}
+
+#[tokio::test]
+#[cfg_attr(
+    feature = "postgres",
+    ignore = "requires test-owned PostgreSQL container"
+)]
+async fn runtime_mutation_baseline_refuses_conflicting_opaque_index()
+-> Result<(), Box<dyn std::error::Error>> {
+    let db = database().await?;
+    let manager = db.schema();
+    let schema = RuntimeSchema::from_static_entities(&[&plain_index_metadata()])?.validate()?;
+    let target = schema.physical_schema::<TestBackend>(Default::default())?;
+    let ownership = ManagedTableSet::new(["conditional_index_records".into()])?;
+    let schema = std::sync::Arc::new(schema);
+    let plan = manager
+        .plan_owned_migration(
+            "baseline-v1",
+            "plain index",
+            &target,
+            &ownership,
+            PlanOptions::strict(),
+        )
+        .await?;
+    manager
+        .apply_owned_migration(&plan, ApplyOptions::default())
+        .await?;
+    manager
+        .runtime_mutation_environment(schema.clone(), &target, &ownership)
+        .await?;
+
+    replace_with_opaque_index(&db).await?;
+    let result = manager
+        .runtime_mutation_environment(schema, &target, &ownership)
+        .await;
+    assert!(matches!(
+        result,
+        Err(RuntimeMigrationError::Diagnostics(ref diagnostics))
+            if diagnostics.0.iter().any(|d| d.code == RuntimeMigrationDiagnosticCode::BaselineMismatch)
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+#[cfg_attr(
+    feature = "postgres",
+    ignore = "requires test-owned PostgreSQL container"
+)]
+async fn staged_migrations_refuse_opaque_conflicts_before_recording_history()
+-> graphql_orm::Result<()> {
+    let db = database().await?;
+    let version = graphql_orm::uuid::Uuid::new_v4();
+    let plain = SchemaModel::from_entities(&[&plain_index_metadata()]);
+    let first =
+        SchemaStage::from_schema_model(format!("{version}-v1"), "plain index", plain.clone());
+    db.apply_schema_stages(std::slice::from_ref(&first)).await?;
+    replace_with_opaque_index(&db).await?;
+
+    let mut without_index = plain.clone();
+    without_index.tables[0].indexes.clear();
+    let omit = SchemaStage::from_schema_model(format!("{version}-v2"), "omit index", without_index);
+    let reintroduce =
+        SchemaStage::from_schema_model(format!("{version}-v3"), "declare plain index", plain);
+    let stages = [first, omit, reintroduce];
+    for result in [
+        db.plan_schema_stages(&stages).await.map(|_| ()),
+        db.apply_schema_stages(&stages).await,
+    ] {
+        let error = result.expect_err("pending stages must keep checking the live opaque index");
+        assert!(
+            error.to_string().contains("opaque catalog metadata"),
+            "{error}"
+        );
+    }
+    assert_eq!(
+        db.schema().current_version().await?.as_deref(),
+        Some(stages[0].version.as_str())
+    );
+
+    let abi = SchemaAbi::new(stages.to_vec())?;
+    let error = db
+        .schema()
+        .plan_upgrade(&abi, &stages[2].version)
+        .await
+        .expect_err("ABI staging must preserve opaque indexes across pending stages");
+    assert!(
+        error.to_string().contains("opaque catalog metadata"),
+        "{error}"
+    );
+
+    db.apply_schema_stages(&stages[..2]).await?;
+    let error = db
+        .plan_schema_stages(&stages)
+        .await
+        .expect_err("recorded stages must not hide live indexes");
+    assert!(
+        error.to_string().contains("opaque catalog metadata"),
+        "{error}"
+    );
+    assert_eq!(
+        db.schema().current_version().await?.as_deref(),
+        Some(stages[1].version.as_str())
+    );
+    Ok(())
+}
+
+#[cfg(feature = "sqlite")]
+type TestBackend = SqliteBackend;
+#[cfg(feature = "postgres")]
+type TestBackend = PostgresBackend;
+
+async fn replace_with_opaque_index(db: &Database<TestBackend>) -> graphql_orm::Result<()> {
+    graphql_orm::sqlx::query("DROP INDEX uidx_preflight_digest")
+        .execute(db.pool())
+        .await?;
+    graphql_orm::sqlx::query(
+        "CREATE UNIQUE INDEX uidx_preflight_digest ON conditional_index_records (digest)
+         WHERE lower(status) = 'pending'",
+    )
+    .execute(db.pool())
+    .await?;
+    Ok(())
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn sqlite_nonbinary_index_is_opaque_and_survives_table_rebuild() -> graphql_orm::Result<()> {
+    let db = database().await?;
+    graphql_orm::sqlx::raw_sql(
+        "CREATE TABLE conditional_index_records (id TEXT NOT NULL PRIMARY KEY, digest TEXT, status TEXT);
+         CREATE INDEX idx_collation ON conditional_index_records (digest COLLATE NOCASE);
+         CREATE INDEX idx_partial ON conditional_index_records (digest) WHERE lower(status) = 'pending';",
+    )
+    .execute(db.pool())
+    .await?;
+    let live = introspect(&db).await?;
+    let backend = DatabaseBackend::Sqlite;
+    let mut target = live.clone();
+    for index in &mut target.tables[0].indexes {
+        assert!(
+            index.predicate.take().is_some_and(|p| p.column.is_empty()),
+            "{}",
+            index.name
+        );
+    }
+    assert!(try_build_migration_plan(backend, &live, &target).is_err());
+    assert_eq!(
+        build_migration_plan(backend, &live, &target)
+            .statements
+            .len(),
+        1
+    );
+    target.tables[0].indexes.clear();
+    assert!(
+        try_build_migration_plan(backend, &live, &target)?
+            .steps
+            .is_empty()
+    );
+
+    let catalog_sql = "SELECT sql FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'conditional_index_records'
+                       AND sql IS NOT NULL ORDER BY name";
+    let before: Vec<String> = graphql_orm::sqlx::query_scalar(catalog_sql)
+        .fetch_all(db.pool())
+        .await?;
+    target.tables[0]
+        .columns
+        .iter_mut()
+        .find(|column| column.name == "status")
+        .unwrap()
+        .nullable = false;
+    let plan =
+        db.schema()
+            .plan_migration("rebuild-opaque", "retain catalog indexes", &live, &target)?;
+    db.schema()
+        .apply_migration(
+            &plan,
+            ApplyOptions {
+                allow_destructive: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+    let after: Vec<String> = graphql_orm::sqlx::query_scalar(catalog_sql)
+        .fetch_all(db.pool())
+        .await?;
+    assert_eq!(before, after);
+    Ok(())
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+#[ignore = "requires test-owned PostgreSQL container"]
+async fn postgres_unmodeled_index_options_are_opaque() -> graphql_orm::Result<()> {
+    let db = database().await?;
+    graphql_orm::sqlx::raw_sql(
+        r#"CREATE TABLE conditional_index_records (id BIGINT PRIMARY KEY, label TEXT, tags TEXT[]);
+           CREATE INDEX idx_opclass ON conditional_index_records (label text_pattern_ops);
+           CREATE INDEX idx_collation ON conditional_index_records (label COLLATE "C");
+           CREATE INDEX idx_nulls_first ON conditional_index_records (label ASC NULLS FIRST);
+           CREATE INDEX idx_nulls_last ON conditional_index_records (label DESC NULLS LAST);
+           CREATE INDEX idx_hash ON conditional_index_records USING hash (label);
+           CREATE INDEX idx_gin ON conditional_index_records USING gin (tags);
+           CREATE INDEX idx_brin ON conditional_index_records USING brin (label);"#,
+    )
+    .execute(db.pool())
+    .await?;
+    let live = introspect(&db).await?;
+    let backend = DatabaseBackend::Postgres;
+    let mut target = live.clone();
+    assert_eq!(target.tables[0].indexes.len(), 7);
+    for index in &mut target.tables[0].indexes {
+        let marker = index
+            .predicate
+            .take()
+            .expect("unmodeled index must be opaque");
+        assert!(marker.column.is_empty());
+        assert_eq!(marker.values[0], "INDEX DEFINITION");
+        assert!(marker.values[1].contains(index.name));
+    }
+    assert!(try_build_migration_plan(backend, &live, &target).is_err());
+    target.tables[0].indexes.clear();
+    assert!(
+        try_build_migration_plan(backend, &live, &target)?
             .steps
             .is_empty()
     );

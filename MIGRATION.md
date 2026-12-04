@@ -13,11 +13,13 @@ supersedes: []
 ## 0.269.0: Opaque catalog indexes
 
 **Action needed** if a migration depended on automatically dropping or
-replacing a live index with an opaque filter. Schema diffs omit automatic
-drops and replacements for these indexes on retained tables. PostgreSQL and
-SQL Server covering indexes now retain their
-`INCLUDE` columns and filter as opaque catalog metadata, separate from their
-ordered key columns. Validation and the schema manager report an index
+replacing a live index with opaque metadata, or if an existing SQL Server
+covering index shares its name with a plain declared index. Schema diffs omit
+automatic drops and replacements for these indexes on retained tables.
+PostgreSQL and SQL Server preserve covering index columns separately from
+their ordered key columns. PostgreSQL also preserves unmodeled methods,
+operator classes, collations, and NULLS ordering. SQLite preserves index
+collations other than BINARY. Validation and the schema manager report an index
 mismatch when a declared index shares the name and differs from the live
 index. Review previous plans that touch these indexes, and use a
 backend-specific migration if you intend to remove or replace one.
@@ -25,7 +27,8 @@ backend-specific migration if you intend to remove or replace one.
 ## 0.269.0: Quoted PostgreSQL identifiers
 
 **No action.** PostgreSQL metadata such as `"records"` now converts to the
-portable physical name `records` before runtime IDs are synthesized.
+portable physical name `records` before runtime IDs are synthesized, including field references in search
+metadata.
 
 ## 0.264.0: Standalone GraphQL creates
 

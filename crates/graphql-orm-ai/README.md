@@ -10,6 +10,10 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.184.0 verifies the legacy approval index upgrade under ORM catalog
+conflict checks. The plain legacy lookup index remains eligible for live
+admission. [Migration](MIGRATION.md#01840-legacy-approval-lookup-index-planning).
+
 AI 0.181.0 validates `AiDisclosureSchema` integrity at tool registration and
 execution, marks Anthropic `x-api-key` headers sensitive and rejects empty or
 whitespace-only provider credentials, enforces entity-reference freshness

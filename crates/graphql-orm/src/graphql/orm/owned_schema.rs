@@ -16,7 +16,8 @@ pub struct IndexPredicateModel {
     /// holds the catalog expression or definition, if available. For a
     /// covering index the values are `"INCLUDE"` and a JSON object with
     /// `columns` (in catalog order), `has_filter`, and `filter` (null when
-    /// absent or unavailable).
+    /// absent or unavailable). Other unsupported properties use
+    /// `"INDEX DEFINITION"` followed by the catalog's index SQL.
     pub values: Vec<String>,
 }
 
@@ -26,6 +27,14 @@ impl IndexPredicateModel {
         Self {
             column: String::new(),
             values: expression.into_iter().collect(),
+        }
+    }
+
+    #[cfg(any(feature = "sqlite", feature = "postgres"))]
+    pub(super) fn opaque_definition(definition: String) -> Self {
+        Self {
+            column: String::new(),
+            values: vec!["INDEX DEFINITION".to_owned(), definition],
         }
     }
 

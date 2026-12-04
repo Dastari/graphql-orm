@@ -2148,8 +2148,9 @@ pub fn diff_schema_models(current: &SchemaModel, target: &SchemaModel) -> Schema
 /// as a separate constraint.
 ///
 /// This in-memory comparison returns proposed [`MigrationStep`]s. Use
-/// [`build_migration_plan`] with the same backend and models to render SQL.
-/// A diff alone provides no live schema or data checks and executes no SQL.
+/// [`try_build_migration_plan`] with the same backend and models to report
+/// opaque-index conflicts and render SQL. A diff alone performs no live schema
+/// or data checks.
 /// For managed runtime migrations, use
 /// [`SchemaManager::plan_owned_migration`](super::SchemaManager::plan_owned_migration)
 /// followed by the separate, guarded
@@ -2178,26 +2179,64 @@ pub fn diff_schema_models_for_backend(
     target: &SchemaModel,
 ) -> SchemaDiff {
     SchemaDiff {
-        steps: diff_schema_views(backend, &SchemaRef::from(current), &SchemaRef::from(target))
-            .into_iter()
-            .map(|step| step.into_legacy(current, target))
-            .collect(),
+        steps: diff_schema_steps(
+            backend,
+            &SchemaRef::from(current),
+            &SchemaRef::from(target),
+            DefaultEquivalence::Pinned8e1,
+            false,
+        )
+        .expect("a structural diff only lists proposed steps")
+        .into_iter()
+        .map(|step| step.into_legacy(current, target))
+        .collect(),
     }
 }
-pub(super) fn diff_schema_views(
-    backend: DatabaseBackend,
-    current: &SchemaRef<'_>,
-    target: &SchemaRef<'_>,
-) -> Vec<OwnedMigrationStep> {
-    diff_schema_views_with(backend, current, target, DefaultEquivalence::Pinned8e1)
-}
-
+/// Reject a declared index that conflicts with a live index we cannot replace.
 pub(super) fn diff_schema_views_with(
     backend: DatabaseBackend,
     current: &SchemaRef<'_>,
     target: &SchemaRef<'_>,
     equivalence: DefaultEquivalence,
-) -> Vec<OwnedMigrationStep> {
+) -> crate::Result<Vec<OwnedMigrationStep>> {
+    diff_schema_steps(backend, current, target, equivalence, true)
+}
+
+pub(super) fn opaque_index_mismatch_message(table: &str, name: &str) -> String {
+    format!("Index {table}.{name} has opaque catalog metadata and differs from the declaration")
+}
+
+/// Project a successfully planned stage, keeping opaque indexes on retained tables.
+pub(super) fn schema_after_stage(current: &SchemaModel, target: &SchemaModel) -> SchemaModel {
+    let mut projected = target.clone();
+    for table in &mut projected.tables {
+        if let Some(live) = current
+            .tables
+            .iter()
+            .find(|live| live.table_name == table.table_name)
+        {
+            for index in &live.indexes {
+                if index
+                    .predicate
+                    .as_ref()
+                    .is_some_and(|p| p.column.is_empty())
+                    && !table.indexes.iter().any(|target| target.name == index.name)
+                {
+                    table.indexes.push(index.clone());
+                }
+            }
+        }
+    }
+    projected
+}
+
+fn diff_schema_steps(
+    backend: DatabaseBackend,
+    current: &SchemaRef<'_>,
+    target: &SchemaRef<'_>,
+    equivalence: DefaultEquivalence,
+    reject_opaque_conflicts: bool,
+) -> crate::Result<Vec<OwnedMigrationStep>> {
     let current_tables = current
         .tables
         .iter()
@@ -2319,9 +2358,13 @@ pub(super) fn diff_schema_views_with(
 
         for (index_name, index) in &target_indexes {
             if let Some(current_index) = current_indexes.get(index_name) {
-                // Opaque catalog metadata is visible to schema validation,
-                // but this planner cannot safely replace the live index.
-                if !current_index.has_opaque_catalog_metadata() && *current_index != *index {
+                if current_index.has_opaque_catalog_metadata() {
+                    if reject_opaque_conflicts && *current_index != *index {
+                        return Err(sqlx::Error::Protocol(opaque_index_mismatch_message(
+                            table_name, index_name,
+                        )));
+                    }
+                } else if *current_index != *index {
                     steps.push(OwnedMigrationStep::DropIndex {
                         table_name: table_name.clone(),
                         index_name: index_name.clone(),
@@ -2499,16 +2542,16 @@ pub(super) fn diff_schema_views_with(
         // SQLite rebuilds install each table's complete target FK set while
         // enforcement is suspended, and validate it once after the last
         // statement, so FK placement cannot observe an incomplete key.
-        return steps;
+        return Ok(steps);
     }
-    order_foreign_key_phases(
+    Ok(order_foreign_key_phases(
         backend,
         &current_tables,
         &target_tables,
         steps,
         dropped_foreign_keys,
         added_foreign_keys,
-    )
+    ))
 }
 
 /// Normalized referenced/unique key member, for dependency matching only.
@@ -4695,20 +4738,46 @@ pub fn classify_migration_steps(steps: &[MigrationStep]) -> Vec<PlannedMigration
     steps.iter().map(classify_migration_step).collect()
 }
 
-/// Build a migration plan. If any step would recreate an index predicate the
-/// backend cannot render, the plan renders only a statement that fails when executed.
-///
-/// The plan omits index drops and replacements for opaque catalog indexes on
-/// retained tables.
-/// Use schema validation to report a conflicting same-name declaration.
+/// Build a migration plan. An unresolved opaque-index conflict or a step
+/// the backend cannot render produces a statement that fails when executed.
+/// Use [`try_build_migration_plan`] to report an opaque-index conflict in Rust.
 pub fn build_migration_plan(
     backend: DatabaseBackend,
     current: &SchemaModel,
     target: &SchemaModel,
 ) -> MigrationPlan {
-    let plan =
-        build_migration_plan_views(backend, &SchemaRef::from(current), &SchemaRef::from(target));
-    MigrationPlan {
+    try_build_migration_plan(backend, current, target).unwrap_or_else(|_| MigrationPlan {
+        backend,
+        steps: Vec::new(),
+        statements: vec![
+            match backend {
+                DatabaseBackend::Postgres => {
+                    "DO $$ BEGIN RAISE EXCEPTION 'conflicting opaque catalog index'; END; $$"
+                }
+                DatabaseBackend::Mssql => "THROW 50000, 'Conflicting opaque catalog index', 1",
+                DatabaseBackend::Sqlite | DatabaseBackend::Mysql => {
+                    "SELECT /* conflicting opaque catalog index */ FROM"
+                }
+            }
+            .to_owned(),
+        ],
+    })
+}
+
+/// Build a migration plan and report a conflicting opaque catalog index.
+/// The plan preserves opaque indexes on retained tables.
+pub fn try_build_migration_plan(
+    backend: DatabaseBackend,
+    current: &SchemaModel,
+    target: &SchemaModel,
+) -> crate::Result<MigrationPlan> {
+    let plan = build_migration_plan_views_with(
+        backend,
+        &SchemaRef::from(current),
+        &SchemaRef::from(target),
+        DefaultEquivalence::Pinned8e1,
+    )?;
+    Ok(MigrationPlan {
         backend: plan.backend,
         steps: plan
             .steps
@@ -4716,14 +4785,7 @@ pub fn build_migration_plan(
             .map(|step| step.into_legacy(current, target))
             .collect(),
         statements: plan.statements,
-    }
-}
-pub(super) fn build_migration_plan_views(
-    backend: DatabaseBackend,
-    current: &SchemaRef<'_>,
-    target: &SchemaRef<'_>,
-) -> OwnedMigrationPlan {
-    build_migration_plan_views_with(backend, current, target, DefaultEquivalence::Pinned8e1)
+    })
 }
 
 /// Plan with an explicit default comparison profile. Statement rendering is
@@ -4733,19 +4795,19 @@ pub(super) fn build_migration_plan_views_with(
     current: &SchemaRef<'_>,
     target: &SchemaRef<'_>,
     equivalence: DefaultEquivalence,
-) -> OwnedMigrationPlan {
+) -> crate::Result<OwnedMigrationPlan> {
     let empty_extensions = Vec::new();
     let mut target_for_backend = target.clone();
     if backend != DatabaseBackend::Postgres {
         target_for_backend.extensions = &empty_extensions;
     }
-    let steps = diff_schema_views_with(backend, current, &target_for_backend, equivalence);
+    let steps = diff_schema_views_with(backend, current, &target_for_backend, equivalence)?;
     let statements = render_owned_plan_steps(backend, current, &target_for_backend, &steps);
-    OwnedMigrationPlan {
+    Ok(OwnedMigrationPlan {
         backend,
         steps,
         statements,
-    }
+    })
 }
 
 pub(super) fn render_owned_plan_steps(
@@ -5060,6 +5122,7 @@ pub(super) async fn introspect_owned_sqlite_connection_with_internal(
                 .fetch_all(&mut *connection)
                 .await?;
             let mut index_columns = Vec::new();
+            let mut custom_collation = false;
             for index_row in index_info_rows {
                 // index_xinfo also returns the auxiliary rowid column with
                 // key=0. It is not part of the declared index key.
@@ -5079,6 +5142,9 @@ pub(super) async fn introspect_owned_sqlite_connection_with_internal(
                 } else {
                     super::core::IndexDirection::Asc
                 };
+                custom_collation |= !index_row
+                    .try_get::<String, _>("coll")?
+                    .eq_ignore_ascii_case("BINARY");
                 index_columns.push((seqno, name, direction));
             }
             index_columns.sort_by_key(|(seqno, ..)| *seqno);
@@ -5116,7 +5182,7 @@ pub(super) async fn introspect_owned_sqlite_connection_with_internal(
                 continue;
             }
 
-            let predicate = if row.try_get::<i64, _>("partial")? != 0 {
+            let predicate = if custom_collation || row.try_get::<i64, _>("partial")? != 0 {
                 let index_sql: Option<String> = sqlx::query_scalar(
                     "SELECT sql FROM main.sqlite_master WHERE type = 'index' AND name = ?",
                 )
@@ -5130,11 +5196,19 @@ pub(super) async fn introspect_owned_sqlite_connection_with_internal(
                 let parsed = expression.and_then(|expression| {
                     parse_closed_set_index_predicate(DatabaseBackend::Sqlite, expression)
                 });
-                Some(parsed.unwrap_or_else(|| {
-                    IndexPredicateModel::opaque(
-                        expression.or(index_sql.as_deref()).map(str::to_owned),
-                    )
-                }))
+                Some(if custom_collation {
+                    IndexPredicateModel::opaque_definition(index_sql.ok_or_else(|| {
+                        sqlx::Error::Protocol(format!(
+                            "Missing SQLite definition for index {index_name}"
+                        ))
+                    })?)
+                } else {
+                    parsed.unwrap_or_else(|| {
+                        IndexPredicateModel::opaque(
+                            expression.or(index_sql.as_deref()).map(str::to_owned),
+                        )
+                    })
+                })
             } else {
                 None
             };
@@ -5649,7 +5723,9 @@ pub(super) async fn introspect_owned_postgres_connection_including(
             "SELECT i.relname AS indexname,
                     ix.indisunique AS is_unique,
                     pg_catalog.pg_get_expr(ix.indpred, ix.indrelid) AS predicate,
-                    {POSTGRES_INDEX_USES_ONLY_CATALOG_OBJECTS} AS predicate_catalog_only,
+                    {POSTGRES_INDEX_USES_ONLY_CATALOG_OBJECTS} AS catalog_only,
+                    {POSTGRES_INDEX_HAS_UNMODELED_KEY_OPTIONS} AS unmodeled_key_options,
+                    pg_catalog.pg_get_indexdef(ix.indexrelid) AS index_definition,
                     ix.indisprimary AS is_primary,
                     pg_catalog.bool_or(con.oid IS NOT NULL) AS constraint_owned,
                     am.amname AS method,
@@ -5658,7 +5734,7 @@ pub(super) async fn introspect_owned_postgres_connection_including(
                     COALESCE(pg_catalog.array_agg(a.attname ORDER BY cols.ordinality)
                         FILTER (WHERE cols.ordinality OPERATOR(pg_catalog.>) ix.indnkeyatts),
                         ARRAY[]::pg_catalog.name[]) AS included_columns,
-                    pg_catalog.array_agg(((ix.indoption[cols.ordinality OPERATOR(pg_catalog.-) 1] OPERATOR(pg_catalog.&) 1) OPERATOR(pg_catalog.=) 1)
+                    pg_catalog.array_agg(COALESCE(((ix.indoption[cols.ordinality OPERATOR(pg_catalog.-) 1] OPERATOR(pg_catalog.&) 1) OPERATOR(pg_catalog.=) 1), false)
                               ORDER BY cols.ordinality)
                         FILTER (WHERE cols.ordinality OPERATOR(pg_catalog.<=) ix.indnkeyatts) AS descending
              FROM pg_catalog.pg_class t
@@ -5698,26 +5774,6 @@ pub(super) async fn introspect_owned_postgres_connection_including(
                 continue;
             }
             let unique: bool = row.try_get("is_unique")?;
-            let catalog_only: bool = row.try_get("predicate_catalog_only")?;
-            let predicate_expression: Option<String> = row.try_get("predicate")?;
-            let included: Vec<String> = row.try_get("included_columns")?;
-            let predicate = if included.is_empty() {
-                predicate_expression.map(|expression| {
-                    if catalog_only
-                        && let Some(predicate) =
-                            parse_closed_set_index_predicate(DatabaseBackend::Postgres, &expression)
-                    {
-                        return predicate;
-                    }
-                    IndexPredicateModel::opaque(Some(expression))
-                })
-            } else {
-                Some(IndexPredicateModel::covering(
-                    included,
-                    predicate_expression.is_some(),
-                    predicate_expression,
-                ))
-            };
             let method_name: String = row.try_get("method")?;
             let method = match method_name.to_ascii_lowercase().as_str() {
                 "gist" => IndexMethod::Gist,
@@ -5736,6 +5792,34 @@ pub(super) async fn introspect_owned_postgres_connection_including(
                         .iter()
                         .any(|column| column.name == *column_name && column.spatial.is_some())
                 });
+            let catalog_only: bool = row.try_get("catalog_only")?;
+            let unmodeled_key_options: bool = row.try_get("unmodeled_key_options")?;
+            let expression: Option<String> = row.try_get("predicate")?;
+            let included: Vec<String> = row.try_get("included_columns")?;
+            let predicate = if unmodeled_key_options
+                || !matches!(method_name.as_str(), "btree" | "gist")
+                || (!catalog_only && !is_spatial)
+            {
+                Some(IndexPredicateModel::opaque_definition(
+                    row.try_get("index_definition")?,
+                ))
+            } else if !included.is_empty() {
+                Some(IndexPredicateModel::covering(
+                    included,
+                    expression.is_some(),
+                    expression,
+                ))
+            } else {
+                expression.map(|expression| {
+                    if catalog_only
+                        && let Some(predicate) =
+                            parse_closed_set_index_predicate(DatabaseBackend::Postgres, &expression)
+                    {
+                        return predicate;
+                    }
+                    IndexPredicateModel::opaque(Some(expression))
+                })
+            };
             let column_directions = descending
                 .into_iter()
                 .map(|desc| {
@@ -6134,6 +6218,23 @@ pub(super) const POSTGRES_INDEX_USES_ONLY_CATALOG_OBJECTS: &str = "(NOT EXISTS (
       ]::pg_catalog.oid[])
       AND COALESCE(o.oprnamespace, f.pronamespace, ty.typnamespace, co.collnamespace, 0::pg_catalog.oid)
           OPERATOR(pg_catalog.<>) 'pg_catalog'::pg_catalog.regnamespace::pg_catalog.oid
+))";
+
+// Shared with the owned-plan catalog guard. Default ordering is ASC NULLS
+// LAST or DESC NULLS FIRST, and the ordinary model has no collation override.
+#[cfg(feature = "postgres")]
+pub(super) const POSTGRES_INDEX_HAS_UNMODELED_KEY_OPTIONS: &str = "(EXISTS (
+    SELECT 1 FROM pg_catalog.unnest(ix.indclass::pg_catalog.oid[]) cls
+    JOIN pg_catalog.pg_opclass opc ON opc.oid OPERATOR(pg_catalog.=) cls
+    WHERE NOT opc.opcdefault
+) OR EXISTS (
+    SELECT 1 FROM pg_catalog.unnest(ix.indcollation::pg_catalog.oid[]) coll
+    WHERE coll OPERATOR(pg_catalog.<>) ALL (ARRAY[0, 100]::pg_catalog.oid[])
+) OR EXISTS (
+    SELECT 1 FROM pg_catalog.unnest(ix.indoption::pg_catalog.int2[]) opt
+    WHERE ((opt OPERATOR(pg_catalog.&) 1::pg_catalog.int2) OPERATOR(pg_catalog.=) 1::pg_catalog.int2)
+          OPERATOR(pg_catalog.<>)
+          ((opt OPERATOR(pg_catalog.&) 2::pg_catalog.int2) OPERATOR(pg_catalog.=) 2::pg_catalog.int2)
 ))";
 
 /// The relation `path` resolves to under the session's `search_path`, as the

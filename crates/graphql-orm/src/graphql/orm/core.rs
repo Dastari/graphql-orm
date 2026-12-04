@@ -5686,6 +5686,8 @@ pub struct IndexPredicateDef {
     /// expression or definition, if available. For a covering index the
     /// values are `"INCLUDE"` and a JSON object with `columns` (in catalog
     /// order), `has_filter`, and `filter` (null when absent or unavailable).
+    /// Other unsupported index properties use `"INDEX DEFINITION"` followed
+    /// by the catalog's index SQL.
     pub values: &'static [&'static str],
 }
 
@@ -6559,20 +6561,17 @@ impl SchemaAbi {
     }
 }
 
-/// One pending [`SchemaStage`] planned against the schema before it: the
-/// previous stage's target, or, for the first pending stage, the target of
-/// the last stage recorded as applied (the live schema when none is).
+/// One pending [`SchemaStage`] planned against the live schema or the
+/// projected result of the preceding pending stage.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlannedSchemaStage {
     pub version: String,
     pub description: String,
     pub target_schema_hash: String,
     pub plan: MigrationPlan,
-    /// The schema this stage is planned against. For the first pending stage
-    /// it is the target of the last stage recorded as applied or, when no
-    /// stage is recorded yet, the introspected live schema restricted to
-    /// stage-declared tables. For each later stage it is the previous stage's
-    /// target.
+    /// The live schema restricted to stage-declared tables for the first pending
+    /// stage. Later stages use the projected schema, including opaque indexes
+    /// preserved by earlier stages.
     pub source_schema: SchemaModel,
 }
 

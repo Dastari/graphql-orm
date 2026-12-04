@@ -10,6 +10,13 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.184.0
+
+- Verify legacy approval lookup upgrades with the ORM's opaque-index refusal.
+  The plain legacy lookup index still upgrades through live admission. A
+  same-name filtered or covering index is refused during migration planning.
+  [Migration](MIGRATION.md#01840-legacy-approval-lookup-index-planning)
+
 ## Unreleased - 0.181.0
 
 - **Hardening:** validate `AiDisclosureSchema` shape invariants and canonical

@@ -905,7 +905,7 @@ async fn unique_index_preflight_obeys_restore_gate() -> Result<(), Box<dyn std::
 async fn opaque_partial_index_differs_from_plain_index() -> Result<(), Box<dyn std::error::Error>> {
     use graphql_orm::graphql::orm::{
         IndexDef, IndexDirection, MigrationStep, build_migration_plan, introspect_mssql_schema,
-        try_render_migration_step,
+        try_build_migration_plan, try_render_migration_step,
     };
 
     let mut server = OwnedSqlServer::start().await?;
@@ -962,6 +962,20 @@ async fn opaque_partial_index_differs_from_plain_index() -> Result<(), Box<dyn s
     assert!(filter.column.is_empty());
     assert!(filter.values[0].contains("1"));
     assert_ne!(live.stable_hash(), target.stable_hash());
+    let error = try_build_migration_plan(DatabaseBackend::Mssql, &live, &target)
+        .expect_err("declaring plain indexes over live opaque indexes must fail");
+    assert!(
+        error
+            .to_string()
+            .contains("idx_covering has opaque catalog metadata")
+    );
+    assert!(
+        db.schema()
+            .validate(&live, &target)?
+            .diagnostics
+            .iter()
+            .any(|d| d.kind == SchemaDiagnosticKind::IndexMismatch)
+    );
     assert!(
         build_migration_plan(DatabaseBackend::Mssql, &live, &target)
             .steps

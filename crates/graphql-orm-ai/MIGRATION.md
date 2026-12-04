@@ -10,6 +10,17 @@ supersedes: []
 
 # Migration Guide
 
+## 0.184.0: Legacy approval lookup index planning
+
+**No action** for databases with the plain legacy approval lookup index. Use
+the existing live admission and apply flow to replace it with the unique
+index. No data migration is needed for this release.
+
+**Action needed** if a host has a covering index or an opaque filtered index
+with the legacy lookup index name. ORM planning now reports the conflict
+before live admission. Review and reconcile the host index explicitly before
+continuing the schema upgrade.
+
 ## 0.180.0 to 0.181.0 disclosure, provider, and harness hardening
 
 **Action needed** if a host supplies altered `AiDisclosureSchema` instances,
