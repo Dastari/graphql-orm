@@ -192,6 +192,7 @@ async fn root_search_filters_bind_to_entity_columns() -> Result<(), Box<dyn std:
 #[cfg(feature = "mssql")]
 mod mssql_collation_search {
     use super::owned_mssql;
+    use graphql_orm::futures::future::BoxFuture;
     use graphql_orm::prelude::*;
     use std::any::Any;
 
@@ -321,7 +322,8 @@ mod mssql_collation_search {
         .await?;
         let mut db = Database::builder(pool)
             .schema_policy(SchemaPolicy::ExternalWritable)
-            .build();
+            .build()
+            .with_authorized_scan_config(AuthorizedScanConfig::new([17; 32], 10, 50));
         db.set_field_policy(DenyLabelId(10));
 
         let schema = schema_builder(db.clone()).finish();
