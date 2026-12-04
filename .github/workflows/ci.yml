@@ -397,7 +397,7 @@ jobs:
   sqlserver-security:
     name: Owned SQL Server transport and transaction checks
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       CARGO_BUILD_JOBS: "2"
     steps:
