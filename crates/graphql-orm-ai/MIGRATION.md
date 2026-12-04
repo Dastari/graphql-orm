@@ -22,13 +22,22 @@ terminal codes. No AI schema-module or database migration is needed.
   `Restricted`, and the runtime clamps the session ceiling to
   `AiDeploymentEgressBoundary::maximum_classification` during broker describe,
   `describe_type`, and wait registration.
-- Registering a brokered wait with a predicate field hidden above the effective
-  ceiling now returns the same `AiError::InvalidInput` schema-mismatch error as
-  an unknown predicate field, before any subscription source opens.
+- Registering a brokered wait validates Changed predicate fields against the
+  exact ceiling-projected predicate set before JSON Schema validation, so
+  hidden and unknown predicate fields follow the same validation path and
+  return the same `AiError::InvalidInput` schema-mismatch error before any
+  subscription source opens.
 - When destination egress policy denies a durable wait outcome (timeout,
-  matched event, or event limit), the wait worker records the egress audit
-  decision and closes the waiter, tool call, run step, and run in state
-  `Failed` with terminal code `subscription_egress_denied`.
+  matched event, or event limit) at queueing or at adoption after recording the
+  egress audit decision, the waiter, adoption (when present), tool call, run
+  step, and run close atomically in state `Failed` with terminal code
+  `subscription_egress_denied`, and both read-only and supervised coordinators
+  return `Failed` rather than `RecoveryRequired`. Audit-sink or pre-decision
+  errors are never mapped to `subscription_egress_denied`.
+- `AiAgentCheckpointAdopter` and `AiAgentSupervisedCheckpointControl` add a
+  defaulted `subscription_adoption_egress_denied_closed` method; custom
+  wrappers that delegate to `AiSubscriptionCheckpointAdopter` or
+  `AiSupervisedSubscriptionCheckpointControl` should forward it.
 
 See also the
 [tool-profiles migration](../graphql-orm-ai-tool-profiles/MIGRATION.md#uniform-changed-predicate-ceiling-refusal-1043).

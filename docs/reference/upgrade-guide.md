@@ -70,10 +70,11 @@ changelog to decide.
 
 - **Action needed** (AI 0.185.0 and tool profiles 0.47.0, #1043). Clamp the
   fixed broker's Changed predicate ceiling to the runtime's deployment egress
-  boundary (and never above `Restricted`), return uniform `InvalidInput`
-  schema-mismatch errors for hidden and unknown predicate fields on wait
-  registration and `check_changed_where_ceiling`, and close egress-denied
-  durable waits with terminal code `subscription_egress_denied`.
+  boundary (and never above `Restricted`), validate hidden and unknown
+  predicate fields through the same pre-compilation path with uniform
+  `InvalidInput` schema-mismatch errors, and close audited egress-denied
+  durable waits at queueing or adoption as `Failed` with terminal code
+  `subscription_egress_denied` (without mapping audit-sink errors).
   [Migration](../../MIGRATION.md#clamp-broker-changed-predicate-ceiling-and-unify-registration-errors-1043)
 
 - **Action needed** — AI 0.184.0 and tool profiles 0.46.0 require the owning

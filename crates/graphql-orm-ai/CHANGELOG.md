@@ -15,14 +15,17 @@ supersedes: []
 - **Breaking (#1043).** Clamp the fixed broker's Changed predicate ceiling to
   the runtime's `AiDeploymentEgressBoundary::maximum_classification` (and never
   above `Restricted`) during broker describe, `describe_type`, and wait
-  registration. When destination egress policy refuses any durable wait outcome
-  (timeout, matched event, or event limit), the wait worker closes the wait,
-  tool call, step, and run as `Failed` with terminal code
-  `subscription_egress_denied` after auditing the decision, instead of leaving
-  the claim held until expiry. Broker wait registration checks the effective
-  predicate ceiling before plan compilation and returns the same
-  `AiError::InvalidInput` schema-mismatch error for hidden and unknown
-  predicate fields.
+  registration. When destination egress policy denies any durable wait outcome
+  (timeout, matched event, or event limit) at queueing or at adoption after
+  auditing the decision, the wait worker or checkpoint adopter atomically closes
+  the wait, adoption (when present), tool call, step, and run as `Failed` with
+  terminal code `subscription_egress_denied` (and both read-only and supervised
+  coordinators report `Failed` instead of entering `RecoveryRequired`), while
+  audit-sink or pre-decision failures never close as
+  `subscription_egress_denied`. Broker wait registration compiles through one
+  shared ceiling-checked path against the exact projected predicate set so
+  hidden and unknown predicate fields follow the same path and return the same
+  `AiError::InvalidInput` schema-mismatch error.
   [Migration](MIGRATION.md#clamp-broker-changed-predicate-ceiling-and-unify-registration-errors-1043)
 
 ## Unreleased - 0.184.0 (breaking release)

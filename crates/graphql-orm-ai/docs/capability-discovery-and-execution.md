@@ -1180,13 +1180,17 @@ destination's egress policy. `Secret` is clamped to `Restricted`, and the
 runtime also clamps the session ceiling to
 `AiDeploymentEgressBoundary::maximum_classification` during broker describe,
 `describe_type`, and wait registration. Describe omits predicates above the
-effective ceiling, and wait registration refuses plans that supply them with
-the same `InvalidInput` schema-mismatch error returned for an unknown predicate
-field, before any source opens. Every outcome, including timeouts and event
-limits, carries at least the highest classification of the predicate and
-selected fields. Result delivery still requires exact egress authorization; if
-destination egress refuses an outcome class at delivery, the wait closes as
-`subscription_egress_denied`.
+effective ceiling, and wait registration checks predicate fields against that
+exact projected predicate set before JSON Schema validation so hidden and
+unknown predicate fields follow the same path and return the same
+`InvalidInput` schema-mismatch error, before any source opens. Every outcome,
+including timeouts and event limits, carries at least the highest
+classification of the predicate and selected fields. Result delivery and
+adoption still require exact audited egress authorization; if destination
+egress denies an outcome class after recording the audit decision, the wait,
+adoption (when present), tool call, step, and run close as `Failed` with
+`subscription_egress_denied`. Audit-sink or pre-decision errors are not mapped
+to `subscription_egress_denied`.
 
 Execute accepts dotted argument paths such as `where.status.eq` or
 `where.status.in.0`, using the casing in the signature.

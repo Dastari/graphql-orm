@@ -25,13 +25,18 @@ schema-module or database migration is needed.
   to `Restricted`. The runtime also clamps the broker predicate ceiling to
   `AiDeploymentEgressBoundary::maximum_classification` during describe,
   `describe_type`, and wait registration.
-- Wait registration checks the effective predicate ceiling before plan
-  compilation and returns the same `AiError::InvalidInput` schema-mismatch
-  error for fields hidden above the ceiling and for unknown predicate fields.
+- Wait registration validates Changed predicate fields against the exact
+  ceiling-projected predicate set before JSON Schema validation (via
+  `AiGraphqlSubscriptionCapability::compile_compact_with_changed_where_ceiling`),
+  so hidden and unknown predicate fields follow the same path and return the
+  same `AiError::InvalidInput` schema-mismatch error.
 - When destination egress policy denies a durable wait outcome (timeout,
-  matched event, or event limit), the wait worker records the egress audit
-  decision and closes the waiter, tool call, step, and run in state `Failed`
-  with terminal code `subscription_egress_denied`.
+  matched event, or event limit) at queueing or at adoption after recording the
+  egress audit decision, the waiter, adoption (when present), tool call, step,
+  and run close atomically in state `Failed` with terminal code
+  `subscription_egress_denied`, and both read-only and supervised coordinators
+  return `Failed` instead of `RecoveryRequired`. Audit-sink or pre-decision
+  errors are never mapped to `subscription_egress_denied`.
 
 See the
 [AI migration](crates/graphql-orm-ai/MIGRATION.md#clamp-broker-changed-predicate-ceiling-and-unify-registration-errors-1043)

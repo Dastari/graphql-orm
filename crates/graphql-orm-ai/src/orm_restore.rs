@@ -791,7 +791,12 @@ impl CollectedRows {
                 !waiter_ids.contains(&adoption.waiter_id)
                     || !matches!(
                         adoption.state.as_str(),
-                        "queued" | "claimed" | "consumed" | "cancelled" | "recovery_required"
+                        "queued"
+                            | "claimed"
+                            | "consumed"
+                            | "cancelled"
+                            | "failed"
+                            | "recovery_required"
                     )
             })
             .count();
