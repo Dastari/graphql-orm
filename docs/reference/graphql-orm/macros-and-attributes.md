@@ -368,7 +368,7 @@ pub struct DeliveryWindow {
   `where`/`orderBy`, or reads a `:now`-dependent derived scalar without a
   `PolicyClock` in scope, the ORM fails closed with
   `AUTHORIZATION_MISCONFIGURED`.
-- Unsigned keyset (`gomk1`) and scan (`goms1`) cursors include the
+- Unsigned keyset (`gomk1`) and scan (`goms2`) cursors include the
   `PolicyClock` timestamp in their order fingerprint and refuse any clock
   change with `CURSOR_INVALID`. When a host injects a fresh `PolicyClock::now()`
   per request, generated `*Keyset` and `*Scan` roots over a clock-dependent

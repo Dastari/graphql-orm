@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.272.0 aligns with
+[ORM 0.272.0](../../MIGRATION.md#02720-bind-authorized-scan-cursors-to-the-caller-and-add-expiry).
+
 Version 0.265.0 adds compile-time parsing, portability validation, and code
 generation for opt-in `#[graphql_orm(derived_scalar(...))]` server-derived
 scalars across SQLite, PostgreSQL, and SQL Server. It aligns with ORM 0.265.0.

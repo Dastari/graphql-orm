@@ -33,7 +33,28 @@ struct VisibilityItem {
     #[graphql_orm(read_policy = "payload.read")]
     payload: String,
 }
-schema_roots! { query_custom_ops: [], entities: [VisibilityItem], }
+#[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[graphql_entity(
+    table = "visibility_items",
+    plural = "SiblingVisibilityItems",
+    keyset = "priority asc nulls last, rank asc, id asc"
+)]
+#[graphql_orm(operation_authorization(categories = ["keyset_list"], all_scopes = ["records.page"]))]
+struct SiblingVisibilityItem {
+    #[primary_key]
+    #[filterable(type = "uuid")]
+    id: graphql_orm::uuid::Uuid,
+    #[filterable(type = "number")]
+    #[sortable]
+    rank: i64,
+    #[filterable(type = "number")]
+    priority: Option<i64>,
+    #[filterable(type = "string")]
+    owner: String,
+    #[graphql_orm(read_policy = "payload.read")]
+    payload: String,
+}
+schema_roots! { query_custom_ops: [], entities: [VisibilityItem, SiblingVisibilityItem], }
 
 #[derive(Clone, Copy)]
 enum Mode {
@@ -59,11 +80,37 @@ impl RowPolicy for Policy {
         &'a self,
         ctx: Option<&'a async_graphql::Context<'_>>,
         _: &'a Database,
-        _: &'static str,
+        entity: &'static str,
         _: Option<&'static str>,
         _: EntityAccessSurface,
     ) -> graphql_orm::futures::future::BoxFuture<'a, async_graphql::Result<ReadVisibility>> {
         Box::pin(async move {
+            if entity == "SiblingVisibilityItem" {
+                let filter = SiblingVisibilityItemWhereInput {
+                    owner: Some(StringFilter {
+                        eq: Some(owner(ctx).to_string()),
+                        ..Default::default()
+                    }),
+                    rank: matches!(self.mode, Mode::Complete).then(|| IntFilter {
+                        gte: Some(self.minimum.load(Ordering::Relaxed) as i32),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                };
+                return Ok(match self.mode {
+                    Mode::Callback => ReadVisibility::CallbackOnly,
+                    Mode::Partial => ReadVisibility::Prefilter(ReadPredicate::from_filter::<
+                        SqliteBackend,
+                        _,
+                    >(&filter)?),
+                    Mode::Complete => ReadVisibility::Complete(ReadPredicate::from_filter::<
+                        SqliteBackend,
+                        _,
+                    >(&filter)?),
+                    Mode::Unrestricted => ReadVisibility::Unrestricted,
+                    Mode::Error => return Err(OrmPublicError::forbidden().into_graphql_error()),
+                });
+            }
             let filter = VisibilityItemWhereInput {
                 owner: Some(StringFilter {
                     eq: Some(owner(ctx).to_string()),
@@ -101,8 +148,13 @@ impl RowPolicy for Policy {
     ) -> graphql_orm::futures::future::BoxFuture<'a, async_graphql::Result<bool>> {
         Box::pin(async move {
             self.evaluations.fetch_add(1, Ordering::Relaxed);
-            let row = row.downcast_ref::<VisibilityItem>().unwrap();
-            // A complete decision deliberately bypasses this callback.
+            if let Some(row) = row.downcast_ref::<VisibilityItem>() {
+                // A complete decision deliberately bypasses this callback.
+                return Ok(!matches!(self.mode, Mode::Unrestricted | Mode::Complete)
+                    && row.owner == owner(ctx)
+                    && row.rank >= self.minimum.load(Ordering::Relaxed));
+            }
+            let row = row.downcast_ref::<SiblingVisibilityItem>().unwrap();
             Ok(!matches!(self.mode, Mode::Unrestricted | Mode::Complete)
                 && row.owner == owner(ctx)
                 && row.rank >= self.minimum.load(Ordering::Relaxed))
@@ -255,7 +307,7 @@ async fn scan_crosses_denied_batches_and_traverses_equal_and_nullable_keys() {
             .as_str()
             .unwrap()
             .to_string();
-        assert!(cursor.starts_with("goms1."));
+        assert!(cursor.starts_with("goms2."));
         let mut ids = std::collections::HashSet::new();
         let mut ranks = Vec::new();
         for _ in 0..30 {
@@ -285,33 +337,365 @@ async fn scan_crosses_denied_batches_and_traverses_equal_and_nullable_keys() {
     }
 }
 
+async fn execute_with_subject(
+    db: &Database,
+    owner_tag: &str,
+    subject: AuthSubject,
+    db_auth: Option<DbAuthContext>,
+    query: String,
+) -> async_graphql::Response {
+    let schema = schema_builder(db.clone()).finish();
+    let mut request = async_graphql::Request::new(query)
+        .data(owner_tag.to_string())
+        .data(subject);
+    if let Some(db_auth) = db_auth {
+        request = request.data(db_auth);
+    }
+    schema.execute(request).await
+}
+fn assert_cursor_invalid_parity(response: &async_graphql::Response, context: &str) {
+    assert_eq!(
+        response.errors.len(),
+        1,
+        "{context}: expected single error, got {:?}",
+        response.errors
+    );
+    let error = &response.errors[0];
+    assert_eq!(error.message, "invalid cursor", "{context}: message");
+    let extensions = error
+        .extensions
+        .as_ref()
+        .expect("cursor invalid error should have extensions");
+    assert_eq!(
+        extensions.get("code"),
+        Some(&async_graphql::Value::from("CURSOR_INVALID")),
+        "{context}: code"
+    );
+    assert!(
+        extensions.get("reason").is_none(),
+        "{context}: scan cursor refusals must not expose a reason oracle: {extensions:?}"
+    );
+    assert_eq!(
+        serde_json::to_value(extensions).unwrap(),
+        serde_json::json!({ "code": "CURSOR_INVALID" }),
+        "{context}: unexpected extensions shape: {extensions:?}"
+    );
+}
 #[tokio::test]
-async fn cursors_reauthorize_changes_and_cross_user_reuse_and_reject_tampering() {
+async fn cursors_reauthorize_changes_and_refuse_cross_caller_and_tampering() {
     for mode in [Mode::Callback, Mode::Complete] {
         let (db, policy, _) = setup(mode, 0, 60).await;
-        let first = data(&db, "a", scan_query(None, 3)).await;
+        let subject_a_t1 = AuthSubject::builder("a")
+            .tenant_id("tenant-1")
+            .scopes(vec!["records.page".into()])
+            .build();
+        let subject_b_t1 = AuthSubject::builder("b")
+            .tenant_id("tenant-1")
+            .scopes(vec!["records.page".into()])
+            .build();
+        let subject_a_t2 = AuthSubject::builder("a")
+            .tenant_id("tenant-2")
+            .scopes(vec!["records.page".into()])
+            .build();
+        let first_resp =
+            execute_with_subject(&db, "a", subject_a_t1.clone(), None, scan_query(None, 3)).await;
+        assert!(first_resp.errors.is_empty(), "{:?}", first_resp.errors);
+        let first = first_resp.data.into_json().unwrap();
         let cursor = first["visibilityItemsScan"]["pageInfo"]["continuation"]
             .as_str()
-            .unwrap();
+            .unwrap()
+            .to_string();
+
+        // Same principal and tenant continues and reauthorizes changed policy bounds.
         policy.minimum.store(30, Ordering::Relaxed);
-        let next = data(&db, "b", scan_query(Some(cursor), 3)).await;
-        for row in next["visibilityItemsScan"]["nodes"].as_array().unwrap() {
-            assert_eq!(row["owner"], "b");
+        let same_resp = execute_with_subject(
+            &db,
+            "a",
+            subject_a_t1.clone(),
+            None,
+            scan_query(Some(&cursor), 3),
+        )
+        .await;
+        assert!(same_resp.errors.is_empty(), "{:?}", same_resp.errors);
+        let same = same_resp.data.into_json().unwrap();
+        for row in same["visibilityItemsScan"]["nodes"].as_array().unwrap() {
+            assert_eq!(row["owner"], "a");
             assert!(row["rank"].as_i64().unwrap() >= 30);
         }
-        assert!(
-            !execute(&db, Some("a"), scan_query(Some(&format!("{cursor}00")), 3))
-                .await
-                .errors
-                .is_empty()
+
+        // Different principal in the same tenant is refused identically to garbage.
+        let wrong_principal =
+            execute_with_subject(&db, "b", subject_b_t1, None, scan_query(Some(&cursor), 3)).await;
+        assert_cursor_invalid_parity(&wrong_principal, "wrong principal");
+
+        // Same principal in a different tenant is refused identically to garbage.
+        let wrong_tenant =
+            execute_with_subject(&db, "a", subject_a_t2, None, scan_query(Some(&cursor), 3)).await;
+        assert_cursor_invalid_parity(&wrong_tenant, "wrong tenant");
+
+        // Same principal and tenant on a different entity with identical keyset order is refused.
+        let wrong_entity_query = format!(
+            "{{ siblingVisibilityItemsScan(page: {{limit: 3, after: {}}}) {{ nodes {{ id }} pageInfo {{ status continuation }} }} }}",
+            serde_json::to_string(&cursor).unwrap()
         );
+        let wrong_entity =
+            execute_with_subject(&db, "a", subject_a_t1.clone(), None, wrong_entity_query).await;
+        assert_cursor_invalid_parity(&wrong_entity, "wrong entity");
+
+        // Same principal and tenant with a different filter is refused.
+        let wrong_filter_query = format!(
+            "{{ visibilityItemsScan(where: {{rank: {{gte: 1}}}}, page: {{limit: 3, after: {}}}) {{ nodes {{ id }} pageInfo {{ status continuation }} }} }}",
+            serde_json::to_string(&cursor).unwrap()
+        );
+        let wrong_filter =
+            execute_with_subject(&db, "a", subject_a_t1.clone(), None, wrong_filter_query).await;
+        assert_cursor_invalid_parity(&wrong_filter, "wrong filter");
+
+        // Tampered and garbage cursors return the exact same error shape.
+        let tampered = execute_with_subject(
+            &db,
+            "a",
+            subject_a_t1.clone(),
+            None,
+            scan_query(Some(&format!("{cursor}00")), 3),
+        )
+        .await;
+        assert_cursor_invalid_parity(&tampered, "tampered");
+
+        let garbage = execute_with_subject(
+            &db,
+            "a",
+            subject_a_t1.clone(),
+            None,
+            scan_query(Some("not-a-cursor"), 3),
+        )
+        .await;
+        assert_cursor_invalid_parity(&garbage, "garbage");
+
+        // Legacy goms1 cursors issued before the upgrade are refused identically.
+        let legacy = execute_with_subject(
+            &db,
+            "a",
+            subject_a_t1.clone(),
+            None,
+            scan_query(Some(&format!("goms1.{}", "00".repeat(48))), 3),
+        )
+        .await;
+        assert_cursor_invalid_parity(&legacy, "legacy goms1 cursor");
+
+        // Unauthenticated request fails auth.
         assert!(
-            !execute(&db, None, scan_query(Some(cursor), 3))
+            !execute(&db, None, scan_query(Some(&cursor), 3))
                 .await
                 .errors
                 .is_empty()
         );
     }
+}
+
+#[tokio::test]
+async fn scan_cursors_enforce_ttl_key_rotation_and_repository_binding_with_error_parity() {
+    use std::time::Duration;
+
+    let (base_db, _, _) = setup(Mode::Complete, 0, 60).await;
+    let subject_a_t1 = AuthSubject::builder("a")
+        .tenant_id("tenant-1")
+        .scopes(vec!["records.page".into()])
+        .build();
+
+    // 1. Short TTL: fresh cursor works, then fails after expiry with exact error parity.
+    let short_ttl_db = base_db.clone().with_authorized_scan_config(
+        AuthorizedScanConfig::new([7; 32], 7, 60)
+            .with_cursor_ttl(Duration::from_millis(60))
+            .unwrap(),
+    );
+    let page1 = execute_with_subject(
+        &short_ttl_db,
+        "a",
+        subject_a_t1.clone(),
+        None,
+        scan_query(None, 3),
+    )
+    .await;
+    assert!(page1.errors.is_empty(), "{:?}", page1.errors);
+    let expiring_cursor =
+        page1.data.into_json().unwrap()["visibilityItemsScan"]["pageInfo"]["continuation"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    assert!(expiring_cursor.starts_with("goms2.default."));
+
+    tokio::time::sleep(Duration::from_millis(90)).await;
+    let expired = execute_with_subject(
+        &short_ttl_db,
+        "a",
+        subject_a_t1.clone(),
+        None,
+        scan_query(Some(&expiring_cursor), 3),
+    )
+    .await;
+    assert_cursor_invalid_parity(&expired, "expired cursor");
+
+    // 2. Key-ID rotation: k1 -> (k2 active, k1 accepted) -> k2 only.
+    let k1_db = base_db.clone().with_authorized_scan_config(
+        AuthorizedScanConfig::with_keys(AuthorizedPageKeys::new("k1", [1; 32]).unwrap(), 7, 60)
+            .unwrap(),
+    );
+    let k1_page =
+        execute_with_subject(&k1_db, "a", subject_a_t1.clone(), None, scan_query(None, 3)).await;
+    assert!(k1_page.errors.is_empty(), "{:?}", k1_page.errors);
+    let k1_cursor =
+        k1_page.data.into_json().unwrap()["visibilityItemsScan"]["pageInfo"]["continuation"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    assert!(k1_cursor.starts_with("goms2.k1."));
+
+    let rotating_db = base_db.clone().with_authorized_scan_config(
+        AuthorizedScanConfig::with_keys(
+            AuthorizedPageKeys::new("k2", [2; 32])
+                .unwrap()
+                .accepting("k1", [1; 32])
+                .unwrap(),
+            7,
+            60,
+        )
+        .unwrap(),
+    );
+    let rotated_page = execute_with_subject(
+        &rotating_db,
+        "a",
+        subject_a_t1.clone(),
+        None,
+        scan_query(Some(&k1_cursor), 3),
+    )
+    .await;
+    assert!(rotated_page.errors.is_empty(), "{:?}", rotated_page.errors);
+    let k2_cursor =
+        rotated_page.data.into_json().unwrap()["visibilityItemsScan"]["pageInfo"]["continuation"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    assert!(k2_cursor.starts_with("goms2.k2."));
+
+    let k2_only_db = base_db.clone().with_authorized_scan_config(
+        AuthorizedScanConfig::with_keys(AuthorizedPageKeys::new("k2", [2; 32]).unwrap(), 7, 60)
+            .unwrap(),
+    );
+    let removed_key = execute_with_subject(
+        &k2_only_db,
+        "a",
+        subject_a_t1.clone(),
+        None,
+        scan_query(Some(&k1_cursor), 3),
+    )
+    .await;
+    assert_cursor_invalid_parity(&removed_key, "removed key after rotation");
+
+    let k2_continues = execute_with_subject(
+        &k2_only_db,
+        "a",
+        subject_a_t1.clone(),
+        None,
+        scan_query(Some(&k2_cursor), 3),
+    )
+    .await;
+    assert!(k2_continues.errors.is_empty(), "{:?}", k2_continues.errors);
+
+    // 3. Repository DbAuthContext principal/tenant binding and cross-surface refusal.
+    let auth_a_t1 = DbAuthContext::from_parts("a", vec![], vec![], Some("tenant-1".into()));
+    let auth_b_t1 = DbAuthContext::from_parts("b", vec![], vec![], Some("tenant-1".into()));
+    let auth_a_t2 = DbAuthContext::from_parts("a", vec![], vec![], Some("tenant-2".into()));
+    let repo_page = EntityQuery::<VisibilityItem>::new()
+        .fetch_authorized_scan(
+            &base_db,
+            None,
+            Some(&auth_a_t1),
+            AuthorizedScanInput {
+                limit: Some(3),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let repo_cursor = repo_page.page_info.continuation.unwrap();
+    assert!(repo_cursor.starts_with("goms2.default."));
+
+    // Same DbAuthContext succeeds.
+    assert!(
+        EntityQuery::<VisibilityItem>::new()
+            .fetch_authorized_scan(
+                &base_db,
+                None,
+                Some(&auth_a_t1),
+                AuthorizedScanInput {
+                    after: Some(repo_cursor.clone()),
+                    limit: Some(3),
+                    ..Default::default()
+                },
+            )
+            .await
+            .is_ok()
+    );
+
+    // Different DbAuthContext principal, tenant, or absent auth all fail identically.
+    for (label, other_auth) in [
+        ("repo wrong principal", Some(&auth_b_t1)),
+        ("repo wrong tenant", Some(&auth_a_t2)),
+        ("repo missing auth", None),
+    ] {
+        let err = EntityQuery::<VisibilityItem>::new()
+            .fetch_authorized_scan(
+                &base_db,
+                None,
+                other_auth,
+                AuthorizedScanInput {
+                    after: Some(repo_cursor.clone()),
+                    limit: Some(3),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.message, "invalid cursor", "{label}");
+        assert_eq!(
+            serde_json::to_value(err.extensions.as_ref().unwrap()).unwrap(),
+            serde_json::json!({ "code": "CURSOR_INVALID" }),
+            "{label}"
+        );
+    }
+
+    // Repository cursor cannot be replayed in GraphQL, even with matching subject/auth.
+    let cross_surface = execute_with_subject(
+        &base_db,
+        "a",
+        subject_a_t1,
+        Some(auth_a_t1.clone()),
+        scan_query(Some(&repo_cursor), 3),
+    )
+    .await;
+    assert_cursor_invalid_parity(&cross_surface, "repository cursor replayed in graphql");
+
+    // GraphQL cursor cannot be replayed in repository path.
+    let gql_cursor = k2_cursor;
+    let err = EntityQuery::<VisibilityItem>::new()
+        .fetch_authorized_scan(
+            &k2_only_db,
+            None,
+            Some(&auth_a_t1),
+            AuthorizedScanInput {
+                after: Some(gql_cursor),
+                limit: Some(3),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.message, "invalid cursor");
+    assert_eq!(
+        serde_json::to_value(err.extensions.as_ref().unwrap()).unwrap(),
+        serde_json::json!({ "code": "CURSOR_INVALID" })
+    );
 }
 
 #[tokio::test]

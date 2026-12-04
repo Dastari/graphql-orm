@@ -10,6 +10,15 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.272.0 binds authorized scan cursors (`goms2`) to the authenticated
+principal, tenant, and query context in AEAD associated data, enforces a
+configurable cursor TTL (1-hour default), and adds key-ID rotation on
+`AuthorizedScanConfig` (`with_keys`, `with_cursor_ttl`,
+`with_max_cursor_bytes`). Outstanding pre-upgrade `goms1` scan cursors are
+invalidated.
+[Migration](../../MIGRATION.md#02720-bind-authorized-scan-cursors-to-the-caller-and-add-expiry) ·
+[Pagination reference](../../docs/reference/graphql-orm/pagination-migration.md#opt-in-bounded-scans)
+
 Version 0.265.0 adds opt-in `#[graphql_orm(derived_scalar(...))]` server-derived
 read scalars with generated `where` filters, `orderBy`, keyset cursor clock
 binding, and `gomp2` clock-pinned authorized pages (`PolicyClock`,

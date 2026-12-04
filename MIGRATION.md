@@ -10,6 +10,44 @@ supersedes: []
 
 # Migration Guide
 
+## 0.272.0: Bind authorized scan cursors to the caller and add expiry
+
+**Action needed.** Upgrade `graphql-orm` and `graphql-orm-macros` together.
+Outstanding `goms1` scan cursors issued before this upgrade are invalidated
+immediately and must be restarted from the first page; clients that pass an
+older `goms1` cursor receive `CURSOR_INVALID`.
+
+`AuthorizedScanConfig` now seals continuations with the `goms2.<key_id>.<sealed>`
+XChaCha20-Poly1305 codec:
+
+- **Caller and query binding in AEAD AAD.** Every scan continuation
+  authenticates the caller's `AuthSubject` (`id`, `user_id`, `tenant_id`,
+  `organization_id`, `actor_id`), `DbAuthContext` (`subject`, `user_id`,
+  `tenant_id`, `organization_id`, `actor_id`), `SystemAccess` name, surface
+  (`graphql` vs `repository`), entity name, keyset order, filter identities, and
+  optional `PolicyClock` in AEAD associated data. A cursor issued to one
+  principal, tenant, surface, entity, or filter is refused for any other.
+- **Cursor expiry.** Continuations expire after `AuthorizedScanConfig::cursor_ttl`
+  (default 1 hour, `AUTHORIZED_SCAN_DEFAULT_CURSOR_TTL`, matching
+  `AuthorizedPageConfig`). Customize the lifetime (1 ms to 30 days) with
+  `AuthorizedScanConfig::with_cursor_ttl` and maximum cursor size (256 B to
+  64 KiB, default 8 KiB) with `AuthorizedScanConfig::with_max_cursor_bytes`.
+- **Key-ID rotation.** Existing `AuthorizedScanConfig::new(key, batch_size, max_scanned_rows)`
+  call sites keep compiling with `AUTHORIZED_SCAN_DEFAULT_KEY_ID` (`"default"`),
+  a 1-hour TTL, and an 8 KiB cursor cap. To rotate keys without invalidating
+  in-flight cursors, construct `AuthorizedScanConfig::with_keys(keys, batch_size, max_scanned_rows)?`
+  with an `AuthorizedPageKeys` ring (adding the new key with `accepting`,
+  promoting it to active while retaining the previous key for at least the
+  cursor TTL, then removing the old key). Hosts migrating from
+  `AuthorizedScanConfig::new` can retain the previous key under
+  `AUTHORIZED_SCAN_DEFAULT_KEY_ID`.
+- **Uniform refusal shape.** Binding mismatches, expired cursors, removed or
+  unknown key identifiers, tampered or truncated tokens, and legacy `goms1`
+  cursors all return the same `CURSOR_INVALID` error (`"invalid cursor"`, no
+  `reason` extension).
+
+See [Opt-in bounded scans](docs/reference/graphql-orm/pagination-migration.md#opt-in-bounded-scans).
+
 ## 0.265.0: Server-derived scalar filters and keyset ordering
 
 **No action.** Upgrade ORM and macros together. Existing entities and cursors

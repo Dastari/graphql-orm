@@ -14,6 +14,23 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.272.0
+
+- **Action needed.** Bind authorized scan cursors to the caller and add expiry.
+  `AuthorizedScanConfig` now seals continuations with the `goms2.<key_id>.<sealed>`
+  XChaCha20-Poly1305 codec, authenticating the caller's principal, tenant,
+  organization, actor, query surface, entity, keyset order, filter, and optional
+  `PolicyClock` in AEAD associated data, enforcing a configurable cursor TTL
+  (default 1 hour, `AUTHORIZED_SCAN_DEFAULT_CURSOR_TTL`), and supporting key-ID
+  rotation through `AuthorizedScanConfig::with_keys` (`AuthorizedPageKeys`),
+  `with_cursor_ttl`, and `with_max_cursor_bytes`. Existing
+  `AuthorizedScanConfig::new` callers continue to compile with the default key
+  identifier (`AUTHORIZED_SCAN_DEFAULT_KEY_ID`) and 1-hour TTL. Pre-upgrade
+  `goms1` scan cursors become invalid, and all cursor refusal paths (binding
+  mismatch, expiry, removed/unknown key, tampering, or malformed input) return
+  the same `CURSOR_INVALID` error without a `reason` extension.
+  [Migration](MIGRATION.md#02720-bind-authorized-scan-cursors-to-the-caller-and-add-expiry)
+
 ## Unreleased - ORM/macros 0.265.0
 
 - **No action** (refs #1026). Add opt-in entity-level

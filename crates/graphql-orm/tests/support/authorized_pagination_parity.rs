@@ -200,6 +200,191 @@ pub async fn verify(mut db: Database<Backend>) {
             assert!(*rows <= 4);
         }
     }
+
+    // Verify scan cursor principal/tenant/filter binding, TTL, key rotation, and error parity
+    // on both PostgreSQL and SQL Server.
+    let assert_cursor_invalid = |error: async_graphql::Error, label: &str| {
+        assert_eq!(error.message, "invalid cursor", "{label}");
+        let extensions = error
+            .extensions
+            .as_ref()
+            .expect("cursor invalid must include extensions");
+        assert_eq!(
+            serde_json::to_value(extensions).unwrap(),
+            serde_json::json!({ "code": "CURSOR_INVALID" }),
+            "{label}"
+        );
+    };
+
+    let auth_a_t1 = DbAuthContext::from_parts("alice", vec![], vec![], Some("tenant-1".into()));
+    let auth_b_t1 = DbAuthContext::from_parts("bob", vec![], vec![], Some("tenant-1".into()));
+    let auth_a_t2 = DbAuthContext::from_parts("alice", vec![], vec![], Some("tenant-2".into()));
+
+    let k1_db = db.clone().with_authorized_scan_config(
+        AuthorizedScanConfig::with_keys(AuthorizedPageKeys::new("k1", [1; 32]).unwrap(), 4, 7)
+            .unwrap(),
+    );
+    let first_auth_page = EntityQuery::<ParityItem, Backend>::new()
+        .fetch_authorized_scan(
+            &k1_db,
+            None,
+            Some(&auth_a_t1),
+            AuthorizedScanInput {
+                limit: Some(3),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let k1_cursor = first_auth_page.page_info.continuation.unwrap();
+    assert!(k1_cursor.starts_with("goms2.k1."));
+
+    // Different principal, different tenant, missing auth, different filter, and tampered cursor
+    // are all refused with identical CURSOR_INVALID error shape and no database query.
+    capture.0.lock().unwrap().clear();
+    for (label, other_auth) in [
+        ("wrong principal", Some(&auth_b_t1)),
+        ("wrong tenant", Some(&auth_a_t2)),
+        ("missing auth", None),
+    ] {
+        let err = EntityQuery::<ParityItem, Backend>::new()
+            .fetch_authorized_scan(
+                &k1_db,
+                None,
+                other_auth,
+                AuthorizedScanInput {
+                    after: Some(k1_cursor.clone()),
+                    limit: Some(3),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_cursor_invalid(err, label);
+    }
+    let filtered_err = EntityQuery::<ParityItem, Backend>::new()
+        .filter_with_entity_matching(&ParityItemWhereInput {
+            ordinal: Some(IntFilter {
+                gte: Some(1),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .fetch_authorized_scan(
+            &k1_db,
+            None,
+            Some(&auth_a_t1),
+            AuthorizedScanInput {
+                after: Some(k1_cursor.clone()),
+                limit: Some(3),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_cursor_invalid(filtered_err, "wrong filter");
+    let tampered_err = EntityQuery::<ParityItem, Backend>::new()
+        .fetch_authorized_scan(
+            &k1_db,
+            None,
+            Some(&auth_a_t1),
+            AuthorizedScanInput {
+                after: Some(format!("{k1_cursor}AA")),
+                limit: Some(3),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_cursor_invalid(tampered_err, "tampered");
+    assert!(
+        capture.0.lock().unwrap().is_empty(),
+        "refused scan cursors must not execute SQL"
+    );
+
+    // Key rotation: k2 active + accepting k1 opens k1_cursor and emits goms2.k2.; removing k1 refuses it.
+    let rotating_db = db.clone().with_authorized_scan_config(
+        AuthorizedScanConfig::with_keys(
+            AuthorizedPageKeys::new("k2", [2; 32])
+                .unwrap()
+                .accepting("k1", [1; 32])
+                .unwrap(),
+            4,
+            7,
+        )
+        .unwrap(),
+    );
+    let rotated = EntityQuery::<ParityItem, Backend>::new()
+        .fetch_authorized_scan(
+            &rotating_db,
+            None,
+            Some(&auth_a_t1),
+            AuthorizedScanInput {
+                after: Some(k1_cursor.clone()),
+                limit: Some(3),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let k2_cursor = rotated.page_info.continuation.unwrap();
+    assert!(k2_cursor.starts_with("goms2.k2."));
+
+    let k2_only_db = db.clone().with_authorized_scan_config(
+        AuthorizedScanConfig::with_keys(AuthorizedPageKeys::new("k2", [2; 32]).unwrap(), 4, 7)
+            .unwrap(),
+    );
+    let removed_key_err = EntityQuery::<ParityItem, Backend>::new()
+        .fetch_authorized_scan(
+            &k2_only_db,
+            None,
+            Some(&auth_a_t1),
+            AuthorizedScanInput {
+                after: Some(k1_cursor),
+                limit: Some(3),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_cursor_invalid(removed_key_err, "removed key");
+
+    // Short TTL expires and returns identical CURSOR_INVALID error.
+    let short_ttl_db = db.clone().with_authorized_scan_config(
+        AuthorizedScanConfig::new([9; 32], 4, 7)
+            .with_cursor_ttl(std::time::Duration::from_millis(60))
+            .unwrap(),
+    );
+    let expiring = EntityQuery::<ParityItem, Backend>::new()
+        .fetch_authorized_scan(
+            &short_ttl_db,
+            None,
+            Some(&auth_a_t1),
+            AuthorizedScanInput {
+                limit: Some(3),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .page_info
+        .continuation
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(90)).await;
+    let expired_err = EntityQuery::<ParityItem, Backend>::new()
+        .fetch_authorized_scan(
+            &short_ttl_db,
+            None,
+            Some(&auth_a_t1),
+            AuthorizedScanInput {
+                after: Some(expiring),
+                limit: Some(3),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_cursor_invalid(expired_err, "expired");
 }
 
 pub fn seed_sql() -> String {
