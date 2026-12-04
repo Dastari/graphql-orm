@@ -10,6 +10,10 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.270.0 allows runtime Create to initialize a managed node version
+without a schema default.
+[Migration](../../MIGRATION.md#02700-runtime-create-without-a-version-default)
+
 Version 0.264.0 runs standalone generated single-row GraphQL creates through a
 shared runtime pipeline for authorization, insert, readback, and commit.
 [Migration](../../MIGRATION.md#02640-standalone-graphql-creates).

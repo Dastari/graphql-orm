@@ -14,6 +14,12 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.270.0
+
+- **No action** (refs #1071). Runtime Create initializes managed node versions
+  to `1` even when the version field has no schema default.
+  [Migration](MIGRATION.md#02700-runtime-create-without-a-version-default)
+
 ## Unreleased - ORM/macros 0.264.0
 
 - **No action** (refs #724). Standalone generated single-row GraphQL creates

@@ -10,6 +10,13 @@ supersedes: []
 
 # Migration Guide
 
+## 0.270.0: Runtime Create without a version default
+
+**No action.** Upgrade ORM and macros together. Runtime Create initializes
+`node_identity.version_field` to `1` even without a schema default. The ORM
+continues to reject client-supplied versions. Existing schema defaults may
+stay in place.
+
 ## 0.264.0: Standalone GraphQL creates
 
 **No action.** Upgrade ORM and macros together. Standalone generated create

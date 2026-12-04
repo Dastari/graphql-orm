@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.270.0 aligns with
+[ORM 0.270.0](../../MIGRATION.md#02700-runtime-create-without-a-version-default).
+
 Version 0.264.0 delegates standalone generated single-row GraphQL creates
 to the ORM runtime. [Migration](../../MIGRATION.md#02640-standalone-graphql-creates).
 
