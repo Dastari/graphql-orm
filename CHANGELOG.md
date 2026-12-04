@@ -109,7 +109,6 @@ for historical context.
   names are now refused as documented, and `nested_create` is refused directly
   (already refused in practice via public create-field checks).
   [Migration](MIGRATION.md#02680-asymmetric-internal-relation-keys)
->>>>>>> origin/main
 
 ## Unreleased - ORM/macros 0.265.0
 

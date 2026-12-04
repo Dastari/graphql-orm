@@ -173,7 +173,6 @@ value character by character through traversal (`side = "both"` / `"source"`),
 and a client-writable readable source key gives creators a chosen-value
 equality test against the target's unreadable column (`side = "target"`). See
 [asymmetric internal relation keys](docs/reference/graphql-orm/entities-and-relations.md#asymmetric-internal-relation-keys).
->>>>>>> origin/main
 
 ## 0.265.0: Server-derived scalar filters and keyset ordering
 

@@ -172,7 +172,12 @@ equality (`eq`, `ne`, `in`, `not_in`), relation correlation, and pattern
 predicates (`contains`, `starts_with`, `ends_with`) collate both sides
 explicitly as `Latin1_General_100_BIN2` with Unicode byte length to distinguish
 case and space-padding ties regardless of the database's default collation
-(including `_SC` and `_UTF8` collations). String range comparisons (`lt`,
+(including `_SC` and `_UTF8` collations). Relation correlation also compares
+the source and target key columns directly so SQL Server can seek the target
+index; if those two columns use different collations, SQL Server cannot compare
+them and the read fails closed with `RuntimeKeyReadErrorCode::BackendFailure`,
+so keep correlated key columns on one collation (an enforced foreign key
+already requires this). String range comparisons (`lt`,
 `lte`, `gt`, `gte`, `between`, including inside negations and relation
 predicates) are refused on SQL Server with
 `RuntimeKeyReadErrorCode::InvalidPredicate` before I/O because SQL Server
