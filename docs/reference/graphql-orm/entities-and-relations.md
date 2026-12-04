@@ -826,9 +826,10 @@ Each `server_only_key` names one `from`/`to` pair of the relation, in the same
 position. Every other pair keeps the ordinary readability checks, and at least
 one pair must stay public. The macro also requires:
 
-- **No emitted foreign key on to-one joins.** Set `emit_fk = false`
-  explicitly. A foreign-key check involving the server-only key can reveal
-  whether a target row exists through the result of a write.
+- **No emitted foreign key.** Set `emit_fk = false` explicitly on to-one joins,
+  and do not set `emit_fk = true` on `multiple` joins. A foreign-key check
+  involving the server-only key can reveal whether a target row exists through
+  the result of a write.
 - **An exact key.** Every member of such a relation is an integer, string or
   UUID. Floating-point and boolean members are refused. Equality is the
   database's own comparison of the complete tuple. SQLite applies column

@@ -2029,6 +2029,16 @@ pub(crate) fn relation_server_only_key_mask(
             "a server_only_key relation needs at least one public, GraphQL-readable key pair; server-only keys only narrow a complete-tuple join",
         );
     }
+    if !metadata.relation_multiple && metadata.relation_emit_foreign_key != Some(false) {
+        return refuse(
+            "to-one relations with server_only_key require `emit_fk = false`: a foreign key over a server-only key can reveal whether a target row exists",
+        );
+    }
+    if metadata.relation_multiple && metadata.relation_emit_foreign_key == Some(true) {
+        return refuse(
+            "relations with server_only_key cannot set `emit_fk = true`: a foreign key over a server-only key can reveal whether a target row exists",
+        );
+    }
     if metadata.relation_filter {
         return refuse(
             "server_only_key relations cannot declare `filter`: related-row filters would evaluate the server-only join from the parent's WhereInput",
@@ -5796,10 +5806,12 @@ fn generate_entity_tokens(
                     scalar_output_is_readable(field, &field_meta, true, &input.attrs);
                 let has_source_condition = field_meta.relation_source_condition.is_some();
                 let has_target_condition = field_meta.relation_target_condition.is_some();
+                let has_server_only_keys = server_only_keys.iter().any(|server_only| *server_only);
                 relation_metadata_defs.push(quote! {
                     ::graphql_orm::graphql::orm::RelationMetadata {
                         has_source_condition: #has_source_condition,
                         has_target_condition: #has_target_condition,
+                        has_server_only_keys: #has_server_only_keys,
                         is_readable: #delegated_readable || (#generated_readable && _generated_output.contains(&#graphql_name)),
                         field_name: #graphql_name,
                         target_type: #target_type,
@@ -11465,6 +11477,98 @@ mod declared_column_tests {
                 error.to_string().contains("one physical column"),
                 "{column}: {error}"
             );
+        }
+    }
+
+    #[test]
+    fn server_only_key_relations_refuse_foreign_key_emission() {
+        for backend in crate::backend::enabled_backends() {
+            let backend_name = backend.name();
+            for (extra_opts, field_ty, expected) in [
+                (
+                    "",
+                    "Option<Target>",
+                    "to-one relations with server_only_key require `emit_fk = false`",
+                ),
+                (
+                    ", emit_fk = true",
+                    "Option<Target>",
+                    "to-one relations with server_only_key require `emit_fk = false`",
+                ),
+                (
+                    ", multiple, emit_fk = true",
+                    "Vec<Target>",
+                    "relations with server_only_key cannot set `emit_fk = true`",
+                ),
+            ] {
+                let input: syn::DeriveInput = syn::parse_str(&format!(
+                    r#"
+                    #[graphql_entity(backend = "{backend_name}", table = "sources", plural = "Sources")]
+                    struct Source {{
+                        #[primary_key]
+                        id: i32,
+                        target_id: i32,
+                        #[graphql_orm(private)]
+                        partition: i32,
+                        #[relation(
+                            target = "Target",
+                            from = ["target_id", "partition"],
+                            to = ["id", "partition"],
+                            server_only_key(from = "partition", to = "partition")
+                            {extra_opts}
+                        )]
+                        target: {field_ty},
+                    }}
+                    "#
+                ))
+                .unwrap();
+                let error = generate_graphql_entity(&input)
+                    .expect_err("server_only_key with foreign-key emission must be refused");
+                assert!(
+                    error.to_string().contains(expected),
+                    "{backend_name} ({extra_opts}): {error}"
+                );
+            }
+
+            for (extra_opts, field_ty) in [
+                (", emit_fk = false", "Option<Target>"),
+                (", multiple", "Vec<Target>"),
+                (", multiple, emit_fk = false", "Vec<Target>"),
+            ] {
+                let input: syn::DeriveInput = syn::parse_str(&format!(
+                    r#"
+                    #[graphql_entity(backend = "{backend_name}", table = "sources", plural = "Sources")]
+                    struct Source {{
+                        #[primary_key]
+                        id: i32,
+                        target_id: i32,
+                        #[graphql_orm(private)]
+                        partition: i32,
+                        #[relation(
+                            target = "Target",
+                            from = ["target_id", "partition"],
+                            to = ["id", "partition"],
+                            server_only_key(from = "partition", to = "partition")
+                            {extra_opts}
+                        )]
+                        target: {field_ty},
+                    }}
+                    "#
+                ))
+                .unwrap();
+                let tokens = generate_graphql_entity(&input)
+                    .expect("server_only_key without foreign-key emission should expand")
+                    .to_string();
+                let relation = tokens.split("RelationMetadata {").nth(1).unwrap();
+                assert!(
+                    relation.contains("has_server_only_keys : true"),
+                    "{backend_name} ({extra_opts}): {relation}"
+                );
+                assert!(
+                    relation.contains("emit_foreign_key : false"),
+                    "{backend_name} ({extra_opts}): {relation}"
+                );
+            }
         }
     }
 }

@@ -1468,5 +1468,9 @@ fn runtime_relation_key_pairs_refuse_unknown_server_only_option() {
     let mut definition = serde_json::to_value(relation).unwrap();
     definition["key_pairs"][0]["server_only_key"] = serde_json::Value::Bool(true);
     let error = serde_json::from_value::<RuntimeRelation>(definition).unwrap_err();
-    assert!(error.to_string().contains("unknown field `server_only_key`"));
+    assert!(
+        error
+            .to_string()
+            .contains("unknown field `server_only_key`")
+    );
 }

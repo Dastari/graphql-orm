@@ -18,6 +18,7 @@ fn server_only_relation_keys_are_narrow_and_explicit() {
     cases.compile_fail("tests/ui/server_only_keys/json_source.rs");
     cases.compile_fail("tests/ui/server_only_keys/long_identifier.rs");
     cases.compile_fail("tests/ui/server_only_keys/missing_to.rs");
+    cases.compile_fail("tests/ui/server_only_keys/multiple_explicit_emit_fk.rs");
     cases.compile_fail("tests/ui/server_only_keys/non_ascii_identifier.rs");
     cases.compile_fail("tests/ui/server_only_keys/order_aggregate.rs");
     cases.compile_fail("tests/ui/server_only_keys/propagate_change.rs");

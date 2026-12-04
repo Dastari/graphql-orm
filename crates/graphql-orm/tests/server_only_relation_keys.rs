@@ -1510,29 +1510,60 @@ async fn private_key_has_no_public_surface(base: &Database<Backend>) -> TestResu
 fn static_runtime_conversion_refuses_server_only_foreign_key() {
     use graphql_orm::graphql::orm::{RuntimeSchema, RuntimeSchemaDiagnosticCode};
 
-    let mut source = KeyedSource::metadata().clone();
-    let relation = &mut source.relations[0];
+    let source = KeyedSource::metadata();
+    let relation = &source.relations[0];
     assert!(relation.has_server_only_keys);
     assert!(!relation.emit_foreign_key);
     assert!(KeyedSource::relation_metadata()[0].has_server_only_keys);
+    assert!(KeyedTarget::metadata().relations[0].has_server_only_keys);
+    assert!(!KeyedTarget::metadata().relations[0].emit_foreign_key);
 
-    // Simulate metadata supplied directly by a host instead of the derive.
-    relation.emit_foreign_key = true;
-    let relation_name = relation.field_name;
-    let entities = [&source, KeyedTarget::metadata()];
-    for diagnostics in [
-        RuntimeSchema::from_static_entities(&entities).unwrap_err(),
-        RuntimeSchema::from_static_entities_for_repository(&entities).unwrap_err(),
-    ] {
-        let diagnostic = diagnostics
+    // Without foreign-key emission, neither conversion reports a server-only
+    // foreign-key diagnostic; on managed schemas, trusted repository conversion
+    // succeeds (default conversion still refuses the private key field).
+    let baseline = [source, KeyedTarget::metadata()];
+    let default_err = RuntimeSchema::from_static_entities(&baseline).unwrap_err();
+    assert!(
+        !default_err
             .diagnostics()
             .iter()
-            .find(|diagnostic| {
-                diagnostic.code == RuntimeSchemaDiagnosticCode::ServerOnlyRelationForeignKey
-            })
-            .expect("server-only foreign key diagnostic");
-        assert_eq!(diagnostic.code.as_str(), "server_only_relation_foreign_key");
-        assert_eq!(diagnostic.subject.as_deref(), Some(relation_name));
+            .any(|d| d.code == RuntimeSchemaDiagnosticCode::ServerOnlyRelationForeignKey)
+    );
+    #[cfg(not(feature = "mssql"))]
+    RuntimeSchema::from_static_entities_for_repository(&baseline).expect(
+        "managed server_only_key relation with emit_fk = false should convert for repository",
+    );
+    #[cfg(feature = "mssql")]
+    if let Err(err) = RuntimeSchema::from_static_entities_for_repository(&baseline) {
+        assert!(
+            !err.diagnostics()
+                .iter()
+                .any(|d| d.code == RuntimeSchemaDiagnosticCode::ServerOnlyRelationForeignKey)
+        );
+    }
+
+    // Simulate metadata supplied directly by a host instead of the derive,
+    // covering both to-one and to-many relations with foreign-key emission.
+    for is_multiple in [false, true] {
+        let mut mutated = KeyedSource::metadata().clone();
+        mutated.relations[0].is_multiple = is_multiple;
+        mutated.relations[0].emit_foreign_key = true;
+        let relation_name = mutated.relations[0].field_name;
+        let entities = [&mutated, KeyedTarget::metadata()];
+        for diagnostics in [
+            RuntimeSchema::from_static_entities(&entities).unwrap_err(),
+            RuntimeSchema::from_static_entities_for_repository(&entities).unwrap_err(),
+        ] {
+            let diagnostic = diagnostics
+                .diagnostics()
+                .iter()
+                .find(|diagnostic| {
+                    diagnostic.code == RuntimeSchemaDiagnosticCode::ServerOnlyRelationForeignKey
+                })
+                .expect("server-only foreign key diagnostic");
+            assert_eq!(diagnostic.code.as_str(), "server_only_relation_foreign_key");
+            assert_eq!(diagnostic.subject.as_deref(), Some(relation_name));
+        }
     }
 }
 

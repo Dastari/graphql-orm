@@ -844,6 +844,10 @@ pub enum RuntimeSchemaDiagnosticCode {
     /// with the `ascii` tokenizer, a minimum token length outside
     /// 1 to 16, or belongs to a collection with a composite primary key.
     InvalidSearchConfiguration,
+    /// A static relation combines `server_only_key` with physical foreign-key
+    /// emission. A database foreign-key check over a server-only key can
+    /// disclose target-row existence through writes.
+    ServerOnlyRelationForeignKey,
 }
 
 impl RuntimeSchemaDiagnosticCode {
@@ -885,6 +889,7 @@ impl RuntimeSchemaDiagnosticCode {
             Self::InvalidAutoActor => "invalid_auto_actor",
             Self::InvalidSearchField => "invalid_search_field",
             Self::InvalidSearchConfiguration => "invalid_search_configuration",
+            Self::ServerOnlyRelationForeignKey => "server_only_relation_foreign_key",
         }
     }
 }
@@ -3246,6 +3251,18 @@ impl RuntimeSchema {
 
             let mut relations = Vec::new();
             for relation in entity.relations.iter() {
+                if relation.has_server_only_keys && relation.emit_foreign_key {
+                    diagnostics.push(RuntimeSchemaDiagnostic::scoped(
+                        RuntimeSchemaDiagnosticCode::ServerOnlyRelationForeignKey,
+                        format!(
+                            "relation `{}` combines server_only_key with emit_foreign_key; set emit_fk = false because a foreign key over a server-only key can reveal whether a target row exists",
+                            relation.field_name
+                        ),
+                        &cid,
+                        Some(relation.field_name),
+                    ));
+                    continue;
+                }
                 // This check also applies to trusted repository conversion: a repository-only
                 // marker prevents GraphQL disclosure, but cannot restore lost query semantics.
                 if relation.has_source_condition || relation.has_target_condition {

@@ -1,0 +1,5 @@
+error: relations with server_only_key cannot set `emit_fk = true`: a foreign key over a server-only key can reveal whether a target row exists
+  --> tests/ui/server_only_keys/multiple_explicit_emit_fk.rs:27:9
+   |
+27 |         server_only_key(from = "partition", to = "partition"),
+   |         ^^^^^^^^^^^^^^^

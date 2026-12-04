@@ -1,4 +1,4 @@
-error: to-one relations with server_only_key require `emit_fk = false`
+error: to-one relations with server_only_key require `emit_fk = false`: a foreign key over a server-only key can reveal whether a target row exists
   --> tests/ui/server_only_keys/default_emit_fk.rs:27:9
    |
 27 |         server_only_key(from = "partition", to = "partition")

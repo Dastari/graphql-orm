@@ -6064,6 +6064,10 @@ pub struct RelationMetadata {
     /// Whether the static resolver applies an additional target filter.
     /// Presence only: both runtime conversion entry points must refuse this relation.
     pub has_target_condition: bool,
+    /// Whether any key pair of this relation is declared with `server_only_key`.
+    /// Static-to-runtime conversion refuses relations that combine server-only keys
+    /// with physical foreign-key emission.
+    pub has_server_only_keys: bool,
     /// Effective static output eligibility. Host authority cannot reopen hidden relations.
     pub is_readable: bool,
     pub field_name: &'static str,
