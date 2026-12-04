@@ -746,23 +746,23 @@ impl MultipartBlobStore for LocalStorageBackend {
         limit: usize,
     ) -> Result<IncompleteMultipartPage, StorageError> {
         crate::blob::validate_blob_prefix(prefix)?;
-        let after = continuation
-            .map(|token| {
-                serde_json::from_str::<(String, String)>(&token).map_err(|_| {
-                    StorageError::PreconditionFailed {
-                        key: prefix.to_string(),
-                        condition: "invalid multipart listing continuation".to_string(),
-                    }
-                })
-            })
-            .transpose()?;
         let prefix = prefix.to_string();
-        let mut found = self
+        let (mut found, after) = self
             .blocking(move |backend| {
                 backend.check_root_name(&prefix)?;
+                let after = continuation
+                    .map(|token| {
+                        serde_json::from_str::<(String, String)>(&token).map_err(|_| {
+                            StorageError::PreconditionFailed {
+                                key: prefix.to_string(),
+                                condition: "invalid multipart listing continuation".to_string(),
+                            }
+                        })
+                    })
+                    .transpose()?;
                 let mut found = Vec::new();
                 let Some(uploads) = backend.uploads_blocking(&prefix)? else {
-                    return Ok(found);
+                    return Ok((found, after));
                 };
                 let entries = uploads
                     .entries()
@@ -806,7 +806,7 @@ impl MultipartBlobStore for LocalStorageBackend {
                         ));
                     }
                 }
-                Ok(found)
+                Ok((found, after))
             })
             .await?;
         found.sort();
