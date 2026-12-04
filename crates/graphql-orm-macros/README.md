@@ -10,7 +10,7 @@ supersedes: []
 
 # `graphql-orm-macros`
 
-The breaking release (0.265.0) extends SQL Server `mssql_type` to temporal
+The breaking release (0.267.0) extends SQL Server `mssql_type` to temporal
 columns and requires it on ambiguous writable date-annotated String fields.
 [Field migration](../../MIGRATION.md#declare-sql-server-temporal-storage-521).
 

@@ -10,7 +10,7 @@ supersedes: []
 
 # `graphql-orm`
 
-The breaking release (0.265.0) binds generated SQL Server writes to declared
+The breaking release (0.267.0) binds generated SQL Server writes to declared
 physical temporal columns natively by default.
 [Field migration](../../MIGRATION.md#declare-sql-server-temporal-storage-521).
 

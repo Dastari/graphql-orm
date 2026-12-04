@@ -377,9 +377,9 @@ by those columns, or use an explicit backend-specific query for ordering
 that needs SQL expressions.
 
 Regenerate catalogues from the upgraded schema and refresh pinned client
-interpretation fingerprints before deploying. Default sort SQL can change
-when reserved or uppercase identifiers are quoted, spacing is normalized,
-or SQL Server qualifiers are bracketed.
+interpretation fingerprints before deploying. The renderer quotes reserved
+and uppercase identifiers, normalizes sort-clause spacing, and brackets SQL
+Server table qualifiers.
 
 For SQL Server entities without an explicit `default_sort`, the runtime
 schema's default-order field IDs now use `table.id` in place of
