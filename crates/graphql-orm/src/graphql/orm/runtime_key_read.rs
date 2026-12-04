@@ -289,7 +289,7 @@ impl RuntimeKeyReadRequest {
         if dialect == DatabaseBackend::Mssql
             && !std::iter::once(&self.required_row)
                 .chain(self.additional_filter.as_ref())
-                .all(RuntimePredicate::mssql_pattern_supported)
+                .all(RuntimePredicate::mssql_predicate_supported)
         {
             return Err(RuntimeKeyReadError::new(E::InvalidPredicate));
         }
@@ -378,6 +378,11 @@ impl<B: RuntimeMutationBackend> MutationContext<'_, B> {
     /// The lock applies to the requested collection row. For a write decision
     /// that depends on a related row's mutable columns, lock that row separately.
     /// Use `ForShare` or `ForUpdate` to block non-key updates on PostgreSQL.
+    /// On PostgreSQL with RLS enabled, locking modes require the row to satisfy
+    /// the table's `UPDATE` policy `USING` clause as well as `SELECT` policies
+    /// (a caller without update rights receives `None`).
+    /// SQL Server refuses string range predicates (`Lt`, `Lte`, `Gt`, `Gte`,
+    /// `Between`) with [`RuntimeKeyReadErrorCode::InvalidPredicate`].
     /// SQLite requires [`TransactionMode::StateMachine`] for a locking mode so
     /// the immediate transaction has already excluded other writers.
     pub async fn execute_runtime_key_read_locked(
@@ -930,7 +935,221 @@ mod tests {
             .render(DatabaseBackend::Mssql, RuntimeRowLockMode::ForShare, false)
             .unwrap();
         assert_eq!(mssql_pk_vals.len(), 1);
-        assert!(mssql_pk_sql.contains("[id] = @P1 AND (CONVERT(nvarchar(max), [id])"));
+        assert!(mssql_pk_sql.contains("[id] = @P1 AND (CONVERT(nvarchar(max), [id]) COLLATE Latin1_General_100_BIN2 = CONVERT(nvarchar(max), @P1) COLLATE Latin1_General_100_BIN2"));
+
+        // String relation correlation on MSSQL emits sargable equality plus explicit BIN2 on both sides.
+        let (mssql_rel_sql, _) = child_req
+            .render(DatabaseBackend::Mssql, RuntimeRowLockMode::ForShare, true)
+            .unwrap();
+        assert!(
+            mssql_rel_sql.contains(
+                "[graphql_orm_relation_0].[id] = [children].[parent_id] AND (CONVERT(nvarchar(max), [graphql_orm_relation_0].[id]) COLLATE Latin1_General_100_BIN2 = CONVERT(nvarchar(max), [children].[parent_id]) COLLATE Latin1_General_100_BIN2"
+            ),
+            "expected sargable string relation correlation with BIN2 on both sides, got: {mssql_rel_sql}"
+        );
+
+        // String equality/pattern/membership predicates on MSSQL apply BIN2 to both sides.
+        for op in [
+            RuntimeScalarOperator::Eq,
+            RuntimeScalarOperator::Ne,
+            RuntimeScalarOperator::Contains,
+            RuntimeScalarOperator::StartsWith,
+            RuntimeScalarOperator::EndsWith,
+        ] {
+            let cmp = schema
+                .runtime_compare(
+                    &parents,
+                    &parent_scope_f,
+                    op,
+                    RuntimeValue::String("north".into()),
+                    Default::default(),
+                )
+                .unwrap();
+            let req = schema
+                .runtime_key_read_request(&parent_key, &parent_proj, &cmp, None, Default::default())
+                .unwrap();
+            let (sql, _) = req
+                .render(DatabaseBackend::Mssql, RuntimeRowLockMode::ForShare, true)
+                .unwrap();
+            assert!(
+                sql.contains("CONVERT(nvarchar(max), @P2) COLLATE Latin1_General_100_BIN2"),
+                "expected explicit BIN2 on bound value for {op:?}, got: {sql}"
+            );
+        }
+
+        // MSSQL refuses string range comparisons (UTF-16 code-unit order diverges from
+        // Unicode code-point order on supplementary characters), including under NOT,
+        // additional_filter, and inside relation predicates.
+        let string_range_predicates = [
+            schema
+                .runtime_compare(
+                    &parents,
+                    &parent_scope_f,
+                    RuntimeScalarOperator::Lt,
+                    RuntimeValue::String("z".into()),
+                    Default::default(),
+                )
+                .unwrap(),
+            schema
+                .runtime_compare(
+                    &parents,
+                    &parent_scope_f,
+                    RuntimeScalarOperator::Lte,
+                    RuntimeValue::String("z".into()),
+                    Default::default(),
+                )
+                .unwrap(),
+            schema
+                .runtime_compare(
+                    &parents,
+                    &parent_scope_f,
+                    RuntimeScalarOperator::Gt,
+                    RuntimeValue::String("a".into()),
+                    Default::default(),
+                )
+                .unwrap(),
+            schema
+                .runtime_compare(
+                    &parents,
+                    &parent_scope_f,
+                    RuntimeScalarOperator::Gte,
+                    RuntimeValue::String("a".into()),
+                    Default::default(),
+                )
+                .unwrap(),
+            schema
+                .runtime_between(
+                    &parents,
+                    &parent_scope_f,
+                    RuntimeValue::String("a".into()),
+                    RuntimeValue::String("z".into()),
+                    Default::default(),
+                )
+                .unwrap(),
+        ];
+        for range_pred in &string_range_predicates {
+            let direct_req = schema
+                .runtime_key_read_request(
+                    &parent_key,
+                    &parent_proj,
+                    range_pred,
+                    None,
+                    Default::default(),
+                )
+                .unwrap();
+            assert_eq!(
+                direct_req
+                    .render(DatabaseBackend::Mssql, RuntimeRowLockMode::ForShare, true)
+                    .unwrap_err()
+                    .code(),
+                RuntimeKeyReadErrorCode::InvalidPredicate,
+            );
+            assert!(
+                direct_req
+                    .render(
+                        DatabaseBackend::Postgres,
+                        RuntimeRowLockMode::ForShare,
+                        true
+                    )
+                    .is_ok()
+            );
+            assert!(
+                direct_req
+                    .render(DatabaseBackend::Sqlite, RuntimeRowLockMode::ForShare, true)
+                    .is_ok()
+            );
+
+            let additional_req = schema
+                .runtime_key_read_request(
+                    &parent_key,
+                    &parent_proj,
+                    &true_pred,
+                    Some(range_pred),
+                    Default::default(),
+                )
+                .unwrap();
+            assert_eq!(
+                additional_req
+                    .render(DatabaseBackend::Mssql, RuntimeRowLockMode::ForShare, true)
+                    .unwrap_err()
+                    .code(),
+                RuntimeKeyReadErrorCode::InvalidPredicate,
+            );
+
+            let negated = schema
+                .runtime_not(&parents, range_pred.clone(), Default::default())
+                .unwrap();
+            let negated_req = schema
+                .runtime_key_read_request(
+                    &parent_key,
+                    &parent_proj,
+                    &negated,
+                    None,
+                    Default::default(),
+                )
+                .unwrap();
+            assert_eq!(
+                negated_req
+                    .render(DatabaseBackend::Mssql, RuntimeRowLockMode::ForShare, true)
+                    .unwrap_err()
+                    .code(),
+                RuntimeKeyReadErrorCode::InvalidPredicate,
+            );
+
+            let rel_filter_range = schema
+                .runtime_relation_filter(
+                    &children,
+                    &parent_rel,
+                    RuntimeRelationQuantifier::Is,
+                    Some(range_pred.clone()),
+                    None,
+                    Default::default(),
+                )
+                .unwrap();
+            let rel_filter_req = schema
+                .runtime_key_read_request(
+                    &child_key,
+                    &child_proj,
+                    &rel_filter_range,
+                    None,
+                    Default::default(),
+                )
+                .unwrap();
+            assert_eq!(
+                rel_filter_req
+                    .render(DatabaseBackend::Mssql, RuntimeRowLockMode::ForShare, true)
+                    .unwrap_err()
+                    .code(),
+                RuntimeKeyReadErrorCode::InvalidPredicate,
+            );
+
+            let rel_grant_range = schema
+                .runtime_relation_filter(
+                    &children,
+                    &parent_rel,
+                    RuntimeRelationQuantifier::Is,
+                    None,
+                    Some(range_pred.clone()),
+                    Default::default(),
+                )
+                .unwrap();
+            let rel_grant_req = schema
+                .runtime_key_read_request(
+                    &child_key,
+                    &child_proj,
+                    &rel_grant_range,
+                    None,
+                    Default::default(),
+                )
+                .unwrap();
+            assert_eq!(
+                rel_grant_req
+                    .render(DatabaseBackend::Mssql, RuntimeRowLockMode::ForShare, true)
+                    .unwrap_err()
+                    .code(),
+                RuntimeKeyReadErrorCode::InvalidPredicate,
+            );
+        }
 
         // MSSQL pattern guardrails reject U+0000 and >8000 UTF-16 code units.
         for bad in ["a\0b".to_owned(), "x".repeat(8001)] {

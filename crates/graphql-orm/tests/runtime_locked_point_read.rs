@@ -502,15 +502,27 @@ async fn verify_typed_scalars(
     let key = schema
         .runtime_key(&coll, &[(id_f.clone(), RuntimeValue::Integer(10))])
         .unwrap();
-    let required = schema
-        .runtime_compare(
-            &coll,
-            &label_f,
-            RuntimeScalarOperator::Gt,
-            RuntimeValue::String("a".into()),
-            Default::default(),
-        )
-        .unwrap();
+    let required = if cfg!(feature = "mssql") {
+        schema
+            .runtime_compare(
+                &coll,
+                &label_f,
+                RuntimeScalarOperator::Eq,
+                RuntimeValue::String("a\t".into()),
+                Default::default(),
+            )
+            .unwrap()
+    } else {
+        schema
+            .runtime_compare(
+                &coll,
+                &label_f,
+                RuntimeScalarOperator::Gt,
+                RuntimeValue::String("a".into()),
+                Default::default(),
+            )
+            .unwrap()
+    };
     let req = schema
         .runtime_key_read_request(&key, &proj, &required, None, Default::default())
         .unwrap();
@@ -520,7 +532,7 @@ async fn verify_typed_scalars(
         .execute_runtime_key_read_locked(&req, RuntimeRowLockMode::ForShare)
         .await
         .unwrap()
-        .expect("'a\\t' must sort after 'a' on every backend");
+        .expect("typed row must match");
     assert_eq!(rec.value(&flag_f).unwrap(), &RuntimeValue::Boolean(true));
     assert_eq!(
         rec.value(&score_f).unwrap(),
@@ -547,7 +559,26 @@ async fn verify_typed_scalars(
         RuntimeFieldState::Unloaded
     ));
 
-    // Confirm control-character ordering in the opposite direction as well.
+    // Non-string range comparisons remain supported on every backend.
+    let score_range = schema
+        .runtime_between(
+            &coll,
+            &score_f,
+            RuntimeValue::Float(RuntimeFloat::new(3.0).unwrap()),
+            RuntimeValue::Float(RuntimeFloat::new(4.0).unwrap()),
+            Default::default(),
+        )
+        .unwrap();
+    let score_range_req = schema
+        .runtime_key_read_request(&key, &proj, &score_range, None, Default::default())
+        .unwrap();
+    assert!(
+        tx.execute_runtime_key_exists_locked(&score_range_req, RuntimeRowLockMode::ForShare)
+            .await
+            .unwrap()
+    );
+
+    // String range ordering on SQLite/PostgreSQL vs explicit refusal on SQL Server.
     let lt_filter = schema
         .runtime_compare(
             &coll,
@@ -560,12 +591,506 @@ async fn verify_typed_scalars(
     let lt_req = schema
         .runtime_key_read_request(&key, &proj, &lt_filter, None, Default::default())
         .unwrap();
+    #[cfg(not(feature = "mssql"))]
     assert!(
         !tx.execute_runtime_key_exists_locked(&lt_req, RuntimeRowLockMode::ForShare)
             .await
             .unwrap()
     );
+    #[cfg(feature = "mssql")]
+    {
+        for range_pred in [
+            lt_filter,
+            schema
+                .runtime_compare(
+                    &coll,
+                    &label_f,
+                    RuntimeScalarOperator::Lte,
+                    RuntimeValue::String("z".into()),
+                    Default::default(),
+                )
+                .unwrap(),
+            schema
+                .runtime_compare(
+                    &coll,
+                    &label_f,
+                    RuntimeScalarOperator::Gt,
+                    RuntimeValue::String("a".into()),
+                    Default::default(),
+                )
+                .unwrap(),
+            schema
+                .runtime_compare(
+                    &coll,
+                    &label_f,
+                    RuntimeScalarOperator::Gte,
+                    RuntimeValue::String("a".into()),
+                    Default::default(),
+                )
+                .unwrap(),
+            schema
+                .runtime_between(
+                    &coll,
+                    &label_f,
+                    RuntimeValue::String("a".into()),
+                    RuntimeValue::String("z".into()),
+                    Default::default(),
+                )
+                .unwrap(),
+        ] {
+            let range_req = schema
+                .runtime_key_read_request(&key, &proj, &range_pred, None, Default::default())
+                .unwrap();
+            assert_eq!(
+                tx.execute_runtime_key_exists_locked(&range_req, RuntimeRowLockMode::ForShare)
+                    .await
+                    .unwrap_err()
+                    .code(),
+                RuntimeKeyReadErrorCode::InvalidPredicate,
+            );
+            assert_eq!(
+                tx.execute_runtime_key_read_locked(&range_req, RuntimeRowLockMode::ForShare)
+                    .await
+                    .unwrap_err()
+                    .code(),
+                RuntimeKeyReadErrorCode::InvalidPredicate,
+            );
+        }
+        let _ = lt_req;
+    }
     tx.rollback().await.unwrap();
+}
+
+#[cfg(feature = "mssql")]
+#[tokio::test]
+#[ignore = "requires an owned database"]
+async fn mssql_sc_collation_and_string_relation_lock_scope() {
+    let mut owned = owned_mssql::OwnedSqlServer::start().await.unwrap();
+    let db = Database::<Backend>::new(
+        graphql_orm::db::mssql::MssqlPool::connect_ado_external_writable(&owned.connection_string)
+            .await
+            .unwrap(),
+    );
+    let field_id = |name| FieldId::new(name).unwrap();
+    let rel_schema = RuntimeSchema {
+        repository_only: true,
+        format_version: RUNTIME_SCHEMA_FORMAT_VERSION,
+        collections: vec![
+            RuntimeCollection {
+                id: CollectionId::new("sc_rows").unwrap(),
+                api_type_name: "ScRow".into(),
+                api_plural_name: "ScRows".into(),
+                physical_table: "sc_text_rows".into(),
+                primary_key: vec![field_id("sc_id")],
+                fields: vec![
+                    field("sc_id", "id", "id", RuntimeValueKind::Integer, false, true),
+                    field(
+                        "sc_label",
+                        "label",
+                        "label",
+                        RuntimeValueKind::String,
+                        false,
+                        true,
+                    ),
+                ],
+                node_identity: None,
+                live_subscriptions: None,
+                classification: None,
+                description: None,
+                append_only: false,
+                retention_purge: false,
+                relations: vec![],
+                indexes: vec![],
+                composite_unique: vec![],
+                default_order: vec![],
+                label_fields: vec![],
+                search: None,
+            },
+            RuntimeCollection {
+                id: CollectionId::new("rel_parents").unwrap(),
+                api_type_name: "RelParent".into(),
+                api_plural_name: "RelParents".into(),
+                physical_table: "rel_lock_parents".into(),
+                primary_key: vec![field_id("rel_parent_code")],
+                fields: vec![
+                    field(
+                        "rel_parent_code",
+                        "code",
+                        "code",
+                        RuntimeValueKind::String,
+                        false,
+                        false,
+                    ),
+                    field(
+                        "rel_parent_scope",
+                        "scope",
+                        "scope",
+                        RuntimeValueKind::String,
+                        false,
+                        true,
+                    ),
+                ],
+                node_identity: None,
+                live_subscriptions: None,
+                classification: None,
+                description: None,
+                append_only: false,
+                retention_purge: false,
+                relations: vec![],
+                indexes: vec![],
+                composite_unique: vec![],
+                default_order: vec![],
+                label_fields: vec![],
+                search: None,
+            },
+            RuntimeCollection {
+                id: CollectionId::new("rel_children").unwrap(),
+                api_type_name: "RelChild".into(),
+                api_plural_name: "RelChildren".into(),
+                physical_table: "rel_lock_children".into(),
+                primary_key: vec![field_id("rel_child_id")],
+                fields: vec![
+                    field(
+                        "rel_child_id",
+                        "id",
+                        "id",
+                        RuntimeValueKind::Integer,
+                        false,
+                        false,
+                    ),
+                    field(
+                        "rel_child_parent",
+                        "parent_code",
+                        "parent_code",
+                        RuntimeValueKind::String,
+                        false,
+                        false,
+                    ),
+                ],
+                node_identity: None,
+                live_subscriptions: None,
+                classification: None,
+                description: None,
+                append_only: false,
+                retention_purge: false,
+                relations: vec![RuntimeRelation {
+                    id: RelationId::new("parent").unwrap(),
+                    api_name: "parent".into(),
+                    target: CollectionId::new("rel_parents").unwrap(),
+                    key_pairs: vec![RelationKeyPair {
+                        source: field_id("rel_child_parent"),
+                        target: field_id("rel_parent_code"),
+                    }],
+                    cardinality: RelationCardinality::One,
+                    enforce_foreign_key: false,
+                    on_delete: None,
+                    description: None,
+                    classification: None,
+                    export: None,
+                    join: None,
+                }],
+                indexes: vec![],
+                composite_unique: vec![],
+                default_order: vec![],
+                label_fields: vec![],
+                search: None,
+            },
+        ],
+    }
+    .validate()
+    .unwrap();
+
+    // 1. StateMachine relation-correlated read on string keys must seek the parent index
+    // and must NOT block a concurrent update to an unrelated parent row ('p1').
+    let mut rel_setup = MutationContext::begin(&db, TransactionMode::Default)
+        .await
+        .unwrap();
+    rel_setup
+        .execute(
+            "CREATE TABLE [rel_lock_parents] ([code] NVARCHAR(40) NOT NULL PRIMARY KEY, [scope] NVARCHAR(40) NOT NULL)",
+            &[],
+        )
+        .await
+        .unwrap();
+    rel_setup
+        .execute(
+            "CREATE TABLE [rel_lock_children] ([id] BIGINT NOT NULL PRIMARY KEY, [parent_code] NVARCHAR(40) NOT NULL)",
+            &[],
+        )
+        .await
+        .unwrap();
+    rel_setup
+        .execute(
+            "WITH n AS (SELECT TOP (5000) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS i FROM sys.all_objects a CROSS JOIN sys.all_objects b) \
+             INSERT INTO [rel_lock_parents] SELECT CONCAT('p', i), 'north' FROM n",
+            &[],
+        )
+        .await
+        .unwrap();
+    rel_setup
+        .execute(
+            "INSERT INTO [rel_lock_children] VALUES (1, 'p999'), (2, 'P999'), (3, 'p999 ')",
+            &[],
+        )
+        .await
+        .unwrap();
+    rel_setup.commit_and_emit().await.unwrap();
+    owned_mssql::execute_batch(
+        &owned.connection_string,
+        "UPDATE STATISTICS [rel_lock_parents] WITH FULLSCAN",
+    )
+    .await
+    .unwrap();
+
+    let rel_parents = rel_schema
+        .resolve_collection(&CollectionId::new("rel_parents").unwrap())
+        .unwrap();
+    let rel_parent_scope = rel_schema
+        .resolve_field(&rel_parents, &FieldId::new("rel_parent_scope").unwrap())
+        .unwrap();
+    let rel_children = rel_schema
+        .resolve_collection(&CollectionId::new("rel_children").unwrap())
+        .unwrap();
+    let rel_child_id = rel_schema
+        .resolve_field(&rel_children, &FieldId::new("rel_child_id").unwrap())
+        .unwrap();
+    let rel_parent = rel_schema
+        .resolve_relation(&rel_children, &RelationId::new("parent").unwrap())
+        .unwrap();
+    let north = rel_schema
+        .runtime_compare(
+            &rel_parents,
+            &rel_parent_scope,
+            RuntimeScalarOperator::Eq,
+            RuntimeValue::String("north".into()),
+            Default::default(),
+        )
+        .unwrap();
+    let rel_pred = rel_schema
+        .runtime_relation_filter(
+            &rel_children,
+            &rel_parent,
+            RuntimeRelationQuantifier::Is,
+            Some(north),
+            None,
+            Default::default(),
+        )
+        .unwrap();
+    let rel_child_proj = rel_schema
+        .resolve_projection(&rel_children, std::slice::from_ref(&rel_child_id))
+        .unwrap();
+    let child_req = |id: i64| {
+        let key = rel_schema
+            .runtime_key(
+                &rel_children,
+                &[(rel_child_id.clone(), RuntimeValue::Integer(id))],
+            )
+            .unwrap();
+        rel_schema
+            .runtime_key_read_request(&key, &rel_child_proj, &rel_pred, None, Default::default())
+            .unwrap()
+    };
+
+    let mut tx = MutationContext::begin(&db, TransactionMode::StateMachine)
+        .await
+        .unwrap();
+    assert!(
+        tx.execute_runtime_key_exists_locked(&child_req(1), RuntimeRowLockMode::ForShare)
+            .await
+            .unwrap()
+    );
+    // Exact BIN2 correlation rejects case and trailing-space mismatches.
+    assert!(
+        !tx.execute_runtime_key_exists_locked(&child_req(2), RuntimeRowLockMode::ForShare)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !tx.execute_runtime_key_exists_locked(&child_req(3), RuntimeRowLockMode::ForShare)
+            .await
+            .unwrap()
+    );
+    // Concurrent update of unrelated parent 'p1' must not be blocked by range locks.
+    let mut competitor = MutationContext::begin(&db, TransactionMode::Default)
+        .await
+        .unwrap();
+    let unrelated_update = tokio::time::timeout(
+        Duration::from_secs(10),
+        competitor.execute(
+            "SET LOCK_TIMEOUT 200; UPDATE [rel_lock_parents] SET [scope] = 'south' WHERE [code] = 'p1'",
+            &[],
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(
+        unrelated_update.is_ok(),
+        "StateMachine string relation read must not block unrelated parent 'p1': {:?}",
+        unrelated_update.err()
+    );
+    competitor.rollback().await.unwrap();
+    tx.rollback().await.unwrap();
+
+    // 2. Supplementary-character (_SC) database default collation: exact equality,
+    // membership, and pattern operators must stay exact while string ranges are refused.
+    let db_name = owned
+        .connection_string
+        .split(';')
+        .find_map(|part| part.strip_prefix("database="))
+        .expect("owned SQL Server connection string includes database=");
+    let master_conn = owned
+        .connection_string
+        .replace(&format!("database={db_name}"), "database=master");
+    owned_mssql::execute_batch(
+        &master_conn,
+        "CREATE DATABASE [locked_point_read_sc] COLLATE Latin1_General_100_CI_AS_SC",
+    )
+    .await
+    .unwrap();
+    let sc_conn = owned.connection_string.replace(
+        &format!("database={db_name}"),
+        "database=locked_point_read_sc",
+    );
+    let sc_pool = graphql_orm::db::mssql::MssqlPool::connect_ado_external_writable(&sc_conn)
+        .await
+        .unwrap();
+    let _ = sc_pool.install_restore_marker().await;
+    let sc_db = Database::<Backend>::new(sc_pool);
+
+    let mut sc_setup = MutationContext::begin(&sc_db, TransactionMode::Default)
+        .await
+        .unwrap();
+    sc_setup
+        .execute(
+            "CREATE TABLE [sc_text_rows] ([id] BIGINT NOT NULL PRIMARY KEY, [label] NVARCHAR(80) NOT NULL)",
+            &[],
+        )
+        .await
+        .unwrap();
+    for (id, label) in [
+        (1i64, "\u{1F600}"),
+        (2, "\u{1F600}\tz"),
+        (3, "\u{1F600} "),
+        (4, "\u{FFFD}"),
+        (5, "x\u{1F600}y"),
+    ] {
+        sc_setup
+            .execute(
+                "INSERT INTO [sc_text_rows] VALUES (@P1, @P2)",
+                &[SqlValue::Int(id), SqlValue::String(label.into())],
+            )
+            .await
+            .unwrap();
+    }
+    sc_setup.commit_and_emit().await.unwrap();
+
+    let sc_rows = rel_schema
+        .resolve_collection(&CollectionId::new("sc_rows").unwrap())
+        .unwrap();
+    let sc_id = rel_schema
+        .resolve_field(&sc_rows, &FieldId::new("sc_id").unwrap())
+        .unwrap();
+    let sc_label = rel_schema
+        .resolve_field(&sc_rows, &FieldId::new("sc_label").unwrap())
+        .unwrap();
+    let sc_proj = rel_schema
+        .resolve_projection(&sc_rows, std::slice::from_ref(&sc_label))
+        .unwrap();
+    let sc_req = |id: i64, pred: &RuntimePredicate| {
+        let key = rel_schema
+            .runtime_key(&sc_rows, &[(sc_id.clone(), RuntimeValue::Integer(id))])
+            .unwrap();
+        rel_schema
+            .runtime_key_read_request(&key, &sc_proj, pred, None, Default::default())
+            .unwrap()
+    };
+
+    let mut sc_tx = MutationContext::begin(&sc_db, TransactionMode::Default)
+        .await
+        .unwrap();
+    for (id, op, operand, expected) in [
+        (1, RuntimeScalarOperator::Eq, "\u{1F600}", true),
+        (1, RuntimeScalarOperator::Eq, "\u{1F600} ", false),
+        (1, RuntimeScalarOperator::Eq, "\u{FFFD}", false),
+        (3, RuntimeScalarOperator::Eq, "\u{1F600} ", true),
+        (3, RuntimeScalarOperator::Eq, "\u{1F600}", false),
+        (4, RuntimeScalarOperator::Eq, "\u{FFFD}", true),
+        (1, RuntimeScalarOperator::Ne, "\u{1F600} ", true),
+        (5, RuntimeScalarOperator::Contains, "\u{1F600}", true),
+        (5, RuntimeScalarOperator::Contains, "\u{FFFD}", false),
+        (2, RuntimeScalarOperator::StartsWith, "\u{1F600}", true),
+        (2, RuntimeScalarOperator::StartsWith, "\u{1F600} ", false),
+        (1, RuntimeScalarOperator::EndsWith, "\u{1F600}", true),
+        (1, RuntimeScalarOperator::EndsWith, "\u{1F600} ", false),
+        (2, RuntimeScalarOperator::EndsWith, "\tz", true),
+        (2, RuntimeScalarOperator::EndsWith, "\u{1F600}", false),
+    ] {
+        let pred = rel_schema
+            .runtime_compare(
+                &sc_rows,
+                &sc_label,
+                op,
+                RuntimeValue::String(operand.into()),
+                Default::default(),
+            )
+            .unwrap();
+        assert_eq!(
+            sc_tx
+                .execute_runtime_key_exists_locked(&sc_req(id, &pred), RuntimeRowLockMode::ForShare)
+                .await
+                .unwrap(),
+            expected,
+            "unexpected _SC result for id={id} op={op:?} operand={operand:?}"
+        );
+    }
+    let in_pred = rel_schema
+        .runtime_list(
+            &sc_rows,
+            &sc_label,
+            RuntimeListOperator::In,
+            vec![
+                RuntimeValue::String("\u{1F600}".into()),
+                RuntimeValue::String("\u{FFFD}".into()),
+            ],
+            Default::default(),
+        )
+        .unwrap();
+    assert!(
+        sc_tx
+            .execute_runtime_key_exists_locked(&sc_req(1, &in_pred), RuntimeRowLockMode::ForShare)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !sc_tx
+            .execute_runtime_key_exists_locked(&sc_req(3, &in_pred), RuntimeRowLockMode::ForShare)
+            .await
+            .unwrap()
+    );
+    let range_pred = rel_schema
+        .runtime_compare(
+            &sc_rows,
+            &sc_label,
+            RuntimeScalarOperator::Lt,
+            RuntimeValue::String("\u{1F600}\tz".into()),
+            Default::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        sc_tx
+            .execute_runtime_key_exists_locked(
+                &sc_req(1, &range_pred),
+                RuntimeRowLockMode::ForShare
+            )
+            .await
+            .unwrap_err()
+            .code(),
+        RuntimeKeyReadErrorCode::InvalidPredicate,
+    );
+    sc_tx.rollback().await.unwrap();
+    drop(sc_db);
+    drop(db);
+    owned.cleanup().unwrap();
 }
 
 #[cfg(any(feature = "sqlite", feature = "postgres"))]

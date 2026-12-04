@@ -839,6 +839,34 @@ async fn postgres_non_superuser_rls_isolation_cancellation_and_concurrent_change
             .await
             .unwrap();
     assert!(setting.is_none());
+    // Under RLS, locking reads also enforce the UPDATE policy USING clause:
+    // a SELECT-only policy admits RuntimeRowLockMode::None, but fails closed on locking modes.
+    for sql in [
+        "DROP POLICY tenant_rows ON runtime_key_records",
+        "CREATE POLICY tenant_select_only ON runtime_key_records FOR SELECT USING (tenant = current_setting('app.tenant_id', true))",
+    ] {
+        sqlx::query(sql).execute(f.db.pool()).await.unwrap();
+    }
+    let mut tx = MutationContext::begin_with_auth(&db, TransactionMode::StateMachine, Some(&north))
+        .await
+        .unwrap();
+    assert!(
+        tx.execute_runtime_key_exists_locked(&first, RuntimeRowLockMode::None)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !tx.execute_runtime_key_exists_locked(&first, RuntimeRowLockMode::ForShare)
+            .await
+            .unwrap()
+    );
+    assert!(
+        tx.execute_runtime_key_read_locked(&first, RuntimeRowLockMode::ForShare)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    tx.rollback().await.unwrap();
     pool.close().await;
     f.finish().await;
 }

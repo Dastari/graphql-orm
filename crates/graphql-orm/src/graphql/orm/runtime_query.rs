@@ -493,12 +493,29 @@ impl RuntimePredicate {
         valid(&self.expr, schema, collection)
     }
 
-    // SQL Server's CHARINDEX truncates its search operand to 8,000
+    // SQL Server's BIN2 orders `nvarchar` by UTF-16 code unit rather than Unicode
+    // code point (supplementary characters sort differently from Rust, PostgreSQL
+    // `C`, and SQLite `BINARY`), so refuse string range comparisons loudly.
+    // SQL Server's CHARINDEX also truncates its search operand to 8,000
     // characters and cannot search for U+0000 under Windows collations.
     #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
-    pub(super) fn mssql_pattern_supported(&self) -> bool {
+    pub(super) fn mssql_predicate_supported(&self) -> bool {
         fn supported(expr: &PredicateExpr) -> bool {
             match expr {
+                PredicateExpr::Compare {
+                    field,
+                    op:
+                        RuntimeScalarOperator::Lt
+                        | RuntimeScalarOperator::Lte
+                        | RuntimeScalarOperator::Gt
+                        | RuntimeScalarOperator::Gte,
+                    ..
+                }
+                | PredicateExpr::Between { field, .. }
+                    if field.value_kind() == RuntimeValueKind::String =>
+                {
+                    false
+                }
                 PredicateExpr::Compare {
                     op:
                         RuntimeScalarOperator::Contains
@@ -1824,7 +1841,7 @@ pub(super) fn mssql_runtime_text_comparison(
 ) -> String {
     use RuntimeScalarOperator as O;
     let left = format!("CONVERT(nvarchar(max), {column}) COLLATE Latin1_General_100_BIN2");
-    let right = format!("CONVERT(nvarchar(max), {bind})");
+    let right = format!("CONVERT(nvarchar(max), {bind}) COLLATE Latin1_General_100_BIN2");
     let equal = || format!("({left} = {right} AND DATALENGTH({left}) = DATALENGTH({right}))");
     match op {
         O::Eq => equal(),
@@ -2030,10 +2047,13 @@ fn render_scoped(
                     if backend == DatabaseBackend::Mssql
                         && source.value_kind() == RuntimeValueKind::String
                     {
-                        mssql_runtime_text_comparison(
-                            &target_sql,
-                            &source_sql,
-                            RuntimeScalarOperator::Eq,
+                        format!(
+                            "({target_sql} = {source_sql} AND {})",
+                            mssql_runtime_text_comparison(
+                                &target_sql,
+                                &source_sql,
+                                RuntimeScalarOperator::Eq,
+                            )
                         )
                     } else {
                         format!("{target_sql} = {source_sql}")

@@ -155,17 +155,30 @@ grants within the request's predicate budgets.
 SQLite requires `TransactionMode::StateMachine` for the three locking modes.
 Its immediate transaction excludes other writers at the database level. SQL
 Server uses held shared locks for both share modes and can take key-range locks.
-PostgreSQL requires UPDATE privilege on at least one column for a locking
-SELECT, and database policies still apply. Use `ForShare` if a concurrent
-update to a non-key column could invalidate the decision. Locks apply to the
-point-read row until commit or rollback. When a decision depends on several
-rows, issue a locked read for each one. Relation predicates filter eligibility.
-A missing row on PostgreSQL has no row lock. Hosts making decisions based on
-absence need the transaction's state-machine isolation and retry contract.
+PostgreSQL requires `UPDATE` privilege on at least one column for a locking
+`SELECT`, and when row-level security (RLS) is enabled PostgreSQL enforces the
+`USING` clause of the table's `UPDATE` policy in addition to its `SELECT`
+policies. A reader allowed to select a row but denied by the `UPDATE` policy
+receives `None` (or `false` for existence checks), failing closed. Use
+`ForShare` if a concurrent update to a non-key column could invalidate the
+decision. Locks apply to the point-read row until commit or rollback. When a
+decision depends on several rows, issue a locked read for each one. Relation
+predicates filter eligibility. A missing row on PostgreSQL has no row lock.
+Hosts making decisions based on absence need the transaction's state-machine
+isolation and retry contract.
 
 SQL Server support here is scoped to transactional point reads. String
-predicates use BIN2 ordering with Unicode length to distinguish ties caused
-by space padding. Pattern operands accept up to 8,000 UTF-16 code units and
+equality (`eq`, `ne`, `in`, `not_in`), relation correlation, and pattern
+predicates (`contains`, `starts_with`, `ends_with`) collate both sides
+explicitly as `Latin1_General_100_BIN2` with Unicode byte length to distinguish
+case and space-padding ties regardless of the database's default collation
+(including `_SC` and `_UTF8` collations). String range comparisons (`lt`,
+`lte`, `gt`, `gte`, `between`, including inside negations and relation
+predicates) are refused on SQL Server with
+`RuntimeKeyReadErrorCode::InvalidPredicate` before I/O because SQL Server
+`BIN2` orders `nvarchar` by UTF-16 code unit rather than Unicode code point
+(supplementary characters would sort differently from Rust, PostgreSQL `C`, and
+SQLite `BINARY`). Pattern operands accept up to 8,000 UTF-16 code units and
 exclude U+0000. SQL Server applies a ceiling of 2,000 bound parameters or the
 request's lower limit.
 
