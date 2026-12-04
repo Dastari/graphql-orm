@@ -57,6 +57,45 @@ with the legacy lookup index name. ORM planning now reports the conflict
 before live admission. Review and reconcile the host index explicitly before
 continuing the schema upgrade.
 
+## 0.182.0 to 0.183.0 HTTP provider DNS pinning and connect timeout
+
+**No action.** All changes are additive on top of 0.182.0 unless a deployment
+requires a single HTTP connect phase (DNS resolution, TCP connect, and TLS
+handshake) to take longer than 60 seconds.
+
+- **Opt-in DNS resolver and address validation (`AiProviderDnsResolver`):**
+  install a host-owned resolver via `with_dns_resolver(Arc<dyn AiProviderDnsResolver>)`
+  on `OpenAiCompatibleProvider`, `AnthropicProvider`, `OpenAiProvider`,
+  `OpenAiFileDeletionService`, `OpenAiStoredResponseDeletionService`,
+  `XAiProvider`, `ChatCompletionsProvider`, or `OllamaProvider`. When
+  installed, the HTTP connector consults the resolver per new connection and
+  dials only the socket addresses returned by the resolver without a second
+  system DNS lookup, caps `pool_idle_timeout` at 60 seconds
+  (`AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE`), routes `localhost` through
+  the resolver instead of the default loopback override, and validates
+  IP-literal endpoints through the resolver before every request (bounded by
+  the connect timeout, before entity-reference freshness finalization, and
+  mapping resolver errors without forwarding free-form text). Idle pooled
+  connections may still be reused after an address is revoked until they
+  close or expire; withdraw the endpoint in `AiProviderEndpointPolicy` or
+  rebuild the adapter to drop pooled connections immediately. Redirects stay
+  disabled and proxies stay ignored unless `with_environment_proxy` is called;
+  when an environment proxy applies, the resolver checks only the proxy
+  hostname (and is not consulted at all if the proxy address is an IP
+  literal), while the proxy resolves the target host. Without
+  `with_dns_resolver`, default DNS resolution and `localhost` loopback
+  pinning are unchanged.
+- **Static client-level HTTP connect timeout:** shared HTTP provider clients
+  now set `connect_timeout` to
+  `min(timeout, AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE)` (60 seconds ceiling)
+  while preserving connection pooling.
+- **Anthropic credential pre-check parity:** `AnthropicProvider::prepare_dispatch`
+  (introduced in 0.181.0) is covered by live-listener regression tests proving
+  an empty or whitespace credential is refused before any socket connection is
+  opened.
+
+No schema or data migration is needed.
+
 ## 0.181.0 to 0.182.0 AI harness control plane Phase 1
 
 **No action** for existing hosts. This release is strictly additive and does

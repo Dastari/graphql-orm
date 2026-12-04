@@ -99,6 +99,13 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   projections and client relation coordinates while the other side or target
   repository writes keep their existing admitted surface (#1018).
   [Migration](../../MIGRATION.md#02680-asymmetric-internal-relation-keys)
+- **No action** — AI 0.183.0 adds the opt-in `AiProviderDnsResolver` hook
+  (`with_dns_resolver`) across all built-in HTTP provider adapters and OpenAI
+  HTTP deletion services so hosts can validate and pin resolved socket
+  addresses at connect time (#1072), and sets a static client-level
+  `connect_timeout` of `min(timeout, 60s)` on shared HTTP provider clients
+  while keeping connection pooling (Refs #1064).
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01820-to-01830-http-provider-dns-pinning-and-connect-timeout)
 - **Action needed** for keys that depend on Windows filename aliases. Storage 0.24.0 refuses them and skips nonportable entries during local listing and multipart cleanup. [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0230-to-0240-portable-windows-local-keys)
 - **No action** for existing manifests. Backup 0.37.0 adds opt-in read ceilings for authenticated format-3 manifests. Hosts can designate their current key for library-written manifests with measured sizes. [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0360-to-0370-authenticated-object-read-ceilings-and-index-limits)
 - **No action** for deduplication. Backup 0.37.0 bounds dedupe comparison reads by the confirmed source size. [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0360-to-0370-authenticated-object-read-ceilings-and-index-limits)

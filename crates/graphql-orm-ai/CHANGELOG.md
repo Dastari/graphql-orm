@@ -47,6 +47,27 @@ supersedes: []
   same-name filtered or covering index is refused during migration planning.
   [Migration](MIGRATION.md#01840-legacy-approval-lookup-index-planning)
 
+## Unreleased - 0.183.0
+
+- **Added:** `AiProviderDnsResolver` trait and `with_dns_resolver` builder
+  method on `OpenAiCompatibleProvider`, `AnthropicProvider`, `OpenAiProvider`,
+  `OpenAiFileDeletionService`, `OpenAiStoredResponseDeletionService`,
+  `XAiProvider`, `ChatCompletionsProvider`, and `OllamaProvider` so hosts can
+  validate and pin outbound socket addresses per new connection without a
+  second system DNS lookup, with a 60-second `pool_idle_timeout` cap when a
+  resolver is installed and connect-timeout-bounded, non-leaking IP-literal
+  validation before entity-reference freshness finalization (#1072). Default
+  DNS resolution and `localhost` loopback pinning are unchanged unless a
+  resolver is installed.
+- **Hardening:** set a static client-level `connect_timeout` of
+  `min(timeout, AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE)` (60 seconds ceiling)
+  on shared HTTP provider clients to bound DNS resolution, TCP connect, and TLS
+  handshake without disabling connection pooling (Refs #1064).
+- **Verified:** add live-listener regression coverage proving empty or
+  whitespace Anthropic credentials are refused in `prepare_dispatch` and
+  `dispatch` before any socket connection is opened (Refs #1064).
+  [Migration](MIGRATION.md#01820-to-01830-http-provider-dns-pinning-and-connect-timeout)
+
 ## Unreleased - 0.182.0
 
 - **Added:** Phase 1 of the provider-neutral AI harness control plane

@@ -24,6 +24,14 @@ AI 0.184.0 verifies the legacy approval index upgrade under ORM catalog
 conflict checks. The plain legacy lookup index remains eligible for live
 admission. [Migration](MIGRATION.md#01840-legacy-approval-lookup-index-planning).
 
+AI 0.183.0 adds the opt-in `AiProviderDnsResolver` hook (`with_dns_resolver`)
+across all built-in HTTP provider adapters and OpenAI HTTP deletion services so
+hosts can validate and pin resolved socket addresses at connect time, adds a
+static client-level `connect_timeout` (`min(timeout, 60s)`) to shared HTTP
+provider clients while keeping connection pooling, and verifies Anthropic
+credential pre-checks without opening a socket.
+See the [migration guide](MIGRATION.md#01820-to-01830-http-provider-dns-pinning-and-connect-timeout).
+
 AI 0.182.0 adds Phase 1 of the provider-neutral AI harness control plane
 (ADR-0016, #1054): validated `AiHarnessDriverKind`/`AiHarnessInstanceId`
 identities and `AiHarnessUsageAccess` consent state, opt-in host traits for
