@@ -1320,8 +1320,13 @@ async fn partial_writes_advance_offsets_without_losing_bytes() {
     assert_eq!(&*writer.bytes.lock().expect("bytes lock"), input.as_ref());
     let offsets = writer.offsets.lock().expect("offset lock");
     assert_eq!(offsets.first(), Some(&0));
-    assert!(offsets.windows(2).all(|pair| pair[0] < pair[1]));
-    assert_eq!(offsets.last(), Some(&21));
+    let request_lengths = writer.request_lengths.lock().expect("request lengths");
+    let mut next_offset = 0;
+    for (&offset, &length) in offsets.iter().zip(request_lengths.iter()) {
+        assert_eq!(offset, next_offset);
+        next_offset += length.min(3) as u64;
+    }
+    assert_eq!(next_offset, outcome.size_bytes);
 }
 
 #[tokio::test]

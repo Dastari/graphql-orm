@@ -3366,7 +3366,9 @@ impl ListingContinuation {
             .and_then(|v| v.parse().ok())
             .ok_or_else(invalid)?;
         let after = parts.next().ok_or_else(invalid)?;
-        check_key(after).map_err(|_| invalid())?;
+        if after.len() > MAX_KEY_BYTES {
+            return Err(invalid());
+        }
         let after = after.to_string();
         Ok(Self {
             pages,
