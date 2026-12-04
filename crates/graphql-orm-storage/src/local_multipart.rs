@@ -65,11 +65,55 @@ struct Manifest {
     started_at_unix: i64,
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Serialize)]
 struct StoredPart {
     receipt: PartReceipt,
     data_file: String,
+}
+
+impl<'de> Deserialize<'de> for StoredPart {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct RawStoredPart {
+            receipt: PartReceipt,
+            data_file: String,
+        }
+        let raw = RawStoredPart::deserialize(deserializer)?;
+        if !is_valid_part_data_file(&raw.data_file, raw.receipt.part_number) {
+            return Err(serde::de::Error::custom(
+                "part receipt data_file must match part-<5 digits>.<canonical-uuid>.data",
+            ));
+        }
+        Ok(Self {
+            receipt: raw.receipt,
+            data_file: raw.data_file,
+        })
+    }
+}
+
+/// Validates that `name` is an exact single-component staged part data filename
+/// for `part_number`: `part-<5 digits>.<canonical-lowercase-uuid>.data`.
+fn is_valid_part_data_file(name: &str, part_number: u32) -> bool {
+    if part_number == 0
+        || part_number > crate::MULTIPART_MAX_PART_NUMBER
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains('\0')
+    {
+        return false;
+    }
+    let expected_prefix = format!("part-{part_number:05}.");
+    let Some(rest) = name.strip_prefix(&expected_prefix) else {
+        return false;
+    };
+    let Some(uuid_str) = rest.strip_suffix(".data") else {
+        return false;
+    };
+    Uuid::parse_str(uuid_str).is_ok_and(|uuid| uuid.hyphenated().to_string() == uuid_str)
 }
 
 /// The held uploads directory and the upload's own directory in it.
@@ -230,7 +274,16 @@ fn read_stored_parts(dir: &Dir, key: &str) -> Result<Vec<StoredPart>, StorageErr
         let Some(bytes) = read_file(dir, name, key)? else {
             continue;
         };
-        parts.push(serde_json::from_slice(&bytes).map_err(json_error)?);
+        let part: StoredPart = serde_json::from_slice(&bytes).map_err(json_error)?;
+        if part_receipt_name(part.receipt.part_number) != name {
+            return Err(StorageError::Provider {
+                backend: StorageBackend::Local.as_str().to_string(),
+                message: "local multipart receipt part number does not match its filename"
+                    .to_string(),
+                retryable: false,
+            });
+        }
+        parts.push(part);
     }
     parts.sort_by_key(|part: &StoredPart| part.receipt.part_number);
     Ok(parts)
@@ -407,7 +460,7 @@ impl MultipartBlobStore for LocalStorageBackend {
         let key = handle.key.clone();
         let dir = Arc::clone(&upload.dir);
         locked(upload.uploads, lock_name(&id), key.clone(), move || {
-            if read_manifest(&dir, &key)?.is_none() {
+            if read_manifest(&dir, &key)?.is_none_or(|manifest| manifest.key != key) {
                 // Best-effort cleanup preserves the original part error.
                 let _ = dir.remove_file(&stored.data_file);
                 return Err(multipart_error(&key, MultipartErrorKind::UnknownUpload));
@@ -434,6 +487,8 @@ impl MultipartBlobStore for LocalStorageBackend {
             let bytes = serde_json::to_vec(&stored).map_err(json_error)?;
             write_durably(&dir, &receipt_name, &bytes)?;
             if let Some(previous) = previous
+                && previous.receipt.part_number == part_number
+                && is_valid_part_data_file(&previous.data_file, part_number)
                 && previous.data_file != stored.data_file
             {
                 // The replacement receipt is committed, so old part cleanup is best effort.
@@ -561,7 +616,9 @@ impl MultipartBlobStore for LocalStorageBackend {
                     }
                 };
 
-                let published = if manifest.if_not_exists || handle_condition {
+                let published = if let Err(error) = target.refuse_link_leaf(&key) {
+                    Err(error)
+                } else if manifest.if_not_exists || handle_condition {
                     match target.dir.rename_noreplace(&temp, &target.leaf) {
                         Ok(()) => Ok(()),
                         // A completion that crashed after publishing left these
@@ -628,13 +685,21 @@ impl MultipartBlobStore for LocalStorageBackend {
                 let Some(uploads) = backend.uploads_blocking(&lookup.1)? else {
                     return Ok(None);
                 };
-                let present = uploads
-                    .info(&lookup.0)
-                    .map_err(io(&uploads.child_path(&lookup.0)))?
-                    .is_some();
-                if !present {
-                    // The upload is gone and its leftover lock can be cleaned up later.
-                    let _ = uploads.remove_file(&lock_name(&lookup.0));
+                let Some(dir) = uploads
+                    .child_dir(&lookup.0)
+                    .map_err(|error| fs_error(error, &lookup.1, &uploads.child_path(&lookup.0)))?
+                else {
+                    if uploads
+                        .info(&lookup.0)
+                        .map_err(io(&uploads.child_path(&lookup.0)))?
+                        .is_none()
+                    {
+                        // The upload is gone and its leftover lock can be cleaned up later.
+                        let _ = uploads.remove_file(&lock_name(&lookup.0));
+                    }
+                    return Ok(None);
+                };
+                if read_manifest(&dir, &lookup.1)?.is_none_or(|manifest| manifest.key != lookup.1) {
                     return Ok(None);
                 }
                 Ok(Some(uploads))
@@ -645,14 +710,28 @@ impl MultipartBlobStore for LocalStorageBackend {
         };
         let held = Arc::clone(&uploads);
         let upload_id = id.clone();
-        locked(Arc::clone(&uploads), lock_name(&id), key, move || {
+        let abort_key = key.clone();
+        let removed = locked(Arc::clone(&uploads), lock_name(&id), key, move || {
+            let Some(dir) = held
+                .child_dir(&upload_id)
+                .map_err(|error| fs_error(error, &abort_key, &held.child_path(&upload_id)))?
+            else {
+                return Ok(false);
+            };
+            if read_manifest(&dir, &abort_key)?.is_none_or(|manifest| manifest.key != abort_key) {
+                return Ok(false);
+            }
+            drop(dir);
             held.remove_tree(&upload_id)
-                .map_err(io(&held.child_path(&upload_id)))
+                .map_err(io(&held.child_path(&upload_id)))?;
+            Ok(true)
         })
         .await?;
-        let lock = lock_name(&id);
-        // The upload is gone and its leftover lock can be cleaned up later.
-        let _ = tokio::task::spawn_blocking(move || uploads.remove_file(&lock)).await;
+        if removed {
+            let lock = lock_name(&id);
+            // The upload is gone and its leftover lock can be cleaned up later.
+            let _ = tokio::task::spawn_blocking(move || uploads.remove_file(&lock)).await;
+        }
         Ok(())
     }
 
@@ -757,5 +836,97 @@ impl MultipartBlobStore for LocalStorageBackend {
             }
         }
         Ok(page)
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stored_part_deserialization_validates_data_file_pattern() {
+        let id = Uuid::new_v4().hyphenated().to_string();
+        let valid = serde_json::json!({
+            "receipt": {
+                "part_number": 1,
+                "size_bytes": 4,
+                "sha256": "0".repeat(64),
+                "provider_tag": "0".repeat(64),
+            },
+            "data_file": format!("part-00001.{id}.data"),
+        });
+        assert!(serde_json::from_value::<StoredPart>(valid).is_ok());
+
+        for bad in [
+            "/etc/passwd".to_string(),
+            "../secret.txt".to_string(),
+            format!("sub/part-00001.{id}.data"),
+            format!("part-00001.{id}.data\0"),
+            format!("part-00002.{id}.data"),
+            format!("part-00001.{}.data", id.to_uppercase()),
+            "part-00001.not-a-uuid.data".to_string(),
+        ] {
+            let invalid = serde_json::json!({
+                "receipt": {
+                    "part_number": 1,
+                    "size_bytes": 4,
+                    "sha256": "0".repeat(64),
+                    "provider_tag": "0".repeat(64),
+                },
+                "data_file": bad,
+            });
+            assert!(
+                serde_json::from_value::<StoredPart>(invalid).is_err(),
+                "must reject invalid data_file {bad:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn complete_multipart_refuses_symlink_planted_during_assembly() {
+        let outside = tempfile::tempdir().unwrap();
+        let outside_target = outside.path().join("target.bin");
+        std::fs::write(&outside_target, b"keep-outside").unwrap();
+
+        let root = tempfile::tempdir().unwrap();
+        let store = LocalStorageBackend::new(root.path());
+        let handle = store
+            .start_multipart("raced/leaf.bin", MultipartStartOptions::default())
+            .await
+            .unwrap();
+        let receipt = store
+            .upload_part(
+                &handle,
+                1,
+                StorageByteStream::from_bytes(&b"multipart payload"[..]),
+            )
+            .await
+            .unwrap();
+
+        let link_path = root.path().join("raced/leaf.bin");
+        let target_clone = outside_target.clone();
+        let link_clone = link_path.clone();
+        // Fires right after `prepare_blocking` (before assembly finishes and
+        // before `rename` / `rename_noreplace`), testing the post-assembly
+        // `refuse_link_leaf` guard.
+        crate::local::race_hook::set(root.path(), move || {
+            std::os::unix::fs::symlink(&target_clone, &link_clone).unwrap();
+        });
+
+        let err = store
+            .complete_multipart(&handle, &[receipt])
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, StorageError::InvalidStorageKey { .. }),
+            "symlink planted before rename must be refused: {err:?}"
+        );
+        assert!(
+            std::fs::symlink_metadata(&link_path)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(std::fs::read(&outside_target).unwrap(), b"keep-outside");
     }
 }

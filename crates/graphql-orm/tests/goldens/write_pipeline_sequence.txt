@@ -1,3 +1,157 @@
+== standalone create / Nothing
+assurance Mutation createSeqDevice device.assured
+entity SeqDevice Some("device.write") Write GraphqlMutation field=createSeqDevice
+transform create SeqDevice GraphqlMutation existing=false field=createSeqDevice
+field-write SeqDevice.id None record=- value=true field=createSeqDevice
+field-write SeqDevice.mac None record=- value=true field=createSeqDevice
+field-write SeqDevice.name Some("guard") record=- value=true field=createSeqDevice
+entity SeqDevice Some("device.write") Write GraphqlMutation field=createSeqDevice
+hook Before Created SeqDevice table=seq_devices id=d9 changes=[id,mac,name] before=false after=false field=createSeqDevice
+  entity SeqDevice Some("device.write") Write Repository hook_request=operator
+row-write SeqDevice Some("device.write") GraphqlMutation device:d9 field=createSeqDevice
+entity SeqDevice Some("device.write") Write GraphqlMutation field=createSeqDevice
+hook After Created SeqDevice table=seq_devices id=d9 changes=[id,mac,name] before=false after=true field=createSeqDevice
+  entity SeqDevice Some("device.write") Write Repository hook_request=operator
+deferred d9
+entity SeqDevice Some("device.read") Read GraphqlMutation field=createSeqDevice
+row-visibility SeqDevice Some("device.read") GraphqlMutation field=createSeqDevice
+row-read SeqDevice Some("device.read") GraphqlMutation device:d9 field=createSeqDevice
+field-read SeqDevice.name None record=device:d9 field=name
+data {"createSeqDevice":{"error":null,"seqDevice":{"name":"fresh"},"success":true}}
+changed SeqDevice Created d9
+rows orders[o1:west:- o2:west:kept o3:east:-] lines[] devices[ack:mack:second d1:m1:first d9:m9:fresh]
+== standalone create / Scope
+data null
+error "forbidden" path=[Field("createSeqDevice")] extensions={"code":"FORBIDDEN"}
+rows orders[o1:west:- o2:west:kept o3:east:-] lines[] devices[ack:mack:second d1:m1:first]
+== standalone create / Assurance
+assurance Mutation createSeqDevice device.assured
+data null
+error "additional authentication is required" path=[Field("createSeqDevice")] extensions={"code":"STEP_UP_REQUIRED"}
+rows orders[o1:west:- o2:west:kept o3:east:-] lines[] devices[ack:mack:second d1:m1:first]
+== standalone create / Entity
+assurance Mutation createSeqDevice device.assured
+entity SeqDevice Some("device.write") Write GraphqlMutation field=createSeqDevice
+data null
+error "forbidden" path=[Field("createSeqDevice")] extensions={"code":"FORBIDDEN"}
+rows orders[o1:west:- o2:west:kept o3:east:-] lines[] devices[ack:mack:second d1:m1:first]
+== standalone create / EntityAtHook
+assurance Mutation createSeqDevice device.assured
+entity SeqDevice Some("device.write") Write GraphqlMutation field=createSeqDevice
+transform create SeqDevice GraphqlMutation existing=false field=createSeqDevice
+field-write SeqDevice.id None record=- value=true field=createSeqDevice
+field-write SeqDevice.mac None record=- value=true field=createSeqDevice
+field-write SeqDevice.name Some("guard") record=- value=true field=createSeqDevice
+entity SeqDevice Some("device.write") Write GraphqlMutation field=createSeqDevice
+hook Before Created SeqDevice table=seq_devices id=d9 changes=[id,mac,name] before=false after=false field=createSeqDevice
+  entity SeqDevice Some("device.write") Write Repository hook_request=none
+row-write SeqDevice Some("device.write") GraphqlMutation device:d9 field=createSeqDevice
+entity SeqDevice Some("device.write") Write GraphqlMutation field=createSeqDevice
+hook After Created SeqDevice table=seq_devices id=d9 changes=[id,mac,name] before=false after=true field=createSeqDevice
+  entity SeqDevice Some("device.write") Write Repository hook_request=none
+deferred d9
+entity SeqDevice Some("device.read") Read GraphqlMutation field=createSeqDevice
+row-visibility SeqDevice Some("device.read") GraphqlMutation field=createSeqDevice
+row-read SeqDevice Some("device.read") GraphqlMutation device:d9 field=createSeqDevice
+field-read SeqDevice.name None record=device:d9 field=name
+data {"createSeqDevice":{"error":null,"seqDevice":{"name":"fresh"},"success":true}}
+changed SeqDevice Created d9
+rows orders[o1:west:- o2:west:kept o3:east:-] lines[] devices[ack:mack:second d1:m1:first d9:m9:fresh]
+== standalone create / ChildEntity
+assurance Mutation createSeqDevice device.assured
+entity SeqDevice Some("device.write") Write GraphqlMutation field=createSeqDevice
+transform create SeqDevice GraphqlMutation existing=false field=createSeqDevice
+field-write SeqDevice.id None record=- value=true field=createSeqDevice
+field-write SeqDevice.mac None record=- value=true field=createSeqDevice
+field-write SeqDevice.name Some("guard") record=- value=true field=createSeqDevice
+entity SeqDevice Some("device.write") Write GraphqlMutation field=createSeqDevice
+hook Before Created SeqDevice table=seq_devices id=d9 changes=[id,mac,name] before=false after=false field=createSeqDevice
+  entity SeqDevice Some("device.write") Write Repository hook_request=operator
+row-write SeqDevice Some("device.write") GraphqlMutation device:d9 field=createSeqDevice
+entity SeqDevice Some("device.write") Write GraphqlMutation field=createSeqDevice
+hook After Created SeqDevice table=seq_devices id=d9 changes=[id,mac,name] before=false after=true field=createSeqDevice
+  entity SeqDevice Some("device.write") Write Repository hook_request=operator
+deferred d9
+entity SeqDevice Some("device.read") Read GraphqlMutation field=createSeqDevice
+row-visibility SeqDevice Some("device.read") GraphqlMutation field=createSeqDevice
+row-read SeqDevice Some("device.read") GraphqlMutation device:d9 field=createSeqDevice
+field-read SeqDevice.name None record=device:d9 field=name
+data {"createSeqDevice":{"error":null,"seqDevice":{"name":"fresh"},"success":true}}
+changed SeqDevice Created d9
+rows orders[o1:west:- o2:west:kept o3:east:-] lines[] devices[ack:mack:second d1:m1:first d9:m9:fresh]
+== standalone create / RowWrite
+assurance Mutation createSeqDevice device.assured
+entity SeqDevice Some("device.write") Write GraphqlMutation field=createSeqDevice
+transform create SeqDevice GraphqlMutation existing=false field=createSeqDevice
+field-write SeqDevice.id None record=- value=true field=createSeqDevice
+field-write SeqDevice.mac None record=- value=true field=createSeqDevice
+field-write SeqDevice.name Some("guard") record=- value=true field=createSeqDevice
+entity SeqDevice Some("device.write") Write GraphqlMutation field=createSeqDevice
+hook Before Created SeqDevice table=seq_devices id=d9 changes=[id,mac,name] before=false after=false field=createSeqDevice
+  entity SeqDevice Some("device.write") Write Repository hook_request=operator
+row-write SeqDevice Some("device.write") GraphqlMutation device:d9 field=createSeqDevice
+data null
+error "forbidden" path=[Field("createSeqDevice")] extensions={"code":"FORBIDDEN"}
+rows orders[o1:west:- o2:west:kept o3:east:-] lines[] devices[ack:mack:second d1:m1:first]
+== standalone create / RowReadWrite
+assurance Mutation createSeqDevice device.assured
+entity SeqDevice Some("device.write") Write GraphqlMutation field=createSeqDevice
+transform create SeqDevice GraphqlMutation existing=false field=createSeqDevice
+field-write SeqDevice.id None record=- value=true field=createSeqDevice
+field-write SeqDevice.mac None record=- value=true field=createSeqDevice
+field-write SeqDevice.name Some("guard") record=- value=true field=createSeqDevice
+entity SeqDevice Some("device.write") Write GraphqlMutation field=createSeqDevice
+hook Before Created SeqDevice table=seq_devices id=d9 changes=[id,mac,name] before=false after=false field=createSeqDevice
+  entity SeqDevice Some("device.write") Write Repository hook_request=operator
+row-write SeqDevice Some("device.write") GraphqlMutation device:d9 field=createSeqDevice
+data null
+error "forbidden" path=[Field("createSeqDevice")] extensions={"code":"FORBIDDEN"}
+rows orders[o1:west:- o2:west:kept o3:east:-] lines[] devices[ack:mack:second d1:m1:first]
+== standalone create / Field
+assurance Mutation createSeqDevice device.assured
+entity SeqDevice Some("device.write") Write GraphqlMutation field=createSeqDevice
+transform create SeqDevice GraphqlMutation existing=false field=createSeqDevice
+field-write SeqDevice.id None record=- value=true field=createSeqDevice
+data null
+error "write denied for field id" path=[Field("createSeqDevice")] extensions={"code":"FORBIDDEN","deniedWriteField":"id"}
+rows orders[o1:west:- o2:west:kept o3:east:-] lines[] devices[ack:mack:second d1:m1:first]
+== standalone create / HookBefore
+assurance Mutation createSeqDevice device.assured
+entity SeqDevice Some("device.write") Write GraphqlMutation field=createSeqDevice
+transform create SeqDevice GraphqlMutation existing=false field=createSeqDevice
+field-write SeqDevice.id None record=- value=true field=createSeqDevice
+field-write SeqDevice.mac None record=- value=true field=createSeqDevice
+field-write SeqDevice.name Some("guard") record=- value=true field=createSeqDevice
+entity SeqDevice Some("device.write") Write GraphqlMutation field=createSeqDevice
+hook Before Created SeqDevice table=seq_devices id=d9 changes=[id,mac,name] before=false after=false field=createSeqDevice
+  entity SeqDevice Some("device.write") Write Repository hook_request=operator
+data null
+error "hook refused" path=[Field("createSeqDevice")] extensions={"code":"HOOK_REFUSED"}
+rows orders[o1:west:- o2:west:kept o3:east:-] lines[] devices[ack:mack:second d1:m1:first]
+== standalone create / HookAfter
+assurance Mutation createSeqDevice device.assured
+entity SeqDevice Some("device.write") Write GraphqlMutation field=createSeqDevice
+transform create SeqDevice GraphqlMutation existing=false field=createSeqDevice
+field-write SeqDevice.id None record=- value=true field=createSeqDevice
+field-write SeqDevice.mac None record=- value=true field=createSeqDevice
+field-write SeqDevice.name Some("guard") record=- value=true field=createSeqDevice
+entity SeqDevice Some("device.write") Write GraphqlMutation field=createSeqDevice
+hook Before Created SeqDevice table=seq_devices id=d9 changes=[id,mac,name] before=false after=false field=createSeqDevice
+  entity SeqDevice Some("device.write") Write Repository hook_request=operator
+row-write SeqDevice Some("device.write") GraphqlMutation device:d9 field=createSeqDevice
+entity SeqDevice Some("device.write") Write GraphqlMutation field=createSeqDevice
+hook After Created SeqDevice table=seq_devices id=d9 changes=[id,mac,name] before=false after=true field=createSeqDevice
+  entity SeqDevice Some("device.write") Write Repository hook_request=operator
+data null
+error "hook refused" path=[Field("createSeqDevice")] extensions={"code":"HOOK_REFUSED"}
+rows orders[o1:west:- o2:west:kept o3:east:-] lines[] devices[ack:mack:second d1:m1:first]
+== standalone create / Transform
+assurance Mutation createSeqDevice device.assured
+entity SeqDevice Some("device.write") Write GraphqlMutation field=createSeqDevice
+transform create SeqDevice GraphqlMutation existing=false field=createSeqDevice
+data null
+error "transform refused" path=[Field("createSeqDevice")] extensions={"code":"TRANSFORM_REFUSED"}
+rows orders[o1:west:- o2:west:kept o3:east:-] lines[] devices[ack:mack:second d1:m1:first]
 == create / Nothing
 assurance Mutation createSeqOrder order.assured
 entity SeqOrder Some("order.write") Write GraphqlMutation field=createSeqOrder

@@ -597,6 +597,7 @@ impl AiToolCatalog {
                     .to_owned(),
             ));
         }
+        disclosure_schema.validate()?;
         if contract.disclosure_schema_fingerprint != disclosure_schema.fingerprint
             || contract.operation_name.trim().is_empty()
             || descriptor.result_projection.trim().is_empty()
@@ -624,6 +625,9 @@ impl AiToolCatalog {
         descriptor: AiToolDescriptor,
         disclosure_schema: Option<AiDisclosureSchema>,
     ) -> Result<(), AiError> {
+        if let Some(disclosure) = disclosure_schema.as_ref() {
+            disclosure.validate()?;
+        }
         if let Some(media) = &descriptor.result_media {
             let disclosure = disclosure_schema.as_ref().ok_or(AiError::Forbidden)?;
             media.validate_disclosure(&disclosure.root)?;
@@ -1003,6 +1007,7 @@ impl AiToolCatalog {
             || descriptor.graphql_contract.as_ref() != Some(&request.contract)
             || request.operation_name != request.contract.operation_name
             || descriptor.result_projection != request.contract.result_projection_fingerprint
+            || disclosure.validate().is_err()
             || disclosure.fingerprint != request.contract.disclosure_schema_fingerprint
         {
             return Err(AiError::Forbidden);
@@ -1691,6 +1696,128 @@ mod tests {
                 .authorize(&principal, &scope, &descriptor, &json!({}))
                 .await
                 .is_allowed()
+        );
+    }
+
+    #[test]
+    fn registration_and_execution_refuse_tampered_disclosure_schema() {
+        let exportable = crate::AiDisclosureRule::exportable(crate::DataClassification::Internal);
+        let never_export = crate::AiDisclosureRule::never_export(crate::DataClassification::Secret);
+        let valid_disclosure = AiDisclosureSchema::new(
+            "records-v1",
+            crate::AiDisclosureShape::object(
+                exportable,
+                [(
+                    "records".to_owned(),
+                    crate::AiDisclosureShape::object(
+                        exportable,
+                        [
+                            (
+                                "id".to_owned(),
+                                crate::AiDisclosureShape::scalar(exportable),
+                            ),
+                            (
+                                "secret".to_owned(),
+                                crate::AiDisclosureShape::scalar(never_export),
+                            ),
+                        ],
+                    ),
+                )],
+            ),
+        )
+        .expect("valid disclosure");
+
+        let document = "query ReadRecord { records { id } }";
+        let contract = GraphqlOperationContract::new(
+            GraphqlExecutionTargetId::parse("inventory.graphql").expect("target"),
+            SCHEMA_FINGERPRINT,
+            "ReadRecord",
+            document,
+            "projection-v1",
+            valid_disclosure.fingerprint.clone(),
+        )
+        .expect("contract");
+        let descriptor = AiToolDescriptor::new(
+            "records.read",
+            "Read record id",
+            AiToolOperationKind::Query,
+            document,
+            json!({
+                "$schema": JSON_SCHEMA_2020_12,
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+        )
+        .expect("descriptor")
+        .with_result_projection("projection-v1")
+        .with_graphql_contract(contract.clone())
+        .with_output_limits(4096, 10)
+        .with_maximum_classification(crate::DataClassification::Internal)
+        .with_maturity(ToolMaturity::ReadOnly)
+        .with_risk(AiToolRisk::ReadOnly, AiApprovalRule::None)
+        .with_idempotent(true);
+
+        // 1. Registration boundary: tampered root with matching fingerprint string is refused.
+        let mut tampered_disclosure = valid_disclosure.clone();
+        if let crate::AiDisclosureShape::Object { fields, .. } = &mut tampered_disclosure.root
+            && let Some(crate::AiDisclosureShape::Object { fields: record, .. }) =
+                fields.get_mut("records")
+        {
+            record.insert(
+                "secret".to_owned(),
+                crate::AiDisclosureShape::scalar(exportable),
+            );
+        }
+        assert_eq!(
+            tampered_disclosure.fingerprint,
+            contract.disclosure_schema_fingerprint
+        );
+        let mut catalog = AiToolCatalog::new();
+        assert!(
+            matches!(
+                catalog.register_with_disclosure(descriptor.clone(), tampered_disclosure),
+                Err(AiError::InvalidConfiguration(_))
+            ),
+            "register_with_disclosure must refuse a tampered disclosure schema"
+        );
+
+        // 2. Execution boundary: a tampered disclosure schema on an already-registered tool
+        // must be refused by validate_execution_request.
+        catalog
+            .register_with_disclosure(descriptor.clone(), valid_disclosure)
+            .expect("valid disclosure registers");
+        let tool_id = descriptor.id.clone();
+        if let Some(registered) = catalog.tools.get_mut(&tool_id)
+            && let Some(disclosure) = registered.disclosure_schema.as_mut()
+            && let crate::AiDisclosureShape::Object { fields, .. } = &mut disclosure.root
+        {
+            fields.insert(
+                "__typename".to_owned(),
+                crate::AiDisclosureShape::scalar(exportable),
+            );
+        }
+        let request = ToolGraphqlRequest {
+            document: document.to_owned(),
+            operation_name: "ReadRecord".to_owned(),
+            variables: json!({}),
+            contract,
+            invocation: crate::GraphqlInvocationContext {
+                run_id: crate::AiRunId::new(),
+                tool_call_id: crate::AiToolCallId::new(),
+                scope: AiScope::new("tenant", "disclosure-test"),
+                correlation_id: "corr-1".to_owned(),
+                causation_id: "cause-1".to_owned(),
+                delegation_reference: None,
+                idempotency_key: None,
+            },
+        };
+        assert!(
+            matches!(
+                catalog.validate_execution_request(&tool_id, &request, ToolMaturity::ReadOnly),
+                Err(AiError::Forbidden)
+            ),
+            "validate_execution_request must refuse a tampered disclosure schema"
         );
     }
 }

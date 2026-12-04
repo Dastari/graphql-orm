@@ -241,7 +241,7 @@ impl AiDisclosureShape {
 }
 
 /// Fingerprint-bound disclosure contract for one exact tool projection.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct AiDisclosureSchema {
     /// Host-controlled immutable schema version.
     pub version: String,
@@ -249,6 +249,38 @@ pub struct AiDisclosureSchema {
     pub root: AiDisclosureShape,
     /// Stable fingerprint over the complete versioned schema.
     pub fingerprint: String,
+}
+
+#[derive(Deserialize)]
+struct RawAiDisclosureSchema {
+    version: String,
+    root: AiDisclosureShape,
+    fingerprint: String,
+}
+
+#[derive(Serialize)]
+struct CanonicalDisclosureSchema<'a> {
+    version: &'a str,
+    root: &'a AiDisclosureShape,
+    fingerprint: &'a str,
+}
+
+impl<'de> Deserialize<'de> for AiDisclosureSchema {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = RawAiDisclosureSchema::deserialize(deserializer)?;
+        let schema = Self {
+            version: raw.version,
+            root: raw.root,
+            fingerprint: raw.fingerprint,
+        };
+        schema
+            .validate()
+            .map_err(|_| serde::de::Error::custom("disclosure schema is invalid"))?;
+        Ok(schema)
+    }
 }
 
 impl AiDisclosureSchema {
@@ -275,16 +307,50 @@ impl AiDisclosureSchema {
         Ok(schema)
     }
 
+    /// Validates the schema version, recursive shape invariants, and
+    /// fingerprint binding.
+    ///
+    /// Recomputes the canonical SHA-256 fingerprint over `(version, root)`
+    /// and rejects an empty version, invalid field names, zero list bounds,
+    /// invalid list identities, excessive nesting depth, or a mismatched
+    /// fingerprint.
+    ///
+    /// This verifies internal integrity of the disclosure contract; it does
+    /// not prove that the schema matches a particular GraphQL operation or
+    /// authorization policy.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AiError::InvalidConfiguration`] when any version, shape, or
+    /// fingerprint invariant fails.
+    pub fn validate(&self) -> Result<(), AiError> {
+        if self.version.trim().is_empty() {
+            return Err(AiError::InvalidConfiguration(
+                "disclosure schema version must not be empty".to_owned(),
+            ));
+        }
+        self.root.validate(0)?;
+        if self.fingerprint != self.computed_fingerprint() {
+            return Err(AiError::InvalidConfiguration(
+                "disclosure schema fingerprint does not match its canonical shape".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Evaluates an exact JSON result against the static shape.
     ///
     /// # Errors
     ///
-    /// Returns a fail-closed error for unknown fields, shape mismatches,
-    /// oversized lists, or any selected `NeverExport` node.
+    /// Returns a fail-closed error for an invalid or tampered schema, unknown
+    /// fields, shape mismatches, oversized lists, or any selected `NeverExport`
+    /// node.
     pub fn evaluate(
         &self,
         value: &serde_json::Value,
     ) -> Result<AiDisclosureEvaluation, AiDisclosureError> {
+        self.validate()
+            .map_err(|_| AiDisclosureError::InvalidSchema)?;
         evaluate_node(value, &self.root, 0)
     }
 
@@ -350,11 +416,18 @@ impl AiDisclosureSchema {
         maximum_list_bound(&self.root)
     }
 
+    fn computed_fingerprint(&self) -> String {
+        let encoded = serde_json::to_vec(&CanonicalDisclosureSchema {
+            version: &self.version,
+            root: &self.root,
+            fingerprint: "",
+        })
+        .expect("AiDisclosureSchema consists only of serializable values");
+        hex::encode(Sha256::digest(encoded))
+    }
+
     fn refresh_fingerprint(&mut self) {
-        self.fingerprint.clear();
-        let encoded = serde_json::to_vec(self)
-            .expect("AiDisclosureSchema consists only of serializable values");
-        self.fingerprint = hex::encode(Sha256::digest(encoded));
+        self.fingerprint = self.computed_fingerprint();
     }
 }
 
@@ -439,6 +512,9 @@ pub enum AiDisclosureError {
     /// budget, including sibling and nested collections.
     #[error("tool result exceeds its total record bound")]
     RecordLimitExceeded,
+    /// The disclosure schema failed shape or fingerprint integrity checks.
+    #[error("tool disclosure schema is invalid")]
+    InvalidSchema,
 }
 
 fn evaluate_node(
@@ -744,5 +820,103 @@ mod tests {
             AiDisclosureSchema::new("invalid-v1", invalid),
             Err(AiError::InvalidConfiguration(_))
         ));
+    }
+
+    #[test]
+    fn tampered_deserialized_disclosure_schema_is_refused() {
+        let original = schema(AiDisclosureShape::object(
+            rule(),
+            [
+                ("id".to_owned(), AiDisclosureShape::scalar(rule())),
+                (
+                    "secret".to_owned(),
+                    AiDisclosureShape::scalar(AiDisclosureRule::never_export(
+                        DataClassification::Secret,
+                    )),
+                ),
+            ],
+        ));
+        let valid_json = serde_json::to_string(&original).expect("schema serializes");
+        let roundtrip: AiDisclosureSchema =
+            serde_json::from_str(&valid_json).expect("valid schema deserializes");
+        assert_eq!(roundtrip, original);
+
+        // 1. Flip NeverExport -> Exportable while keeping the original fingerprint.
+        let mut flipped = serde_json::to_value(&original).expect("schema to value");
+        flipped["root"]["fields"]["Records"]["fields"]["secret"]["rule"]["disposition"] =
+            json!("exportable");
+        assert!(
+            serde_json::from_value::<AiDisclosureSchema>(flipped).is_err(),
+            "flipped disposition with stale fingerprint must fail deserialization"
+        );
+
+        // 2. Inject an introspection field while keeping the original fingerprint.
+        let mut introspection = serde_json::to_value(&original).expect("schema to value");
+        introspection["root"]["fields"]["__typename"] = json!({
+            "shape": "scalar",
+            "rule": { "classification": "public", "disposition": "exportable" }
+        });
+        assert!(
+            serde_json::from_value::<AiDisclosureSchema>(introspection).is_err(),
+            "introspection field injection must fail deserialization"
+        );
+
+        // 3. Inject a zero list bound while keeping the original fingerprint.
+        let mut zero_list = serde_json::to_value(&original).expect("schema to value");
+        zero_list["root"]["fields"]["Records"] = json!({
+            "shape": "list",
+            "rule": { "classification": "internal", "disposition": "exportable" },
+            "maximum_items": 0,
+            "item": {
+                "shape": "scalar",
+                "rule": { "classification": "internal", "disposition": "exportable" }
+            }
+        });
+        assert!(
+            serde_json::from_value::<AiDisclosureSchema>(zero_list).is_err(),
+            "zero list bound must fail deserialization"
+        );
+
+        // 4. Excessive nesting depth must fail deserialization even with a forged fingerprint.
+        let mut deep = AiDisclosureShape::scalar(rule());
+        for _ in 0..=MAXIMUM_DISCLOSURE_SCHEMA_DEPTH {
+            deep = AiDisclosureShape::object(rule(), [("n".to_owned(), deep)]);
+        }
+        let mut forged = AiDisclosureSchema {
+            version: "deep-v1".to_owned(),
+            root: deep,
+            fingerprint: String::new(),
+        };
+        forged.refresh_fingerprint();
+        let deep_json = serde_json::to_value(&forged).expect("deep schema to value");
+        assert!(
+            serde_json::from_value::<AiDisclosureSchema>(deep_json).is_err(),
+            "excessive schema depth must fail deserialization"
+        );
+
+        // 5. Empty version must fail deserialization.
+        let mut empty_version = serde_json::to_value(&original).expect("schema to value");
+        empty_version["version"] = json!("   ");
+        assert!(
+            serde_json::from_value::<AiDisclosureSchema>(empty_version).is_err(),
+            "empty version must fail deserialization"
+        );
+
+        // 6. Mutating a constructed schema in-memory must fail validate() and evaluate().
+        let mut mutated = original;
+        if let AiDisclosureShape::Object { fields, .. } = &mut mutated.root
+            && let Some(AiDisclosureShape::Object { fields: record, .. }) =
+                fields.get_mut("Records")
+        {
+            record.insert("secret".to_owned(), AiDisclosureShape::scalar(rule()));
+        }
+        assert!(matches!(
+            mutated.validate(),
+            Err(AiError::InvalidConfiguration(_))
+        ));
+        assert_eq!(
+            mutated.evaluate(&json!({"Records": {"id": "1", "secret": "leaked"}})),
+            Err(AiDisclosureError::InvalidSchema)
+        );
     }
 }

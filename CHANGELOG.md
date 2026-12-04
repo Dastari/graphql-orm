@@ -14,6 +14,16 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.264.0
+
+- **No action** (refs #724). Standalone generated single-row GraphQL creates
+  share a runtime pipeline for authorization, insert, readback, and commit.
+  Create preparation and admission state, including the transformed input
+  and prepared key, stays alive through output authorization and notification.
+  Composite hook IDs also keep key temporaries alive through dispatch.
+  Public append-only entities can use private key types.
+  [Migration](MIGRATION.md#02640-standalone-graphql-creates)
+
 ## Unreleased - Operation catalog 0.20.0
 
 - **No action** (refs #1031). Make RFC 8785 canonicalization and legacy
