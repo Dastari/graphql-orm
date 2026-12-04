@@ -3,12 +3,42 @@ title: "Changelog"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-11-21
-review_by: 2027-02-01
+last_reviewed: 2026-12-04
+review_by: 2027-06-04
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.185.0
+
+- **Security / Changed:** `aiHarnesses`, `aiHarnessQuotas`, and
+  `aiHarnessPooledQuota` on `AiHarnessQueryRoot` now enforce two-stage
+  authorization through `AiHarnessControlPlaneAccessPolicy`: after checking
+  scope-level list permission (`instance_id == None`), each resolver calls
+  `can_access_harness` again with `Some(&instance_id)` for every returned
+  instance and drops denied rows before validation or quota pooling, so
+  `aiHarnessPooledQuota` aggregates strictly over permitted instances.
+  Documented exact `None` vs. `Some(&instance_id)` semantics on
+  `AiHarnessControlPlaneAccessPolicy`.
+- **Hardening:** added deterministic `AiHarnessAuthFlowState::validate_status_message_contract`
+  (invoked automatically by `AiHarnessAuthFlowState::validate` and callable
+  directly in driver contract tests) rejecting `http://`/`https://` URLs and
+  echoes of active `interaction` sign-in material (browser/device URLs, device
+  `user_code`, or terminal excerpts) in `status_message`, and documented on
+  `statusMessage` (Rustdoc and GraphQL SDL), `AiHarnessAccountService`, and
+  `docs/harness-control-plane.md` that drivers must never put URLs, device
+  codes, prompts, or terminal output in `statusMessage`.
+- **Documentation:** documented in `docs/harness-control-plane.md`,
+  `docs/security.md`, `docs/operational-telemetry.md`, and the secret-input
+  Rustdoc/GraphQL descriptions (`SetAiProviderCredentialInput`,
+  `SubmitAiHarnessAuthCallbackInput`, `SubmitAiHarnessAuthCredentialsInput`)
+  that upstream `async_graphql::extensions::OpenTelemetry` records raw
+  `graphql.variables` and `graphql.source` in spans at span start so hosts must
+  not enable it on credential-bearing schemas or must scrub those attributes
+  before export. Recorded ADR-0016 Phase 3 security preconditions in
+  `docs/plans/active/ai-harness-control-plane/README.md`.
+  [Migration](MIGRATION.md#01820-to-01850-ai-harness-list-policy-filtering-and-secret-channel-docs)
 
 ## Unreleased - 0.182.0
 

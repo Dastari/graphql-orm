@@ -595,6 +595,12 @@ pub struct SetAiProviderCredentialInput {
     pub profile_id: Uuid,
     /// Provider credential plaintext. It is converted to [`SecretString`]
     /// immediately in the resolver and must never be persisted in this form.
+    ///
+    /// Marked `#[graphql(secret)]` so `async-graphql`'s `Logger` and `Tracing`
+    /// extensions redact it. Upstream `async_graphql::extensions::OpenTelemetry`
+    /// still records raw `graphql.variables` and `graphql.source` in spans at
+    /// span start; hosts must not enable that extension on schemas composing
+    /// this root or must scrub those attributes before export.
     #[graphql(secret)]
     pub credential: String,
     /// Expected provider-profile CAS version.
@@ -990,6 +996,11 @@ impl AiConfigurationMutationRoot {
 
     /// Stores or rotates a provider credential; no secret value/reference is
     /// returned.
+    ///
+    /// Hosts must not enable `async_graphql::extensions::OpenTelemetry` on
+    /// schemas composing this root without scrubbing `graphql.variables` and
+    /// `graphql.source`, because that upstream extension records raw request
+    /// variables in span attributes before redaction.
     async fn set_ai_provider_credential(
         &self,
         context: &Context<'_>,

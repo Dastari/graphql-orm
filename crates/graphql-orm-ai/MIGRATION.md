@@ -3,12 +3,48 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-11-21
-review_by: 2027-02-01
+last_reviewed: 2026-12-04
+review_by: 2027-06-04
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.182.0 to 0.185.0 AI harness list policy filtering and secret-channel docs
+
+**Action needed** if your host implements `AiHarnessControlPlaneAccessPolicy`
+or installs `async_graphql::extensions::OpenTelemetry` on a schema composing
+credential-bearing AI roots (`setAiProviderCredential`,
+`submitAiHarnessAuthCallback`, or `submitAiHarnessAuthCredentials`).
+**No action** for other hosts.
+
+- **Per-instance filtering on harness list and pooled queries:**
+  `aiHarnesses`, `aiHarnessQuotas`, and `aiHarnessPooledQuota` now treat
+  `can_access_harness(..., None, action)` as scope-level permission to invoke
+  the list/pooled query, and then call
+  `can_access_harness(..., Some(&instance_id), action)` for every returned
+  instance, dropping denied rows before validation or pooling. Ensure your
+  policy allows `Some(&instance_id)` for each instance a principal may read (a
+  policy that previously returned `true` for `None` and `false` for `Some(_)`
+  will now receive empty lists and zero-instance pooled summaries).
+- **`statusMessage` sign-in-material contract:** `AiHarnessAuthFlowState::validate`
+  now calls `AiHarnessAuthFlowState::validate_status_message_contract()`,
+  deterministically rejecting `http://`/`https://` URLs and echoes of active
+  `interaction` URLs, device `user_code`s, or terminal excerpts in
+  `status_message` (mapped to `AI_INVALID_CONFIGURATION` at the GraphQL
+  boundary). Drivers must keep all interactive sign-in material strictly inside
+  the `ManageAccountAuth`-gated `interaction` field.
+- **OpenTelemetry tracing warning for secret inputs:** upstream
+  `async_graphql::extensions::OpenTelemetry` records raw `graphql.variables`
+  and `graphql.source` on spans at span start before `#[graphql(secret)]`
+  redaction. Disable that extension on schemas composing credential-bearing
+  roots, or scrub `graphql.variables` and `graphql.source` in your exporter.
+  `async-graphql`'s `Logger` and `Tracing` extensions remain safe for
+  `#[graphql(secret)]` inputs.
+
+See the [AI harness control plane reference](docs/harness-control-plane.md).
+No schema or data migration is needed (`AI_SCHEMA_MODULE_VERSION` remains
+`0.85.0`).
 
 ## 0.181.0 to 0.182.0 AI harness control plane Phase 1
 
