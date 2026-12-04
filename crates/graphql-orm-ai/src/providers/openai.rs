@@ -20,11 +20,11 @@ use crate::{
     ProviderBackgroundUsage,
 };
 use crate::{
-    AiProvider, AiProviderAttachmentRequest, AiSecretStore, ModelBuiltinTool, ModelContinuation,
-    ModelInputBlock, ModelReasoningEffortProfile, ModelReasoningSummaryRequest, ModelRequest,
-    ModelWebSearchDomainPolicy, OpenAiStrictToolProjection, ProviderCapabilities, ProviderCitation,
-    ProviderError, ProviderEvent, ProviderEventStream, ProviderKind, ProviderRequestContext,
-    SecretRef,
+    AiProvider, AiProviderAttachmentRequest, AiProviderDnsResolver, AiSecretStore,
+    ModelBuiltinTool, ModelContinuation, ModelInputBlock, ModelReasoningEffortProfile,
+    ModelReasoningSummaryRequest, ModelRequest, ModelWebSearchDomainPolicy,
+    OpenAiStrictToolProjection, ProviderCapabilities, ProviderCitation, ProviderError,
+    ProviderEvent, ProviderEventStream, ProviderKind, ProviderRequestContext, SecretRef,
 };
 
 #[cfg(feature = "provider-openai-core")]
@@ -162,6 +162,8 @@ pub struct OpenAiProvider {
     #[cfg(feature = "provider-openai-compatible-core")]
     endpoint_guard: Option<super::endpoint::ProviderEndpointGuard>,
     entity_reference_delivery_age: Duration,
+    proxy: super::http::ProviderProxy,
+    dns_resolver: Option<Arc<dyn AiProviderDnsResolver>>,
 }
 
 /// Native OpenAI exact-reference file deletion boundary.
@@ -178,6 +180,8 @@ pub struct OpenAiFileDeletionService {
     secrets: Arc<dyn AiSecretStore>,
     client: reqwest::Client,
     files_endpoint: String,
+    proxy: super::http::ProviderProxy,
+    dns_resolver: Option<Arc<dyn AiProviderDnsResolver>>,
 }
 
 #[cfg(feature = "provider-openai-core")]
@@ -240,17 +244,16 @@ impl OpenAiFileDeletionService {
                 "OpenAI file-deletion profile or timeout is invalid".to_owned(),
             ));
         }
-        let client = openai_client(
-            config.timeout,
-            &files_endpoint,
-            super::http::ProviderProxy::Disabled,
-        )?;
+        let proxy = super::http::ProviderProxy::Disabled;
+        let client = openai_client(config.timeout, &files_endpoint, proxy, None)?;
         Ok(Self {
             provider_profile_id,
             config,
             secrets,
             client,
             files_endpoint,
+            proxy,
+            dns_resolver: None,
         })
     }
 
@@ -264,10 +267,38 @@ impl OpenAiFileDeletionService {
     /// Returns [`ProviderError::InvalidConfiguration`] when the HTTP client
     /// cannot be rebuilt.
     pub fn with_environment_proxy(mut self) -> Result<Self, ProviderError> {
+        self.proxy = super::http::ProviderProxy::Environment;
         self.client = openai_client(
             self.config.timeout,
             &self.files_endpoint,
-            super::http::ProviderProxy::Environment,
+            self.proxy,
+            self.dns_resolver.clone(),
+        )?;
+        Ok(self)
+    }
+
+    /// Installs a host-owned DNS resolver and outbound socket-address policy
+    /// for this service's HTTP client.
+    ///
+    /// The HTTP connector dials only the socket addresses returned by
+    /// `resolver`, without a second system DNS lookup. Redirects stay disabled
+    /// and proxies stay ignored unless [`Self::with_environment_proxy`] is
+    /// also called.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProviderError::InvalidConfiguration`] when the HTTP client
+    /// cannot be rebuilt.
+    pub fn with_dns_resolver(
+        mut self,
+        resolver: Arc<dyn AiProviderDnsResolver>,
+    ) -> Result<Self, ProviderError> {
+        self.dns_resolver = Some(resolver);
+        self.client = openai_client(
+            self.config.timeout,
+            &self.files_endpoint,
+            self.proxy,
+            self.dns_resolver.clone(),
         )?;
         Ok(self)
     }
@@ -318,6 +349,9 @@ impl OpenAiFileDeletionService {
             .map_err(|_| AiError::ProviderFailed)?;
         let authorization = super::http::sensitive_bearer_secret(&secret)
             .map_err(|error| AiError::InvalidConfiguration(error.to_string()))?;
+        super::http::validate_literal_endpoint_str(self.dns_resolver.as_ref(), endpoint)
+            .await
+            .map_err(|_| AiError::ProviderFailed)?;
         self.client
             .request(method, endpoint)
             .headers(self.request_headers()?)
@@ -442,6 +476,21 @@ impl OpenAiStoredResponseDeletionService {
     /// cannot be rebuilt.
     pub fn with_environment_proxy(mut self) -> Result<Self, ProviderError> {
         self.transport = self.transport.with_environment_proxy()?;
+        Ok(self)
+    }
+
+    /// Installs a host-owned DNS resolver and outbound socket-address policy
+    /// for this service's HTTP client.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProviderError::InvalidConfiguration`] when the HTTP client
+    /// cannot be rebuilt.
+    pub fn with_dns_resolver(
+        mut self,
+        resolver: Arc<dyn AiProviderDnsResolver>,
+    ) -> Result<Self, ProviderError> {
+        self.transport = self.transport.with_dns_resolver(resolver)?;
         Ok(self)
     }
 
@@ -665,11 +714,8 @@ impl OpenAiProvider {
                 "OpenAI native tool-search models are invalid".to_owned(),
             ));
         }
-        let client = openai_client(
-            config.timeout,
-            &endpoint,
-            super::http::ProviderProxy::Disabled,
-        )?;
+        let proxy = super::http::ProviderProxy::Disabled;
+        let client = openai_client(config.timeout, &endpoint, proxy, None)?;
         let provider_kind = match flavor {
             ResponsesFlavor::OpenAi => ProviderKind::OpenAi,
             ResponsesFlavor::XAi => ProviderKind::Xai,
@@ -744,6 +790,8 @@ impl OpenAiProvider {
             #[cfg(feature = "provider-openai-compatible-core")]
             endpoint_guard: None,
             entity_reference_delivery_age: super::http::HTTP_ENTITY_REFERENCE_DELIVERY_AGE,
+            proxy,
+            dns_resolver: None,
         })
     }
 
@@ -779,10 +827,38 @@ impl OpenAiProvider {
     /// Returns [`ProviderError::InvalidConfiguration`] when the HTTP client
     /// cannot be rebuilt.
     pub fn with_environment_proxy(mut self) -> Result<Self, ProviderError> {
+        self.proxy = super::http::ProviderProxy::Environment;
         self.client = openai_client(
             self.config.timeout,
             &self.endpoint,
-            super::http::ProviderProxy::Environment,
+            self.proxy,
+            self.dns_resolver.clone(),
+        )?;
+        Ok(self)
+    }
+
+    /// Installs a host-owned DNS resolver and outbound socket-address policy
+    /// for this provider's HTTP client.
+    ///
+    /// The HTTP connector dials only the socket addresses returned by
+    /// `resolver`, without a second system DNS lookup. Redirects stay disabled
+    /// and proxies stay ignored unless [`Self::with_environment_proxy`] is
+    /// also called.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProviderError::InvalidConfiguration`] when the HTTP client
+    /// cannot be rebuilt.
+    pub fn with_dns_resolver(
+        mut self,
+        resolver: Arc<dyn AiProviderDnsResolver>,
+    ) -> Result<Self, ProviderError> {
+        self.dns_resolver = Some(resolver);
+        self.client = openai_client(
+            self.config.timeout,
+            &self.endpoint,
+            self.proxy,
+            self.dns_resolver.clone(),
         )?;
         Ok(self)
     }
@@ -1231,6 +1307,8 @@ impl AiProvider for OpenAiProvider {
         let authorization = super::http::sensitive_bearer_secret(&secret)?;
         self.recheck_endpoint()?;
         let body = prepared.finalize_before_send(&request, &build_background_body)?;
+        super::http::validate_literal_endpoint_str(self.dns_resolver.as_ref(), &self.endpoint)
+            .await?;
         let response = self
             .client
             .post(&self.endpoint)
@@ -1239,7 +1317,7 @@ impl AiProvider for OpenAiProvider {
             .json(&body)
             .send()
             .await
-            .map_err(|_| ProviderError::Unavailable)?;
+            .map_err(|error| super::http::classify_transport_error(&error))?;
         if let Some(error) = openai_http_error(response.status()) {
             return Err(error);
         }
@@ -1334,6 +1412,7 @@ impl AiProvider for OpenAiProvider {
         let authorization = super::http::sensitive_bearer_secret(&secret)?;
         self.recheck_endpoint()?;
         let endpoint = format!("{}/{}", self.endpoint, binding.response_id());
+        super::http::validate_literal_endpoint_str(self.dns_resolver.as_ref(), &endpoint).await?;
         let response = self
             .client
             .get(endpoint)
@@ -1342,7 +1421,7 @@ impl AiProvider for OpenAiProvider {
             .header(AUTHORIZATION, authorization)
             .send()
             .await
-            .map_err(|_| ProviderError::Unavailable)?;
+            .map_err(|error| super::http::classify_transport_error(&error))?;
         if let Some(error) = openai_background_retrieval_http_error(response.status()) {
             return Err(error);
         }
@@ -1400,6 +1479,8 @@ impl AiProvider for OpenAiProvider {
         let body = prepared.finalize_before_send(&request, |refs| {
             self.dispatch_body(&request, &context, refs)
         })?;
+        super::http::validate_literal_endpoint_str(self.dns_resolver.as_ref(), &self.endpoint)
+            .await?;
         let response = self
             .client
             .post(&self.endpoint)
@@ -1408,7 +1489,7 @@ impl AiProvider for OpenAiProvider {
             .json(&body)
             .send()
             .await
-            .map_err(|_| ProviderError::Unavailable)?;
+            .map_err(|error| super::http::classify_transport_error(&error))?;
         let status = response.status();
         if let Some(error) = openai_http_error(status) {
             return Err(error);
@@ -1975,9 +2056,10 @@ fn openai_client(
     timeout: Duration,
     endpoint: &str,
     proxy: super::http::ProviderProxy,
+    dns_resolver: Option<Arc<dyn AiProviderDnsResolver>>,
 ) -> Result<reqwest::Client, ProviderError> {
     let endpoint = url::Url::parse(endpoint).ok();
-    super::http::provider_client("OpenAI", timeout, endpoint.as_ref(), proxy)
+    super::http::provider_client("OpenAI", timeout, endpoint.as_ref(), proxy, dns_resolver)
 }
 
 fn validate_optional_header(value: Option<&str>) -> Result<(), ProviderError> {
@@ -5454,5 +5536,92 @@ mod tests {
             bg_provider.with_entity_reference_delivery_age(Duration::ZERO),
             Err(ProviderError::InvalidConfiguration(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn dns_resolver_hook_is_invoked_and_refuses_openai_provider_and_deletion_services() {
+        struct DenyResolver(tokio::sync::Mutex<Vec<String>>);
+
+        #[async_trait]
+        impl AiProviderDnsResolver for DenyResolver {
+            async fn resolve_host(
+                &self,
+                host: &str,
+            ) -> Result<Vec<std::net::SocketAddr>, ProviderError> {
+                self.0.lock().await.push(host.to_owned());
+                Err(ProviderError::EgressDenied)
+            }
+        }
+
+        let reference = SecretRef::parse("openai/dns-test").expect("reference should parse");
+        let provider_resolver = Arc::new(DenyResolver(tokio::sync::Mutex::new(Vec::new())));
+        let provider = OpenAiProvider::new(
+            OpenAiProviderConfig::new(reference.clone()),
+            Arc::new(TestSecrets(reference.clone(), "not-a-real-key".to_owned())),
+        )
+        .expect("OpenAI provider should build")
+        .with_dns_resolver(Arc::clone(&provider_resolver) as Arc<dyn AiProviderDnsResolver>)
+        .expect("dns resolver should attach");
+        let req = ModelRequest {
+            model: "test-model".to_owned(),
+            instructions: vec!["Respond briefly.".to_owned()],
+            input: vec![ModelInputBlock::Text {
+                text: "synthetic hello".to_owned(),
+            }],
+            continuation: None,
+            continuation_mode: crate::ModelContinuationMode::ProviderRetained,
+            tools: vec![],
+            builtin_tools: vec![],
+            maximum_builtin_tool_calls: None,
+            reasoning_summary: ModelReasoningSummaryRequest::Disabled,
+            reasoning_effort: crate::ModelReasoningEffort::Unspecified,
+            output_schema: None,
+            maximum_output_tokens: Some(32),
+        };
+        let estimated_bytes = req.conservative_egress_bytes();
+        let result = provider
+            .stream(req.into(), context("test-model", estimated_bytes))
+            .await;
+        assert!(matches!(result, Err(ProviderError::EgressDenied)));
+        assert_eq!(*provider_resolver.0.lock().await, vec!["api.openai.com"]);
+
+        let file_resolver = Arc::new(DenyResolver(tokio::sync::Mutex::new(Vec::new())));
+        let file_service = OpenAiFileDeletionService::new(
+            "openai-profile",
+            OpenAiProviderConfig::new(reference.clone()),
+            Arc::new(TestSecrets(reference.clone(), "not-a-real-key".to_owned())),
+        )
+        .expect("file deletion service should build")
+        .with_dns_resolver(Arc::clone(&file_resolver) as Arc<dyn AiProviderDnsResolver>)
+        .expect("dns resolver should attach");
+        let file_request = AiProviderFileDeletionRequest::new(
+            uuid::Uuid::new_v4(),
+            uuid::Uuid::new_v4(),
+            "provider_file".to_owned(),
+            ProviderKind::OpenAi,
+            "openai-profile".to_owned(),
+            "file-abc123".to_owned(),
+        );
+        assert!(matches!(
+            file_service.delete_and_confirm_absent(&file_request).await,
+            Err(AiError::ProviderFailed)
+        ));
+        assert_eq!(*file_resolver.0.lock().await, vec!["api.openai.com"]);
+
+        let response_resolver = Arc::new(DenyResolver(tokio::sync::Mutex::new(Vec::new())));
+        let response_service = OpenAiStoredResponseDeletionService::new(
+            OpenAiProviderConfig::new(reference.clone()),
+            Arc::new(TestSecrets(reference, "not-a-real-key".to_owned())),
+        )
+        .expect("stored-response deletion service should build")
+        .with_dns_resolver(Arc::clone(&response_resolver) as Arc<dyn AiProviderDnsResolver>)
+        .expect("dns resolver should attach");
+        assert!(matches!(
+            response_service
+                .delete_and_confirm_absent("resp_abc123")
+                .await,
+            Err(AiError::ProviderFailed)
+        ));
+        assert_eq!(*response_resolver.0.lock().await, vec!["api.openai.com"]);
     }
 }

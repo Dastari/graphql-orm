@@ -77,8 +77,10 @@ of at most 2,048 bytes.
 The endpoint must pass `AiProviderEndpointPolicy`; that policy owns the actual
 host/port/TLS/network-zone and local-container rules. Library URL validation,
 normalization, and redirect denial do not prevent DNS rebinding on their own.
-Deployments should enforce DNS and outbound-network policy at the transport or
-network boundary as well. The adapter asks the policy again before every
+Deployments can install an `AiProviderDnsResolver` via `with_dns_resolver` so
+the HTTP connector dials only host-validated socket addresses without a second
+system DNS lookup, and should enforce outbound-network policy at the network
+boundary as well. The adapter asks the policy again before every
 request. Plain `http` is accepted only for a loopback host unless
 `authorize_plaintext_endpoint` opts in, and the client ignores the proxy
 environment unless the host calls `with_environment_proxy`.

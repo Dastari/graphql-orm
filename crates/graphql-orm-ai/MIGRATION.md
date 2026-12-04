@@ -10,6 +10,35 @@ supersedes: []
 
 # Migration Guide
 
+## 0.181.0 to 0.183.0 HTTP provider DNS pinning and connect timeout
+
+**No action.** All changes are additive on top of 0.181.0 unless a deployment
+requires a single HTTP connect phase (DNS resolution, TCP connect, and TLS
+handshake) to take longer than 60 seconds.
+
+- **Opt-in DNS resolver and address validation (`AiProviderDnsResolver`):**
+  install a host-owned resolver via `with_dns_resolver(Arc<dyn AiProviderDnsResolver>)`
+  on `OpenAiCompatibleProvider`, `AnthropicProvider`, `OpenAiProvider`,
+  `OpenAiFileDeletionService`, `OpenAiStoredResponseDeletionService`,
+  `XAiProvider`, `ChatCompletionsProvider`, or `OllamaProvider`. When
+  installed, the HTTP connector dials only the socket addresses returned by the
+  resolver without a second system DNS lookup, `localhost` is routed through
+  the resolver instead of the default loopback override, and IP-literal
+  endpoints are validated through the resolver before transport. Redirects stay
+  disabled and proxies stay ignored unless `with_environment_proxy` is called.
+  Without `with_dns_resolver`, default DNS resolution and `localhost` loopback
+  pinning are unchanged.
+- **Static client-level HTTP connect timeout:** shared HTTP provider clients
+  now set `connect_timeout` to
+  `min(timeout, AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE)` (60 seconds ceiling)
+  while preserving connection pooling.
+- **Anthropic credential pre-check parity:** `AnthropicProvider::prepare_dispatch`
+  (introduced in 0.181.0) is covered by live-listener regression tests proving
+  an empty or whitespace credential is refused before any socket connection is
+  opened.
+
+No schema or data migration is needed.
+
 ## 0.180.0 to 0.181.0 disclosure, provider, and harness hardening
 
 **Action needed** if a host supplies altered `AiDisclosureSchema` instances,

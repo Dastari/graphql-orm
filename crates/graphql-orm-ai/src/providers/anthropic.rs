@@ -11,10 +11,10 @@ use serde_json::{Value, json};
 
 use super::sse::SseDecoder;
 use crate::{
-    AiProvider, AiProviderEndpointPolicy, AiProviderKindInput, AiSecretStore, ModelContinuation,
-    ModelContinuationMode, ModelConversationMessage, ModelInputBlock, ModelRequest,
-    ProviderCapabilities, ProviderError, ProviderEvent, ProviderEventStream, ProviderKind,
-    ProviderRequestContext, SecretRef,
+    AiProvider, AiProviderDnsResolver, AiProviderEndpointPolicy, AiProviderKindInput,
+    AiSecretStore, ModelContinuation, ModelContinuationMode, ModelConversationMessage,
+    ModelInputBlock, ModelRequest, ProviderCapabilities, ProviderError, ProviderEvent,
+    ProviderEventStream, ProviderKind, ProviderRequestContext, SecretRef,
 };
 
 const ANTHROPIC_MESSAGES_ENDPOINT: &str = "https://api.anthropic.com/v1/messages";
@@ -69,6 +69,8 @@ pub struct AnthropicProvider {
     model_snapshots: BTreeMap<String, String>,
     /// Freshness bound for resolved entity-reference delivery.
     entity_reference_delivery_age: Duration,
+    proxy: super::http::ProviderProxy,
+    dns_resolver: Option<Arc<dyn AiProviderDnsResolver>>,
 }
 
 impl std::fmt::Debug for AnthropicProvider {
@@ -160,7 +162,8 @@ impl AnthropicProvider {
                 "Anthropic timeout must be between one millisecond and ten minutes".to_owned(),
             ));
         }
-        let client = Self::client(&config, &endpoint, super::http::ProviderProxy::Disabled)?;
+        let proxy = super::http::ProviderProxy::Disabled;
+        let client = Self::client(&config, &endpoint, proxy, None)?;
         Ok(Self {
             config,
             secrets,
@@ -170,6 +173,8 @@ impl AnthropicProvider {
             endpoint_guard: None,
             model_snapshots: BTreeMap::new(),
             entity_reference_delivery_age: super::http::HTTP_ENTITY_REFERENCE_DELIVERY_AGE,
+            proxy,
+            dns_resolver: None,
         })
     }
 
@@ -247,9 +252,16 @@ impl AnthropicProvider {
         config: &AnthropicProviderConfig,
         endpoint: &str,
         proxy: super::http::ProviderProxy,
+        dns_resolver: Option<Arc<dyn AiProviderDnsResolver>>,
     ) -> Result<reqwest::Client, ProviderError> {
         let endpoint = url::Url::parse(endpoint).ok();
-        super::http::provider_client("Anthropic", config.timeout, endpoint.as_ref(), proxy)
+        super::http::provider_client(
+            "Anthropic",
+            config.timeout,
+            endpoint.as_ref(),
+            proxy,
+            dns_resolver,
+        )
     }
 
     /// Lets this provider's client use the process proxy environment
@@ -263,10 +275,38 @@ impl AnthropicProvider {
     /// Returns [`ProviderError::InvalidConfiguration`] when the HTTP client
     /// cannot be rebuilt.
     pub fn with_environment_proxy(mut self) -> Result<Self, ProviderError> {
+        self.proxy = super::http::ProviderProxy::Environment;
         self.client = Self::client(
             &self.config,
             &self.endpoint,
-            super::http::ProviderProxy::Environment,
+            self.proxy,
+            self.dns_resolver.clone(),
+        )?;
+        Ok(self)
+    }
+
+    /// Installs a host-owned DNS resolver and outbound socket-address policy
+    /// for this provider's HTTP client.
+    ///
+    /// The HTTP connector dials only the socket addresses returned by
+    /// `resolver`, without a second system DNS lookup. Redirects stay disabled
+    /// and proxies stay ignored unless [`Self::with_environment_proxy`] is
+    /// also called.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProviderError::InvalidConfiguration`] when the HTTP client
+    /// cannot be rebuilt.
+    pub fn with_dns_resolver(
+        mut self,
+        resolver: Arc<dyn AiProviderDnsResolver>,
+    ) -> Result<Self, ProviderError> {
+        self.dns_resolver = Some(resolver);
+        self.client = Self::client(
+            &self.config,
+            &self.endpoint,
+            self.proxy,
+            self.dns_resolver.clone(),
         )?;
         Ok(self)
     }
@@ -470,11 +510,13 @@ impl AiProvider for AnthropicProvider {
         let body =
             prepared.finalize_before_send(&request, |refs| self.dispatch_body(&request, refs))?;
         let http_request = self.build_stream_request(&body, &secret)?;
+        super::http::validate_literal_endpoint_str(self.dns_resolver.as_ref(), &self.endpoint)
+            .await?;
         let response = self
             .client
             .execute(http_request)
             .await
-            .map_err(|_| ProviderError::Unavailable)?;
+            .map_err(|error| super::http::classify_transport_error(&error))?;
         if !response.status().is_success() {
             return Err(classify_status(response.status()));
         }
@@ -2263,6 +2305,183 @@ mod tests {
         assert!(
             captured.contains("unavailable"),
             "expired entity reference must degrade to unavailable marker: {captured}"
+        );
+    }
+
+    #[tokio::test]
+    async fn prepare_dispatch_and_dispatch_refuse_empty_key_without_connecting_to_server() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let address = listener.local_addr().expect("listener address");
+        let endpoint = format!("http://{address}/v1/messages");
+        let request = initial_request();
+        let reference =
+            SecretRef::parse("anthropic/live-empty-test").expect("reference should parse");
+
+        for bad_secret in ["", "   ", "\t\n"] {
+            let provider = AnthropicProvider::with_endpoint(
+                AnthropicProviderConfig::new(reference.clone()),
+                Arc::new(LoopbackPolicy(endpoint.clone())),
+                Arc::new(TestSecrets(reference.clone(), bad_secret.to_owned())),
+                &endpoint,
+            )
+            .expect("provider should build");
+            let ctx = context(&request, &endpoint);
+            assert!(
+                matches!(
+                    provider.prepare_dispatch(&request, &ctx).await,
+                    Err(ProviderError::InvalidConfiguration(_))
+                ),
+                "prepare_dispatch must refuse empty/invalid secret {bad_secret:?}"
+            );
+            assert!(
+                matches!(
+                    provider.dispatch(request.clone().into(), ctx).await,
+                    crate::AiProviderDispatchOutcome::RejectedBeforeDispatch(
+                        ProviderError::InvalidConfiguration(_)
+                    )
+                ),
+                "dispatch must report RejectedBeforeDispatch for {bad_secret:?}"
+            );
+        }
+
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), listener.accept())
+                .await
+                .is_err(),
+            "empty Anthropic key must be refused before any network connection is opened"
+        );
+    }
+
+    #[tokio::test]
+    async fn dns_resolver_pins_and_refuses_anthropic_outbound_connections() {
+        struct PlaintextAnthropicPolicy(String);
+
+        impl AiProviderEndpointPolicy for PlaintextAnthropicPolicy {
+            fn authorize_endpoint(&self, kind: AiProviderKindInput, normalized_url: &str) -> bool {
+                kind == AiProviderKindInput::Anthropic && normalized_url == self.0
+            }
+
+            fn authorize_plaintext_endpoint(
+                &self,
+                kind: AiProviderKindInput,
+                normalized_url: &str,
+            ) -> bool {
+                kind == AiProviderKindInput::Anthropic && normalized_url == self.0
+            }
+        }
+
+        struct TestDnsResolver {
+            calls: tokio::sync::Mutex<Vec<String>>,
+            target: Option<std::net::SocketAddr>,
+        }
+
+        #[async_trait]
+        impl AiProviderDnsResolver for TestDnsResolver {
+            async fn resolve_host(
+                &self,
+                host: &str,
+            ) -> Result<Vec<std::net::SocketAddr>, ProviderError> {
+                self.calls.lock().await.push(host.to_owned());
+                self.target
+                    .map(|addr| vec![addr])
+                    .ok_or(ProviderError::EgressDenied)
+            }
+        }
+
+        let sse_body = concat!(
+            "event: message_start\n",
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg-dns\",\"role\":\"assistant\",\"model\":\"test-model\",\"content\":[],\"usage\":{\"input_tokens\":4,\"output_tokens\":1}}}\n\n",
+            "event: content_block_start\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"pinned\"}}\n\n",
+            "event: content_block_stop\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "event: message_delta\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":2}}\n\n",
+            "event: message_stop\n",
+            "data: {\"type\":\"message_stop\"}\n\n"
+        )
+        .to_owned();
+        let (loopback_endpoint, _rx, server) =
+            mock_server("200 OK", "text/event-stream", sse_body).await;
+        let parsed = url::Url::parse(&loopback_endpoint).expect("loopback url parses");
+        let port = parsed.port().expect("port");
+        let target_addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+
+        let hostname_endpoint = format!("http://anthropic-gateway.invalid:{port}/v1/messages");
+        let reference = SecretRef::parse("anthropic/dns-test").expect("reference should parse");
+        let allow_resolver = Arc::new(TestDnsResolver {
+            calls: tokio::sync::Mutex::new(Vec::new()),
+            target: Some(target_addr),
+        });
+        let provider = AnthropicProvider::with_endpoint(
+            AnthropicProviderConfig::new(reference.clone()),
+            Arc::new(PlaintextAnthropicPolicy(hostname_endpoint.clone())),
+            Arc::new(TestSecrets(
+                reference.clone(),
+                "synthetic-anthropic-key".to_owned(),
+            )),
+            &hostname_endpoint,
+        )
+        .expect("provider should build")
+        .with_dns_resolver(Arc::clone(&allow_resolver) as Arc<dyn AiProviderDnsResolver>)
+        .expect("dns resolver should attach");
+
+        let request = initial_request();
+        let events = provider
+            .stream(
+                request.clone().into(),
+                context(&request, &hostname_endpoint),
+            )
+            .await
+            .expect("pinned Anthropic stream should start")
+            .try_collect::<Vec<_>>()
+            .await
+            .expect("pinned Anthropic stream should normalize");
+        server.await.expect("server completes");
+        assert!(events.iter().any(|event| matches!(
+            event,
+            ProviderEvent::TextDelta { text } if text == "pinned"
+        )));
+        assert_eq!(
+            *allow_resolver.calls.lock().await,
+            vec!["anthropic-gateway.invalid"]
+        );
+
+        // Refused host and refused IP literal both fail with EgressDenied without connecting.
+        let blocked_listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("blocked listener binds");
+        let blocked_addr = blocked_listener.local_addr().expect("blocked addr");
+        let blocked_endpoint = format!("http://{blocked_addr}/v1/messages");
+        let deny_resolver = Arc::new(TestDnsResolver {
+            calls: tokio::sync::Mutex::new(Vec::new()),
+            target: None,
+        });
+        let denied_provider = AnthropicProvider::with_endpoint(
+            AnthropicProviderConfig::new(reference.clone()),
+            Arc::new(LoopbackPolicy(blocked_endpoint.clone())),
+            Arc::new(TestSecrets(reference, "synthetic-anthropic-key".to_owned())),
+            &blocked_endpoint,
+        )
+        .expect("provider should build")
+        .with_dns_resolver(Arc::clone(&deny_resolver) as Arc<dyn AiProviderDnsResolver>)
+        .expect("dns resolver should attach");
+        assert!(matches!(
+            denied_provider
+                .stream(request.clone().into(), context(&request, &blocked_endpoint))
+                .await,
+            Err(ProviderError::EgressDenied)
+        ));
+        assert_eq!(*deny_resolver.calls.lock().await, vec!["127.0.0.1"]);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), blocked_listener.accept())
+                .await
+                .is_err(),
+            "refused Anthropic address must not connect"
         );
     }
 }

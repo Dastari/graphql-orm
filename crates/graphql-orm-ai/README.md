@@ -10,6 +10,14 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.183.0 adds the opt-in `AiProviderDnsResolver` hook (`with_dns_resolver`)
+across all built-in HTTP provider adapters and OpenAI HTTP deletion services so
+hosts can validate and pin resolved socket addresses at connect time, adds a
+static client-level `connect_timeout` (`min(timeout, 60s)`) to shared HTTP
+provider clients while keeping connection pooling, and verifies Anthropic
+credential pre-checks without opening a socket.
+See the [migration guide](MIGRATION.md#01810-to-01830-http-provider-dns-pinning-and-connect-timeout).
+
 AI 0.181.0 validates `AiDisclosureSchema` integrity at tool registration and
 execution, marks Anthropic `x-api-key` headers sensitive and rejects empty or
 whitespace-only provider credentials, enforces entity-reference freshness

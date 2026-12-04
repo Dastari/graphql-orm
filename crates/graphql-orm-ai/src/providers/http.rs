@@ -5,6 +5,8 @@
 //! `ring` crypto provider and the platform certificate verifier, so the
 //! process-wide default rustls provider is neither read nor installed.
 
+use std::sync::Arc;
+
 use crate::ProviderError;
 
 #[cfg(any(
@@ -62,12 +64,171 @@ pub(crate) fn client_builder_with_proxy(
     Ok(builder)
 }
 
-/// Builds one provider client: redirects disabled, an overall timeout, and
-/// the requested proxy mode.
+/// Static client-level ceiling on DNS resolution, TCP connect, and TLS
+/// handshake for HTTP provider adapters.
 ///
-/// A loopback endpoint never goes through a proxy, and `localhost` is pinned
-/// to the loopback addresses rather than resolved through the system
-/// resolver.
+/// Bounded by [`crate::AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE`] (60 seconds)
+/// so connect stalls cannot outlive the entity-reference delivery window while
+/// keeping connection pooling intact.
+pub(crate) const PROVIDER_CONNECT_TIMEOUT_CEILING: std::time::Duration =
+    crate::AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE;
+
+#[cfg(test)]
+std::thread_local! {
+    static TEST_CONNECT_TIMEOUT_CEILING: std::cell::Cell<Option<std::time::Duration>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) struct TestConnectTimeoutCeilingGuard(Option<std::time::Duration>);
+
+#[cfg(test)]
+impl TestConnectTimeoutCeilingGuard {
+    pub(crate) fn set(ceiling: std::time::Duration) -> Self {
+        let previous = TEST_CONNECT_TIMEOUT_CEILING.replace(Some(ceiling));
+        Self(previous)
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestConnectTimeoutCeilingGuard {
+    fn drop(&mut self) {
+        TEST_CONNECT_TIMEOUT_CEILING.set(self.0);
+    }
+}
+
+fn provider_connect_timeout(timeout: std::time::Duration) -> std::time::Duration {
+    #[cfg(test)]
+    let ceiling = TEST_CONNECT_TIMEOUT_CEILING
+        .get()
+        .unwrap_or(PROVIDER_CONNECT_TIMEOUT_CEILING);
+    #[cfg(not(test))]
+    let ceiling = PROVIDER_CONNECT_TIMEOUT_CEILING;
+    timeout.min(ceiling)
+}
+
+#[derive(Clone, Copy, Debug)]
+enum DnsFailureKind {
+    EgressDenied,
+    Rejected,
+    Unavailable,
+}
+
+#[derive(Debug)]
+struct DnsResolutionFailure(DnsFailureKind);
+
+impl DnsResolutionFailure {
+    fn from_provider_error(error: ProviderError) -> Self {
+        let kind = match error {
+            ProviderError::EgressDenied => DnsFailureKind::EgressDenied,
+            ProviderError::Rejected => DnsFailureKind::Rejected,
+            _ => DnsFailureKind::Unavailable,
+        };
+        Self(kind)
+    }
+
+    fn to_provider_error(&self) -> ProviderError {
+        match self.0 {
+            DnsFailureKind::EgressDenied => ProviderError::EgressDenied,
+            DnsFailureKind::Rejected => ProviderError::Rejected,
+            DnsFailureKind::Unavailable => ProviderError::Unavailable,
+        }
+    }
+}
+
+impl std::fmt::Display for DnsResolutionFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("provider DNS resolution refused")
+    }
+}
+
+impl std::error::Error for DnsResolutionFailure {}
+
+struct HostDnsResolver(Arc<dyn crate::AiProviderDnsResolver>);
+
+impl reqwest::dns::Resolve for HostDnsResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let dns = Arc::clone(&self.0);
+        let host = name.as_str().to_owned();
+        Box::pin(async move {
+            let addrs = dns.resolve_host(&host).await.map_err(|error| {
+                Box::new(DnsResolutionFailure::from_provider_error(error))
+                    as Box<dyn std::error::Error + Send + Sync>
+            })?;
+            if addrs.is_empty() {
+                return Err(Box::new(DnsResolutionFailure(DnsFailureKind::EgressDenied))
+                    as Box<dyn std::error::Error + Send + Sync>);
+            }
+            let iter: reqwest::dns::Addrs = Box::new(addrs.into_iter());
+            Ok(iter)
+        })
+    }
+}
+
+/// Classifies a `reqwest` transport error, preserving policy refusals returned
+/// by a host-injected [`crate::AiProviderDnsResolver`].
+pub(crate) fn classify_transport_error(error: &reqwest::Error) -> ProviderError {
+    let mut current: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    while let Some(source) = current {
+        if let Some(failure) = source.downcast_ref::<DnsResolutionFailure>() {
+            return failure.to_provider_error();
+        }
+        current = source.source();
+    }
+    ProviderError::Unavailable
+}
+
+/// Validates an IP-literal endpoint through the host's DNS resolver before
+/// transport, because `hyper`'s HTTP connector skips DNS resolution for IP
+/// literals and dials them directly.
+pub(crate) async fn validate_literal_endpoint_address(
+    dns_resolver: Option<&Arc<dyn crate::AiProviderDnsResolver>>,
+    endpoint: &url::Url,
+) -> Result<(), ProviderError> {
+    let Some(dns) = dns_resolver else {
+        return Ok(());
+    };
+    let literal_ip = match endpoint.host() {
+        Some(url::Host::Ipv4(ip)) => std::net::IpAddr::V4(ip),
+        Some(url::Host::Ipv6(ip)) => std::net::IpAddr::V6(ip),
+        Some(url::Host::Domain(_)) | None => return Ok(()),
+    };
+    let addrs = dns.resolve_host(&literal_ip.to_string()).await?;
+    if addrs.is_empty() || !addrs.iter().any(|addr| addr.ip() == literal_ip) {
+        return Err(ProviderError::EgressDenied);
+    }
+    Ok(())
+}
+
+/// Parses an endpoint URL string and validates any IP-literal host through the
+/// host's DNS resolver before transport.
+#[cfg(any(
+    feature = "provider-anthropic-core",
+    feature = "provider-openai-core",
+    feature = "provider-xai-core",
+    feature = "provider-openai-compatible-core",
+))]
+pub(crate) async fn validate_literal_endpoint_str(
+    dns_resolver: Option<&Arc<dyn crate::AiProviderDnsResolver>>,
+    endpoint: &str,
+) -> Result<(), ProviderError> {
+    let Some(resolver) = dns_resolver else {
+        return Ok(());
+    };
+    let url = url::Url::parse(endpoint)
+        .map_err(|_| ProviderError::InvalidConfiguration("invalid provider endpoint".to_owned()))?;
+    validate_literal_endpoint_address(Some(resolver), &url).await
+}
+
+/// Builds one provider client: redirects disabled, a static client-level
+/// connect timeout, an overall timeout, the requested proxy mode, and an
+/// optional host-injected DNS resolver.
+///
+/// A loopback endpoint never goes through a proxy. Unless a custom
+/// [`crate::AiProviderDnsResolver`] is installed, `localhost` is pinned to the
+/// loopback addresses rather than resolved through the system resolver; with a
+/// custom resolver installed, `localhost` is routed through that resolver so
+/// host policy cannot be bypassed.
 ///
 /// # Errors
 ///
@@ -78,6 +239,7 @@ pub(crate) fn provider_client(
     timeout: std::time::Duration,
     endpoint: Option<&url::Url>,
     proxy: ProviderProxy,
+    dns_resolver: Option<Arc<dyn crate::AiProviderDnsResolver>>,
 ) -> Result<reqwest::Client, ProviderError> {
     let loopback = endpoint.is_some_and(crate::configuration::provider_endpoint_is_loopback);
     let proxy = if loopback {
@@ -85,10 +247,14 @@ pub(crate) fn provider_client(
     } else {
         proxy
     };
+    let connect_timeout = provider_connect_timeout(timeout);
     let mut builder = client_builder_with_proxy(proxy)?
         .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(connect_timeout)
         .timeout(timeout);
-    if endpoint
+    if let Some(resolver) = dns_resolver {
+        builder = builder.dns_resolver(Arc::new(HostDnsResolver(resolver)));
+    } else if endpoint
         .and_then(url::Url::host_str)
         .is_some_and(|host| host.eq_ignore_ascii_case("localhost"))
     {
@@ -527,6 +693,401 @@ mod proxy_environment_tests {
         assert!(
             run_probe("environment"),
             "an opted-in provider client should use the proxy environment"
+        );
+    }
+}
+
+#[cfg(test)]
+mod connect_timeout_tests {
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    use async_trait::async_trait;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use crate::{AiProviderDnsResolver, ProviderError};
+
+    struct StallingDnsResolver;
+
+    #[async_trait]
+    impl AiProviderDnsResolver for StallingDnsResolver {
+        async fn resolve_host(&self, _host: &str) -> Result<Vec<SocketAddr>, ProviderError> {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            Ok(vec![SocketAddr::from((Ipv4Addr::LOCALHOST, 0))])
+        }
+    }
+
+    struct DynamicTestResolver {
+        calls: tokio::sync::Mutex<Vec<String>>,
+        allow: AtomicBool,
+        target: SocketAddr,
+        empty_on_allow: AtomicBool,
+    }
+
+    impl DynamicTestResolver {
+        fn allowing(target: SocketAddr) -> Self {
+            Self {
+                calls: tokio::sync::Mutex::new(Vec::new()),
+                allow: AtomicBool::new(true),
+                target,
+                empty_on_allow: AtomicBool::new(false),
+            }
+        }
+
+        fn refusing() -> Self {
+            Self {
+                calls: tokio::sync::Mutex::new(Vec::new()),
+                allow: AtomicBool::new(false),
+                target: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+                empty_on_allow: AtomicBool::new(false),
+            }
+        }
+
+        async fn recorded_hosts(&self) -> Vec<String> {
+            self.calls.lock().await.clone()
+        }
+    }
+
+    #[async_trait]
+    impl AiProviderDnsResolver for DynamicTestResolver {
+        async fn resolve_host(&self, host: &str) -> Result<Vec<SocketAddr>, ProviderError> {
+            self.calls.lock().await.push(host.to_owned());
+            if !self.allow.load(Ordering::SeqCst) {
+                return Err(ProviderError::EgressDenied);
+            }
+            if self.empty_on_allow.load(Ordering::SeqCst) {
+                return Ok(Vec::new());
+            }
+            Ok(vec![self.target])
+        }
+    }
+
+    #[test]
+    fn provider_connect_timeout_is_capped_by_delivery_age() {
+        assert_eq!(
+            super::provider_connect_timeout(Duration::from_secs(120)),
+            crate::AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE
+        );
+        assert_eq!(
+            super::provider_connect_timeout(Duration::from_secs(15)),
+            Duration::from_secs(15)
+        );
+    }
+
+    /// A blackholed local TLS listener accepts TCP and never replies to the
+    /// TLS ClientHello, keeping the request inside the connect phase. The
+    /// client-level connect timeout must fire well before the overall timeout.
+    #[tokio::test]
+    async fn connect_timeout_fires_before_total_timeout_against_blackholed_connect() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("blackhole listener should bind");
+        let address = listener.local_addr().expect("listener address");
+        let blackhole = tokio::spawn(async move {
+            let (_socket, _) = listener.accept().await.expect("client connects");
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        });
+
+        let endpoint = url::Url::parse(&format!("https://{address}/v1/test"))
+            .expect("endpoint URL should parse");
+        let client = {
+            let _ceiling = super::TestConnectTimeoutCeilingGuard::set(Duration::from_millis(150));
+            super::provider_client(
+                "ConnectTimeoutTest",
+                Duration::from_secs(5),
+                Some(&endpoint),
+                super::ProviderProxy::Disabled,
+                None,
+            )
+            .expect("provider client should build")
+        };
+
+        let started = Instant::now();
+        let error = client
+            .post(endpoint)
+            .send()
+            .await
+            .expect_err("blackholed TLS handshake must time out");
+        let elapsed = started.elapsed();
+        blackhole.abort();
+
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "connect timeout must fire before the 5s total timeout; elapsed={elapsed:?}, error={error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn connect_timeout_fires_when_dns_resolution_stalls() {
+        let endpoint =
+            url::Url::parse("http://stalled-dns.invalid:8080/v1/test").expect("endpoint parses");
+        let client = {
+            let _ceiling = super::TestConnectTimeoutCeilingGuard::set(Duration::from_millis(150));
+            super::provider_client(
+                "ConnectTimeoutDnsTest",
+                Duration::from_secs(5),
+                Some(&endpoint),
+                super::ProviderProxy::Disabled,
+                Some(Arc::new(StallingDnsResolver)),
+            )
+            .expect("provider client should build")
+        };
+
+        let started = Instant::now();
+        let error = client
+            .post(endpoint)
+            .send()
+            .await
+            .expect_err("stalled DNS resolution must time out");
+        let elapsed = started.elapsed();
+
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "connect timeout must bound stalled DNS without waiting for 5s total timeout; elapsed={elapsed:?}, error={error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn dns_resolver_pins_validated_address_and_preserves_keep_alive_reuse() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let address = listener.local_addr().expect("listener address");
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let requests = Arc::new(AtomicUsize::new(0));
+        let accepts_server = Arc::clone(&accepts);
+        let requests_server = Arc::clone(&requests);
+
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("client connects");
+            accepts_server.fetch_add(1, Ordering::SeqCst);
+            let mut buffer = [0_u8; 4096];
+            for _ in 0..2 {
+                let count = socket.read(&mut buffer).await.expect("request reads");
+                if count == 0 {
+                    break;
+                }
+                requests_server.fetch_add(1, Ordering::SeqCst);
+                socket
+                    .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok")
+                    .await
+                    .expect("response writes");
+            }
+        });
+
+        let endpoint =
+            url::Url::parse(&format!("http://pinned.invalid:{}/v1/test", address.port()))
+                .expect("endpoint parses");
+        let resolver = Arc::new(DynamicTestResolver::allowing(address));
+        let client = super::provider_client(
+            "PinnedTest",
+            Duration::from_secs(5),
+            Some(&endpoint),
+            super::ProviderProxy::Disabled,
+            Some(Arc::clone(&resolver) as Arc<dyn AiProviderDnsResolver>),
+        )
+        .expect("provider client should build");
+
+        for _ in 0..2 {
+            let response = client
+                .post(endpoint.clone())
+                .send()
+                .await
+                .expect("pinned request should succeed");
+            assert_eq!(response.status(), reqwest::StatusCode::OK);
+            assert_eq!(response.text().await.expect("body reads"), "ok");
+        }
+        server.await.expect("server completes");
+
+        assert_eq!(resolver.recorded_hosts().await, vec!["pinned.invalid"]);
+        assert_eq!(
+            accepts.load(Ordering::SeqCst),
+            1,
+            "keep-alive connection pooling must reuse the single validated connection"
+        );
+        assert_eq!(requests.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn dns_resolver_refusal_and_empty_addrs_prevent_connection() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let address = listener.local_addr().expect("listener address");
+        let endpoint = url::Url::parse(&format!(
+            "http://blocked.invalid:{}/v1/test",
+            address.port()
+        ))
+        .expect("endpoint parses");
+
+        let refusing = Arc::new(DynamicTestResolver::refusing());
+        let client = super::provider_client(
+            "RefusedTest",
+            Duration::from_secs(5),
+            Some(&endpoint),
+            super::ProviderProxy::Disabled,
+            Some(Arc::clone(&refusing) as Arc<dyn AiProviderDnsResolver>),
+        )
+        .expect("provider client should build");
+        let err = client
+            .post(endpoint.clone())
+            .send()
+            .await
+            .expect_err("refused host must fail");
+        assert!(matches!(
+            super::classify_transport_error(&err),
+            ProviderError::EgressDenied
+        ));
+        assert_eq!(refusing.recorded_hosts().await, vec!["blocked.invalid"]);
+
+        let empty = Arc::new(DynamicTestResolver::allowing(address));
+        empty.empty_on_allow.store(true, Ordering::SeqCst);
+        let client = super::provider_client(
+            "EmptyAddrsTest",
+            Duration::from_secs(5),
+            Some(&endpoint),
+            super::ProviderProxy::Disabled,
+            Some(Arc::clone(&empty) as Arc<dyn AiProviderDnsResolver>),
+        )
+        .expect("provider client should build");
+        let err = client
+            .post(endpoint)
+            .send()
+            .await
+            .expect_err("empty address list must fail");
+        assert!(matches!(
+            super::classify_transport_error(&err),
+            ProviderError::EgressDenied
+        ));
+
+        let no_connection =
+            tokio::time::timeout(Duration::from_millis(50), listener.accept()).await;
+        assert!(
+            no_connection.is_err(),
+            "no TCP connection may reach the listener when the resolver refuses"
+        );
+    }
+
+    #[tokio::test]
+    async fn dns_resolver_intercepts_localhost_instead_of_loopback_override() {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("listener should bind");
+        let address = listener.local_addr().expect("listener address");
+        let endpoint = url::Url::parse(&format!("http://localhost:{}/v1/test", address.port()))
+            .expect("endpoint parses");
+        let resolver = Arc::new(DynamicTestResolver::refusing());
+        let client = super::provider_client(
+            "LocalhostOverrideTest",
+            Duration::from_secs(5),
+            Some(&endpoint),
+            super::ProviderProxy::Disabled,
+            Some(Arc::clone(&resolver) as Arc<dyn AiProviderDnsResolver>),
+        )
+        .expect("provider client should build");
+
+        let err = client
+            .post(endpoint)
+            .send()
+            .await
+            .expect_err("custom resolver must intercept localhost");
+        assert!(matches!(
+            super::classify_transport_error(&err),
+            ProviderError::EgressDenied
+        ));
+        assert_eq!(resolver.recorded_hosts().await, vec!["localhost"]);
+        let no_connection =
+            tokio::time::timeout(Duration::from_millis(50), listener.accept()).await;
+        assert!(
+            no_connection.is_err(),
+            "refused localhost must not connect to loopback listener"
+        );
+    }
+
+    #[tokio::test]
+    async fn dns_resolver_validates_ip_literal_endpoints() {
+        let literal_url = url::Url::parse("http://127.0.0.1:8080/v1/test").expect("url parses");
+
+        let allowed: Arc<dyn AiProviderDnsResolver> = Arc::new(DynamicTestResolver::allowing(
+            SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+        ));
+        super::validate_literal_endpoint_address(Some(&allowed), &literal_url)
+            .await
+            .expect("matching literal IP must pass");
+
+        let mismatched: Arc<dyn AiProviderDnsResolver> = Arc::new(DynamicTestResolver::allowing(
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 1)), 0),
+        ));
+        assert!(matches!(
+            super::validate_literal_endpoint_address(Some(&mismatched), &literal_url).await,
+            Err(ProviderError::EgressDenied)
+        ));
+
+        let refused: Arc<dyn AiProviderDnsResolver> = Arc::new(DynamicTestResolver::refusing());
+        assert!(matches!(
+            super::validate_literal_endpoint_address(Some(&refused), &literal_url).await,
+            Err(ProviderError::EgressDenied)
+        ));
+    }
+
+    #[tokio::test]
+    async fn provider_client_refuses_redirects_to_disallowed_target() {
+        let target_listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("redirect target listener should bind");
+        let target_addr = target_listener.local_addr().expect("target addr");
+
+        let initial_listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("initial listener should bind");
+        let initial_addr = initial_listener.local_addr().expect("initial addr");
+
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = initial_listener.accept().await.expect("client connects");
+            let mut buffer = [0_u8; 4096];
+            let _ = socket.read(&mut buffer).await;
+            let response = format!(
+                "HTTP/1.1 302 Found\r\nlocation: http://redirect-target.invalid:{}/secret\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                target_addr.port()
+            );
+            socket
+                .write_all(response.as_bytes())
+                .await
+                .expect("redirect writes");
+        });
+
+        let endpoint = url::Url::parse(&format!(
+            "http://initial.invalid:{}/v1/test",
+            initial_addr.port()
+        ))
+        .expect("endpoint parses");
+        let resolver = Arc::new(DynamicTestResolver::allowing(initial_addr));
+        let client = super::provider_client(
+            "RedirectTest",
+            Duration::from_secs(5),
+            Some(&endpoint),
+            super::ProviderProxy::Disabled,
+            Some(Arc::clone(&resolver) as Arc<dyn AiProviderDnsResolver>),
+        )
+        .expect("provider client should build");
+
+        let response = client
+            .post(endpoint)
+            .send()
+            .await
+            .expect("redirect response returned without following");
+        assert_eq!(response.status(), reqwest::StatusCode::FOUND);
+        server.await.expect("server completes");
+
+        assert_eq!(resolver.recorded_hosts().await, vec!["initial.invalid"]);
+        let no_redirect_connection =
+            tokio::time::timeout(Duration::from_millis(50), target_listener.accept()).await;
+        assert!(
+            no_redirect_connection.is_err(),
+            "redirect target must never be contacted"
         );
     }
 }

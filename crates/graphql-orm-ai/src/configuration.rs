@@ -81,8 +81,9 @@ pub trait AiConfigurationAccessPolicy: Send + Sync {
 ///
 /// Providers ask the policy again immediately before every request, so a
 /// policy can withdraw an endpoint without rebuilding the provider. String
-/// authorization alone cannot prevent DNS rebinding; enforce outbound network
-/// policy at the transport or network layer as well.
+/// authorization alone cannot prevent DNS rebinding; install an
+/// [`AiProviderDnsResolver`] on the HTTP provider adapter or enforce outbound
+/// network policy at the transport/network layer as well.
 pub trait AiProviderEndpointPolicy: Send + Sync {
     /// Authorizes a normalized endpoint for a provider kind.
     fn authorize_endpoint(&self, provider_kind: AiProviderKindInput, normalized_url: &str) -> bool;
@@ -101,6 +102,64 @@ pub trait AiProviderEndpointPolicy: Send + Sync {
         let _ = (provider_kind, normalized_url);
         false
     }
+}
+
+/// Host-owned DNS resolver and outbound socket-address policy for HTTP
+/// provider adapters.
+///
+/// By default, HTTP provider adapters resolve hostnames through the system
+/// resolver (with `localhost` pinned to loopback). Installing an
+/// `AiProviderDnsResolver` through an adapter's `with_dns_resolver` method
+/// replaces system DNS resolution for that adapter's HTTP client so the exact
+/// [`std::net::SocketAddr`] values validated and returned by the host are the
+/// addresses the TCP connector dials, without a second DNS lookup.
+///
+/// This closes the TOCTOU / DNS-rebinding window between host-side address
+/// validation and outbound TCP connect. Redirects remain disabled on every
+/// built-in HTTP provider client, and process proxy settings remain ignored
+/// unless the host explicitly opts in with `with_environment_proxy`.
+///
+/// When a custom resolver is installed:
+/// - `localhost` is routed through the resolver instead of the default
+///   loopback override.
+/// - For IP-literal endpoints (where the underlying HTTP connector skips DNS
+///   resolution), the adapter validates the literal IP string through
+///   [`Self::resolve_host`] immediately before transport and refuses the
+///   request unless the returned list is non-empty and contains that exact IP.
+/// - Returning an empty address list or an error refuses the connection
+///   before any socket is opened.
+/// - Pooled keep-alive connections in the adapter's client are established
+///   only through this resolver, so connection reuse stays bound to a
+///   host-validated address.
+/// - Enabling `with_environment_proxy` routes non-loopback requests through
+///   the configured proxy host (resolved via this resolver), which delegates
+///   target-host resolution to the proxy.
+///
+/// This trait does not enforce any hard-coded IP or CIDR policy on its own;
+/// deployments define their own permitted network zones and SSRF rules.
+#[async_trait]
+pub trait AiProviderDnsResolver: Send + Sync {
+    /// Resolves and validates `host`, returning the exact socket addresses the
+    /// HTTP client may connect to.
+    ///
+    /// If the endpoint URL specifies an explicit port, the HTTP connector
+    /// overrides the port of each returned [`std::net::SocketAddr`] with the
+    /// URL's port. Otherwise, a port of `0` is replaced by the scheme's default
+    /// port (`443` for `https`, `80` for `http`).
+    ///
+    /// Returning an empty vector or an error refuses the connection without
+    /// opening a socket.
+    ///
+    /// # Errors
+    ///
+    /// Return [`crate::ProviderError::EgressDenied`] when deployment policy
+    /// refuses `host` or its resolved addresses, or
+    /// [`crate::ProviderError::Unavailable`] for a transient resolution
+    /// failure.
+    async fn resolve_host(
+        &self,
+        host: &str,
+    ) -> Result<Vec<std::net::SocketAddr>, crate::ProviderError>;
 }
 
 #[derive(Clone, Copy)]

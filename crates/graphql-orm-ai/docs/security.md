@@ -48,8 +48,13 @@ built-ins, and remote MCP data as untrusted input.
   policy opts in through `authorize_plaintext_endpoint`. Provider HTTP clients
   ignore the proxy environment (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`)
   unless the host calls the provider's `with_environment_proxy`, and a
-  loopback endpoint never uses a proxy. String policy still cannot stop DNS
-  rebinding for other hosts; enforce outbound network policy as well.
+  loopback endpoint never uses a proxy. Shared HTTP provider clients apply a
+  static `connect_timeout` bounded by
+  `min(timeout, AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE)` while preserving
+  connection pooling. String policy still cannot stop DNS rebinding for other
+  hosts; hosts can install an `AiProviderDnsResolver` via `with_dns_resolver`
+  so the HTTP connector connects only to host-validated socket addresses, and
+  enforce outbound network policy as well.
 - Trusted provider-reconciliation workers (webhook receipts, OpenAI
   background reconciliation and terminal commit) grant themselves only
   repository access to webhook receipt rows. Everything else uses the host
