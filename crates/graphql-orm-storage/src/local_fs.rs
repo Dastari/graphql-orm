@@ -87,6 +87,41 @@ pub(crate) fn is_outcome_unknown(error: &io::Error) -> bool {
 
 const LINK: &str = "local storage refuses filesystem links below its root";
 const HARD_LINK: &str = "local storage refuses files with more than one hard link";
+const COMPONENT: &str = "local storage refuses invalid directory entry names";
+
+/// Returns `true` when `name` contains characters Windows forbids or treats as
+/// path or stream separators inside a single filename component (`:`, `<`, `>`,
+/// `"`, `|`, `?`, `*`, or ASCII control characters `U+0001..=U+001F`).
+#[cfg(any(windows, test))]
+fn has_windows_reserved_chars(name: &str) -> bool {
+    name.chars().any(|c| {
+        matches!(c, ':' | '<' | '>' | '"' | '|' | '?' | '*') || ('\u{1}'..='\u{1f}').contains(&c)
+    })
+}
+
+/// Refuses any entry name that is not a single relative filename component.
+///
+/// Rejects empty names, `.`, `..`, path separators (`/` and `\`), and NUL bytes
+/// so directory-relative operations can never traverse outside the held handle.
+/// On Windows, also rejects `:`, `<`, `>`, `"`, `|`, `?`, `*`, and ASCII
+/// control characters so drive-relative paths and alternate data streams are
+/// refused.
+fn check_single_component(name: &str) -> io::Result<()> {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains('\0')
+    {
+        return Err(refused(COMPONENT));
+    }
+    #[cfg(windows)]
+    if has_windows_reserved_chars(name) {
+        return Err(refused(COMPONENT));
+    }
+    Ok(())
+}
 
 /// The kind of a directory entry, never following a link.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,6 +183,20 @@ impl Dir {
         }
     }
 
+    /// Opens the configured root without following a symbolic link or reparse
+    /// point at the root itself. Returns `None` when it does not exist, and a
+    /// refusal (`is_refusal`) when the root is a link.
+    pub(crate) fn open_root_nofollow(root: &Path) -> io::Result<Option<Self>> {
+        match sys::open_root_nofollow(root) {
+            Ok(handle) => Ok(Some(Self {
+                path: root.to_path_buf(),
+                handle,
+            })),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
     /// The directory's path, for diagnostics and tracing only.
     pub(crate) fn path(&self) -> &Path {
         &self.path
@@ -161,6 +210,7 @@ impl Dir {
     /// Opens the child directory `name`, or `None` when it does not exist or
     /// is not a directory. A link is refused.
     pub(crate) fn child_dir(&self, name: &str) -> io::Result<Option<Self>> {
+        check_single_component(name)?;
         Ok(sys::child_dir(self, name)?.map(|handle| Self {
             path: self.path.join(name),
             handle,
@@ -173,6 +223,9 @@ impl Dir {
     pub(crate) fn descend(&self, components: &[&str]) -> io::Result<Option<Self>> {
         if components.is_empty() {
             return Ok(Some(self.try_clone()?));
+        }
+        for name in components {
+            check_single_component(name)?;
         }
         if let Some(found) = sys::descend_at_once(self, components)? {
             return Ok(found.map(|handle| Self {
@@ -214,6 +267,7 @@ impl Dir {
     /// Creates the child directory `name`. Returns `false` when an entry of
     /// that name already exists.
     pub(crate) fn create_dir(&self, name: &str) -> io::Result<bool> {
+        check_single_component(name)?;
         sys::create_dir(self, name)
     }
 
@@ -221,28 +275,35 @@ impl Dir {
     /// exist. A link, or a file with more than one hard link, is refused; a
     /// directory, FIFO, socket or device is an error.
     pub(crate) fn open_read(&self, name: &str) -> io::Result<Option<File>> {
+        check_single_component(name)?;
         sys::open_read(self, name)
     }
 
     /// What the entry `name` is, or `None` when it does not exist.
     pub(crate) fn info(&self, name: &str) -> io::Result<Option<Info>> {
+        check_single_component(name)?;
         sys::info(self, name)
     }
 
     /// Creates the new file `name` for writing; an existing entry, link or
     /// not, is an error.
     pub(crate) fn create_new(&self, name: &str) -> io::Result<File> {
+        check_single_component(name)?;
         sys::create_new(self, name)
     }
 
     /// Opens or creates the file `name` for reading and writing, without
-    /// truncating it. A link is refused.
+    /// truncating it. Links, hard-linked files, and non-regular files are
+    /// refused.
     pub(crate) fn open_or_create(&self, name: &str) -> io::Result<File> {
+        check_single_component(name)?;
         sys::open_or_create(self, name)
     }
 
     /// Renames `from` to `to` in this directory, replacing `to`.
     pub(crate) fn rename(&self, from: &str, to: &str) -> io::Result<()> {
+        check_single_component(from)?;
+        check_single_component(to)?;
         sys::rename(self, from, to)
     }
 
@@ -257,22 +318,27 @@ impl Dir {
     /// Success is never reported while both names remain. Windows uses an
     /// atomic no-replace rename.
     pub(crate) fn rename_noreplace(&self, from: &str, to: &str) -> io::Result<()> {
+        check_single_component(from)?;
+        check_single_component(to)?;
         sys::rename_noreplace(self, from, to)
     }
 
     /// Removes the file or link `name`.
     pub(crate) fn remove_file(&self, name: &str) -> io::Result<()> {
+        check_single_component(name)?;
         sys::remove_file(self, name)
     }
 
     /// Removes the empty directory `name`.
     pub(crate) fn remove_dir(&self, name: &str) -> io::Result<()> {
+        check_single_component(name)?;
         sys::remove_dir(self, name)
     }
 
     /// Removes the directory `name` and everything below it, without
     /// following links: a link inside is removed, not its target.
     pub(crate) fn remove_tree(&self, name: &str) -> io::Result<()> {
+        check_single_component(name)?;
         let Some(child) = self.child_dir(name)? else {
             return match self.info(name)? {
                 None => Ok(()),
@@ -286,6 +352,7 @@ impl Dir {
                     "entry name is not valid Unicode",
                 ));
             };
+            check_single_component(entry_name)?;
             match entry.kind {
                 Kind::Dir => child.remove_tree(entry_name)?,
                 _ => match child.remove_file(entry_name) {
@@ -382,6 +449,20 @@ mod sys {
         )
         .map(Handle)
         .map_err(io::Error::from)
+    }
+
+    pub(super) fn open_root_nofollow(root: &Path) -> io::Result<Handle> {
+        match rfs::open(root, DIRECTORY, Mode::empty()) {
+            Ok(handle) => Ok(Handle(handle)),
+            Err(Errno::LOOP) => Err(refused(LINK)),
+            Err(Errno::NOTDIR)
+                if std::fs::symlink_metadata(root)
+                    .is_ok_and(|metadata| metadata.file_type().is_symlink()) =>
+            {
+                Err(refused(LINK))
+            }
+            Err(errno) => Err(errno.into()),
+        }
     }
 
     pub(super) fn directory_identity(handle: &Handle) -> io::Result<(u64, u64)> {
@@ -504,16 +585,22 @@ mod sys {
     }
 
     pub(super) fn open_or_create(dir: &Dir, name: &str) -> io::Result<File> {
-        match rfs::openat(
-            fd(dir),
-            name,
-            OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::from_raw_mode(0o666),
-        ) {
-            Ok(handle) => Ok(File::from(handle)),
-            Err(Errno::LOOP) => Err(refused(LINK)),
-            Err(errno) => Err(errno.into()),
-        }
+        // `O_NONBLOCK` keeps a pre-planted FIFO from blocking the open; non-regular
+        // files and hard-linked files are refused below via `fstat`.
+        let flags = OFlags::RDWR
+            | OFlags::CREATE
+            | OFlags::NOFOLLOW
+            | OFlags::NONBLOCK
+            | OFlags::NOCTTY
+            | OFlags::CLOEXEC;
+        let handle = match rfs::openat(fd(dir), name, flags, Mode::from_raw_mode(0o666)) {
+            Ok(handle) => handle,
+            Err(Errno::LOOP) => return Err(refused(LINK)),
+            Err(Errno::NXIO) => return Err(io::Error::from(io::ErrorKind::InvalidInput)),
+            Err(errno) => return Err(errno.into()),
+        };
+        check_readable(&from_stat(&rfs::fstat(&handle)?))?;
+        Ok(File::from(handle))
     }
 
     pub(super) fn rename(dir: &Dir, from: &str, to: &str) -> io::Result<()> {
@@ -783,6 +870,78 @@ mod sys {
             assert!(!is_outcome_unknown(&error));
             assert!(error.to_string().contains("identity changed"));
         }
+
+        #[test]
+        fn dir_methods_reject_multi_component_and_traversal_names() {
+            let temp = tempfile::tempdir().unwrap();
+            let dir = Dir::open_root(temp.path()).unwrap().unwrap();
+            for bad in [
+                "",
+                ".",
+                "..",
+                "../escape",
+                "a/b",
+                "/etc/passwd",
+                "a\\b",
+                "bad\0name",
+            ] {
+                assert!(crate::local_fs::is_refusal(
+                    &dir.open_read(bad).unwrap_err()
+                ));
+                assert!(crate::local_fs::is_refusal(
+                    &dir.remove_file(bad).unwrap_err()
+                ));
+                assert!(crate::local_fs::is_refusal(
+                    &dir.child_dir(bad).unwrap_err()
+                ));
+                assert!(crate::local_fs::is_refusal(
+                    &dir.open_or_create(bad).unwrap_err()
+                ));
+                assert!(crate::local_fs::is_refusal(&dir.info(bad).unwrap_err()));
+            }
+        }
+
+        #[test]
+        fn open_root_nofollow_refuses_symlink_root_atomically() {
+            let real = tempfile::tempdir().unwrap();
+            let holder = tempfile::tempdir().unwrap();
+            let link = holder.path().join("linked-root");
+            std::os::unix::fs::symlink(real.path(), &link).unwrap();
+            let err = Dir::open_root_nofollow(&link).unwrap_err();
+            assert!(crate::local_fs::is_refusal(&err), "{err:?}");
+            assert!(Dir::open_root_nofollow(real.path()).unwrap().is_some());
+            assert!(
+                Dir::open_root_nofollow(&holder.path().join("missing"))
+                    .unwrap()
+                    .is_none()
+            );
+        }
+
+        #[test]
+        fn windows_reserved_component_character_predicate_rejects_drive_and_ads_chars() {
+            for bad in [
+                "C:",
+                "C:foo",
+                "file.txt:stream",
+                ":$DATA",
+                "a<b",
+                "a>b",
+                "a\"b",
+                "a|b",
+                "a?b",
+                "a*b",
+                "a\x01b",
+                "a\x1fb",
+            ] {
+                assert!(
+                    crate::local_fs::has_windows_reserved_chars(bad),
+                    "expected Windows-reserved character check to reject {bad:?}"
+                );
+            }
+            assert!(!crate::local_fs::has_windows_reserved_chars(
+                "normal-file_1.bin"
+            ));
+        }
     }
 }
 
@@ -845,6 +1004,20 @@ mod sys {
 
     pub(super) fn open_root(root: &Path) -> io::Result<Handle> {
         Ok(Handle(Arc::new(vec![open_directory(root, true)?])))
+    }
+
+    pub(super) fn open_root_nofollow(root: &Path) -> io::Result<Handle> {
+        let dir = open_directory(root, false)?;
+        let metadata = dir.metadata()?;
+        if metadata.file_type().is_symlink()
+            || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        {
+            return Err(refused(LINK));
+        }
+        if metadata.file_attributes() & FILE_ATTRIBUTE_DIRECTORY == 0 {
+            return Err(io::Error::from(io::ErrorKind::NotADirectory));
+        }
+        Ok(Handle(Arc::new(vec![dir])))
     }
 
     pub(super) fn directory_identity(handle: &Handle) -> io::Result<(u64, u64)> {
@@ -1008,9 +1181,8 @@ mod sys {
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
             .open(dir.path.join(name))?;
-        if info_of(&file)?.kind == Kind::Link {
-            return Err(refused(LINK));
-        }
+        let info = info_of(&file)?;
+        check_readable(&info)?;
         check_intact(dir)?;
         Ok(file)
     }
@@ -1091,6 +1263,41 @@ mod sys {
             })?;
         }
         check_intact(dir)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use crate::local_fs::{check_single_component, is_refusal};
+
+        #[test]
+        fn check_single_component_rejects_windows_reserved_separators() {
+            for bad in [
+                "C:",
+                "C:foo",
+                "file.txt:stream",
+                ":$DATA",
+                "a<b",
+                "a>b",
+                "a\"b",
+                "a|b",
+                "a?b",
+                "a*b",
+                "a\x01b",
+                "a\x1fb",
+                "a\\b",
+                "a/b",
+                "..",
+                ".",
+                "",
+            ] {
+                let err = check_single_component(bad).unwrap_err();
+                assert!(
+                    is_refusal(&err),
+                    "expected refusal for {bad:?}, got {err:?}"
+                );
+            }
+            check_single_component("normal-file_1.bin").expect("ordinary filename accepted");
+        }
     }
 }
 

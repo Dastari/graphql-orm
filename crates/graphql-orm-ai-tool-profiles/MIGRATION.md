@@ -10,6 +10,26 @@ supersedes: []
 
 # Migration Guide
 
+## 0.34.0 disclosure schema and transient input hardening
+
+**Action needed** if a host deserializes hand-edited `AiDisclosureSchema`
+values, mutates `AiDisclosureSchema` fields after construction, or compiles
+profiles/capabilities against custom GraphQL schemas that apply
+`@transientInput` to `INPUT_FIELD_DEFINITION` fields.
+
+- `AiDisclosureSchema` now validates version, shape invariants, and its
+  canonical SHA-256 fingerprint on `Deserialize`, via the new
+  `AiDisclosureSchema::validate` method, during `AiDisclosureSchema::evaluate`
+  (returning the new `AiDisclosureError::InvalidSchema` variant), and during
+  profile compilation and manifest validation. Schemas built through
+  `AiDisclosureSchema::new` and serialized unchanged remain compatible, and
+  fingerprints are unchanged.
+- `FinishedSchema` now inspects `@transientInput` on `InputObject` fields in
+  addition to field arguments, refusing profile plans, manifest documents, and
+  typed capabilities that carry transient input-object fields.
+
+No schema or data migration is needed.
+
 ## 0.33.0 workspace lints
 
 **No action.** Workspace lint inheritance applies during repository builds.

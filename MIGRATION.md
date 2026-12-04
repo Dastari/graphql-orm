@@ -41,6 +41,13 @@ supersedes: []
   edges and `totalCount`. Repository searches (`Entity::search_db`) also verify
   local search source policy keys per row in `ensure_hit_fields`.
 
+## 0.264.0: Standalone GraphQL creates
+
+**No action.** Upgrade ORM and macros together. Standalone generated create
+mutations use the shared runtime pipeline through commit. Authorization,
+input transformation, hooks, change recording, and notifications run in the
+same order.
+
 ## Operation catalog 0.20.0: Canonical hashing and type parsing
 
 **No action.** All canonical JSON bytes, RFC 8785 encodings, SHA-256

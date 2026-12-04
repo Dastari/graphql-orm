@@ -3,12 +3,35 @@ title: "Changelog"
 kind: reference
 status: active
 owner: graphql-orm-backup-maintainers
-last_reviewed: 2026-11-15
+last_reviewed: 2026-12-03
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.36.0
+
+- **Bounded verification and restore payload reads (Action needed if table or
+  change-log payloads exceed `BackupCapacityLimits::buffered_bytes`):**
+  - Bound table and change-log checksum verification in
+    `verify_object_checksums` and `verify_manifest_and_objects` (including
+    restore and compaction preflight) with
+    `repository.capacity_limits().buffered_bytes` instead of
+    `BackupByteLimit::Unbounded`, and check declared stream size hints before
+    reading.
+  - Enforce `BackupCapacityLimits::object_bytes` per chunk (and on declared
+    size hints) while hashing deduplicated object sources during backup and
+    during live metadata backfill in `OrmBackupObjectIndex` (configurable via
+    `with_object_byte_limit` or `with_capacity_limits`), stopping immediately
+    when exceeded rather than draining to EOF.
+  - Bound `BlobStoreRestoreObjectSink` reads of existing live-store blobs and
+    verified backup streams to the object's expected size, refusing metadata
+    size mismatches before reading the body.
+- **ORM object-index error hygiene:**
+  - Format only the `BackupValue` variant type name (never raw column values)
+    when `OrmBackupObjectIndex` encounters an unexpected column type for a UUID
+    or string column.
 
 ## Unreleased - 0.35.0
 

@@ -148,19 +148,56 @@ async fn owned_s3_passes_the_multipart_conformance_suite() {
     let config = server.config.clone();
     let make: Make = Arc::new(move || {
         Arc::new(
-            S3StorageBackend::new(config.clone()).with_multipart_max_part_size(PART as u64 + 1024),
+            S3StorageBackend::new(config.clone())
+                .with_allow_insecure_http(true)
+                .with_multipart_max_part_size(PART as u64 + 1024),
         ) as Arc<dyn MultipartBlobStore>
     });
     multipart_conformance::run_all(make.clone(), "uploads", PART).await;
     a_retry_after_a_lost_completion_response_recognises_the_object(&make).await;
     misconfigured_storage_is_never_an_unknown_upload(&server.config).await;
     key_prefixes_sharing_a_bucket_stay_apart(&server.config).await;
-    let store = S3StorageBackend::new(server.config.clone());
+    let store = S3StorageBackend::new(server.config.clone()).with_allow_insecure_http(true);
     the_conditional_create_probe_passes_and_cleans_up(&store).await;
+    copy_blob_round_trips_special_character_keys(&store).await;
     a_failed_body_aborts_its_multipart_upload(&store).await;
     a_cancelled_put_aborts_its_multipart_upload(&store).await;
     listing_contract::prefixes_are_string_prefixes(&store, "listing").await;
     listing_contract::the_internal_namespace_is_reserved(&store).await;
+}
+
+async fn copy_blob_round_trips_special_character_keys(store: &S3StorageBackend) {
+    let cases = [
+        ("copy/query?versionId=fake1", b"query payload".as_slice()),
+        ("copy/hash#frag.txt", b"hash payload".as_slice()),
+        (
+            "copy/pct%20plus+space file.txt",
+            b"percent plus space".as_slice(),
+        ),
+        ("copy/café/日本語.txt", b"unicode payload".as_slice()),
+    ];
+    for (index, (from, payload)) in cases.iter().enumerate() {
+        let to = format!("copy/dest-{index}.bin");
+        store
+            .put_blob(
+                from,
+                StorageByteStream::from_bytes(*payload),
+                BlobPutOptions::default(),
+            )
+            .await
+            .unwrap_or_else(|err| panic!("put {from:?}: {err:?}"));
+        store
+            .copy_blob(from, &to)
+            .await
+            .unwrap_or_else(|err| panic!("copy {from:?} -> {to:?}: {err:?}"));
+        let body = store.get_blob(&to).await.expect("get copied");
+        let bytes = graphql_orm_storage::collect_storage_stream(body.body)
+            .await
+            .expect("collect copied");
+        assert_eq!(bytes.as_ref(), *payload, "copied payload for {from:?}");
+        store.delete_blob(from).await.expect("cleanup source");
+        store.delete_blob(&to).await.expect("cleanup dest");
+    }
 }
 
 /// The owned server enforces `If-None-Match: *` on both committing
@@ -306,7 +343,8 @@ async fn misconfigured_storage_is_never_an_unknown_upload(config: &S3StorageConf
     let store = S3StorageBackend::new(S3StorageConfig {
         bucket: format!("{}-missing", config.bucket),
         ..config.clone()
-    });
+    })
+    .with_allow_insecure_http(true);
     let handle = MultipartUploadHandle {
         backend: StorageBackend::S3,
         key: "uploads/a.bin".into(),
@@ -330,6 +368,7 @@ async fn key_prefixes_sharing_a_bucket_stay_apart(config: &S3StorageConfig) {
             key_prefix: Some(prefix.to_string()),
             ..config.clone()
         })
+        .with_allow_insecure_http(true)
     };
     let (proj, project2) = (tenant("proj"), tenant("project2"));
     let mine = proj

@@ -210,6 +210,14 @@ What a provider receives for a resolved reference is
 `OrmAiOpenAiBackgroundSubmissionService::submit` runs the same step before it
 submits.
 
+Built-in HTTP provider adapters (OpenAI streaming and background submission,
+xAI, OpenAI-compatible, Anthropic, Chat Completions, and Ollama) also enforce
+`ModelDispatchReferences::write_deadline` before encoding and immediately
+before HTTP dispatch, using `AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE` (60
+seconds) by default. If the bound passes before HTTP dispatch begins, every
+entity reference degrades to its unavailable marker. Hosts may tighten this
+bound per adapter with `with_entity_reference_delivery_age(duration)`.
+
 ### Adapters for a local process
 
 The local-harness, Grok ACP and Codex app-server adapters deliver a request to

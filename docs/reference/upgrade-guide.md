@@ -3,7 +3,7 @@ title: Cumulative upgrade guide
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-03
 review_by: 2027-02-15
 supersedes: []
 ---
@@ -80,7 +80,23 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   `search_json` declarations, and enforces per-row field policies on full-text
   search hits.
   [ORM migration](../../MIGRATION.md#02660-live-subscription-rechecks-and-search-field-policies)
-
+- **Action needed** — Storage 0.23.0 hardens local multipart receipts, upload locks, `abort_multipart` key binding, and `sweep_temp_files` root opens; makes normal SMB `BlobStore` operations refuse reparse points and skip them in listings; percent-encodes S3 `copy_blob` `x-amz-copy-source` segments, configures default S3 timeouts, zeroizes the backend's retained secret key on drop, and refuses plaintext `http://` S3 endpoints without explicit `S3StorageBackend::with_allow_insecure_http(true)` opt-in. [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0220-to-0230-local-multipart-smb-reparse-point-and-s3-hardening)
+- **Action needed** — Backup 0.36.0 bounds table and change-log payload verification with `BackupCapacityLimits::buffered_bytes`, enforces per-chunk object-size limits when hashing deduplicated backup sources and ORM metadata backfills, bounds existing live-store reads in `BlobStoreRestoreObjectSink`, and reports only `BackupValue` variant type names in ORM object-index errors. [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0350-to-0360-bounded-verification-and-restore-reads)
+- **No action** — ORM/macros 0.264.0 runs standalone generated GraphQL creates
+  through the shared runtime write pipeline (#724).
+  [Migration](../../MIGRATION.md#02640-standalone-graphql-creates)
+- **Action needed** — AI tool profiles 0.34.0 validates `AiDisclosureSchema`
+  shape invariants and recomputes its canonical SHA-256 fingerprint on
+  deserialization, evaluation, profile compilation, and manifest validation,
+  and inspects `@transientInput` on `InputObject` fields.
+  [Tool profiles migration](../../crates/graphql-orm-ai-tool-profiles/MIGRATION.md#0340-disclosure-schema-and-transient-input-hardening)
+- **Action needed** — AI 0.181.0 validates `AiDisclosureSchema` integrity at
+  tool registration and execution, marks Anthropic `x-api-key` headers
+  sensitive and rejects empty/whitespace provider secrets, enforces
+  entity-reference `write_deadline` freshness across all built-in HTTP
+  providers, and rejects control and Unicode format characters in local-harness
+  paths, fixed arguments, and executable versions.
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01800-to-01810-disclosure-provider-and-harness-hardening)
 - **No action** — Operation catalog 0.20.0 makes RFC 8785 canonicalization,
   legacy canonical JSON hashing, and `parse_graphql_type` iterative with a
   safe-integer RFC 8785 fast path, rejects malformed repeated `!` markers,

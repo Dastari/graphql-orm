@@ -139,7 +139,9 @@ async fn verify_object_checksums_unlocked(
     crate::validate_manifest_entries(manifest)?;
     options.cancellation.check()?;
     let concurrency = options.blob_concurrency.max(1);
-    let object_limit = repository.capacity_limits().object_bytes;
+    let limits = repository.capacity_limits();
+    let object_limit = limits.object_bytes;
+    let payload_limit = limits.buffered_bytes;
     let cancellation = &options.cancellation;
 
     // Owned (key, checksum) pairs keep the streams free of higher-ranked
@@ -172,7 +174,7 @@ async fn verify_object_checksums_unlocked(
     stream::iter(entry_checks)
         .map(|(content_key, sha256)| async move {
             cancellation.check()?;
-            verify_blob_checksum(repository, content_key, sha256, BackupByteLimit::Unbounded).await
+            verify_blob_checksum(repository, content_key, sha256, payload_limit).await
         })
         .buffer_unordered(concurrency)
         .try_collect::<Vec<_>>()
@@ -187,7 +189,11 @@ pub(crate) async fn verify_blob_checksum(
     expected_sha256_hex: String,
     limit: BackupByteLimit,
 ) -> Result<u64, BackupError> {
-    let mut body = repository.get_blob_stream(&content_key).await?.into_inner();
+    let body = repository.get_blob_stream(&content_key).await?;
+    if let Some(hint) = body.size_hint() {
+        limit.check(hint)?;
+    }
+    let mut body = body.into_inner();
     let mut hasher = Sha256::new();
     let mut size = 0_u64;
     while let Some(chunk) = body.next().await {
