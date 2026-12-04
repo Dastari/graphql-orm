@@ -14,6 +14,20 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.268.0
+
+- **No action** (refs #1018). Add the opt-in
+  `internal_key(from = "...", to = "...", side = "source" | "target" | "both")`
+  relation option for asymmetric server-side join pairs where one side stays
+  off public GraphQL projections and client relation coordinates while the
+  other side—or the target's repository write API and admitted non-read
+  surfaces—keeps its existing surface. Ordinary disclosure checks and strict
+  `server_only_key` remain unchanged. Traversal binds the complete tuple with
+  batched/direct database-match parity, reapplies both entities' authorization,
+  and refuses `filter`, `order_aggregate`, `search_relation`,
+  `propagate_change = "up"` and `nested_create` at compile time.
+  [Migration](MIGRATION.md#02680-asymmetric-internal-relation-keys)
+
 ## Unreleased - Operation catalog 0.20.0
 
 - **No action** (refs #1031). Make RFC 8785 canonicalization and legacy

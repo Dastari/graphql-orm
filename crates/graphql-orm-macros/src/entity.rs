@@ -1932,24 +1932,71 @@ pub(crate) fn relation_column_identity(
     }
 }
 
-/// Resolve a relation's `server_only_key` declarations to key-pair positions.
+/// Which side(s) of an `internal_key` join pair stay internal (off public
+/// projections and relation coordinates).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InternalKeySide {
+    /// Source member is statically unreadable; target keeps its admitted surface.
+    Source,
+    /// Source member is readable; target stays statically unreadable while
+    /// keeping repository writes or admitted non-read surfaces.
+    Target,
+    /// Both sides stay statically unreadable while target keeps repository
+    /// writes or admitted non-read surfaces.
+    Both,
+}
+
+/// Effective disclosure mode for one `(from, to)` key pair of a relation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RelationKeyDisclosure {
+    /// Default: both source and target must be GraphQL-readable.
+    Public,
+    /// Strict `server_only_key(from, to)` (#898): source exempt, target must be
+    /// in `SERVER_ONLY_COLUMNS` (zero GraphQL surface).
+    ServerOnly,
+    /// Explicit `internal_key(from, to, side = ...)` (#1018).
+    Internal(InternalKeySide),
+}
+
+impl RelationKeyDisclosure {
+    pub(crate) fn is_non_public(self) -> bool {
+        !matches!(self, Self::Public)
+    }
+}
+
+/// Physical columns an entity certifies for server-side relation key checks.
+pub(crate) struct RelationCertifiedColumns {
+    /// Columns with zero generated GraphQL surface (`SERVER_ONLY_COLUMNS`).
+    pub(crate) server_only: Vec<String>,
+    /// Columns off every public GraphQL projection and primary key while
+    /// retaining repository writes or admitted non-read surfaces
+    /// (`INTERNAL_UNREADABLE_COLUMNS`).
+    pub(crate) internal_unreadable: Vec<String>,
+    /// Declared persisted columns on an identifier-safe entity
+    /// (`INTERNAL_JOIN_COLUMNS`).
+    pub(crate) internal_join: Vec<String>,
+}
+
+/// Resolve a relation's `server_only_key` and `internal_key` declarations to
+/// per-pair disclosure modes.
 ///
-/// A server-only pair narrows a complete-tuple join on the server; it never
-/// becomes a public key. Each declaration must name one declared `from`/`to`
-/// pair, at least one pair must stay public, and capabilities that would
-/// evaluate the join outside the relation field itself are refused.
-pub(crate) fn relation_server_only_key_mask(
+/// Ordinary disclosure checks remain the default. Any declared non-public pair
+/// requires exact key types on the relation, persisted read-as-stored source
+/// values on the declared pair, and refuses capabilities that evaluate the join
+/// outside the relation field itself.
+pub(crate) fn relation_key_disclosure_mask(
     metadata: &FieldMetadata,
     fields: &[ParsedField],
     source_columns: &[String],
     target_columns: &[String],
-) -> syn::Result<Vec<bool>> {
-    let mut mask = vec![false; source_columns.len()];
-    let declarations = &metadata.relation_server_only_keys;
-    if declarations.is_empty() {
+) -> syn::Result<Vec<RelationKeyDisclosure>> {
+    let mut mask = vec![RelationKeyDisclosure::Public; source_columns.len()];
+    let server_only_decls = &metadata.relation_server_only_keys;
+    let internal_decls = &metadata.relation_internal_keys;
+    if server_only_decls.is_empty() && internal_decls.is_empty() {
         return Ok(mask);
     }
-    for key in declarations {
+    for key in server_only_decls {
         let Some(index) = source_columns
             .iter()
             .zip(target_columns)
@@ -1963,10 +2010,41 @@ pub(crate) fn relation_server_only_key_mask(
                 ),
             ));
         };
-        if std::mem::replace(&mut mask[index], true) {
+        if std::mem::replace(&mut mask[index], RelationKeyDisclosure::ServerOnly)
+            != RelationKeyDisclosure::Public
+        {
             return Err(syn::Error::new(key.span, "duplicate server_only_key"));
         }
     }
+    for key in internal_decls {
+        let Some(index) = source_columns
+            .iter()
+            .zip(target_columns)
+            .position(|(from, to)| *from == key.from && *to == key.to)
+        else {
+            return Err(syn::Error::new(
+                key.span,
+                format!(
+                    "internal_key(from = \"{}\", to = \"{}\") must name one declared from/to key pair of this relation, in the same position",
+                    key.from, key.to
+                ),
+            ));
+        };
+        if std::mem::replace(&mut mask[index], RelationKeyDisclosure::Internal(key.side))
+            != RelationKeyDisclosure::Public
+        {
+            return Err(syn::Error::new(key.span, "duplicate internal_key"));
+        }
+    }
+    let first_span = server_only_decls
+        .first()
+        .map(|key| key.span)
+        .unwrap_or_else(|| internal_decls[0].span);
+    let option_name = if internal_decls.is_empty() {
+        "server_only_key"
+    } else {
+        "internal_key"
+    };
     let source_field = |name: &str| {
         fields.iter().find(|parsed| {
             parsed
@@ -1976,12 +2054,9 @@ pub(crate) fn relation_server_only_key_mask(
                 .is_some_and(|ident| ident == name)
         })
     };
-    // The loader regroups batched rows by each member's text. Floating-point
-    // text is not a lossless identity, so a near-equal value could attach a
-    // row to another parent that shares the public members.
+    // Exact comparison only: float text is lossy and SQLite booleans rebind
+    // any nonzero integer as `1`, so the bound value need not be the stored one.
     for column in source_columns {
-        // A SQLite boolean is decoded from any nonzero integer and bound
-        // back as `1`, so the bound value need not be the stored one.
         let kind = source_field(column)
             .and_then(|parsed| crate::relations::classify_relation_value_type(&parsed.field.ty));
         let refused = match kind {
@@ -1991,19 +2066,19 @@ pub(crate) fn relation_server_only_key_mask(
         };
         if let Some(refused) = refused {
             return Err(syn::Error::new(
-                declarations[0].span,
+                first_span,
                 format!(
-                    "server_only_key relations require exactly comparable key members; `{column}` is {refused}, use an integer, string or UUID key"
+                    "{option_name} relations require exactly comparable key members; `{column}` is {refused}, use an integer, string or UUID key"
                 ),
             ));
         }
     }
-    // The bound value must be the stored partition value: a skipped field is
-    // defaulted on hydration, a read transform rewrites it, and JSON, date,
-    // boolean-field, decimal and spatial mappings decode it into another
-    // representation before it is bound again.
-    for key in declarations {
-        match source_field(&key.from) {
+    // The bound value must be the stored value: a skipped field is defaulted on
+    // hydration, a read transform rewrites it, and JSON, date, boolean-field,
+    // decimal and spatial mappings decode it into another representation before
+    // it is bound again.
+    let check_stored_source = |from: &str, span: proc_macro2::Span, kind_name: &str| {
+        match source_field(from) {
             Some(parsed)
                 if !parsed.meta.is_relation
                     && !parsed.meta.skip_db
@@ -2013,64 +2088,95 @@ pub(crate) fn relation_server_only_key_mask(
                     && !parsed.meta.is_boolean_field
                     && parsed.meta.decimal.is_none()
                     && !parsed.meta.mssql_money
-                    && parsed.meta.spatial.is_none() => {}
-            _ => {
-                return Err(syn::Error::new(
-                    key.span,
-                    format!(
-                        "server_only_key source `{}` must be a persisted scalar field read as stored, so the join binds the stored value: no skip_db, read transform, json, date, boolean-field, decimal or spatial mapping",
-                        key.from
-                    ),
-                ));
+                    && parsed.meta.spatial.is_none() =>
+            {
+                Ok(())
             }
+            _ => Err(syn::Error::new(
+                span,
+                format!(
+                    "{kind_name} source `{from}` must be a persisted scalar field read as stored, so the join binds the stored value: no skip_db, read transform, json, date, boolean-field, decimal or spatial mapping"
+                ),
+            )),
         }
+    };
+    for key in server_only_decls {
+        check_stored_source(&key.from, key.span, "server_only_key")?;
     }
-    let refuse = |message: &str| Err(syn::Error::new(declarations[0].span, message));
-    if mask.iter().all(|server_only| *server_only) {
+    for key in internal_decls {
+        check_stored_source(&key.from, key.span, "internal_key")?;
+    }
+    let refuse = |message: String| Err(syn::Error::new(first_span, message));
+    if mask
+        .iter()
+        .all(|kind| *kind == RelationKeyDisclosure::ServerOnly)
+    {
         return refuse(
-            "a server_only_key relation needs at least one public, GraphQL-readable key pair; server-only keys only narrow a complete-tuple join",
+            "a server_only_key relation needs at least one public, GraphQL-readable key pair; server-only keys only narrow a complete-tuple join".to_owned(),
         );
     }
     if metadata.relation_filter {
-        return refuse(
-            "server_only_key relations cannot declare `filter`: related-row filters would evaluate the server-only join from the parent's WhereInput",
-        );
+        let join_label = if internal_decls.is_empty() {
+            "server-only"
+        } else {
+            "internal"
+        };
+        return refuse(format!(
+            "{option_name} relations cannot declare `filter`: related-row filters would evaluate the {join_label} join from the parent's WhereInput"
+        ));
     }
     if metadata.relation_order_aggregate.is_some() {
-        return refuse(
-            "server_only_key relations cannot declare `order_aggregate`: parent ordering would evaluate the server-only join",
-        );
+        let join_label = if internal_decls.is_empty() {
+            "server-only"
+        } else {
+            "internal"
+        };
+        return refuse(format!(
+            "{option_name} relations cannot declare `order_aggregate`: parent ordering would evaluate the {join_label} join"
+        ));
     }
     if metadata.search_relation.is_some() {
-        return refuse(
-            "server_only_key relations cannot declare graphql_orm(search_relation(...)): search documents are maintained outside request authorization",
-        );
+        return refuse(format!(
+            "{option_name} relations cannot declare graphql_orm(search_relation(...)): search documents are maintained outside request authorization"
+        ));
     }
     if metadata
         .relation_propagate_change
         .as_deref()
         .is_some_and(|value| value != "none")
     {
-        return refuse(
-            "server_only_key relations cannot propagate Changed events; generated propagation authorizes public subscribable keys only",
-        );
+        return refuse(format!(
+            "{option_name} relations cannot propagate Changed events; generated propagation authorizes public subscribable keys only"
+        ));
+    }
+    if metadata.relation_nested_create {
+        return refuse(format!(
+            "{option_name} relations cannot declare `nested_create`: nested creates bind keys from client input rather than server-side internal keys"
+        ));
     }
     Ok(mask)
 }
 
-/// The physical columns this entity certifies as server-only relation keys.
+/// The physical columns this entity certifies for server-only and internal
+/// relation keys.
 ///
 /// Eligibility belongs to the normalized physical column, not to one Rust
-/// field: every field mapping the column must be declared `private` with no
-/// other surface, and the column must not be a member of the effective
-/// primary key (the implicit `id` included). When the GraphQL object is not
-/// generated by this derive, every mapping must also skip its object getter.
-pub(crate) fn relation_server_only_columns(
+/// field: every field mapping the column is checked together, and the
+/// effective primary key (the implicit `id` included) is excluded from
+/// `server_only` and `internal_unreadable`. When the GraphQL object is not
+/// generated by this derive, every mapping of a hidden column must also skip
+/// its object getter.
+pub(crate) fn relation_certified_columns(
     backend: BackendKind,
     table: &str,
     fields: &[ParsedField],
     require_object_skip: bool,
-) -> Vec<String> {
+) -> RelationCertifiedColumns {
+    let empty = RelationCertifiedColumns {
+        server_only: Vec::new(),
+        internal_unreadable: Vec::new(),
+        internal_join: Vec::new(),
+    };
     let persisted = || {
         fields
             .iter()
@@ -2115,39 +2221,62 @@ pub(crate) fn relation_server_only_columns(
             .is_some_and(|prefix| prefix.eq_ignore_ascii_case("__gom_"))
     };
     let table_name = relation_column_identity(backend, table, true);
-    if reserved(&table_name)
+    if !table_name.is_ascii()
+        || table_name.len() > 63
+        || reserved(&table_name)
         || persisted()
             .map(physical)
             .any(|column| !column.is_ascii() || column.len() > 63 || reserved(&column))
     {
-        return Vec::new();
+        return empty;
     }
-    let mut columns: Vec<String> = Vec::new();
+    let mut server_only: Vec<String> = Vec::new();
+    let mut internal_unreadable: Vec<String> = Vec::new();
+    let mut internal_join: Vec<String> = Vec::new();
     for candidate in persisted() {
         let column = physical(candidate);
-        if columns.iter().any(|known| same(known, &column))
-            || primary_keys.iter().any(|key| same(key, &column))
-        {
+        if internal_join.iter().any(|known| same(known, &column)) {
             continue;
         }
-        let eligible = persisted()
+        internal_join.push(column.clone());
+        if primary_keys.iter().any(|key| same(key, &column)) {
+            continue;
+        }
+        let is_server_only = persisted()
             .filter(|parsed| same(&physical(parsed), &column))
             .all(|parsed| {
                 parsed.meta.is_private
                     && parsed.meta.graphql_server_only()
                     && (!require_object_skip || has_graphql_object_skip(&parsed.field))
             });
-        if eligible {
-            columns.push(column);
+        if is_server_only {
+            server_only.push(column.clone());
+        }
+        let is_internal_unreadable = persisted()
+            .filter(|parsed| same(&physical(parsed), &column))
+            .all(|parsed| {
+                !parsed.meta.graphql_readable()
+                    && !parsed.meta.is_primary_key
+                    && !parsed.meta.is_version
+                    && parsed.meta.search.is_none()
+                    && parsed.meta.search_json.is_empty()
+                    && (!require_object_skip || has_graphql_object_skip(&parsed.field))
+            });
+        if is_internal_unreadable {
+            internal_unreadable.push(column);
         }
     }
-    columns
+    RelationCertifiedColumns {
+        server_only,
+        internal_unreadable,
+        internal_join,
+    }
 }
 
 /// Refuse generated relation reads that disclose statically unreadable keys.
 /// Validate local and self-target columns available in this derive's input AST.
-/// `server_only` marks `server_only_key` pairs: their local member is exempt
-/// and their target member must be a server-only column.
+/// `disclosures` classifies each key pair as public, `server_only_key`, or
+/// `internal_key(side = ...)`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn validate_graphql_relation_keys(
     backend: BackendKind,
@@ -2157,20 +2286,37 @@ pub(crate) fn validate_graphql_relation_keys(
     fields: &[ParsedField],
     source_columns: &[String],
     target_columns: &[String],
-    server_only: &[bool],
-    server_only_columns: &[String],
+    disclosures: &[RelationKeyDisclosure],
+    certified: &RelationCertifiedColumns,
 ) -> syn::Result<()> {
     if !metadata.graphql_readable() {
         return Ok(());
     }
-    let public = |columns: &[String]| {
-        columns
-            .iter()
-            .zip(server_only)
-            .filter(|(_, server_only)| !**server_only)
-            .map(|(column, _)| column.clone())
-            .collect::<Vec<_>>()
+    let same = |left: &str, right: &str| {
+        if backend == BackendKind::Postgres {
+            left == right
+        } else {
+            left.eq_ignore_ascii_case(right)
+        }
     };
+    let public_sources = source_columns
+        .iter()
+        .zip(disclosures)
+        .filter(|(_, disclosure)| {
+            matches!(
+                disclosure,
+                RelationKeyDisclosure::Public
+                    | RelationKeyDisclosure::Internal(InternalKeySide::Target)
+            )
+        })
+        .map(|(column, _)| column.clone())
+        .collect::<Vec<_>>();
+    let public_targets = target_columns
+        .iter()
+        .zip(disclosures)
+        .filter(|(_, disclosure)| matches!(disclosure, RelationKeyDisclosure::Public))
+        .map(|(column, _)| column.clone())
+        .collect::<Vec<_>>();
     let check = |columns: &[String], side: &str, physical: bool| -> syn::Result<()> {
         for column in columns {
             let target_name = physical.then(|| relation_column_identity(backend, column, true));
@@ -2184,11 +2330,7 @@ pub(crate) fn validate_graphql_relation_keys(
                         let rust_name = name.to_string();
                         let physical_name = parsed.meta.db_column.as_deref().unwrap_or(&rust_name);
                         let physical_name = relation_column_identity(backend, physical_name, false);
-                        if backend == BackendKind::Postgres {
-                            physical_name == *target_name
-                        } else {
-                            physical_name.eq_ignore_ascii_case(target_name)
-                        }
+                        same(&physical_name, target_name)
                     } else {
                         name == column
                     }
@@ -2215,7 +2357,49 @@ pub(crate) fn validate_graphql_relation_keys(
         }
         Ok(())
     };
-    check(&public(source_columns), "local key", false)?;
+    check(&public_sources, "local key", false)?;
+    for (column, _) in source_columns
+        .iter()
+        .zip(disclosures)
+        .filter(|(_, disclosure)| {
+            matches!(
+                disclosure,
+                RelationKeyDisclosure::Internal(InternalKeySide::Source | InternalKeySide::Both)
+            )
+        })
+    {
+        let physical_col = fields
+            .iter()
+            .find(|parsed| {
+                parsed
+                    .field
+                    .ident
+                    .as_ref()
+                    .is_some_and(|name| name == column)
+            })
+            .map(|parsed| {
+                let rust_name = parsed.field.ident.as_ref().unwrap().to_string();
+                relation_column_identity(
+                    backend,
+                    parsed.meta.db_column.as_deref().unwrap_or(&rust_name),
+                    true,
+                )
+            });
+        let eligible = physical_col.as_deref().is_some_and(|physical_col| {
+            certified
+                .internal_unreadable
+                .iter()
+                .any(|known| same(known, physical_col))
+        });
+        if !eligible {
+            return Err(syn::Error::new_spanned(
+                field,
+                format!(
+                    "internal_key source `{column}` must stay off public projections and primary keys; every field mapping its physical column must be statically unreadable (#[graphql_orm(private)], #[graphql_orm(read = false)] or #[input_only]) and #[graphql(skip)] when the derive does not generate its object, without version or search exposure; an entity certifies no column when its table or any column name is non-ASCII, longer than 63 bytes or starts with `__gom_`"
+                ),
+            ));
+        }
+    }
     if let Some(condition) = &metadata.relation_source_condition {
         check(
             std::slice::from_ref(&condition.member),
@@ -2228,7 +2412,7 @@ pub(crate) fn validate_graphql_relation_keys(
         .as_deref()
         .is_some_and(|target| entity == target || target == "Self")
     {
-        check(&public(target_columns), "self-target key", true)?;
+        check(&public_targets, "self-target key", true)?;
         if let Some(condition) = &metadata.relation_target_condition {
             check(
                 std::slice::from_ref(&condition.member),
@@ -2236,49 +2420,81 @@ pub(crate) fn validate_graphql_relation_keys(
                 true,
             )?;
         }
-        for (column, _) in target_columns
+        for (column, disclosure) in target_columns
             .iter()
-            .zip(server_only)
-            .filter(|(_, server_only)| **server_only)
+            .zip(disclosures)
+            .filter(|(_, disclosure)| disclosure.is_non_public())
         {
             let target_name = relation_column_identity(backend, column, true);
-            let same = |physical: &str| {
-                if backend == BackendKind::Postgres {
-                    physical == target_name
-                } else {
-                    physical.eq_ignore_ascii_case(&target_name)
-                }
-            };
             let declared = fields.iter().any(|parsed| {
                 !parsed.meta.is_relation
                     && !parsed.meta.skip_db
                     && parsed.field.ident.as_ref().is_some_and(|name| {
                         let rust_name = name.to_string();
-                        same(&relation_column_identity(
-                            backend,
-                            parsed.meta.db_column.as_deref().unwrap_or(&rust_name),
-                            true,
-                        ))
+                        same(
+                            &relation_column_identity(
+                                backend,
+                                parsed.meta.db_column.as_deref().unwrap_or(&rust_name),
+                                true,
+                            ),
+                            &target_name,
+                        )
                     })
             });
-            match declared {
-                true if server_only_columns.iter().any(|column| same(column)) => {}
-                true => {
-                    return Err(syn::Error::new_spanned(
-                        field,
-                        format!(
-                            "server_only_key target `{column}` must have no GraphQL surface; every field mapping the column must be #[graphql_orm(private)] and #[graphql(skip)] without filter, order, subscribe, input or primary-key exposure"
-                        ),
-                    ));
+            if !declared {
+                return Err(syn::Error::new_spanned(
+                    field,
+                    format!(
+                        "cannot resolve self-target key `{column}` to a declared database column; use its physical column name with matching SQL quoting"
+                    ),
+                ));
+            }
+            match disclosure {
+                RelationKeyDisclosure::ServerOnly => {
+                    if !certified
+                        .server_only
+                        .iter()
+                        .any(|known| same(known, &target_name))
+                    {
+                        return Err(syn::Error::new_spanned(
+                            field,
+                            format!(
+                                "server_only_key target `{column}` must have no GraphQL surface; every field mapping the column must be #[graphql_orm(private)] and #[graphql(skip)] without filter, order, subscribe, input or primary-key exposure"
+                            ),
+                        ));
+                    }
                 }
-                false => {
-                    return Err(syn::Error::new_spanned(
-                        field,
-                        format!(
-                            "cannot resolve self-target key `{column}` to a declared database column; use its physical column name with matching SQL quoting"
-                        ),
-                    ));
+                RelationKeyDisclosure::Internal(
+                    InternalKeySide::Target | InternalKeySide::Both,
+                ) => {
+                    if !certified
+                        .internal_unreadable
+                        .iter()
+                        .any(|known| same(known, &target_name))
+                    {
+                        return Err(syn::Error::new_spanned(
+                            field,
+                            format!(
+                                "internal_key target `{column}` must stay off public projections and primary keys; every field mapping the column must be statically unreadable (#[graphql_orm(private)], #[graphql_orm(read = false)] or #[input_only]) and #[graphql(skip)] when the derive does not generate its object, without version or search exposure; an entity certifies no column when its table or any column name is non-ASCII, longer than 63 bytes or starts with `__gom_`"
+                            ),
+                        ));
+                    }
                 }
+                RelationKeyDisclosure::Internal(InternalKeySide::Source) => {
+                    if !certified
+                        .internal_join
+                        .iter()
+                        .any(|known| same(known, &target_name))
+                    {
+                        return Err(syn::Error::new_spanned(
+                            field,
+                            format!(
+                                "internal_key target `{column}` is not certified for server-side joins; a target certifies no column when its table or any column name is non-ASCII, longer than 63 bytes or starts with `__gom_`"
+                            ),
+                        ));
+                    }
+                }
+                RelationKeyDisclosure::Public => {}
             }
         }
     }
@@ -2293,7 +2509,7 @@ pub(crate) fn graphql_relation_target_checks(
     field: &Field,
     metadata: &FieldMetadata,
     target_columns: &[String],
-    server_only: &[bool],
+    disclosures: &[RelationKeyDisclosure],
 ) -> syn::Result<proc_macro2::TokenStream> {
     if !metadata.graphql_readable() {
         return Ok(quote! {});
@@ -2316,31 +2532,66 @@ pub(crate) fn graphql_relation_target_checks(
     // The entity and relations derives both require named fields.
     let relation = field.ident.as_ref().unwrap().to_string();
     let case_sensitive = backend == BackendKind::Postgres;
-    let server_only_assertions = target_columns
+    let non_public_assertions = target_columns
         .iter()
-        .zip(server_only)
-        .filter(|(_, server_only)| **server_only)
-        .map(|(column, _)| {
+        .zip(disclosures)
+        .filter(|(_, disclosure)| disclosure.is_non_public())
+        .map(|(column, disclosure)| {
             let identity = relation_column_identity(backend, column, true);
-            let message = format!(
-                "relation `{entity}.{relation}` declares server_only_key target `{target_name}.{column}`, which is not a server-only column; every target field mapping it must be #[graphql_orm(private)] with no filter, order, subscribe or input exposure, and #[graphql(skip)] when the target derive does not generate its object; it cannot be a primary-key column, and the target metadata must declare it; a target certifies no column when its table or any column name is non-ASCII, longer than 63 bytes or starts with `__gom_`"
-            );
-            quote! {
-                const _: () = assert!(
-                    ::graphql_orm::graphql::orm::generated_relation_column_is_server_only(
-                        <#target as ::graphql_orm::graphql::orm::GeneratedRelationReadability>::SERVER_ONLY_COLUMNS,
-                        #identity,
-                        #case_sensitive,
-                    ),
-                    concat!(#message),
-                );
+            match disclosure {
+                RelationKeyDisclosure::ServerOnly => {
+                    let message = format!(
+                        "relation `{entity}.{relation}` declares server_only_key target `{target_name}.{column}`, which is not a server-only column; every target field mapping it must be #[graphql_orm(private)] with no filter, order, subscribe or input exposure, and #[graphql(skip)] when the target derive does not generate its object; it cannot be a primary-key column, and the target metadata must declare it; a target certifies no column when its table or any column name is non-ASCII, longer than 63 bytes or starts with `__gom_`"
+                    );
+                    quote! {
+                        const _: () = assert!(
+                            ::graphql_orm::graphql::orm::generated_relation_column_is_server_only(
+                                <#target as ::graphql_orm::graphql::orm::GeneratedRelationReadability>::SERVER_ONLY_COLUMNS,
+                                #identity,
+                                #case_sensitive,
+                            ),
+                            concat!(#message),
+                        );
+                    }
+                }
+                RelationKeyDisclosure::Internal(InternalKeySide::Target | InternalKeySide::Both) => {
+                    let message = format!(
+                        "relation `{entity}.{relation}` declares internal_key target `{target_name}.{column}`, which is not an internal unreadable column; every target field mapping it must be statically unreadable (#[graphql_orm(private)], #[graphql_orm(read = false)] or #[input_only]) with #[graphql(skip)] when the target derive does not generate its object, and without primary-key, version or search exposure; a target certifies no column when its table or any column name is non-ASCII, longer than 63 bytes or starts with `__gom_`"
+                    );
+                    quote! {
+                        const _: () = assert!(
+                            ::graphql_orm::graphql::orm::generated_relation_column_is_internal_unreadable(
+                                <#target as ::graphql_orm::graphql::orm::GeneratedRelationReadability>::INTERNAL_UNREADABLE_COLUMNS,
+                                #identity,
+                                #case_sensitive,
+                            ),
+                            concat!(#message),
+                        );
+                    }
+                }
+                RelationKeyDisclosure::Internal(InternalKeySide::Source) => {
+                    let message = format!(
+                        "relation `{entity}.{relation}` declares internal_key(side = \"source\") target `{target_name}.{column}`, which is not a certified persisted column on `{target_name}`; target metadata must declare the physical column, and a target certifies no column when its table or any column name is non-ASCII, longer than 63 bytes or starts with `__gom_`"
+                    );
+                    quote! {
+                        const _: () = assert!(
+                            ::graphql_orm::graphql::orm::generated_relation_column_is_internal_join_target(
+                                <#target as ::graphql_orm::graphql::orm::GeneratedRelationReadability>::INTERNAL_JOIN_COLUMNS,
+                                #identity,
+                                #case_sensitive,
+                            ),
+                            concat!(#message),
+                        );
+                    }
+                }
+                RelationKeyDisclosure::Public => quote! {},
             }
         })
         .collect::<Vec<_>>();
     let columns = target_columns
         .iter()
-        .zip(server_only)
-        .filter(|(_, server_only)| !**server_only)
+        .zip(disclosures)
+        .filter(|(_, disclosure)| matches!(disclosure, RelationKeyDisclosure::Public))
         .map(|(column, _)| (column, "key"))
         .chain(
             metadata
@@ -2364,7 +2615,7 @@ pub(crate) fn graphql_relation_target_checks(
             );
         }
     });
-    Ok(quote! { #(#assertions)* #(#server_only_assertions)* })
+    Ok(quote! { #(#assertions)* #(#non_public_assertions)* })
 }
 
 /// Whether any `#[graphql(...)]` attribute declares `complex`, wherever it
@@ -2454,6 +2705,11 @@ pub(crate) struct FieldMetadata {
     /// `server_only_key(from = "...", to = "...")` pairs: complete-tuple join
     /// members whose columns have no GraphQL surface.
     pub(crate) relation_server_only_keys: Vec<RelationServerOnlyKey>,
+    /// `internal_key(from = "...", to = "...", side = "source" | "target" | "both")`
+    /// pairs: complete-tuple join members that stay internal on at least one side
+    /// while the other side (or target repository writes / non-read surfaces) keeps
+    /// its existing admitted surface.
+    pub(crate) relation_internal_keys: Vec<RelationInternalKey>,
     pub(crate) skip_db: bool,
     /// Skip from generated public GraphQL Create/Update inputs only; field remains in DB,
     /// the Rust entity, and generated trusted Rust Create/Update input structs.
@@ -2520,6 +2776,15 @@ pub(crate) struct RelationConditionMetadata {
 pub(crate) struct RelationServerOnlyKey {
     pub(crate) from: String,
     pub(crate) to: String,
+    pub(crate) span: proc_macro2::Span,
+}
+
+/// One asymmetric or non-read-surface internal relation key pair (#1018).
+#[derive(Clone)]
+pub(crate) struct RelationInternalKey {
+    pub(crate) from: String,
+    pub(crate) to: String,
+    pub(crate) side: InternalKeySide,
     pub(crate) span: proc_macro2::Span,
 }
 
@@ -2656,6 +2921,7 @@ impl Default for FieldMetadata {
             relation_filter: false,
             relation_order_aggregate: None,
             relation_server_only_keys: Vec::new(),
+            relation_internal_keys: Vec::new(),
             skip_db: false,
             skip_input: false,
             is_private: false,
@@ -3721,6 +3987,60 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
                                 ));
                             };
                             meta.relation_server_only_keys.push(RelationServerOnlyKey { from, to, span });
+                        } else if nested.path.is_ident("internal_key") {
+                            let span = nested.path.span();
+                            let mut from = None;
+                            let mut to = None;
+                            let mut side = None;
+                            nested.parse_nested_meta(|option| {
+                                if option.path.is_ident("from") {
+                                    if from.is_some() {
+                                        return Err(option.error("duplicate internal_key option"));
+                                    }
+                                    let literal: syn::LitStr = option.value()?.parse()?;
+                                    from = Some(literal.value());
+                                } else if option.path.is_ident("to") {
+                                    if to.is_some() {
+                                        return Err(option.error("duplicate internal_key option"));
+                                    }
+                                    let literal: syn::LitStr = option.value()?.parse()?;
+                                    to = Some(literal.value());
+                                } else if option.path.is_ident("side") {
+                                    if side.is_some() {
+                                        return Err(option.error("duplicate internal_key option"));
+                                    }
+                                    let literal: syn::LitStr = option.value()?.parse()?;
+                                    let parsed_side = match literal.value().as_str() {
+                                        "source" => InternalKeySide::Source,
+                                        "target" => InternalKeySide::Target,
+                                        "both" => InternalKeySide::Both,
+                                        _ => {
+                                            return Err(syn::Error::new(
+                                                literal.span(),
+                                                "unsupported internal_key side; expected \"source\", \"target\" or \"both\"",
+                                            ));
+                                        }
+                                    };
+                                    side = Some(parsed_side);
+                                } else {
+                                    return Err(option.error(
+                                        "unsupported internal_key option; expected from, to or side",
+                                    ));
+                                }
+                                Ok(())
+                            })?;
+                            let (Some(from), Some(to), Some(side)) = (from, to, side) else {
+                                return Err(syn::Error::new(
+                                    span,
+                                    "internal_key requires from = \"source_field\", to = \"target_column\" and side = \"source\" | \"target\" | \"both\"",
+                                ));
+                            };
+                            meta.relation_internal_keys.push(RelationInternalKey {
+                                from,
+                                to,
+                                side,
+                                span,
+                            });
                         } else if nested.path.is_ident("multiple") {
                             meta.relation_multiple = true;
                         } else {
@@ -5265,16 +5585,21 @@ fn generate_entity_tokens(
             let readable = parsed.meta.graphql_readable();
             quote! { (#column, #readable) }
         });
-    let relation_server_only_columns = relation_server_only_columns(
+    let relation_certified_columns = relation_certified_columns(
         backend,
         raw_table_name,
         &parsed_fields,
         schema_only_override || externally_owned_object,
     );
+    let relation_server_only_columns = &relation_certified_columns.server_only;
+    let relation_internal_unreadable_columns = &relation_certified_columns.internal_unreadable;
+    let relation_internal_join_columns = &relation_certified_columns.internal_join;
     let relation_readability_impl = quote! {
         impl ::graphql_orm::graphql::orm::GeneratedRelationReadability for #struct_name {
             const COLUMNS: &'static [(&'static str, bool)] = &[#(#relation_readability_columns),*];
             const SERVER_ONLY_COLUMNS: &'static [&'static str] = &[#(#relation_server_only_columns),*];
+            const INTERNAL_UNREADABLE_COLUMNS: &'static [&'static str] = &[#(#relation_internal_unreadable_columns),*];
+            const INTERNAL_JOIN_COLUMNS: &'static [&'static str] = &[#(#relation_internal_join_columns),*];
         }
     };
     let mut relation_target_checks = Vec::new();
@@ -5514,7 +5839,7 @@ fn generate_entity_tokens(
                         ));
                     }
                 }
-                let server_only_keys = relation_server_only_key_mask(
+                let key_disclosures = relation_key_disclosure_mask(
                     &field_meta,
                     &parsed_fields,
                     &source_columns,
@@ -5529,8 +5854,8 @@ fn generate_entity_tokens(
                         &parsed_fields,
                         &source_columns,
                         &target_columns,
-                        &server_only_keys,
-                        &relation_server_only_columns,
+                        &key_disclosures,
+                        &relation_certified_columns,
                     )?;
                     relation_target_checks.push(graphql_relation_target_checks(
                         backend,
@@ -5538,7 +5863,7 @@ fn generate_entity_tokens(
                         field,
                         &field_meta,
                         &target_columns,
-                        &server_only_keys,
+                        &key_disclosures,
                     )?);
                 }
                 let source_column = source_columns
@@ -10698,6 +11023,111 @@ mod object_visibility_tests {
                     assert!(result.unwrap_err().to_string().contains("self-target key"));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn internal_keys_enforce_asymmetric_disclosure_on_every_backend() {
+        for backend in crate::backend::enabled_backends() {
+            let backend = backend.name();
+            // Asymmetric source-internal -> public target (including single-key).
+            let input: DeriveInput = syn::parse_str(&format!(
+                r#"
+                #[graphql_entity(backend = "{backend}", table = "records", plural = "Records")]
+                struct Record {{
+                    #[primary_key] id: String,
+                    public_binding: String,
+                    #[graphql_orm(private)]
+                    private_binding: String,
+                    #[relation(
+                        target = "Record",
+                        from = "private_binding",
+                        to = "public_binding",
+                        internal_key(from = "private_binding", to = "public_binding", side = "source"),
+                        emit_fk = false
+                    )]
+                    by_private_source: Option<Box<Record>>,
+                    #[relation(
+                        target = "Record",
+                        from = ["id", "public_binding"],
+                        to = ["id", "private_binding"],
+                        internal_key(from = "public_binding", to = "private_binding", side = "target"),
+                        emit_fk = false
+                    )]
+                    by_private_target: Option<Box<Record>>,
+                    #[relation(
+                        target = "Record",
+                        from = ["id", "private_binding"],
+                        to = ["id", "private_binding"],
+                        internal_key(from = "private_binding", to = "private_binding", side = "both"),
+                        emit_fk = false
+                    )]
+                    by_both_private: Option<Box<Record>>,
+                }}
+            "#
+            ))
+            .unwrap();
+            let tokens = generate_entity_impl(&input, false, false)
+                .unwrap()
+                .to_string();
+            assert!(tokens.contains("INTERNAL_UNREADABLE_COLUMNS"));
+            assert!(tokens.contains("INTERNAL_JOIN_COLUMNS"));
+
+            // Readable source with side = "source" is refused.
+            let bad_source: DeriveInput = syn::parse_str(&format!(
+                r#"
+                #[graphql_entity(backend = "{backend}", table = "records", plural = "Records")]
+                struct Record {{
+                    #[primary_key] id: String,
+                    public_binding: String,
+                    #[relation(
+                        target = "Record",
+                        from = "public_binding",
+                        to = "public_binding",
+                        internal_key(from = "public_binding", to = "public_binding", side = "source"),
+                        emit_fk = false
+                    )]
+                    bad: Option<Box<Record>>,
+                }}
+            "#
+            ))
+            .unwrap();
+            assert!(
+                generate_entity_impl(&bad_source, false, false)
+                    .unwrap_err()
+                    .to_string()
+                    .contains(
+                        "internal_key source `public_binding` must stay off public projections"
+                    )
+            );
+
+            // Readable self-target with side = "target" is refused.
+            let bad_target: DeriveInput = syn::parse_str(&format!(
+                r#"
+                #[graphql_entity(backend = "{backend}", table = "records", plural = "Records")]
+                struct Record {{
+                    #[primary_key] id: String,
+                    public_binding: String,
+                    #[relation(
+                        target = "Record",
+                        from = "public_binding",
+                        to = "public_binding",
+                        internal_key(from = "public_binding", to = "public_binding", side = "target"),
+                        emit_fk = false
+                    )]
+                    bad: Option<Box<Record>>,
+                }}
+            "#
+            ))
+            .unwrap();
+            assert!(
+                generate_entity_impl(&bad_target, false, false)
+                    .unwrap_err()
+                    .to_string()
+                    .contains(
+                        "internal_key target `public_binding` must stay off public projections"
+                    )
+            );
         }
     }
 

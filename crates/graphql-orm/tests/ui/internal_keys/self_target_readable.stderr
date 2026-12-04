@@ -1,0 +1,11 @@
+error: internal_key target `binding` must stay off public projections and primary keys; every field mapping the column must be statically unreadable (#[graphql_orm(private)], #[graphql_orm(read = false)] or #[input_only]) and #[graphql(skip)] when the derive does not generate its object, without version or search exposure; an entity certifies no column when its table or any column name is non-ASCII, longer than 63 bytes or starts with `__gom_`
+  --> tests/ui/internal_keys/self_target_readable.rs:11:5
+   |
+11 | /     #[relation(
+12 | |         target = "Node",
+13 | |         from = ["parent_id", "binding"],
+14 | |         to = ["id", "binding"],
+...  |
+17 | |     )]
+18 | |     parent: Option<Box<Node>>,
+   | |_____________________________^

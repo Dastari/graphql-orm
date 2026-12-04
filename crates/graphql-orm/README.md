@@ -10,6 +10,13 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.268.0 adds the opt-in `internal_key(from, to, side)` relation option
+for asymmetric server-side join keys where one side stays off public
+projections and relation coordinates while the other side or target repository
+writes retain their existing surface.
+See [asymmetric internal relation keys](../../docs/reference/graphql-orm/entities-and-relations.md#asymmetric-internal-relation-keys) ·
+[Migration](../../MIGRATION.md#02680-asymmetric-internal-relation-keys).
+
 Version 0.263.0 preserves typed read snapshot errors under Rust 1.99 Clippy.
 [Migration](../../MIGRATION.md#02630-rust-199-clippy-compatibility).
 

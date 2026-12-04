@@ -10,6 +10,23 @@ supersedes: []
 
 # Migration Guide
 
+## 0.268.0: Asymmetric internal relation keys
+
+**No action.** Upgrade ORM and macros together. `internal_key` is a new,
+opt-in `#[relation(...)]` option generalizing `server_only_key` (#1018) for
+joins where one side stays off public GraphQL projections and client relation
+coordinates while the other side—or the target's repository write API and
+admitted non-read surfaces—keeps its existing surface. Existing entities,
+ordinary disclosure defaults, strict `server_only_key` relations, and
+hand-written `GeneratedRelationReadability` implementations require no changes
+(the new `INTERNAL_UNREADABLE_COLUMNS` and `INTERNAL_JOIN_COLUMNS` trait
+constants default to empty and fail closed).
+
+To opt in, declare
+`internal_key(from = "source_field", to = "target_column", side = "source" | "target" | "both")`
+on the relation. See
+[asymmetric internal relation keys](docs/reference/graphql-orm/entities-and-relations.md#asymmetric-internal-relation-keys).
+
 ## Operation catalog 0.20.0: Canonical hashing and type parsing
 
 **No action.** All canonical JSON bytes, RFC 8785 encodings, SHA-256

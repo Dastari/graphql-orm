@@ -10,6 +10,11 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.268.0 adds the `internal_key(from, to, side = "source" | "target" | "both")`
+relation option for asymmetric server-side join keys.
+See [asymmetric internal relation keys](../../docs/reference/graphql-orm/entities-and-relations.md#asymmetric-internal-relation-keys) ·
+[Migration](../../MIGRATION.md#02680-asymmetric-internal-relation-keys).
+
 Version 0.263.0 aligns with
 [ORM 0.263.0](../../MIGRATION.md#02630-rust-199-clippy-compatibility).
 

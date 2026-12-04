@@ -72,6 +72,13 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.261.0; `graphql-orm-macros` 0.261.0; `graphql-orm-operation-catalog` 0.19.0; `graphql-orm-storage` 0.21.0; `graphql-orm-backup` 0.34.0; `graphql-orm-ai-tool-profiles` 0.33.0; `graphql-orm-ai` 0.179.0; `graphql-orm-router-protocol` 0.4.0; `graphql-orm-router` 0.23.0.
 
+- **No action** — ORM/macros 0.268.0 adds the opt-in
+  `internal_key(from, to, side = "source" | "target" | "both")` relation option
+  for asymmetric server-side join pairs where one side stays off public
+  projections and client relation coordinates while the other side or target
+  repository writes keep their existing admitted surface (#1018).
+  [Migration](../../MIGRATION.md#02680-asymmetric-internal-relation-keys)
+
 - **No action** — Operation catalog 0.20.0 makes RFC 8785 canonicalization,
   legacy canonical JSON hashing, and `parse_graphql_type` iterative with a
   safe-integer RFC 8785 fast path, rejects malformed repeated `!` markers,

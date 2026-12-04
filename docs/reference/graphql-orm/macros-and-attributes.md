@@ -420,9 +420,14 @@ authorized target-Where alternatives in generated roots; see
 [authorized collection filters](entities-and-relations.md#authorized-collection-filters). `emit_fk` is a boolean; `on_delete` and
 `propagate_change` are strings validated for the selected backend/policy.
 Relations are not ordinary persisted fields. `server_only_key(from = "...", to = "...")`
-marks one composite key pair whose columns stay off every generated GraphQL surface while
-the generated join still uses it; see
+marks one composite key pair whose target column stays off every generated GraphQL surface
+while the generated join still uses it; see
 [server-only partition keys](entities-and-relations.md#server-only-partition-keys).
+`internal_key(from = "...", to = "...", side = "source" | "target" | "both")` opts a key
+pair into an asymmetric server-side join where the declared internal side stays off public
+projections and client relation coordinates while the other side—or the target's repository
+write API and admitted non-read surfaces—keeps its existing surface; see
+[asymmetric internal relation keys](entities-and-relations.md#asymmetric-internal-relation-keys).
 
 An unconditional readable relation can add a correlated count to its parent
 entity's generated order input:
