@@ -10,6 +10,26 @@ supersedes: []
 
 # Migration Guide
 
+## Operation catalog 0.21.0: Compact semantic extension encoding
+
+**No action** for existing catalogues within 1 MiB. Small semantic catalogues
+continue to serialize in the existing inline v3 JSON layout, so older readers
+decode them unchanged. Larger catalogues (above 1 MiB inline, such as 60–200+
+generated entities) automatically emit the deduplicated `compact-v1` v3 wire
+layout in `GraphqlSemanticCatalog::extension_payload()` and
+`router_protocol_extension()`, interning repeated filter grammars, type
+references, arguments, and strings so 200+ entities stay comfortably below the
+default 1 MiB router-protocol extension cap. Upgrade extension consumers to
+`graphql-orm-operation-catalog` 0.21.0+ to decode `compact-v1` payloads;
+`from_extension_payload` accepts both layouts and validates the identical
+canonical `GraphqlSemanticCatalog` fingerprint.
+
+## 0.274.0: Semantic extension scale coverage
+
+**No action.** Upgrade ORM and macros together. Adds 200-entity generated
+semantic extension scale and oversized-payload cap regression tests using
+`graphql-orm-operation-catalog` 0.21.0 and `graphql-orm-router-protocol` 0.6.0.
+
 ## 0.265.0: Server-derived scalar filters and keyset ordering
 
 **No action.** Upgrade ORM and macros together. Existing entities and cursors

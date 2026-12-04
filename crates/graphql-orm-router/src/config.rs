@@ -6,7 +6,10 @@ use std::{
     time::Duration,
 };
 
-use graphql_orm_router_protocol::{SubgraphId, SubgraphName};
+use graphql_orm_router_protocol::{
+    DEFAULT_MAX_EXTENSION_PAYLOAD_BYTES, MAX_CONFIGURABLE_EXTENSION_PAYLOAD_BYTES, SubgraphId,
+    SubgraphName,
+};
 use reqwest::header::{HeaderName, HeaderValue};
 use url::Url;
 
@@ -17,6 +20,8 @@ use crate::{
 };
 
 const DEFAULT_MAX_SDL_BYTES: usize = 2 * 1024 * 1024;
+const DEFAULT_MAX_DESCRIPTOR_BYTES: usize = 2 * 1024 * 1024;
+const MAX_CONFIGURABLE_DESCRIPTOR_BYTES: usize = 16 * 1024 * 1024;
 const DEFAULT_SCHEMA_FETCH_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_SCHEMA_POLL_INTERVAL: Duration = Duration::from_secs(30);
 const DEFAULT_SCHEMA_REFRESH_RETRY_DELAY: Duration = Duration::from_millis(100);
@@ -61,6 +66,8 @@ pub struct RouterConfig {
     pub(crate) subgraphs: Vec<StaticSubgraph>,
     pub(crate) schema_fetch_timeout: Duration,
     pub(crate) max_sdl_bytes: usize,
+    pub(crate) max_descriptor_bytes: usize,
+    pub(crate) max_extension_payload_bytes: usize,
     pub(crate) schema_poll_interval: Duration,
     pub(crate) schema_refresh_attempts: usize,
     pub(crate) schema_refresh_retry_delay: Duration,
@@ -104,6 +111,8 @@ impl RouterConfig {
             node_lookup: None,
             schema_fetch_timeout: DEFAULT_SCHEMA_FETCH_TIMEOUT,
             max_sdl_bytes: DEFAULT_MAX_SDL_BYTES,
+            max_descriptor_bytes: DEFAULT_MAX_DESCRIPTOR_BYTES,
+            max_extension_payload_bytes: DEFAULT_MAX_EXTENSION_PAYLOAD_BYTES,
             schema_poll_interval: DEFAULT_SCHEMA_POLL_INTERVAL,
             schema_refresh_attempts: 2,
             schema_refresh_retry_delay: DEFAULT_SCHEMA_REFRESH_RETRY_DELAY,
@@ -244,6 +253,22 @@ impl RouterConfig {
     #[must_use]
     pub fn with_max_sdl_bytes(mut self, bytes: usize) -> Self {
         self.max_sdl_bytes = bytes;
+        self
+    }
+
+    /// Sets the maximum accepted router descriptor response size, bounded at 16 MiB.
+    #[must_use]
+    pub fn with_max_descriptor_bytes(mut self, bytes: usize) -> Self {
+        self.max_descriptor_bytes = bytes;
+        self
+    }
+
+    /// Sets the maximum accepted serialized byte size for one descriptor
+    /// extension payload, bounded at 16 MiB and not exceeding
+    /// `max_descriptor_bytes`.
+    #[must_use]
+    pub fn with_max_extension_payload_bytes(mut self, bytes: usize) -> Self {
+        self.max_extension_payload_bytes = bytes;
         self
     }
 
@@ -526,6 +551,32 @@ impl RouterConfig {
                 "maximum SDL size must be greater than zero",
             ));
         }
+        if self.max_descriptor_bytes == 0
+            || self.max_descriptor_bytes > MAX_CONFIGURABLE_DESCRIPTOR_BYTES
+        {
+            return Err(RouterError::new(
+                RouterErrorKind::InvalidConfiguration,
+                format!(
+                    "maximum descriptor size must be between 1 and {MAX_CONFIGURABLE_DESCRIPTOR_BYTES} bytes"
+                ),
+            ));
+        }
+        if self.max_extension_payload_bytes == 0
+            || self.max_extension_payload_bytes > MAX_CONFIGURABLE_EXTENSION_PAYLOAD_BYTES
+        {
+            return Err(RouterError::new(
+                RouterErrorKind::InvalidConfiguration,
+                format!(
+                    "maximum extension payload size must be between 1 and {MAX_CONFIGURABLE_EXTENSION_PAYLOAD_BYTES} bytes"
+                ),
+            ));
+        }
+        if self.max_extension_payload_bytes > self.max_descriptor_bytes {
+            return Err(RouterError::new(
+                RouterErrorKind::InvalidConfiguration,
+                "maximum extension payload size must not exceed maximum descriptor size",
+            ));
+        }
         if self.schema_poll_interval.is_zero() {
             return Err(RouterError::new(
                 RouterErrorKind::InvalidConfiguration,
@@ -643,6 +694,11 @@ impl fmt::Debug for RouterConfig {
             .field("subgraphs", &self.subgraphs)
             .field("schema_fetch_timeout", &self.schema_fetch_timeout)
             .field("max_sdl_bytes", &self.max_sdl_bytes)
+            .field("max_descriptor_bytes", &self.max_descriptor_bytes)
+            .field(
+                "max_extension_payload_bytes",
+                &self.max_extension_payload_bytes,
+            )
             .field("schema_poll_interval", &self.schema_poll_interval)
             .field("schema_refresh_attempts", &self.schema_refresh_attempts)
             .field(
@@ -2778,6 +2834,54 @@ mod tests {
         assert!(
             SubscriptionConfig::new()
                 .with_max_pending_connections(3)
+                .validate()
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn descriptor_and_extension_payload_limits_are_bounded() {
+        let base = || {
+            RouterConfig::new("127.0.0.1:0".parse().unwrap())
+                .allow_anonymous_development(true)
+                .with_subgraph(StaticSubgraph::new(
+                    "products",
+                    "http://127.0.0.1:8081/graphql",
+                    "http://127.0.0.1:8081/sdl",
+                ))
+        };
+
+        assert!(base().validate().is_ok());
+        assert!(base().with_max_descriptor_bytes(0).validate().is_err());
+        assert!(
+            base()
+                .with_max_descriptor_bytes(MAX_CONFIGURABLE_DESCRIPTOR_BYTES + 1)
+                .validate()
+                .is_err()
+        );
+        assert!(
+            base()
+                .with_max_extension_payload_bytes(0)
+                .validate()
+                .is_err()
+        );
+        assert!(
+            base()
+                .with_max_extension_payload_bytes(MAX_CONFIGURABLE_EXTENSION_PAYLOAD_BYTES + 1)
+                .validate()
+                .is_err()
+        );
+        assert!(
+            base()
+                .with_max_descriptor_bytes(2 * 1024 * 1024)
+                .with_max_extension_payload_bytes(3 * 1024 * 1024)
+                .validate()
+                .is_err()
+        );
+        assert!(
+            base()
+                .with_max_descriptor_bytes(8 * 1024 * 1024)
+                .with_max_extension_payload_bytes(4 * 1024 * 1024)
                 .validate()
                 .is_ok()
         );

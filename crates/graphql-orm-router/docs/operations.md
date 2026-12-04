@@ -47,7 +47,8 @@ than merely raising defaults.
 | Parser tokens / depth / fields | 10000 / 20 / 500 | GraphQL validation or limit errors |
 | Public / subgraph deadline | 60 s / 30 s | request and subgraph error totals/latency |
 | Connections per downstream host | 100 | subgraph latency and saturation |
-| SDL or descriptor body | 2 MiB | unhealthy/rejected source status |
+| SDL response body | 2 MiB (`maxSdlBytes`) | unhealthy/rejected source status |
+| Router descriptor body / extension payload | 2 MiB (`maxDescriptorBytes`, cap 16 MiB) / 1 MiB (`maxExtensionPayloadBytes`, cap 16 MiB) | unhealthy/rejected source status |
 | Refresh attempts | 2 | refresh and composition totals |
 | Authenticated WebSocket connections | 1024 | `router_websocket_connections`; close code 1013 when full at `connection_init` |
 | Pending (unauthenticated) WebSocket connections | attempts/s × init deadline, capped at the connection limit (384) | `router_pending_websocket_connections`; HTTP 503 |
@@ -189,29 +190,43 @@ without an explicit, unambiguous operation fail before execution.
 
 Hive 0.2.19's synchronous dropped/lagged metric calls are observed directly,
 independently of exporters, sampling, or polling intervals. Exported metrics are
-preserved. The pinned counters expose only transport, with no operation, field,
-subgraph, or upstream-buffer identity. HTTP-client broadcast lag is excluded
-because it cannot skip frames for WebSocket receivers. Otherwise an unattributed
-Hive loss conservatively invalidates active **subscriptions** on the runtime.
-Queries and mutations are never terminated by continuity loss.
+preserved. The router attaches an internal per-operation continuity token on the
+authenticated private WebSocket bridge and binds it to Hive's per-operation
+`REQUEST_IDENTIFIERS` task scope during GraphQL parsing:
 
-The fallback coalesces loss reports until the counters have been quiet for one
-second. During this interval new subscriptions receive terminal
-`SUBSCRIPTION_CONTINUITY_LOST` without starting upstream work; queries and
-mutations continue normally. Closing admission prevents suppressed notifications
-from hiding losses in newly started streams. Clients should use jittered backoff,
-then resubscribe and refetch. Quiet active streams are notified without waiting
-for a later source frame. Operation generations suppress all frames after error.
+- Client WebSocket broadcast lag
+  (`hive.router.subscriptions.clients.lagged_messages_total`, across HTTP SSE,
+  HTTP multipart, and WebSocket subgraphs) and HTTP SSE / multipart subgraph
+  buffer drops (`hive.router.subscriptions.subgraphs.dropped_messages_total`)
+  execute inside Hive's `RequestTaskScope` and are attributed to that exact
+  subscription operation. Only the affected operation terminates with
+  `SUBSCRIPTION_CONTINUITY_LOST` (including on a quiet tail); sibling
+  operations, unrelated subscribers' WebSockets, and new subscription admission
+  are unaffected. Weak-reference tombstones absorb trailing drops from the
+  already-terminated task until Hive tears it down.
+- HTTP-client broadcast lag is excluded because it cannot skip frames for
+  WebSocket receivers.
+- Losses emitted outside any bound `REQUEST_IDENTIFIERS` scope — notably Hive
+  0.2.19's WebSocket-subgraph executor drainer, which does not capture
+  `RequestTaskScope` (tracked upstream in
+  [`graphql-hive/router#1882`](https://github.com/graphql-hive/router/issues/1882))
+  — fail closed through the runtime-wide fallback: active **subscriptions** on
+  the runtime are invalidated and new subscription admission pauses until the
+  counters have been quiet for one second. Queries and mutations are never
+  terminated by continuity loss.
 
-Residual denial-of-service consideration: one subscriber's lag or one upstream
-burst can still end other subscribers' streams through the unattributed Hive
-fallback. A sustained source can keep subscription admission paused. Debouncing
-limits termination waves but cannot remove this shared availability risk.
+Clients should use jittered backoff, then resubscribe and refetch. Quiet active
+streams are notified without waiting for a later source frame. Operation
+generations suppress all frames after error.
+
+Residual denial-of-service consideration: for subgraphs that use WebSocket
+subscriptions, an upstream executor-buffer overflow in pinned Hive 0.2.19 still
+reaches the unattributed fallback until upstream propagates request/operation
+identity into its WebSocket drainer ([#548](https://github.com/Dastari/graphql-orm/issues/548)).
 Enforce connection/operation limits, rate-limit subscription starts at ingress,
 use jittered reconnect backoff, alert on dropped/lagged counters, and isolate
-untrusted subscription workloads in separate router instances where necessary.
-An upstream operation/subscriber-scoped loss hook is required to eliminate this
-cross-subscriber effect; see [#548](https://github.com/Dastari/graphql-orm/issues/548).
+untrusted WebSocket-subgraph subscription workloads in separate router instances
+where necessary.
 
 Hive's executor and fan-out buffers remain bounded and configurable. Raising
 capacities can absorb bursts but is not a continuity guarantee. Keep alerting on

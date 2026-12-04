@@ -9,12 +9,10 @@ use crate::{
     AdminConfig, AuthenticatedPrincipal, AuthenticationErrorKind, AuthenticationProvider,
     RouterError, RouterErrorKind, ScopeMatcher, StaticSubgraph, TrustedSubgraph,
     http_body::{FetchError, USER_AGENT, fetch_bounded},
-    lifecycle::{FetchedSubgraph, GraphLifecycle},
+    lifecycle::{FetchLimits, FetchedSubgraph, GraphLifecycle},
     network::{NetworkPolicy, ResolvedUrl},
     server::strict_bearer_token,
 };
-
-const MAX_DESCRIPTOR_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Clone)]
 pub(crate) struct AdminRuntime {
@@ -23,7 +21,7 @@ pub(crate) struct AdminRuntime {
     scope_matcher: Arc<dyn ScopeMatcher>,
     config: AdminConfig,
     schema_fetch_timeout: std::time::Duration,
-    max_sdl_bytes: usize,
+    fetch_limits: FetchLimits,
     graceful_shutdown_timeout_seconds: u16,
 }
 
@@ -34,7 +32,7 @@ impl AdminRuntime {
         scope_matcher: Arc<dyn ScopeMatcher>,
         config: AdminConfig,
         schema_fetch_timeout: std::time::Duration,
-        max_sdl_bytes: usize,
+        fetch_limits: FetchLimits,
         graceful_shutdown_timeout_seconds: u16,
     ) -> Self {
         Self {
@@ -43,7 +41,7 @@ impl AdminRuntime {
             scope_matcher,
             config,
             schema_fetch_timeout,
-            max_sdl_bytes,
+            fetch_limits,
             graceful_shutdown_timeout_seconds,
         }
     }
@@ -170,7 +168,7 @@ impl AdminRuntime {
                 &metadata_target,
                 &trusted.schema_headers,
                 "application/json",
-                MAX_DESCRIPTOR_BYTES,
+                self.fetch_limits.max_descriptor_bytes,
                 "metadata endpoint",
             )
             .await?;
@@ -181,7 +179,11 @@ impl AdminRuntime {
                 )
             })?;
             let descriptor =
-                SubgraphDescriptor::from_json_compatible(descriptor_json).map_err(|_| {
+                SubgraphDescriptor::from_json_compatible_with_max_extension_payload_bytes(
+                    descriptor_json,
+                    self.fetch_limits.max_extension_payload_bytes,
+                )
+                .map_err(|_| {
                     RouterError::new(
                         RouterErrorKind::Registration,
                         "router descriptor is incompatible or invalid",
@@ -224,7 +226,7 @@ impl AdminRuntime {
                 &schema_target,
                 &trusted.schema_headers,
                 "application/graphql, text/plain;q=0.9",
-                self.max_sdl_bytes,
+                self.fetch_limits.max_sdl_bytes,
                 "SDL endpoint",
             )
             .await?;

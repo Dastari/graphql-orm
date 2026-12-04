@@ -50,11 +50,12 @@ use crate::{
     admin::{AdminRuntime, build_admin_server},
     byte_route::{ByteRouteMiddleware, ByteRouteRuntime},
     federation::ActiveGraph,
-    lifecycle::{GraphLifecycle, RouterHandle, fetch_initial},
+    lifecycle::{FetchLimits, GraphLifecycle, RouterHandle, fetch_initial},
     subgraph_errors::{SubgraphErrorLogger, SubgraphErrorMasker, record_client_operation_name},
     subscriptions::{
-        INTERNAL_SUBSCRIPTION_HEADER, INTERNAL_SUBSCRIPTION_VARIABLES_EXTENSION,
-        InternalSubscriptionEndpoint, SubscriptionGateway, websocket_index,
+        INTERNAL_SUBSCRIPTION_CONTINUITY_EXTENSION, INTERNAL_SUBSCRIPTION_HEADER,
+        INTERNAL_SUBSCRIPTION_VARIABLES_EXTENSION, InternalSubscriptionEndpoint,
+        SubscriptionGateway, websocket_index,
     },
 };
 
@@ -278,18 +279,23 @@ impl PreparedRouter {
                 format!("failed to construct the schema client: {error}"),
             )
         })?;
+        let fetch_limits = FetchLimits {
+            max_sdl_bytes: config.max_sdl_bytes,
+            max_descriptor_bytes: config.max_descriptor_bytes,
+            max_extension_payload_bytes: config.max_extension_payload_bytes,
+        };
         let fetched = try_join_all(
             config
                 .subgraphs
                 .iter()
-                .map(|subgraph| fetch_initial(&client, subgraph, config.max_sdl_bytes)),
+                .map(|subgraph| fetch_initial(&client, subgraph, fetch_limits)),
         )
         .await?;
         let lifecycle = GraphLifecycle::new(
             &config.subgraphs,
             fetched,
             client,
-            config.max_sdl_bytes,
+            fetch_limits,
             config.schema_refresh_attempts,
             config.schema_refresh_retry_delay,
             config.schema_poll_interval,
@@ -494,7 +500,11 @@ impl PreparedRouter {
                 self.config.scope_matcher.clone(),
                 admin,
                 self.config.schema_fetch_timeout,
-                self.config.max_sdl_bytes,
+                FetchLimits {
+                    max_sdl_bytes: self.config.max_sdl_bytes,
+                    max_descriptor_bytes: self.config.max_descriptor_bytes,
+                    max_extension_payload_bytes: self.config.max_extension_payload_bytes,
+                },
                 u16::try_from(self.config.graceful_shutdown_timeout.as_secs())
                     .expect("validated graceful shutdown timeout fits u16"),
             )
@@ -1101,11 +1111,30 @@ impl RouterPlugin for StaticGraphPlugin {
         payload: OnGraphQLParseStartHookPayload<'execution>,
     ) -> OnGraphQLParseHookResult<'execution> {
         record_client_operation_name(payload.graphql_params.operation_name.as_deref());
-        if payload
+        let trusted_internal = payload
             .context
             .get_ref::<TrustedInternalSubscription>()
-            .is_some()
-        {
+            .is_some();
+        if trusted_internal {
+            if let Some(internal) = &self.runtime.internal_subscription
+                && let Some(op_id) = payload
+                    .graphql_params
+                    .extensions
+                    .as_ref()
+                    .and_then(|extensions| {
+                        extensions.get(INTERNAL_SUBSCRIPTION_CONTINUITY_EXTENSION)
+                    })
+                    .and_then(|value| {
+                        use hive_router::sonic_rs::JsonValueTrait as _;
+                        value.as_u64()
+                    })
+                    .and_then(crate::subscription_continuity::ContinuityOperationId::from_raw)
+                && let Ok(identifiers) =
+                    hive_router::telemetry::logging::request_id::REQUEST_IDENTIFIERS
+                        .try_with(Arc::clone)
+            {
+                internal.continuity.bind_request(&identifiers, op_id);
+            }
             return payload.proceed();
         }
         let operation_name = payload.graphql_params.operation_name.clone();

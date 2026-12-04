@@ -12,6 +12,7 @@ use crate::{
 
 mod client;
 pub use client::*;
+mod compact;
 mod resolvers;
 pub use resolvers::*;
 
@@ -1409,16 +1410,44 @@ impl GraphqlSemanticCatalog {
 
     /// Encodes a strict canonical extension payload.
     ///
+    /// Small catalogues whose inline JSON fits within 1 MiB retain the legacy
+    /// inline wire layout so existing consumers decode them unchanged. Larger
+    /// catalogues automatically switch to the deduplicated compact wire layout
+    /// (`encoding: "compact-v1"`), which [`Self::from_extension_payload`]
+    /// decodes back to the exact same [`GraphqlSemanticCatalog`] and
+    /// fingerprint.
+    ///
     /// # Errors
     ///
-    /// Returns an error when validation fails.
+    /// Returns an error when validation or serialization fails.
     pub fn extension_payload(&self) -> Result<serde_json::Value, GraphqlSemanticError> {
         self.validate()?;
-        serde_json::to_value(self)
-            .map_err(|_| GraphqlSemanticError::new("semantic catalogue encoding failed"))
+        if compact::inline_fits_threshold(self, compact::INLINE_EXTENSION_PAYLOAD_THRESHOLD_BYTES)?
+        {
+            serde_json::to_value(self)
+                .map_err(|_| GraphqlSemanticError::new("semantic catalogue encoding failed"))
+        } else {
+            compact::encode(self)
+        }
     }
 
-    /// Decodes and validates a semantic extension payload.
+    /// Encodes this catalogue unconditionally in the deduplicated compact wire
+    /// layout (`encoding: "compact-v1"`).
+    ///
+    /// [`Self::from_extension_payload`] accepts both this compact layout and
+    /// the legacy inline layout and restores the identical
+    /// [`GraphqlSemanticCatalog`] and fingerprint.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when validation or serialization fails.
+    pub fn compact_extension_payload(&self) -> Result<serde_json::Value, GraphqlSemanticError> {
+        self.validate()?;
+        compact::encode(self)
+    }
+
+    /// Decodes and validates a semantic extension payload in either the legacy
+    /// inline layout or the deduplicated compact layout (`compact-v1`).
     ///
     /// # Errors
     ///
@@ -1426,13 +1455,21 @@ impl GraphqlSemanticCatalog {
     pub fn from_extension_payload(
         payload: serde_json::Value,
     ) -> Result<Self, GraphqlSemanticError> {
-        let catalog: Self = serde_json::from_value(payload)
-            .map_err(|_| GraphqlSemanticError::new("semantic catalogue payload is invalid"))?;
+        let catalog: Self = if payload
+            .as_object()
+            .is_some_and(|map| map.contains_key("encoding"))
+        {
+            compact::decode(payload)?
+        } else {
+            serde_json::from_value(payload)
+                .map_err(|_| GraphqlSemanticError::new("semantic catalogue payload is invalid"))?
+        };
         catalog.validate()?;
         Ok(catalog)
     }
 
-    /// Creates the generic router-protocol extension carrier.
+    /// Creates the generic router-protocol extension carrier using the default
+    /// 1 MiB descriptor extension payload limit.
     ///
     /// # Errors
     ///
@@ -1445,6 +1482,45 @@ impl GraphqlSemanticCatalog {
             GRAPHQL_SEMANTIC_CATALOG_EXTENSION_NAME,
             GRAPHQL_SEMANTIC_CATALOG_VERSION,
             self.extension_payload()?,
+        )
+        .map_err(|_| GraphqlSemanticError::new("semantic catalogue extension is invalid"))
+    }
+
+    /// Creates the generic router-protocol extension carrier using the
+    /// deduplicated compact wire layout and the default 1 MiB limit.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when semantic or protocol validation fails.
+    #[cfg(feature = "router-protocol")]
+    pub fn compact_router_protocol_extension(
+        &self,
+    ) -> Result<graphql_orm_router_protocol::DescriptorExtension, GraphqlSemanticError> {
+        graphql_orm_router_protocol::DescriptorExtension::new(
+            GRAPHQL_SEMANTIC_CATALOG_EXTENSION_NAME,
+            GRAPHQL_SEMANTIC_CATALOG_VERSION,
+            self.compact_extension_payload()?,
+        )
+        .map_err(|_| GraphqlSemanticError::new("semantic catalogue extension is invalid"))
+    }
+
+    /// Creates the generic router-protocol extension carrier with an explicit
+    /// bounded extension payload byte cap up to
+    /// [`graphql_orm_router_protocol::MAX_CONFIGURABLE_EXTENSION_PAYLOAD_BYTES`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when semantic or protocol validation fails.
+    #[cfg(feature = "router-protocol")]
+    pub fn router_protocol_extension_with_max_payload_bytes(
+        &self,
+        max_payload_bytes: usize,
+    ) -> Result<graphql_orm_router_protocol::DescriptorExtension, GraphqlSemanticError> {
+        graphql_orm_router_protocol::DescriptorExtension::new_with_max_payload_bytes(
+            GRAPHQL_SEMANTIC_CATALOG_EXTENSION_NAME,
+            GRAPHQL_SEMANTIC_CATALOG_VERSION,
+            self.extension_payload()?,
+            max_payload_bytes,
         )
         .map_err(|_| GraphqlSemanticError::new("semantic catalogue extension is invalid"))
     }
@@ -2706,5 +2782,186 @@ mod filter_contract_tests {
             ..managed
         };
         assert!(GraphqlSemanticCatalog::compose_descriptors([entity(Some(missing))], []).is_err());
+    }
+
+    #[test]
+    fn compact_encoding_scales_past_200_entities_under_one_mib_and_fails_closed() {
+        let string_filter = GraphqlSemanticFilterInputMetadata::new(
+            GraphqlSemanticTypeRef::named("StringFilter", GraphqlSemanticTypeKind::Object, true),
+            filter_scalar("String", false),
+            vec![
+                GraphqlSemanticFilterInputOperator {
+                    graphql_name: "eq".into(),
+                    operator: GraphqlSemanticFilterOperator::Equal,
+                    operand_type: filter_scalar("String", true),
+                },
+                GraphqlSemanticFilterInputOperator {
+                    graphql_name: "ne".into(),
+                    operator: GraphqlSemanticFilterOperator::NotEqual,
+                    operand_type: filter_scalar("String", true),
+                },
+                GraphqlSemanticFilterInputOperator {
+                    graphql_name: "inList".into(),
+                    operator: GraphqlSemanticFilterOperator::In,
+                    operand_type: GraphqlSemanticTypeRef::list(
+                        true,
+                        None,
+                        filter_scalar("String", false),
+                    ),
+                },
+                GraphqlSemanticFilterInputOperator {
+                    graphql_name: "notIn".into(),
+                    operator: GraphqlSemanticFilterOperator::NotIn,
+                    operand_type: GraphqlSemanticTypeRef::list(
+                        true,
+                        None,
+                        filter_scalar("String", false),
+                    ),
+                },
+                GraphqlSemanticFilterInputOperator {
+                    graphql_name: "contains".into(),
+                    operator: GraphqlSemanticFilterOperator::Contains,
+                    operand_type: filter_scalar("String", true),
+                },
+                GraphqlSemanticFilterInputOperator {
+                    graphql_name: "startsWith".into(),
+                    operator: GraphqlSemanticFilterOperator::StartsWith,
+                    operand_type: filter_scalar("String", true),
+                },
+                GraphqlSemanticFilterInputOperator {
+                    graphql_name: "endsWith".into(),
+                    operator: GraphqlSemanticFilterOperator::EndsWith,
+                    operand_type: filter_scalar("String", true),
+                },
+                GraphqlSemanticFilterInputOperator {
+                    graphql_name: "isNull".into(),
+                    operator: GraphqlSemanticFilterOperator::IsNull,
+                    operand_type: filter_scalar("Boolean", true),
+                },
+            ],
+            Vec::new(),
+        )
+        .unwrap();
+        let filter_ops: Vec<_> = string_filter
+            .operators
+            .iter()
+            .map(|op| op.operator)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+
+        let mut entities = Vec::with_capacity(220);
+        let mut operations = Vec::with_capacity(220 * 6);
+        for index in 0..220 {
+            let entity_name = format!("CatalogEntity{index:03}");
+            let fields = (0..8)
+                .map(|field_idx| GraphqlSemanticFieldMetadata {
+                    field_name: format!("field{field_idx}"),
+                    description: format!("Field {field_idx} of {entity_name}."),
+                    type_ref: filter_scalar("String", field_idx > 0),
+                    selectable: true,
+                    filter_operators: filter_ops.clone(),
+                    filter_input: Some(string_filter.clone()),
+                    sortable: field_idx < 4,
+                    groupable: field_idx < 2,
+                    aggregate_operators: vec![GraphqlAggregateOperator::Count],
+                    aggregate_value_kind: Some(GraphqlAggregateValueKind::Count),
+                    relationship: None,
+                    classification: GraphqlSemanticClassification::Internal,
+                    export: GraphqlSemanticExport::Exportable,
+                    has_field_policy: false,
+                })
+                .collect::<Vec<_>>();
+            entities.push(GraphqlEntitySemanticMetadata {
+                entity_name: entity_name.clone(),
+                description: format!("Generated semantic entity {index:03}."),
+                default_classification: GraphqlSemanticClassification::Internal,
+                fields: fields.into_boxed_slice(),
+                generated_input_members: Vec::new(),
+                label_fields: vec!["field0".into()],
+                record_version: None,
+            });
+            for (suffix, kind) in [
+                ("get", GraphqlOperationKind::Query),
+                ("list", GraphqlOperationKind::Query),
+                ("count", GraphqlOperationKind::Query),
+                ("create", GraphqlOperationKind::Mutation),
+                ("update", GraphqlOperationKind::Mutation),
+                ("delete", GraphqlOperationKind::Mutation),
+            ] {
+                let mut op = GraphqlSemanticOperationDescriptor::custom(
+                    kind,
+                    format!("{suffix}{entity_name}"),
+                    format!("Execute {suffix} on {entity_name}."),
+                    vec![
+                        GraphqlSemanticArgumentDescriptor {
+                            graphql_name: "where".into(),
+                            description: "Filter criteria.".into(),
+                            type_ref: GraphqlSemanticTypeRef::named(
+                                format!("{entity_name}WhereInput"),
+                                GraphqlSemanticTypeKind::Object,
+                                true,
+                            ),
+                        },
+                        GraphqlSemanticArgumentDescriptor {
+                            graphql_name: "limit".into(),
+                            description: "Maximum rows to return.".into(),
+                            type_ref: filter_scalar("Int", true),
+                        },
+                    ],
+                    GraphqlSemanticTypeRef::named(
+                        entity_name.clone(),
+                        GraphqlSemanticTypeKind::Object,
+                        true,
+                    ),
+                    true,
+                )
+                .unwrap();
+                if kind == GraphqlOperationKind::Mutation {
+                    op.ai_mutation_execution = Some(AiMutationExecutionPolicy::Prohibited);
+                    op.fingerprint = op.compute_fingerprint();
+                }
+                operations.push(op);
+            }
+        }
+
+        let catalog = GraphqlSemanticCatalog::compose_descriptors(entities, operations).unwrap();
+        let inline_bytes = serde_json::to_vec(&catalog).unwrap().len();
+        assert!(
+            inline_bytes > 1024 * 1024,
+            "220 entities inline JSON ({inline_bytes} bytes) must exceed 1 MiB to exercise scaling"
+        );
+
+        let payload = catalog.extension_payload().unwrap();
+        assert_eq!(payload["encoding"], "compact-v1");
+        let compact_bytes = serde_json::to_vec(&payload).unwrap().len();
+        assert!(
+            compact_bytes < 1024 * 1024,
+            "220 entities compact JSON ({compact_bytes} bytes) must fit comfortably under 1 MiB"
+        );
+
+        let decoded = GraphqlSemanticCatalog::from_extension_payload(payload.clone()).unwrap();
+        assert_eq!(decoded, catalog);
+        assert_eq!(decoded.fingerprint, catalog.fingerprint);
+
+        // Tamper, unknown field, unknown encoding, and out-of-range index fail closed.
+        let mut unknown_field = payload.clone();
+        unknown_field
+            .as_object_mut()
+            .unwrap()
+            .insert("unexpected".into(), serde_json::json!(true));
+        assert!(GraphqlSemanticCatalog::from_extension_payload(unknown_field).is_err());
+
+        let mut bad_encoding = payload.clone();
+        bad_encoding["encoding"] = serde_json::json!("compact-v99");
+        assert!(GraphqlSemanticCatalog::from_extension_payload(bad_encoding).is_err());
+
+        let mut bad_index = payload.clone();
+        bad_index["entities"][0]["n"] = serde_json::json!(999_999);
+        assert!(GraphqlSemanticCatalog::from_extension_payload(bad_index).is_err());
+
+        let mut tampered_string = payload;
+        tampered_string["strings"][0] = serde_json::json!("Tampered");
+        assert!(GraphqlSemanticCatalog::from_extension_payload(tampered_string).is_err());
     }
 }

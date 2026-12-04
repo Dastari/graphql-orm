@@ -25,7 +25,13 @@ use crate::{
     server::ActiveGraphIdentity,
 };
 
-const MAX_PROTOCOL_BYTES: usize = 2 * 1024 * 1024;
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FetchLimits {
+    pub(crate) max_sdl_bytes: usize,
+    pub(crate) max_descriptor_bytes: usize,
+    pub(crate) max_extension_payload_bytes: usize,
+}
+
 const MAX_ADMISSION_ATTEMPTS: usize = 256;
 
 /// Durable source category for one process-local subgraph record.
@@ -364,7 +370,7 @@ pub(crate) struct GraphLifecycle {
     /// Serializes refresh rounds, including their network I/O.
     refresh_round: Mutex<()>,
     client: Client,
-    max_sdl_bytes: usize,
+    fetch_limits: FetchLimits,
     refresh_attempts: usize,
     retry_delay: Duration,
     poll_interval: Duration,
@@ -381,7 +387,7 @@ impl GraphLifecycle {
         subgraphs: &[StaticSubgraph],
         fetched: Vec<FetchedSubgraph>,
         client: Client,
-        max_sdl_bytes: usize,
+        fetch_limits: FetchLimits,
         refresh_attempts: usize,
         retry_delay: Duration,
         poll_interval: Duration,
@@ -459,7 +465,7 @@ impl GraphLifecycle {
             }),
             refresh_round: Mutex::new(()),
             client,
-            max_sdl_bytes,
+            fetch_limits,
             refresh_attempts,
             retry_delay,
             poll_interval,
@@ -958,7 +964,7 @@ impl GraphLifecycle {
     ) -> Result<FetchedSubgraph, RouterError> {
         let mut last_error = None;
         for attempt in 0..self.refresh_attempts {
-            match fetch_refresh(client, config, previous, self.max_sdl_bytes).await {
+            match fetch_refresh(client, config, previous, self.fetch_limits).await {
                 Ok(fetched) => return Ok(fetched),
                 Err(error) => last_error = Some(error),
             }
@@ -1030,25 +1036,25 @@ fn active_execution_targets(
 pub(crate) async fn fetch_initial(
     client: &Client,
     subgraph: &StaticSubgraph,
-    max_sdl_bytes: usize,
+    limits: FetchLimits,
 ) -> Result<FetchedSubgraph, RouterError> {
-    fetch_pair(client, subgraph, None, max_sdl_bytes).await
+    fetch_pair(client, subgraph, None, limits).await
 }
 
 async fn fetch_refresh(
     client: &Client,
     subgraph: &StaticSubgraph,
     previous: &FetchedSubgraph,
-    max_sdl_bytes: usize,
+    limits: FetchLimits,
 ) -> Result<FetchedSubgraph, RouterError> {
-    fetch_pair(client, subgraph, Some(previous), max_sdl_bytes).await
+    fetch_pair(client, subgraph, Some(previous), limits).await
 }
 
 async fn fetch_pair(
     client: &Client,
     subgraph: &StaticSubgraph,
     previous: Option<&FetchedSubgraph>,
-    max_sdl_bytes: usize,
+    limits: FetchLimits,
 ) -> Result<FetchedSubgraph, RouterError> {
     let sdl_response = fetch_conditional(
         client,
@@ -1056,7 +1062,7 @@ async fn fetch_pair(
         &subgraph.schema_headers,
         "application/graphql, text/plain;q=0.9",
         previous.and_then(|input| input.sdl_etag.as_deref()),
-        max_sdl_bytes,
+        limits.max_sdl_bytes,
         &subgraph.name,
         "SDL",
         RouterErrorKind::SchemaFetch,
@@ -1103,7 +1109,7 @@ async fn fetch_pair(
                 &subgraph.schema_headers,
                 "application/json",
                 previous.and_then(|input| input.descriptor_etag.as_deref()),
-                MAX_PROTOCOL_BYTES,
+                limits.max_descriptor_bytes,
                 &subgraph.name,
                 "router descriptor",
                 RouterErrorKind::AuthorizationMetadata,
@@ -1136,7 +1142,11 @@ async fn fetch_pair(
                         )
                     })?;
                     let descriptor =
-                        SubgraphDescriptor::from_json_compatible(json).map_err(|error| {
+                        SubgraphDescriptor::from_json_compatible_with_max_extension_payload_bytes(
+                            json,
+                            limits.max_extension_payload_bytes,
+                        )
+                        .map_err(|error| {
                             RouterError::new(
                                 RouterErrorKind::AuthorizationMetadata,
                                 format!(
@@ -1477,14 +1487,16 @@ mod tests {
         let config = StaticSubgraph::new("products", "http://products.test/graphql", sdl.url())
             .with_protocol_url(protocol.url());
         let client = Client::builder().no_proxy().build().unwrap();
-        let initial = fetch_initial(&client, &config, 1024 * 1024).await.unwrap();
+        let initial = fetch_initial(&client, &config, test_fetch_limits())
+            .await
+            .unwrap();
 
         // A changed descriptor with the same identity refreshes normally.
         let mut same_identity =
             endpoint_noise_descriptor("https://new.example/graphql", "https://new.example/sdl");
         same_identity.fingerprints.combined = same_identity.combined_fingerprint();
         protocol.set(&serde_json::to_string(&same_identity).unwrap(), "d-2", 200);
-        let refreshed = fetch_refresh(&client, &config, &initial, 1024 * 1024)
+        let refreshed = fetch_refresh(&client, &config, &initial, test_fetch_limits())
             .await
             .unwrap();
         assert_eq!(
@@ -1497,7 +1509,8 @@ mod tests {
         moved.fingerprints.authorization = moved.authorization_fingerprint();
         moved.fingerprints.combined = moved.combined_fingerprint();
         protocol.set(&serde_json::to_string(&moved).unwrap(), "d-3", 200);
-        let Err(error) = fetch_refresh(&client, &config, &refreshed, 1024 * 1024).await else {
+        let Err(error) = fetch_refresh(&client, &config, &refreshed, test_fetch_limits()).await
+        else {
             panic!("a refresh must not re-bind the subgraph ID");
         };
         assert_eq!(error.kind(), RouterErrorKind::AuthorizationMetadata);
@@ -1507,7 +1520,9 @@ mod tests {
         );
 
         // A fresh admission, as after a restart, accepts the new identity.
-        let restarted = fetch_initial(&client, &config, 1024 * 1024).await.unwrap();
+        let restarted = fetch_initial(&client, &config, test_fetch_limits())
+            .await
+            .unwrap();
         assert_eq!(
             restarted.descriptor.as_ref().unwrap().subgraph.id.as_str(),
             "other-service"
@@ -2116,7 +2131,7 @@ mod tests {
         )
         .with_protocol_url(protocol_endpoint.url());
         let client = Client::builder().no_proxy().build().unwrap();
-        let fetched = fetch_initial(&client, &config, 1024 * 1024)
+        let fetched = fetch_initial(&client, &config, test_fetch_limits())
             .await
             .expect("router must decode depth 124 extension payload over the wire");
         assert_eq!(
@@ -2126,16 +2141,78 @@ mod tests {
         );
     }
 
+    #[ntex::test]
+    async fn router_enforces_and_respects_bounded_extension_payload_limits() {
+        let sdl_endpoint = MutableEndpoint::new("type Query { ok: Boolean }", "sdl-1");
+        let large_value = "a".repeat(1_200_000);
+        let extension =
+            graphql_orm_router_protocol::DescriptorExtension::new_with_max_payload_bytes(
+                "large-extension",
+                1,
+                serde_json::json!({ "data": large_value }),
+                2 * 1024 * 1024,
+            )
+            .expect("payload within 2 MiB explicit limit validates");
+        let descriptor = graphql_orm_router_protocol::SubgraphDescriptorBuilder::new(
+            "products-service",
+            "products",
+            "http://products.test/graphql",
+            sdl_endpoint.url(),
+            graphql_orm_router_protocol::Fingerprint::sha256("type Query { ok: Boolean }"),
+        )
+        .unwrap()
+        .max_extension_payload_bytes(2 * 1024 * 1024)
+        .extension(extension)
+        .build()
+        .unwrap();
+        let protocol_endpoint =
+            MutableEndpoint::new(&serde_json::to_string(&descriptor).unwrap(), "d-1");
+        let config = StaticSubgraph::new(
+            "products",
+            "http://products.test/graphql",
+            sdl_endpoint.url(),
+        )
+        .with_protocol_url(protocol_endpoint.url());
+        let client = Client::builder().no_proxy().build().unwrap();
+
+        // Default 1 MiB extension payload cap still rejects the >1 MiB payload.
+        let Err(rejected) = fetch_initial(&client, &config, test_fetch_limits()).await else {
+            panic!("default 1 MiB extension limit must refuse oversized payload");
+        };
+        assert_eq!(rejected.kind(), RouterErrorKind::AuthorizationMetadata);
+
+        // Raising the bounded descriptor and extension caps admits it.
+        let raised = FetchLimits {
+            max_sdl_bytes: 1024 * 1024,
+            max_descriptor_bytes: 4 * 1024 * 1024,
+            max_extension_payload_bytes: 2 * 1024 * 1024,
+        };
+        let fetched = fetch_initial(&client, &config, raised)
+            .await
+            .expect("raised bounded limits must admit the extension");
+        assert_eq!(fetched.descriptor.as_ref().unwrap().extensions.len(), 1);
+    }
+
+    fn test_fetch_limits() -> FetchLimits {
+        FetchLimits {
+            max_sdl_bytes: 1024 * 1024,
+            max_descriptor_bytes: 2 * 1024 * 1024,
+            max_extension_payload_bytes:
+                graphql_orm_router_protocol::DEFAULT_MAX_EXTENSION_PAYLOAD_BYTES,
+        }
+    }
+
     async fn lifecycle(configs: &[StaticSubgraph], attempts: usize) -> Arc<GraphLifecycle> {
         let client = Client::builder()
             .redirect(Policy::none())
             .timeout(Duration::from_secs(2))
             .build()
             .unwrap();
+        let limits = test_fetch_limits();
         let fetched = futures::future::try_join_all(
             configs
                 .iter()
-                .map(|config| fetch_initial(&client, config, 1024 * 1024)),
+                .map(|config| fetch_initial(&client, config, limits)),
         )
         .await
         .unwrap();
@@ -2143,7 +2220,7 @@ mod tests {
             configs,
             fetched,
             client,
-            1024 * 1024,
+            limits,
             attempts,
             Duration::ZERO,
             Duration::from_secs(60),

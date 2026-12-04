@@ -14,6 +14,29 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - Operation catalog 0.21.0
+
+- **No action** (refs #1067). Add a backward-compatible deduplicated compact
+  wire encoding (`encoding: "compact-v1"`) for `GraphqlSemanticCatalog` router
+  extensions. Catalogues whose inline JSON fits within 1 MiB continue to emit
+  the existing inline v3 JSON unchanged; larger catalogues automatically switch
+  to `compact-v1` (interning repeated filter input grammars, type references,
+  arguments, and strings so 200+ entities fit comfortably below the default
+  1 MiB descriptor extension cap). `GraphqlSemanticCatalog::from_extension_payload`
+  decodes both inline and `compact-v1` payloads to the identical catalogue and
+  canonical fingerprint. Also adds `compact_extension_payload`,
+  `compact_router_protocol_extension`, and
+  `router_protocol_extension_with_max_payload_bytes`.
+  [Migration](MIGRATION.md#operation-catalog-0210-compact-semantic-extension-encoding)
+
+## Unreleased - ORM/macros 0.274.0
+
+- **No action** (refs #1067). Add 200-entity generated semantic extension scale
+  and cap-enforcement regression coverage in `graphql-orm` aligned with
+  `graphql-orm-operation-catalog` 0.21.0 and `graphql-orm-router-protocol`
+  0.6.0.
+  [Migration](MIGRATION.md#02740-semantic-extension-scale-coverage)
+
 ## Unreleased - ORM/macros 0.265.0
 
 - **No action** (refs #1026). Add opt-in entity-level

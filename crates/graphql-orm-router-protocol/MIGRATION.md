@@ -10,6 +10,21 @@ supersedes: []
 
 # graphql-orm-router-protocol migration guide
 
+## 0.5.0 to 0.6.0: bounded configurable extension payload limits
+
+**No action.** Protocol wire major 1, fingerprints, canonical ordering, and the
+default 1 MiB cap enforced by `DescriptorExtension::new`,
+`SubgraphDescriptor::from_json_compatible`, and
+`SubgraphDescriptor::validate_compatible` are unchanged. Hosts that exchange
+larger descriptor extensions may opt into an explicit bounded byte cap up to
+`MAX_CONFIGURABLE_EXTENSION_PAYLOAD_BYTES` (16 MiB) using
+`DescriptorExtension::new_with_max_payload_bytes`,
+`SubgraphDescriptorBuilder::max_extension_payload_bytes`,
+`SubgraphDescriptor::from_json_compatible_with_max_extension_payload_bytes`,
+and `SubgraphDescriptor::validate_compatible_with_max_extension_payload_bytes`.
+Zero and limits above 16 MiB fail closed with
+`ProtocolErrorKind::InvalidDescriptor`.
+
 ## 0.4.0 to 0.5.0: bounded extension validation and iterative canonicalization
 
 **No action.** Protocol wire major 1, canonical JSON output, fingerprints, and

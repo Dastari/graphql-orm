@@ -10,6 +10,29 @@ supersedes: []
 
 # graphql-orm-router migration guide
 
+## 0.25.0 to 0.26.0: operation-scoped subscription loss and bounded descriptor limits
+
+**No action.** Existing configurations, wire contracts, and defaults are
+unchanged.
+
+1. **Operation-scoped Hive subscription loss attribution (No action):** The
+   public `graphql-transport-ws` gateway now binds each subscription operation
+   to Hive's per-operation `REQUEST_IDENTIFIERS` task scope. Client WebSocket
+   broadcast lag and HTTP SSE / multipart subgraph buffer drops terminate only
+   the affected operation with `SUBSCRIPTION_CONTINUITY_LOST` while leaving
+   sibling operations, unrelated subscribers' WebSockets, and subscription
+   admission open. Unattributed losses (including Hive 0.2.19's
+   WebSocket-subgraph executor drainer) continue to fail closed via the
+   runtime-wide fallback.
+2. **Configurable bounded descriptor and extension payload caps (No action):**
+   Defaults remain 2 MiB for descriptor responses (`maxDescriptorBytes` /
+   `RouterConfig::with_max_descriptor_bytes`) and 1 MiB per extension payload
+   (`maxExtensionPayloadBytes` /
+   `RouterConfig::with_max_extension_payload_bytes`). Deployments that carry
+   larger descriptor or extension payloads can raise either bound up to the
+   16 MiB hard safety ceiling (`maxExtensionPayloadBytes` must not exceed
+   `maxDescriptorBytes`).
+
 ## 0.24.0 to 0.25.0: WebSocket transport close, header deny-list, and reliability fixes
 
 **Action needed** for hosts whose `RouterConfig::forward_header`

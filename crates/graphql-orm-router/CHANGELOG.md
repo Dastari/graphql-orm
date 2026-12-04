@@ -10,6 +10,28 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.26.0
+
+- **No action** (refs #548). Add an operation-scoped Hive subscription loss
+  hook that binds each authenticated private-bridge subscription operation to
+  Hive's per-operation `REQUEST_IDENTIFIERS` task scope. Client WebSocket
+  broadcast lag and HTTP SSE / multipart subgraph buffer drops now terminate
+  only the affected operation with `SUBSCRIPTION_CONTINUITY_LOST` without
+  closing sibling operations, unrelated subscribers' WebSockets, or gating new
+  subscription admission. Weak-reference request tombstones absorb trailing
+  burst drops until Hive tears down the task, while unattributed losses (such
+  as Hive 0.2.19's WebSocket-subgraph executor drainer) retain the fail-closed
+  runtime-wide fallback.
+  [Migration](MIGRATION.md#0250-to-0260-operation-scoped-subscription-loss-and-bounded-descriptor-limits)
+- **No action** (refs #1067). Add bounded configuration knobs for router
+  descriptor and extension payload byte caps:
+  `RouterConfig::with_max_descriptor_bytes` (`maxDescriptorBytes`, default
+  2 MiB, ceiling 16 MiB) and `RouterConfig::with_max_extension_payload_bytes`
+  (`maxExtensionPayloadBytes`, default 1 MiB, ceiling 16 MiB, bounded by
+  `maxDescriptorBytes`), enforced across static polling and dynamic admin
+  registration.
+  [Migration](MIGRATION.md#0250-to-0260-operation-scoped-subscription-loss-and-bounded-descriptor-limits)
+
 ## Unreleased - 0.25.0
 
 - **Action needed.** Extend the shared request-header deny-list used by

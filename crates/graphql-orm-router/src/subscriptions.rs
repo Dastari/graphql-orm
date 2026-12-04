@@ -30,6 +30,7 @@ use crate::{
 
 pub(crate) const INTERNAL_SUBSCRIPTION_HEADER: &str = "x-graphql-orm-router-internal";
 pub(crate) const INTERNAL_SUBSCRIPTION_VARIABLES_EXTENSION: &str = "graphqlOrmRouterVariables";
+pub(crate) const INTERNAL_SUBSCRIPTION_CONTINUITY_EXTENSION: &str = "graphqlOrmRouterContinuity";
 const GRAPHQL_TRANSPORT_WS: &str = "graphql-transport-ws";
 const MAX_AUTHORIZATION_VARIABLE_BYTES: usize = 4 * 1024;
 const MAX_AUTHORIZATION_VARIABLE_VALUE_BYTES: usize = 1024;
@@ -426,6 +427,7 @@ struct Operation {
     epoch: u64,
     subscription: bool,
     lost: bool,
+    continuity: Option<crate::subscription_continuity::OperationContinuityHandle>,
 }
 
 struct ConnectionTermination {
@@ -436,7 +438,11 @@ struct ConnectionTermination {
 impl ConnectionState {
     fn operation_lost(&self, operation: &Operation) -> bool {
         operation.subscription
-            && (operation.lost || operation.epoch != self.gateway.internal.continuity.epoch())
+            && (operation.lost
+                || operation.continuity.as_ref().is_some_and(
+                    crate::subscription_continuity::OperationContinuityHandle::is_lost,
+                )
+                || operation.epoch != self.gateway.internal.continuity.epoch())
     }
 
     fn lose_connection_subscriptions(&mut self) {
@@ -1403,7 +1409,7 @@ async fn forward_subscribe(
         }
         AuthorityCheck::Unchanged | AuthorityCheck::ScopesChanged => {}
     }
-    {
+    let continuity_id = {
         let mut state = state.borrow_mut();
         // Duplicate IDs are connection errors, regardless of the new payload.
         // No operation-scoped terminal error may leave the old generation live.
@@ -1434,14 +1440,20 @@ async fn forward_subscribe(
         if state.operations.len() >= state.gateway.config.max_operations_per_connection {
             return Some(operation_limit_error(&id));
         }
-        let epoch = if subscription {
+        let (epoch, continuity) = if subscription {
             let Some(epoch) = state.gateway.internal.continuity.subscription_epoch() else {
                 return Some(ws::Message::Text(continuity_error(&id).to_string().into()));
             };
-            epoch
+            let handle = state
+                .gateway
+                .internal
+                .continuity
+                .register_operation(state.local_loss.clone());
+            (epoch, Some(handle))
         } else {
-            0
+            (0, None)
         };
+        let continuity_id = continuity.as_ref().map(|handle| handle.id());
         let Some(next) = state.next_operation.checked_add(1) else {
             return state.terminate_with_public_close(1011, "Operation sequence exhausted");
         };
@@ -1455,19 +1467,26 @@ async fn forward_subscribe(
                 epoch,
                 subscription,
                 lost: false,
+                continuity,
             },
         );
         state.gateway.add_operation();
-    }
+        continuity_id
+    };
     let persisted = state.borrow().gateway.persisted_documents.is_some();
     let internal_max_bytes = if persisted {
         crate::persisted::INTERNAL_FRAME_BYTES
     } else {
         state.borrow().gateway.config.max_client_message_bytes
     };
+    attach_continuity_extension(&mut message, continuity_id);
     // The codec counts the exact JSON bytes sent to Hive, excluding the frame
     // header and mask. This includes any expanded document and projection.
-    let encoded = encode_operation_variables(&mut message, internal_max_bytes, persisted);
+    let mut encoded = encode_operation_variables(&mut message, internal_max_bytes, persisted);
+    if !persisted && encoded.len() > internal_max_bytes && strip_continuity_extension(&mut message)
+    {
+        encoded = message.to_string();
+    }
     if persisted && encoded.len() > crate::persisted::INTERNAL_FRAME_BYTES {
         state.borrow_mut().remove_operation(&id);
         return Some(ws::Message::Text(
@@ -1512,6 +1531,39 @@ fn mark_subscribe_refusal(reply: ws::Message, refusal_outcome: bool) -> ws::Mess
     }
     crate::outcome::mark_refused_frame(&mut message);
     ws::Message::Text(message.to_string().into())
+}
+
+fn attach_continuity_extension(
+    message: &mut Value,
+    continuity_id: Option<crate::subscription_continuity::ContinuityOperationId>,
+) {
+    let Some(payload) = message.get_mut("payload").and_then(Value::as_object_mut) else {
+        return;
+    };
+    if let Some(id) = continuity_id {
+        if payload.get("extensions").is_some_and(Value::is_null) {
+            payload.insert("extensions".to_owned(), json!({}));
+        }
+        let extensions = payload.entry("extensions").or_insert_with(|| json!({}));
+        if let Some(extensions) = extensions.as_object_mut() {
+            extensions.insert(
+                INTERNAL_SUBSCRIPTION_CONTINUITY_EXTENSION.to_owned(),
+                Value::from(id.raw()),
+            );
+        }
+    } else if let Some(extensions) = payload.get_mut("extensions").and_then(Value::as_object_mut) {
+        extensions.remove(INTERNAL_SUBSCRIPTION_CONTINUITY_EXTENSION);
+    }
+}
+
+fn strip_continuity_extension(message: &mut Value) -> bool {
+    message
+        .get_mut("payload")
+        .and_then(Value::as_object_mut)
+        .and_then(|payload| payload.get_mut("extensions"))
+        .and_then(Value::as_object_mut)
+        .and_then(|extensions| extensions.remove(INTERNAL_SUBSCRIPTION_CONTINUITY_EXTENSION))
+        .is_some()
 }
 
 fn encode_operation_variables(
@@ -2090,6 +2142,7 @@ mod tests {
                     subscription: selected_subscription(&json!({"payload": {"query": query}}))
                         .unwrap(),
                     lost: false,
+                    continuity: None,
                 },
             );
         }
@@ -2317,6 +2370,7 @@ mod tests {
                     epoch: 0,
                     subscription: true,
                     lost: false,
+                    continuity: None,
                 },
             )]),
             next_operation: 1,
@@ -2355,6 +2409,7 @@ mod tests {
                 epoch: gateway.internal.continuity.epoch(),
                 subscription: true,
                 lost: false,
+                continuity: None,
             },
         );
         gateway.add_operation();

@@ -72,6 +72,24 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.265.0**; **`graphql-orm-macros` 0.265.0**; `graphql-orm-operation-catalog` 0.20.0; **`graphql-orm-storage` 0.24.0**; **`graphql-orm-backup` 0.37.0**; `graphql-orm-ai-tool-profiles` 0.34.0; `graphql-orm-ai` 0.181.0; **`graphql-orm-router-protocol` 0.5.0**; **`graphql-orm-router` 0.25.0**.
 
+- **No action** — Router 0.26.0 adds an operation-scoped Hive subscription loss
+  hook (attributing client WebSocket broadcast lag and HTTP SSE / multipart
+  subgraph drops to the affected operation while leaving unrelated subscribers'
+  WebSockets open) and bounded descriptor/extension payload byte limits
+  (`maxDescriptorBytes` and `maxExtensionPayloadBytes`, defaults 2 MiB / 1 MiB,
+  ceiling 16 MiB).
+  [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0250-to-0260-operation-scoped-subscription-loss-and-bounded-descriptor-limits)
+- **No action** — Router protocol 0.6.0 exports
+  `DEFAULT_MAX_EXTENSION_PAYLOAD_BYTES` (1 MiB) and
+  `MAX_CONFIGURABLE_EXTENSION_PAYLOAD_BYTES` (16 MiB) and adds bounded
+  configurable extension payload validation helpers while preserving the 1 MiB
+  default and protocol wire major 1.
+  [Router protocol migration](../../crates/graphql-orm-router-protocol/MIGRATION.md#050-to-060-bounded-configurable-extension-payload-limits)
+- **No action** — Operation catalog 0.21.0 (with ORM/macros 0.274.0 scale
+  coverage) adds a backward-compatible deduplicated `compact-v1` semantic
+  extension encoding so 200+ entity schemas fit comfortably under the default
+  1 MiB extension cap while keeping legacy inline v3 JSON below 1 MiB.
+  [Migration](../../MIGRATION.md#operation-catalog-0210-compact-semantic-extension-encoding)
 - **Action needed** for keys that depend on Windows filename aliases. Storage 0.24.0 refuses them and skips nonportable entries during local listing and multipart cleanup. [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0230-to-0240-portable-windows-local-keys)
 - **No action** for existing manifests. Backup 0.37.0 adds opt-in read ceilings for authenticated format-3 manifests. Hosts can designate their current key for library-written manifests with measured sizes. [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0360-to-0370-authenticated-object-read-ceilings-and-index-limits)
 - **No action** for deduplication. Backup 0.37.0 bounds dedupe comparison reads by the confirmed source size. [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0360-to-0370-authenticated-object-read-ceilings-and-index-limits)
