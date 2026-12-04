@@ -10,6 +10,16 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.47.0 (breaking release)
+
+- **Breaking (#1043).** `AiGraphqlSubscriptionCapability::check_changed_where_ceiling`
+  now runs structural JSON prevalidation, clamps `Secret` to `Restricted`, and
+  returns the same `AiError::InvalidInput` schema-mismatch error as an unknown
+  predicate field when a Changed predicate exceeds the ceiling (instead of
+  `AiError::EgressDenied`). `AiGraphqlSubscriptionCapability::broker_projection`
+  also clamps `Secret` to `Restricted`.
+  [Migration](MIGRATION.md#uniform-changed-predicate-ceiling-refusal-1043)
+
 ## Unreleased - 0.46.0 (breaking release)
 
 - **Breaking (#912).** Manifest decoding and direct registration require the

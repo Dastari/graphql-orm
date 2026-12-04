@@ -12,6 +12,27 @@ supersedes: []
 
 ## Breaking release (unreleased)
 
+### Clamp broker Changed predicate ceiling and unify registration errors (#1043)
+
+**Action needed** in AI 0.185.0 for callers that match `AiError::EgressDenied`
+on `OrmAiSubscriptionWaitService::register_wait` or inspect durable wait
+terminal codes. No AI schema-module or database migration is needed.
+
+- `AiCapabilityBrokerSession::with_changed_where_ceiling` clamps `Secret` to
+  `Restricted`, and the runtime clamps the session ceiling to
+  `AiDeploymentEgressBoundary::maximum_classification` during broker describe,
+  `describe_type`, and wait registration.
+- Registering a brokered wait with a predicate field hidden above the effective
+  ceiling now returns the same `AiError::InvalidInput` schema-mismatch error as
+  an unknown predicate field, before any subscription source opens.
+- When destination egress policy denies a durable wait outcome (timeout,
+  matched event, or event limit), the wait worker records the egress audit
+  decision and closes the waiter, tool call, run step, and run in state
+  `Failed` with terminal code `subscription_egress_denied`.
+
+See also the
+[tool-profiles migration](../graphql-orm-ai-tool-profiles/MIGRATION.md#uniform-changed-predicate-ceiling-refusal-1043).
+
 ### Validate AI tools against finished SDL (#912)
 
 **Action needed** in AI 0.184.0. Supply the owning SDL before a manifest entry

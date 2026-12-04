@@ -2924,7 +2924,8 @@ impl AiGraphqlSubscriptionCapability {
     }
 
     /// Renders the compact signature and plan schema with Changed predicates
-    /// above the provider's class ceiling omitted.
+    /// above the provider's class ceiling omitted. `Secret` is clamped to
+    /// `Restricted`.
     ///
     /// # Errors
     ///
@@ -2933,6 +2934,7 @@ impl AiGraphqlSubscriptionCapability {
         &self,
         ceiling: DataClassification,
     ) -> Result<(crate::AiCapabilitySignature, Value), AiError> {
+        let ceiling = ceiling.min(DataClassification::Restricted);
         let mut compact = self.compact_argument_schema().clone();
         let root = self
             .base
@@ -2965,17 +2967,22 @@ impl AiGraphqlSubscriptionCapability {
         Ok((signature, compact))
     }
 
-    /// Checks the provider's Changed predicate ceiling for a compiled plan's
-    /// arguments. The ordinary compiler still validates the closed schema.
+    /// Checks the provider's Changed predicate ceiling for a subscription
+    /// plan's arguments. `Secret` is clamped to `Restricted`. The ordinary
+    /// compiler still validates the closed schema.
     ///
     /// # Errors
     ///
-    /// Returns an egress refusal if any Changed predicate exceeds the ceiling.
+    /// Returns [`AiError::InvalidInput`] with the same schema-mismatch error
+    /// as an unknown predicate field if any Changed predicate exceeds the
+    /// ceiling, or if the JSON plan exceeds structural prevalidation bounds.
     pub fn check_changed_where_ceiling(
         &self,
         plan: &Value,
         ceiling: DataClassification,
     ) -> Result<(), AiError> {
+        prevalidate_json_plan(&self.base, plan)?;
+        let ceiling = ceiling.min(DataClassification::Restricted);
         let root = self
             .base
             .schema
@@ -2986,7 +2993,12 @@ impl AiGraphqlSubscriptionCapability {
             .and_then(|arguments| self.base.changed_where_classification(root, arguments))
             .is_some_and(|classification| classification > ceiling)
         {
-            return Err(AiError::EgressDenied);
+            let message = if plan.get("fields").is_some() && plan.get("selections").is_none() {
+                "subscription plan does not match the capability schema"
+            } else {
+                "compact subscription plan does not match the capability schema"
+            };
+            return Err(input_error(message));
         }
         Ok(())
     }
@@ -15347,6 +15359,183 @@ mod tests {
                 .next()
                 .expect("capability")
                 .fingerprint()
+        );
+    }
+
+    #[test]
+    fn changed_where_ceiling_refusal_matches_unknown_predicate_error() {
+        let sdl = r#"
+            directive @changedWhere(
+                eq: String!
+                inclusion: String!
+                maxItems: Int!
+                fields: [String!]!
+            ) on FIELD_DEFINITION
+
+            schema { query: Query, subscription: Subscription }
+            scalar ChangedWhereInput
+            type Query { health: Boolean! }
+            type Record {
+                id: String!
+                status: String!
+            }
+            type Subscription {
+                RecordChanged(where: ChangedWhereInput): Record!
+                    @changedWhere(eq: "eq", inclusion: "in", maxItems: 4, fields: ["id:String", "status:String"])
+            }
+        "#;
+        let entity = GraphqlEntitySemanticMetadata {
+            entity_name: "Record".to_owned(),
+            description: "Tracked record.".to_owned(),
+            default_classification: GraphqlSemanticClassification::Public,
+            fields: vec![
+                scalar_field(
+                    "id",
+                    GraphqlSemanticClassification::Public,
+                    GraphqlSemanticExport::Exportable,
+                ),
+                scalar_field(
+                    "status",
+                    GraphqlSemanticClassification::Confidential,
+                    GraphqlSemanticExport::Exportable,
+                ),
+            ]
+            .into_boxed_slice(),
+            label_fields: Vec::new(),
+            generated_input_members: Vec::new(),
+            record_version: None,
+        };
+        let generated_sub = GeneratedGraphqlOperationDescriptor::generated(
+            "tests::Record",
+            "Record",
+            "not_transportable",
+            "sqlite",
+            GraphqlOperationKind::Subscription,
+            GeneratedGraphqlOperationCategory::Subscription,
+            "RecordChanged",
+            vec![
+                GraphqlOperationArgumentDescriptor::generated_with_description(
+                    "where",
+                    "Changed filter.",
+                    "Option<ChangedWhereInput>",
+                    "ChangedWhereInput",
+                ),
+            ],
+            "Record",
+            "Record!",
+            "changed-where-test-v1",
+        );
+        let generated_sub: &'static [GeneratedGraphqlOperationDescriptor] =
+            Box::leak(vec![generated_sub].into_boxed_slice());
+        let composed = GraphqlSemanticCatalog::compose_with_custom(
+            vec![entity.clone()],
+            &GraphqlOperationCatalog::compose([(generated_sub, false, true)]),
+            std::iter::empty(),
+        )
+        .expect("subscription semantics");
+        let operation = composed
+            .operations
+            .into_iter()
+            .next()
+            .expect("generated subscription operation")
+            .with_subscription_observation(GraphqlSubscriptionObservationDescriptor {
+                replay_mode: GraphqlSubscriptionReplayMode::ReplayThenLive,
+                maximum_duration_seconds: Some(120),
+                maximum_events: Some(10),
+                condition_fields: Vec::new(),
+            })
+            .expect("subscription observation");
+        let semantics =
+            GraphqlSemanticCatalog::compose_descriptors([entity], [operation]).expect("semantics");
+        let catalog = AiGraphqlSubscriptionCapabilityCatalog::compile_with_options(
+            "changed-where-uniform",
+            GraphqlExecutionTargetId::parse("changed.graphql").expect("target"),
+            sdl,
+            &semantics,
+            AiGraphqlSubscriptionCapabilityLimits {
+                changed_where_target_maximum_items: Some(4),
+                ..Default::default()
+            },
+            AiGraphqlQueryCapabilityOptions::default()
+                .with_unguarded_changed_entities(["Record".to_owned()]),
+        )
+        .expect("subscription capability catalog");
+        let capability = catalog.capabilities().next().expect("capability");
+
+        let unknown_plan = json!({
+            "arguments": {"where": {"unknownField": {"eq": "ready"}}},
+            "selections": ["id"],
+            "relationshipArguments": {},
+            "relationshipMaximumItems": {},
+            "timeoutSeconds": 60,
+            "maximumEvents": 2
+        });
+        let hidden_plan = json!({
+            "arguments": {"where": {"status": {"eq": "ready"}}},
+            "selections": ["id"],
+            "relationshipArguments": {},
+            "relationshipMaximumItems": {},
+            "timeoutSeconds": 60,
+            "maximumEvents": 2
+        });
+        let hidden_invalid_operand = json!({
+            "arguments": {"where": {"status": {"eq": 123}}},
+            "selections": ["id"],
+            "relationshipArguments": {},
+            "relationshipMaximumItems": {},
+            "timeoutSeconds": 60,
+            "maximumEvents": 2
+        });
+
+        let unknown_err = capability
+            .compile_compact(unknown_plan)
+            .expect_err("unknown predicate field must fail");
+        let hidden_err = capability
+            .check_changed_where_ceiling(&hidden_plan, DataClassification::Internal)
+            .expect_err("hidden predicate field above ceiling must fail");
+        let hidden_operand_err = capability
+            .check_changed_where_ceiling(&hidden_invalid_operand, DataClassification::Internal)
+            .expect_err("hidden predicate field with bad operand must fail");
+
+        assert_eq!(format!("{hidden_err:?}"), format!("{unknown_err:?}"));
+        assert_eq!(
+            format!("{hidden_operand_err:?}"),
+            format!("{unknown_err:?}")
+        );
+        assert!(matches!(
+            hidden_err,
+            AiError::InvalidInput(ref message)
+                if message == "compact subscription plan does not match the capability schema"
+        ));
+
+        // Legacy plan shape uses the matching legacy schema-mismatch message.
+        let legacy_unknown = json!({
+            "arguments": {"where": {"unknownField": {"eq": "ready"}}},
+            "fields": {"id": true},
+            "relationships": {},
+            "timeoutSeconds": 60,
+            "maximumEvents": 2
+        });
+        let legacy_hidden = json!({
+            "arguments": {"where": {"status": {"eq": "ready"}}},
+            "fields": {"id": true},
+            "relationships": {},
+            "timeoutSeconds": 60,
+            "maximumEvents": 2
+        });
+        assert_eq!(
+            format!(
+                "{:?}",
+                capability
+                    .check_changed_where_ceiling(&legacy_hidden, DataClassification::Internal)
+                    .expect_err("legacy hidden predicate must fail")
+            ),
+            format!(
+                "{:?}",
+                capability
+                    .compile(legacy_unknown)
+                    .expect_err("legacy unknown predicate must fail")
+            )
         );
     }
 }

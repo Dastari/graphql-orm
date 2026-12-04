@@ -10,6 +10,21 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.185.0 (breaking release)
+
+- **Breaking (#1043).** Clamp the fixed broker's Changed predicate ceiling to
+  the runtime's `AiDeploymentEgressBoundary::maximum_classification` (and never
+  above `Restricted`) during broker describe, `describe_type`, and wait
+  registration. When destination egress policy refuses any durable wait outcome
+  (timeout, matched event, or event limit), the wait worker closes the wait,
+  tool call, step, and run as `Failed` with terminal code
+  `subscription_egress_denied` after auditing the decision, instead of leaving
+  the claim held until expiry. Broker wait registration checks the effective
+  predicate ceiling before plan compilation and returns the same
+  `AiError::InvalidInput` schema-mismatch error for hidden and unknown
+  predicate fields.
+  [Migration](MIGRATION.md#clamp-broker-changed-predicate-ceiling-and-unify-registration-errors-1043)
+
 ## Unreleased - 0.184.0 (breaking release)
 
 - **Breaking (#912).** Static GraphQL tool registration requires the exact

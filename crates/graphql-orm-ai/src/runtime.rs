@@ -513,6 +513,26 @@ impl AiRuntime {
         Ok(())
     }
 
+    /// Hard deployment maximum classification for outbound egress.
+    pub(crate) const fn deployment_egress_maximum_classification(
+        &self,
+    ) -> crate::DataClassification {
+        self.deployment_egress.maximum_classification
+    }
+
+    /// Clamps a broker session's Changed predicate ceiling to the runtime's
+    /// deployment egress boundary and never permits `Secret`.
+    pub(crate) fn effective_changed_where_ceiling(
+        &self,
+        requested: crate::DataClassification,
+    ) -> crate::DataClassification {
+        let deployment = self
+            .deployment_egress
+            .maximum_classification
+            .min(crate::DataClassification::Restricted);
+        requested.min(deployment)
+    }
+
     /// Applies deployment hard limits and scope policy to an exact egress
     /// manifest after current-principal rehydration.
     pub async fn authorize_egress(

@@ -10,6 +10,11 @@ supersedes: []
 
 # `graphql-orm-ai-tool-profiles`
 
+Tool profiles 0.47.0 returns uniform `InvalidInput` schema-mismatch errors from
+`AiGraphqlSubscriptionCapability::check_changed_where_ceiling` for predicate
+fields above the session ceiling and clamps `Secret` ceilings to `Restricted`.
+[Migration guide](MIGRATION.md#uniform-changed-predicate-ceiling-refusal-1043)
+
 Tool profiles 0.45.0 shares capability summaries with grouped root entries.
 [Migration guide](MIGRATION.md#0450-shared-capability-entry-metadata)
 

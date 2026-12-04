@@ -745,6 +745,21 @@ impl OrmAiSubscriptionWaitService {
         // compiled and authorized as the resolved subscription only.
         let (resolved, broker_run) =
             Box::pin(self.resolve_registration_call(lease, provider_result, &context)).await?;
+        if broker_run.is_some() {
+            let delivery = context.delivery.as_ref().ok_or(AiError::Forbidden)?;
+            let capability = self
+                .runtime
+                .tool_catalog()
+                .subscription_capability(&resolved.tool_id)
+                .ok_or(AiError::Forbidden)?;
+            if capability.fingerprint() != resolved.tool_fingerprint {
+                return Err(AiError::Forbidden);
+            }
+            let ceiling = self
+                .runtime
+                .effective_changed_where_ceiling(delivery.session().changed_where_ceiling());
+            capability.check_changed_where_ceiling(&resolved.arguments, ceiling)?;
+        }
         let compiled = self
             .runtime
             .tool_catalog()
@@ -753,17 +768,6 @@ impl OrmAiSubscriptionWaitService {
                 &resolved.tool_fingerprint,
                 resolved.arguments.clone(),
             )?;
-        if broker_run.is_some() {
-            let delivery = context.delivery.as_ref().ok_or(AiError::Forbidden)?;
-            self.runtime
-                .tool_catalog()
-                .subscription_capability(&resolved.tool_id)
-                .ok_or(AiError::Forbidden)?
-                .check_changed_where_ceiling(
-                    &resolved.arguments,
-                    delivery.session().changed_where_ceiling(),
-                )?;
-        }
         let (
             descriptor,
             disclosure_schema,
@@ -1390,21 +1394,8 @@ impl OrmAiSubscriptionWaitService {
     ) -> Result<AiSubscriptionWaitWorkerOutcome, AiError> {
         let opened = match self.open_claim(&claim).await {
             Ok(opened) => opened,
-            Err(error) if capability_is_stale(&error) => {
-                self.close_claim(&claim, AiRunState::Failed, "capability_stale")
-                    .await?;
-                return Ok(AiSubscriptionWaitWorkerOutcome::Closed {
-                    waiter_id: claim.waiter_id,
-                    run_id: claim.run_id,
-                });
-            }
-            Err(AiError::Forbidden | AiError::NotFound | AiError::ReauthorizationFailed) => {
-                self.close_claim(&claim, AiRunState::Failed, "subscription_authority_revoked")
-                    .await?;
-                return Ok(AiSubscriptionWaitWorkerOutcome::Closed {
-                    waiter_id: claim.waiter_id,
-                    run_id: claim.run_id,
-                });
+            Err(error) if refusal_close_reason(&error).is_some() => {
+                return self.close_refused(&claim, error).await;
             }
             Err(error) => return Err(error),
         };
@@ -1685,21 +1676,8 @@ impl OrmAiSubscriptionWaitService {
         .await
         {
             Ok(Ok(outcome)) => Ok(outcome),
-            Ok(Err(error)) if capability_is_stale(&error) => {
-                self.close_claim(&claim, AiRunState::Failed, "capability_stale")
-                    .await?;
-                Ok(AiSubscriptionWaitWorkerOutcome::Closed {
-                    waiter_id: claim.waiter_id,
-                    run_id: claim.run_id,
-                })
-            }
-            Ok(Err(AiError::Forbidden | AiError::NotFound | AiError::ReauthorizationFailed)) => {
-                self.close_claim(&claim, AiRunState::Failed, "subscription_authority_revoked")
-                    .await?;
-                Ok(AiSubscriptionWaitWorkerOutcome::Closed {
-                    waiter_id: claim.waiter_id,
-                    run_id: claim.run_id,
-                })
+            Ok(Err(error)) if refusal_close_reason(&error).is_some() => {
+                self.close_refused(&claim, error).await
             }
             Ok(Err(
                 AiError::InvalidInput(_)
@@ -1734,9 +1712,10 @@ impl OrmAiSubscriptionWaitService {
     }
 
     /// Queues the timeout outcome of one opened wait. A refusal from the
-    /// delivery checks (a stale or replaced capability, or revoked authority,
-    /// broker policy included) closes the wait with its documented code
-    /// instead of leaving the claim held until it expires.
+    /// delivery checks (a stale or replaced capability, revoked authority
+    /// including broker policy, or denied outcome egress) closes the wait
+    /// with its documented code instead of leaving the claim held until it
+    /// expires.
     async fn queue_timeout(
         &self,
         claim: &AiSubscriptionWaitClaim,
@@ -1756,20 +1735,15 @@ impl OrmAiSubscriptionWaitService {
 
     /// Closes a claimed wait for a delivery refusal: `capability_stale` for a
     /// removed or replaced capability, `subscription_authority_revoked` for
-    /// revoked authority. Any other error is returned unchanged.
+    /// revoked authority, and `subscription_egress_denied` when destination
+    /// egress refuses the outcome class. Any other error is returned
+    /// unchanged.
     async fn close_refused(
         &self,
         claim: &AiSubscriptionWaitClaim,
         error: AiError,
     ) -> Result<AiSubscriptionWaitWorkerOutcome, AiError> {
-        let reason = if capability_is_stale(&error) {
-            "capability_stale"
-        } else if matches!(
-            error,
-            AiError::Forbidden | AiError::NotFound | AiError::ReauthorizationFailed
-        ) {
-            "subscription_authority_revoked"
-        } else {
+        let Some(reason) = refusal_close_reason(&error) else {
             return Err(error);
         };
         self.close_claim(claim, AiRunState::Failed, reason).await?;
@@ -4351,6 +4325,23 @@ impl crate::AiAgentSupervisedCheckpointControl for AiSupervisedSubscriptionCheck
 /// Whether `error` reports a removed or replaced subscription capability.
 fn capability_is_stale(error: &AiError) -> bool {
     matches!(error, AiError::InvalidInput(message) if message == crate::AI_CAPABILITY_STALE)
+}
+
+/// Terminal close reason for a wait-worker refusal, or `None` when the error
+/// must remain unhandled by `close_refused`.
+fn refusal_close_reason(error: &AiError) -> Option<&'static str> {
+    if capability_is_stale(error) {
+        Some("capability_stale")
+    } else if matches!(
+        error,
+        AiError::Forbidden | AiError::NotFound | AiError::ReauthorizationFailed
+    ) {
+        Some("subscription_authority_revoked")
+    } else if matches!(error, AiError::EgressDenied) {
+        Some("subscription_egress_denied")
+    } else {
+        None
+    }
 }
 
 fn enforce_size(value: &serde_json::Value, maximum: usize) -> Result<(), AiError> {

@@ -88,6 +88,7 @@ fn metadata<'a>(
         run: &fixture.run,
         session,
         catalog,
+        deployment_egress_ceiling: crate::DataClassification::Public,
         maximum_output_bytes,
     }
 }
@@ -1144,6 +1145,7 @@ async fn wide_discovery_refuses_oversized_reply_before_issuing_references() {
             run: &run,
             session: &session,
             catalog: &catalog,
+            deployment_egress_ceiling: crate::DataClassification::Public,
             maximum_output_bytes: app_cap,
         };
         let overflow = calls
@@ -1182,6 +1184,7 @@ async fn wide_discovery_refuses_oversized_reply_before_issuing_references() {
                 run: &run,
                 session: &session,
                 catalog: &catalog,
+                deployment_egress_ceiling: crate::DataClassification::Public,
                 maximum_output_bytes: 768,
             },
             Discover,

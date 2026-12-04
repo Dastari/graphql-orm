@@ -68,6 +68,14 @@ changelog to decide.
 
 ### Unreleased
 
+- **Action needed** (AI 0.185.0 and tool profiles 0.47.0, #1043). Clamp the
+  fixed broker's Changed predicate ceiling to the runtime's deployment egress
+  boundary (and never above `Restricted`), return uniform `InvalidInput`
+  schema-mismatch errors for hidden and unknown predicate fields on wait
+  registration and `check_changed_where_ceiling`, and close egress-denied
+  durable waits with terminal code `subscription_egress_denied`.
+  [Migration](../../MIGRATION.md#clamp-broker-changed-predicate-ceiling-and-unify-registration-errors-1043)
+
 - **Action needed** — AI 0.184.0 and tool profiles 0.46.0 require the owning
   subgraph SDL for GraphQL tool registration and manifest decoding, bump
   `AI_CAPABILITY_INDEX_VERSION` to `4` (recompile persisted capability
