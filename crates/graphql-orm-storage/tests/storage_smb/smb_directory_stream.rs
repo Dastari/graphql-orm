@@ -2,7 +2,7 @@
 //! Never use against a live or application-owned share.
 use futures_util::StreamExt;
 use smb::{Client, ClientConfig, ConnectionConfig, Directory, FileCreateArgs, UncPath};
-use smb_fscc::{
+use smb::{
     DirAccessMask, FileAccessMask, FileAttributes, FileDispositionInformation,
     FileFullDirectoryInformation,
 };

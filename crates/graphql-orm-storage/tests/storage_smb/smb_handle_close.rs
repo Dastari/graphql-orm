@@ -4,7 +4,7 @@
 use smb::{
     Client, ClientConfig, ConnectionConfig, Error as SmbError, File, FileCreateArgs, UncPath,
 };
-use smb_fscc::{FileAccessMask, FileAttributes, FileDispositionInformation};
+use smb::{FileAccessMask, FileAttributes, FileDispositionInformation};
 use smb_msg::{ShareAccessFlags, Status};
 use std::{env, error::Error, io, sync::Arc, time::Duration};
 use tokio::time::{Instant, sleep, timeout};

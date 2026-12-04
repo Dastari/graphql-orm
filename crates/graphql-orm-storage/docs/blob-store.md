@@ -194,8 +194,7 @@ object it names.
 Listings return keys in ascending lexicographic order of their UTF-8 bytes,
 and a continuation resumes after the position the previous page reached in
 that order. Every
-provider meets this contract: S3 lists in key order, SMB sorts its full
-listing, and the local backend walks each directory with subdirectories
+provider meets this contract: S3 lists in key order, local and SMB paged listings walk each directory with subdirectories
 ordered as `<name>/`, so `a-b` and `a.b` list before `a/x`. Custom providers
 must use the same order, or paging through a listing skips or repeats keys.
 
