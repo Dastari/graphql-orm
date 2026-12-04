@@ -560,7 +560,7 @@ pub(crate) fn is_portable_component(component: &str) -> bool {
 }
 
 /// Whether `text` avoids every character Windows refuses in a name.
-fn has_portable_characters(text: &str) -> bool {
+pub(crate) fn has_portable_characters(text: &str) -> bool {
     !text.chars().any(|character| {
         matches!(character, ':' | '<' | '>' | '"' | '|' | '?' | '*')
             || ('\u{1}'..='\u{1f}').contains(&character)

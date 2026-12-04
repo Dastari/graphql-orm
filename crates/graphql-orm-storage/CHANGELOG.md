@@ -10,6 +10,31 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.25.0
+
+- Coalesce small SMB stream frames into negotiated WRITE requests and publish
+  from the existing write handle. SMB reads respect the negotiated size and
+  use the opened file's size without an additional metadata query.
+- Resume SMB listing pages after the last key and skip earlier subtrees.
+- Run local filesystem path checks and setup on the blocking pool. Local
+  reads use 64 KiB buffers and report known lengths.
+- Stream S3 response frames directly and allow up to four part uploads in
+  flight during an automatic multipart write. The 32 MiB per-upload budget
+  covers queued and assembling parts. Larger individual parts run alone and
+  can reach 64 MiB. Use `S3StorageBackend::with_multipart_buffer_budget` to
+  tune the budget. Caller stream frames and HTTP client overhead are extra.
+- Recognise completed S3 multipart uploads by their composite SHA-256 when
+  it matches, with multipart ETag fallback. A missing S3 key fails even for
+  an empty range.
+- **Action needed** for SSE-KMS hosts whose credentials lack the provider's
+  KMS permissions for checksum-enabled `HeadObject`. Grant the missing
+  permissions before retrying completed multipart uploads.
+- Report local multipart directory sync failures after publication as
+  non-retryable. Discard invalid or oversized filename extensions when
+  generating storage keys.
+- Trim direct SMB dependencies and move provider tests, listing code, and
+  platform-specific filesystem code into separate modules.
+
 ## Unreleased - 0.24.0
 
 - Windows local storage refuses reserved device names and trailing dots or spaces
