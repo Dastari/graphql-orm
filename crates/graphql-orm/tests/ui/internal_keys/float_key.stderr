@@ -1,0 +1,5 @@
+error: internal_key relations require exactly comparable key members; `score` is floating-point, use an integer, string or UUID key
+  --> tests/ui/internal_keys/float_key.rs:25:9
+   |
+25 |         internal_key(from = "score", to = "score", side = "source"),
+   |         ^^^^^^^^^^^^

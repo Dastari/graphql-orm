@@ -89,5 +89,9 @@ fn generated_relationships_execute_across_real_crate_boundaries() {
             stderr.contains("relation `PartitionedLink.endpoint` declares server_only_key target `PartitionedEndpoint.partition_id`, which is not a server-only column"),
             "{feature}: {stderr}"
         );
+        assert!(
+            stderr.contains("relation `AsymmetricTargetLink.endpoint` declares internal_key target `PartitionedEndpoint.partition_id`, which is not an internal unreadable column"),
+            "{feature}: {stderr}"
+        );
     }
 }

@@ -3,8 +3,8 @@ title: Plans index
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-11-19
-review_by: 2027-02-15
+last_reviewed: 2026-12-04
+review_by: 2027-06-04
 supersedes: []
 ---
 
@@ -15,6 +15,7 @@ supersedes: []
 - [Generator and authorization pipeline split](active/generator-split/README.md)
 - [Security property and fuzz testing scope](active/security-property-testing/README.md)
 - [AI production readiness](active/ai-production-readiness/README.md)
+- [AI harness control plane and usage rollups](active/ai-harness-control-plane/README.md)
 - [Changed stream replay](active/changed-stream-replay/README.md)
 - [Date-time dependency exit](active/date-time-dependency-exit/README.md)
 - [Documentation experience](active/documentation-experience/README.md)

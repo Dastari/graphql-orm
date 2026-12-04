@@ -1,0 +1,5 @@
+error: internal_key requires from = "source_field", to = "target_column" and side = "source" | "target" | "both"
+  --> tests/ui/internal_keys/missing_side.rs:25:9
+   |
+25 |         internal_key(from = "binding", to = "binding"),
+   |         ^^^^^^^^^^^^

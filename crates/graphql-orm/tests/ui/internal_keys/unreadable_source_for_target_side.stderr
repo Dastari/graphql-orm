@@ -1,0 +1,11 @@
+error: readable relation uses unreadable local key `binding`; make the relation unreadable too with #[graphql_orm(read = false)], or remove private/input_only and set read = true on the key
+  --> tests/ui/internal_keys/unreadable_source_for_target_side.rs:23:5
+   |
+23 | /     #[relation(
+24 | |         target = "Target",
+25 | |         from = ["target_id", "binding"],
+26 | |         to = ["id", "binding"],
+...  |
+29 | |     )]
+30 | |     target: Option<Target>,
+   | |__________________________^

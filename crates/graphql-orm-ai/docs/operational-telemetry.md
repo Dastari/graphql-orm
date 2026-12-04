@@ -3,8 +3,8 @@ title: "Operational telemetry"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-08-01
-review_by: 2027-02-01
+last_reviewed: 2026-12-04
+review_by: 2027-06-04
 supersedes: []
 ---
 
@@ -90,6 +90,14 @@ Provider model names are deliberately absent. If a deployment chooses to add
 `gen_ai.request.model` or `gen_ai.response.model`, it owns a bounded reviewed
 model registry, cardinality policy, and classification review. This extension
 must not weaken the content boundary above.
+
+Do not install `async_graphql::extensions::OpenTelemetry` on GraphQL schemas
+that compose credential-bearing AI roots (`setAiProviderCredential`,
+`submitAiHarnessAuthCallback`, or `submitAiHarnessAuthCredentials`), or scrub
+`graphql.variables` and `graphql.source` attributes before export: that
+upstream extension records raw request variables on spans at span start, so
+`#[graphql(secret)]`-marked variables reach traces. `async-graphql`'s `Logger`
+and `Tracing` extensions honor `#[graphql(secret)]`.
 
 ## Proof boundary
 

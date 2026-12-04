@@ -823,3 +823,49 @@ async fn externally_managed_database_refuses_adapter_and_repository_operations()
     assert_eq!(name, "original");
     Ok(())
 }
+
+#[cfg(feature = "orm-sqlite")]
+#[tokio::test]
+async fn restore_full_enforces_emptiness_inside_write_transaction()
+-> Result<(), Box<dyn std::error::Error>> {
+    let pool = setup_pool().await?;
+    let database = Arc::new(Database::new(pool.clone()));
+    let catalog = catalog()?;
+    apply_schema(database.as_ref(), &catalog).await?;
+    insert_fixture(&pool).await?;
+
+    let adapter = OrmBackupAdapter::new(database, catalog.entities().to_vec());
+    let schema = adapter.schema_snapshot().await?;
+    let export = adapter.export_full().await?;
+    adapter.clear_restore_target().await?;
+    assert!(adapter.restore_target_is_empty().await?);
+
+    // Simulate a concurrent writer inserting a row after preflight emptiness
+    // succeeded (TOCTOU window before `restore_full` begins its transaction).
+    graphql_orm::sqlx::query(
+        "INSERT INTO conformance_identity_accounts (id, name, profile, secret, ephemeral_token) VALUES (?1, ?2, ?3, ?4, ?5)",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind("concurrent-row")
+    .bind(serde_json::json!({"tier": "concurrent"}).to_string())
+    .bind("secret")
+    .bind("token")
+    .execute(&pool)
+    .await?;
+    assert!(!adapter.restore_target_is_empty().await?);
+
+    let err = adapter
+        .restore_full(schema, export, RestoreContext::empty_database())
+        .await
+        .expect_err("restore_full must reject non-empty target inside its write transaction");
+    assert!(
+        err.to_string().contains("already contains"),
+        "expected transactional emptiness rejection, got {err}"
+    );
+    let names: Vec<String> =
+        graphql_orm::sqlx::query_scalar("SELECT name FROM conformance_identity_accounts")
+            .fetch_all(&pool)
+            .await?;
+    assert_eq!(names, vec!["concurrent-row".to_string()]);
+    Ok(())
+}
