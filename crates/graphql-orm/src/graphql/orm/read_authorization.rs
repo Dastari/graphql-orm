@@ -7,12 +7,14 @@
 //! traversal additionally enforces the target entity's own auth mode and
 //! operation scopes.
 
-use super::query::{DatabaseFilter, DatabaseOrderBy, Entity};
+use super::dialect::SqlDialect;
+use super::query::{DatabaseEntity, DatabaseFilter, DatabaseOrderBy, Entity, FromSqlRow};
 use super::search::SearchableEntity;
-use super::{EntityAccessKind, EntityAccessSurface, OrmBackend};
+use super::{DbAuthContext, EntityAccessKind, EntityAccessSurface, OrmBackend, SqlValue};
 use crate::db::Database;
 use crate::graphql::errors::{
-    OrmErrorCode, OrmPublicError, graphql_error_from_callback, sqlx_error_from_graphql,
+    OrmErrorCode, OrmPublicError, graphql_error_from_callback, graphql_error_from_sqlx,
+    sqlx_error_from_graphql,
 };
 
 fn forbidden() -> async_graphql::Error {
@@ -396,6 +398,95 @@ where
     Ok(fields)
 }
 
+/// Local search source field policies of `T` that are not declared
+/// row-independent by the installed [`FieldPolicy`].
+pub(crate) fn row_dependent_local_search_source_field_policies<T, B>(
+    db: &Database<B>,
+) -> Result<Vec<(&'static str, Option<&'static str>)>, OrmPublicError>
+where
+    T: Entity + SearchableEntity,
+    B: OrmBackend,
+{
+    if db.field_policy().is_none() {
+        return Ok(Vec::new());
+    }
+    let entity_name = T::entity_name();
+    Ok(local_search_source_field_policies::<T>()?
+        .into_iter()
+        .filter(|&(field_name, policy_key)| {
+            !db.is_read_field_row_independent(entity_name, field_name, policy_key)
+        })
+        .collect())
+}
+
+/// Whether `T` declares any `search_relation` copied target field whose read
+/// policy is not declared row-independent by the installed [`FieldPolicy`].
+pub(crate) fn has_row_dependent_search_relation_sources<T, B>(
+    db: &Database<B>,
+) -> Result<bool, OrmPublicError>
+where
+    T: Entity + SearchableEntity,
+    B: OrmBackend,
+{
+    if db.field_policy().is_none() {
+        return Ok(false);
+    }
+    let Some(index) = T::search_index() else {
+        return Ok(false);
+    };
+    if index.relations.is_empty() {
+        return Ok(false);
+    }
+    let entity_name = T::entity_name();
+    let relations = T::search_relation_source_policies()
+        .ok_or_else(|| misconfigured("search source policy metadata could not be resolved"))?;
+    let mut iter = relations.into_iter();
+    for relation in index.relations {
+        let mut saw_entity = false;
+        for item in iter.by_ref() {
+            match item {
+                SearchSourcePolicy::Field {
+                    entity_name: source_entity,
+                    ..
+                } if source_entity == entity_name => {}
+                SearchSourcePolicy::Entity { .. } => {
+                    saw_entity = true;
+                    break;
+                }
+                SearchSourcePolicy::Unresolved | SearchSourcePolicy::Field { .. } => {
+                    return Err(misconfigured(
+                        "search source policy metadata could not be resolved",
+                    ));
+                }
+            }
+        }
+        if !saw_entity {
+            return Err(misconfigured(
+                "search source policy metadata could not be resolved",
+            ));
+        }
+        for _ in 0..relation.fields.len() {
+            match iter.next() {
+                Some(SearchSourcePolicy::Field {
+                    entity_name: target_entity,
+                    field_name,
+                    policy_key,
+                }) => {
+                    if !db.is_read_field_row_independent(target_entity, field_name, policy_key) {
+                        return Ok(true);
+                    }
+                }
+                _ => {
+                    return Err(misconfigured(
+                        "search source policy metadata could not be resolved",
+                    ));
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
 /// Evaluate local search source field policies for one candidate GraphQL hit.
 pub(crate) async fn authorize_hit_search_sources<T, B>(
     db: &Database<B>,
@@ -414,6 +505,105 @@ where
             .map_err(graphql_error_from_callback)?;
         if !allowed {
             return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Load target rows matching one `search_relation` join key and evaluate
+/// non-row-independent copied field policies against each target record.
+#[doc(hidden)]
+pub async fn authorize_search_relation_target_rows<Target, B>(
+    db: &Database<B>,
+    ctx: Option<&async_graphql::Context<'_>>,
+    auth: Option<&DbAuthContext>,
+    target_columns: &[&str],
+    source_values: &[SqlValue],
+    copied_rust_fields: &[&str],
+) -> async_graphql::Result<bool>
+where
+    Target: Entity + DatabaseEntity + FromSqlRow<B> + Send + Sync + 'static,
+    B: OrmBackend,
+{
+    if db.field_policy().is_none() || copied_rust_fields.is_empty() {
+        return Ok(true);
+    }
+    if target_columns.is_empty() || target_columns.len() != source_values.len() {
+        return Err(
+            misconfigured("search_relation key metadata does not match target columns")
+                .into_graphql_error(),
+        );
+    }
+    let target_entity_name = Target::entity_name();
+    let mut row_dependent_fields = Vec::new();
+    for &rust_name in copied_rust_fields {
+        let field = Target::repository_field_policies()
+            .iter()
+            .find(|field| field.rust_name == rust_name)
+            .ok_or_else(|| {
+                misconfigured("search_relation target field policy metadata could not be resolved")
+                    .into_graphql_error()
+            })?;
+        if !db.is_read_field_row_independent(target_entity_name, field.api_name, field.read_policy)
+        {
+            let pair = (field.api_name, field.read_policy);
+            if !row_dependent_fields.contains(&pair) {
+                row_dependent_fields.push(pair);
+            }
+        }
+    }
+    if row_dependent_fields.is_empty() {
+        return Ok(true);
+    }
+    let columns = Target::column_names().join(", ");
+    let table = B::DIALECT.render_identifier_path(Target::TABLE_NAME);
+    let predicates = target_columns
+        .iter()
+        .enumerate()
+        .map(|(index, column)| {
+            format!(
+                "{} = {}",
+                B::DIALECT.render_identifier_path(column),
+                B::DIALECT.placeholder(index + 1),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" AND ");
+    let sql = format!("SELECT {columns} FROM {table} WHERE {predicates}");
+    let rows = B::fetch_rows_with_auth(db.pool(), &sql, source_values, auth)
+        .await
+        .map_err(graphql_error_from_sqlx)?;
+    for row in rows {
+        let target = Target::from_row(&row).map_err(graphql_error_from_sqlx)?;
+        for &(field_name, policy_key) in &row_dependent_fields {
+            match ctx {
+                Some(ctx) => {
+                    let allowed = db
+                        .can_read_field(
+                            ctx,
+                            target_entity_name,
+                            field_name,
+                            policy_key,
+                            Some(&target),
+                        )
+                        .await
+                        .map_err(graphql_error_from_callback)?;
+                    if !allowed {
+                        return Ok(false);
+                    }
+                }
+                None => {
+                    db.ensure_repository_readable_field(
+                        None,
+                        target_entity_name,
+                        field_name,
+                        policy_key,
+                        target.repository_policy_record().or(Some(&target)),
+                    )
+                    .await
+                    .map_err(OrmPublicError::into_graphql_error)?;
+                }
+            }
         }
     }
     Ok(true)

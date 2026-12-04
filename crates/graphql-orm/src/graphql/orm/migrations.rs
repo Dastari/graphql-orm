@@ -3073,6 +3073,8 @@ fn render_index_predicate(
         .map(|value| {
             if backend == DatabaseBackend::Mssql {
                 render_mssql_index_literal(value)
+            } else if backend == DatabaseBackend::Postgres {
+                postgres_sql_string_literal(value)
             } else {
                 sql_string_literal(value)
             }
@@ -3146,7 +3148,7 @@ fn render_composite_unique_changes(
             DatabaseBackend::Postgres => {
                 let members = columns
                     .iter()
-                    .map(|c| sql_string_literal(c))
+                    .map(|c| postgres_sql_string_literal(c))
                     .collect::<Vec<_>>()
                     .join(", ");
                 let body = format!(
@@ -3158,10 +3160,10 @@ fn render_composite_unique_changes(
                      AND a.attnum OPERATOR(pg_catalog.=) k.num) OPERATOR(pg_catalog.=) ARRAY[{members}]::pg_catalog.text[] LOOP \
                      EXECUTE pg_catalog.format('ALTER TABLE %s DROP CONSTRAINT %I', {}::pg_catalog.regclass, r.conname); \
                      END LOOP; END",
-                    sql_string_literal(&table),
-                    sql_string_literal(&table)
+                    postgres_sql_string_literal(&table),
+                    postgres_sql_string_literal(&table)
                 );
-                format!("DO {}", sql_string_literal(&body))
+                format!("DO {}", postgres_sql_string_literal(&body))
             }
             DatabaseBackend::Mssql => {
                 let members = columns
@@ -3220,6 +3222,12 @@ fn render_composite_unique_changes(
 
 fn sql_string_literal(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
+}
+
+fn postgres_sql_string_literal(value: &str) -> String {
+    DatabaseBackend::Postgres
+        .render_string_literal(value)
+        .expect("PostgreSQL renders string literals")
 }
 
 fn render_mssql_index_literal(value: &str) -> String {
@@ -3631,20 +3639,12 @@ pub(crate) fn search_index_config_json(index: &SearchIndexModel) -> String {
         .iter()
         .map(|field| {
             format!(
-                "{{\"field\":\"{}\",\"column\":\"{}\",\"weight\":\"{}\",\"alias\":{},\"policy\":{}}}",
-                field.field_name.replace('"', "\\\""),
-                field.column_name.replace('"', "\\\""),
+                "{{\"field\":{},\"column\":{},\"weight\":\"{}\",\"alias\":{},\"policy\":{}}}",
+                json_string(&field.field_name),
+                json_string(&field.column_name),
                 field.weight.as_str(),
-                field
-                    .alias
-                    .as_ref()
-                    .map(|value| format!("\"{}\"", value.replace('"', "\\\"")))
-                    .unwrap_or_else(|| "null".to_string()),
-                field
-                    .policy
-                    .as_ref()
-                    .map(|value| format!("\"{}\"", value.replace('"', "\\\"")))
-                    .unwrap_or_else(|| "null".to_string())
+                json_option_string(field.alias.as_ref()),
+                json_option_string(field.policy.as_ref())
             )
         })
         .collect::<Vec<_>>()
@@ -3654,10 +3654,10 @@ pub(crate) fn search_index_config_json(index: &SearchIndexModel) -> String {
         .iter()
         .map(|json_path| {
             format!(
-                "{{\"field\":\"{}\",\"column\":\"{}\",\"path\":\"{}\",\"weight\":\"{}\",\"policy\":{}}}",
-                json_path.field_name.replace('"', "\\\""),
-                json_path.column_name.replace('"', "\\\""),
-                json_path.path.replace('"', "\\\""),
+                "{{\"field\":{},\"column\":{},\"path\":{},\"weight\":\"{}\",\"policy\":{}}}",
+                json_string(&json_path.field_name),
+                json_string(&json_path.column_name),
+                json_string(&json_path.path),
                 json_path.weight.as_str(),
                 json_option_string(json_path.policy.as_ref())
             )
@@ -3669,22 +3669,18 @@ pub(crate) fn search_index_config_json(index: &SearchIndexModel) -> String {
         .iter()
         .map(|relation| {
             format!(
-                "{{\"relation\":\"{}\",\"target\":\"{}\",\"fields\":[{}],\"weight\":\"{}\",\"max_items\":{},\"policy\":{}}}",
-                relation.relation_field.replace('"', "\\\""),
-                relation.target_type.replace('"', "\\\""),
+                "{{\"relation\":{},\"target\":{},\"fields\":[{}],\"weight\":\"{}\",\"max_items\":{},\"policy\":{}}}",
+                json_string(&relation.relation_field),
+                json_string(&relation.target_type),
                 relation
                     .fields
                     .iter()
-                    .map(|field| format!("\"{}\"", field.replace('"', "\\\"")))
+                    .map(|field| json_string(field))
                     .collect::<Vec<_>>()
                     .join(","),
                 relation.weight.as_str(),
                 relation.max_items,
-                relation
-                    .policy
-                    .as_ref()
-                    .map(|value| format!("\"{}\"", value.replace('"', "\\\"")))
-                    .unwrap_or_else(|| "null".to_string())
+                json_option_string(relation.policy.as_ref())
             )
         })
         .collect::<Vec<_>>()
@@ -3697,14 +3693,14 @@ pub(crate) fn search_index_config_json(index: &SearchIndexModel) -> String {
         ""
     };
     format!(
-        "{{\"name\":\"{}\",\"table\":\"{}\",\"entity\":\"{}\",\"primary_key\":\"{}\",\"strategy\":\"{}\",\"language\":\"{}\",\"tokenizer\":\"{}\",\"min_token_len\":{},\"fallback_enabled\":{},\"fields\":[{}],\"json_paths\":[{}],\"relations\":[{}]{readiness}}}",
-        index.name.replace('"', "\\\""),
-        index.table_name.replace('"', "\\\""),
-        index.entity_name.replace('"', "\\\""),
-        index.primary_key.replace('"', "\\\""),
+        "{{\"name\":{},\"table\":{},\"entity\":{},\"primary_key\":{},\"strategy\":\"{}\",\"language\":{},\"tokenizer\":{},\"min_token_len\":{},\"fallback_enabled\":{},\"fields\":[{}],\"json_paths\":[{}],\"relations\":[{}]{readiness}}}",
+        json_string(&index.name),
+        json_string(&index.table_name),
+        json_string(&index.entity_name),
+        json_string(&index.primary_key),
         index.strategy.as_str(),
-        index.language.replace('"', "\\\""),
-        index.tokenizer.replace('"', "\\\""),
+        json_string(&index.language),
+        json_string(&index.tokenizer),
         index.min_token_len,
         index.fallback_enabled,
         fields,
@@ -3756,10 +3752,10 @@ fn render_search_metadata_upsert(
     let insert = match backend {
         DatabaseBackend::Postgres => format!(
             "INSERT INTO {metadata_table} (entity_name, table_name, strategy, config_json, updated_at) VALUES ({}, {}, {}, {}::jsonb, {now_expr}) ON CONFLICT (entity_name) DO UPDATE SET table_name = EXCLUDED.table_name, strategy = EXCLUDED.strategy, config_json = EXCLUDED.config_json, updated_at = EXCLUDED.updated_at",
-            sql_string_literal(&index.entity_name),
-            sql_string_literal(&index.table_name),
-            sql_string_literal(index.strategy.as_str()),
-            sql_string_literal(&config)
+            postgres_sql_string_literal(&index.entity_name),
+            postgres_sql_string_literal(&index.table_name),
+            postgres_sql_string_literal(index.strategy.as_str()),
+            postgres_sql_string_literal(&config)
         ),
         DatabaseBackend::Sqlite | DatabaseBackend::Mysql | DatabaseBackend::Mssql => format!(
             "INSERT OR REPLACE INTO {metadata_table} (entity_name, table_name, strategy, config_json, updated_at) VALUES ({}, {}, {}, {}, {now_expr})",
@@ -3841,7 +3837,7 @@ fn render_drop_search_index_statement(
             format!("DROP TABLE IF EXISTS {table}"),
             format!(
                 "DELETE FROM {metadata_table} WHERE table_name = {}",
-                sql_string_literal(table_name)
+                postgres_sql_string_literal(table_name)
             ),
         ],
         DatabaseBackend::Sqlite => vec![
@@ -3850,7 +3846,7 @@ fn render_drop_search_index_statement(
             format!("DROP TABLE IF EXISTS {table}"),
             format!(
                 "DELETE FROM {metadata_table} WHERE table_name = {}",
-                sql_string_literal(table_name)
+                postgres_sql_string_literal(table_name)
             ),
         ],
         DatabaseBackend::Mysql | DatabaseBackend::Mssql => vec![format!(
@@ -8005,5 +8001,54 @@ mod backend_risk_regressions {
             "INTEGER",
             "DOUBLE PRECISION"
         ));
+    }
+
+    #[test]
+    fn postgres_search_metadata_ddl_escapes_backslashes_and_json_strings() {
+        let index = SearchIndexModel {
+            name: "idx_notes".into(),
+            table_name: "notes".into(),
+            entity_name: "Note".into(),
+            primary_key: "id".into(),
+            strategy: SearchIndexStrategy::PostgresTsvector,
+            language: "english".into(),
+            tokenizer: "unicode61".into(),
+            min_token_len: 2,
+            fallback_enabled: false,
+            readiness_tracked: false,
+            fields: vec![SearchFieldModel {
+                field_name: "body".into(),
+                column_name: "body".into(),
+                weight: SearchWeight::A,
+                alias: Some(r#"a\b"c'd"#.into()),
+                policy: Some(r#"notes\read"#.into()),
+            }],
+            json_paths: vec![SearchJsonPathModel {
+                field_name: "payload".into(),
+                column_name: "payload".into(),
+                path: r#"$.a\b"#.into(),
+                weight: SearchWeight::B,
+                policy: None,
+            }],
+            relations: Vec::new(),
+        };
+        let config_json = search_index_config_json(&index);
+        let parsed: serde_json::Value =
+            serde_json::from_str(&config_json).expect("search config JSON must be valid JSON");
+        assert_eq!(parsed["fields"][0]["alias"], r#"a\b"c'd"#);
+        assert_eq!(parsed["fields"][0]["policy"], r#"notes\read"#);
+        assert_eq!(parsed["json_paths"][0]["path"], r#"$.a\b"#);
+
+        let statements = render_search_metadata_upsert(DatabaseBackend::Postgres, &index);
+        assert_eq!(statements.len(), 2);
+        let insert = &statements[1];
+        assert!(
+            insert.contains("E'{"),
+            "PostgreSQL literal containing backslashes must use E'...' escape syntax: {insert}"
+        );
+        assert!(
+            insert.contains("\\\\"),
+            "PostgreSQL escape string must double backslashes: {insert}"
+        );
     }
 }

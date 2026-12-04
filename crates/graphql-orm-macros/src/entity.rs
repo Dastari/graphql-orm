@@ -1012,7 +1012,14 @@ pub(crate) fn parse_entity_metadata(attrs: &[syn::Attribute]) -> syn::Result<Ent
                         } else if search_meta.path.is_ident("language") {
                             let value = search_meta.value()?;
                             let lit: syn::LitStr = value.parse()?;
-                            search.language = lit.value();
+                            let language = lit.value();
+                            if !valid_search_language(&language) {
+                                return Err(syn::Error::new(
+                                    lit.span(),
+                                    "search language must be a non-empty lowercase ASCII identifier (a-z, 0-9, _, max 63 characters)",
+                                ));
+                            }
+                            search.language = language;
                         } else if search_meta.path.is_ident("tokenizer") {
                             let value = search_meta.value()?;
                             let lit: syn::LitStr = value.parse()?;
@@ -5213,6 +5220,7 @@ fn generate_entity_tokens(
     let mut persisted_field_rust_names = Vec::new();
     let mut search_relation_field_checks = Vec::new();
     let mut search_relation_traversal_checks = Vec::new();
+    let mut search_relation_hit_checks = Vec::new();
     let mut subscription_field_policy_arms = Vec::new();
     let mut semantic_field_defs = Vec::new();
     let hidden_input_member_defs = generated_hidden_input_members(
@@ -5623,6 +5631,67 @@ fn generate_entity_tokens(
                     search_relation_traversal_checks.push(quote! {
                         ::graphql_orm::graphql::orm::authorize_relation_target::<#search_target>(ctx, #is_multiple)?;
                     });
+                    if !schema_only {
+                        let mut key_bindings = Vec::new();
+                        for (index, source_col) in source_columns.iter().enumerate() {
+                            let source_field = parsed_fields
+                                .iter()
+                                .find(|parsed| {
+                                    parsed
+                                        .field
+                                        .ident
+                                        .as_ref()
+                                        .is_some_and(|ident| ident == source_col)
+                                })
+                                .expect("relation source column validated above");
+                            let src_ident = source_field
+                                .field
+                                .ident
+                                .as_ref()
+                                .expect("named struct field");
+                            let arg_ident = quote::format_ident!("__gom_rel_key_{index}");
+                            let value_expr = projection_lookup_sql_value(source_field, &arg_ident);
+                            if is_option_type(&source_field.field.ty) {
+                                key_bindings.push(quote! {
+                                    if let ::core::option::Option::Some(#arg_ident) = self.#src_ident.as_ref() {
+                                        __gom_source_values.push(#value_expr);
+                                    } else {
+                                        __gom_skip_relation = true;
+                                    }
+                                });
+                            } else {
+                                key_bindings.push(quote! {
+                                    let #arg_ident = &self.#src_ident;
+                                    __gom_source_values.push(#value_expr);
+                                });
+                            }
+                        }
+                        search_relation_hit_checks.push(quote! {
+                            {
+                                #[allow(unused_mut)]
+                                let mut __gom_skip_relation = false;
+                                let mut __gom_source_values = ::std::vec::Vec::new();
+                                #(#key_bindings)*
+                                if !__gom_skip_relation {
+                                    if !::graphql_orm::graphql::orm::authorize_search_relation_target_rows::<
+                                        #search_target,
+                                        #backend_marker,
+                                    >(
+                                        typed_db,
+                                        ctx,
+                                        auth,
+                                        &[#(#target_columns_tokens),*],
+                                        &__gom_source_values,
+                                        &[#(#search_fields),*],
+                                    )
+                                    .await?
+                                    {
+                                        return ::core::result::Result::Ok(false);
+                                    }
+                                }
+                            }
+                        });
+                    }
                     search_relation_policy_tokens.push(quote! {
                         #relation_read_source
                         #relation_search_source
@@ -6548,7 +6617,9 @@ fn generate_entity_tokens(
                     "graphql_orm(searchable(...)) is only supported on String or Option<String> fields",
                 ));
             }
-            if !field_meta.graphql_readable() || field_meta.graphql_skip {
+            if !field_meta.graphql_readable()
+                || (externally_owned_object && has_graphql_object_skip(field))
+            {
                 return Err(syn::Error::new(
                     field.span(),
                     "unreadable fields cannot be full-text searchable",
@@ -6609,7 +6680,9 @@ fn generate_entity_tokens(
                     "graphql_orm(search_json(...)) requires a field marked #[graphql_orm(json)]",
                 ));
             }
-            if !field_meta.graphql_readable() || field_meta.graphql_skip {
+            if !field_meta.graphql_readable()
+                || (externally_owned_object && has_graphql_object_skip(field))
+            {
                 return Err(syn::Error::new(
                     field.span(),
                     "unreadable fields cannot use full-text search_json paths",
@@ -7165,6 +7238,38 @@ fn generate_entity_tokens(
             quote! { self.#search_pk_field.to_string() }
         };
         let search_key_json_fallback = search_key.clone();
+        let search_relation_hit_method = if !search_relation_hit_checks.is_empty() {
+            quote! {
+                fn authorize_search_relation_hit<'a, B: ::graphql_orm::graphql::orm::OrmBackend>(
+                    &'a self,
+                    db: &'a ::graphql_orm::db::Database<B>,
+                    ctx: ::core::option::Option<&'a ::graphql_orm::async_graphql::Context<'_>>,
+                    auth: ::core::option::Option<&'a ::graphql_orm::graphql::orm::DbAuthContext>,
+                ) -> ::graphql_orm::futures::future::BoxFuture<'a, ::graphql_orm::async_graphql::Result<bool>>
+                where
+                    Self: ::core::marker::Sized + ::core::marker::Send + ::core::marker::Sync,
+                {
+                    ::std::boxed::Box::pin(async move {
+                        let ::core::option::Option::Some(typed_db) =
+                            (db as &dyn ::core::any::Any)
+                                .downcast_ref::<::graphql_orm::db::Database<#backend_marker>>()
+                        else {
+                            return ::core::result::Result::Err(
+                                ::graphql_orm::graphql::errors::OrmPublicError::new(
+                                    ::graphql_orm::graphql::errors::OrmErrorCode::AuthorizationMisconfigured,
+                                )
+                                .with_internal("search_relation hit authorization backend mismatch")
+                                .into_graphql_error(),
+                            );
+                        };
+                        #(#search_relation_hit_checks)*
+                        ::core::result::Result::Ok(true)
+                    })
+                }
+            }
+        } else {
+            quote! {}
+        };
         quote! {
             impl ::graphql_orm::graphql::orm::SearchableEntity for #struct_name {
                 const SEARCH_KEY_IS_BINARY: bool = #search_pk_is_bytes;
@@ -7210,6 +7315,8 @@ fn generate_entity_tokens(
                     #(#search_relation_policy_tokens)*
                     ::core::option::Option::Some(sources)
                 }
+
+                #search_relation_hit_method
             }
         }
     } else {
@@ -11257,4 +11364,53 @@ mod scalar_object_tests {
             assert!(!output.contains("wrapper_object :: resolve_scalar"));
         }
     }
+
+    #[test]
+    fn search_language_validation_matches_runtime_rule() {
+        for valid in ["english", "simple", "custom_cfg_2"] {
+            let input = syn::parse_quote! {
+                #[graphql_entity(backend = "sqlite", table = "records")]
+                #[graphql_orm(search(index = true, language = #valid))]
+                struct Record {
+                    #[primary_key]
+                    id: String,
+                    #[graphql_orm(searchable(weight = "A"))]
+                    title: String,
+                }
+            };
+            assert!(
+                generate_graphql_entity(&input).is_ok(),
+                "expected valid search language `{valid}` to succeed"
+            );
+        }
+        let too_long = "a".repeat(64);
+        for invalid in ["", "English", "not a configuration", "1english", &too_long] {
+            let input = syn::parse_quote! {
+                #[graphql_entity(backend = "sqlite", table = "records")]
+                #[graphql_orm(search(index = true, language = #invalid))]
+                struct Record {
+                    #[primary_key]
+                    id: String,
+                    #[graphql_orm(searchable(weight = "A"))]
+                    title: String,
+                }
+            };
+            let error = generate_graphql_entity(&input).expect_err(&format!(
+                "expected invalid search language `{invalid}` to fail"
+            ));
+            assert!(
+                error.to_string().contains("search language"),
+                "unexpected error for `{invalid}`: {error}"
+            );
+        }
+    }
+}
+
+fn valid_search_language(language: &str) -> bool {
+    !language.is_empty()
+        && language.len() <= 63
+        && language.starts_with(|c: char| c.is_ascii_lowercase())
+        && language
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
 }

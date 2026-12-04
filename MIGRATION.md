@@ -12,7 +12,11 @@ supersedes: []
 
 ## 0.266.0: Live subscription rechecks and search field policies
 
-**No action** for most hosts. Upgrade ORM and macros together.
+**Action needed** for hosts that index `#[graphql(skip)]` fields on externally
+owned `SimpleObject` / `schema_only` entities, configure non-identifier static
+`search(language = ...)` values, or rely on row-independent `FieldPolicy`
+implementations serving large native full-text search result sets without
+per-hit scans. Upgrade ORM and macros together.
 
 - **Periodic authority rechecks on runtime live subscriptions:** open runtime
   live subscription streams now evaluate authority on the database's jittered
@@ -23,23 +27,40 @@ supersedes: []
   for generated `Changed` subscriptions now recheck field read policies for all
   fields referenced by a `where` filter, matching the initial admission and
   replay-resume checks.
-- **Parameterized PostgreSQL search language and literal escaping:** PostgreSQL
-  search document upserts and full-text queries now bind the configured search
+- **Parameterized PostgreSQL search language, compile-time validation, and DDL
+  escaping:** static `#[graphql_orm(search(language = "..."))]` values are now
+  validated at compile time against the same lowercase ASCII identifier rule
+  used by runtime schemas (`a-z`, `0-9`, `_`, max 63 characters). PostgreSQL
+  search document upserts and full-text queries bind the configured search
   language as a `regconfig` query parameter instead of interpolating it into
-  SQL. PostgreSQL RLS and change-journal string literals now delegate to
-  `DatabaseBackend::Postgres.render_string_literal` so backslashes are escaped
-  consistently.
-- **Exclude `#[graphql(skip)]` fields from search documents:** declaring
-  `#[graphql_orm(searchable(...))]` or `#[graphql_orm(search_json(...))]` on a
-  field with `#[graphql(skip)]` now produces a compile error. Remove the search
-  attribute or remove `#[graphql(skip)]` so only GraphQL-readable fields enter
-  search documents.
-- **Per-row field policies on search hits:** generated GraphQL searches now
-  evaluate installed `FieldPolicy` callbacks per candidate hit for local search
-  sources (including `searchable`, `search_json`, and local `search_relation`
-  policies) and omit hits whose search sources are denied for that row from both
-  edges and `totalCount`. Repository searches (`Entity::search_db`) also verify
-  local search source policy keys per row in `ensure_hit_fields`.
+  SQL. PostgreSQL RLS, change-journal, and migration DDL string literals
+  delegate to `DatabaseBackend::Postgres.render_string_literal` so backslashes
+  are escaped consistently, and `search_index_config_json` serializes string
+  fields with `serde_json`.
+- **Exclude hidden externally owned object fields from search documents:**
+  declaring `#[graphql_orm(searchable(...))]` or `#[graphql_orm(search_json(...))]`
+  on a field hidden by `#[graphql(skip)]` (or `#[graphql(skip = true)]`) on an
+  externally owned `SimpleObject` (`#[graphql(complex)]`) or `schema_only`
+  entity now produces a compile error. Plain ORM `GraphQLEntity` structs where
+  the ORM emits the GraphQL getter and `#[graphql(skip = false)]` fields remain
+  accepted. Remove the search attribute or expose the field in GraphQL so only
+  readable fields enter search documents.
+- **Per-row field policies on local and `search_relation` search hits:**
+  generated GraphQL searches evaluate installed `FieldPolicy` callbacks per
+  candidate hit for local search sources (`searchable`, `search_json`, and local
+  `search_relation` policies) and matching target rows of `search_relation`
+  sources, omitting denied hits from both edges and `totalCount`. Repository
+  searches (`Entity::search_db`) also check local search source policy keys and
+  matching `search_relation` target rows per hit. When a field-policy-only
+  search scan exceeds its scan budget, GraphQL search returns
+  `PAGE_LIMIT_EXCEEDED`; when no `AuthorizedScanConfig` is set, it honours
+  `PaginationConfig::max_scanned_rows` (including `None` for unbounded scans).
+- **Opt-in single-query native fast path for row-independent field policies:**
+  implement `FieldPolicy::is_read_field_row_independent` returning `true` for
+  fields whose read decisions depend only on request or authority context and
+  never inspect `record`. When every search source of an entity is declared
+  row-independent, generated GraphQL search uses the single-query native
+  connection path after the upfront source preflight check.
 
 ## 0.264.0: Standalone GraphQL creates
 

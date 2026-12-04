@@ -16,13 +16,19 @@ for historical context.
 
 ## Unreleased - ORM/macros 0.266.0
 
-- **No action.** Recheck authority on idle runtime live subscription streams on
-  the periodic recheck timer, recheck `where`-filter field policies on derived
-  `Changed` subscription authority ticks, bind PostgreSQL full-text search
-  language as a `regconfig` parameter and escape backslashes in PostgreSQL RLS
-  and journal string literals, exclude `#[graphql(skip)]` fields from
-  `searchable` and `search_json` declarations, and enforce per-row field
-  policies on full-text search hits.
+- **Action needed.** Recheck authority on idle runtime live subscription streams
+  on the periodic recheck timer, recheck `where`-filter field policies on
+  derived `Changed` subscription authority ticks, validate static
+  `search(language = ...)` identifiers at compile time, bind PostgreSQL
+  full-text search language as a `regconfig` parameter and escape backslashes in
+  PostgreSQL RLS, journal, and migration DDL string literals, exclude skipped
+  fields on externally owned `SimpleObject` / `schema_only` entities from
+  `searchable` and `search_json` declarations, enforce per-row field policies on
+  local and `search_relation` full-text search hits (returning
+  `PAGE_LIMIT_EXCEEDED` on field-policy scan budget exhaustion and honouring
+  `PaginationConfig::max_scanned_rows: None`), and add
+  `FieldPolicy::is_read_field_row_independent` to opt row-independent policies
+  back into the single-query native search fast path.
   [Migration](MIGRATION.md#02660-live-subscription-rechecks-and-search-field-policies)
 
 ## Unreleased - ORM/macros 0.264.0

@@ -10,8 +10,10 @@ supersedes: []
 
 # `graphql-orm-macros`
 
-Version 0.266.0 excludes `#[graphql(skip)]` fields from `searchable` and
-`search_json` declarations and aligns with
+Version 0.266.0 validates static `search(language = ...)` identifiers, excludes
+skipped fields on externally owned `SimpleObject` / `schema_only` entities from
+`searchable` and `search_json` declarations, generates per-hit `search_relation`
+target field checks, and aligns with
 [ORM 0.266.0](../../MIGRATION.md#02660-live-subscription-rechecks-and-search-field-policies).
 
 Version 0.264.0 delegates standalone generated single-row GraphQL creates

@@ -1,5 +1,5 @@
 error: unreadable fields cannot use full-text search_json paths
-  --> tests/ui/review386/graphql_skip_search_json.rs:23:5
+  --> tests/ui/review386/graphql_skip_search_json.rs:27:5
    |
-23 |     #[graphql(skip)]
+27 |     #[graphql(skip)]
    |     ^

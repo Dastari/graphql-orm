@@ -1,5 +1,5 @@
 error: unreadable fields cannot be full-text searchable
- --> tests/ui/review386/graphql_skip_search.rs:9:5
-  |
-9 |     #[graphql(skip)]
-  |     ^
+  --> tests/ui/review386/graphql_skip_search.rs:12:5
+   |
+12 |     #[graphql(skip)]
+   |     ^

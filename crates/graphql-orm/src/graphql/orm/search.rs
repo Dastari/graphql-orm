@@ -168,6 +168,38 @@ pub trait SearchableEntity: DatabaseSearchSchema {
             Ok(())
         }
     }
+
+    /// Evaluate per-hit field read policies on rows referenced by this entity's
+    /// `search_relation` declarations.
+    ///
+    /// Generated entities load matching target rows for each relation whose
+    /// copied target fields are not declared row-independent and evaluate their
+    /// field policies against each target record. The default fails closed when
+    /// the entity declares relation search sources.
+    #[doc(hidden)]
+    fn authorize_search_relation_hit<'a, B: OrmBackend>(
+        &'a self,
+        _db: &'a crate::db::Database<B>,
+        _ctx: Option<&'a async_graphql::Context<'_>>,
+        _auth: Option<&'a DbAuthContext>,
+    ) -> futures::future::BoxFuture<'a, async_graphql::Result<bool>>
+    where
+        Self: Sized + Send + Sync,
+    {
+        Box::pin(async move {
+            if Self::search_index().is_some_and(|index| !index.relations.is_empty()) {
+                Err(crate::graphql::errors::OrmPublicError::new(
+                    crate::graphql::errors::OrmErrorCode::AuthorizationMisconfigured,
+                )
+                .with_internal(
+                    "search_relation entity does not implement per-hit relation field authorization",
+                )
+                .into_graphql_error())
+            } else {
+                Ok(true)
+            }
+        })
+    }
 }
 
 /// Longest identifier PostgreSQL keeps. It truncates a longer one silently,
@@ -719,7 +751,10 @@ where
                 .await
                 .map_err(crate::graphql::errors::sqlx_error_from_public)?;
         }
-        let search_fields = super::read_authorization::local_search_source_field_policies::<T>()
+        let search_fields =
+            super::read_authorization::row_dependent_local_search_source_field_policies::<T, B>(
+                self.db,
+            )
             .map_err(crate::graphql::errors::sqlx_error_from_public)?;
         for (field_name, policy_key) in search_fields {
             let already_checked = T::repository_field_policies()
@@ -738,6 +773,20 @@ where
                 )
                 .await
                 .map_err(crate::graphql::errors::sqlx_error_from_public)?;
+        }
+        if super::read_authorization::has_row_dependent_search_relation_sources::<T, B>(self.db)
+            .map_err(crate::graphql::errors::sqlx_error_from_public)?
+        {
+            let allowed = hit
+                .entity
+                .authorize_search_relation_hit(self.db, None, self.auth.as_ref())
+                .await
+                .map_err(crate::graphql::errors::sqlx_error_from_graphql)?;
+            if !allowed {
+                return Err(crate::graphql::errors::sqlx_error_from_public(
+                    crate::graphql::errors::OrmPublicError::forbidden(),
+                ));
+            }
         }
         Ok(())
     }
@@ -1543,13 +1592,13 @@ where
             .ensure_filter_valid()
             .map_err(graphql_error_from_sqlx)?;
         super::authorize_search_sources::<T, B>(db, super::SearchAccess::Graphql(ctx)).await?;
-        let local_field_policies = if db.field_policy().is_some() {
-            super::read_authorization::local_search_source_field_policies::<T>()
-                .map_err(OrmPublicError::into_graphql_error)?
-        } else {
-            Vec::new()
-        };
-        let requires_field_checks = !local_field_policies.is_empty();
+        let local_field_policies =
+            super::read_authorization::row_dependent_local_search_source_field_policies::<T, B>(db)
+                .map_err(OrmPublicError::into_graphql_error)?;
+        let has_row_dependent_relations =
+            super::read_authorization::has_row_dependent_search_relation_sources::<T, B>(db)
+                .map_err(OrmPublicError::into_graphql_error)?;
+        let requires_field_checks = !local_field_policies.is_empty() || has_row_dependent_relations;
         let visibility = db
             .read_visibility::<T>(Some(ctx), EntityAccessSurface::GraphqlQuery)
             .await
@@ -1581,30 +1630,35 @@ where
         {
             return result.map_err(graphql_error_from_sqlx);
         }
-        let (batch_size, max_scanned_rows) = if let Some(config) = db.authorized_scan_config() {
-            if config.batch_size == 0 || config.max_scanned_rows == 0 {
+        let field_policy_only_scan =
+            !visibility.requires_residual_checks() && requires_field_checks;
+        let (batch_size, max_scanned_rows): (u32, Option<u64>) =
+            if let Some(config) = db.authorized_scan_config() {
+                if config.batch_size == 0 || config.max_scanned_rows == 0 {
+                    return Err(invalid());
+                }
+                (config.batch_size, Some(u64::from(config.max_scanned_rows)))
+            } else if field_policy_only_scan {
+                let pagination = db.pagination_config();
+                let max_scanned = pagination
+                    .max_scanned_rows
+                    .map(|value| u64::try_from(value.max(0)).unwrap_or(0));
+                let batch = pagination
+                    .max_limit
+                    .or(pagination.default_limit)
+                    .and_then(|value| u32::try_from(value).ok())
+                    .filter(|&value| value > 0)
+                    .unwrap_or(100);
+                (batch, max_scanned)
+            } else {
                 return Err(invalid());
+            };
+        let budget_exceeded = || {
+            if field_policy_only_scan {
+                OrmPublicError::new(OrmErrorCode::PageLimitExceeded).into_graphql_error()
+            } else {
+                invalid()
             }
-            (config.batch_size, config.max_scanned_rows)
-        } else if !visibility.requires_residual_checks() && requires_field_checks {
-            let pagination = db.pagination_config();
-            let max_scanned = pagination
-                .max_scanned_rows
-                .and_then(|value| u32::try_from(value).ok())
-                .filter(|&value| value > 0)
-                .unwrap_or(
-                    u32::try_from(PaginationConfig::DEFAULT_MAX_SCANNED_ROWS).unwrap_or(10_000),
-                );
-            let batch = pagination
-                .max_limit
-                .or(pagination.default_limit)
-                .and_then(|value| u32::try_from(value).ok())
-                .filter(|&value| value > 0)
-                .unwrap_or(100)
-                .min(max_scanned);
-            (batch, max_scanned)
-        } else {
-            return Err(invalid());
         };
         let resolved = db
             .client_pagination_config()
@@ -1612,20 +1666,38 @@ where
             .map_err(|error| error.into_graphql_error())?;
         let offset = resolved.offset.max(0) as usize;
         let limit = resolved.limit.ok_or_else(invalid)?.max(0) as usize;
-        let window = offset.saturating_add(limit).min(max_scanned_rows as usize);
+        let window = match max_scanned_rows {
+            Some(cap) => offset
+                .saturating_add(limit)
+                .min(usize::try_from(cap).unwrap_or(usize::MAX)),
+            None => offset.saturating_add(limit),
+        };
         self.pagination_config = PaginationConfig::unbounded().into();
         let mut native = None;
-        let mut scanned = 0_u32;
+        let mut scanned = 0_u64;
         let mut total = 0_i64;
         let mut retained: Vec<SearchHit<T>> = Vec::new();
         loop {
-            let size = batch_size.min(max_scanned_rows - scanned);
-            if size == 0 {
-                return Err(invalid());
-            }
+            let (size, look_ahead) = match max_scanned_rows {
+                Some(cap) => {
+                    let remaining = cap.saturating_sub(scanned);
+                    if remaining == 0 {
+                        if field_policy_only_scan {
+                            (1_u32, true)
+                        } else {
+                            return Err(invalid());
+                        }
+                    } else {
+                        let step = u64::from(batch_size).min(remaining);
+                        (u32::try_from(step).unwrap_or(batch_size), false)
+                    }
+                }
+                None => (batch_size, false),
+            };
+            let offset_i64 = i64::try_from(scanned).map_err(|_| budget_exceeded())?;
             let candidate_page = PageInput {
                 limit: Some(i64::from(size)),
-                offset: Some(i64::from(scanned)),
+                offset: Some(offset_i64),
             };
             self.query.page = Some(candidate_page.clone());
             let (hits, fetched) = if native != Some(false) {
@@ -1636,7 +1708,9 @@ where
                         let fetched = hits.len();
                         (hits, fetched)
                     }
-                    None if native == Some(true) => return Err(invalid()),
+                    None if native == Some(true) || db.authorized_scan_config().is_none() => {
+                        return Err(invalid());
+                    }
                     None => {
                         native = Some(false);
                         let rows = self
@@ -1665,7 +1739,13 @@ where
                 let fetched = rows.len();
                 (self.score_entities(rows), fetched)
             };
-            scanned += fetched as u32;
+            if look_ahead {
+                if fetched == 0 {
+                    break;
+                }
+                return Err(budget_exceeded());
+            }
+            scanned = scanned.saturating_add(u64::try_from(fetched).unwrap_or(u64::MAX));
             for hit in hits {
                 if visibility.requires_residual_checks()
                     && !db
@@ -1681,7 +1761,7 @@ where
                 {
                     continue;
                 }
-                if requires_field_checks
+                if !local_field_policies.is_empty()
                     && !super::read_authorization::authorize_hit_search_sources::<T, B>(
                         db,
                         ctx,
@@ -1689,6 +1769,14 @@ where
                         &hit.entity,
                     )
                     .await?
+                {
+                    continue;
+                }
+                if has_row_dependent_relations
+                    && !hit
+                        .entity
+                        .authorize_search_relation_hit(db, Some(ctx), auth)
+                        .await?
                 {
                     continue;
                 }
@@ -2158,19 +2246,19 @@ mod postgres_tests {
             },
         );
         let mut index = *IndexedRecord::search_index().unwrap();
-        let crafted = "english', '') || to_tsquery('english";
-        index.language = crafted;
+        let invalid_language = "not a configuration";
+        index.language = invalid_language;
         for count_only in [false, true] {
             let (sql, values) = query.render_postgres_search(&index, count_only, true);
             assert!(
-                !sql.contains(crafted),
+                !sql.contains(invalid_language),
                 "language must be bound as a parameter, not interpolated into SQL: {sql}"
             );
             assert!(sql.contains("regconfig"), "{sql}");
             assert!(
-                values
-                    .iter()
-                    .any(|value| matches!(value, SqlValue::String(text) if text == crafted)),
+                values.iter().any(
+                    |value| matches!(value, SqlValue::String(text) if text == invalid_language)
+                ),
                 "language must appear in bound parameter values: {values:?}"
             );
         }
@@ -2231,18 +2319,18 @@ mod postgres_tests {
         upsert_search_document_on(&mut ctx, &valid_index, &document).await?;
         ctx.commit_and_emit().await?;
 
-        let crafted_index = SearchIndexDef {
-            language: "english', 'injected') || to_tsvector('english",
+        let invalid_index = SearchIndexDef {
+            language: "not'a configuration",
             ..valid_index
         };
-        let crafted_doc = SearchDocument {
+        let invalid_doc = SearchDocument {
             entity_pk: "doc-2".into(),
             entity_pk_json: serde_json::json!("doc-2"),
             ..document
         };
         let tx = pool.begin().await?;
         let mut ctx = MutationContext::<PostgresBackend>::new(&db, tx);
-        let result = upsert_search_document_on(&mut ctx, &crafted_index, &crafted_doc).await;
+        let result = upsert_search_document_on(&mut ctx, &invalid_index, &invalid_doc).await;
         let _ = ctx.rollback().await;
         let error = result.expect_err("invalid search language must be rejected as a parameter");
         let message = error.to_string();
@@ -2255,7 +2343,7 @@ mod postgres_tests {
         let count: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table}"))
             .fetch_one(&pool)
             .await?;
-        assert_eq!(count, 1, "crafted language upsert must not insert a row");
+        assert_eq!(count, 1, "invalid language upsert must not insert a row");
         Ok(())
     }
 }

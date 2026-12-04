@@ -72,13 +72,18 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.261.0; `graphql-orm-macros` 0.261.0; `graphql-orm-operation-catalog` 0.19.0; `graphql-orm-storage` 0.21.0; `graphql-orm-backup` 0.34.0; `graphql-orm-ai-tool-profiles` 0.33.0; `graphql-orm-ai` 0.179.0; `graphql-orm-router-protocol` 0.4.0; `graphql-orm-router` 0.23.0.
 
-- **No action** — ORM/macros 0.266.0 rechecks authority on idle runtime live
+- **Action needed** — ORM/macros 0.266.0 rechecks authority on idle runtime live
   streams, rechecks `where`-filter field policies on derived `Changed`
-  subscription authority ticks, binds PostgreSQL search language as a
-  `regconfig` parameter and escapes backslashes in PostgreSQL RLS/journal string
-  literals, excludes `#[graphql(skip)]` fields from `searchable` and
-  `search_json` declarations, and enforces per-row field policies on full-text
-  search hits.
+  subscription authority ticks, validates static `search(language = ...)`
+  identifiers at compile time, binds PostgreSQL search language as a
+  `regconfig` parameter and escapes backslashes in PostgreSQL RLS, journal, and
+  migration DDL string literals, excludes skipped fields on externally owned
+  `SimpleObject` / `schema_only` entities from `searchable` and `search_json`
+  declarations, enforces per-row field policies on local and `search_relation`
+  full-text search hits (returning `PAGE_LIMIT_EXCEEDED` on field-policy scan
+  budget exhaustion and honouring `PaginationConfig::max_scanned_rows: None`),
+  and adds `FieldPolicy::is_read_field_row_independent` to opt row-independent
+  policies back into the single-query native search fast path.
   [ORM migration](../../MIGRATION.md#02660-live-subscription-rechecks-and-search-field-policies)
 - **Action needed** — Storage 0.23.0 hardens local multipart receipts, upload locks, `abort_multipart` key binding, and `sweep_temp_files` root opens; makes normal SMB `BlobStore` operations refuse reparse points and skip them in listings; percent-encodes S3 `copy_blob` `x-amz-copy-source` segments, configures default S3 timeouts, zeroizes the backend's retained secret key on drop, and refuses plaintext `http://` S3 endpoints without explicit `S3StorageBackend::with_allow_insecure_http(true)` opt-in. [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0220-to-0230-local-multipart-smb-reparse-point-and-s3-hardening)
 - **Action needed** — Backup 0.36.0 bounds table and change-log payload verification with `BackupCapacityLimits::buffered_bytes`, enforces per-chunk object-size limits when hashing deduplicated backup sources and ORM metadata backfills, bounds existing live-store reads in `BlobStoreRestoreObjectSink`, and reports only `BackupValue` variant type names in ORM object-index errors. [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0350-to-0360-bounded-verification-and-restore-reads)
