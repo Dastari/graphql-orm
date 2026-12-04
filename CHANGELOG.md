@@ -16,17 +16,24 @@ for historical context.
 
 ## Unreleased - Operation catalog 0.21.0
 
-- **No action** (refs #1067). Add a backward-compatible deduplicated compact
-  wire encoding (`encoding: "compact-v1"`) for `GraphqlSemanticCatalog` router
-  extensions. Catalogues whose inline JSON fits within 1 MiB continue to emit
-  the existing inline v3 JSON unchanged; larger catalogues automatically switch
-  to `compact-v1` (interning repeated filter input grammars, type references,
+- **Action needed** for hosts that decode `graphql-orm.semantic-catalog`
+  extensions from producers emitting `compact-v1` payloads (**No action** for
+  inline-only hosts within 1 MiB; refs #1067). Upgrade semantic catalogue
+  readers to `graphql-orm-operation-catalog` 0.21.0+ before enabling compact
+  emission. Add a deduplicated, memory-bounded compact wire encoding
+  (`encoding: "compact-v1"`) for `GraphqlSemanticCatalog` router extensions.
+  Catalogues whose inline JSON fits within 1 MiB continue to emit the existing
+  inline v3 JSON unchanged; larger catalogues automatically switch to
+  `compact-v1` (interning repeated filter input grammars, type references,
   arguments, and strings so 200+ entities fit comfortably below the default
-  1 MiB descriptor extension cap). `GraphqlSemanticCatalog::from_extension_payload`
-  decodes both inline and `compact-v1` payloads to the identical catalogue and
-  canonical fingerprint. Also adds `compact_extension_payload`,
+  1 MiB descriptor extension cap). Encoder and decoder share table, aggregate,
+  and expanded-memory preflight bounds; `from_extension_payload` decodes both
+  inline and `compact-v1` payloads to the identical catalogue and canonical
+  fingerprint without materializing a second full catalogue during
+  fingerprinting. Also adds `compact_extension_payload`,
   `compact_router_protocol_extension`, and
-  `router_protocol_extension_with_max_payload_bytes`.
+  `router_protocol_extension_with_max_payload_bytes` (with inline fallback when
+  compact bounds cannot be met within a raised carrier budget).
   [Migration](MIGRATION.md#operation-catalog-0210-compact-semantic-extension-encoding)
 
 ## Unreleased - ORM/macros 0.274.0

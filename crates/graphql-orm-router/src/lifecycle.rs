@@ -237,10 +237,62 @@ pub(crate) struct ActiveRouterGraph {
     pub(crate) execution_targets: Arc<ExecutionTargets>,
 }
 
+/// A [`SubgraphDescriptor`] validated against a bounded
+/// `max_extension_payload_bytes` policy.
+#[derive(Clone, Debug)]
+pub(crate) struct ValidatedSubgraphDescriptor {
+    descriptor: SubgraphDescriptor,
+    max_extension_payload_bytes: usize,
+}
+
+impl ValidatedSubgraphDescriptor {
+    pub(crate) fn from_json_compatible(
+        json: &str,
+        max_extension_payload_bytes: usize,
+    ) -> Result<Self, graphql_orm_router_protocol::ProtocolError> {
+        let descriptor = SubgraphDescriptor::from_json_compatible_with_max_extension_payload_bytes(
+            json,
+            max_extension_payload_bytes,
+        )?;
+        Ok(Self {
+            descriptor,
+            max_extension_payload_bytes,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn validate(
+        descriptor: SubgraphDescriptor,
+        max_extension_payload_bytes: usize,
+    ) -> Result<Self, graphql_orm_router_protocol::ProtocolError> {
+        descriptor
+            .validate_compatible_with_max_extension_payload_bytes(max_extension_payload_bytes)?;
+        Ok(Self {
+            descriptor,
+            max_extension_payload_bytes,
+        })
+    }
+
+    pub(crate) fn descriptor(&self) -> &SubgraphDescriptor {
+        &self.descriptor
+    }
+
+    pub(crate) fn revalidate_for_limit(
+        &self,
+        max_extension_payload_bytes: usize,
+    ) -> Result<(), graphql_orm_router_protocol::ProtocolError> {
+        let effective_limit = self
+            .max_extension_payload_bytes
+            .min(max_extension_payload_bytes);
+        self.descriptor
+            .validate_compatible_with_max_extension_payload_bytes(effective_limit)
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct FetchedSubgraph {
     pub(crate) candidate: CandidateSubgraph,
-    pub(crate) descriptor: Option<SubgraphDescriptor>,
+    pub(crate) descriptor: Option<ValidatedSubgraphDescriptor>,
     sdl_etag: Option<String>,
     descriptor_etag: Option<String>,
     fingerprint: String,
@@ -250,7 +302,7 @@ impl FetchedSubgraph {
     pub(crate) fn from_dynamic_parts(
         config: &StaticSubgraph,
         sdl: String,
-        descriptor: SubgraphDescriptor,
+        descriptor: ValidatedSubgraphDescriptor,
         sdl_etag: Option<String>,
         descriptor_etag: Option<String>,
     ) -> Result<Self, RouterError> {
@@ -260,7 +312,7 @@ impl FetchedSubgraph {
                 format!("SDL for subgraph `{}` is empty", config.name),
             ));
         }
-        let fingerprint = canonical_input_fingerprint(&sdl, Some(&descriptor))?;
+        let fingerprint = canonical_input_fingerprint(&sdl, Some(descriptor.descriptor()))?;
         Ok(Self {
             candidate: CandidateSubgraph::new(&config.name, &config.graphql_url, &sdl),
             descriptor: Some(descriptor),
@@ -419,6 +471,7 @@ impl GraphLifecycle {
             1,
             authorization_required,
             subscriptions_enabled,
+            fetch_limits.max_extension_payload_bytes,
             &graph_options,
             node_lookup.as_ref(),
             initial_targets,
@@ -595,6 +648,7 @@ impl GraphLifecycle {
             next_version,
             self.authorization_required,
             self.subscriptions_enabled,
+            self.fetch_limits.max_extension_payload_bytes,
             &self.graph_options,
             self.node_lookup.as_ref(),
             active_execution_targets(&state.sources, None),
@@ -696,6 +750,7 @@ impl GraphLifecycle {
             next_version,
             self.authorization_required,
             self.subscriptions_enabled,
+            self.fetch_limits.max_extension_payload_bytes,
             &self.graph_options,
             self.node_lookup.as_ref(),
             active_execution_targets(&state.sources, Some(name)),
@@ -778,6 +833,7 @@ impl GraphLifecycle {
             next_version,
             self.authorization_required,
             self.subscriptions_enabled,
+            self.fetch_limits.max_extension_payload_bytes,
             &self.graph_options,
             self.node_lookup.as_ref(),
             candidate_targets,
@@ -910,7 +966,7 @@ impl GraphLifecycle {
                     .fetched
                     .descriptor
                     .as_ref()
-                    .map(|descriptor| descriptor.subgraph.id.as_str().to_owned()),
+                    .map(|descriptor| descriptor.descriptor().subgraph.id.as_str().to_owned()),
                 source_kind: source.source_kind,
                 state: source.state,
                 active: source.active,
@@ -1141,21 +1197,20 @@ async fn fetch_pair(
                             ),
                         )
                     })?;
-                    let descriptor =
-                        SubgraphDescriptor::from_json_compatible_with_max_extension_payload_bytes(
-                            json,
-                            limits.max_extension_payload_bytes,
+                    let descriptor = ValidatedSubgraphDescriptor::from_json_compatible(
+                        json,
+                        limits.max_extension_payload_bytes,
+                    )
+                    .map_err(|error| {
+                        RouterError::new(
+                            RouterErrorKind::AuthorizationMetadata,
+                            format!(
+                                "router descriptor for subgraph `{}` is invalid: {error}",
+                                subgraph.name
+                            ),
                         )
-                        .map_err(|error| {
-                            RouterError::new(
-                                RouterErrorKind::AuthorizationMetadata,
-                                format!(
-                                    "router descriptor for subgraph `{}` is invalid: {error}",
-                                    subgraph.name
-                                ),
-                            )
-                        })?;
-                    if descriptor.subgraph.name.as_str() != subgraph.name {
+                    })?;
+                    if descriptor.descriptor().subgraph.name.as_str() != subgraph.name {
                         return Err(RouterError::new(
                             RouterErrorKind::AuthorizationMetadata,
                             format!(
@@ -1168,7 +1223,7 @@ async fn fetch_pair(
                     // first fetch for a static source, or the trusted binding
                     // for a dynamic one. A refresh never re-binds it.
                     if let Some(admitted) = previous.and_then(|input| input.descriptor.as_ref())
-                        && admitted.subgraph.id != descriptor.subgraph.id
+                        && admitted.descriptor().subgraph.id != descriptor.descriptor().subgraph.id
                     {
                         return Err(RouterError::new(
                             RouterErrorKind::AuthorizationMetadata,
@@ -1187,7 +1242,12 @@ async fn fetch_pair(
 
     let mut candidate = CandidateSubgraph::new(&subgraph.name, &subgraph.graphql_url, &sdl);
     candidate.revision = sdl_etag.clone();
-    let fingerprint = canonical_input_fingerprint(&sdl, descriptor.as_ref())?;
+    let fingerprint = canonical_input_fingerprint(
+        &sdl,
+        descriptor
+            .as_ref()
+            .map(ValidatedSubgraphDescriptor::descriptor),
+    )?;
     Ok(FetchedSubgraph {
         candidate,
         descriptor,
@@ -1299,10 +1359,11 @@ fn write_fingerprint_part(hasher: &mut Sha256, bytes: &[u8]) {
 #[allow(clippy::too_many_arguments)]
 fn build_snapshot<'a>(
     inputs: impl IntoIterator<Item = &'a CandidateSubgraph>,
-    descriptors: impl IntoIterator<Item = &'a SubgraphDescriptor>,
+    descriptors: impl IntoIterator<Item = &'a ValidatedSubgraphDescriptor>,
     version: u64,
     authorization_required: bool,
     subscriptions_enabled: bool,
+    max_extension_payload_bytes: usize,
     graph_options: &GraphOptions,
     node_lookup: Option<&NodeLookupConfig>,
     execution_targets: ExecutionTargets,
@@ -1324,7 +1385,7 @@ fn build_snapshot<'a>(
         validate_subscription_metadata(&graph, &descriptors)?;
     }
     let authorization = authorization_required
-        .then(|| AuthorizationCatalog::build(&graph, &descriptors))
+        .then(|| AuthorizationCatalog::build(&graph, &descriptors, max_extension_payload_bytes))
         .transpose()?
         .map(Arc::new);
     Ok(Arc::new(ActiveRouterGraph {
@@ -1336,7 +1397,7 @@ fn build_snapshot<'a>(
 
 fn validate_subscription_metadata(
     graph: &ActiveGraph,
-    descriptors: &[SubgraphDescriptor],
+    descriptors: &[ValidatedSubgraphDescriptor],
 ) -> Result<(), RouterError> {
     if graph
         .hive
@@ -1352,7 +1413,8 @@ fn validate_subscription_metadata(
         ));
     }
     let mut declared = false;
-    for descriptor in descriptors {
+    for validated in descriptors {
+        let descriptor = validated.descriptor();
         let owns_subscription = descriptor
             .operations
             .iter()
@@ -1500,7 +1562,14 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            refreshed.descriptor.as_ref().unwrap().subgraph.id.as_str(),
+            refreshed
+                .descriptor
+                .as_ref()
+                .unwrap()
+                .descriptor()
+                .subgraph
+                .id
+                .as_str(),
             "products-service"
         );
 
@@ -1524,7 +1593,14 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            restarted.descriptor.as_ref().unwrap().subgraph.id.as_str(),
+            restarted
+                .descriptor
+                .as_ref()
+                .unwrap()
+                .descriptor()
+                .subgraph
+                .id
+                .as_str(),
             "other-service"
         );
     }
@@ -1939,15 +2015,19 @@ mod tests {
 
         let make_dynamic = |graphql_url: &str, sdl: &str| {
             let config = StaticSubgraph::new("reviews", graphql_url, "http://127.0.0.1:41000/sdl");
-            let descriptor = graphql_orm_router_protocol::SubgraphDescriptorBuilder::new(
-                "reviews-service",
-                "reviews",
-                graphql_url,
-                "http://127.0.0.1:41000/sdl",
-                Fingerprint::sha256(sdl),
+            let descriptor = ValidatedSubgraphDescriptor::validate(
+                graphql_orm_router_protocol::SubgraphDescriptorBuilder::new(
+                    "reviews-service",
+                    "reviews",
+                    graphql_url,
+                    "http://127.0.0.1:41000/sdl",
+                    Fingerprint::sha256(sdl),
+                )
+                .unwrap()
+                .build()
+                .unwrap(),
+                graphql_orm_router_protocol::DEFAULT_MAX_EXTENSION_PAYLOAD_BYTES,
             )
-            .unwrap()
-            .build()
             .unwrap();
             let fetched = FetchedSubgraph::from_dynamic_parts(
                 &config,
@@ -2135,7 +2215,13 @@ mod tests {
             .await
             .expect("router must decode depth 124 extension payload over the wire");
         assert_eq!(
-            fetched.descriptor.as_ref().unwrap().extensions.len(),
+            fetched
+                .descriptor
+                .as_ref()
+                .unwrap()
+                .descriptor()
+                .extensions
+                .len(),
             1,
             "decoded descriptor must retain the depth 124 extension"
         );
@@ -2190,7 +2276,222 @@ mod tests {
         let fetched = fetch_initial(&client, &config, raised)
             .await
             .expect("raised bounded limits must admit the extension");
-        assert_eq!(fetched.descriptor.as_ref().unwrap().extensions.len(), 1);
+        assert_eq!(
+            fetched
+                .descriptor
+                .as_ref()
+                .unwrap()
+                .descriptor()
+                .extensions
+                .len(),
+            1
+        );
+    }
+
+    #[ntex::test]
+    async fn authenticated_graph_publication_uses_configured_extension_payload_limit() {
+        const RAISED_EXTENSION_CAP: usize = 2 * 1024 * 1024;
+        const RAISED_DESCRIPTOR_CAP: usize = 4 * 1024 * 1024;
+
+        let products_sdl_v1 = r#"
+            extend schema @link(url: "https://specs.apollo.dev/federation/v2.7", import: ["@key"])
+            type Query { productOk: Boolean! }
+        "#;
+        let products_sdl_v2 = r#"
+            extend schema @link(url: "https://specs.apollo.dev/federation/v2.7", import: ["@key"])
+            type Query { productOk: Boolean!, productCount: Int! }
+        "#;
+        let reviews_sdl = r#"
+            extend schema @link(url: "https://specs.apollo.dev/federation/v2.7", import: ["@key"])
+            type Query { reviewOk: Boolean! }
+        "#;
+
+        let build_descriptor = |service: &str,
+                                name: &str,
+                                graphql_url: &str,
+                                sdl_url: &str,
+                                sdl: &str,
+                                fields: &[&str],
+                                fill_byte: &str| {
+            let extension =
+                graphql_orm_router_protocol::DescriptorExtension::new_with_max_payload_bytes(
+                    "large-extension",
+                    1,
+                    serde_json::json!({ "data": fill_byte.repeat(1_200_000) }),
+                    RAISED_EXTENSION_CAP,
+                )
+                .expect("payload within raised 2 MiB limit validates");
+            let mut builder = graphql_orm_router_protocol::SubgraphDescriptorBuilder::new(
+                service,
+                name,
+                graphql_url,
+                sdl_url,
+                Fingerprint::sha256(sdl),
+            )
+            .unwrap()
+            .capabilities(CapabilitySet {
+                authorization_metadata: true,
+                schema_fingerprints: true,
+                ..CapabilitySet::default()
+            })
+            .require_semantic("authorizationMetadata")
+            .max_extension_payload_bytes(RAISED_EXTENSION_CAP)
+            .extension(extension);
+            for field in fields {
+                builder = builder.operation(OperationDescriptor {
+                    root_type: RootOperationType::Query,
+                    field_name: (*field).to_owned(),
+                    arguments: Vec::new(),
+                    authorization: AuthorizationRequirement::Authenticated,
+                });
+            }
+            builder.build().unwrap()
+        };
+
+        let products_sdl = MutableEndpoint::new(products_sdl_v1, "p-sdl-1");
+        let products_desc_v1 = build_descriptor(
+            "products-service",
+            "products",
+            "http://127.0.0.1:42001/graphql",
+            &products_sdl.url(),
+            products_sdl_v1,
+            &["productOk"],
+            "a",
+        );
+        let products_protocol =
+            MutableEndpoint::new(&serde_json::to_string(&products_desc_v1).unwrap(), "p-d-1");
+        let products_config = StaticSubgraph::new(
+            "products",
+            "http://127.0.0.1:42001/graphql",
+            products_sdl.url(),
+        )
+        .with_protocol_url(products_protocol.url());
+
+        // 1. Authenticated RouterConfig::prepare() with raised limits must
+        //    publish the initial candidate graph with a >1 MiB extension.
+        #[derive(Debug)]
+        struct TestAuth;
+        impl crate::AuthenticationProvider for TestAuth {
+            fn authenticate_bearer(
+                &self,
+                _token: &str,
+            ) -> Result<crate::AuthenticatedPrincipal, crate::AuthenticationError> {
+                crate::AuthenticatedPrincipal::new("caller", ["read"], None)
+            }
+        }
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0))
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let prepared = crate::RouterConfig::new(listener)
+            .with_authentication_provider(Arc::new(TestAuth))
+            .with_max_descriptor_bytes(RAISED_DESCRIPTOR_CAP)
+            .with_max_extension_payload_bytes(RAISED_EXTENSION_CAP)
+            .with_subgraph(products_config.clone())
+            .prepare()
+            .await
+            .expect("authenticated RouterConfig::prepare must admit >1 MiB extension under raised limit");
+        drop(prepared);
+
+        // 2. Authenticated GraphLifecycle: initial publication, polling
+        //    refresh, dynamic registration, and replacement snapshot removal
+        //    must all preserve the raised max_extension_payload_bytes limit.
+        let raised = FetchLimits {
+            max_sdl_bytes: 1024 * 1024,
+            max_descriptor_bytes: RAISED_DESCRIPTOR_CAP,
+            max_extension_payload_bytes: RAISED_EXTENSION_CAP,
+        };
+        let client = Client::builder().no_proxy().build().unwrap();
+        let initial = fetch_initial(&client, &products_config, raised)
+            .await
+            .expect("static fetch succeeds under raised limit");
+        let lifecycle = GraphLifecycle::new(
+            std::slice::from_ref(&products_config),
+            vec![initial],
+            client.clone(),
+            raised,
+            1,
+            Duration::from_millis(10),
+            Duration::from_secs(60),
+            true,
+            false,
+            GraphOptions::default(),
+            None,
+        )
+        .expect("authenticated static graph publication succeeds above 1 MiB");
+        assert_eq!(lifecycle.load().graph.version, 1);
+        assert!(lifecycle.load().authorization.is_some());
+
+        // Polling refresh with a new >1 MiB extension payload.
+        let products_desc_v2 = build_descriptor(
+            "products-service",
+            "products",
+            "http://127.0.0.1:42001/graphql",
+            &products_sdl.url(),
+            products_sdl_v2,
+            &["productOk", "productCount"],
+            "b",
+        );
+        products_sdl.set(products_sdl_v2, "p-sdl-2", 200);
+        products_protocol.set(
+            &serde_json::to_string(&products_desc_v2).unwrap(),
+            "p-d-2",
+            200,
+        );
+        assert_eq!(
+            lifecycle
+                .refresh()
+                .await
+                .expect("authenticated refresh succeeds"),
+            SchemaRefreshOutcome::Activated
+        );
+        assert_eq!(lifecycle.load().graph.version, 2);
+
+        // Dynamic registration with its own >1 MiB extension payload.
+        let reviews_desc = build_descriptor(
+            "reviews-service",
+            "reviews",
+            "http://127.0.0.1:42002/graphql",
+            "http://127.0.0.1:42002/sdl",
+            reviews_sdl,
+            &["reviewOk"],
+            "c",
+        );
+        let reviews_json = serde_json::to_string(&reviews_desc).unwrap();
+        let validated_reviews =
+            ValidatedSubgraphDescriptor::from_json_compatible(&reviews_json, RAISED_EXTENSION_CAP)
+                .expect("dynamic descriptor validates under raised limit");
+        let reviews_config = StaticSubgraph::new(
+            "reviews",
+            "http://127.0.0.1:42002/graphql",
+            "http://127.0.0.1:42002/sdl",
+        );
+        let reviews_fetched = FetchedSubgraph::from_dynamic_parts(
+            &reviews_config,
+            reviews_sdl.to_owned(),
+            validated_reviews,
+            None,
+            None,
+        )
+        .unwrap();
+        let policy = NetworkPolicy::new()
+            .allow_host("127.0.0.1")
+            .allow_port(42002)
+            .allow_network("127.0.0.0/8".parse().unwrap())
+            .allow_loopback(true);
+        let registered = lifecycle
+            .register_dynamic(reviews_config, reviews_fetched, client, policy)
+            .await
+            .expect("authenticated dynamic publication succeeds above 1 MiB");
+        assert_eq!(registered.version(), 3);
+
+        // Replacement snapshot when removing the dynamic subgraph while the
+        // remaining static subgraph still carries a >1 MiB extension payload.
+        let replaced = lifecycle
+            .remove_dynamic_subgraph("reviews")
+            .await
+            .expect("authenticated replacement snapshot succeeds above 1 MiB");
+        assert_eq!(replaced.version(), 4);
     }
 
     fn test_fetch_limits() -> FetchLimits {

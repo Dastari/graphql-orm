@@ -85,10 +85,15 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   configurable extension payload validation helpers while preserving the 1 MiB
   default and protocol wire major 1.
   [Router protocol migration](../../crates/graphql-orm-router-protocol/MIGRATION.md#050-to-060-bounded-configurable-extension-payload-limits)
-- **No action** — Operation catalog 0.21.0 (with ORM/macros 0.274.0 scale
-  coverage) adds a backward-compatible deduplicated `compact-v1` semantic
-  extension encoding so 200+ entity schemas fit comfortably under the default
-  1 MiB extension cap while keeping legacy inline v3 JSON below 1 MiB.
+- **Action needed** for hosts that decode `graphql-orm.semantic-catalog`
+  extensions from producers emitting `compact-v1` payloads — upgrade semantic
+  catalogue readers to `graphql-orm-operation-catalog` 0.21.0+ before enabling
+  compact emission (older semantic readers reject the compact layout under
+  extension version 3). **No action** for inline-only hosts whose catalogues
+  stay within 1 MiB. Operation catalog 0.21.0 (with ORM/macros 0.274.0 scale
+  coverage) adds a deduplicated, memory-bounded `compact-v1` semantic extension
+  encoding so 200+ entity schemas fit comfortably under the default 1 MiB
+  extension cap while keeping legacy inline v3 JSON below 1 MiB.
   [Migration](../../MIGRATION.md#operation-catalog-0210-compact-semantic-extension-encoding)
 - **Action needed** for keys that depend on Windows filename aliases. Storage 0.24.0 refuses them and skips nonportable entries during local listing and multipart cleanup. [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0230-to-0240-portable-windows-local-keys)
 - **No action** for existing manifests. Backup 0.37.0 adds opt-in read ceilings for authenticated format-3 manifests. Hosts can designate their current key for library-written manifests with measured sizes. [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0360-to-0370-authenticated-object-read-ceilings-and-index-limits)

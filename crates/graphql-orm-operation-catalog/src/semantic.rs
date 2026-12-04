@@ -1508,31 +1508,65 @@ impl GraphqlSemanticCatalog {
     /// bounded extension payload byte cap up to
     /// [`graphql_orm_router_protocol::MAX_CONFIGURABLE_EXTENSION_PAYLOAD_BYTES`].
     ///
+    /// Small catalogues whose inline JSON fits within the smaller of 1 MiB and
+    /// `max_payload_bytes` retain the legacy inline v3 wire layout. Larger
+    /// catalogues attempt `compact-v1`; if compact format bounds cannot be met
+    /// (for example, more unique interned type references than the compact
+    /// table ceiling), this falls back to the inline v3 wire layout when it
+    /// fits within `max_payload_bytes`, and otherwise returns the compact
+    /// encoding limit error.
+    ///
     /// # Errors
     ///
-    /// Returns an error when semantic or protocol validation fails.
+    /// Returns an error when semantic, compact-limit, or protocol validation
+    /// fails.
     #[cfg(feature = "router-protocol")]
     pub fn router_protocol_extension_with_max_payload_bytes(
         &self,
         max_payload_bytes: usize,
     ) -> Result<graphql_orm_router_protocol::DescriptorExtension, GraphqlSemanticError> {
+        if max_payload_bytes == 0
+            || max_payload_bytes
+                > graphql_orm_router_protocol::MAX_CONFIGURABLE_EXTENSION_PAYLOAD_BYTES
+        {
+            return Err(GraphqlSemanticError::new(
+                "semantic catalogue extension is invalid",
+            ));
+        }
+        self.validate()?;
+        let inline_threshold =
+            compact::INLINE_EXTENSION_PAYLOAD_THRESHOLD_BYTES.min(max_payload_bytes);
+        let payload = if compact::inline_fits_threshold(self, inline_threshold)? {
+            serde_json::to_value(self)
+                .map_err(|_| GraphqlSemanticError::new("semantic catalogue encoding failed"))?
+        } else {
+            match compact::encode(self) {
+                Ok(compact_payload) => compact_payload,
+                Err(compact_error) => {
+                    if max_payload_bytes > inline_threshold
+                        && compact::inline_fits_threshold(self, max_payload_bytes)?
+                    {
+                        serde_json::to_value(self).map_err(|_| {
+                            GraphqlSemanticError::new("semantic catalogue encoding failed")
+                        })?
+                    } else {
+                        return Err(compact_error);
+                    }
+                }
+            }
+        };
         graphql_orm_router_protocol::DescriptorExtension::new_with_max_payload_bytes(
             GRAPHQL_SEMANTIC_CATALOG_EXTENSION_NAME,
             GRAPHQL_SEMANTIC_CATALOG_VERSION,
-            self.extension_payload()?,
+            payload,
             max_payload_bytes,
         )
         .map_err(|_| GraphqlSemanticError::new("semantic catalogue extension is invalid"))
     }
 
     fn compute_fingerprint(&self) -> String {
-        #[derive(Serialize)]
-        struct FingerprintInput<'a> {
-            algorithm: &'static str,
-            version: u16,
-            entities: &'a [GraphqlEntitySemanticMetadata],
-            operations: Vec<OperationFingerprintInput<'a>>,
-        }
+        use std::io::Write as _;
+
         #[derive(Serialize)]
         struct OperationFingerprintInput<'a> {
             kind: GraphqlOperationKind,
@@ -1549,32 +1583,60 @@ impl GraphqlSemanticCatalog {
             ai_mutation_execution: Option<AiMutationExecutionPolicy>,
             subscription_observation: &'a Option<GraphqlSubscriptionObservationDescriptor>,
         }
-        let input = FingerprintInput {
-            algorithm: GRAPHQL_SEMANTIC_FINGERPRINT_ALGORITHM,
-            version: self.version,
-            entities: &self.entities,
-            operations: self
-                .operations
-                .iter()
-                .map(|operation| OperationFingerprintInput {
-                    kind: operation.kind,
-                    field_name: &operation.field_name,
-                    source: operation.source,
-                    generated_category: operation.generated_category,
-                    generated_entity_name: &operation.generated_entity_name,
-                    description: &operation.description,
-                    arguments: &operation.arguments,
-                    result_type: &operation.result_type,
-                    result_disclosure: &operation.result_disclosure,
-                    is_exposed: operation.is_exposed,
-                    has_authorization_policy: operation.has_authorization_policy,
-                    ai_mutation_execution: operation.ai_mutation_execution,
-                    subscription_observation: &operation.subscription_observation,
-                })
-                .collect(),
-        };
-        let value = serde_json::to_value(input).expect("semantic fingerprint input serializes");
-        hex_sha256(&canonical_json_bytes(&value))
+
+        // Stream canonical JSON directly into SHA-256 one entity and one
+        // operation at a time so fingerprinting never materializes a second
+        // full catalogue JSON tree or byte buffer. Top-level keys are in
+        // UTF-8 canonical order: algorithm, entities, operations, version.
+        let mut writer = crate::canonical::Sha256Writer::new();
+        writer
+            .write_all(br#"{"algorithm":"#)
+            .expect("hasher write succeeds");
+        serde_json::to_writer(&mut writer, GRAPHQL_SEMANTIC_FINGERPRINT_ALGORITHM)
+            .expect("algorithm serializes");
+        writer
+            .write_all(br#","entities":["#)
+            .expect("hasher write succeeds");
+        for (index, entity) in self.entities.iter().enumerate() {
+            if index > 0 {
+                writer.write_all(b",").expect("hasher write succeeds");
+            }
+            let value = serde_json::to_value(entity).expect("semantic entity serializes");
+            crate::canonical::write_canonical_json(&value, &mut writer)
+                .expect("canonical semantic entity writes");
+        }
+        writer
+            .write_all(br#"],"operations":["#)
+            .expect("hasher write succeeds");
+        for (index, operation) in self.operations.iter().enumerate() {
+            if index > 0 {
+                writer.write_all(b",").expect("hasher write succeeds");
+            }
+            let input = OperationFingerprintInput {
+                kind: operation.kind,
+                field_name: &operation.field_name,
+                source: operation.source,
+                generated_category: operation.generated_category,
+                generated_entity_name: &operation.generated_entity_name,
+                description: &operation.description,
+                arguments: &operation.arguments,
+                result_type: &operation.result_type,
+                result_disclosure: &operation.result_disclosure,
+                is_exposed: operation.is_exposed,
+                has_authorization_policy: operation.has_authorization_policy,
+                ai_mutation_execution: operation.ai_mutation_execution,
+                subscription_observation: &operation.subscription_observation,
+            };
+            let value = serde_json::to_value(input).expect("semantic operation serializes");
+            crate::canonical::write_canonical_json(&value, &mut writer)
+                .expect("canonical semantic operation writes");
+        }
+        writer
+            .write_all(br#"],"version":"#)
+            .expect("hasher write succeeds");
+        serde_json::to_writer(&mut writer, &self.version).expect("version serializes");
+        writer.write_all(b"}").expect("hasher write succeeds");
+        writer.finish_hex()
     }
 }
 
@@ -1825,7 +1887,7 @@ impl GraphqlSemanticOperationDescriptor {
             .as_object_mut()
             .expect("semantic operation is object")
             .remove("fingerprint");
-        hex_sha256(&canonical_json_bytes(&value))
+        crate::canonical::canonical_json_hash(&value)
     }
 }
 
@@ -2963,5 +3025,221 @@ mod filter_contract_tests {
         let mut tampered_string = payload;
         tampered_string["strings"][0] = serde_json::json!("Tampered");
         assert!(GraphqlSemanticCatalog::from_extension_payload(tampered_string).is_err());
+    }
+
+    #[test]
+    fn compact_decoder_refuses_expansion_bomb_below_wire_cap_before_allocating() {
+        // Build a compact-v1 payload well below the 1 MiB wire cap (~150 KiB)
+        // whose repeated argument references (`[0,0,...]`, 2 wire bytes each)
+        // to a 1024-byte description string and a filter grammar would expand
+        // past 50 MiB (above MAXIMUM_COMPACT_EXPANDED_BYTES).
+        let long_desc = "d".repeat(MAXIMUM_DESCRIPTION_BYTES);
+        let filter = eq_input();
+        let arg_refs = vec![0_usize; MAXIMUM_ARGUMENTS];
+        let operations = (0..200_usize)
+            .map(|_| {
+                serde_json::json!({
+                    "k": "query",
+                    "n": 0,
+                    "d": 1,
+                    "a": arg_refs,
+                    "rt": 0
+                })
+            })
+            .collect::<Vec<_>>();
+        // Also populate unused arguments referencing the 1024-byte string to
+        // ensure argument index tuples stay unexpanded until referenced.
+        let payload = serde_json::json!({
+            "version": GRAPHQL_SEMANTIC_CATALOG_VERSION,
+            "encoding": compact::COMPACT_ENCODING_V1,
+            "strings": ["fieldA", long_desc],
+            "type_refs": [filter_scalar("String", false)],
+            "filter_inputs": [filter],
+            "arguments": [
+                {"n": 0, "d": 1, "t": 0},
+                {"n": 0, "d": 1, "t": 0}
+            ],
+            "entities": [
+                {
+                    "n": 0,
+                    "d": 1,
+                    "f": [{"n": 0, "d": 1, "t": 0, "fi": 0}]
+                }
+            ],
+            "operations": operations,
+            "fingerprint": "0".repeat(64)
+        });
+        let wire_bytes = serde_json::to_vec(&payload).unwrap().len();
+        assert!(
+            wire_bytes < compact::INLINE_EXTENSION_PAYLOAD_THRESHOLD_BYTES / 2,
+            "test bomb must stay well under the 1 MiB wire cap (was {wire_bytes} bytes)"
+        );
+
+        let error = GraphqlSemanticCatalog::from_extension_payload(payload)
+            .expect_err("compact expansion bomb must be refused during preflight");
+        assert_eq!(
+            error.message(),
+            "semantic catalogue exceeds expanded memory budget"
+        );
+    }
+
+    #[test]
+    fn compact_decoder_preflight_refuses_oversized_compact_tables() {
+        let oversized_type_refs = (0..=compact::MAXIMUM_COMPACT_TYPE_REFS)
+            .map(|i| filter_scalar(&format!("T{i}"), false))
+            .collect::<Vec<_>>();
+        let payload = serde_json::json!({
+            "version": GRAPHQL_SEMANTIC_CATALOG_VERSION,
+            "encoding": compact::COMPACT_ENCODING_V1,
+            "strings": ["Entity"],
+            "type_refs": oversized_type_refs,
+            "entities": [],
+            "operations": [],
+            "fingerprint": "0".repeat(64)
+        });
+        let error = GraphqlSemanticCatalog::from_extension_payload(payload)
+            .expect_err("compact table over ceiling must be rejected");
+        assert_eq!(error.message(), "semantic catalogue is too large");
+    }
+
+    fn catalog_with_unique_type_refs(unique_type_refs: usize) -> GraphqlSemanticCatalog {
+        let fields_per_entity = 1024_usize;
+        let entity_count = unique_type_refs.div_ceil(fields_per_entity);
+        let mut entities = Vec::with_capacity(entity_count);
+        let mut remaining = unique_type_refs;
+        let mut type_index = 0_usize;
+        for entity_idx in 0..entity_count {
+            let count = remaining.min(fields_per_entity);
+            remaining -= count;
+            let fields = (0..count)
+                .map(|field_idx| {
+                    let current = type_index;
+                    type_index += 1;
+                    GraphqlSemanticFieldMetadata {
+                        field_name: format!("f{field_idx}"),
+                        description: "F.".into(),
+                        type_ref: GraphqlSemanticTypeRef::named(
+                            format!("Ty{current}"),
+                            GraphqlSemanticTypeKind::Scalar,
+                            false,
+                        ),
+                        selectable: true,
+                        filter_operators: Vec::new(),
+                        filter_input: None,
+                        sortable: false,
+                        groupable: false,
+                        aggregate_operators: Vec::new(),
+                        aggregate_value_kind: None,
+                        relationship: None,
+                        classification: GraphqlSemanticClassification::Internal,
+                        export: GraphqlSemanticExport::Exportable,
+                        has_field_policy: false,
+                    }
+                })
+                .collect::<Vec<_>>();
+            entities.push(GraphqlEntitySemanticMetadata {
+                entity_name: format!("E{entity_idx:03}"),
+                description: "E.".into(),
+                default_classification: GraphqlSemanticClassification::Internal,
+                fields: fields.into_boxed_slice(),
+                generated_input_members: Vec::new(),
+                label_fields: Vec::new(),
+                record_version: None,
+            });
+        }
+        GraphqlSemanticCatalog::compose_descriptors(entities, []).unwrap()
+    }
+
+    #[test]
+    fn compact_encoder_and_decoder_share_type_ref_boundary_in_both_directions() {
+        // Exact boundary: MAXIMUM_COMPACT_TYPE_REFS encodes and decodes cleanly.
+        let at_limit = catalog_with_unique_type_refs(compact::MAXIMUM_COMPACT_TYPE_REFS);
+        let compact_payload = at_limit
+            .compact_extension_payload()
+            .expect("catalogue at exact compact type_ref limit must encode");
+        assert_eq!(compact_payload["encoding"], compact::COMPACT_ENCODING_V1);
+        assert_eq!(
+            compact_payload["type_refs"].as_array().unwrap().len(),
+            compact::MAXIMUM_COMPACT_TYPE_REFS
+        );
+        let decoded = GraphqlSemanticCatalog::from_extension_payload(compact_payload)
+            .expect("encoded compact payload at exact limit must decode");
+        assert_eq!(decoded.fingerprint, at_limit.fingerprint);
+        assert_eq!(decoded, at_limit);
+
+        // One past boundary: encoder refuses compact emission rather than
+        // emitting a payload its own decoder would reject.
+        let over_limit = catalog_with_unique_type_refs(compact::MAXIMUM_COMPACT_TYPE_REFS + 1);
+        let encode_err = over_limit
+            .compact_extension_payload()
+            .expect_err("catalogue past compact type_ref limit must not emit compact-v1");
+        assert_eq!(
+            encode_err.message(),
+            "semantic catalogue exceeds compact encoding limits"
+        );
+        let default_err = over_limit
+            .extension_payload()
+            .expect_err("inline exceeds 1 MiB and compact bounds cannot be met");
+        assert_eq!(
+            default_err.message(),
+            "semantic catalogue exceeds compact encoding limits"
+        );
+    }
+
+    #[cfg(feature = "router-protocol")]
+    #[test]
+    fn raised_carrier_limit_falls_back_to_inline_when_compact_bounds_exceeded() {
+        let over_limit = catalog_with_unique_type_refs(compact::MAXIMUM_COMPACT_TYPE_REFS + 1);
+        let inline_bytes = serde_json::to_vec(&over_limit).unwrap().len();
+        assert!(
+            inline_bytes > compact::INLINE_EXTENSION_PAYLOAD_THRESHOLD_BYTES,
+            "inline payload ({inline_bytes} bytes) should exceed 1 MiB"
+        );
+        assert!(
+            inline_bytes < graphql_orm_router_protocol::MAX_CONFIGURABLE_EXTENSION_PAYLOAD_BYTES,
+            "inline payload ({inline_bytes} bytes) should fit under 16 MiB raised cap"
+        );
+
+        // At default 1 MiB cap, neither inline nor compact is eligible.
+        let default_err = over_limit
+            .router_protocol_extension_with_max_payload_bytes(
+                graphql_orm_router_protocol::DEFAULT_MAX_EXTENSION_PAYLOAD_BYTES,
+            )
+            .expect_err("1 MiB cap must reject when compact bounds cannot be met");
+        assert_eq!(
+            default_err.message(),
+            "semantic catalogue exceeds compact encoding limits"
+        );
+
+        // At raised 16 MiB cap, encoder falls back to inline JSON so the
+        // resulting extension is always decodable by from_extension_payload.
+        let extension = over_limit
+            .router_protocol_extension_with_max_payload_bytes(
+                graphql_orm_router_protocol::MAX_CONFIGURABLE_EXTENSION_PAYLOAD_BYTES,
+            )
+            .expect("raised carrier budget must allow inline fallback");
+        assert!(
+            extension.payload.get("encoding").is_none(),
+            "fallback payload should use legacy inline layout"
+        );
+        let decoded = GraphqlSemanticCatalog::from_extension_payload(extension.payload)
+            .expect("inline fallback extension must decode cleanly");
+        assert_eq!(decoded.fingerprint, over_limit.fingerprint);
+        assert_eq!(decoded, over_limit);
+    }
+
+    #[test]
+    fn streaming_catalogue_fingerprint_matches_materialized_canonical_json() {
+        let catalog = catalog_with_unique_type_refs(32);
+        let reference = serde_json::json!({
+            "algorithm": GRAPHQL_SEMANTIC_FINGERPRINT_ALGORITHM,
+            "version": catalog.version,
+            "entities": catalog.entities,
+            "operations": catalog.operations,
+        });
+        assert_eq!(
+            catalog.fingerprint,
+            hex_sha256(&canonical_json_bytes(&reference))
+        );
     }
 }

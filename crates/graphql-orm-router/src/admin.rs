@@ -9,7 +9,7 @@ use crate::{
     AdminConfig, AuthenticatedPrincipal, AuthenticationErrorKind, AuthenticationProvider,
     RouterError, RouterErrorKind, ScopeMatcher, StaticSubgraph, TrustedSubgraph,
     http_body::{FetchError, USER_AGENT, fetch_bounded},
-    lifecycle::{FetchLimits, FetchedSubgraph, GraphLifecycle},
+    lifecycle::{FetchLimits, FetchedSubgraph, GraphLifecycle, ValidatedSubgraphDescriptor},
     network::{NetworkPolicy, ResolvedUrl},
     server::strict_bearer_token,
 };
@@ -178,18 +178,18 @@ impl AdminRuntime {
                     "router descriptor is not UTF-8",
                 )
             })?;
-            let descriptor =
-                SubgraphDescriptor::from_json_compatible_with_max_extension_payload_bytes(
-                    descriptor_json,
-                    self.fetch_limits.max_extension_payload_bytes,
+            let validated_descriptor = ValidatedSubgraphDescriptor::from_json_compatible(
+                descriptor_json,
+                self.fetch_limits.max_extension_payload_bytes,
+            )
+            .map_err(|_| {
+                RouterError::new(
+                    RouterErrorKind::Registration,
+                    "router descriptor is incompatible or invalid",
                 )
-                .map_err(|_| {
-                    RouterError::new(
-                        RouterErrorKind::Registration,
-                        "router descriptor is incompatible or invalid",
-                    )
-                })?;
-            validate_identity(&descriptor, trusted)?;
+            })?;
+            let descriptor = validated_descriptor.descriptor();
+            validate_identity(descriptor, trusted)?;
 
             let graphql_target = self
                 .config
@@ -248,7 +248,7 @@ impl AdminRuntime {
             let fetched = FetchedSubgraph::from_dynamic_parts(
                 &config,
                 sdl,
-                descriptor,
+                validated_descriptor,
                 sdl_etag,
                 descriptor_etag,
             )?;

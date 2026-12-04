@@ -43,10 +43,6 @@ use opentelemetry::{
 pub(crate) struct ContinuityOperationId(u64);
 
 impl ContinuityOperationId {
-    pub(crate) const fn raw(self) -> u64 {
-        self.0
-    }
-
     pub(crate) const fn from_raw(raw: u64) -> Option<Self> {
         if raw == 0 { None } else { Some(Self(raw)) }
     }
@@ -220,6 +216,20 @@ impl Continuity {
             }
         }
         scoped.prune_dead_requests();
+    }
+
+    pub(crate) fn is_request_bound(&self, identifiers: &Arc<RequestIdentifiers>) -> bool {
+        let key = Arc::as_ptr(identifiers) as usize;
+        let scoped = self
+            .scoped
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        scoped.by_request.get(&key).is_some_and(|bound| {
+            bound
+                .request
+                .upgrade()
+                .is_some_and(|live| Arc::ptr_eq(&live, identifiers))
+        })
     }
 
     pub(crate) fn lose_bound_request(&self, identifiers: &Arc<RequestIdentifiers>) -> bool {

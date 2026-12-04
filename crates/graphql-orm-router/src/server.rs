@@ -53,9 +53,9 @@ use crate::{
     lifecycle::{FetchLimits, GraphLifecycle, RouterHandle, fetch_initial},
     subgraph_errors::{SubgraphErrorLogger, SubgraphErrorMasker, record_client_operation_name},
     subscriptions::{
-        INTERNAL_SUBSCRIPTION_CONTINUITY_EXTENSION, INTERNAL_SUBSCRIPTION_HEADER,
-        INTERNAL_SUBSCRIPTION_VARIABLES_EXTENSION, InternalSubscriptionEndpoint,
-        SubscriptionGateway, websocket_index,
+        INTERNAL_SUBSCRIPTION_CONNECTION_HEADER, INTERNAL_SUBSCRIPTION_HEADER,
+        INTERNAL_SUBSCRIPTION_VARIABLES_EXTENSION, InternalConnectionContinuity,
+        InternalSubscriptionEndpoint, SubscriptionGateway, websocket_index,
     },
 };
 
@@ -963,7 +963,22 @@ impl RouterPlugin for StaticGraphPlugin {
                     return invalid_bearer_response(payload, self.runtime.refusal_outcome);
                 }
                 if is_internal_subscription {
+                    let mut connection_headers = payload
+                        .router_http_request
+                        .headers()
+                        .get_all(INTERNAL_SUBSCRIPTION_CONNECTION_HEADER);
+                    let first_connection = connection_headers.next();
+                    if connection_headers.next().is_some() {
+                        return invalid_bearer_response(payload, self.runtime.refusal_outcome);
+                    }
+                    let Some(slot) = first_connection
+                        .and_then(|value| value.to_str().ok())
+                        .and_then(|token| internal.take_connection(token))
+                    else {
+                        return invalid_bearer_response(payload, self.runtime.refusal_outcome);
+                    };
                     payload.context.insert(TrustedInternalSubscription);
+                    payload.context.insert(slot);
                 }
             }
             // Reject duplicate Authorization headers before authentication or
@@ -1080,6 +1095,60 @@ impl RouterPlugin for StaticGraphPlugin {
         >,
     ) -> hive_router::plugins::hooks::on_graphql_params::OnGraphQLParamsStartHookResult<'execution>
     {
+        if payload
+            .context
+            .get_ref::<TrustedInternalSubscription>()
+            .is_some()
+        {
+            let Some(internal) = &self.runtime.internal_subscription else {
+                return payload.end_with_graphql_error(
+                    self.refusal(GraphQLError::from_message_and_code(
+                        "Subscription continuity binding is unavailable",
+                        "SUBSCRIPTION_CONTINUITY_LOST",
+                    )),
+                    hive_router::http::StatusCode::SERVICE_UNAVAILABLE,
+                );
+            };
+            let Some(slot) = payload
+                .context
+                .get_ref::<Arc<InternalConnectionContinuity>>()
+            else {
+                return payload.end_with_graphql_error(
+                    self.refusal(GraphQLError::from_message_and_code(
+                        "Subscription continuity binding is unavailable",
+                        "SUBSCRIPTION_CONTINUITY_LOST",
+                    )),
+                    hive_router::http::StatusCode::SERVICE_UNAVAILABLE,
+                );
+            };
+            let Some(binding) = slot.take() else {
+                return payload.end_with_graphql_error(
+                    self.refusal(GraphQLError::from_message_and_code(
+                        "Subscription continuity binding is missing",
+                        "SUBSCRIPTION_CONTINUITY_LOST",
+                    )),
+                    hive_router::http::StatusCode::SERVICE_UNAVAILABLE,
+                );
+            };
+            if let Some(op_id) = binding.operation_id {
+                let Ok(identifiers) =
+                    hive_router::telemetry::logging::request_id::REQUEST_IDENTIFIERS
+                        .try_with(Arc::clone)
+                else {
+                    let _ = binding.bound.send(());
+                    return payload.end_with_graphql_error(
+                        self.refusal(GraphQLError::from_message_and_code(
+                            "Subscription continuity binding is unavailable",
+                            "SUBSCRIPTION_CONTINUITY_LOST",
+                        )),
+                        hive_router::http::StatusCode::SERVICE_UNAVAILABLE,
+                    );
+                };
+                internal.continuity.bind_request(&identifiers, op_id);
+            }
+            let _ = binding.bound.send(());
+            return payload.proceed();
+        }
         // The pinned runtime accepts one operation object, never an HTTP batch.
         // Refuse arrays before decoding, with a stable persistence error and
         // without exposing the decoder's input excerpt in the response.
@@ -1116,25 +1185,6 @@ impl RouterPlugin for StaticGraphPlugin {
             .get_ref::<TrustedInternalSubscription>()
             .is_some();
         if trusted_internal {
-            if let Some(internal) = &self.runtime.internal_subscription
-                && let Some(op_id) = payload
-                    .graphql_params
-                    .extensions
-                    .as_ref()
-                    .and_then(|extensions| {
-                        extensions.get(INTERNAL_SUBSCRIPTION_CONTINUITY_EXTENSION)
-                    })
-                    .and_then(|value| {
-                        use hive_router::sonic_rs::JsonValueTrait as _;
-                        value.as_u64()
-                    })
-                    .and_then(crate::subscription_continuity::ContinuityOperationId::from_raw)
-                && let Ok(identifiers) =
-                    hive_router::telemetry::logging::request_id::REQUEST_IDENTIFIERS
-                        .try_with(Arc::clone)
-            {
-                internal.continuity.bind_request(&identifiers, op_id);
-            }
             return payload.proceed();
         }
         let operation_name = payload.graphql_params.operation_name.clone();
@@ -1186,21 +1236,43 @@ impl RouterPlugin for StaticGraphPlugin {
     ) -> OnGraphqlAnalysisHookResult {
         // Backstop for the parse-stage refusal: Hive's selected operation is
         // authoritative here, and this still precedes planning and execution.
-        if payload.client_request_details.operation.kind == "subscription"
-            && payload
+        if payload.client_request_details.operation.kind == "subscription" {
+            if payload
                 .context
                 .get_ref::<TrustedInternalSubscription>()
                 .is_none()
-        {
-            self.runtime.lifecycle.metrics().graphql_error();
-            return OnGraphqlAnalysisHookResult::EndWithResponse(
-                PlanExecutionOutput::from_graphql_errors_to_response(
-                    vec![self.refusal(http_subscription_refusal(
-                        self.runtime.internal_subscription.is_some(),
-                    ))],
-                    hive_router::http::StatusCode::BAD_REQUEST,
-                ),
-            );
+            {
+                self.runtime.lifecycle.metrics().graphql_error();
+                return OnGraphqlAnalysisHookResult::EndWithResponse(
+                    PlanExecutionOutput::from_graphql_errors_to_response(
+                        vec![self.refusal(http_subscription_refusal(
+                            self.runtime.internal_subscription.is_some(),
+                        ))],
+                        hive_router::http::StatusCode::BAD_REQUEST,
+                    ),
+                );
+            }
+            let bound = self
+                .runtime
+                .internal_subscription
+                .as_ref()
+                .is_some_and(|internal| {
+                    hive_router::telemetry::logging::request_id::REQUEST_IDENTIFIERS
+                        .try_with(|identifiers| internal.continuity.is_request_bound(identifiers))
+                        .unwrap_or(false)
+                });
+            if !bound {
+                self.runtime.lifecycle.metrics().graphql_error();
+                return OnGraphqlAnalysisHookResult::EndWithResponse(
+                    PlanExecutionOutput::from_graphql_errors_to_response(
+                        vec![self.refusal(GraphQLError::from_message_and_code(
+                            "Subscription continuity binding is required",
+                            "SUBSCRIPTION_CONTINUITY_LOST",
+                        ))],
+                        hive_router::http::StatusCode::SERVICE_UNAVAILABLE,
+                    ),
+                );
+            }
         }
         if payload.filtered_operation_for_plan.selection_set.cost()
             > self.runtime.request_limits.max_fields as u64

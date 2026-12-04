@@ -1,6 +1,6 @@
 use std::{
     cell::RefCell,
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     io,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     rc::{Rc, Weak},
@@ -29,8 +29,8 @@ use crate::{
 };
 
 pub(crate) const INTERNAL_SUBSCRIPTION_HEADER: &str = "x-graphql-orm-router-internal";
+pub(crate) const INTERNAL_SUBSCRIPTION_CONNECTION_HEADER: &str = "x-graphql-orm-router-connection";
 pub(crate) const INTERNAL_SUBSCRIPTION_VARIABLES_EXTENSION: &str = "graphqlOrmRouterVariables";
-pub(crate) const INTERNAL_SUBSCRIPTION_CONTINUITY_EXTENSION: &str = "graphqlOrmRouterContinuity";
 const GRAPHQL_TRANSPORT_WS: &str = "graphql-transport-ws";
 const MAX_AUTHORIZATION_VARIABLE_BYTES: usize = 4 * 1024;
 const MAX_AUTHORIZATION_VARIABLE_VALUE_BYTES: usize = 1024;
@@ -39,11 +39,73 @@ const MAX_AUTHORIZATION_VARIABLE_VALUE_BYTES: usize = 1024;
 /// underlying transport.
 const CLOSE_HANDSHAKE_GRACE: Duration = Duration::from_secs(1);
 
+/// Out-of-band continuity binding handed off from the private WebSocket bridge
+/// to Hive's `on_graphql_params` hook without consuming WebSocket frame or
+/// authorization-projection bytes.
+pub(crate) struct PendingContinuityBinding {
+    pub(crate) operation_id: Option<crate::subscription_continuity::ContinuityOperationId>,
+    pub(crate) bound: hive_router::tokio::sync::oneshot::Sender<()>,
+}
+
+/// Per-connection out-of-band slot shared between one private bridge socket
+/// and its paired Hive `PluginContext`.
+#[derive(Default)]
+pub(crate) struct InternalConnectionContinuity {
+    pending: Mutex<Option<PendingContinuityBinding>>,
+}
+
+impl InternalConnectionContinuity {
+    fn install(
+        &self,
+        operation_id: Option<crate::subscription_continuity::ContinuityOperationId>,
+    ) -> hive_router::tokio::sync::oneshot::Receiver<()> {
+        let (tx, rx) = hive_router::tokio::sync::oneshot::channel();
+        let mut pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        *pending = Some(PendingContinuityBinding {
+            operation_id,
+            bound: tx,
+        });
+        rx
+    }
+
+    pub(crate) fn take(&self) -> Option<PendingContinuityBinding> {
+        self.pending
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take()
+    }
+
+    fn clear(&self) {
+        self.pending
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take();
+    }
+}
+
+struct PendingConnectionGuard {
+    connections: Arc<Mutex<HashMap<String, Arc<InternalConnectionContinuity>>>>,
+    token: String,
+}
+
+impl Drop for PendingConnectionGuard {
+    fn drop(&mut self) {
+        self.connections
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&self.token);
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct InternalSubscriptionEndpoint {
     pub(crate) path: String,
     secret: String,
     pub(crate) continuity: crate::subscription_continuity::Continuity,
+    connections: Arc<Mutex<HashMap<String, Arc<InternalConnectionContinuity>>>>,
 }
 
 impl InternalSubscriptionEndpoint {
@@ -70,6 +132,7 @@ impl InternalSubscriptionEndpoint {
             path: format!("/_graphql-orm-router/{}/websocket", hex(&path)),
             secret: hex(&secret),
             continuity: Default::default(),
+            connections: Arc::new(Mutex::new(HashMap::new())),
         })
     }
 
@@ -79,6 +142,41 @@ impl InternalSubscriptionEndpoint {
             || supplied.is_some_and(|supplied| {
                 bool::from(supplied.as_bytes().ct_eq(self.secret.as_bytes()))
             })
+    }
+
+    fn register_connection(
+        &self,
+    ) -> Result<
+        (
+            String,
+            Arc<InternalConnectionContinuity>,
+            PendingConnectionGuard,
+        ),
+        (),
+    > {
+        let mut raw = [0_u8; 16];
+        getrandom::fill(&mut raw).map_err(|_| ())?;
+        let token = raw
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        let slot = Arc::new(InternalConnectionContinuity::default());
+        self.connections
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(token.clone(), slot.clone());
+        let guard = PendingConnectionGuard {
+            connections: self.connections.clone(),
+            token: token.clone(),
+        };
+        Ok((token, slot, guard))
+    }
+
+    pub(crate) fn take_connection(&self, token: &str) -> Option<Arc<InternalConnectionContinuity>> {
+        self.connections
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(token)
     }
 }
 
@@ -305,6 +403,10 @@ struct ConnectionState {
     gateway: Arc<SubscriptionGateway>,
     phase: ConnectionPhase,
     internal_sink: Option<ws::WsSink>,
+    connection_continuity: Option<Arc<InternalConnectionContinuity>>,
+    internal_closed: Option<hive_router::tokio::sync::watch::Receiver<bool>>,
+    subscribe_gate: Arc<hive_router::tokio::sync::Mutex<()>>,
+    pending_early_reply: Option<(String, hive_router::tokio::sync::oneshot::Sender<()>)>,
     operations: BTreeMap<String, Operation>,
     next_operation: u64,
     local_loss: hive_router::tokio::sync::watch::Sender<u64>,
@@ -754,6 +856,10 @@ async fn create_connection_service(
         gateway: gateway.clone(),
         phase: ConnectionPhase::WaitingForInit,
         internal_sink: None,
+        connection_continuity: None,
+        internal_closed: None,
+        subscribe_gate: Arc::new(hive_router::tokio::sync::Mutex::new(())),
+        pending_early_reply: None,
         operations: BTreeMap::new(),
         next_operation: 0,
         local_loss: hive_router::tokio::sync::watch::channel(0).0,
@@ -1128,6 +1234,15 @@ fn enqueue_subscription_frame(
         BridgeFrame::Control(_) => None,
     };
     let mut state = state.borrow_mut();
+    if let Some(id) = id
+        && state
+            .pending_early_reply
+            .as_ref()
+            .is_some_and(|(pending_id, _)| pending_id == id)
+        && let Some((_, tx)) = state.pending_early_reply.take()
+    {
+        let _ = tx.send(());
+    }
     let Some(operation) = id.and_then(|id| {
         state
             .operations
@@ -1157,6 +1272,8 @@ async fn connect_internal(
     external_sink: PublicWsSink,
     state: SharedConnectionState,
 ) -> Result<(), ()> {
+    let (connection_token, connection_continuity, _pending_guard) =
+        gateway.internal.register_connection()?;
     let mut builder = hive_router::ntex::ws::WsClient::builder(&gateway.internal_url);
     builder
         .address(gateway.connect_address)
@@ -1171,6 +1288,10 @@ async fn connect_internal(
             INTERNAL_SUBSCRIPTION_HEADER,
             gateway.internal.secret.as_str(),
         )
+        .set_header(
+            INTERNAL_SUBSCRIPTION_CONNECTION_HEADER,
+            connection_token.as_str(),
+        )
         .set_header("authorization", format!("Bearer {token}"));
     let client = builder.build(SharedCfg::default()).await.map_err(|_| ())?;
     let connection = client.connect().await.map_err(|_| ())?;
@@ -1178,6 +1299,7 @@ async fn connect_internal(
     // ntex's receiver() uses an unbounded queue. Keep the bridge bounded and
     // attribute a full queue to the subscription named by the dropped frame.
     let (tx, receiver) = hive_router::tokio::sync::mpsc::channel(32);
+    let (internal_closed_tx, internal_closed_rx) = hive_router::tokio::sync::watch::channel(false);
     let bridge_state = state.clone();
     let bridge_external = external_sink.clone();
     rt::spawn(async move {
@@ -1224,13 +1346,19 @@ async fn connect_internal(
                 }
             }))
             .await;
+        internal_closed_tx.send_replace(true);
         // The bridge's own state handling already terminated the connection;
         // record only that the private transport ended abnormally.
         if ended.is_err() {
             tracing::debug!("private subscription bridge ended with a transport error");
         }
     });
-    state.borrow_mut().internal_sink = Some(internal_sink.clone());
+    {
+        let mut state = state.borrow_mut();
+        state.internal_sink = Some(internal_sink.clone());
+        state.connection_continuity = Some(connection_continuity);
+        state.internal_closed = Some(internal_closed_rx);
+    }
     let init = json!({
         "type": "connection_init",
         "payload": {
@@ -1409,8 +1537,16 @@ async fn forward_subscribe(
         }
         AuthorityCheck::Unchanged | AuthorityCheck::ScopesChanged => {}
     }
-    let continuity_id = {
+    // Serialize subscribe handoffs on one private WebSocket so each subscribe
+    // frame pairs 1-to-1 with its out-of-band continuity binding in Hive's
+    // `on_graphql_params` hook without adding any bytes to the WebSocket frame.
+    let subscribe_gate = state.borrow().subscribe_gate.clone();
+    let _subscribe_guard = subscribe_gate.lock().await;
+    let (internal_id, continuity_id) = {
         let mut state = state.borrow_mut();
+        if state.phase != ConnectionPhase::Ready {
+            return None;
+        }
         // Duplicate IDs are connection errors, regardless of the new payload.
         // No operation-scoped terminal error may leave the old generation live.
         if state.operations.contains_key(&id) {
@@ -1463,7 +1599,7 @@ async fn forward_subscribe(
         state.operations.insert(
             id.clone(),
             Operation {
-                internal_id,
+                internal_id: internal_id.clone(),
                 epoch,
                 subscription,
                 lost: false,
@@ -1471,7 +1607,7 @@ async fn forward_subscribe(
             },
         );
         state.gateway.add_operation();
-        continuity_id
+        (internal_id, continuity_id)
     };
     let persisted = state.borrow().gateway.persisted_documents.is_some();
     let internal_max_bytes = if persisted {
@@ -1479,14 +1615,11 @@ async fn forward_subscribe(
     } else {
         state.borrow().gateway.config.max_client_message_bytes
     };
-    attach_continuity_extension(&mut message, continuity_id);
     // The codec counts the exact JSON bytes sent to Hive, excluding the frame
-    // header and mask. This includes any expanded document and projection.
-    let mut encoded = encode_operation_variables(&mut message, internal_max_bytes, persisted);
-    if !persisted && encoded.len() > internal_max_bytes && strip_continuity_extension(&mut message)
-    {
-        encoded = message.to_string();
-    }
+    // header and mask. Continuity attribution travels out of band so private
+    // continuity metadata never reduces public frame or variable-projection
+    // budgets.
+    let encoded = encode_operation_variables(&mut message, internal_max_bytes, persisted);
     if persisted && encoded.len() > crate::persisted::INTERNAL_FRAME_BYTES {
         state.borrow_mut().remove_operation(&id);
         return Some(ws::Message::Text(
@@ -1498,14 +1631,57 @@ async fn forward_subscribe(
             .into(),
         ));
     }
-    let internal = state.borrow().internal_sink.clone();
-    if let Some(internal) = internal
-        && internal
+    let (internal, connection_continuity, mut internal_closed) = {
+        let state = state.borrow();
+        (
+            state.internal_sink.clone(),
+            state.connection_continuity.clone(),
+            state.internal_closed.clone(),
+        )
+    };
+    struct PendingSubscribeGuard {
+        state: SharedConnectionState,
+        connection_continuity: Option<Arc<InternalConnectionContinuity>>,
+    }
+    impl Drop for PendingSubscribeGuard {
+        fn drop(&mut self) {
+            if let Some(slot) = &self.connection_continuity {
+                slot.clear();
+            }
+            self.state.borrow_mut().pending_early_reply = None;
+        }
+    }
+    if let Some(internal) = internal {
+        let _pending_guard = PendingSubscribeGuard {
+            state: state.clone(),
+            connection_continuity: connection_continuity.clone(),
+        };
+        let bound_rx = connection_continuity
+            .as_ref()
+            .map(|slot| slot.install(continuity_id));
+        let (early_tx, early_rx) = hive_router::tokio::sync::oneshot::channel();
+        state.borrow_mut().pending_early_reply = Some((internal_id, early_tx));
+        if internal
             .send(ws::Message::Text(encoded.into()))
             .await
             .is_ok()
-    {
-        return None;
+        {
+            if let Some(bound_rx) = bound_rx {
+                let wait_closed = async {
+                    if let Some(closed) = internal_closed.as_mut() {
+                        let _ = closed.wait_for(|closed| *closed).await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                };
+                hive_router::tokio::select! {
+                    _ = bound_rx => {}
+                    _ = early_rx => {}
+                    _ = wait_closed => {}
+                }
+            }
+            return None;
+        }
     }
     state.borrow_mut().remove_operation(&id);
     state
@@ -1531,39 +1707,6 @@ fn mark_subscribe_refusal(reply: ws::Message, refusal_outcome: bool) -> ws::Mess
     }
     crate::outcome::mark_refused_frame(&mut message);
     ws::Message::Text(message.to_string().into())
-}
-
-fn attach_continuity_extension(
-    message: &mut Value,
-    continuity_id: Option<crate::subscription_continuity::ContinuityOperationId>,
-) {
-    let Some(payload) = message.get_mut("payload").and_then(Value::as_object_mut) else {
-        return;
-    };
-    if let Some(id) = continuity_id {
-        if payload.get("extensions").is_some_and(Value::is_null) {
-            payload.insert("extensions".to_owned(), json!({}));
-        }
-        let extensions = payload.entry("extensions").or_insert_with(|| json!({}));
-        if let Some(extensions) = extensions.as_object_mut() {
-            extensions.insert(
-                INTERNAL_SUBSCRIPTION_CONTINUITY_EXTENSION.to_owned(),
-                Value::from(id.raw()),
-            );
-        }
-    } else if let Some(extensions) = payload.get_mut("extensions").and_then(Value::as_object_mut) {
-        extensions.remove(INTERNAL_SUBSCRIPTION_CONTINUITY_EXTENSION);
-    }
-}
-
-fn strip_continuity_extension(message: &mut Value) -> bool {
-    message
-        .get_mut("payload")
-        .and_then(Value::as_object_mut)
-        .and_then(|payload| payload.get_mut("extensions"))
-        .and_then(Value::as_object_mut)
-        .and_then(|extensions| extensions.remove(INTERNAL_SUBSCRIPTION_CONTINUITY_EXTENSION))
-        .is_some()
 }
 
 fn encode_operation_variables(
@@ -2150,6 +2293,10 @@ mod tests {
             gateway,
             phase: ConnectionPhase::Ready,
             internal_sink: None,
+            connection_continuity: None,
+            internal_closed: None,
+            subscribe_gate: Arc::new(hive_router::tokio::sync::Mutex::new(())),
+            pending_early_reply: None,
             operations,
             next_operation: 0,
             permit: None,
@@ -2363,6 +2510,10 @@ mod tests {
             gateway: gateway.clone(),
             phase: ConnectionPhase::Ready,
             internal_sink: None,
+            connection_continuity: None,
+            internal_closed: None,
+            subscribe_gate: Arc::new(hive_router::tokio::sync::Mutex::new(())),
+            pending_early_reply: None,
             operations: BTreeMap::from([(
                 "client".into(),
                 Operation {

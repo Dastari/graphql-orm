@@ -190,9 +190,10 @@ without an explicit, unambiguous operation fail before execution.
 
 Hive 0.2.19's synchronous dropped/lagged metric calls are observed directly,
 independently of exporters, sampling, or polling intervals. Exported metrics are
-preserved. The router attaches an internal per-operation continuity token on the
-authenticated private WebSocket bridge and binds it to Hive's per-operation
-`REQUEST_IDENTIFIERS` task scope during GraphQL parsing:
+preserved. The router hands off an out-of-band per-operation continuity binding
+on the authenticated private WebSocket bridge (consuming no WebSocket frame or
+authorization-projection bytes) and binds it to Hive's per-operation
+`REQUEST_IDENTIFIERS` task scope before GraphQL parsing:
 
 - Client WebSocket broadcast lag
   (`hive.router.subscriptions.clients.lagged_messages_total`, across HTTP SSE,
