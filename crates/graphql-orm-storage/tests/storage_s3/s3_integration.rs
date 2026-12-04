@@ -107,7 +107,7 @@ fn backend_from_env() -> Option<S3StorageBackend> {
         bucket,
         key_prefix: Some(format!("graphql-orm-storage-tests/{}", Uuid::new_v4())),
         access_key_id,
-        secret_access_key,
+        secret_access_key: secret_access_key.into(),
         path_style,
     }))
 }
@@ -199,7 +199,7 @@ async fn single_attempt_delete_does_not_replay_after_lost_response_and_replaceme
         bucket: "fixture".to_string(),
         key_prefix: None,
         access_key_id: "owned-fixture".to_string(),
-        secret_access_key: "owned-fixture-secret".to_string(),
+        secret_access_key: "owned-fixture-secret".into(),
         path_style: true,
     })
     .with_allow_insecure_http(true)
@@ -241,7 +241,7 @@ async fn a_key_prefix_in_the_reserved_namespace_is_refused_without_a_request() {
             bucket: "bucket".to_string(),
             key_prefix: Some(key_prefix.to_string()),
             access_key_id: "access".to_string(),
-            secret_access_key: "secret".to_string(),
+            secret_access_key: "secret".into(),
             path_style: true,
         });
         let refused = |result: Result<(), graphql_orm_storage::StorageError>| {
@@ -452,7 +452,7 @@ async fn s3_errors_are_classified_from_structured_metadata() {
         bucket: "fixture".to_string(),
         key_prefix: None,
         access_key_id: "owned-fixture".to_string(),
-        secret_access_key: "owned-fixture-secret".to_string(),
+        secret_access_key: "owned-fixture-secret".into(),
         path_style: true,
     })
     .with_allow_insecure_http(true)
@@ -647,7 +647,7 @@ fn probing_fixture_backend(endpoint: String) -> S3StorageBackend {
         bucket: "fixture".to_string(),
         key_prefix: None,
         access_key_id: "owned-fixture".to_string(),
-        secret_access_key: "owned-fixture-secret".to_string(),
+        secret_access_key: "owned-fixture-secret".into(),
         path_style: true,
     })
     .with_allow_insecure_http(true)
@@ -1236,7 +1236,7 @@ async fn s3_refuses_plaintext_http_without_explicit_opt_in() {
         bucket: "fixture".to_string(),
         key_prefix: None,
         access_key_id: "access".to_string(),
-        secret_access_key: "secret".to_string(),
+        secret_access_key: "secret".into(),
         path_style: true,
     });
 
@@ -1348,7 +1348,7 @@ async fn env_test_helper_opts_into_plaintext_http_for_http_endpoints() {
         bucket: "test-bucket".to_string(),
         key_prefix: None,
         access_key_id: "fixture-key".to_string(),
-        secret_access_key: "fixture-secret".to_string(),
+        secret_access_key: "fixture-secret".into(),
         path_style: true,
     });
 

@@ -68,6 +68,15 @@ changelog to decide.
 
 ### Unreleased
 
+- **Action needed** (Storage 0.26.0, #1045). Convert
+  `S3StorageConfig::secret_access_key` to `secrecy::SecretString` in Rust
+  config builders. [Migration](../../MIGRATION.md#wrap-s3-secret-access-keys-1045)
+
+- **Action needed** — Backup 0.39.0 and AI 0.186.0 use storage 0.26 in public
+  adapter and attachment APIs. Align the host's direct storage dependency
+  when it passes a storage trait object or byte stream to these APIs.
+  [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0390-storage-026-compatibility) · [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#align-storage-types-used-by-attachment-apis)
+
 - **Action needed** — Operation catalog 0.23.0 (ORM/macros 0.266.0) refuses to
   parse, decode or serialize semantic type references with more than 16 nested
   lists, and `GraphqlSemanticTypeRef` fields can no longer be moved out by

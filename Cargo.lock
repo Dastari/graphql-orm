@@ -3160,7 +3160,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-ai"
-version = "0.185.0"
+version = "0.186.0"
 dependencies = [
  "agql-auth",
  "async-graphql",
@@ -3215,7 +3215,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-backup"
-version = "0.37.0"
+version = "0.39.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -3301,7 +3301,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-storage"
-version = "0.24.0"
+version = "0.26.0"
 dependencies = [
  "async-trait",
  "aws-credential-types",
@@ -3326,6 +3326,7 @@ dependencies = [
  "smb-msg",
  "smb-rpc",
  "smb-transport",
+ "subtle",
  "tempfile",
  "thiserror 2.0.18",
  "time",
@@ -3335,7 +3336,6 @@ dependencies = [
  "uuid",
  "winapi-util",
  "windows-sys 0.61.2",
- "zeroize",
 ]
 
 [[package]]
@@ -8223,6 +8223,7 @@ version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e891af845473308773346dc847b2c23ee78fe442e0472ac50e22a18a93d3ae5a"
 dependencies = [
+ "serde",
  "zeroize",
 ]
 
