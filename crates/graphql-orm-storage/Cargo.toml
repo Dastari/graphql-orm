@@ -23,6 +23,8 @@ local = ["dep:rustix", "dep:serde_json", "dep:tokio", "dep:tokio-util", "dep:tra
 s3 = ["dep:aws-credential-types", "dep:aws-sdk-s3", "dep:base64", "dep:md-5", "dep:tokio", "dep:zeroize"]
 smb = [
     "dep:binrw",
+    "dep:picky",
+    "dep:picky-krb",
     "dep:secrecy",
     "dep:smb",
     "dep:smb-dtyp",
@@ -43,6 +45,10 @@ bytes = "1"
 futures-core = "0.3"
 futures-util = "0.3"
 md-5 = { version = "0.10", optional = true }
+# Keep these resolution pins for the vendored SMB client's sspi 0.16.1.
+# Newer versions break sspi when downstream consumers resolve without our lockfile.
+picky = { version = "=7.0.0-rc.15", optional = true, default-features = false }
+picky-krb = { version = "=0.11.1", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", optional = true }
 secrecy = { version = "0.10", optional = true }

@@ -1381,6 +1381,45 @@ async fn env_test_helper_opts_into_plaintext_http_for_http_endpoints() {
 
 #[tokio::test]
 async fn completed_multipart_matches_composite_sha256_with_an_opaque_etag() {
+    assert_completed_multipart_matches(
+        "v106/7c+/S7Gw2rTES3ZM+/tY8Thy//PqI4nWcFE8tg=-1",
+        "COMPOSITE",
+        "\"opaque-etag\"",
+        "\"opaque-part-etag\"",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn completed_multipart_falls_back_to_etag_for_non_matching_sha256() {
+    // SHA-256 of "a" for the full-object case. Adding the suffix gives an
+    // unrelated composite checksum, which must also fall back to the ETag.
+    for (checksum, checksum_type) in [
+        (
+            "ypeBEsobvcr6wjGzmiPcTaeG7/gUfE5yuYB3ha/uSLs=",
+            "FULL_OBJECT",
+        ),
+        (
+            "ypeBEsobvcr6wjGzmiPcTaeG7/gUfE5yuYB3ha/uSLs=-1",
+            "COMPOSITE",
+        ),
+    ] {
+        assert_completed_multipart_matches(
+            checksum,
+            checksum_type,
+            "\"b6ff9a06b7e20bcb2858c5b8ff744aea-1\"",
+            "\"0cc175b9c0f1b6a831c399e269772661\"",
+        )
+        .await;
+    }
+}
+
+async fn assert_completed_multipart_matches(
+    checksum: &'static str,
+    checksum_type: &'static str,
+    etag: &'static str,
+    part_etag: &str,
+) {
     use graphql_orm_storage::{
         MultipartBlobStore, MultipartUploadHandle, PartReceipt, StorageBackend,
     };
@@ -1391,7 +1430,7 @@ async fn completed_multipart_matches_composite_sha256_with_an_opaque_etag() {
 
     let done = Arc::new(AtomicBool::new(false));
     let (endpoint, server) = serve_scripted_s3(
-        |request| match request.method.as_str() {
+        move |request| match request.method.as_str() {
             "GET" => ScriptedReply::Respond(
                 "404 Not Found",
                 String::new(),
@@ -1399,11 +1438,11 @@ async fn completed_multipart_matches_composite_sha256_with_an_opaque_etag() {
             ),
             "HEAD" => {
                 assert!(request.headers.contains("x-amz-checksum-mode: enabled"));
-                // SHA-256 of the 32 raw SHA-256 bytes for "a", encoded in
-                // base64 and followed by the one-part suffix.
                 ScriptedReply::Respond(
                     "200 OK",
-                    "ETag: \"opaque-etag\"\r\nx-amz-checksum-sha256: v106/7c+/S7Gw2rTES3ZM+/tY8Thy//PqI4nWcFE8tg=-1\r\n".to_string(),
+                    format!(
+                        "ETag: {etag}\r\nx-amz-checksum-sha256: {checksum}\r\nx-amz-checksum-type: {checksum_type}\r\n"
+                    ),
                     "a".to_string(),
                 )
             }
@@ -1424,7 +1463,7 @@ async fn completed_multipart_matches_composite_sha256_with_an_opaque_etag() {
                 part_number: 1,
                 size_bytes: 1,
                 sha256: sha256_hex(b"a"),
-                provider_tag: "\"opaque-part-etag\"".to_string(),
+                provider_tag: part_etag.to_string(),
             }],
         )
         .await;

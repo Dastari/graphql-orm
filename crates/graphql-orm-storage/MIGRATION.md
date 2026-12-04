@@ -12,7 +12,7 @@ supersedes: []
 
 ## 0.24.0 to 0.25.0 provider I/O and paging
 
-**No action** for existing keys, uploads, and SMB listing continuations.
+Existing keys, upload handles, and SMB listing continuations remain valid.
 Refresh the consumer lockfile with storage 0.25.0.
 
 - SMB continuations still use the last returned key. Resuming reads the
@@ -21,10 +21,17 @@ Refresh the consumer lockfile with storage 0.25.0.
 - Local multipart completion can return `StorageError::SingleAttemptFailed`
   if the object's directory fails to sync after publication. The key may
   already exist. Inspect the outcome before attempting recovery.
-- An empty S3 range returns `StorageError::MissingBlob` when the key is
-  absent. S3 retries that recognise completed uploads request SHA-256 via
-  `HeadObject`. For SSE-KMS objects, allow the provider's required KMS
-  permissions for checksum access.
+- An empty S3 range returns `StorageError::MissingBlob` when the key is absent.
+- **Action needed** for SSE-KMS hosts whose credentials lack the provider's
+  KMS permissions for checksum access. S3 retries that recognise completed
+  uploads now request SHA-256 via checksum-enabled `HeadObject`. Grant the
+  required permissions, including `kms:Decrypt` where required by the provider.
+- **Action needed** for memory-constrained S3 hosts. Budget for 32 MiB of
+  queued and assembling parts per concurrent automatic multipart upload,
+  with up to 64 MiB when a larger part runs alone. Caller stream frames and
+  HTTP client overhead are extra. Use
+  `S3StorageBackend::with_multipart_buffer_budget` to reduce overlap. A
+  budget of zero serializes parts, and each part still needs its own buffer.
 - A newly generated key omits the extension if it exceeds 218 UTF-8 bytes
   or contains invalid filename characters.
 

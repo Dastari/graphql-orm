@@ -31,6 +31,7 @@ use crate::{
 
 const MULTIPART_PART_SIZE: usize = 8 * 1024 * 1024;
 const MULTIPART_IN_FLIGHT: usize = 4;
+const DEFAULT_MULTIPART_BUFFER_BUDGET: usize = 32 * 1024 * 1024;
 const MAX_STREAMING_PART_SIZE: usize = 64 * 1024 * 1024;
 const LATE_PART_THRESHOLD: i32 = 8_192;
 const MAX_PART_NUMBER: i32 = crate::MULTIPART_MAX_PART_NUMBER as i32;
@@ -82,6 +83,7 @@ pub struct S3StorageBackend {
     pub(crate) config: S3StorageConfig,
     pub(crate) client: Client,
     pub(crate) multipart_max_part_size: u64,
+    multipart_buffer_budget: usize,
     allow_insecure_http: bool,
     connect_timeout: Duration,
     read_timeout: Duration,
@@ -131,6 +133,7 @@ impl S3StorageBackend {
             config,
             client,
             multipart_max_part_size: crate::s3_multipart::DEFAULT_MAX_PART_SIZE,
+            multipart_buffer_budget: DEFAULT_MULTIPART_BUFFER_BUDGET,
             allow_insecure_http: false,
             connect_timeout,
             read_timeout,
@@ -147,6 +150,18 @@ impl S3StorageBackend {
     #[must_use]
     pub fn with_allow_insecure_http(mut self, allow: bool) -> Self {
         self.allow_insecure_http = allow;
+        self
+    }
+
+    /// Sets the byte budget per automatic multipart upload (default 32 MiB).
+    ///
+    /// The budget covers queued part bodies and the part being assembled.
+    /// Up to four requests may run concurrently. A part larger than the
+    /// budget runs alone, so adaptive part sizes can still reach 64 MiB.
+    /// Caller stream frames and HTTP client overhead are outside this budget.
+    #[must_use]
+    pub fn with_multipart_buffer_budget(mut self, bytes: usize) -> Self {
+        self.multipart_buffer_budget = bytes;
         self
     }
 
@@ -477,19 +492,29 @@ impl S3StorageBackend {
         // Keep at most four requests in flight and retain their receipts in
         // part order even if the server completes requests out of order.
         let streamed: Result<(), StorageError> = async {
+            let upload_part = |number, bytes: Bytes| {
+                let size = bytes.len();
+                let upload = self.upload_part(&provider_key, &state.upload_id, number, bytes);
+                async move { Ok::<_, StorageError>((size, upload.await?)) }
+            };
             let mut pending = FuturesOrdered::new();
-            pending.push_back(self.upload_part(&provider_key, &state.upload_id, 1, first));
+            pending.push_back(upload_part(1, first));
+            let mut pending_bytes = MULTIPART_PART_SIZE;
             let mut number = 2;
             loop {
-                if pending.len() == MULTIPART_IN_FLIGHT {
-                    let part = pending.next().await.expect("a full queue has a part")?;
+                let part_size = streaming_part_size(number, hint);
+                // Reserve space before reading. A part larger than the budget
+                // must run alone to keep the full adaptive range of part sizes.
+                let remaining_budget = self.multipart_buffer_budget.saturating_sub(part_size);
+                while pending.len() == MULTIPART_IN_FLIGHT || pending_bytes > remaining_budget {
+                    let (size, part) = pending.next().await.expect("queued part")?;
+                    pending_bytes -= size;
                     state.completed_parts.push(part);
                 }
 
                 // Keep polling earlier requests even if the body stalls.
                 // A completed upload must not cancel the reader mid-part.
-                let mut reading =
-                    std::pin::pin!(reader.next_part(streaming_part_size(number, hint)));
+                let mut reading = std::pin::pin!(reader.next_part(part_size));
                 let bytes = loop {
                     if pending.is_empty() {
                         break reading.await?;
@@ -497,9 +522,9 @@ impl S3StorageBackend {
                     match select(reading.as_mut(), pending.next()).await {
                         Either::Left((bytes, _)) => break bytes?,
                         Either::Right((part, _)) => {
-                            state
-                                .completed_parts
-                                .push(part.expect("a nonempty queue has a part")?);
+                            let (size, part) = part.expect("a nonempty queue has a part")?;
+                            pending_bytes -= size;
+                            state.completed_parts.push(part);
                         }
                     }
                 };
@@ -512,11 +537,12 @@ impl S3StorageBackend {
                         crate::MultipartErrorKind::PartNumberOutOfRange,
                     ));
                 }
-                pending.push_back(self.upload_part(&provider_key, &state.upload_id, number, bytes));
+                pending_bytes += bytes.len();
+                pending.push_back(upload_part(number, bytes));
                 number += 1;
             }
             while let Some(part) = pending.next().await {
-                state.completed_parts.push(part?);
+                state.completed_parts.push(part?.1);
             }
             Ok(())
         }
@@ -1060,19 +1086,25 @@ struct UploadPartReader {
 
 impl UploadPartReader {
     async fn next_part(&mut self, limit: usize) -> Result<Bytes, StorageError> {
-        let mut part = BytesMut::new();
+        let mut part = Vec::new();
         loop {
             if part.is_empty() && self.pending.len() >= limit {
                 return Ok(self.pending.split_to(limit));
             }
             let count = self.pending.len().min(limit - part.len());
+            let needed = part.len() + count;
+            if needed > part.capacity() {
+                // Grow without allocating beyond the reservation for this part.
+                let capacity = needed.max((part.capacity() * 2).min(limit));
+                part.reserve_exact(capacity - part.len());
+            }
             part.extend_from_slice(&self.pending[..count]);
             self.pending.advance(count);
             if part.len() == limit {
-                return Ok(part.freeze());
+                return Ok(Bytes::from(part));
             }
             let Some(chunk) = self.stream.next().await else {
-                return Ok(part.freeze());
+                return Ok(Bytes::from(part));
             };
             let chunk = chunk?;
             self.size_bytes = self.size_bytes.saturating_add(chunk.len() as u64);

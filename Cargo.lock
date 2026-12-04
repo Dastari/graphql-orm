@@ -3311,6 +3311,8 @@ dependencies = [
  "futures-core",
  "futures-util",
  "md-5 0.10.6",
+ "picky",
+ "picky-krb",
  "proptest",
  "rustix",
  "secrecy",

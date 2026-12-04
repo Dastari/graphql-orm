@@ -187,10 +187,11 @@ impl S3StorageBackend {
         {
             return Ok(false);
         }
-        if let (Some(checksum), Some(expected)) =
-            (output.checksum_sha256(), composite_sha256(parts))
+        if output.checksum_type() != Some(&aws_sdk_s3::types::ChecksumType::FullObject)
+            && let Some(checksum) = output.checksum_sha256()
+            && composite_sha256(parts).is_some_and(|expected| checksum == expected)
         {
-            return Ok(checksum == expected);
+            return Ok(true);
         }
         Ok(multipart_etag(parts).is_some_and(|expected| output.e_tag() == Some(expected.as_str())))
     }

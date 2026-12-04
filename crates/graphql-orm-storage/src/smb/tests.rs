@@ -186,15 +186,15 @@ fn listing_limits_and_server_pin_defaults_and_validation() {
 
 /// A scripted directory tree for [`walk_listing`]. It records each entry
 /// in the budget as the SMB source does.
-struct FakeListing {
-    entries: fn(&str) -> Vec<(String, bool)>,
+struct FakeListing<F> {
+    entries: F,
     delay: Duration,
     directories_listed: AtomicU64,
     paths_listed: std::sync::Mutex<Vec<String>>,
 }
 
-impl FakeListing {
-    fn new(entries: fn(&str) -> Vec<(String, bool)>) -> Self {
+impl<F: Fn(&str) -> Vec<(String, bool)>> FakeListing<F> {
+    fn new(entries: F) -> Self {
         Self {
             entries,
             delay: Duration::ZERO,
@@ -211,7 +211,7 @@ impl FakeListing {
 }
 
 #[async_trait]
-impl ListingSource for FakeListing {
+impl<F: Fn(&str) -> Vec<(String, bool)> + Send + Sync> ListingSource for FakeListing<F> {
     async fn list_directory(
         &self,
         path: &str,
@@ -500,8 +500,8 @@ fn keys(range: std::ops::Range<usize>) -> Vec<String> {
     range.map(|index| format!("k{index:06}")).collect()
 }
 
-fn listing_page(
-    keys: Vec<String>,
+async fn listing_page(
+    source: &impl ListingSource,
     prefix: &str,
     continuation: Option<&str>,
     limit: usize,
@@ -512,11 +512,15 @@ fn listing_page(
         .transpose()?
         .unwrap_or_default();
     let pages = position.next_page()?;
-    let keys = keys
-        .into_iter()
-        .filter(|key| key.starts_with(prefix) && key > &position.after)
-        .take(limit + 1)
-        .collect();
+    let keys = walk_listing_page(
+        source,
+        "root",
+        prefix,
+        &position.after,
+        limit,
+        limits(8, max_entries, Duration::from_secs(30)),
+    )
+    .await?;
     finish_listing_page(&position, pages, keys, limit, max_entries)
 }
 
@@ -543,7 +547,18 @@ async fn paging_resumes_with_a_fresh_walker_and_skips_covered_subtrees() {
     assert_eq!(page.keys, ["a-b", "a/1", "a/2"]);
     assert_eq!(first.paths_listed(), ["root", "root/a"]);
 
-    let resumed = FakeListing::new(entries);
+    // Remove the cursor key and insert names on both sides of it.
+    let changed_entries = |path: &str| match path {
+        "root" => vec![
+            ("b".into(), true),
+            ("a".into(), true),
+            ("b-a".into(), false),
+        ],
+        "root/a" => vec![("0".into(), false), ("1".into(), false)],
+        "root/b" => vec![("2".into(), false)],
+        _ => panic!("unexpected path {path}"),
+    };
+    let resumed = FakeListing::new(changed_entries);
     let token = ListingContinuation::parse(&page.next_continuation.unwrap()).unwrap();
     // An ancestor containing the cursor is read again, but once the cursor
     // moves past a subtree subsequent pages need not open that subtree.
@@ -551,24 +566,35 @@ async fn paging_resumes_with_a_fresh_walker_and_skips_covered_subtrees() {
         .await
         .unwrap();
     let page = finish_listing_page(&token, 2, keys, 1, 100).unwrap();
-    assert_eq!(page.keys, ["b.c"]);
+    assert_eq!(page.keys, ["b-a"]);
 
-    let resumed = FakeListing::new(entries);
+    let resumed = FakeListing::new(changed_entries);
     let token = ListingContinuation::parse(&page.next_continuation.unwrap()).unwrap();
     let keys = walk_listing_page(&resumed, "root", "", &token.after, 10, limits)
         .await
         .unwrap();
-    assert_eq!(keys, ["b/1", "b/2"]);
+    assert_eq!(keys, ["b/2"]);
     assert_eq!(resumed.paths_listed(), ["root", "root/b"]);
 }
 
-#[test]
-fn paged_listing_returns_every_key_once() {
+fn flat_listing(range: std::ops::Range<usize>) -> impl ListingSource {
+    FakeListing::new(move |_| {
+        keys(range.clone())
+            .into_iter()
+            .map(|key| (key, false))
+            .collect()
+    })
+}
+
+#[tokio::test]
+async fn paged_listing_returns_every_key_once() {
     let all = keys(0..10);
     let mut collected = Vec::new();
     let mut continuation = None;
     loop {
-        let page = listing_page(all.clone(), "", continuation.as_deref(), 3, 100).expect("page");
+        let page = listing_page(&flat_listing(0..10), "", continuation.as_deref(), 3, 100)
+            .await
+            .expect("page");
         collected.extend(page.keys);
         continuation = page.next_continuation;
         if continuation.is_none() {
@@ -576,14 +602,19 @@ fn paged_listing_returns_every_key_once() {
         }
     }
     assert_eq!(collected, all);
-    let prefixed =
-        listing_page(vec!["a/1".into(), "b/1".into()], "b", None, 10, 100).expect("prefix");
-    assert_eq!(prefixed.keys, ["b/1"]);
-    assert!(listing_page(all, "", Some("k000003"), 3, 100).is_err());
+    let prefixed = listing_page(&FakeListing::new(prefix_tree), "b", None, 10, 100)
+        .await
+        .expect("prefix");
+    assert_eq!(prefixed.keys, ["b/five.bin"]);
+    assert!(
+        listing_page(&flat_listing(0..10), "", Some("k000003"), 3, 100)
+            .await
+            .is_err()
+    );
 }
 
-#[test]
-fn paged_listing_ends_when_names_keep_appearing() {
+#[tokio::test]
+async fn paged_listing_ends_when_names_keep_appearing() {
     // Every walk returns more names than a page after the token, as a
     // server adding names between pages would.
     let mut continuation: Option<String> = None;
@@ -593,12 +624,14 @@ fn paged_listing_ends_when_names_keep_appearing() {
         assert!(walks <= 100, "the paged listing never ended");
         let start = walks * 1_000;
         match listing_page(
-            keys(0..start + 1_001),
+            &flat_listing(start..start + 1_001),
             "",
             continuation.as_deref(),
             1_000,
             20_000,
-        ) {
+        )
+        .await
+        {
             Ok(page) => continuation = page.next_continuation,
             Err(error) => break error,
         }
@@ -612,7 +645,15 @@ fn paged_listing_ends_when_names_keep_appearing() {
     let mut walks = 0_u64;
     let error = loop {
         walks += 1;
-        match listing_page(keys(0..2_000), "", continuation.as_deref(), 1, 1_000_000) {
+        match listing_page(
+            &flat_listing(0..1_025),
+            "",
+            continuation.as_deref(),
+            1,
+            1_000_000,
+        )
+        .await
+        {
             Ok(page) => continuation = page.next_continuation,
             Err(error) => break error,
         }
@@ -621,15 +662,24 @@ fn paged_listing_ends_when_names_keep_appearing() {
     assert_eq!(walks, MAX_LISTING_PAGES + 1);
 }
 
-#[test]
-fn paged_listing_total_is_bounded_by_the_entry_limit() {
+#[tokio::test]
+async fn paged_listing_total_is_bounded_by_the_entry_limit() {
     let mut continuation: Option<String> = None;
-    let error = loop {
-        match listing_page(keys(0..50), "", continuation.as_deref(), 10, 25) {
-            Ok(page) => continuation = page.next_continuation,
-            Err(error) => break error,
-        }
-    };
+    for start in [0, 10] {
+        let page = listing_page(
+            &flat_listing(start..start + 11),
+            "",
+            continuation.as_deref(),
+            10,
+            25,
+        )
+        .await
+        .expect("page within the total entry limit");
+        continuation = page.next_continuation;
+    }
+    let error = listing_page(&flat_listing(20..31), "", continuation.as_deref(), 10, 25)
+        .await
+        .expect_err("third page exceeds the total entry limit");
     assert_partial_listing_refused(&error, "returned more than 25 keys");
 }
 
