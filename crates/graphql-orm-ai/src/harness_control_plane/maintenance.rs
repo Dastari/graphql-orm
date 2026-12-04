@@ -51,8 +51,8 @@ impl AiHarnessInstallOrigin {
     }
 }
 
-/// Shell interpreter basenames refused as updater executables.
-const FORBIDDEN_SHELL_EXECUTABLES: &[&str] = &[
+/// Shell interpreter basenames and stems refused as updater executables.
+const FORBIDDEN_SHELL_STEMS: &[&str] = &[
     "sh",
     "bash",
     "dash",
@@ -62,26 +62,80 @@ const FORBIDDEN_SHELL_EXECUTABLES: &[&str] = &[
     "csh",
     "tcsh",
     "ash",
+    "mksh",
+    "rbash",
     "cmd",
-    "cmd.exe",
     "powershell",
-    "powershell.exe",
     "pwsh",
-    "pwsh.exe",
+];
+
+/// Launcher, privilege-escalation, and scripting-interpreter stems refused as
+/// updater executables (including suffixed variants such as `python3.12` or
+/// `bash.real`).
+const FORBIDDEN_LAUNCHER_OR_INTERPRETER_STEMS: &[&str] = &[
+    "env",
+    "busybox",
+    "toybox",
+    "sudo",
+    "doas",
+    "su",
+    "runuser",
+    "pkexec",
+    "xargs",
+    "find",
+    "nohup",
+    "timeout",
+    "setsid",
+    "chroot",
+    "stdbuf",
+    "nice",
+    "ionice",
+    "script",
+    "exec",
+    "ssh",
+    "python",
+    "perl",
+    "ruby",
+    "node",
+    "nodejs",
+    "deno",
+    "bun",
+    "php",
+    "lua",
+    "luajit",
+    "awk",
+    "gawk",
+    "mawk",
+    "nawk",
+    "tclsh",
+    "expect",
+    "osascript",
+    "wscript",
+    "cscript",
+    "mshta",
+    "rundll32",
 ];
 
 /// Validated fixed-argv update plan keyed by a verified
 /// [`AiHarnessInstallOrigin`].
 ///
 /// Constructed exclusively by reviewed host/driver code—never from user or
-/// GraphQL input. Rejects non-updatable origins, relative paths, parent-dir
-/// traversal (`..`), shell interpreters, control characters, and over-limit
-/// arguments.
+/// GraphQL input. Rejects non-updatable origins, relative paths, `.`/`..`
+/// path segments, control/Unicode format characters, over-limit arguments,
+/// shell interpreters (including suffixed names such as `bash.real`),
+/// launchers (`env`, `busybox`, `toybox`, `sudo`, `doas`, `su`, etc.), and
+/// scripting interpreters (`python*`, `perl*`, `ruby*`, `node*`, etc.). For
+/// [`AiHarnessInstallOrigin::Npm`] and [`AiHarnessInstallOrigin::Mise`], the
+/// executable basename is further restricted to the origin's exact allowlisted
+/// updater binary (`npm`/`npm.exe` or `mise`/`mise.exe`).
 ///
-/// This type proves argv shape and origin eligibility only. Callers remain
-/// responsible for admin authorization, single-flight locking via
-/// [`super::AiHarnessInstanceLockRegistry`], direct no-shell spawning, and
-/// post-update version/SHA-256 verification.
+/// This type validates argv shape and executable-name policy only; it does not
+/// inspect the filesystem. Callers and Phase 3 executors remain responsible
+/// for verifying on disk that the resolved path is a real, non-symlink,
+/// non-world-writable executable, enforcing admin authorization and
+/// single-flight locking via [`super::AiHarnessInstanceLockRegistry`],
+/// spawning without a shell, and re-verifying version and binary SHA-256 after
+/// completion.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AiHarnessUpdateArgvPlan {
     install_origin: AiHarnessInstallOrigin,
@@ -96,8 +150,8 @@ impl AiHarnessUpdateArgvPlan {
     ///
     /// Returns [`AiError::InvalidConfiguration`] when `install_origin` does
     /// not permit reviewed auto-updates, `executable` is not a clean absolute
-    /// non-shell path, or `args` violate count, length, or control-character
-    /// bounds.
+    /// allowlisted/non-shell/non-launcher/non-interpreter path, or `args`
+    /// violate count, length, or control/format-character bounds.
     pub fn new(
         install_origin: AiHarnessInstallOrigin,
         executable: impl Into<String>,
@@ -139,10 +193,34 @@ impl AiHarnessUpdateArgvPlan {
             ));
         };
         let lower_name = file_name.to_ascii_lowercase();
-        if FORBIDDEN_SHELL_EXECUTABLES.contains(&lower_name.as_str()) {
-            return Err(AiError::InvalidConfiguration(
-                "AI harness updater must not invoke a shell interpreter".to_owned(),
-            ));
+        match install_origin {
+            AiHarnessInstallOrigin::Npm => {
+                if !matches!(lower_name.as_str(), "npm" | "npm.exe") {
+                    return Err(AiError::InvalidConfiguration(
+                        "Npm update plan executable must be npm".to_owned(),
+                    ));
+                }
+            }
+            AiHarnessInstallOrigin::Mise => {
+                if !matches!(lower_name.as_str(), "mise" | "mise.exe") {
+                    return Err(AiError::InvalidConfiguration(
+                        "Mise update plan executable must be mise".to_owned(),
+                    ));
+                }
+            }
+            AiHarnessInstallOrigin::NativeInstaller => {
+                if is_forbidden_updater_executable_name(&lower_name) {
+                    return Err(AiError::InvalidConfiguration(
+                        "AI harness updater must not invoke a shell, launcher, or scripting interpreter"
+                            .to_owned(),
+                    ));
+                }
+            }
+            _ => {
+                return Err(AiError::InvalidConfiguration(
+                    "install origin does not allow reviewed auto-update".to_owned(),
+                ));
+            }
         }
         let args: Vec<String> = args.into_iter().collect();
         if args.len() > MAX_AI_HARNESS_UPDATE_ARGV
@@ -284,6 +362,26 @@ impl AiHarnessUpdateOutcome {
         }
         Ok(())
     }
+}
+
+/// Returns whether a lowercase executable basename names a shell, generic
+/// launcher, privilege-escalation wrapper, or scripting interpreter (including
+/// suffixed variants such as `bash.real`, `sh.distrib`, `python3.12`, or
+/// `node-20`).
+fn is_forbidden_updater_executable_name(lower_name: &str) -> bool {
+    if matches!(
+        lower_name.rsplit('.').next(),
+        Some("bat" | "cmd" | "ps1" | "vbs" | "js" | "mjs" | "cjs" | "py" | "pl" | "rb" | "sh")
+    ) {
+        return true;
+    }
+    let primary = lower_name.split(['.', '-']).next().unwrap_or(lower_name);
+    let alpha_prefix = primary.trim_end_matches(|ch: char| ch.is_ascii_digit());
+    let candidates = [lower_name, primary, alpha_prefix];
+    candidates.iter().any(|candidate| {
+        FORBIDDEN_SHELL_STEMS.contains(candidate)
+            || FORBIDDEN_LAUNCHER_OR_INTERPRETER_STEMS.contains(candidate)
+    })
 }
 
 /// Host-owned maintenance and update service for AI harness instances.

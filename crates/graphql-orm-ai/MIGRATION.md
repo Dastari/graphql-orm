@@ -22,16 +22,30 @@ roots, or ORM persistence.
   quota snapshots and pooling may implement the new traits
   (`AiHarnessDiscoveryService`, `AiHarnessModelCatalogService`,
   `AiHarnessMaintenanceService`, `AiHarnessAccountService`,
-  `AiHarnessQuotaService`) and compose `AiHarnessQueryRoot` and
-  `AiHarnessMutationRoot` via `schema_roots!` alongside their
-  `AiHarnessControlPlaneAccessPolicy`.
+  `AiHarnessQuotaService`), install `Arc<dyn AiHarnessControlPlaneAccessPolicy>`
+  in GraphQL schema data, and compose `AiHarnessQueryRoot` and
+  `AiHarnessMutationRoot` via `schema_roots!`.
+- **Library-enforced fail-closed policy and sign-in material gating:** Every
+  resolver on `AiHarnessQueryRoot` and `AiHarnessMutationRoot` enforces
+  `AiHarnessControlPlaneAccessPolicy` from the GraphQL schema context before
+  invoking any host service, failing closed with `AI_FORBIDDEN` when no policy
+  is installed or when access is denied. Live interactive sign-in material
+  (`Browser` URLs, `DeviceCode` `user_code`s, `Credentials` prompts, and
+  `Terminal` excerpts) is projected from `aiHarnessAuthFlow` only to principals
+  authorized for `AiHarnessControlPlaneAction::ManageAccountAuth`; callers with
+  `ReadAccountStatus` alone receive status metadata with `interaction = null`.
 - **Control-plane tool isolation:** All fields on `AiHarnessQueryRoot` and
   `AiHarnessMutationRoot` are automatically included in
   `ai_control_plane_root_fields()` and refused to model-invoked tools.
-- **Credential custody and URL bounds:** Interactive browser URLs accept only
-  `https://` or loopback `http://` (`127.0.0.1`, `[::1]`, `localhost`) without
-  userinfo; device-code verification URLs accept `https://` only; raw
-  credentials and callback codes are never stored in the ORM database.
+- **Credential custody and URL bounds:** Secret GraphQL inputs
+  (`callbackPayload` and credential `value` fields) are marked
+  `#[graphql(secret)]` and omit `Debug`/`Clone` so GraphQL logging extensions
+  emit `<secret>`. Interactive browser URLs accept only `https://` or exact
+  loopback `http://` (`127.0.0.1`, `[::1]`, `localhost`) without userinfo;
+  device-code verification URLs accept `https://` only; raw credentials and
+  callback codes are never stored in the ORM database. Quota
+  `credential_fingerprint` values require a 64-character lowercase hex SHA-256
+  digest.
 
 No schema or data migration is needed (`AI_SCHEMA_MODULE_VERSION` remains
 `0.85.0`).

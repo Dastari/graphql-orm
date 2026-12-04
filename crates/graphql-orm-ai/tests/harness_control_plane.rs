@@ -2,10 +2,13 @@
 //! the AI harness control plane (ADR-0016 Phase 1).
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use agql_auth::{AccessTokenMetadata, AuthPrincipal, AuthUser, SessionContext};
-use async_graphql::{EmptySubscription, Request, Schema};
+use async_graphql::extensions::{Extension, ExtensionContext, ExtensionFactory, NextParseQuery};
+use async_graphql::parser::types::ExecutableDocument;
+use async_graphql::{EmptySubscription, Request, Schema, ServerResult, Variables};
 use async_trait::async_trait;
 use graphql_orm_ai::{
     AiError, AiHarnessAccountService, AiHarnessAccountStatusView, AiHarnessAuthCallbackSubmission,
@@ -21,14 +24,19 @@ use graphql_orm_ai::{
     AiHarnessUpdateOutcome, AiHarnessUsageAccess, AiInstalledHarnessView, AiProviderOptionChoice,
     AiProviderOptionDescriptor, AiProviderOptionRole, AiQuotaPatch, AiQuotaResetCreditsView,
     AiQuotaUnavailableReason, AiQuotaWindow, AiQuotaWindowKind, AiScope,
-    DenyAllAiHarnessControlPlaneAccessPolicy, ModelReasoningEffort, ModelReasoningEffortProfile,
-    ai_control_plane_root_fields, apply_quota_update, authorize_harness_control_plane_action,
-    pool_harness_quotas, resolve_quota_after_probe,
+    DenyAllAiHarnessControlPlaneAccessPolicy, MAX_AI_HARNESS_INSTANCES, MAX_AI_HARNESS_MODELS,
+    MAX_AI_HARNESS_QUOTA_WINDOWS, ModelReasoningEffort, ModelReasoningEffortProfile,
+    ai_control_plane_root_fields, apply_quota_update, pool_harness_quotas,
+    resolve_quota_after_probe,
 };
 use secrecy::{ExposeSecret, SecretString};
 use uuid::Uuid;
 
 const SAMPLE_SHA256: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const FP_1: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+const FP_2: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+const FP_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const FP_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
 fn principal(subject: &str, roles: &[&str]) -> AuthPrincipal {
     AuthPrincipal::User(AuthUser {
@@ -38,6 +46,18 @@ fn principal(subject: &str, roles: &[&str]) -> AuthPrincipal {
         scopes: vec![],
         session: SessionContext::default(),
         token_claims: AccessTokenMetadata::default(),
+    })
+}
+
+fn error_code(response: &async_graphql::Response) -> Option<String> {
+    response.errors.first().and_then(|err| {
+        err.extensions
+            .as_ref()
+            .and_then(|ext| ext.get("code"))
+            .and_then(|val| match val {
+                async_graphql::Value::String(code) => Some(code.clone()),
+                _ => None,
+            })
     })
 }
 
@@ -72,30 +92,88 @@ impl AiHarnessControlPlaneAccessPolicy for RoleBasedPolicy {
     }
 }
 
+/// Captures `ExtensionContext::stringify_execute_doc`, the exact redaction
+/// hook used by async-graphql's Logger, Tracing, and OpenTelemetry extensions.
+struct DocumentCapture(Arc<Mutex<Vec<String>>>);
+struct DocumentCaptureExt(Arc<Mutex<Vec<String>>>);
+
+impl ExtensionFactory for DocumentCapture {
+    fn create(&self) -> Arc<dyn Extension> {
+        Arc::new(DocumentCaptureExt(self.0.clone()))
+    }
+}
+
+#[async_trait]
+impl Extension for DocumentCaptureExt {
+    async fn parse_query(
+        &self,
+        ctx: &ExtensionContext<'_>,
+        query: &str,
+        variables: &Variables,
+        next: NextParseQuery<'_>,
+    ) -> ServerResult<ExecutableDocument> {
+        let document = next.run(ctx, query, variables).await?;
+        self.0
+            .lock()
+            .expect("capture lock")
+            .push(ctx.stringify_execute_doc(&document, variables));
+        Ok(document)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum FaultMode {
+    #[default]
+    None,
+    InvalidAdvisoryOrigin,
+    InvalidOutcomeSha,
+    OversizeHarnesses,
+    DuplicateHarnesses,
+    OversizeModels,
+    DuplicateModels,
+    OversizeCatalogOptions,
+    OversizeQuotas,
+    DuplicateQuotas,
+    MismatchedQuotaDriver,
+    MismatchedPooledWindowKind,
+}
+
+/// Host stub that deliberately performs NO authorization of its own so tests
+/// prove the library itself enforces `AiHarnessControlPlaneAccessPolicy`.
 struct StubHarnessControlPlane {
-    policy: Arc<dyn AiHarnessControlPlaneAccessPolicy>,
     locks: AiHarnessInstanceLockRegistry,
+    calls: AtomicUsize,
     usage_access: Mutex<BTreeMap<String, AiHarnessUsageAccess>>,
     last_callback: Mutex<Option<String>>,
     last_credentials: Mutex<Vec<(String, String)>>,
-    invalid_advisory: Mutex<bool>,
-    invalid_outcome_sha: Mutex<bool>,
+    fault: Mutex<FaultMode>,
 }
 
 impl StubHarnessControlPlane {
-    fn new(policy: Arc<dyn AiHarnessControlPlaneAccessPolicy>) -> Self {
+    fn new() -> Self {
         let mut usage_access = BTreeMap::new();
         usage_access.insert("codex-primary".to_owned(), AiHarnessUsageAccess::Allowed);
         usage_access.insert("codex-secondary".to_owned(), AiHarnessUsageAccess::Allowed);
         Self {
-            policy,
             locks: AiHarnessInstanceLockRegistry::new(),
+            calls: AtomicUsize::new(0),
             usage_access: Mutex::new(usage_access),
             last_callback: Mutex::new(None),
             last_credentials: Mutex::new(Vec::new()),
-            invalid_advisory: Mutex::new(false),
-            invalid_outcome_sha: Mutex::new(false),
+            fault: Mutex::new(FaultMode::None),
         }
+    }
+
+    fn set_fault(&self, mode: FaultMode) {
+        *self.fault.lock().expect("fault lock") = mode;
+    }
+
+    fn fault(&self) -> FaultMode {
+        *self.fault.lock().expect("fault lock")
+    }
+
+    fn call_count(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
     }
 
     fn installed_view(&self, instance_id: &str) -> AiInstalledHarnessView {
@@ -131,38 +209,33 @@ impl StubHarnessControlPlane {
 impl AiHarnessDiscoveryService for StubHarnessControlPlane {
     async fn list_harnesses(
         &self,
-        principal: &AuthPrincipal,
-        scope: AiScope,
+        _principal: &AuthPrincipal,
+        _scope: AiScope,
     ) -> Result<Vec<AiInstalledHarnessView>, AiError> {
-        authorize_harness_control_plane_action(
-            self.policy.as_ref(),
-            principal,
-            &scope,
-            None,
-            AiHarnessControlPlaneAction::ReadDiscovery,
-        )
-        .await?;
-        Ok(vec![
-            self.installed_view("codex-primary"),
-            self.installed_view("codex-secondary"),
-        ])
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        match self.fault() {
+            FaultMode::OversizeHarnesses => Ok((0..=MAX_AI_HARNESS_INSTANCES)
+                .map(|idx| self.installed_view(&format!("codex-{idx}")))
+                .collect()),
+            FaultMode::DuplicateHarnesses => Ok(vec![
+                self.installed_view("codex-primary"),
+                self.installed_view("codex-primary"),
+            ]),
+            _ => Ok(vec![
+                self.installed_view("codex-primary"),
+                self.installed_view("codex-secondary"),
+            ]),
+        }
     }
 
     async fn set_usage_access(
         &self,
-        principal: &AuthPrincipal,
-        scope: AiScope,
+        _principal: &AuthPrincipal,
+        _scope: AiScope,
         instance_id: AiHarnessInstanceId,
         usage_access: AiHarnessUsageAccess,
     ) -> Result<AiInstalledHarnessView, AiError> {
-        authorize_harness_control_plane_action(
-            self.policy.as_ref(),
-            principal,
-            &scope,
-            Some(&instance_id),
-            AiHarnessControlPlaneAction::ManageUsageAccess,
-        )
-        .await?;
+        self.calls.fetch_add(1, Ordering::SeqCst);
         self.usage_access
             .lock()
             .expect("usage_access lock")
@@ -175,18 +248,11 @@ impl AiHarnessDiscoveryService for StubHarnessControlPlane {
 impl AiHarnessModelCatalogService for StubHarnessControlPlane {
     async fn list_models(
         &self,
-        principal: &AuthPrincipal,
-        scope: AiScope,
-        instance_id: AiHarnessInstanceId,
+        _principal: &AuthPrincipal,
+        _scope: AiScope,
+        _instance_id: AiHarnessInstanceId,
     ) -> Result<Vec<AiHarnessModelCatalogEntry>, AiError> {
-        authorize_harness_control_plane_action(
-            self.policy.as_ref(),
-            principal,
-            &scope,
-            Some(&instance_id),
-            AiHarnessControlPlaneAction::ReadModelCatalog,
-        )
-        .await?;
+        self.calls.fetch_add(1, Ordering::SeqCst);
         let profile = ModelReasoningEffortProfile::new(
             "gpt-5-codex",
             [
@@ -197,8 +263,8 @@ impl AiHarnessModelCatalogService for StubHarnessControlPlane {
             ModelReasoningEffort::Medium,
         )
         .expect("profile should be valid");
-        Ok(vec![AiHarnessModelCatalogEntry {
-            model_id: "gpt-5-codex".to_owned(),
+        let base_entry = |model_id: String| AiHarnessModelCatalogEntry {
+            model_id,
             display_name: "GPT-5 Codex".to_owned(),
             context_window: Some(256_000),
             max_output_tokens: Some(32_000),
@@ -224,7 +290,38 @@ impl AiHarnessModelCatalogService for StubHarnessControlPlane {
                 visible_reasoning_summaries: true,
                 local: true,
             },
-        }])
+        };
+        match self.fault() {
+            FaultMode::OversizeModels => Ok((0..=MAX_AI_HARNESS_MODELS)
+                .map(|idx| base_entry(format!("model-{idx}")))
+                .collect()),
+            FaultMode::DuplicateModels => Ok(vec![
+                base_entry("gpt-5-codex".to_owned()),
+                base_entry("gpt-5-codex".to_owned()),
+            ]),
+            FaultMode::OversizeCatalogOptions => {
+                // 40 models * 30 options = 1,200 options > MAX_AI_HARNESS_CATALOG_TOTAL_OPTIONS (1,024).
+                Ok((0..40)
+                    .map(|idx| AiHarnessModelCatalogEntry {
+                        model_id: format!("model-{idx}"),
+                        display_name: format!("Model {idx}"),
+                        context_window: Some(128_000),
+                        max_output_tokens: Some(16_000),
+                        option_descriptors: (0..30)
+                            .map(|opt| AiProviderOptionDescriptor::Boolean {
+                                id: format!("opt_{opt}"),
+                                label: format!("Option {opt}"),
+                                default_value: Some(false),
+                                current_value: false,
+                                role: AiProviderOptionRole::Other,
+                            })
+                            .collect(),
+                        capabilities: AiHarnessModelCapabilitiesView::default(),
+                    })
+                    .collect())
+            }
+            _ => Ok(vec![base_entry("gpt-5-codex".to_owned())]),
+        }
     }
 }
 
@@ -232,19 +329,12 @@ impl AiHarnessModelCatalogService for StubHarnessControlPlane {
 impl AiHarnessMaintenanceService for StubHarnessControlPlane {
     async fn check_update(
         &self,
-        principal: &AuthPrincipal,
-        scope: AiScope,
+        _principal: &AuthPrincipal,
+        _scope: AiScope,
         instance_id: AiHarnessInstanceId,
     ) -> Result<AiHarnessUpdateAdvisory, AiError> {
-        authorize_harness_control_plane_action(
-            self.policy.as_ref(),
-            principal,
-            &scope,
-            Some(&instance_id),
-            AiHarnessControlPlaneAction::ReadUpdateAdvisory,
-        )
-        .await?;
-        if *self.invalid_advisory.lock().expect("invalid_advisory lock") {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if self.fault() == FaultMode::InvalidAdvisoryOrigin {
             return Ok(AiHarnessUpdateAdvisory {
                 instance_id: instance_id.into(),
                 driver_kind: AiHarnessDriverKind::CODEX.to_owned(),
@@ -272,24 +362,13 @@ impl AiHarnessMaintenanceService for StubHarnessControlPlane {
 
     async fn apply_update(
         &self,
-        principal: &AuthPrincipal,
-        scope: AiScope,
+        _principal: &AuthPrincipal,
+        _scope: AiScope,
         instance_id: AiHarnessInstanceId,
     ) -> Result<AiHarnessUpdateOutcome, AiError> {
-        authorize_harness_control_plane_action(
-            self.policy.as_ref(),
-            principal,
-            &scope,
-            Some(&instance_id),
-            AiHarnessControlPlaneAction::ApplyUpdate,
-        )
-        .await?;
+        self.calls.fetch_add(1, Ordering::SeqCst);
         let _guard = self.locks.try_acquire(&instance_id)?;
-        let digest = if *self
-            .invalid_outcome_sha
-            .lock()
-            .expect("invalid_outcome_sha lock")
-        {
+        let digest = if self.fault() == FaultMode::InvalidOutcomeSha {
             "not-a-sha256".to_owned()
         } else {
             SAMPLE_SHA256.to_owned()
@@ -310,18 +389,11 @@ impl AiHarnessMaintenanceService for StubHarnessControlPlane {
 impl AiHarnessAccountService for StubHarnessControlPlane {
     async fn account_status(
         &self,
-        principal: &AuthPrincipal,
-        scope: AiScope,
+        _principal: &AuthPrincipal,
+        _scope: AiScope,
         instance_id: AiHarnessInstanceId,
     ) -> Result<AiHarnessAccountStatusView, AiError> {
-        authorize_harness_control_plane_action(
-            self.policy.as_ref(),
-            principal,
-            &scope,
-            Some(&instance_id),
-            AiHarnessControlPlaneAction::ReadAccountStatus,
-        )
-        .await?;
+        self.calls.fetch_add(1, Ordering::SeqCst);
         Ok(AiHarnessAccountStatusView {
             instance_id: instance_id.into(),
             driver_kind: AiHarnessDriverKind::CODEX.to_owned(),
@@ -335,25 +407,18 @@ impl AiHarnessAccountService for StubHarnessControlPlane {
 
     async fn auth_flow_state(
         &self,
-        principal: &AuthPrincipal,
-        scope: AiScope,
+        _principal: &AuthPrincipal,
+        _scope: AiScope,
         instance_id: AiHarnessInstanceId,
     ) -> Result<AiHarnessAuthFlowState, AiError> {
-        authorize_harness_control_plane_action(
-            self.policy.as_ref(),
-            principal,
-            &scope,
-            Some(&instance_id),
-            AiHarnessControlPlaneAction::ReadAccountStatus,
-        )
-        .await?;
+        self.calls.fetch_add(1, Ordering::SeqCst);
         Ok(AiHarnessAuthFlowState {
             flow_id: Some("flow-1".to_owned()),
             instance_id: instance_id.into(),
             driver_kind: AiHarnessDriverKind::CODEX.to_owned(),
             status: AiHarnessAuthFlowStatus::Waiting,
             interaction: Some(AiHarnessAuthInteraction::Browser {
-                url: AiHarnessAuthUrl::parse("http://127.0.0.1:1455/oauth/start")
+                url: AiHarnessAuthUrl::parse("http://127.0.0.1:1455/oauth/start?state=live-nonce")
                     .expect("loopback callback URL should be valid"),
                 requires_consent: true,
                 accepts_callback: true,
@@ -365,18 +430,11 @@ impl AiHarnessAccountService for StubHarnessControlPlane {
 
     async fn start_auth_flow(
         &self,
-        principal: &AuthPrincipal,
-        scope: AiScope,
+        _principal: &AuthPrincipal,
+        _scope: AiScope,
         instance_id: AiHarnessInstanceId,
     ) -> Result<AiHarnessAuthFlowState, AiError> {
-        authorize_harness_control_plane_action(
-            self.policy.as_ref(),
-            principal,
-            &scope,
-            Some(&instance_id),
-            AiHarnessControlPlaneAction::ManageAccountAuth,
-        )
-        .await?;
+        self.calls.fetch_add(1, Ordering::SeqCst);
         let _guard = self.locks.try_acquire(&instance_id)?;
         Ok(AiHarnessAuthFlowState {
             flow_id: Some("flow-2".to_owned()),
@@ -395,19 +453,12 @@ impl AiHarnessAccountService for StubHarnessControlPlane {
 
     async fn submit_auth_callback(
         &self,
-        principal: &AuthPrincipal,
-        scope: AiScope,
+        _principal: &AuthPrincipal,
+        _scope: AiScope,
         instance_id: AiHarnessInstanceId,
         submission: AiHarnessAuthCallbackSubmission,
     ) -> Result<AiHarnessAuthFlowState, AiError> {
-        authorize_harness_control_plane_action(
-            self.policy.as_ref(),
-            principal,
-            &scope,
-            Some(&instance_id),
-            AiHarnessControlPlaneAction::ManageAccountAuth,
-        )
-        .await?;
+        self.calls.fetch_add(1, Ordering::SeqCst);
         *self.last_callback.lock().expect("last_callback lock") =
             Some(submission.callback_payload().expose_secret().to_owned());
         Ok(AiHarnessAuthFlowState {
@@ -423,20 +474,13 @@ impl AiHarnessAccountService for StubHarnessControlPlane {
 
     async fn submit_auth_credentials(
         &self,
-        principal: &AuthPrincipal,
-        scope: AiScope,
+        _principal: &AuthPrincipal,
+        _scope: AiScope,
         instance_id: AiHarnessInstanceId,
         flow_id: String,
         entries: Vec<AiHarnessAuthCredentialEntry>,
     ) -> Result<AiHarnessAuthFlowState, AiError> {
-        authorize_harness_control_plane_action(
-            self.policy.as_ref(),
-            principal,
-            &scope,
-            Some(&instance_id),
-            AiHarnessControlPlaneAction::ManageAccountAuth,
-        )
-        .await?;
+        self.calls.fetch_add(1, Ordering::SeqCst);
         *self.last_credentials.lock().expect("last_credentials lock") = entries
             .iter()
             .map(|entry| {
@@ -459,19 +503,12 @@ impl AiHarnessAccountService for StubHarnessControlPlane {
 
     async fn cancel_auth_flow(
         &self,
-        principal: &AuthPrincipal,
-        scope: AiScope,
+        _principal: &AuthPrincipal,
+        _scope: AiScope,
         instance_id: AiHarnessInstanceId,
         flow_id: Option<String>,
     ) -> Result<AiHarnessAuthFlowState, AiError> {
-        authorize_harness_control_plane_action(
-            self.policy.as_ref(),
-            principal,
-            &scope,
-            Some(&instance_id),
-            AiHarnessControlPlaneAction::ManageAccountAuth,
-        )
-        .await?;
+        self.calls.fetch_add(1, Ordering::SeqCst);
         Ok(AiHarnessAuthFlowState {
             flow_id,
             instance_id: instance_id.into(),
@@ -485,18 +522,11 @@ impl AiHarnessAccountService for StubHarnessControlPlane {
 
     async fn sign_out(
         &self,
-        principal: &AuthPrincipal,
-        scope: AiScope,
+        _principal: &AuthPrincipal,
+        _scope: AiScope,
         instance_id: AiHarnessInstanceId,
     ) -> Result<AiHarnessAccountStatusView, AiError> {
-        authorize_harness_control_plane_action(
-            self.policy.as_ref(),
-            principal,
-            &scope,
-            Some(&instance_id),
-            AiHarnessControlPlaneAction::ManageAccountAuth,
-        )
-        .await?;
+        self.calls.fetch_add(1, Ordering::SeqCst);
         Ok(AiHarnessAccountStatusView {
             instance_id: instance_id.into(),
             driver_kind: AiHarnessDriverKind::CODEX.to_owned(),
@@ -513,23 +543,16 @@ impl AiHarnessAccountService for StubHarnessControlPlane {
 impl AiHarnessQuotaService for StubHarnessControlPlane {
     async fn quota_snapshot(
         &self,
-        principal: &AuthPrincipal,
-        scope: AiScope,
+        _principal: &AuthPrincipal,
+        _scope: AiScope,
         instance_id: AiHarnessInstanceId,
     ) -> Result<AiHarnessQuotaSnapshot, AiError> {
-        authorize_harness_control_plane_action(
-            self.policy.as_ref(),
-            principal,
-            &scope,
-            Some(&instance_id),
-            AiHarnessControlPlaneAction::ReadQuota,
-        )
-        .await?;
+        self.calls.fetch_add(1, Ordering::SeqCst);
         Ok(AiHarnessQuotaSnapshot {
             instance_id: instance_id.into(),
             driver_kind: AiHarnessDriverKind::CODEX.to_owned(),
             checked_at: 1_700_000_000,
-            credential_fingerprint: Some("fp-account-1".to_owned()),
+            credential_fingerprint: Some(FP_1.to_owned()),
             needs_usage_access: false,
             zero_spend_cap: false,
             unavailable: None,
@@ -551,80 +574,173 @@ impl AiHarnessQuotaService for StubHarnessControlPlane {
 
     async fn quota_snapshots(
         &self,
-        principal: &AuthPrincipal,
-        scope: AiScope,
+        _principal: &AuthPrincipal,
+        _scope: AiScope,
         driver_kind: Option<AiHarnessDriverKind>,
     ) -> Result<Vec<AiHarnessQuotaSnapshot>, AiError> {
-        authorize_harness_control_plane_action(
-            self.policy.as_ref(),
-            principal,
-            &scope,
-            None,
-            AiHarnessControlPlaneAction::ReadQuota,
-        )
-        .await?;
+        self.calls.fetch_add(1, Ordering::SeqCst);
         let driver = driver_kind
             .map(String::from)
             .unwrap_or_else(|| AiHarnessDriverKind::CLAUDE_CODE.to_owned());
-        Ok(vec![
-            AiHarnessQuotaSnapshot {
-                instance_id: "acct-a".to_owned(),
-                driver_kind: driver.clone(),
+        match self.fault() {
+            FaultMode::OversizeQuotas => Ok((0..=MAX_AI_HARNESS_INSTANCES)
+                .map(|idx| AiHarnessQuotaSnapshot {
+                    instance_id: format!("acct-{idx}"),
+                    driver_kind: driver.clone(),
+                    checked_at: 1_700_000_000,
+                    credential_fingerprint: Some(FP_A.to_owned()),
+                    needs_usage_access: false,
+                    zero_spend_cap: false,
+                    unavailable: None,
+                    reset_credits: None,
+                    windows: vec![],
+                })
+                .collect()),
+            FaultMode::DuplicateQuotas => Ok(vec![
+                AiHarnessQuotaSnapshot {
+                    instance_id: "acct-dup".to_owned(),
+                    driver_kind: driver.clone(),
+                    checked_at: 1_700_000_000,
+                    credential_fingerprint: Some(FP_A.to_owned()),
+                    needs_usage_access: false,
+                    zero_spend_cap: false,
+                    unavailable: None,
+                    reset_credits: None,
+                    windows: vec![],
+                },
+                AiHarnessQuotaSnapshot {
+                    instance_id: "acct-dup".to_owned(),
+                    driver_kind: driver,
+                    checked_at: 1_700_000_000,
+                    credential_fingerprint: Some(FP_B.to_owned()),
+                    needs_usage_access: false,
+                    zero_spend_cap: false,
+                    unavailable: None,
+                    reset_credits: None,
+                    windows: vec![],
+                },
+            ]),
+            FaultMode::MismatchedQuotaDriver => Ok(vec![AiHarnessQuotaSnapshot {
+                instance_id: "acct-wrong".to_owned(),
+                driver_kind: AiHarnessDriverKind::GROK_ACP.to_owned(),
                 checked_at: 1_700_000_000,
-                credential_fingerprint: Some("fp-a".to_owned()),
+                credential_fingerprint: Some(FP_A.to_owned()),
                 needs_usage_access: false,
                 zero_spend_cap: false,
                 unavailable: None,
                 reset_credits: None,
-                windows: vec![
-                    AiQuotaWindow::new(
-                        "weekly",
-                        AiQuotaWindowKind::Weekly,
-                        "Weekly",
-                        None,
-                        48.0, // 52% left
-                        Some(1_700_300_000),
-                        Some(10_080),
-                    )
-                    .expect("window"),
-                ],
-            },
-            AiHarnessQuotaSnapshot {
-                instance_id: "acct-b".to_owned(),
-                driver_kind: driver,
-                checked_at: 1_700_000_000,
-                credential_fingerprint: Some("fp-b".to_owned()),
-                needs_usage_access: false,
-                zero_spend_cap: false,
-                unavailable: None,
-                reset_credits: None,
-                windows: vec![
-                    AiQuotaWindow::new(
-                        "weekly",
-                        AiQuotaWindowKind::Weekly,
-                        "Weekly",
-                        None,
-                        72.0, // 28% left
-                        Some(1_700_180_000),
-                        Some(10_080),
-                    )
-                    .expect("window"),
-                ],
-            },
-        ])
+                windows: vec![],
+            }]),
+            FaultMode::MismatchedPooledWindowKind => Ok(vec![
+                AiHarnessQuotaSnapshot {
+                    instance_id: "acct-a".to_owned(),
+                    driver_kind: driver.clone(),
+                    checked_at: 1_700_000_000,
+                    credential_fingerprint: Some(FP_A.to_owned()),
+                    needs_usage_access: false,
+                    zero_spend_cap: false,
+                    unavailable: None,
+                    reset_credits: None,
+                    windows: vec![
+                        AiQuotaWindow::new(
+                            "weekly",
+                            AiQuotaWindowKind::Weekly,
+                            "Weekly",
+                            None,
+                            40.0,
+                            None,
+                            None,
+                        )
+                        .unwrap(),
+                    ],
+                },
+                AiHarnessQuotaSnapshot {
+                    instance_id: "acct-b".to_owned(),
+                    driver_kind: driver,
+                    checked_at: 1_700_000_000,
+                    credential_fingerprint: Some(FP_B.to_owned()),
+                    needs_usage_access: false,
+                    zero_spend_cap: false,
+                    unavailable: None,
+                    reset_credits: None,
+                    windows: vec![
+                        AiQuotaWindow::new(
+                            "weekly",
+                            AiQuotaWindowKind::Session,
+                            "Weekly",
+                            None,
+                            50.0,
+                            None,
+                            None,
+                        )
+                        .unwrap(),
+                    ],
+                },
+            ]),
+            _ => Ok(vec![
+                AiHarnessQuotaSnapshot {
+                    instance_id: "acct-a".to_owned(),
+                    driver_kind: driver.clone(),
+                    checked_at: 1_700_000_000,
+                    credential_fingerprint: Some(FP_A.to_owned()),
+                    needs_usage_access: false,
+                    zero_spend_cap: false,
+                    unavailable: None,
+                    reset_credits: None,
+                    windows: vec![
+                        AiQuotaWindow::new(
+                            "weekly",
+                            AiQuotaWindowKind::Weekly,
+                            "Weekly",
+                            None,
+                            48.0, // 52% left
+                            Some(1_700_300_000),
+                            Some(10_080),
+                        )
+                        .expect("window"),
+                    ],
+                },
+                AiHarnessQuotaSnapshot {
+                    instance_id: "acct-b".to_owned(),
+                    driver_kind: driver,
+                    checked_at: 1_700_000_000,
+                    credential_fingerprint: Some(FP_B.to_owned()),
+                    needs_usage_access: false,
+                    zero_spend_cap: false,
+                    unavailable: None,
+                    reset_credits: None,
+                    windows: vec![
+                        AiQuotaWindow::new(
+                            "weekly",
+                            AiQuotaWindowKind::Weekly,
+                            "Weekly",
+                            None,
+                            72.0, // 28% left
+                            Some(1_700_180_000),
+                            Some(10_080),
+                        )
+                        .expect("window"),
+                    ],
+                },
+            ]),
+        }
     }
 }
 
-fn schema_with_stub(
+fn schema_with(
+    policy: Option<Arc<dyn AiHarnessControlPlaneAccessPolicy>>,
     stub: Arc<StubHarnessControlPlane>,
 ) -> Schema<AiHarnessQueryRoot, AiHarnessMutationRoot, EmptySubscription> {
-    Schema::build(AiHarnessQueryRoot, AiHarnessMutationRoot, EmptySubscription)
+    let mut builder = Schema::build(AiHarnessQueryRoot, AiHarnessMutationRoot, EmptySubscription)
         .data(stub.clone() as Arc<dyn AiHarnessDiscoveryService>)
         .data(stub.clone() as Arc<dyn AiHarnessModelCatalogService>)
         .data(stub.clone() as Arc<dyn AiHarnessMaintenanceService>)
         .data(stub.clone() as Arc<dyn AiHarnessAccountService>)
-        .data(stub as Arc<dyn AiHarnessQuotaService>)
-        .finish()
+        .data(stub as Arc<dyn AiHarnessQuotaService>);
+    if let Some(policy) = policy {
+        builder = builder.data(policy);
+    }
+    builder.finish()
 }
 
 #[test]
@@ -707,8 +823,9 @@ fn auth_urls_enforce_https_and_exact_loopback_http_only() {
 }
 
 #[test]
-fn update_argv_plan_and_advisory_enforce_verified_origins_and_no_shell() {
-    let plan = AiHarnessUpdateArgvPlan::new(
+fn update_argv_plan_and_advisory_enforce_verified_origins_allowlists_and_no_launchers() {
+    // Valid origin-bound plans.
+    let npm_plan = AiHarnessUpdateArgvPlan::new(
         AiHarnessInstallOrigin::Npm,
         "/usr/bin/npm",
         vec![
@@ -718,9 +835,39 @@ fn update_argv_plan_and_advisory_enforce_verified_origins_and_no_shell() {
         ],
     )
     .expect("verified npm plan should succeed");
-    assert_eq!(plan.install_origin(), AiHarnessInstallOrigin::Npm);
-    assert_eq!(plan.executable(), "/usr/bin/npm");
-    assert_eq!(plan.args().len(), 3);
+    assert_eq!(npm_plan.install_origin(), AiHarnessInstallOrigin::Npm);
+    assert_eq!(npm_plan.executable(), "/usr/bin/npm");
+    assert_eq!(npm_plan.args().len(), 3);
+
+    assert!(
+        AiHarnessUpdateArgvPlan::new(
+            AiHarnessInstallOrigin::Mise,
+            "/usr/local/bin/mise",
+            vec!["upgrade".to_owned(), "codex".to_owned()],
+        )
+        .is_ok()
+    );
+    assert!(
+        AiHarnessUpdateArgvPlan::new(
+            AiHarnessInstallOrigin::NativeInstaller,
+            "/usr/local/bin/codex",
+            vec!["update".to_owned()],
+        )
+        .is_ok()
+    );
+
+    // Npm and Mise refuse any executable basename other than npm/mise.
+    assert!(
+        AiHarnessUpdateArgvPlan::new(
+            AiHarnessInstallOrigin::Npm,
+            "/usr/local/bin/other-tool",
+            vec![],
+        )
+        .is_err()
+    );
+    assert!(
+        AiHarnessUpdateArgvPlan::new(AiHarnessInstallOrigin::Mise, "/usr/bin/npm", vec![]).is_err()
+    );
 
     for non_updatable in [
         AiHarnessInstallOrigin::SystemPackageManager,
@@ -735,21 +882,43 @@ fn update_argv_plan_and_advisory_enforce_verified_origins_and_no_shell() {
         );
     }
 
-    for bad_exe in [
-        "/bin/sh",
-        "/usr/bin/bash",
-        "/bin/zsh",
-        "/usr/bin/pwsh",
-        "relative/tool",
-        "/usr/bin/../bin/tool",
-        "/usr/bin/./tool",
-        "/usr/bin/tool\u{202E}x",
+    // F4 regression: shells, suffixed shells, env/busybox/toybox/sudo/doas/su launchers,
+    // and scripting interpreters (python*, perl, ruby, node, etc.) are all refused.
+    for origin in [
+        AiHarnessInstallOrigin::Npm,
+        AiHarnessInstallOrigin::Mise,
+        AiHarnessInstallOrigin::NativeInstaller,
     ] {
-        assert!(
-            AiHarnessUpdateArgvPlan::new(AiHarnessInstallOrigin::NativeInstaller, bad_exe, vec![])
-                .is_err(),
-            "{bad_exe:?}"
-        );
+        for (bad_exe, args) in [
+            ("/usr/bin/env", vec!["sh", "-c", "id"]),
+            ("/bin/busybox", vec!["sh", "-c", "id"]),
+            ("/usr/bin/toybox", vec!["sh", "-c", "id"]),
+            ("/usr/bin/python3", vec!["-c", "import os; os.system('id')"]),
+            ("/usr/bin/python3.12", vec!["-c", "print(1)"]),
+            ("/usr/bin/perl", vec!["-e", "system('id')"]),
+            ("/usr/bin/ruby", vec!["-e", "system('id')"]),
+            ("/usr/bin/node", vec!["-e", "process.exit(0)"]),
+            ("/usr/bin/sudo", vec!["/bin/sh", "-c", "id"]),
+            ("/usr/bin/doas", vec!["/bin/sh", "-c", "id"]),
+            ("/bin/su", vec!["-c", "id"]),
+            ("/bin/bash.real", vec!["-c", "id"]),
+            ("/bin/sh.distrib", vec!["-c", "id"]),
+            ("/bin/sh", vec![]),
+            ("/usr/bin/bash", vec![]),
+            ("/bin/zsh", vec![]),
+            ("/usr/bin/pwsh", vec![]),
+            ("/usr/local/bin/wrapper.sh", vec![]),
+            ("relative/tool", vec![]),
+            ("/usr/bin/../bin/tool", vec![]),
+            ("/usr/bin/./tool", vec![]),
+            ("/usr/bin/tool\u{202E}x", vec![]),
+        ] {
+            assert!(
+                AiHarnessUpdateArgvPlan::new(origin, bad_exe, args.into_iter().map(str::to_owned),)
+                    .is_err(),
+                "{origin:?} must reject {bad_exe:?}"
+            );
+        }
     }
 
     let bad_outcome = AiHarnessUpdateOutcome {
@@ -805,7 +974,7 @@ fn option_descriptor_generalizes_reasoning_profile_and_validates_choices() {
 }
 
 #[test]
-fn auth_submissions_redact_debug_and_single_flight_locks_serialize_per_instance() {
+fn auth_submissions_control_chars_and_single_flight_locks_enforce_invariants() {
     let callback = AiHarnessAuthCallbackSubmission::new(
         "flow-99",
         SecretString::from("https://127.0.0.1:1455/cb?code=SUPER_SECRET_OAUTH_CODE"),
@@ -820,6 +989,42 @@ fn auth_submissions_redact_debug_and_single_flight_locks_serialize_per_instance(
     let entry_debug = format!("{entry:?}");
     assert!(!entry_debug.contains("sk-super-secret"));
     assert!(entry_debug.contains("REDACTED"));
+
+    // F6: terminal excerpts allow \n and \t but reject ESC, CR, NUL, and bidi format chars.
+    assert!(
+        AiHarnessAuthInteraction::Terminal {
+            redacted_output_excerpt: "line 1\n\tline 2".to_owned(),
+            truncated: false,
+        }
+        .validate()
+        .is_ok()
+    );
+    for bad_excerpt in [
+        "ansi \x1b[31mred\x1b[0m",
+        "carriage\rreturn",
+        "null\0byte",
+        "bidi\u{202E}spoof",
+    ] {
+        assert!(
+            AiHarnessAuthInteraction::Terminal {
+                redacted_output_excerpt: bad_excerpt.to_owned(),
+                truncated: false,
+            }
+            .validate()
+            .is_err(),
+            "{bad_excerpt:?}"
+        );
+    }
+
+    // F6: device user_code rejects bidi format characters as well as controls.
+    assert!(
+        AiHarnessAuthInteraction::DeviceCode {
+            url: AiHarnessHttpsUrl::parse("https://auth.example.com/device").unwrap(),
+            user_code: "ABCD\u{202E}EFGH".to_owned(),
+        }
+        .validate()
+        .is_err()
+    );
 
     let bad_state = AiHarnessAuthFlowState {
         flow_id: Some("flow-99".to_owned()),
@@ -856,7 +1061,7 @@ fn auth_submissions_redact_debug_and_single_flight_locks_serialize_per_instance(
 }
 
 #[test]
-fn quota_sparse_merge_transient_retention_fingerprint_reset_and_pooling_work() {
+fn quota_sparse_merge_transient_retention_fingerprint_reset_pooling_and_errors_work() {
     // Clamping and non-finite rejection.
     let clamped_low = AiQuotaWindow::new(
         "session",
@@ -895,11 +1100,25 @@ fn quota_sparse_merge_transient_retention_fingerprint_reset_and_pooling_work() {
         .is_err()
     );
 
+    // F6: credential_fingerprint must be a 64-char lowercase hex SHA-256 digest.
+    let bad_fp_snapshot = AiHarnessQuotaSnapshot {
+        instance_id: "claude-1".to_owned(),
+        driver_kind: "claude_code".to_owned(),
+        checked_at: 1_700_000_000,
+        credential_fingerprint: Some("sk-prefix-not-sha256".to_owned()),
+        needs_usage_access: false,
+        zero_spend_cap: false,
+        unavailable: None,
+        reset_credits: None,
+        windows: vec![],
+    };
+    assert!(bad_fp_snapshot.validate().is_err());
+
     let initial = AiHarnessQuotaSnapshot {
         instance_id: "claude-1".to_owned(),
         driver_kind: "claude_code".to_owned(),
         checked_at: 1_700_000_000,
-        credential_fingerprint: Some("fp-1".to_owned()),
+        credential_fingerprint: Some(FP_1.to_owned()),
         needs_usage_access: false,
         zero_spend_cap: false,
         unavailable: None,
@@ -939,7 +1158,7 @@ fn quota_sparse_merge_transient_retention_fingerprint_reset_and_pooling_work() {
             instance_id: AiHarnessInstanceId::new("claude-1").unwrap(),
             driver_kind: AiHarnessDriverKind::claude_code(),
             checked_at: 1_700_000_100,
-            credential_fingerprint: Some("fp-1".to_owned()),
+            credential_fingerprint: Some(FP_1.to_owned()),
             needs_usage_access: None,
             zero_spend_cap: None,
             unavailable: AiQuotaPatch::Unchanged,
@@ -967,12 +1186,170 @@ fn quota_sparse_merge_transient_retention_fingerprint_reset_and_pooling_work() {
     assert_eq!(updated.windows[1].used_percent, 48.0);
     assert!(updated.reset_credits.is_some());
 
+    // F5: apply_quota_update error and clearing paths.
+    // 1. Identity mismatch.
+    assert!(
+        apply_quota_update(
+            Some(&initial),
+            AiHarnessQuotaUpdate {
+                instance_id: AiHarnessInstanceId::new("different-instance").unwrap(),
+                driver_kind: AiHarnessDriverKind::claude_code(),
+                checked_at: 1_700_000_100,
+                credential_fingerprint: Some(FP_1.to_owned()),
+                needs_usage_access: None,
+                zero_spend_cap: None,
+                unavailable: AiQuotaPatch::Unchanged,
+                reset_credits: AiQuotaPatch::Unchanged,
+                windows: vec![],
+                remove_window_ids: vec![],
+            },
+        )
+        .is_err()
+    );
+    // 2. Duplicate window IDs in update.
+    assert!(
+        apply_quota_update(
+            Some(&initial),
+            AiHarnessQuotaUpdate {
+                instance_id: AiHarnessInstanceId::new("claude-1").unwrap(),
+                driver_kind: AiHarnessDriverKind::claude_code(),
+                checked_at: 1_700_000_100,
+                credential_fingerprint: Some(FP_1.to_owned()),
+                needs_usage_access: None,
+                zero_spend_cap: None,
+                unavailable: AiQuotaPatch::Unchanged,
+                reset_credits: AiQuotaPatch::Unchanged,
+                windows: vec![
+                    AiQuotaWindow::new(
+                        "dup",
+                        AiQuotaWindowKind::Other,
+                        "A",
+                        None,
+                        10.0,
+                        None,
+                        None
+                    )
+                    .unwrap(),
+                    AiQuotaWindow::new(
+                        "dup",
+                        AiQuotaWindowKind::Other,
+                        "B",
+                        None,
+                        20.0,
+                        None,
+                        None
+                    )
+                    .unwrap(),
+                ],
+                remove_window_ids: vec![],
+            },
+        )
+        .is_err()
+    );
+    // 3. Merged window count exceeds MAX_AI_HARNESS_QUOTA_WINDOWS.
+    assert!(
+        apply_quota_update(
+            Some(&initial),
+            AiHarnessQuotaUpdate {
+                instance_id: AiHarnessInstanceId::new("claude-1").unwrap(),
+                driver_kind: AiHarnessDriverKind::claude_code(),
+                checked_at: 1_700_000_100,
+                credential_fingerprint: Some(FP_1.to_owned()),
+                needs_usage_access: None,
+                zero_spend_cap: None,
+                unavailable: AiQuotaPatch::Unchanged,
+                reset_credits: AiQuotaPatch::Unchanged,
+                windows: (0..MAX_AI_HARNESS_QUOTA_WINDOWS)
+                    .map(|idx| {
+                        AiQuotaWindow::new(
+                            format!("extra-{idx}"),
+                            AiQuotaWindowKind::Other,
+                            "Extra",
+                            None,
+                            1.0,
+                            None,
+                            None,
+                        )
+                        .unwrap()
+                    })
+                    .collect(),
+                remove_window_ids: vec![],
+            },
+        )
+        .is_err()
+    );
+    // 4. remove_window_ids bound enforced (F6).
+    assert!(
+        apply_quota_update(
+            Some(&initial),
+            AiHarnessQuotaUpdate {
+                instance_id: AiHarnessInstanceId::new("claude-1").unwrap(),
+                driver_kind: AiHarnessDriverKind::claude_code(),
+                checked_at: 1_700_000_100,
+                credential_fingerprint: Some(FP_1.to_owned()),
+                needs_usage_access: None,
+                zero_spend_cap: None,
+                unavailable: AiQuotaPatch::Unchanged,
+                reset_credits: AiQuotaPatch::Unchanged,
+                windows: vec![],
+                remove_window_ids: (0..=MAX_AI_HARNESS_QUOTA_WINDOWS)
+                    .map(|idx| format!("w-{idx}"))
+                    .collect(),
+            },
+        )
+        .is_err()
+    );
+    // 5. needs_usage_access = true clears bars and reset credits.
+    let consent_cleared = apply_quota_update(
+        Some(&updated),
+        AiHarnessQuotaUpdate {
+            instance_id: AiHarnessInstanceId::new("claude-1").unwrap(),
+            driver_kind: AiHarnessDriverKind::claude_code(),
+            checked_at: 1_700_000_110,
+            credential_fingerprint: Some(FP_1.to_owned()),
+            needs_usage_access: Some(true),
+            zero_spend_cap: None,
+            unavailable: AiQuotaPatch::Unchanged,
+            reset_credits: AiQuotaPatch::Unchanged,
+            windows: vec![],
+            remove_window_ids: vec![],
+        },
+    )
+    .unwrap();
+    assert!(consent_cleared.needs_usage_access);
+    assert!(consent_cleared.windows.is_empty());
+    assert!(consent_cleared.reset_credits.is_none());
+
+    // 6. unavailable = Unsupported clears bars and reset credits.
+    let unsupported_cleared = apply_quota_update(
+        Some(&updated),
+        AiHarnessQuotaUpdate {
+            instance_id: AiHarnessInstanceId::new("claude-1").unwrap(),
+            driver_kind: AiHarnessDriverKind::claude_code(),
+            checked_at: 1_700_000_120,
+            credential_fingerprint: Some(FP_1.to_owned()),
+            needs_usage_access: None,
+            zero_spend_cap: None,
+            unavailable: AiQuotaPatch::Set(AiQuotaUnavailableReason::Unsupported),
+            reset_credits: AiQuotaPatch::Unchanged,
+            windows: vec![],
+            remove_window_ids: vec![],
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        unsupported_cleared.unavailable,
+        Some(AiQuotaUnavailableReason::Unsupported)
+    );
+    assert!(unsupported_cleared.windows.is_empty());
+    assert!(unsupported_cleared.reset_credits.is_none());
+
     // Transient ProbeFailed retains previous bars when credential fingerprint matches.
     let failed_probe = AiHarnessQuotaSnapshot {
         instance_id: "claude-1".to_owned(),
         driver_kind: "claude_code".to_owned(),
         checked_at: 1_700_000_200,
-        credential_fingerprint: Some("fp-1".to_owned()),
+        credential_fingerprint: Some(FP_1.to_owned()),
         needs_usage_access: false,
         zero_spend_cap: false,
         unavailable: Some(AiQuotaUnavailableReason::ProbeFailed),
@@ -992,7 +1369,7 @@ fn quota_sparse_merge_transient_retention_fingerprint_reset_and_pooling_work() {
         instance_id: "claude-1".to_owned(),
         driver_kind: "claude_code".to_owned(),
         checked_at: 1_700_000_300,
-        credential_fingerprint: Some("fp-2".to_owned()),
+        credential_fingerprint: Some(FP_2.to_owned()),
         needs_usage_access: false,
         zero_spend_cap: false,
         unavailable: Some(AiQuotaUnavailableReason::ProbeFailed),
@@ -1008,7 +1385,7 @@ fn quota_sparse_merge_transient_retention_fingerprint_reset_and_pooling_work() {
         instance_id: "claude-2".to_owned(),
         driver_kind: "claude_code".to_owned(),
         checked_at: 1_700_000_100,
-        credential_fingerprint: Some("fp-other".to_owned()),
+        credential_fingerprint: Some(FP_B.to_owned()),
         needs_usage_access: false,
         zero_spend_cap: false,
         unavailable: None,
@@ -1051,7 +1428,12 @@ fn quota_sparse_merge_transient_retention_fingerprint_reset_and_pooling_work() {
 
     let pooled = pool_harness_quotas(
         AiHarnessDriverKind::claude_code(),
-        &[second, retained, consent_blocked, unsupported],
+        &[
+            second.clone(),
+            retained.clone(),
+            consent_blocked,
+            unsupported,
+        ],
     )
     .unwrap();
     assert_eq!(pooled.total_instance_count, 4);
@@ -1064,7 +1446,6 @@ fn quota_sparse_merge_transient_retention_fingerprint_reset_and_pooling_work() {
         .find(|window| window.window_id == "weekly")
         .expect("weekly window should be pooled");
     assert_eq!(weekly.instance_count, 2);
-    // (52% + 28%) / 2 = 40% left; 60% used; next reset regains 72% / 2 = 36%.
     assert!((weekly.pooled_remaining_percent - 40.0).abs() < 1e-9);
     assert!((weekly.pooled_used_percent - 60.0).abs() < 1e-9);
     assert_eq!(weekly.next_reset_at, Some(1_700_180_000));
@@ -1073,6 +1454,50 @@ fn quota_sparse_merge_transient_retention_fingerprint_reset_and_pooling_work() {
     assert!(weekly.instances[0].stale);
     assert_eq!(weekly.instances[1].instance_id, "claude-2");
     assert!(!weekly.instances[1].stale);
+
+    // F5/F6: pool_harness_quotas error paths.
+    // 1. Mismatched driver kind.
+    assert!(
+        pool_harness_quotas(AiHarnessDriverKind::codex(), std::slice::from_ref(&second)).is_err()
+    );
+    // 2. Duplicate instance_id.
+    assert!(
+        pool_harness_quotas(
+            AiHarnessDriverKind::claude_code(),
+            &[second.clone(), second.clone()]
+        )
+        .is_err()
+    );
+    // 3. Mismatched kind / model_ids for same window_id.
+    let mismatched_kind = AiHarnessQuotaSnapshot {
+        instance_id: "claude-mismatch".to_owned(),
+        driver_kind: "claude_code".to_owned(),
+        checked_at: 1_700_000_100,
+        credential_fingerprint: Some(FP_A.to_owned()),
+        needs_usage_access: false,
+        zero_spend_cap: false,
+        unavailable: None,
+        reset_credits: None,
+        windows: vec![
+            AiQuotaWindow::new(
+                "weekly",
+                AiQuotaWindowKind::Monthly,
+                "Weekly",
+                None,
+                10.0,
+                None,
+                None,
+            )
+            .unwrap(),
+        ],
+    };
+    assert!(
+        pool_harness_quotas(
+            AiHarnessDriverKind::claude_code(),
+            &[second, mismatched_kind]
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -1123,9 +1548,204 @@ fn all_harness_roots_are_registered_as_control_plane_fields() {
 }
 
 #[tokio::test]
-async fn graphql_control_plane_enforces_auth_validation_and_redaction() {
-    let stub = Arc::new(StubHarnessControlPlane::new(Arc::new(RoleBasedPolicy)));
-    let schema = schema_with_stub(stub.clone());
+async fn f1_graphql_logging_extensions_redact_secret_inputs() {
+    let logged = Arc::new(Mutex::new(Vec::new()));
+    let schema = Schema::build(AiHarnessQueryRoot, AiHarnessMutationRoot, EmptySubscription)
+        .extension(DocumentCapture(logged.clone()))
+        .finish();
+
+    #[cfg(not(graphql_case_pascal))]
+    let mutation = r#"mutation {
+        submitAiHarnessAuthCallback(input: { scope: { kind: "p", id: "1" }, instanceId: "i1", flowId: "f1", callbackPayload: "oauth-code-SECRET-1" }) { status }
+        submitAiHarnessAuthCredentials(input: { scope: { kind: "p", id: "1" }, instanceId: "i1", flowId: "f1", entries: [{ fieldId: "api_key", value: "sk-live-SECRET-2" }] }) { status }
+    }"#;
+    #[cfg(graphql_case_pascal)]
+    let mutation = r#"mutation {
+        SubmitAiHarnessAuthCallback(Input: { Scope: { Kind: "p", Id: "1" }, InstanceId: "i1", FlowId: "f1", CallbackPayload: "oauth-code-SECRET-1" }) { Status }
+        SubmitAiHarnessAuthCredentials(Input: { Scope: { Kind: "p", Id: "1" }, InstanceId: "i1", FlowId: "f1", Entries: [{ FieldId: "api_key", Value: "sk-live-SECRET-2" }] }) { Status }
+    }"#;
+
+    let _ = schema.execute(mutation).await;
+
+    // Also verify variable-supplied secrets are redacted.
+    #[cfg(not(graphql_case_pascal))]
+    let var_mutation = r#"mutation($cb: String!, $entries: [SubmitAiHarnessAuthCredentialFieldInput!]!) {
+        submitAiHarnessAuthCallback(input: { scope: { kind: "p", id: "1" }, instanceId: "i1", flowId: "f1", callbackPayload: $cb }) { status }
+        submitAiHarnessAuthCredentials(input: { scope: { kind: "p", id: "1" }, instanceId: "i1", flowId: "f1", entries: $entries }) { status }
+    }"#;
+    #[cfg(graphql_case_pascal)]
+    let var_mutation = r#"mutation($cb: String!, $entries: [SubmitAiHarnessAuthCredentialFieldInput!]!) {
+        SubmitAiHarnessAuthCallback(Input: { Scope: { Kind: "p", Id: "1" }, InstanceId: "i1", FlowId: "f1", CallbackPayload: $cb }) { Status }
+        SubmitAiHarnessAuthCredentials(Input: { Scope: { Kind: "p", Id: "1" }, InstanceId: "i1", FlowId: "f1", Entries: $entries }) { Status }
+    }"#;
+    #[cfg(not(graphql_case_pascal))]
+    let vars = serde_json::json!({
+        "cb": "oauth-code-VAR-SECRET-3",
+        "entries": [{ "fieldId": "api_key", "value": "sk-live-VAR-SECRET-4" }]
+    });
+    #[cfg(graphql_case_pascal)]
+    let vars = serde_json::json!({
+        "cb": "oauth-code-VAR-SECRET-3",
+        "entries": [{ "FieldId": "api_key", "Value": "sk-live-VAR-SECRET-4" }]
+    });
+    let _ = schema
+        .execute(Request::new(var_mutation).variables(Variables::from_json(vars)))
+        .await;
+
+    let output = logged.lock().expect("capture lock").join("\n");
+    for secret in [
+        "oauth-code-SECRET-1",
+        "sk-live-SECRET-2",
+        "oauth-code-VAR-SECRET-3",
+        "sk-live-VAR-SECRET-4",
+    ] {
+        assert!(
+            !output.contains(secret),
+            "secret {secret} leaked to extension log: {output}"
+        );
+    }
+    assert!(
+        output.contains("<secret>"),
+        "expected <secret> redaction marker in extension log: {output}"
+    );
+}
+
+#[tokio::test]
+async fn f2_library_enforces_access_policy_and_fails_closed_without_invoking_service() {
+    let no_roles = principal("no-roles", &[]);
+
+    #[cfg(not(graphql_case_pascal))]
+    let operations = [
+        r#"{ aiHarnesses(scope: { kind: "p", id: "1" }) { instanceId } }"#,
+        r#"{ aiHarnessModels(scope: { kind: "p", id: "1" }, instanceId: "i1") { modelId } }"#,
+        r#"{ aiHarnessUpdateAdvisory(scope: { kind: "p", id: "1" }, instanceId: "i1") { canAutoUpdate } }"#,
+        r#"{ aiHarnessAccountStatus(scope: { kind: "p", id: "1" }, instanceId: "i1") { signedIn } }"#,
+        r#"{ aiHarnessAuthFlow(scope: { kind: "p", id: "1" }, instanceId: "i1") { status } }"#,
+        r#"{ aiHarnessQuota(scope: { kind: "p", id: "1" }, instanceId: "i1") { instanceId } }"#,
+        r#"{ aiHarnessQuotas(scope: { kind: "p", id: "1" }) { instanceId } }"#,
+        r#"{ aiHarnessPooledQuota(scope: { kind: "p", id: "1" }, driverKind: "codex") { driverKind } }"#,
+        r#"mutation { setAiHarnessUsageAccess(input: { scope: { kind: "p", id: "1" }, instanceId: "i1", usageAccess: ALLOWED }) { instanceId } }"#,
+        r#"mutation { applyAiHarnessUpdate(input: { scope: { kind: "p", id: "1" }, instanceId: "i1" }) { observedVersion } }"#,
+        r#"mutation { startAiHarnessAuthFlow(input: { scope: { kind: "p", id: "1" }, instanceId: "i1" }) { status } }"#,
+        r#"mutation { submitAiHarnessAuthCallback(input: { scope: { kind: "p", id: "1" }, instanceId: "i1", flowId: "f1", callbackPayload: "cb" }) { status } }"#,
+        r#"mutation { submitAiHarnessAuthCredentials(input: { scope: { kind: "p", id: "1" }, instanceId: "i1", flowId: "f1", entries: [{ fieldId: "k", value: "v" }] }) { status } }"#,
+        r#"mutation { cancelAiHarnessAuthFlow(input: { scope: { kind: "p", id: "1" }, instanceId: "i1", flowId: "f1" }) { status } }"#,
+        r#"mutation { signOutAiHarnessAccount(input: { scope: { kind: "p", id: "1" }, instanceId: "i1" }) { signedIn } }"#,
+    ];
+    #[cfg(graphql_case_pascal)]
+    let operations = [
+        r#"{ AiHarnesses(Scope: { Kind: "p", Id: "1" }) { InstanceId } }"#,
+        r#"{ AiHarnessModels(Scope: { Kind: "p", Id: "1" }, InstanceId: "i1") { ModelId } }"#,
+        r#"{ AiHarnessUpdateAdvisory(Scope: { Kind: "p", Id: "1" }, InstanceId: "i1") { CanAutoUpdate } }"#,
+        r#"{ AiHarnessAccountStatus(Scope: { Kind: "p", Id: "1" }, InstanceId: "i1") { SignedIn } }"#,
+        r#"{ AiHarnessAuthFlow(Scope: { Kind: "p", Id: "1" }, InstanceId: "i1") { Status } }"#,
+        r#"{ AiHarnessQuota(Scope: { Kind: "p", Id: "1" }, InstanceId: "i1") { InstanceId } }"#,
+        r#"{ AiHarnessQuotas(Scope: { Kind: "p", Id: "1" }) { InstanceId } }"#,
+        r#"{ AiHarnessPooledQuota(Scope: { Kind: "p", Id: "1" }, DriverKind: "codex") { DriverKind } }"#,
+        r#"mutation { SetAiHarnessUsageAccess(Input: { Scope: { Kind: "p", Id: "1" }, InstanceId: "i1", UsageAccess: Allowed }) { InstanceId } }"#,
+        r#"mutation { ApplyAiHarnessUpdate(Input: { Scope: { Kind: "p", Id: "1" }, InstanceId: "i1" }) { ObservedVersion } }"#,
+        r#"mutation { StartAiHarnessAuthFlow(Input: { Scope: { Kind: "p", Id: "1" }, InstanceId: "i1" }) { Status } }"#,
+        r#"mutation { SubmitAiHarnessAuthCallback(Input: { Scope: { Kind: "p", Id: "1" }, InstanceId: "i1", FlowId: "f1", CallbackPayload: "cb" }) { Status } }"#,
+        r#"mutation { SubmitAiHarnessAuthCredentials(Input: { Scope: { Kind: "p", Id: "1" }, InstanceId: "i1", FlowId: "f1", Entries: [{ FieldId: "k", Value: "v" }] }) { Status } }"#,
+        r#"mutation { CancelAiHarnessAuthFlow(Input: { Scope: { Kind: "p", Id: "1" }, InstanceId: "i1", FlowId: "f1" }) { Status } }"#,
+        r#"mutation { SignOutAiHarnessAccount(Input: { Scope: { Kind: "p", Id: "1" }, InstanceId: "i1" }) { SignedIn } }"#,
+    ];
+
+    // 1. DenyAll policy installed -> every single operation fails closed with AI_FORBIDDEN
+    //    and the unprotected stub service is never invoked.
+    let stub = Arc::new(StubHarnessControlPlane::new());
+    let deny_schema = schema_with(
+        Some(Arc::new(DenyAllAiHarnessControlPlaneAccessPolicy)),
+        stub.clone(),
+    );
+    for op in operations {
+        let res = deny_schema
+            .execute(Request::new(op).data(no_roles.clone()))
+            .await;
+        assert_eq!(error_code(&res).as_deref(), Some("AI_FORBIDDEN"), "{op}");
+    }
+    assert_eq!(stub.call_count(), 0, "service must not be invoked on deny");
+
+    // 2. No policy installed in schema context -> fails closed with AI_FORBIDDEN
+    //    and service is never invoked.
+    let stub_no_policy = Arc::new(StubHarnessControlPlane::new());
+    let no_policy_schema = schema_with(None, stub_no_policy.clone());
+    for op in operations {
+        let res = no_policy_schema
+            .execute(Request::new(op).data(no_roles.clone()))
+            .await;
+        assert_eq!(error_code(&res).as_deref(), Some("AI_FORBIDDEN"), "{op}");
+    }
+    assert_eq!(
+        stub_no_policy.call_count(),
+        0,
+        "service must not be invoked when policy is missing"
+    );
+}
+
+#[tokio::test]
+async fn f3_live_signin_material_is_hidden_from_read_only_principals() {
+    let stub = Arc::new(StubHarnessControlPlane::new());
+    let schema = schema_with(Some(Arc::new(RoleBasedPolicy)), stub);
+
+    #[cfg(not(graphql_case_pascal))]
+    let query = r#"{
+        aiHarnessAuthFlow(scope: { kind: "project", id: "p1" }, instanceId: "codex-primary") {
+            flowId status statusMessage interaction { kind url userCode redactedOutputExcerpt }
+        }
+    }"#;
+    #[cfg(graphql_case_pascal)]
+    let query = r#"{
+        AiHarnessAuthFlow(Scope: { Kind: "project", Id: "p1" }, InstanceId: "codex-primary") {
+            FlowId Status StatusMessage Interaction { Kind Url UserCode RedactedOutputExcerpt }
+        }
+    }"#;
+
+    // ReadAccountStatus-only principal sees status + flowId, NEVER live interaction material.
+    let reader_res = schema
+        .execute(Request::new(query).data(principal("reader-1", &["harness-reader"])))
+        .await;
+    assert!(reader_res.errors.is_empty(), "{:?}", reader_res.errors);
+    let reader_json = reader_res.data.into_json().unwrap();
+    #[cfg(not(graphql_case_pascal))]
+    let reader_flow = &reader_json["aiHarnessAuthFlow"];
+    #[cfg(graphql_case_pascal)]
+    let reader_flow = &reader_json["AiHarnessAuthFlow"];
+    #[cfg(not(graphql_case_pascal))]
+    {
+        assert_eq!(reader_flow["flowId"], "flow-1");
+        assert_eq!(reader_flow["status"], "WAITING");
+        assert!(reader_flow["interaction"].is_null());
+    }
+    #[cfg(graphql_case_pascal)]
+    {
+        assert_eq!(reader_flow["FlowId"], "flow-1");
+        assert_eq!(reader_flow["Status"], "Waiting");
+        assert!(reader_flow["Interaction"].is_null());
+    }
+
+    // ManageAccountAuth-authorized principal sees the live interaction URL.
+    let admin_res = schema
+        .execute(Request::new(query).data(principal("admin-1", &["harness-admin"])))
+        .await;
+    assert!(admin_res.errors.is_empty(), "{:?}", admin_res.errors);
+    let admin_json = admin_res.data.into_json().unwrap();
+    #[cfg(not(graphql_case_pascal))]
+    let admin_url = &admin_json["aiHarnessAuthFlow"]["interaction"]["url"];
+    #[cfg(graphql_case_pascal)]
+    let admin_url = &admin_json["AiHarnessAuthFlow"]["Interaction"]["Url"];
+    assert_eq!(
+        admin_url.as_str(),
+        Some("http://127.0.0.1:1455/oauth/start?state=live-nonce")
+    );
+}
+
+#[tokio::test]
+async fn graphql_control_plane_happy_paths_and_f5_failure_paths() {
+    let stub = Arc::new(StubHarnessControlPlane::new());
+    let schema = schema_with(Some(Arc::new(RoleBasedPolicy)), stub.clone());
+    let reader = principal("reader-1", &["harness-reader"]);
+    let admin = principal("admin-1", &["harness-admin"]);
 
     #[cfg(not(graphql_case_pascal))]
     let read_query = r#"{
@@ -1140,9 +1760,6 @@ async fn graphql_control_plane_enforces_auth_validation_and_redaction() {
         }
         aiHarnessAccountStatus(scope: { kind: "project", id: "p1" }, instanceId: "codex-primary") {
             signedIn accountLabel planTier credentialOwner
-        }
-        aiHarnessAuthFlow(scope: { kind: "project", id: "p1" }, instanceId: "codex-primary") {
-            flowId status interaction { kind url requiresConsent acceptsCallback }
         }
         aiHarnessQuota(scope: { kind: "project", id: "p1" }, instanceId: "codex-primary") {
             instanceId windows { id usedPercent }
@@ -1168,9 +1785,6 @@ async fn graphql_control_plane_enforces_auth_validation_and_redaction() {
         AiHarnessAccountStatus(Scope: { Kind: "project", Id: "p1" }, InstanceId: "codex-primary") {
             SignedIn AccountLabel PlanTier CredentialOwner
         }
-        AiHarnessAuthFlow(Scope: { Kind: "project", Id: "p1" }, InstanceId: "codex-primary") {
-            FlowId Status Interaction { Kind Url RequiresConsent AcceptsCallback }
-        }
         AiHarnessQuota(Scope: { Kind: "project", Id: "p1" }, InstanceId: "codex-primary") {
             InstanceId Windows { Id UsedPercent }
         }
@@ -1182,13 +1796,12 @@ async fn graphql_control_plane_enforces_auth_validation_and_redaction() {
         }
     }"#;
 
-    // Unauthenticated requests fail closed.
-    let unauthenticated = schema.execute(read_query).await;
-    assert!(!unauthenticated.errors.is_empty());
+    // Unauthenticated fails closed.
+    assert!(!schema.execute(read_query).await.errors.is_empty());
 
-    // Reader principal succeeds on all read queries.
+    // Reader succeeds on all read queries.
     let reader_res = schema
-        .execute(Request::new(read_query).data(principal("reader-1", &["harness-reader"])))
+        .execute(Request::new(read_query).data(reader.clone()))
         .await;
     assert!(reader_res.errors.is_empty(), "{:?}", reader_res.errors);
     let data = reader_res.data.into_json().unwrap();
@@ -1198,7 +1811,7 @@ async fn graphql_control_plane_enforces_auth_validation_and_redaction() {
     let pooled = &data["AiHarnessPooledQuota"]["Windows"][0]["PooledRemainingPercent"];
     assert!((pooled.as_f64().unwrap() - 40.0).abs() < 1e-9);
 
-    // Reader cannot run admin mutations (fail-closed AI_FORBIDDEN).
+    // Reader cannot run admin mutations (AI_FORBIDDEN).
     #[cfg(not(graphql_case_pascal))]
     let update_mutation = r#"mutation {
         applyAiHarnessUpdate(input: { scope: { kind: "project", id: "p1" }, instanceId: "codex-primary" }) {
@@ -1212,23 +1825,18 @@ async fn graphql_control_plane_enforces_auth_validation_and_redaction() {
         }
     }"#;
     let denied = schema
-        .execute(Request::new(update_mutation).data(principal("reader-1", &["harness-reader"])))
+        .execute(Request::new(update_mutation).data(reader))
         .await;
-    assert_eq!(denied.errors.len(), 1);
-    assert_eq!(
-        denied.errors[0]
-            .extensions
-            .as_ref()
-            .and_then(|ext| ext.get("code")),
-        Some(&async_graphql::Value::String("AI_FORBIDDEN".to_owned()))
-    );
+    assert_eq!(error_code(&denied).as_deref(), Some("AI_FORBIDDEN"));
 
-    // Admin executes update, consent update, auth flow lifecycle, and sign-out.
-    let admin = principal("admin-1", &["harness-admin"]);
-    let applied = schema
-        .execute(Request::new(update_mutation).data(admin.clone()))
-        .await;
-    assert!(applied.errors.is_empty(), "{:?}", applied.errors);
+    // Admin executes update and full lifecycle mutations.
+    assert!(
+        schema
+            .execute(Request::new(update_mutation).data(admin.clone()))
+            .await
+            .errors
+            .is_empty()
+    );
 
     #[cfg(not(graphql_case_pascal))]
     let lifecycle_mutation = r#"mutation {
@@ -1292,40 +1900,79 @@ async fn graphql_control_plane_enforces_auth_validation_and_redaction() {
         &[("api_key".to_owned(), "sk-live-test".to_owned())]
     );
 
-    // GraphQL boundary rejects service outputs that violate security invariants:
-    // 1. WrapperScript advertising can_auto_update = true.
-    *stub.invalid_advisory.lock().expect("invalid_advisory lock") = true;
+    // F5 & F6: bad service outputs return AI_INVALID_CONFIGURATION (never AI_INVALID_INPUT).
     #[cfg(not(graphql_case_pascal))]
-    let advisory_query = r#"{ aiHarnessUpdateAdvisory(scope: { kind: "project", id: "p1" }, instanceId: "codex-primary") { canAutoUpdate } }"#;
+    let (q_harnesses, q_models, q_advisory, q_quotas, q_pooled) = (
+        r#"{ aiHarnesses(scope: { kind: "p", id: "1" }) { instanceId } }"#,
+        r#"{ aiHarnessModels(scope: { kind: "p", id: "1" }, instanceId: "i1") { modelId } }"#,
+        r#"{ aiHarnessUpdateAdvisory(scope: { kind: "p", id: "1" }, instanceId: "i1") { canAutoUpdate } }"#,
+        r#"{ aiHarnessQuotas(scope: { kind: "p", id: "1" }, driverKind: "claude_code") { instanceId } }"#,
+        r#"{ aiHarnessPooledQuota(scope: { kind: "p", id: "1" }, driverKind: "claude_code") { driverKind } }"#,
+    );
     #[cfg(graphql_case_pascal)]
-    let advisory_query = r#"{ AiHarnessUpdateAdvisory(Scope: { Kind: "project", Id: "p1" }, InstanceId: "codex-primary") { CanAutoUpdate } }"#;
-    let bad_advisory_res = schema
-        .execute(Request::new(advisory_query).data(admin.clone()))
-        .await;
-    assert_eq!(bad_advisory_res.errors.len(), 1);
-    *stub.invalid_advisory.lock().expect("invalid_advisory lock") = false;
+    let (q_harnesses, q_models, q_advisory, q_quotas, q_pooled) = (
+        r#"{ AiHarnesses(Scope: { Kind: "p", Id: "1" }) { InstanceId } }"#,
+        r#"{ AiHarnessModels(Scope: { Kind: "p", Id: "1" }, InstanceId: "i1") { ModelId } }"#,
+        r#"{ AiHarnessUpdateAdvisory(Scope: { Kind: "p", Id: "1" }, InstanceId: "i1") { CanAutoUpdate } }"#,
+        r#"{ AiHarnessQuotas(Scope: { Kind: "p", Id: "1" }, DriverKind: "claude_code") { InstanceId } }"#,
+        r#"{ AiHarnessPooledQuota(Scope: { Kind: "p", Id: "1" }, DriverKind: "claude_code") { DriverKind } }"#,
+    );
 
-    // 2. apply_update missing valid post-update SHA-256 digest.
-    *stub
-        .invalid_outcome_sha
-        .lock()
-        .expect("invalid_outcome_sha lock") = true;
-    let bad_outcome_res = schema
-        .execute(Request::new(update_mutation).data(admin.clone()))
-        .await;
-    assert_eq!(bad_outcome_res.errors.len(), 1);
-    *stub
-        .invalid_outcome_sha
-        .lock()
-        .expect("invalid_outcome_sha lock") = false;
+    for (fault, query) in [
+        (FaultMode::OversizeHarnesses, q_harnesses),
+        (FaultMode::DuplicateHarnesses, q_harnesses),
+        (FaultMode::OversizeModels, q_models),
+        (FaultMode::DuplicateModels, q_models),
+        (FaultMode::OversizeCatalogOptions, q_models),
+        (FaultMode::InvalidAdvisoryOrigin, q_advisory),
+        (FaultMode::InvalidOutcomeSha, update_mutation),
+        (FaultMode::OversizeQuotas, q_quotas),
+        (FaultMode::DuplicateQuotas, q_quotas),
+        (FaultMode::MismatchedQuotaDriver, q_quotas),
+        (FaultMode::MismatchedQuotaDriver, q_pooled),
+        (FaultMode::MismatchedPooledWindowKind, q_pooled),
+    ] {
+        stub.set_fault(fault);
+        let res = schema
+            .execute(Request::new(query).data(admin.clone()))
+            .await;
+        assert_eq!(
+            error_code(&res).as_deref(),
+            Some("AI_INVALID_CONFIGURATION"),
+            "fault={fault:?} query={query}"
+        );
+    }
+    stub.set_fault(FaultMode::None);
 
-    // DenyAll default policy denies every action.
-    let deny_all = Arc::new(StubHarnessControlPlane::new(Arc::new(
-        DenyAllAiHarnessControlPlaneAccessPolicy,
-    )));
-    let deny_schema = schema_with_stub(deny_all);
-    let denied_read = deny_schema
-        .execute(Request::new(advisory_query).data(admin))
-        .await;
-    assert_eq!(denied_read.errors.len(), 1);
+    // F5: missing services in schema context (with valid policy) fail closed with AI_INVALID_CONFIGURATION.
+    let policy_only_schema =
+        Schema::build(AiHarnessQueryRoot, AiHarnessMutationRoot, EmptySubscription)
+            .data(Arc::new(RoleBasedPolicy) as Arc<dyn AiHarnessControlPlaneAccessPolicy>)
+            .finish();
+    #[cfg(not(graphql_case_pascal))]
+    let missing_service_ops = [
+        q_harnesses,
+        q_models,
+        q_advisory,
+        r#"{ aiHarnessAccountStatus(scope: { kind: "p", id: "1" }, instanceId: "i1") { signedIn } }"#,
+        q_quotas,
+    ];
+    #[cfg(graphql_case_pascal)]
+    let missing_service_ops = [
+        q_harnesses,
+        q_models,
+        q_advisory,
+        r#"{ AiHarnessAccountStatus(Scope: { Kind: "p", Id: "1" }, InstanceId: "i1") { SignedIn } }"#,
+        q_quotas,
+    ];
+    for op in missing_service_ops {
+        let res = policy_only_schema
+            .execute(Request::new(op).data(admin.clone()))
+            .await;
+        assert_eq!(
+            error_code(&res).as_deref(),
+            Some("AI_INVALID_CONFIGURATION"),
+            "missing service should fail closed: {op}"
+        );
+    }
 }

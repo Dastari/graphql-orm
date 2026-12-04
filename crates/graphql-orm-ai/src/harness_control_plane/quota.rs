@@ -7,7 +7,7 @@ use async_graphql::{Enum, SimpleObject};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
-use crate::{AiError, AiScope};
+use crate::{AiError, AiScope, valid_sha256};
 
 use super::{
     AiHarnessDriverKind, AiHarnessInstanceId, MAX_AI_HARNESS_INSTANCES,
@@ -191,8 +191,9 @@ pub struct AiHarnessQuotaSnapshot {
     pub driver_kind: String,
     /// Measurement timestamp in Unix seconds.
     pub checked_at: i64,
-    /// Non-secret opaque fingerprint of the active external credential used to
-    /// detect account swaps and invalidate stale bars.
+    /// Non-secret 64-character lowercase hex SHA-256 fingerprint of the active
+    /// external credential used solely to detect account swaps and invalidate
+    /// stale bars.
     pub credential_fingerprint: Option<String>,
     /// True when local usage/quota probing is blocked pending explicit
     /// [`super::AiHarnessUsageAccess::Allowed`] consent.
@@ -221,8 +222,13 @@ impl AiHarnessQuotaSnapshot {
         validate_instance_id(&self.instance_id)?;
         validate_driver_kind(&self.driver_kind)?;
         validate_timestamp(self.checked_at, "quota checked_at")?;
-        if let Some(fingerprint) = &self.credential_fingerprint {
-            validate_identifier(fingerprint, "credential fingerprint")?;
+        if let Some(fingerprint) = &self.credential_fingerprint
+            && !valid_sha256(fingerprint)
+        {
+            return Err(AiError::InvalidInput(
+                "AI harness quota credential_fingerprint must be a 64-character lowercase hex SHA-256 digest"
+                    .to_owned(),
+            ));
         }
         if let Some(reset_credits) = &self.reset_credits {
             reset_credits.validate()?;
@@ -320,11 +326,21 @@ pub fn apply_quota_update(
     update: AiHarnessQuotaUpdate,
 ) -> Result<AiHarnessQuotaSnapshot, AiError> {
     validate_timestamp(update.checked_at, "quota checked_at")?;
-    if let Some(fingerprint) = &update.credential_fingerprint {
-        validate_identifier(fingerprint, "credential fingerprint")?;
+    if let Some(fingerprint) = &update.credential_fingerprint
+        && !valid_sha256(fingerprint)
+    {
+        return Err(AiError::InvalidInput(
+            "AI harness quota credential_fingerprint must be a 64-character lowercase hex SHA-256 digest"
+                .to_owned(),
+        ));
     }
     if let AiQuotaPatch::Set(credits) = &update.reset_credits {
         credits.validate()?;
+    }
+    if update.remove_window_ids.len() > MAX_AI_HARNESS_QUOTA_WINDOWS {
+        return Err(AiError::InvalidInput(
+            "AI harness quota update remove_window_ids exceeds maximum windows".to_owned(),
+        ));
     }
     let mut seen_update_ids = BTreeSet::new();
     for window in &update.windows {
@@ -631,22 +647,40 @@ pub fn pool_harness_quotas(
         }
         let stale = snapshot.unavailable == Some(AiQuotaUnavailableReason::ProbeFailed);
         for window in &snapshot.windows {
-            let entry = groups
-                .entry(window.id.clone())
-                .or_insert_with(|| GroupAccumulator {
-                    kind: window.kind,
-                    label: window.label.clone(),
-                    model_ids: window.model_ids.clone(),
-                    instances: Vec::new(),
-                });
-            entry.instances.push(AiPooledQuotaInstanceWindowView {
-                instance_id: snapshot.instance_id.clone(),
-                used_percent: window.used_percent,
-                remaining_percent: window.remaining_percent(),
-                resets_at: window.resets_at,
-                window_duration_mins: window.window_duration_mins,
-                stale,
-            });
+            match groups.entry(window.id.clone()) {
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    slot.insert(GroupAccumulator {
+                        kind: window.kind,
+                        label: window.label.clone(),
+                        model_ids: window.model_ids.clone(),
+                        instances: vec![AiPooledQuotaInstanceWindowView {
+                            instance_id: snapshot.instance_id.clone(),
+                            used_percent: window.used_percent,
+                            remaining_percent: window.remaining_percent(),
+                            resets_at: window.resets_at,
+                            window_duration_mins: window.window_duration_mins,
+                            stale,
+                        }],
+                    });
+                }
+                std::collections::btree_map::Entry::Occupied(mut slot) => {
+                    let existing = slot.get_mut();
+                    if existing.kind != window.kind || existing.model_ids != window.model_ids {
+                        return Err(AiError::InvalidInput(
+                            "cannot pool quota windows with matching id but mismatched kind or model_ids"
+                                .to_owned(),
+                        ));
+                    }
+                    existing.instances.push(AiPooledQuotaInstanceWindowView {
+                        instance_id: snapshot.instance_id.clone(),
+                        used_percent: window.used_percent,
+                        remaining_percent: window.remaining_percent(),
+                        resets_at: window.resets_at,
+                        window_duration_mins: window.window_duration_mins,
+                        stale,
+                    });
+                }
+            }
         }
     }
 

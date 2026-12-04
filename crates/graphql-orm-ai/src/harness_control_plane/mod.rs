@@ -33,8 +33,15 @@
 //!   (`127.0.0.1`, `[::1]`, `localhost`) with no userinfo; device-code
 //!   verification URLs require `https://`.
 //! - Self-update execution accepts no user-supplied command or arguments,
-//!   forbids shell interpreters and non-updatable install origins, and
-//!   requires verified post-update version and binary SHA-256 evidence.
+//!   binds `Npm`/`Mise` plans to their exact updater basenames, rejects shell
+//!   interpreters and common launchers/interpreters, and requires verified
+//!   post-update version and binary SHA-256 evidence.
+//! - [`AiHarnessQueryRoot`] and [`AiHarnessMutationRoot`] enforce
+//!   [`AiHarnessControlPlaneAccessPolicy`] from the GraphQL schema context and
+//!   fail closed when absent or denied; live sign-in material (`Browser` URLs,
+//!   `DeviceCode` user codes, `Credentials` prompts, and `Terminal` excerpts)
+//!   is projected only to principals authorized for
+//!   [`AiHarnessControlPlaneAction::ManageAccountAuth`].
 
 mod account;
 mod catalog;
@@ -98,6 +105,12 @@ pub const MAX_AI_HARNESS_MODELS: usize = 256;
 pub const MAX_AI_HARNESS_MODEL_OPTIONS: usize = 32;
 /// Maximum number of choices on one select option descriptor.
 pub const MAX_AI_HARNESS_OPTION_CHOICES: usize = 64;
+/// Maximum aggregate option descriptors across all models returned for one
+/// harness catalog query.
+pub const MAX_AI_HARNESS_CATALOG_TOTAL_OPTIONS: usize = 1_024;
+/// Maximum aggregate select choices across all models returned for one
+/// harness catalog query.
+pub const MAX_AI_HARNESS_CATALOG_TOTAL_CHOICES: usize = 4_096;
 /// Maximum number of quota windows on one harness quota snapshot.
 pub const MAX_AI_HARNESS_QUOTA_WINDOWS: usize = 64;
 /// Maximum number of model IDs scoping one quota window.
@@ -462,9 +475,14 @@ pub enum AiHarnessControlPlaneAction {
     ReadUpdateAdvisory,
     /// Execute a reviewed update argv plan for a harness instance (admin only).
     ApplyUpdate,
-    /// Read redacted account status and active auth-flow state.
+    /// Read redacted account status and status-only auth-flow state.
+    ///
+    /// Does **not** authorize viewing live sign-in material (browser auth URLs,
+    /// device `user_code`s, credential prompts, or terminal excerpts); those
+    /// require [`Self::ManageAccountAuth`].
     ReadAccountStatus,
-    /// Start, advance, cancel, or sign out of a harness authentication flow.
+    /// Start, advance, cancel, sign out of, or view live interactive sign-in
+    /// material for a harness authentication flow.
     ManageAccountAuth,
     /// Read lightweight quota/plan-limit snapshots and pooled capacity.
     ReadQuota,

@@ -17,8 +17,8 @@ use crate::{AiError, AiScope};
 
 use super::{
     AiHarnessAuthUrl, AiHarnessHttpsUrl, AiHarnessInstanceId, MAX_AI_HARNESS_CREDENTIAL_FIELDS,
-    MAX_AI_HARNESS_SECRET_INPUT_BYTES, MAX_AI_HARNESS_TERMINAL_OUTPUT_BYTES, validate_display_text,
-    validate_driver_kind, validate_identifier, validate_instance_id,
+    MAX_AI_HARNESS_SECRET_INPUT_BYTES, MAX_AI_HARNESS_TERMINAL_OUTPUT_BYTES, is_control_or_format,
+    validate_display_text, validate_driver_kind, validate_identifier, validate_instance_id,
     validate_optional_display_text, validate_timestamp,
 };
 
@@ -216,7 +216,7 @@ impl AiHarnessAuthInteraction {
                 AiHarnessHttpsUrl::parse(url.as_str())?;
                 if user_code.trim().is_empty()
                     || user_code.len() > 64
-                    || user_code.chars().any(char::is_control)
+                    || user_code.chars().any(is_control_or_format)
                 {
                     return Err(AiError::InvalidInput(
                         "invalid AI harness device user code".to_owned(),
@@ -246,7 +246,9 @@ impl AiHarnessAuthInteraction {
                 truncated: _,
             } => {
                 if redacted_output_excerpt.len() > MAX_AI_HARNESS_TERMINAL_OUTPUT_BYTES
-                    || redacted_output_excerpt.contains('\0')
+                    || redacted_output_excerpt
+                        .chars()
+                        .any(|ch| is_control_or_format(ch) && !matches!(ch, '\n' | '\t'))
                 {
                     return Err(AiError::InvalidInput(
                         "invalid AI harness terminal auth excerpt".to_owned(),
@@ -389,7 +391,12 @@ impl AiHarnessAuthFlowState {
         Ok(())
     }
 
-    /// Projects this auth flow state into its GraphQL view.
+    /// Projects this auth flow state into its full GraphQL view, including
+    /// live interactive sign-in material.
+    ///
+    /// Callers must authorize [`super::AiHarnessControlPlaneAction::ManageAccountAuth`]
+    /// before exposing the returned view; read-only callers must use
+    /// [`Self::to_status_only_view`].
     pub fn to_view(&self) -> AiHarnessAuthFlowStateView {
         AiHarnessAuthFlowStateView {
             flow_id: self.flow_id.clone(),
@@ -400,6 +407,21 @@ impl AiHarnessAuthFlowState {
                 .interaction
                 .as_ref()
                 .map(AiHarnessAuthInteraction::to_view),
+            status_message: self.status_message.clone(),
+            updated_at: self.updated_at,
+        }
+    }
+
+    /// Projects this auth flow state without live interactive sign-in material
+    /// (`interaction` is always `None`), suitable for principals authorized
+    /// only for [`super::AiHarnessControlPlaneAction::ReadAccountStatus`].
+    pub fn to_status_only_view(&self) -> AiHarnessAuthFlowStateView {
+        AiHarnessAuthFlowStateView {
+            flow_id: self.flow_id.clone(),
+            instance_id: self.instance_id.clone(),
+            driver_kind: self.driver_kind.clone(),
+            status: self.status,
+            interaction: None,
             status_message: self.status_message.clone(),
             updated_at: self.updated_at,
         }
@@ -539,15 +561,16 @@ impl AiHarnessAuthCredentialEntry {
 
 /// Host-owned redacted account status and interactive login service.
 ///
-/// Implementations must:
-/// 1. Enforce [`super::AiHarnessControlPlaneAction::ReadAccountStatus`] for
-///    read methods and [`super::AiHarnessControlPlaneAction::ManageAccountAuth`]
-///    for mutating methods;
-/// 2. Serialize credential-mutating operations per instance (see
-///    [`super::AiHarnessInstanceLockRegistry`]);
-/// 3. Keep all credentials strictly external (never in the ORM database);
-/// 4. Invalidate cached account and quota snapshots when authentication
-///    completes or signs out.
+/// [`super::AiHarnessQueryRoot`] and [`super::AiHarnessMutationRoot`] enforce
+/// [`super::AiHarnessControlPlaneAccessPolicy`] before calling this trait, and
+/// omit live `interaction` sign-in material from `aiHarnessAuthFlow` unless
+/// the principal is also authorized for
+/// [`super::AiHarnessControlPlaneAction::ManageAccountAuth`]. Implementations
+/// should still enforce authorization directly as defense in depth, serialize
+/// credential-mutating operations per instance (see
+/// [`super::AiHarnessInstanceLockRegistry`]), keep all credentials strictly
+/// external (never in the ORM database), and invalidate cached account and
+/// quota snapshots when authentication completes or signs out.
 #[async_trait]
 pub trait AiHarnessAccountService: Send + Sync {
     /// Returns the redacted account status for one harness instance.

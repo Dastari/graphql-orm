@@ -40,8 +40,13 @@ supersedes: []
     credential-fingerprint invalidation (`resolve_quota_after_probe`), and
     multi-instance pooling (`pool_harness_quotas`).
   - Composable GraphQL roots `AiHarnessQueryRoot` and `AiHarnessMutationRoot`,
-    automatically registered in `ai_control_plane_root_fields()` so tools
-    cannot invoke them, supporting both camelCase and PascalCase builds.
+    enforcing `Arc<dyn AiHarnessControlPlaneAccessPolicy>` from GraphQL schema
+    context (failing closed when absent or denied), redacting secret mutation
+    inputs with `#[graphql(secret)]`, gating live `aiHarnessAuthFlow`
+    `interaction` sign-in material behind `ManageAccountAuth`, and
+    automatically registering every root field in
+    `ai_control_plane_root_fields()` so tools cannot invoke them, supporting
+    both camelCase and PascalCase builds.
   [Migration](MIGRATION.md#01810-to-01820-ai-harness-control-plane-phase-1)
 
 ## Unreleased - 0.181.0
