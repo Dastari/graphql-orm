@@ -2,13 +2,13 @@
 set -euo pipefail
 
 if [[ $# -gt 1 ]]; then
-  echo "usage: scripts/run-owned-database-lanes.sh [unique-index-preflight|time-host-fields|sqlite|postgres|postgres-table-case|backup-postgres|postgres-legacy|migration-journal|ordinary-write|mssql|mssql-typed-parameters|runtime-live|runtime-search-catalog|ai-postgres|ai-mssql|field-write-denial|bulk-refusals|notify-bulk|denied-relations|static-related-filter|read-predicate|defer-after-commit|delete-propagation|dependent-deletes|bounded-set-delete|changed-subscriptions|bulk-write-targets|query-loader-batch|page-limit-contract|authorized-page|callback-errors|nested-create|keyset-decimals|all]" >&2
+  echo "usage: scripts/run-owned-database-lanes.sh [unique-index-preflight|time-host-fields|sqlite|postgres|postgres-table-case|backup-postgres|postgres-legacy|migration-journal|ordinary-write|mssql|mssql-typed-parameters|runtime-live|runtime-locked-point-read|runtime-search-catalog|ai-postgres|ai-mssql|field-write-denial|bulk-refusals|notify-bulk|denied-relations|static-related-filter|read-predicate|defer-after-commit|delete-propagation|dependent-deletes|bounded-set-delete|changed-subscriptions|bulk-write-targets|query-loader-batch|page-limit-contract|authorized-page|callback-errors|nested-create|keyset-decimals|all]" >&2
   exit 2
 fi
 
 lane=${1:-all}
 case "${lane}" in
-  unique-index-preflight|time-host-fields|sqlite|postgres|postgres-table-case|backup-postgres|postgres-legacy|migration-journal|ordinary-write|mssql|mssql-typed-parameters|runtime-live|runtime-search-catalog|ai-postgres|ai-mssql|field-write-denial|bulk-refusals|notify-bulk|denied-relations|static-related-filter|read-predicate|defer-after-commit|delete-propagation|dependent-deletes|bounded-set-delete|changed-subscriptions|bulk-write-targets|query-loader-batch|page-limit-contract|authorized-page|callback-errors|nested-create|keyset-decimals|all) ;;
+  unique-index-preflight|time-host-fields|sqlite|postgres|postgres-table-case|backup-postgres|postgres-legacy|migration-journal|ordinary-write|mssql|mssql-typed-parameters|runtime-live|runtime-locked-point-read|runtime-search-catalog|ai-postgres|ai-mssql|field-write-denial|bulk-refusals|notify-bulk|denied-relations|static-related-filter|read-predicate|defer-after-commit|delete-propagation|dependent-deletes|bounded-set-delete|changed-subscriptions|bulk-write-targets|query-loader-batch|page-limit-contract|authorized-page|callback-errors|nested-create|keyset-decimals|all) ;;
   *)
     echo "owned-database-lanes: unsupported lane: ${lane}" >&2
     exit 2
@@ -54,7 +54,17 @@ run_nested_create() {
     --test nested_create -- --include-ignored --test-threads=1
 }
 
+run_runtime_locked_point_read() {
+  cargo test -p graphql-orm --locked --no-default-features --features "$1" \
+    --test runtime_locked_point_read -- --include-ignored --test-threads=1
+  if [[ "$1" == postgres ]]; then
+    cargo test -p graphql-orm --locked --no-default-features --features postgres \
+      --test runtime_read_contracts postgres_non_superuser_rls_isolation -- --test-threads=1
+  fi
+}
+
 run_sqlite() {
+  run_runtime_locked_point_read sqlite
   run_bounded_set_delete sqlite
   run_keyset_decimals sqlite
   cargo test -p graphql-orm --locked --no-default-features --features sqlite \
@@ -96,6 +106,7 @@ run_time_host_fields() {
 }
 
 run_postgres() {
+  run_runtime_locked_point_read postgres
   run_time_host_fields postgres
   run_nested_create postgres
   run_bounded_set_delete postgres
@@ -210,6 +221,7 @@ run_migration_journal() {
 }
 
 run_mssql() {
+  run_runtime_locked_point_read mssql
   run_time_host_fields mssql
   run_nested_create mssql
   run_bounded_set_delete mssql
@@ -363,6 +375,11 @@ case "${lane}" in
     for backend in sqlite postgres mssql; do
       cargo test -p graphql-orm --locked --no-default-features --features "${backend}" \
         --test keyed_changed_subscriptions --test computed_field_invalidation -- --include-ignored --test-threads=1
+    done
+    ;;
+  runtime-locked-point-read)
+    for backend in sqlite postgres mssql; do
+      run_runtime_locked_point_read "$backend"
     done
     ;;
   runtime-live)

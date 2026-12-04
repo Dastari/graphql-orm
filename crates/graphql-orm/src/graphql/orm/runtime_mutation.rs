@@ -497,6 +497,17 @@ pub trait RuntimeMutationHook<B: RuntimeMutationBackend>: Send + Sync {
 /// Additive opt-in capability; existing third-party backends gain no required methods.
 pub trait RuntimeMutationBackend: TransactionBackend + RuntimeRowDecoder {
     const RUNTIME_MUTATIONS_SUPPORTED: bool;
+
+    /// Whether this backend supports transactional runtime point reads.
+    const RUNTIME_LOCKED_POINT_READ_SUPPORTED: bool = Self::RUNTIME_ROW_DECODING_SUPPORTED;
+
+    #[doc(hidden)]
+    fn decode_locked_point_read_value(
+        row: &Self::Row,
+        field: &RuntimeFieldHandle,
+    ) -> Result<RuntimeValue, RuntimeRecordError> {
+        Self::decode_runtime_value(row, field)
+    }
 }
 #[cfg(feature = "sqlite")]
 impl RuntimeMutationBackend for SqliteBackend {
@@ -509,6 +520,14 @@ impl RuntimeMutationBackend for PostgresBackend {
 #[cfg(feature = "mssql")]
 impl RuntimeMutationBackend for MssqlBackend {
     const RUNTIME_MUTATIONS_SUPPORTED: bool = false;
+    const RUNTIME_LOCKED_POINT_READ_SUPPORTED: bool = true;
+
+    fn decode_locked_point_read_value(
+        row: &Self::Row,
+        field: &RuntimeFieldHandle,
+    ) -> Result<RuntimeValue, RuntimeRecordError> {
+        super::runtime_record::decode_mssql_point_read_value(row, field)
+    }
 }
 
 fn collection<'a>(
@@ -815,11 +834,17 @@ pub(super) fn key_sql(
     fields
         .iter()
         .map(|(f, v)| {
-            format!(
-                "{} = {}",
-                backend.quote_identifier(f.physical_column()),
-                bind_value(backend, f, v, values)
-            )
+            let column = backend.quote_identifier(f.physical_column());
+            let bind = bind_value(backend, f, v, values);
+            if backend == DatabaseBackend::Mssql && f.value_kind() == RuntimeValueKind::String {
+                super::runtime_query::mssql_runtime_text_comparison(
+                    &column,
+                    &bind,
+                    RuntimeScalarOperator::Eq,
+                )
+            } else {
+                format!("{column} = {bind}")
+            }
         })
         .collect::<Vec<_>>()
         .join(" AND ")

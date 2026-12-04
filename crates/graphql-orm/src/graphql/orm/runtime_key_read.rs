@@ -14,6 +14,7 @@ pub enum RuntimeKeyReadErrorCode {
     InvalidProjection,
     LimitExceeded,
     UnsupportedBackend,
+    InvalidTransactionMode,
     UnexpectedMultiplicity,
     BackendFailure,
 }
@@ -28,6 +29,7 @@ impl RuntimeKeyReadErrorCode {
             Self::InvalidProjection => "invalid_projection",
             Self::LimitExceeded => "limit_exceeded",
             Self::UnsupportedBackend => "unsupported_backend",
+            Self::InvalidTransactionMode => "invalid_transaction_mode",
             Self::UnexpectedMultiplicity => "unexpected_multiplicity",
             Self::BackendFailure => "backend_failure",
         }
@@ -235,56 +237,199 @@ impl<B: OrmBackend + RuntimeRowDecoder> crate::db::Database<B> {
         {
             return Err(RuntimeKeyReadError::new(E::UnsupportedBackend));
         }
+        let (sql, values) = request.render(B::DIALECT, RuntimeRowLockMode::None, false)?;
+        let rows = super::fetch_rows_with_auth::<B>(self.pool(), &sql, &values, auth)
+            .await
+            .map_err(key_read_backend_error)?;
+        single_row(&rows)?
+            .map(|row| {
+                request
+                    .projection
+                    .decode_row::<B>(row)
+                    .map_err(key_read_backend_error)
+            })
+            .transpose()
+    }
+}
+
+/// Lock held by a transactional runtime point read until the transaction ends.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RuntimeRowLockMode {
+    /// Use the active transaction's normal isolation.
+    #[default]
+    None,
+    /// Keep the key stable on PostgreSQL. Use a held shared lock on SQL Server.
+    ForKeyShare,
+    /// Keep the row stable with a shared lock on PostgreSQL and SQL Server.
+    ForShare,
+    /// Acquire a PostgreSQL update lock or SQL Server update lock.
+    ForUpdate,
+}
+
+impl RuntimeKeyReadRequest {
+    fn render(
+        &self,
+        dialect: DatabaseBackend,
+        lock: RuntimeRowLockMode,
+        exists_only: bool,
+    ) -> Result<(String, Vec<SqlValue>), RuntimeKeyReadError> {
+        use RuntimeKeyReadErrorCode as E;
         validate(
-            request.key.schema(),
-            &request.key,
-            &request.projection,
-            &request.required_row,
-            request.additional_filter.as_ref(),
-            request.limits,
+            self.key.schema(),
+            &self.key,
+            &self.projection,
+            &self.required_row,
+            self.additional_filter.as_ref(),
+            self.limits,
         )?;
+        if dialect == DatabaseBackend::Mssql
+            && !std::iter::once(&self.required_row)
+                .chain(self.additional_filter.as_ref())
+                .all(RuntimePredicate::mssql_pattern_supported)
+        {
+            return Err(RuntimeKeyReadError::new(E::InvalidPredicate));
+        }
         let mut values = Vec::new();
         let mut conditions = vec![super::runtime_mutation::key_sql(
-            B::DIALECT,
-            request.key.fields(),
+            dialect,
+            self.key.fields(),
             &mut values,
         )];
-        conditions.push(request.required_row.render(B::DIALECT, &mut values));
-        if let Some(filter) = &request.additional_filter {
-            conditions.push(filter.render(B::DIALECT, &mut values));
+        conditions.push(self.required_row.render(dialect, &mut values));
+        if let Some(filter) = &self.additional_filter {
+            conditions.push(filter.render(dialect, &mut values));
         }
-        if values.len() > request.limits.max_bind_parameters {
+        let bind_limit = if dialect == DatabaseBackend::Mssql {
+            self.limits.max_bind_parameters.min(2000)
+        } else {
+            self.limits.max_bind_parameters
+        };
+        if values.len() > bind_limit {
             return Err(RuntimeKeyReadError::new(E::LimitExceeded));
         }
-        let columns = request
-            .projection
-            .fields()
-            .iter()
-            .map(|field| B::DIALECT.quote_identifier(field.physical_column()))
-            .collect::<Vec<_>>()
-            .join(", ");
+        let columns = if exists_only {
+            "1 AS graphql_orm_present".to_owned()
+        } else {
+            self.projection
+                .fields()
+                .iter()
+                .map(|field| dialect.quote_identifier(field.physical_column()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
         let condition = conditions
             .into_iter()
             .map(|part| format!("({part})"))
             .collect::<Vec<_>>()
             .join(" AND ");
-        let sql = format!(
-            "SELECT {columns} FROM {} WHERE {condition} LIMIT 2",
-            B::DIALECT.quote_identifier(request.key.collection().physical_table())
-        );
-        let rows = super::fetch_rows_with_auth::<B>(self.pool(), &sql, &values, auth)
-            .await
-            .map_err(|source| RuntimeKeyReadError::new(E::BackendFailure).with_source(source))?;
-        if rows.len() > 1 {
-            return Err(RuntimeKeyReadError::new(E::UnexpectedMultiplicity));
-        }
-        rows.first()
+        let table = dialect.quote_identifier(self.key.collection().physical_table());
+        let sql = match dialect {
+            DatabaseBackend::Mssql => {
+                let hints = match lock {
+                    RuntimeRowLockMode::None => "",
+                    RuntimeRowLockMode::ForKeyShare | RuntimeRowLockMode::ForShare => {
+                        " WITH (HOLDLOCK, ROWLOCK)"
+                    }
+                    RuntimeRowLockMode::ForUpdate => " WITH (UPDLOCK, HOLDLOCK, ROWLOCK)",
+                };
+                format!("SELECT TOP (2) {columns} FROM {table}{hints} WHERE {condition}")
+            }
+            DatabaseBackend::Postgres => {
+                let clause = match lock {
+                    RuntimeRowLockMode::None => "",
+                    RuntimeRowLockMode::ForKeyShare => " FOR KEY SHARE",
+                    RuntimeRowLockMode::ForShare => " FOR SHARE",
+                    RuntimeRowLockMode::ForUpdate => " FOR UPDATE",
+                };
+                format!("SELECT {columns} FROM {table} WHERE {condition} LIMIT 2{clause}")
+            }
+            _ => format!("SELECT {columns} FROM {table} WHERE {condition} LIMIT 2"),
+        };
+        Ok((sql, values))
+    }
+}
+
+fn key_read_backend_error(source: impl StdError + Send + Sync + 'static) -> RuntimeKeyReadError {
+    RuntimeKeyReadError::new(RuntimeKeyReadErrorCode::BackendFailure).with_source(source)
+}
+
+fn single_row<T>(rows: &[T]) -> Result<Option<&T>, RuntimeKeyReadError> {
+    if rows.len() > 1 {
+        return Err(RuntimeKeyReadError::new(
+            RuntimeKeyReadErrorCode::UnexpectedMultiplicity,
+        ));
+    }
+    Ok(rows.first())
+}
+
+impl<B: RuntimeMutationBackend> MutationContext<'_, B> {
+    /// Read an exact, host-authorized projection by complete key on this transaction.
+    ///
+    /// This uses the active connection and its database authorization context. The host
+    /// must authorize the current caller's collection, projection, and filter intent
+    /// and encode row visibility in the request's required predicate, as for
+    /// [`crate::db::Database::execute_runtime_key_read`]. Missing and filtered rows
+    /// both return `None`. Multiple matching rows return an error.
+    ///
+    /// The lock applies to the requested collection row. For a write decision
+    /// that depends on a related row's mutable columns, lock that row separately.
+    /// Use `ForShare` or `ForUpdate` to block non-key updates on PostgreSQL.
+    /// SQLite requires [`TransactionMode::StateMachine`] for a locking mode so
+    /// the immediate transaction has already excluded other writers.
+    pub async fn execute_runtime_key_read_locked(
+        &mut self,
+        request: &RuntimeKeyReadRequest,
+        lock: RuntimeRowLockMode,
+    ) -> Result<Option<RuntimeRecord>, RuntimeKeyReadError> {
+        let rows = self.fetch_runtime_key_rows(request, lock, false).await?;
+        single_row(&rows)?
             .map(|row| {
-                request.projection.decode_row::<B>(row).map_err(|source| {
-                    RuntimeKeyReadError::new(E::BackendFailure).with_source(source)
-                })
+                request
+                    .projection
+                    .decode_row_with(|field| B::decode_locked_point_read_value(row, field))
+                    .map_err(key_read_backend_error)
             })
             .transpose()
+    }
+
+    /// Check for one visible row on the pinned transaction with the same authority,
+    /// restrictions, limits, and lock as [`Self::execute_runtime_key_read_locked`].
+    /// Uses the checked request without loading or decoding its projected fields.
+    pub async fn execute_runtime_key_exists_locked(
+        &mut self,
+        request: &RuntimeKeyReadRequest,
+        lock: RuntimeRowLockMode,
+    ) -> Result<bool, RuntimeKeyReadError> {
+        let rows = self.fetch_runtime_key_rows(request, lock, true).await?;
+        Ok(single_row(&rows)?.is_some())
+    }
+
+    async fn fetch_runtime_key_rows(
+        &mut self,
+        request: &RuntimeKeyReadRequest,
+        lock: RuntimeRowLockMode,
+        exists_only: bool,
+    ) -> Result<Vec<B::Row>, RuntimeKeyReadError> {
+        use RuntimeKeyReadErrorCode as E;
+        if !B::RUNTIME_LOCKED_POINT_READ_SUPPORTED
+            || !matches!(
+                B::DIALECT,
+                DatabaseBackend::Sqlite | DatabaseBackend::Postgres | DatabaseBackend::Mssql
+            )
+        {
+            return Err(RuntimeKeyReadError::new(E::UnsupportedBackend));
+        }
+        if B::DIALECT == DatabaseBackend::Sqlite
+            && lock != RuntimeRowLockMode::None
+            && self.transaction_mode() != TransactionMode::StateMachine
+        {
+            return Err(RuntimeKeyReadError::new(E::InvalidTransactionMode));
+        }
+        let (sql, values) = request.render(B::DIALECT, lock, exists_only)?;
+        self.fetch_rows(&sql, &values)
+            .await
+            .map_err(key_read_backend_error)
     }
 }
 

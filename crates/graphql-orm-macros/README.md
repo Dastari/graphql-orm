@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.276.0 aligns with
+[ORM 0.276.0](../../MIGRATION.md#02760-transactional-runtime-point-reads).
+
 Version 0.265.0 adds compile-time parsing, portability validation, and code
 generation for opt-in `#[graphql_orm(derived_scalar(...))]` server-derived
 scalars across SQLite, PostgreSQL, and SQL Server. It aligns with ORM 0.265.0.

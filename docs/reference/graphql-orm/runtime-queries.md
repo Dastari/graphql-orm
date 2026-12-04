@@ -128,6 +128,47 @@ I/O. Hosts adding filters must authorize original intent before constructing
 predicates. For reusable caller filters, follow the separately checked
 [original intent and offline matching contract](#checked-original-intent-and-offline-matching).
 
+### Transactional locked point reads
+
+Use `MutationContext::execute_runtime_key_read_locked(&request, mode)` in a
+`RuntimeWriteAuthority` callback to inspect a referenced row. The read uses the
+pinned write transaction, sees its uncommitted writes and keeps its
+database-visible authorization context, including PostgreSQL RLS. The host
+authorizes collection access, the exact projection and original filter intent
+for the current caller, then supplies the caller's required row predicate.
+These are the same authorization inputs as pool-level runtime point reads.
+The optional filter further restricts the rows the required predicate admits.
+
+`MutationContext::execute_runtime_key_exists_locked(&request, mode)` uses the same
+checked request and reports whether it matched one visible row. Both methods
+detect duplicate matches. The existence check selects a constant and skips
+field decoding. Both support checked relation predicates and their target
+grants within the request's predicate budgets.
+
+| Mode | PostgreSQL | SQL Server | SQLite |
+| --- | --- | --- | --- |
+| `None` | Transaction isolation | Transaction isolation | Transaction isolation |
+| `ForKeyShare` | `FOR KEY SHARE` | `HOLDLOCK, ROWLOCK` | Immediate write transaction |
+| `ForShare` | `FOR SHARE` | `HOLDLOCK, ROWLOCK` | Immediate write transaction |
+| `ForUpdate` | `FOR UPDATE` | `UPDLOCK, HOLDLOCK, ROWLOCK` | Immediate write transaction |
+
+SQLite requires `TransactionMode::StateMachine` for the three locking modes.
+Its immediate transaction excludes other writers at the database level. SQL
+Server uses held shared locks for both share modes and can take key-range locks.
+PostgreSQL requires UPDATE privilege on at least one column for a locking
+SELECT, and database policies still apply. Use `ForShare` if a concurrent
+update to a non-key column could invalidate the decision. Locks apply to the
+point-read row until commit or rollback. When a decision depends on several
+rows, issue a locked read for each one. Relation predicates filter eligibility.
+A missing row on PostgreSQL has no row lock. Hosts making decisions based on
+absence need the transaction's state-machine isolation and retry contract.
+
+SQL Server support here is scoped to transactional point reads. String
+predicates use BIN2 ordering with Unicode length to distinguish ties caused
+by space padding. Pattern operands accept up to 8,000 UTF-16 code units and
+exclude U+0000. SQL Server applies a ceiling of 2,000 bound parameters or the
+request's lower limit.
+
 ## Operator and logical semantics
 
 | Operator | Kinds |

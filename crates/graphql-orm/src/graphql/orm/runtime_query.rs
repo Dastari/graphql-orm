@@ -453,6 +453,38 @@ impl RuntimePredicate {
         Some((self.nodes, self.depth, self.binds))
     }
 
+    // SQL Server's CHARINDEX truncates its search operand to 8,000
+    // characters and cannot search for U+0000 under Windows collations.
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    pub(super) fn mssql_pattern_supported(&self) -> bool {
+        fn supported(expr: &PredicateExpr) -> bool {
+            match expr {
+                PredicateExpr::Compare {
+                    op,
+                    value: RuntimeValue::String(value),
+                    ..
+                } if matches!(
+                    op,
+                    RuntimeScalarOperator::Contains
+                        | RuntimeScalarOperator::StartsWith
+                        | RuntimeScalarOperator::EndsWith
+                ) =>
+                {
+                    !value.contains('\0') && value.encode_utf16().take(8001).count() <= 8000
+                }
+                PredicateExpr::And(children) | PredicateExpr::Or(children) => {
+                    children.iter().all(supported)
+                }
+                PredicateExpr::Not(inner) => supported(inner),
+                PredicateExpr::Relation { grant, filter, .. } => {
+                    supported(grant) && supported(filter)
+                }
+                _ => true,
+            }
+        }
+        supported(&self.expr)
+    }
+
     /// Fields whose values affect this predicate, for independent host authorization.
     pub fn referenced_fields(&self) -> Vec<&RuntimeFieldHandle> {
         fn visit<'a>(expr: &'a PredicateExpr, fields: &mut Vec<&'a RuntimeFieldHandle>) {
@@ -1710,10 +1742,12 @@ pub(crate) fn placeholder(
     kind: RuntimeValueKind,
 ) -> String {
     let value = backend.placeholder(index);
-    if backend == DatabaseBackend::Postgres && kind == RuntimeValueKind::DateTime {
-        format!("{value}::timestamptz")
-    } else {
-        value
+    match (backend, kind) {
+        (DatabaseBackend::Postgres, RuntimeValueKind::DateTime) => format!("{value}::timestamptz"),
+        (DatabaseBackend::Mssql, RuntimeValueKind::DateTime) => {
+            format!("CONVERT(datetimeoffset(7), {value}, 127)")
+        }
+        _ => value,
     }
 }
 
@@ -1743,6 +1777,49 @@ fn ordered_column(
         }
     } else {
         column
+    }
+}
+
+// BIN2 compares case exactly. SQL Server still pads shorter strings with
+// spaces during comparison, so distinguish padding ties by Unicode byte length.
+pub(super) fn mssql_runtime_text_comparison(
+    column: &str,
+    bind: &str,
+    op: RuntimeScalarOperator,
+) -> String {
+    use RuntimeScalarOperator as O;
+    let left = format!("CONVERT(nvarchar(max), {column}) COLLATE Latin1_General_100_BIN2");
+    let right = format!("CONVERT(nvarchar(max), {bind})");
+    let equal = || format!("({left} = {right} AND DATALENGTH({left}) = DATALENGTH({right}))");
+    match op {
+        O::Eq => equal(),
+        O::Ne => format!("NOT {}", equal()),
+        O::Lt | O::Lte | O::Gt | O::Gte => {
+            let order = if matches!(op, O::Lt | O::Lte) {
+                "<"
+            } else {
+                ">"
+            };
+            let tie = if matches!(op, O::Lte | O::Gte) {
+                "="
+            } else {
+                ""
+            };
+            format!(
+                "({left} {order} {right} OR ({left} = {right} AND DATALENGTH({left}) {order}{tie} DATALENGTH({right})))"
+            )
+        }
+        O::Contains | O::StartsWith => {
+            let comparison = if op == O::Contains { "> 0" } else { "= 1" };
+            format!(
+                "CASE WHEN {left} IS NULL THEN NULL WHEN DATALENGTH({right}) = 0 THEN 1 ELSE CHARINDEX({right}, {left}) END {comparison}"
+            )
+        }
+
+        O::EndsWith => {
+            let suffix = format!("RIGHT({left}, DATALENGTH({right}) / 2)");
+            format!("({suffix} = {right} AND DATALENGTH({suffix}) = DATALENGTH({right}))")
+        }
     }
 }
 
@@ -1778,6 +1855,9 @@ fn render_scoped(
             let column = ordered_column(backend, field, row);
             let bind = placeholder(backend, values.len() + 1, field.value_kind());
             values.push(value_bind(backend, value).expect("validated non-null literal"));
+            if backend == DatabaseBackend::Mssql && field.value_kind() == RuntimeValueKind::String {
+                return mssql_runtime_text_comparison(&column, &bind, *op);
+            }
             use RuntimeScalarOperator as O;
             match op {
                 O::Eq => format!("{column} = {bind}"),
@@ -1825,6 +1905,21 @@ fn render_scoped(
                 binds.push(placeholder(backend, values.len() + 1, field.value_kind()));
                 values.push(value_bind(backend, value).expect("validated non-null literal"));
             }
+            if backend == DatabaseBackend::Mssql && field.value_kind() == RuntimeValueKind::String {
+                let comparisons = binds
+                    .iter()
+                    .map(|bind| {
+                        mssql_runtime_text_comparison(&column, bind, RuntimeScalarOperator::Eq)
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" OR ");
+                let not = if matches!(op, RuntimeListOperator::NotIn) {
+                    "NOT "
+                } else {
+                    ""
+                };
+                return format!("{not}({comparisons})");
+            }
             format!(
                 "{column} {} ({})",
                 if matches!(op, RuntimeListOperator::In) {
@@ -1841,6 +1936,13 @@ fn render_scoped(
             values.push(value_bind(backend, low).expect("validated"));
             let high_bind = placeholder(backend, values.len() + 1, field.value_kind());
             values.push(value_bind(backend, high).expect("validated"));
+            if backend == DatabaseBackend::Mssql && field.value_kind() == RuntimeValueKind::String {
+                let low =
+                    mssql_runtime_text_comparison(&column, &low_bind, RuntimeScalarOperator::Gte);
+                let high =
+                    mssql_runtime_text_comparison(&column, &high_bind, RuntimeScalarOperator::Lte);
+                return format!("({low} AND {high})");
+            }
             format!("{column} BETWEEN {low_bind} AND {high_bind}")
         }
         PredicateExpr::And(children) => format!(
@@ -1875,11 +1977,25 @@ fn render_scoped(
                 .key_pairs()
                 .iter()
                 .map(|(source, target)| {
-                    format!(
-                        "{alias}.{} = {outer}.{}",
-                        backend.quote_identifier(target.physical_column()),
+                    let target_sql = format!(
+                        "{alias}.{}",
+                        backend.quote_identifier(target.physical_column())
+                    );
+                    let source_sql = format!(
+                        "{outer}.{}",
                         backend.quote_identifier(source.physical_column())
-                    )
+                    );
+                    if backend == DatabaseBackend::Mssql
+                        && source.value_kind() == RuntimeValueKind::String
+                    {
+                        mssql_runtime_text_comparison(
+                            &target_sql,
+                            &source_sql,
+                            RuntimeScalarOperator::Eq,
+                        )
+                    } else {
+                        format!("{target_sql} = {source_sql}")
+                    }
                 })
                 .collect::<Vec<_>>()
                 .join(" AND ");
@@ -1893,6 +2009,9 @@ fn render_scoped(
                     (true, format!("({filter})"))
                 }
                 // Unknown counts as not matching, so SQL NULL never satisfies `every`.
+                RuntimeRelationQuantifier::Every if backend == DatabaseBackend::Mssql => {
+                    (true, format!("CASE WHEN ({filter}) THEN 1 ELSE 0 END = 0"))
+                }
                 RuntimeRelationQuantifier::Every => (true, format!("NOT (({filter}) IS TRUE)")),
             };
             format!(

@@ -10,6 +10,10 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.276.0 adds
+[transactional runtime point reads](../../docs/reference/graphql-orm/runtime-queries.md#transactional-locked-point-reads)
+for write authorization on SQLite, PostgreSQL and SQL Server.
+
 Version 0.265.0 adds opt-in `#[graphql_orm(derived_scalar(...))]` server-derived
 read scalars with generated `where` filters, `orderBy`, keyset cursor clock
 binding, and `gomp2` clock-pinned authorized pages (`PolicyClock`,

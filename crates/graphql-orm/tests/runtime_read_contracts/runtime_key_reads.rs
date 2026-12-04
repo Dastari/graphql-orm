@@ -724,7 +724,7 @@ async fn postgres_non_superuser_rls_isolation_cancellation_and_concurrent_change
         "CREATE POLICY tenant_rows ON runtime_key_records USING (tenant = current_setting('app.tenant_id', true))",
         "CREATE ROLE runtime_key_reader LOGIN PASSWORD 'owned-fixture-only' NOSUPERUSER NOBYPASSRLS",
         "GRANT USAGE ON SCHEMA public TO runtime_key_reader",
-        "GRANT SELECT ON runtime_key_records TO runtime_key_reader",
+        "GRANT SELECT, UPDATE ON runtime_key_records TO runtime_key_reader",
     ] {
         sqlx::query(sql).execute(f.db.pool()).await.unwrap();
     }
@@ -757,6 +757,18 @@ async fn postgres_non_superuser_rls_isolation_cancellation_and_concurrent_change
         tenant_id: Some("south".into()),
         ..Default::default()
     };
+    for (auth, expected) in [(Some(&north), true), (Some(&south), false), (None, false)] {
+        let mut tx = MutationContext::begin_with_auth(&db, TransactionMode::StateMachine, auth)
+            .await
+            .unwrap();
+        assert_eq!(
+            tx.execute_runtime_key_exists_locked(&first, RuntimeRowLockMode::ForShare)
+                .await
+                .unwrap(),
+            expected
+        );
+        tx.rollback().await.unwrap();
+    }
     let (a, b) = tokio::join!(
         db.execute_runtime_key_read(&first, Some(&north)),
         db.execute_runtime_key_read(&first, Some(&south))
