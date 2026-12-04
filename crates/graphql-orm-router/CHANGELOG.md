@@ -16,13 +16,17 @@ supersedes: []
   `RouterConfig::forward_header` (`forwardedHeaders`) and byte-route
   `forward_request_header` (`forwardRequestHeaders`) with additional proxy-set
   identity, client-certificate/mTLS, and forwarding/routing headers (`remote-*`,
-  `x-remote-*`, `cf-access-*`, `x-goog-iap-*`, `x-goog-authenticated-user-*`,
-  `x-pomerium-*`, `tailscale-user-*`, `tailscale-cap-*`, `x-ms-token-*`,
-  `x-amzn-mtls-*`, `x-appengine-*`, `x-credential-*`, `ssl-client-*`,
-  `x-tls-client-*`, `x-client-cert-*`, `client-cert`, `client-cert-chain`,
-  `x-client-verify`, `x-client-dn`, `x-client-s-dn`, `x-client-serial`,
-  `x-client-fingerprint`, `client-ip`, `cf-connecting-ipv6`, `cf-pseudo-ipv4`,
-  `cloudfront-viewer-address`, `cloudfront-forwarded-proto`,
+  `x-remote-*`, `cf-access-*`, `cf-client-cert-*`, `x-goog-iap-*`,
+  `x-goog-authenticated-user-*`, `x-pomerium-*`, `tailscale-*`,
+  `impersonate-*`, `x-vouch-*`, `shib-*`, `x-ms-token-*`, `x-amzn-mtls-*`,
+  `x-appengine-*`, `x-credential-*`, `ssl-client-*`, `x-tls-client-*`,
+  `x-client-cert-*`, `client-cert`, `client-cert-chain`, `x-arr-clientcert`,
+  `x-ssl-cert`, `x-client-certificate`, `x-client-verify`, `x-client-dn`,
+  `x-client-s-dn`, `x-client-serial`, `x-client-fingerprint`,
+  `teleport-jwt-assertion`, `x-serverless-authorization`,
+  `x-endpoint-api-userinfo`, `x-apigateway-api-userinfo`, `x-userinfo`,
+  `x-id-token`, `x-access-token`, `gap-auth`, `client-ip`, `cf-connecting-ipv6`,
+  `cf-pseudo-ipv4`, `cloudfront-viewer-address`, `cloudfront-forwarded-proto`,
   `x-originating-ip`, `x-proxyuser-ip`, `x-azure-clientip`, `x-azure-socketip`,
   `x-scheme`, `x-url-scheme`, `front-end-https`, `x-custom-ip-authorization`,
   `x-username`, `x-user-email`, `x-user-name`, `x-user-roles`, `x-user-groups`,
@@ -32,15 +36,19 @@ supersedes: []
 - **No action.** Shut down the underlying WebSocket transport after a short
   close-handshake grace period (1 s) whenever the router initiates a WebSocket
   `Close` frame (such as `connection_init` timeout `4408`, idle timeout `4408`,
-  revocation or expiry `4401`, or protocol/frame rejections), preventing silent
-  clients that ignore the close handshake from holding sockets outside
-  `max_connections`. Ignore non-`Close` frames on already-closing sockets.
+  revocation or expiry `4401`, max-connections refusal `1013`, or
+  protocol/frame rejections), preventing silent clients that ignore the close
+  handshake from holding sockets outside `max_connections`. Ignore non-`Close`
+  frames on already-closing sockets.
 - **No action.** Pin subgraph `execution_targets` inside each immutable
   `ActiveRouterGraph` and bind each request to its selected graph's targets so
   dynamic subgraph hot-reloads and failed dynamic registrations never overwrite
   execution targets or fail in-flight requests with `503`.
-- **No action.** Bound retained dynamic registration `admission_attempts` to
-  256 entries, evicting the oldest `Rejected` records first.
+- **No action.** Cap process-local dynamic registration `admission_attempts`
+  status history at 256 entries (evicting the oldest `Rejected` rows first) to
+  bound status-history growth for authenticated, configured trusted subgraphs;
+  in deployments with more than 256 configured trusted subgraphs, the oldest
+  rejected status rows are evicted.
 - **No action.** Decouple JWKS key refresh from role-scope catalogue refresh
   (`auth-agql`) so a transient JWKS fetch failure no longer skips refreshing
   the role-scope catalogue using cached verification keys.

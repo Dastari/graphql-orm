@@ -14,8 +14,10 @@ supersedes: []
 
 **No action.** Protocol wire major 1, canonical JSON output, fingerprints, and
 public API signatures are unchanged. `DescriptorExtension` validation now
-rejects extension payloads nested deeper than 128 JSON containers (matching
-`serde_json`'s wire decoding limit) with `ProtocolErrorKind::InvalidDescriptor`,
+rejects extension payloads nested deeper than 124 JSON containers
+(`serde_json`'s 127-level document limit minus the 3 wrapping container levels
+of `SubgraphDescriptor`'s `extensions[].payload`, ensuring every accepted
+payload decodes over the wire) with `ProtocolErrorKind::InvalidDescriptor`,
 enforces the 1 MiB payload size limit through a bounded streaming counter
 without allocating a serialization buffer, and canonicalizes JSON payloads
 iteratively without call-stack recursion.

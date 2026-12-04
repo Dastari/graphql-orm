@@ -729,7 +729,18 @@ fn fingerprint_json(value: &impl Serialize) -> Fingerprint {
 }
 
 const MAX_EXTENSION_PAYLOAD_BYTES: usize = 1024 * 1024;
-const MAX_EXTENSION_JSON_DEPTH: usize = 128;
+/// `serde_json` begins deserializing a JSON document with a recursion budget
+/// of 128 and rejects once the counter reaches 0, so a whole document may nest
+/// at most 127 JSON containers.
+const SERDE_JSON_MAX_DOCUMENT_DEPTH: usize = 127;
+/// Wrapping container levels around `DescriptorExtension::payload` inside a
+/// serialized `SubgraphDescriptor` (`{` -> `"extensions": [` -> `{`).
+const DESCRIPTOR_EXTENSION_WRAPPER_DEPTH: usize = 3;
+/// Maximum JSON container nesting depth for an extension payload so every
+/// payload accepted by protocol validation also decodes over the wire via
+/// `SubgraphDescriptor::from_json_compatible`.
+const MAX_EXTENSION_JSON_DEPTH: usize =
+    SERDE_JSON_MAX_DOCUMENT_DEPTH - DESCRIPTOR_EXTENSION_WRAPPER_DEPTH;
 
 struct BoundedByteCounter {
     written: usize,

@@ -13,10 +13,12 @@ supersedes: []
 ## Unreleased - 0.5.0
 
 - **No action.** Bound `DescriptorExtension` validation against excessive JSON
-  nesting depth (maximum 128 container levels, matching `serde_json`'s wire
-  limit) and replace full-payload `Vec<u8>` buffering during size validation
-  with a bounded counting `io::Write` sink that stops immediately at the 1 MiB
-  cap.
+  nesting depth (maximum 124 container levels: `serde_json`'s 127-level
+  document limit minus the 3 wrapping container levels of
+  `SubgraphDescriptor`'s `extensions[].payload`, so every accepted extension
+  payload also decodes over the wire) and replace full-payload `Vec<u8>`
+  buffering during size validation with a bounded counting `io::Write` sink
+  that stops immediately at the 1 MiB cap.
 - **No action.** Make `canonical_json_value` iterative with an explicit
   container stack so canonicalizing extension payloads never risks call-stack
   overflow. Protocol wire format, fingerprints, and public signatures are

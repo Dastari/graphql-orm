@@ -2084,6 +2084,48 @@ mod tests {
         );
     }
 
+    #[ntex::test]
+    async fn router_decodes_max_depth_extension_payload_over_the_wire() {
+        let mut payload = serde_json::Value::Bool(true);
+        for _ in 0..124_usize {
+            let mut map = serde_json::Map::new();
+            map.insert("n".to_owned(), payload);
+            payload = serde_json::Value::Object(map);
+        }
+        let extension =
+            graphql_orm_router_protocol::DescriptorExtension::new("max-depth", 1, payload)
+                .expect("depth 124 extension must pass protocol validation");
+        let sdl_endpoint = MutableEndpoint::new(PRODUCT, "products-v1");
+        let descriptor = graphql_orm_router_protocol::SubgraphDescriptorBuilder::new(
+            "products-service",
+            "products",
+            "http://products.test/graphql",
+            sdl_endpoint.url(),
+            Fingerprint::sha256(PRODUCT),
+        )
+        .unwrap()
+        .extension(extension)
+        .build()
+        .expect("descriptor with depth 124 extension must build");
+        let protocol_endpoint =
+            MutableEndpoint::new(&serde_json::to_string(&descriptor).unwrap(), "d-1");
+        let config = StaticSubgraph::new(
+            "products",
+            "http://products.test/graphql",
+            sdl_endpoint.url(),
+        )
+        .with_protocol_url(protocol_endpoint.url());
+        let client = Client::builder().no_proxy().build().unwrap();
+        let fetched = fetch_initial(&client, &config, 1024 * 1024)
+            .await
+            .expect("router must decode depth 124 extension payload over the wire");
+        assert_eq!(
+            fetched.descriptor.as_ref().unwrap().extensions.len(),
+            1,
+            "decoded descriptor must retain the depth 124 extension"
+        );
+    }
+
     async fn lifecycle(configs: &[StaticSubgraph], attempts: usize) -> Arc<GraphLifecycle> {
         let client = Client::builder()
             .redirect(Policy::none())

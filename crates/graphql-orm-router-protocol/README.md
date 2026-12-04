@@ -10,10 +10,11 @@ supersedes: []
 
 # graphql-orm-router-protocol
 
-Version 0.5.0 bounds `DescriptorExtension` validation to at most 128 JSON
-container levels and enforces the 1 MiB payload size cap through a bounded
-streaming writer, and canonicalizes extension payloads iteratively without
-call-stack recursion. See
+Version 0.5.0 bounds `DescriptorExtension` validation to at most 124 JSON
+container levels (`serde_json`'s 127-level document limit minus the 3 wrapping
+container levels of `SubgraphDescriptor`'s `extensions[].payload`) and enforces
+the 1 MiB payload size cap through a bounded streaming writer, and
+canonicalizes extension payloads iteratively without call-stack recursion. See
 [MIGRATION.md](MIGRATION.md#040-to-050-bounded-extension-validation-and-iterative-canonicalization).
 
 Version 0.3.0 declares Rust 1.97.1 as the minimum supported compiler. CI verifies

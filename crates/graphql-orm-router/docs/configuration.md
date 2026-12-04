@@ -638,13 +638,16 @@ Upstream requests carry only these client headers: `Accept`,
 route's `forwardRequestHeaders`. Cookies, `Forwarded`, `X-Forwarded-*`,
 client-supplied identity and client-address headers, method-override and
 URL-rewrite headers, proxy-asserted identity and client-certificate headers
-(such as `Remote-*`, `X-Remote-*`, `X-Amzn-Oidc-*`, `X-Amzn-Mtls-*`,
-`X-Ms-Client-Principal*`, `X-Ms-Token-*`, `X-Goog-Iap-*`,
-`X-Goog-Authenticated-User-*`, `Cf-Access-*`, `X-Pomerium-*`,
-`Tailscale-User-*`, `Tailscale-Cap-*`, `X-Appengine-*`, `X-Jwt-Assertion`,
-`X-Consumer-*`, `X-Credential-*`, `Ssl-Client-*`, `X-Ssl-Client-*`,
-`X-Tls-Client-*`, `Client-Cert`, `Client-Cert-Chain`, `X-Client-Cert*`, and
-`X-Forwarded-Client-Cert`), router
+(such as `Remote-*`, `X-Remote-*`, `Impersonate-*`, `X-Amzn-Oidc-*`,
+`X-Amzn-Mtls-*`, `X-Ms-Client-Principal*`, `X-Ms-Token-*`, `X-Goog-Iap-*`,
+`X-Goog-Authenticated-User-*`, `Cf-Access-*`, `Cf-Client-Cert-*`,
+`X-Pomerium-*`, `Tailscale-*`, `X-Vouch-*`, `Shib-*`, `X-Appengine-*`,
+`Teleport-Jwt-Assertion`, `X-Serverless-Authorization`,
+`X-Endpoint-Api-Userinfo`, `X-Apigateway-Api-Userinfo`, `X-Userinfo`,
+`X-Id-Token`, `X-Access-Token`, `Gap-Auth`, `X-Jwt-Assertion`, `X-Consumer-*`,
+`X-Credential-*`, `Ssl-Client-*`, `X-Ssl-Client-*`, `X-Ssl-Cert`,
+`X-Arr-Clientcert`, `X-Tls-Client-*`, `Client-Cert`, `Client-Cert-Chain`,
+`X-Client-Cert*`, `X-Client-Certificate`, and `X-Forwarded-Client-Cert`), router
 internal headers, and hop-by-hop headers are never forwarded. Neither is any
 header the client names in its `Connection` header (RFC 9110 section 7.6.1).
 Configured names must not contain `_`, because CGI-style servers read

@@ -4202,6 +4202,7 @@ fn server_initiated_websocket_close_shuts_down_transport_after_grace_period() {
     // the server after the close grace period.
     assert_transport_closed("idle socket a", &mut idle_a.stream);
     assert_transport_closed("idle socket b", &mut idle_b.stream);
+    fresh.close();
 
     // Case 3: server-initiated close returned directly from frame handling
     // (invalid bearer credential 4401) without a client Close reply also
@@ -4220,7 +4221,29 @@ fn server_initiated_websocket_close_shuts_down_transport_after_grace_period() {
     );
     assert_transport_closed("invalid auth close", &mut invalid_auth.stream);
 
-    fresh.close();
+    // Case 4: max_connections refusal (1013) on a pending socket that
+    // upgraded before capacity filled and then authenticates once the
+    // authenticated budget (2) is full.
+    let mut hold_a = TestWebSocket::connect_at(router.address, "/api/graphql");
+    hold_a.connection_init_bearer("product-events");
+    let mut hold_b = TestWebSocket::connect_at(router.address, "/api/graphql");
+    let mut over_limit = TestWebSocket::connect_at(router.address, "/api/graphql");
+    hold_b.connection_init_bearer("product-events");
+    over_limit.send_json(&json!({
+        "type": "connection_init",
+        "payload": {"authorization": "Bearer product-events"}
+    }));
+    assert_eq!(
+        wait_for_silent_close(
+            &mut over_limit.stream,
+            Instant::now() + Duration::from_secs(3),
+        ),
+        1013
+    );
+    assert_transport_closed("max_connections 1013 close", &mut over_limit.stream);
+    hold_a.close();
+    hold_b.close();
+
     router.stop();
 }
 
