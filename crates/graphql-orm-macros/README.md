@@ -176,6 +176,7 @@ generated Federation entity lookups.
 See the [migration guide](../../MIGRATION.md#02180-to-02190-indirect-query-assurance).
 
 Version 0.218.0 adds the `server_only_key(from, to)` relation option.
+As of 0.277.0, to-one relations using it require `emit_fk = false`.
 See [server-only partition keys](../../docs/reference/graphql-orm/entities-and-relations.md#server-only-partition-keys).
 
 Version 0.217.0 enforces required query assurance when traversing generated

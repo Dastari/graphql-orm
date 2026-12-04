@@ -12,6 +12,23 @@ supersedes: []
 
 ## Breaking release (unreleased)
 
+### Disable foreign-key emission for server-only relations (#1082)
+
+**Action needed** in ORM/macros 0.277.0. Set `emit_fk = false` on every
+to-one relation with a `server_only_key`, including declarations that relied
+on the default. The relation still joins on the complete key. A database
+foreign-key check on that tuple can disclose the existence of a target row
+through a write to the source table.
+
+Review deployed constraints on the affected tuple. Apply a migration to
+remove the constraint from databases that serve client writes. The attribute
+change updates the desired schema.
+
+If you construct `RelationMetadata` directly, set `has_server_only_keys` to
+reflect the key pairs in the relation. Both static-to-runtime conversion paths
+refuse the combination with `server_only_relation_foreign_key`. In exhaustive
+matches on `RuntimeSchemaDiagnosticCode`, handle `ServerOnlyRelationForeignKey`.
+
 ### Validate AI tools against finished SDL (#912)
 
 **Action needed** in AI 0.185.0 and tool profiles 0.47.0. Supply the finished

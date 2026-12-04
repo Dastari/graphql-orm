@@ -68,6 +68,11 @@ changelog to decide.
 
 ### Unreleased
 
+- **Action needed** (ORM/macros 0.277.0, #1082). Set `emit_fk = false` on
+  to-one relations with a `server_only_key` and review deployed constraints
+  on the affected key tuples.
+  [Migration](../../MIGRATION.md#disable-foreign-key-emission-for-server-only-relations-1082)
+
 - **Action needed** — AI 0.184.0 and tool profiles 0.46.0 require the owning
   subgraph SDL for GraphQL tool registration and manifest decoding, bump
   `AI_CAPABILITY_INDEX_VERSION` to `4` (recompile persisted capability

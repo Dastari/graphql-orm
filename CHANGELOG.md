@@ -34,7 +34,15 @@ for historical context.
   The compilers refuse mapped transient arguments and nested input fields.
   [Migration](MIGRATION.md#validate-ai-tools-against-finished-sdl-912)
 
-## Unreleased - ORM/macros 0.265.0 (breaking release)
+## Unreleased - ORM/macros 0.277.0 (breaking release)
+
+### Unreleased
+
+- **Action needed (#1082, ORM/macros 0.277.0).** Set `emit_fk = false` on
+  to-one relations that declare a `server_only_key` and review any existing
+  constraint for removal. A foreign-key check on the private join can reveal
+  whether a target row exists.
+  [Migration](MIGRATION.md#disable-foreign-key-emission-for-server-only-relations-1082)
 
 - **Breaking (#521).** Generated SQL Server insert, update and upsert bind
   declared temporal columns natively on every pool. Date-annotated writable
