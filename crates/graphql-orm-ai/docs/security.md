@@ -3,8 +3,8 @@ title: "Security Model"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-11-15
-review_by: 2027-02-01
+last_reviewed: 2026-12-04
+review_by: 2027-06-04
 supersedes: []
 ---
 
@@ -31,7 +31,14 @@ built-ins, and remote MCP data as untrusted input.
   a credentialed profile's provider kind or normalized endpoint, which decides
   where its credential is sent, requires both actions and fails with
   `Forbidden` otherwise. Credential administrators should check a profile's
-  current endpoint before attaching a credential to it.
+  current endpoint before attaching a credential to it. Although
+  `setAiProviderCredential` (and the harness control-plane auth mutations) mark
+  secret inputs with `#[graphql(secret)]` so `async-graphql`'s `Logger` and
+  `Tracing` extensions redact them, upstream
+  `async_graphql::extensions::OpenTelemetry` records raw `graphql.variables`
+  and `graphql.source` in spans at span start, so secret-marked variables reach
+  traces; hosts must not enable that extension on these schemas or must scrub
+  those span attributes before export.
 - Approval and proposal lookups apply a crate-level tenant predicate before
   the host access policy. When the principal's token carries a tenant claim,
   an approval or proposal is visible, decidable or reviewable only when its
@@ -48,8 +55,24 @@ built-ins, and remote MCP data as untrusted input.
   policy opts in through `authorize_plaintext_endpoint`. Provider HTTP clients
   ignore the proxy environment (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`)
   unless the host calls the provider's `with_environment_proxy`, and a
-  loopback endpoint never uses a proxy. String policy still cannot stop DNS
-  rebinding for other hosts; enforce outbound network policy as well.
+  loopback endpoint never uses a proxy. Shared HTTP provider clients apply a
+  static `connect_timeout` bounded by
+  `min(timeout, AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE)` while preserving
+  connection pooling. String policy still cannot stop DNS rebinding for other
+  hosts; hosts can install an `AiProviderDnsResolver` via `with_dns_resolver`
+  so the HTTP connector dials only host-validated socket addresses, and
+  enforce outbound network policy as well. For hostname endpoints, the
+  resolver is consulted per **new** connection (not per request), and idle
+  pooled connections are capped at 60 seconds (`pool_idle_timeout`) when a
+  resolver is installed; an idle or active pooled connection may still be
+  reused after an address is revoked, so hosts that must drop pooled
+  connections immediately should withdraw the endpoint in
+  `AiProviderEndpointPolicy` or rebuild the adapter. IP-literal endpoints are
+  re-validated through the resolver before every request, bounded by the
+  connect timeout. When `with_environment_proxy` is enabled and a proxy
+  applies to the endpoint, `AiProviderDnsResolver` checks only the proxy
+  hostname (and is not consulted at all if the proxy address is an IP
+  literal), while target-host resolution moves to the proxy.
 - Trusted provider-reconciliation workers (webhook receipts, OpenAI
   background reconciliation and terminal commit) grant themselves only
   repository access to webhook receipt rows. Everything else uses the host

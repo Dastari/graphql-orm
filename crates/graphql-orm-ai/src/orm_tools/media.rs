@@ -275,15 +275,16 @@ impl OrmAiApplicationToolCallService {
         scope: &AiScope,
     ) -> Result<String, AiError> {
         use graphql_orm::graphql::filters::UuidFilter;
-        self.run_service
-            .validate_tool_disclosure_fence(lease)
+        crate::orm_support::heap_future(|| self.run_service.validate_tool_disclosure_fence(lease))
             .await?;
-        let principal = self.current_access(lease, scope).await?;
-        let policy = self
-            .runtime
-            .content_protection_policy_resolver()
-            .resolve(principal.principal(), scope)
-            .await?;
+        let principal =
+            crate::orm_support::heap_future(|| self.current_access(lease, scope)).await?;
+        let policy = crate::orm_support::heap_future(|| {
+            self.runtime
+                .content_protection_policy_resolver()
+                .resolve(principal.principal(), scope)
+        })
+        .await?;
         let message = AiMessageRecord::find_by_id(
             self.run_service.custody_database(),
             &lease.input_message_id(),
@@ -331,8 +332,8 @@ impl OrmAiApplicationToolCallService {
         {
             return Err(AiError::Conflict);
         }
-        let value = self
-            .open(
+        let value = crate::orm_support::heap_future(|| {
+            self.open(
                 &policy,
                 protection_context(
                     "graphql_orm_ai_message_blocks",
@@ -342,7 +343,8 @@ impl OrmAiApplicationToolCallService {
                 ),
                 &block.protected_content,
             )
-            .await?;
+        })
+        .await?;
         let text = value
             .get("text")
             .and_then(serde_json::Value::as_str)
@@ -350,8 +352,7 @@ impl OrmAiApplicationToolCallService {
         if i64::try_from(text.len()).ok() != Some(block.byte_count) {
             return Err(AiError::Conflict);
         }
-        self.run_service
-            .validate_tool_disclosure_fence(lease)
+        crate::orm_support::heap_future(|| self.run_service.validate_tool_disclosure_fence(lease))
             .await?;
         Ok(text.to_owned())
     }

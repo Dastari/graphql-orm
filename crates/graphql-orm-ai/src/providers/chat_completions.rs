@@ -18,11 +18,11 @@ use url::Url;
 
 use super::sse::SseDecoder;
 use crate::{
-    AiOpenAiCompatibleProfileView, AiProvider, AiProviderEndpointPolicy, AiProviderKindInput,
-    AiProviderProfileView, AiSecretStore, ModelContinuation, ModelContinuationMode,
-    ModelConversationMessage, ModelInputBlock, ModelRequest, ModelToolDefinition,
-    ProviderCapabilities, ProviderError, ProviderEvent, ProviderEventStream, ProviderKind,
-    ProviderRequestContext, SecretRef,
+    AiOpenAiCompatibleProfileView, AiProvider, AiProviderDnsResolver, AiProviderEndpointPolicy,
+    AiProviderKindInput, AiProviderProfileView, AiSecretStore, ModelContinuation,
+    ModelContinuationMode, ModelConversationMessage, ModelInputBlock, ModelRequest,
+    ModelToolDefinition, ProviderCapabilities, ProviderError, ProviderEvent, ProviderEventStream,
+    ProviderKind, ProviderRequestContext, SecretRef,
 };
 
 const MAXIMUM_SSE_EVENT_BYTES: usize = 2 * 1024 * 1024;
@@ -201,6 +201,8 @@ pub struct ChatCompletionsProvider {
     endpoint_guard: super::endpoint::ProviderEndpointGuard,
     capabilities: ProviderCapabilities,
     entity_reference_delivery_age: Duration,
+    proxy: super::http::ProviderProxy,
+    dns_resolver: Option<Arc<dyn AiProviderDnsResolver>>,
 }
 
 impl std::fmt::Debug for ChatCompletionsProvider {
@@ -247,11 +249,13 @@ impl ChatCompletionsProvider {
                 "Chat Completions endpoint was not authorized".to_owned(),
             )
         })?;
+        let proxy = super::http::ProviderProxy::Disabled;
         let client = super::http::provider_client(
             "Chat Completions",
             config.timeout,
             Some(&endpoint),
-            super::http::ProviderProxy::Disabled,
+            proxy,
+            None,
         )?;
         let capabilities = config.capabilities.provider_capabilities();
         Ok(Self {
@@ -262,6 +266,8 @@ impl ChatCompletionsProvider {
             endpoint_guard,
             capabilities,
             entity_reference_delivery_age: super::http::HTTP_ENTITY_REFERENCE_DELIVERY_AGE,
+            proxy,
+            dns_resolver: None,
         })
     }
 
@@ -290,18 +296,55 @@ impl ChatCompletionsProvider {
     /// (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`).
     ///
     /// By default provider clients ignore it. A loopback endpoint never uses a
-    /// proxy.
+    /// proxy. When a proxy applies alongside [`Self::with_dns_resolver`], the
+    /// resolver checks only the proxy hostname (and is not consulted at all if
+    /// the proxy address is an IP literal), while the proxy resolves the
+    /// target host.
     ///
     /// # Errors
     ///
     /// Returns [`ProviderError::InvalidConfiguration`] when the HTTP client
     /// cannot be rebuilt.
     pub fn with_environment_proxy(mut self) -> Result<Self, ProviderError> {
+        self.proxy = super::http::ProviderProxy::Environment;
         self.client = super::http::provider_client(
             "Chat Completions",
             self.config.timeout,
             Some(&self.endpoint),
-            super::http::ProviderProxy::Environment,
+            self.proxy,
+            self.dns_resolver.clone(),
+        )?;
+        Ok(self)
+    }
+
+    /// Installs a host-owned DNS resolver and outbound socket-address policy
+    /// for this provider's HTTP client.
+    ///
+    /// The HTTP connector consults `resolver` per new connection and dials
+    /// only the returned socket addresses, without a second system DNS lookup.
+    /// Idle pooled connections are capped at 60 seconds and may still be
+    /// reused after an address is revoked; IP-literal endpoints are checked
+    /// before every request. Redirects stay disabled and proxies stay ignored
+    /// unless [`Self::with_environment_proxy`] is also called; when an
+    /// environment proxy applies, `resolver` checks only the proxy hostname
+    /// (and is not consulted at all if the proxy is an IP literal), while the
+    /// proxy resolves the target host.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProviderError::InvalidConfiguration`] when the HTTP client
+    /// cannot be rebuilt.
+    pub fn with_dns_resolver(
+        mut self,
+        resolver: Arc<dyn AiProviderDnsResolver>,
+    ) -> Result<Self, ProviderError> {
+        self.dns_resolver = Some(resolver);
+        self.client = super::http::provider_client(
+            "Chat Completions",
+            self.config.timeout,
+            Some(&self.endpoint),
+            self.proxy,
+            self.dns_resolver.clone(),
         )?;
         Ok(self)
     }
@@ -468,6 +511,12 @@ impl AiProvider for ChatCompletionsProvider {
             |refs| self.dispatch_body(&request, refs),
         )?;
         self.endpoint_guard.recheck()?;
+        super::http::validate_literal_endpoint_address(
+            self.dns_resolver.as_ref(),
+            &self.endpoint,
+            self.config.timeout,
+        )
+        .await?;
         let authorization = match &self.config.credential {
             Some(credential) => {
                 let secret = self
@@ -485,7 +534,10 @@ impl AiProvider for ChatCompletionsProvider {
         if let Some(authorization) = authorization {
             post = post.header(AUTHORIZATION, authorization);
         }
-        let response = post.send().await.map_err(|_| ProviderError::Unavailable)?;
+        let response = post
+            .send()
+            .await
+            .map_err(|error| super::http::classify_transport_error(&error))?;
         if let Some(error) = http_error(response.status()) {
             return Err(error);
         }
@@ -1966,6 +2018,123 @@ mod tests {
         assert!(
             captured.contains("unavailable"),
             "expired entity reference must degrade to unavailable marker: {captured}"
+        );
+    }
+
+    #[tokio::test]
+    async fn dns_resolver_pins_and_refuses_chat_completions_connections() {
+        struct PlaintextPolicy(String);
+
+        impl AiProviderEndpointPolicy for PlaintextPolicy {
+            fn authorize_endpoint(&self, kind: AiProviderKindInput, normalized_url: &str) -> bool {
+                kind == AiProviderKindInput::ChatCompletions && normalized_url == self.0
+            }
+
+            fn authorize_plaintext_endpoint(
+                &self,
+                kind: AiProviderKindInput,
+                normalized_url: &str,
+            ) -> bool {
+                kind == AiProviderKindInput::ChatCompletions && normalized_url == self.0
+            }
+        }
+
+        struct TestResolver {
+            calls: tokio::sync::Mutex<Vec<String>>,
+            target: Option<std::net::SocketAddr>,
+        }
+
+        #[async_trait]
+        impl AiProviderDnsResolver for TestResolver {
+            async fn resolve_host(
+                &self,
+                host: &str,
+            ) -> Result<Vec<std::net::SocketAddr>, ProviderError> {
+                self.calls.lock().await.push(host.to_owned());
+                self.target
+                    .map(|addr| vec![addr])
+                    .ok_or(ProviderError::EgressDenied)
+            }
+        }
+
+        let (loopback_endpoint, _rx, server_task) = serve(
+            "200 OK",
+            sse(&[chunk(json!({"content": "ok"}), Some("stop")), usage(4, 2)]),
+        )
+        .await;
+        let port = Url::parse(&loopback_endpoint)
+            .expect("loopback url parses")
+            .port()
+            .expect("port");
+        let hostname_endpoint = format!("http://chat-gateway.invalid:{port}/v1/chat/completions");
+        let allow_resolver = Arc::new(TestResolver {
+            calls: tokio::sync::Mutex::new(Vec::new()),
+            target: Some(std::net::SocketAddr::from(([127, 0, 0, 1], port))),
+        });
+        let provider = ChatCompletionsProvider::new(
+            ChatCompletionsProviderConfig::new(
+                "chat-profile",
+                &hostname_endpoint,
+                Some(reference()),
+                "local-none",
+            ),
+            Arc::new(PlaintextPolicy(hostname_endpoint.clone())),
+            Arc::new(Secrets(reference())),
+        )
+        .expect("chat provider should build")
+        .with_dns_resolver(Arc::clone(&allow_resolver) as Arc<dyn AiProviderDnsResolver>)
+        .expect("dns resolver should attach");
+
+        let model_request = request();
+        let events = provider
+            .stream(
+                model_request.clone().into(),
+                context(&model_request, &hostname_endpoint, 0),
+            )
+            .await
+            .expect("pinned chat stream should start")
+            .try_collect::<Vec<_>>()
+            .await
+            .expect("pinned chat stream should normalize");
+        server_task.await.expect("server completes");
+        assert!(events.iter().any(|event| matches!(
+            event,
+            ProviderEvent::TextDelta { text } if text == "ok"
+        )));
+        assert_eq!(
+            *allow_resolver.calls.lock().await,
+            vec!["chat-gateway.invalid"]
+        );
+
+        let deny_resolver = Arc::new(TestResolver {
+            calls: tokio::sync::Mutex::new(Vec::new()),
+            target: None,
+        });
+        let denied = ChatCompletionsProvider::new(
+            ChatCompletionsProviderConfig::new(
+                "chat-profile",
+                &hostname_endpoint,
+                Some(reference()),
+                "local-none",
+            ),
+            Arc::new(PlaintextPolicy(hostname_endpoint.clone())),
+            Arc::new(Secrets(reference())),
+        )
+        .expect("chat provider should build")
+        .with_dns_resolver(Arc::clone(&deny_resolver) as Arc<dyn AiProviderDnsResolver>)
+        .expect("dns resolver should attach");
+        assert!(matches!(
+            denied
+                .stream(
+                    model_request.clone().into(),
+                    context(&model_request, &hostname_endpoint, 0),
+                )
+                .await,
+            Err(ProviderError::EgressDenied)
+        ));
+        assert_eq!(
+            *deny_resolver.calls.lock().await,
+            vec!["chat-gateway.invalid"]
         );
     }
 }

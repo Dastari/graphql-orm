@@ -1,0 +1,32 @@
+use graphql_orm::prelude::*;
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, async_graphql::SimpleObject)]
+struct Target {
+    id: i32,
+    binding: String,
+}
+
+impl graphql_orm::graphql::orm::GeneratedRelationReadability for Target {
+    const COLUMNS: &'static [(&'static str, bool)] = &[("id", true), ("binding", true)];
+}
+
+#[derive(GraphQLEntity, Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[graphql_entity(backend = "sqlite", table = "sources", plural = "Sources")]
+struct Source {
+    #[primary_key]
+    #[sortable]
+    id: i32,
+    target_id: i32,
+    #[graphql_orm(private)]
+    binding: String,
+    #[relation(
+        target = "Target",
+        from = ["target_id", "binding"],
+        to = ["id", "binding"],
+        internal_key(from = "binding", to = "binding", side = "source"),
+        emit_fk = false
+    )]
+    target: Option<Target>,
+}
+
+fn main() {}

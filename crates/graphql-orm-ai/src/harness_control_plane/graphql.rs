@@ -67,6 +67,13 @@ pub struct StartAiHarnessAuthFlowInput {
 ///
 /// Deliberately derives neither `Debug` nor `Clone` so secret callback
 /// payloads cannot be accidentally logged or copied.
+///
+/// Note on tracing: `#[graphql(secret)]` redacts this input in
+/// `async-graphql`'s `Logger` and `Tracing` extensions, but upstream
+/// `async_graphql::extensions::OpenTelemetry` records raw `graphql.variables`
+/// and `graphql.source` on spans at span start. Hosts must not enable that
+/// extension on schemas composing this root, or must scrub those attributes
+/// before export.
 #[derive(InputObject)]
 #[cfg_attr(graphql_case_pascal, graphql(rename_fields = "PascalCase"))]
 pub struct SubmitAiHarnessAuthCallbackInput {
@@ -102,6 +109,13 @@ pub struct SubmitAiHarnessAuthCredentialFieldInput {
 /// Input for submitting write-only credentials to an active harness auth flow.
 ///
 /// Deliberately derives neither `Debug` nor `Clone`.
+///
+/// Note on tracing: `#[graphql(secret)]` redacts `entries` and `value` in
+/// `async-graphql`'s `Logger` and `Tracing` extensions, but upstream
+/// `async_graphql::extensions::OpenTelemetry` records raw `graphql.variables`
+/// and `graphql.source` on spans at span start. Hosts must not enable that
+/// extension on schemas composing this root, or must scrub those attributes
+/// before export.
 #[derive(InputObject)]
 #[cfg_attr(graphql_case_pascal, graphql(rename_fields = "PascalCase"))]
 pub struct SubmitAiHarnessAuthCredentialsInput {
@@ -158,10 +172,13 @@ pub struct AiHarnessQueryRoot;
 )]
 #[cfg_attr(not(graphql_case_pascal), Object)]
 impl AiHarnessQueryRoot {
-    /// Lists bounded, redacted discovery snapshots of configured AI harnesses.
+    /// Lists bounded, redacted discovery snapshots of configured AI harnesses
+    /// permitted to the current principal.
     ///
-    /// Discovery is informational only and grants no execution or tool
-    /// authority.
+    /// Authorizes scope-level listing (`instance_id = None`) first, then
+    /// filters every returned instance through the access policy with
+    /// `Some(&instance_id)` and drops denied rows. Discovery is informational
+    /// only and grants no execution or tool authority.
     async fn ai_harnesses(
         &self,
         context: &Context<'_>,
@@ -169,16 +186,18 @@ impl AiHarnessQueryRoot {
     ) -> async_graphql::Result<Vec<AiInstalledHarnessView>> {
         let principal = agql_auth::principal_from_ctx(context)?;
         let scope: AiScope = scope.into();
-        authorize(
-            context,
+        let policy = access_policy(context)?;
+        authorize_harness_control_plane_action(
+            policy.as_ref(),
             &principal,
             &scope,
             None,
             AiHarnessControlPlaneAction::ReadDiscovery,
         )
-        .await?;
+        .await
+        .map_err(extend)?;
         let harnesses = discovery_service(context)?
-            .list_harnesses(&principal, scope)
+            .list_harnesses(&principal, scope.clone())
             .await
             .map_err(extend)?;
         if harnesses.len() > MAX_AI_HARNESS_INSTANCES {
@@ -188,16 +207,31 @@ impl AiHarnessQueryRoot {
             .extend());
         }
         let mut seen = BTreeSet::new();
-        for harness in &harnesses {
+        let mut permitted = Vec::with_capacity(harnesses.len());
+        for harness in harnesses {
+            let instance_id =
+                AiHarnessInstanceId::new(&harness.instance_id).map_err(service_output_invalid)?;
+            if !policy
+                .can_access_harness(
+                    &principal,
+                    &scope,
+                    Some(&instance_id),
+                    AiHarnessControlPlaneAction::ReadDiscovery,
+                )
+                .await
+            {
+                continue;
+            }
             harness.validate().map_err(service_output_invalid)?;
-            if !seen.insert(harness.instance_id.as_str()) {
+            if !seen.insert(harness.instance_id.clone()) {
                 return Err(AiError::InvalidConfiguration(
                     "AI harness discovery service returned duplicate instance ids".to_owned(),
                 )
                 .extend());
             }
+            permitted.push(harness);
         }
-        Ok(harnesses)
+        Ok(permitted)
     }
 
     /// Lists the bounded model and typed option catalog for one harness instance.
@@ -384,8 +418,12 @@ impl AiHarnessQueryRoot {
         Ok(snapshot)
     }
 
-    /// Reads bounded lightweight quota snapshots, optionally filtered to one
-    /// driver family.
+    /// Reads bounded lightweight quota snapshots for permitted harness
+    /// instances, optionally filtered to one driver family.
+    ///
+    /// Authorizes scope-level listing (`instance_id = None`) first, then
+    /// filters every returned snapshot through the access policy with
+    /// `Some(&instance_id)` and drops denied rows before validation.
     async fn ai_harness_quotas(
         &self,
         context: &Context<'_>,
@@ -398,25 +436,35 @@ impl AiHarnessQueryRoot {
             .map(AiHarnessDriverKind::new)
             .transpose()
             .map_err(extend)?;
-        authorize(
-            context,
+        let policy = access_policy(context)?;
+        authorize_harness_control_plane_action(
+            policy.as_ref(),
             &principal,
             &scope,
             None,
             AiHarnessControlPlaneAction::ReadQuota,
         )
-        .await?;
+        .await
+        .map_err(extend)?;
         let snapshots = quota_service(context)?
-            .quota_snapshots(&principal, scope, driver_kind.clone())
+            .quota_snapshots(&principal, scope.clone(), driver_kind.clone())
             .await
             .map_err(extend)?;
-        validate_quota_snapshot_list(&snapshots, driver_kind.as_ref())
+        let permitted =
+            filter_permitted_quota_snapshots(policy.as_ref(), &principal, &scope, snapshots)
+                .await?;
+        validate_quota_snapshot_list(&permitted, driver_kind.as_ref())
             .map_err(service_output_invalid)?;
-        Ok(snapshots)
+        Ok(permitted)
     }
 
-    /// Computes a lightweight pooled quota view across all visible instances
-    /// of one driver family.
+    /// Computes a lightweight pooled quota view across permitted instances of
+    /// one driver family.
+    ///
+    /// Authorizes scope-level listing (`instance_id = None`) first, then
+    /// filters every returned snapshot through the access policy with
+    /// `Some(&instance_id)` so only permitted instances are validated and
+    /// aggregated into the pooled counts and percentages.
     async fn ai_harness_pooled_quota(
         &self,
         context: &Context<'_>,
@@ -426,21 +474,26 @@ impl AiHarnessQueryRoot {
         let principal = agql_auth::principal_from_ctx(context)?;
         let scope: AiScope = scope.into();
         let driver_kind = AiHarnessDriverKind::new(driver_kind).map_err(extend)?;
-        authorize(
-            context,
+        let policy = access_policy(context)?;
+        authorize_harness_control_plane_action(
+            policy.as_ref(),
             &principal,
             &scope,
             None,
             AiHarnessControlPlaneAction::ReadQuota,
         )
-        .await?;
+        .await
+        .map_err(extend)?;
         let snapshots = quota_service(context)?
-            .quota_snapshots(&principal, scope, Some(driver_kind.clone()))
+            .quota_snapshots(&principal, scope.clone(), Some(driver_kind.clone()))
             .await
             .map_err(extend)?;
-        validate_quota_snapshot_list(&snapshots, Some(&driver_kind))
+        let permitted =
+            filter_permitted_quota_snapshots(policy.as_ref(), &principal, &scope, snapshots)
+                .await?;
+        validate_quota_snapshot_list(&permitted, Some(&driver_kind))
             .map_err(service_output_invalid)?;
-        pool_harness_quotas(driver_kind, &snapshots).map_err(service_output_invalid)
+        pool_harness_quotas(driver_kind, &permitted).map_err(service_output_invalid)
     }
 }
 
@@ -688,6 +741,37 @@ async fn authorize(
     authorize_harness_control_plane_action(policy.as_ref(), principal, scope, instance_id, action)
         .await
         .map_err(extend)
+}
+
+async fn filter_permitted_quota_snapshots(
+    policy: &dyn AiHarnessControlPlaneAccessPolicy,
+    principal: &AuthPrincipal,
+    scope: &AiScope,
+    snapshots: Vec<AiHarnessQuotaSnapshot>,
+) -> async_graphql::Result<Vec<AiHarnessQuotaSnapshot>> {
+    if snapshots.len() > MAX_AI_HARNESS_INSTANCES {
+        return Err(AiError::InvalidConfiguration(
+            "AI harness quota service returned an unbounded snapshot list".to_owned(),
+        )
+        .extend());
+    }
+    let mut permitted = Vec::with_capacity(snapshots.len());
+    for snapshot in snapshots {
+        let instance_id =
+            AiHarnessInstanceId::new(&snapshot.instance_id).map_err(service_output_invalid)?;
+        if policy
+            .can_access_harness(
+                principal,
+                scope,
+                Some(&instance_id),
+                AiHarnessControlPlaneAction::ReadQuota,
+            )
+            .await
+        {
+            permitted.push(snapshot);
+        }
+    }
+    Ok(permitted)
 }
 
 fn validate_quota_snapshot_list(

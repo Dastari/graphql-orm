@@ -912,6 +912,152 @@ cross-partition pair. `tests/ui/server_only_keys/` holds the compile-time
 refusals. The cross-crate fixture proves that a public alias in the target
 crate withdraws the column's certification.
 
+### Asymmetric internal relation keys
+
+`server_only_key` requires the target column to have zero generated GraphQL
+surface. Some relations instead need one side of a join pair to stay internal
+(off public GraphQL projections and client relation coordinates) while the
+other side—or the target's repository write API or non-read surfaces—keeps its
+existing admitted surface:
+
+- A private source binding alongside a public record identifier joining to a
+  target that retains its existing typed filter or input.
+- A private source fingerprint (single-key or composite) joining to public,
+  already authorized target columns.
+- The inverse: a readable source key joining to an unreadable target binding
+  that stays off target public projections while target repository writes (or
+  admitted non-read surfaces such as `#[input_only]` or typed filters) still
+  set or query it.
+
+Opt each such pair in explicitly with
+`internal_key(from = "...", to = "...", side = "source" | "target" | "both")`:
+
+```rust,ignore
+#[derive(GraphQLEntity, GraphQLRelations, GraphQLOperations, SimpleObject, Clone, Debug)]
+#[graphql(complex)]
+#[graphql_entity(table = "observations", plural = "Observations")]
+pub struct Observation {
+    #[primary_key]
+    pub id: String,
+    pub record_id: Option<String>,
+    #[graphql(skip)]
+    #[graphql_orm(private)]
+    pub binding: String,
+
+    #[graphql(skip)]
+    #[relation(
+        target = "Record",
+        from = ["record_id", "binding"],
+        to = ["id", "binding"],
+        internal_key(from = "binding", to = "binding", side = "source"),
+        emit_fk = false
+    )]
+    pub record: Option<Record>,
+}
+```
+
+Ordinary disclosure checks remain the default unless `internal_key` or
+`server_only_key` is declared. Each `internal_key` names one `from`/`to` pair
+at the same position and explicitly chooses which side stays off public
+projections:
+
+- **`side = "source"`:** every field on the source entity mapping the pair's
+  normalized physical column must be statically unreadable
+  (`#[graphql_orm(private)]`, `#[graphql_orm(read = false)]` or
+  `#[input_only]`, plus `#[graphql(skip)]` when the derive does not generate
+  its object), not a primary-key, version or searchable column. The target
+  column retains its existing admitted surface (readable, filterable,
+  orderable, input, primary key or unreadable) and must be certified as a
+  declared persisted column via
+  `GeneratedRelationReadability::INTERNAL_JOIN_COLUMNS`.
+- **`side = "target"`:** the source field remains GraphQL-readable. Every field
+  on the target entity mapping the pair's normalized physical column (aliases
+  included) must be statically unreadable (plus `#[graphql(skip)]` when the
+  derive does not generate its object), not a primary-key, version or
+  searchable column, certified via
+  `GeneratedRelationReadability::INTERNAL_UNREADABLE_COLUMNS`. Target
+  repository writes (`CreateInput` / `UpdateInput`) and any admitted non-read
+  surfaces remain available.
+- **`side = "both"`:** both sides must satisfy the static unreadability rules
+  above, while the target keeps repository writes or admitted non-read
+  surfaces (such as typed filters or inputs) that `server_only_key` refuses.
+
+Unlike `server_only_key`, an `internal_key` relation may consist solely of
+internal pairs (including single-key joins such as a private source fingerprint
+to a public target column). All other safety invariants match or tighten
+`server_only_key`:
+
+- **An exact key, stored in canonical form.** Every key member of the relation
+  must be an exact type (integer, string or UUID; floating-point and boolean
+  members are refused). Equality is the database's own comparison of the
+  complete tuple. SQLite applies column affinity. On SQL Server, tuple matching
+  follows the column collation, so the default case-insensitive collation folds
+  case (`Tenant` and `TENANT` match as one partition; a binary collation
+  distinguishes case), and `=` ignores trailing spaces under every collation,
+  binary ones included (`Tenant` and `Tenant  ` always match). Use values that
+  differ by more than case or trailing spaces where partition separation
+  matters. Members are compared by decoded value and bound in canonical form
+  (on SQLite a UUID is bound as lower-case hyphenated text), so a target UUID
+  stored in another spelling matches nothing. Store internal key members in
+  canonical form on both sides.
+- Every `internal_key` source member must be a persisted scalar field read as
+  stored (no `skip_db`, read transform, `json`, `date_field`, `boolean_field`,
+  decimal or spatial mapping).
+- Entities with non-ASCII, over-63-byte or `__gom_`-prefixed table or column
+  names certify no columns, and hand-written targets fail closed unless they
+  explicitly implement the corresponding `GeneratedRelationReadability`
+  constants.
+- The macro refuses `filter` (related-row filters), `order_aggregate`,
+  `search_relation`, `propagate_change = "up"`, `nested_create` and `emit_fk`
+  (including the default to-one foreign key; declare `emit_fk = false`) on any
+  `internal_key` relation. A database foreign key over an internal key lets
+  write success or failure reveal whether matching rows exist.
+- Traversal always binds the complete tuple on both the batched
+  `RelationLoader` path (via database match identity) and the direct query
+  path, reapplies source and target authorization (entity, row and field
+  policies), keeps the internal member off public projections and emits
+  `no_exposed_key` in client metadata relation coordinates, and returns the
+  same absence (`null` or empty connection, no error) for missing,
+  mismatched/cross-partition and row-hidden targets.
+
+#### What the relation reveals
+
+Keeping an internal member off public projections and client relation
+coordinates does not prevent the opposite side's admitted surfaces from
+revealing the matched value. Declare `internal_key` only where the disclosure
+of the chosen `side` is acceptable for rows the caller may already read:
+
+- **`side = "source"`:** if the target column is readable, traversing the
+  relation returns the source's private value verbatim—not merely the fact of a
+  match. If the target column is filterable or orderable, target queries can
+  also recover the matched value.
+- **`side = "both"`:** any retained filter on the target column (such as
+  `startsWith` or range predicates) lets a caller recover the source's private
+  value character by character: traverse the relation to learn the matched
+  target row's public identifier, then query the target root with its retained
+  filter on that identifier and column.
+- **`side = "target"`:** when the readable source key is writable through the
+  source's generated create or update input, any caller who may create or
+  update a source row gains a chosen-value equality test against the target's
+  unreadable column across every target row the caller may read (especially on
+  single-key or all-internal relations with no public anchor key).
+
+Converting such an entity into a runtime GraphQL schema reports the unreadable
+column as unsupported, as for any statically unreadable column. As with
+`server_only_key`, the ORM cannot see surfaces the host writes itself:
+handwritten resolvers and object fields, custom roots, trusted
+`order_expression` SQL, repository helpers, search documents and
+`search_relation(fields = [...])` on another relation copying an internal
+column can still expose or reveal it, and keeping them private remains the
+host's responsibility.
+
+`tests/internal_relation_keys.rs` exercises all variants (including a caller
+authorized for both target partitions with a cross-partition target excluded by
+the exact tuple, and batched vs. direct parity) on SQLite and test-owned
+PostgreSQL and SQL Server. `tests/ui/internal_keys/` holds the compile-time
+refusals, and the cross-crate fixture verifies that a public alias in the
+target crate withdraws `INTERNAL_UNREADABLE_COLUMNS` certification.
+
 ## Conditional Polymorphic Relations
 
 Some externally managed schemas reuse one reference column for several target

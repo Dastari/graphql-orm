@@ -771,6 +771,10 @@ impl ValidatedRuntimeSchema {
             if action == RuntimeMutationAction::Create
                 && !seen.contains(&field.id)
                 && !field.generated
+                && !c
+                    .node_identity
+                    .as_ref()
+                    .is_some_and(|node| node.version_field == field.id)
                 && field.effective_default().is_none()
                 && !field.nullable
             {
