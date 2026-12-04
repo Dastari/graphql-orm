@@ -10,6 +10,11 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.189.0 forwards `FieldPolicy::is_read_field_row_independent` through
+`CustodyFieldPolicy` so a host's row-independence declaration survives the
+custody database wrapper. No schema or data migration is needed.
+See the [migration guide](MIGRATION.md#01820-to-01890-custody-field-policy-row-independence-forwarding).
+
 AI 0.182.0 adds Phase 1 of the provider-neutral AI harness control plane
 (ADR-0016, #1054): validated `AiHarnessDriverKind`/`AiHarnessInstanceId`
 identities and `AiHarnessUsageAccess` consent state, opt-in host traits for

@@ -1787,3 +1787,184 @@ async fn row_dependent_field_policy_enforces_search_relation_target_rows() {
     assert_eq!(fast_json["refCatalogsSearch"]["pageInfo"]["totalCount"], 2);
     assert_eq!(fast_checks.load(Ordering::SeqCst), 0);
 }
+
+#[tokio::test]
+async fn search_relation_target_checks_are_batched_per_candidate_batch_and_observed() {
+    use catalog::{RefCatalog, RefLabel};
+    use std::sync::Mutex;
+
+    struct CaptureSql(Arc<Mutex<Vec<String>>>);
+    impl ReadQueryObserver for CaptureSql {
+        fn on_read(&self, sql: &str, _: usize) {
+            self.0.lock().unwrap().push(sql.to_owned());
+        }
+    }
+
+    struct BatchTargetLabelPolicy;
+    impl FieldPolicy for BatchTargetLabelPolicy {
+        fn can_read_field<'a>(
+            &'a self,
+            _: &'a async_graphql::Context<'_>,
+            _: &'a Database,
+            entity: &'static str,
+            field: &'static str,
+            _: Option<&'static str>,
+            record: Option<&'a (dyn Any + Send + Sync)>,
+        ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+            Box::pin(async move {
+                if entity == "RefLabel"
+                    && field == "label"
+                    && let Some(label) = record.and_then(|r| r.downcast_ref::<RefLabel>())
+                {
+                    return Ok(label.id != "l2" && label.id != "l4");
+                }
+                Ok(true)
+            })
+        }
+
+        fn can_read_repository_field<'a>(
+            &'a self,
+            _: Option<AccessContext<'a>>,
+            _: &'a Database,
+            entity: &'static str,
+            field: &'static str,
+            _: Option<&'static str>,
+            record: Option<&'a (dyn Any + Send + Sync)>,
+        ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+            Box::pin(async move {
+                if entity == "RefLabel"
+                    && field == "label"
+                    && let Some(label) = record.and_then(|r| r.downcast_ref::<RefLabel>())
+                {
+                    return Ok(label.id != "l2" && label.id != "l4");
+                }
+                Ok(true)
+            })
+        }
+
+        fn can_write_field<'a>(
+            &'a self,
+            _: &'a async_graphql::Context<'_>,
+            _: &'a Database,
+            _: &'static str,
+            _: &'static str,
+            _: Option<&'static str>,
+            _: Option<&'a (dyn Any + Send + Sync)>,
+            _: Option<&'a (dyn Any + Send + Sync)>,
+        ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+            Box::pin(async { Ok(true) })
+        }
+    }
+
+    let mut db = Database::connect_sqlite("sqlite::memory:").await.unwrap();
+    let target = SchemaModel::from_entities(&[RefCatalog::metadata(), RefLabel::metadata()]);
+    let plan = build_migration_plan(
+        DatabaseBackend::Sqlite,
+        &SchemaModel {
+            extensions: Vec::new(),
+            tables: Vec::new(),
+        },
+        &target,
+    );
+    for statement in &plan.statements {
+        graphql_orm::sqlx::query(statement)
+            .execute(db.pool())
+            .await
+            .unwrap();
+    }
+    execute_sql(
+        &db,
+        &[
+            "INSERT INTO ref_catalogs (id, title) VALUES \
+             ('c1','batchcatalog allowedbatch 1'),\
+             ('c2','batchcatalog denied 2'),\
+             ('c3','batchcatalog allowedbatch 3'),\
+             ('c4','batchcatalog denied 4'),\
+             ('c5','batchcatalog allowedbatch 5')",
+            "INSERT INTO ref_labels (id, catalog_id, label) VALUES \
+             ('l1','c1','ok1'),\
+             ('l2','c2','hidden2'),\
+             ('l3','c3','ok3'),\
+             ('l4','c4','hidden4'),\
+             ('l5','c5','ok5')",
+        ],
+    )
+    .await;
+    RefCatalog::rebuild_search_index(&db).await.unwrap();
+    db.set_field_policy(BatchTargetLabelPolicy);
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let db = db.with_read_query_observer(CaptureSql(observed.clone()));
+
+    let schema = catalog::schema_builder(db.clone()).finish();
+    let response = schema
+        .execute(
+            Request::new(
+                "{ refCatalogsSearch(search: {query: \"batchcatalog\"}) { edges { node { id } } pageInfo { totalCount } } }",
+            )
+            .data(scoped(&["labels.list"])),
+        )
+        .await;
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    let data = response.data.into_json().unwrap();
+    assert_eq!(data["refCatalogsSearch"]["pageInfo"]["totalCount"], 3);
+    let ids = data["refCatalogsSearch"]["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|edge| edge["node"]["id"].as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(ids.len(), 3);
+    assert!(
+        ids.iter()
+            .all(|id| matches!(id.as_str(), "c1" | "c3" | "c5"))
+    );
+
+    let target_queries = observed
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|sql| sql.contains("ref_labels"))
+        .cloned()
+        .collect::<Vec<_>>();
+    assert_eq!(
+        target_queries.len(),
+        1,
+        "all 5 hits in one candidate batch must issue a single observed ref_labels batch query: {target_queries:?}"
+    );
+    assert!(
+        target_queries[0].contains(" IN ("),
+        "batched lookup must use IN (...): {}",
+        target_queries[0]
+    );
+
+    observed.lock().unwrap().clear();
+    let repo_hits = RefCatalog::search_db(
+        &db,
+        SearchInput {
+            query: "allowedbatch".to_owned(),
+            mode: Some(SearchMode::Plain),
+            min_score: None,
+        },
+    )
+    .fetch_all()
+    .await
+    .unwrap();
+    assert_eq!(repo_hits.len(), 3);
+    let repo_target_queries = observed
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|sql| sql.contains("ref_labels"))
+        .cloned()
+        .collect::<Vec<_>>();
+    assert_eq!(
+        repo_target_queries.len(),
+        1,
+        "repository search must batch ref_labels checks per batch: {repo_target_queries:?}"
+    );
+    assert!(
+        repo_target_queries[0].contains(" IN ("),
+        "repository batched lookup must use IN (...): {}",
+        repo_target_queries[0]
+    );
+}

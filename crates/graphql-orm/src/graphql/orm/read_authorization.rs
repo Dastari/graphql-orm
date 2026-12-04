@@ -510,6 +510,72 @@ where
     Ok(true)
 }
 
+fn sql_value_relation_key_part_kind(
+    value: &SqlValue,
+) -> Option<crate::graphql::loaders::RelationKeyPartKind> {
+    use crate::graphql::loaders::RelationKeyPartKind;
+    match value.without_mssql_type() {
+        SqlValue::String(_) => Some(RelationKeyPartKind::String),
+        SqlValue::Uuid(_) => Some(RelationKeyPartKind::Uuid),
+        SqlValue::Int(_) => Some(RelationKeyPartKind::Int),
+        SqlValue::Float(_) => Some(RelationKeyPartKind::Float),
+        SqlValue::Bool(_) => Some(RelationKeyPartKind::Bool),
+        _ => None,
+    }
+}
+
+fn search_relation_key_alias(index: usize, existing_columns: &[&str]) -> String {
+    let mut alias = format!("__gom_search_rel_key_{index}");
+    while existing_columns.contains(&alias.as_str()) {
+        alias.push('_');
+    }
+    alias
+}
+
+async fn evaluate_search_relation_target_row<Target, B>(
+    db: &Database<B>,
+    ctx: Option<&async_graphql::Context<'_>>,
+    target_entity_name: &'static str,
+    row_dependent_fields: &[(&'static str, Option<&'static str>)],
+    target: &Target,
+) -> async_graphql::Result<bool>
+where
+    Target: Entity + DatabaseEntity + Send + Sync + 'static,
+    B: OrmBackend,
+{
+    for &(field_name, policy_key) in row_dependent_fields {
+        match ctx {
+            Some(ctx) => {
+                let allowed = db
+                    .can_read_field(
+                        ctx,
+                        target_entity_name,
+                        field_name,
+                        policy_key,
+                        Some(target),
+                    )
+                    .await
+                    .map_err(graphql_error_from_callback)?;
+                if !allowed {
+                    return Ok(false);
+                }
+            }
+            None => {
+                db.ensure_repository_readable_field(
+                    None,
+                    target_entity_name,
+                    field_name,
+                    policy_key,
+                    target.repository_policy_record().or(Some(target)),
+                )
+                .await
+                .map_err(OrmPublicError::into_graphql_error)?;
+            }
+        }
+    }
+    Ok(true)
+}
+
 /// Load target rows matching one `search_relation` join key and evaluate
 /// non-row-independent copied field policies against each target record.
 #[doc(hidden)]
@@ -525,14 +591,64 @@ where
     Target: Entity + DatabaseEntity + FromSqlRow<B> + Send + Sync + 'static,
     B: OrmBackend,
 {
-    if db.field_policy().is_none() || copied_rust_fields.is_empty() {
-        return Ok(true);
+    let mut allowed = [true];
+    let batch = [Some(source_values.to_vec())];
+    authorize_search_relation_target_rows_batch::<Target, B>(
+        db,
+        ctx,
+        auth,
+        target_columns,
+        &batch,
+        copied_rust_fields,
+        &mut allowed,
+    )
+    .await?;
+    Ok(allowed[0])
+}
+
+/// Batch-load target rows for one `search_relation` across a candidate batch
+/// and evaluate non-row-independent copied field policies against each matched
+/// target record.
+///
+/// Runs one observed `WHERE key IN (…)` (or composite disjunction) read per
+/// backend-bind-bounded chunk per relation per candidate batch, groups rows by
+/// projected relation key, and updates `allowed_hits` fail-closed.
+#[doc(hidden)]
+pub async fn authorize_search_relation_target_rows_batch<Target, B>(
+    db: &Database<B>,
+    ctx: Option<&async_graphql::Context<'_>>,
+    auth: Option<&DbAuthContext>,
+    target_columns: &[&str],
+    hit_source_values: &[Option<Vec<SqlValue>>],
+    copied_rust_fields: &[&str],
+    allowed_hits: &mut [bool],
+) -> async_graphql::Result<()>
+where
+    Target: Entity + DatabaseEntity + FromSqlRow<B> + Send + Sync + 'static,
+    B: OrmBackend,
+{
+    use crate::graphql::loaders::{RelationKey, relation_key_projection};
+    use std::collections::{HashMap, HashSet};
+
+    if hit_source_values.len() != allowed_hits.len() {
+        return Err(misconfigured("search_relation batch length mismatch").into_graphql_error());
     }
-    if target_columns.is_empty() || target_columns.len() != source_values.len() {
+    if db.field_policy().is_none() || copied_rust_fields.is_empty() {
+        return Ok(());
+    }
+    if target_columns.is_empty() {
         return Err(
             misconfigured("search_relation key metadata does not match target columns")
                 .into_graphql_error(),
         );
+    }
+    for values in hit_source_values.iter().flatten() {
+        if values.len() != target_columns.len() {
+            return Err(misconfigured(
+                "search_relation key metadata does not match target columns",
+            )
+            .into_graphql_error());
+        }
     }
     let target_entity_name = Target::entity_name();
     let mut row_dependent_fields = Vec::new();
@@ -553,60 +669,221 @@ where
         }
     }
     if row_dependent_fields.is_empty() {
-        return Ok(true);
+        return Ok(());
     }
+
+    let mut key_to_hits: HashMap<RelationKey, Vec<usize>> = HashMap::new();
+    let mut unique_keys: Vec<(RelationKey, Vec<SqlValue>)> = Vec::new();
+    for (hit_index, (source_values, &still_allowed)) in hit_source_values
+        .iter()
+        .zip(allowed_hits.iter())
+        .enumerate()
+    {
+        if !still_allowed {
+            continue;
+        }
+        let Some(values) = source_values else {
+            continue;
+        };
+        let key = RelationKey::from_sql_values(values);
+        if let Some(indices) = key_to_hits.get_mut(&key) {
+            indices.push(hit_index);
+        } else {
+            key_to_hits.insert(key.clone(), vec![hit_index]);
+            unique_keys.push((key, values.clone()));
+        }
+    }
+    if unique_keys.is_empty() {
+        return Ok(());
+    }
+
     let columns = Target::column_names().join(", ");
     let table = B::DIALECT.render_identifier_path(Target::TABLE_NAME);
-    let predicates = target_columns
+    let rendered_target_cols = target_columns
         .iter()
-        .enumerate()
-        .map(|(index, column)| {
-            format!(
-                "{} = {}",
-                B::DIALECT.render_identifier_path(column),
-                B::DIALECT.placeholder(index + 1),
-            )
+        .map(|column| B::DIALECT.render_identifier_path(column))
+        .collect::<Vec<_>>();
+    let mssql_types = target_columns
+        .iter()
+        .map(|column| {
+            if B::DIALECT == super::DatabaseBackend::Mssql {
+                super::query::mssql_parameter_type::<Target>(column).unwrap_or("")
+            } else {
+                ""
+            }
         })
-        .collect::<Vec<_>>()
-        .join(" AND ");
-    let sql = format!("SELECT {columns} FROM {table} WHERE {predicates}");
-    let rows = B::fetch_rows_with_auth(db.pool(), &sql, source_values, auth)
-        .await
-        .map_err(graphql_error_from_sqlx)?;
-    for row in rows {
-        let target = Target::from_row(&row).map_err(graphql_error_from_sqlx)?;
-        for &(field_name, policy_key) in &row_dependent_fields {
-            match ctx {
-                Some(ctx) => {
-                    let allowed = db
-                        .can_read_field(
-                            ctx,
-                            target_entity_name,
-                            field_name,
-                            policy_key,
-                            Some(&target),
-                        )
-                        .await
-                        .map_err(graphql_error_from_callback)?;
-                    if !allowed {
-                        return Ok(false);
-                    }
+        .collect::<Vec<_>>();
+
+    let batch_kinds = unique_keys
+        .first()
+        .and_then(|(_, values)| {
+            values
+                .iter()
+                .map(sql_value_relation_key_part_kind)
+                .collect::<Option<Vec<_>>>()
+        })
+        .filter(|kinds| {
+            unique_keys.iter().all(|(_, values)| {
+                values
+                    .iter()
+                    .map(sql_value_relation_key_part_kind)
+                    .eq(kinds.iter().copied().map(Some))
+            })
+        });
+
+    if let Some(kinds) = batch_kinds {
+        let key_aliases = (0..target_columns.len())
+            .map(|index| search_relation_key_alias(index, Target::column_names()))
+            .collect::<Vec<_>>();
+        let key_projections = rendered_target_cols
+            .iter()
+            .zip(&kinds)
+            .zip(&key_aliases)
+            .map(|((column, kind), alias)| {
+                format!(
+                    "{} AS {alias}",
+                    relation_key_projection(B::DIALECT, column, *kind)
+                )
+            })
+            .collect::<Vec<_>>();
+        let select_list = format!("{columns}, {}", key_projections.join(", "));
+        let max_keys_per_chunk =
+            (SqlDialect::max_statement_binds(&B::DIALECT) / target_columns.len()).max(1);
+
+        for chunk in unique_keys.chunks(max_keys_per_chunk) {
+            let mut binds = Vec::with_capacity(chunk.len() * target_columns.len());
+            let where_clause = if target_columns.len() == 1 {
+                let placeholders = (1..=chunk.len())
+                    .map(|index| B::DIALECT.placeholder(index))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                for (_, values) in chunk {
+                    binds.push(values[0].clone().with_mssql_type(mssql_types[0]));
                 }
-                None => {
-                    db.ensure_repository_readable_field(
-                        None,
+                format!("{} IN ({placeholders})", rendered_target_cols[0])
+            } else {
+                let mut next_param = 1usize;
+                chunk
+                    .iter()
+                    .map(|(_, values)| {
+                        let predicates = rendered_target_cols
+                            .iter()
+                            .enumerate()
+                            .map(|(col_index, column)| {
+                                let placeholder = B::DIALECT.placeholder(next_param);
+                                next_param += 1;
+                                binds.push(
+                                    values[col_index]
+                                        .clone()
+                                        .with_mssql_type(mssql_types[col_index]),
+                                );
+                                format!("{column} = {placeholder}")
+                            })
+                            .collect::<Vec<_>>()
+                            .join(" AND ");
+                        format!("({predicates})")
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" OR ")
+            };
+            let sql = format!("SELECT {select_list} FROM {table} WHERE {where_clause}");
+            let rows = B::fetch_rows_with_auth(db.pool(), &sql, &binds, auth)
+                .await
+                .map_err(graphql_error_from_sqlx)?;
+            db.observe_read(&sql, rows.len());
+
+            let mut denied_keys: HashSet<RelationKey> = HashSet::new();
+            for row in rows {
+                let mut parts = Vec::with_capacity(key_aliases.len());
+                for alias in &key_aliases {
+                    parts.push(B::try_get_string(&row, alias).map_err(graphql_error_from_sqlx)?);
+                }
+                let row_key = RelationKey::from_projected_parts(parts, &kinds);
+                if denied_keys.contains(&row_key) {
+                    continue;
+                }
+                let target = Target::from_row(&row).map_err(graphql_error_from_sqlx)?;
+                if let Some(hit_indices) = key_to_hits.get(&row_key) {
+                    if !evaluate_search_relation_target_row(
+                        db,
+                        ctx,
                         target_entity_name,
-                        field_name,
-                        policy_key,
-                        target.repository_policy_record().or(Some(&target)),
+                        &row_dependent_fields,
+                        &target,
                     )
-                    .await
-                    .map_err(OrmPublicError::into_graphql_error)?;
+                    .await?
+                    {
+                        denied_keys.insert(row_key);
+                        for &hit_index in hit_indices {
+                            allowed_hits[hit_index] = false;
+                        }
+                    }
+                } else {
+                    // Fail closed if a backend collation or normalization
+                    // returns a row whose projected key does not match an
+                    // exact source key in the chunk.
+                    if !evaluate_search_relation_target_row(
+                        db,
+                        ctx,
+                        target_entity_name,
+                        &row_dependent_fields,
+                        &target,
+                    )
+                    .await?
+                    {
+                        for (chunk_key, _) in chunk {
+                            denied_keys.insert(chunk_key.clone());
+                            if let Some(hit_indices) = key_to_hits.get(chunk_key) {
+                                for &hit_index in hit_indices {
+                                    allowed_hits[hit_index] = false;
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
+        return Ok(());
     }
-    Ok(true)
+
+    let predicates = rendered_target_cols
+        .iter()
+        .enumerate()
+        .map(|(index, column)| format!("{column} = {}", B::DIALECT.placeholder(index + 1)))
+        .collect::<Vec<_>>()
+        .join(" AND ");
+    let sql = format!("SELECT {columns} FROM {table} WHERE {predicates}");
+    for (key, values) in unique_keys {
+        let binds = values
+            .into_iter()
+            .enumerate()
+            .map(|(index, value)| value.with_mssql_type(mssql_types[index]))
+            .collect::<Vec<_>>();
+        let rows = B::fetch_rows_with_auth(db.pool(), &sql, &binds, auth)
+            .await
+            .map_err(graphql_error_from_sqlx)?;
+        db.observe_read(&sql, rows.len());
+        for row in rows {
+            let target = Target::from_row(&row).map_err(graphql_error_from_sqlx)?;
+            if !evaluate_search_relation_target_row(
+                db,
+                ctx,
+                target_entity_name,
+                &row_dependent_fields,
+                &target,
+            )
+            .await?
+            {
+                if let Some(hit_indices) = key_to_hits.get(&key) {
+                    for &hit_index in hit_indices {
+                        allowed_hits[hit_index] = false;
+                    }
+                }
+                break;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Repository form of [`authorize_search_sources`].

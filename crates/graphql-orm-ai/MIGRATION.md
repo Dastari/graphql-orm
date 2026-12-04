@@ -10,6 +10,13 @@ supersedes: []
 
 # Migration Guide
 
+## 0.182.0 to 0.189.0 custody field policy row-independence forwarding
+
+**No action** for existing hosts. `CustodyFieldPolicy` now forwards
+`FieldPolicy::is_read_field_row_independent` to the host `FieldPolicy` rather
+than inheriting the `false` trait default. No schema or data migration is
+needed (`AI_SCHEMA_MODULE_VERSION` is unchanged).
+
 ## 0.181.0 to 0.182.0 AI harness control plane Phase 1
 
 **No action** for existing hosts. This release is strictly additive and does

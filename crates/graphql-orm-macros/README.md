@@ -11,9 +11,9 @@ supersedes: []
 # `graphql-orm-macros`
 
 Version 0.271.0 validates static `search(language = ...)` identifiers, excludes
-skipped fields on externally owned `SimpleObject` / `schema_only` entities from
-`searchable` and `search_json` declarations, generates per-hit `search_relation`
-target field checks, and aligns with
+hidden or output-restricted fields on externally owned `SimpleObject` /
+`schema_only` entities from `searchable` and `search_json` declarations,
+generates batched per-hit `search_relation` target field checks, and aligns with
 [ORM 0.271.0](../../MIGRATION.md#02710-live-subscription-rechecks-and-search-field-policies).
 
 Version 0.265.0 adds compile-time parsing, portability validation, and code

@@ -1,0 +1,5 @@
+error: unreadable fields cannot be full-text searchable
+  --> tests/ui/review386/graphql_schema_only_visible_fn_search.rs:20:5
+   |
+20 |     #[graphql(visible = "is_visible")]
+   |     ^

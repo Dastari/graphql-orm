@@ -20,13 +20,17 @@ for historical context.
   on the periodic recheck timer, recheck `where`-filter field policies on
   derived `Changed` subscription authority ticks, validate static
   `search(language = ...)` identifiers at compile time, bind PostgreSQL
-  full-text search language as a `regconfig` parameter and escape backslashes in
-  PostgreSQL RLS, journal, and migration DDL string literals, exclude skipped
-  fields on externally owned `SimpleObject` / `schema_only` entities from
-  `searchable` and `search_json` declarations, enforce per-row field policies on
-  local and `search_relation` full-text search hits (returning
-  `PAGE_LIMIT_EXCEEDED` on field-policy scan budget exhaustion and honouring
-  `PaginationConfig::max_scanned_rows: None`), and add
+  full-text search language as a `regconfig` parameter and escape backslashes
+  (and unsafe dollar-quote delimiters) in PostgreSQL RLS, journal, and migration
+  DDL string literals, exclude hidden or output-restricted fields (`skip`,
+  `skip_output`, `visible`, `guard`, `inaccessible`, `flatten`) on externally
+  owned `SimpleObject` / `schema_only` entities from `searchable` and
+  `search_json` declarations, enforce per-row field policies on local and
+  batched observed `search_relation` full-text search hits (returning
+  `PAGE_LIMIT_EXCEEDED` on field-policy scan budget exhaustion, honouring
+  `PaginationConfig::max_scanned_rows: None`, and failing closed with
+  `AUTHORIZATION_MISCONFIGURED` for hand-written `SearchableEntity` /
+  `schema_only` relation sources), and add
   `FieldPolicy::is_read_field_row_independent` to opt row-independent policies
   back into the single-query native search fast path.
   [Migration](MIGRATION.md#02710-live-subscription-rechecks-and-search-field-policies)

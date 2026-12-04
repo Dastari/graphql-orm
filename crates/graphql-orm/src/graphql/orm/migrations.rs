@@ -1176,6 +1176,21 @@ pub(super) fn append_only_name(table_name: &str) -> String {
     format!("{}_{}", &full[..39], format_args!("{hash:016x}"))
 }
 
+fn postgres_dollar_quote(default_tag: &str, body: &str) -> String {
+    let default_delim = format!("${default_tag}$");
+    if !body.contains(&default_delim) {
+        return format!("{default_delim}{body}{default_delim}");
+    }
+    let mut counter = 0usize;
+    loop {
+        let delim = format!("$graphql_orm_{counter}$");
+        if !body.contains(&delim) {
+            return format!("{delim}{body}{delim}");
+        }
+        counter += 1;
+    }
+}
+
 fn render_append_only_statements(
     backend: DatabaseBackend,
     table_name: &str,
@@ -1183,11 +1198,10 @@ fn render_append_only_statements(
     retention_purge: bool,
 ) -> Vec<String> {
     let name = append_only_name(table_name);
-    let table_literal = table_name.replace('\'', "''");
     let table = backend.render_identifier_path(table_name);
-    let table_regclass = table.replace('\'', "''");
     match (backend, enabled) {
         (DatabaseBackend::Sqlite, true) => {
+            let table_literal = sql_string_literal(table_name);
             let mut statements = Vec::new();
             if retention_purge {
                 statements.push("DROP TABLE IF EXISTS __graphql_orm_retention_context".to_string());
@@ -1204,7 +1218,7 @@ fn render_append_only_statements(
                 ),
                 if retention_purge {
                     format!(
-                        "CREATE TRIGGER {name}_delete BEFORE DELETE ON {table} WHEN NOT EXISTS (SELECT 1 FROM __graphql_orm_retention_context WHERE table_name = '{table_literal}') BEGIN SELECT RAISE(ABORT, 'append-only entity'); END"
+                        "CREATE TRIGGER {name}_delete BEFORE DELETE ON {table} WHEN NOT EXISTS (SELECT 1 FROM __graphql_orm_retention_context WHERE table_name = {table_literal}) BEGIN SELECT RAISE(ABORT, 'append-only entity'); END"
                     )
                 } else {
                     format!(
@@ -1218,26 +1232,34 @@ fn render_append_only_statements(
             format!("DROP TRIGGER IF EXISTS {name}_update"),
             format!("DROP TRIGGER IF EXISTS {name}_delete"),
         ],
-        (DatabaseBackend::Postgres, true) => vec![
-            format!("DROP TRIGGER IF EXISTS {name} ON {table}"),
-            format!("DROP FUNCTION IF EXISTS {name}()"),
-            if retention_purge {
+        (DatabaseBackend::Postgres, true) => {
+            let function_body = if retention_purge {
                 format!(
-                    "CREATE OR REPLACE FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$ BEGIN IF TG_OP = 'DELETE' AND current_setting('graphql_orm.retention_entity', true) = '{table_literal}' THEN RETURN OLD; END IF; RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'append-only entity'; END $$"
+                    " BEGIN IF TG_OP = 'DELETE' AND current_setting('graphql_orm.retention_entity', true) = {} THEN RETURN OLD; END IF; RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'append-only entity'; END ",
+                    postgres_sql_string_literal(table_name)
                 )
             } else {
+                " BEGIN RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'append-only entity'; END "
+                    .to_string()
+            };
+            let owner_body = format!(
+                " DECLARE target_owner pg_catalog.name; BEGIN SELECT pg_catalog.pg_get_userbyid(c.relowner) INTO target_owner FROM pg_catalog.pg_class c WHERE c.oid OPERATOR(pg_catalog.=) {}::pg_catalog.regclass::pg_catalog.oid; EXECUTE pg_catalog.format('ALTER FUNCTION {name}() OWNER TO %I', target_owner); END ",
+                postgres_sql_string_literal(&table)
+            );
+            vec![
+                format!("DROP TRIGGER IF EXISTS {name} ON {table}"),
+                format!("DROP FUNCTION IF EXISTS {name}()"),
                 format!(
-                    "CREATE OR REPLACE FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$ BEGIN RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'append-only entity'; END $$"
-                )
-            },
-            format!("REVOKE ALL ON FUNCTION {name}() FROM PUBLIC"),
-            format!(
-                "CREATE TRIGGER {name} BEFORE UPDATE OR DELETE ON {table} FOR EACH ROW EXECUTE FUNCTION {name}()"
-            ),
-            format!(
-                "DO $graphql_orm$ DECLARE target_owner pg_catalog.name; BEGIN SELECT pg_catalog.pg_get_userbyid(c.relowner) INTO target_owner FROM pg_catalog.pg_class c WHERE c.oid OPERATOR(pg_catalog.=) '{table_regclass}'::pg_catalog.regclass::pg_catalog.oid; EXECUTE pg_catalog.format('ALTER FUNCTION {name}() OWNER TO %I', target_owner); END $graphql_orm$"
-            ),
-        ],
+                    "CREATE OR REPLACE FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS {}",
+                    postgres_dollar_quote("", &function_body)
+                ),
+                format!("REVOKE ALL ON FUNCTION {name}() FROM PUBLIC"),
+                format!(
+                    "CREATE TRIGGER {name} BEFORE UPDATE OR DELETE ON {table} FOR EACH ROW EXECUTE FUNCTION {name}()"
+                ),
+                format!("DO {}", postgres_dollar_quote("graphql_orm", &owner_body)),
+            ]
+        }
         (DatabaseBackend::Postgres, false) => vec![
             format!("DROP TRIGGER IF EXISTS {name} ON {table}"),
             format!("DROP FUNCTION IF EXISTS {name}()"),
@@ -3571,9 +3593,9 @@ pub(super) fn sqlite_retention_delete_trigger_matches(
     expected_table: &str,
 ) -> bool {
     let expected = format!(
-        "CREATE TRIGGER {expected_name} BEFORE DELETE ON {} WHEN NOT EXISTS (SELECT 1 FROM __graphql_orm_retention_context WHERE table_name = '{}') BEGIN SELECT RAISE(ABORT, 'append-only entity'); END",
+        "CREATE TRIGGER {expected_name} BEFORE DELETE ON {} WHEN NOT EXISTS (SELECT 1 FROM __graphql_orm_retention_context WHERE table_name = {}) BEGIN SELECT RAISE(ABORT, 'append-only entity'); END",
         DatabaseBackend::Sqlite.render_identifier_path(expected_table),
-        expected_table.replace('\'', "''"),
+        sql_string_literal(expected_table),
     );
     matches!(
         (tokenize_structural_sql(sql), tokenize_structural_sql(&expected)),
@@ -3611,8 +3633,8 @@ fn postgres_append_only_function_body_matches(body: &str) -> bool {
 #[cfg(feature = "postgres")]
 fn postgres_retention_function_body_matches(body: &str, expected_table: &str) -> bool {
     let expected = format!(
-        "BEGIN IF TG_OP = 'DELETE' AND current_setting('graphql_orm.retention_entity', true) = '{}' THEN RETURN OLD; END IF; RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'append-only entity'; END",
-        expected_table.replace('\'', "''"),
+        "BEGIN IF TG_OP = 'DELETE' AND current_setting('graphql_orm.retention_entity', true) = {} THEN RETURN OLD; END IF; RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'append-only entity'; END",
+        postgres_sql_string_literal(expected_table),
     );
     matches!(
         (
@@ -3846,7 +3868,7 @@ fn render_drop_search_index_statement(
             format!("DROP TABLE IF EXISTS {table}"),
             format!(
                 "DELETE FROM {metadata_table} WHERE table_name = {}",
-                postgres_sql_string_literal(table_name)
+                sql_string_literal(table_name)
             ),
         ],
         DatabaseBackend::Mysql | DatabaseBackend::Mssql => vec![format!(
@@ -8052,5 +8074,67 @@ mod backend_risk_regressions {
             insert.contains("\\\\"),
             "PostgreSQL escape string must double backslashes: {insert}"
         );
+    }
+
+    #[test]
+    fn sqlite_drop_search_index_uses_sqlite_string_literal() {
+        let statements = render_drop_search_index_statement(
+            DatabaseBackend::Sqlite,
+            r"audit\notes'1",
+            "idx_audit_notes",
+        );
+        let delete = statements.last().expect("delete metadata statement");
+        assert!(
+            delete.ends_with(r"WHERE table_name = 'audit\notes''1'"),
+            "SQLite drop-search-index must use SQLite literal syntax without E'...' prefix: {delete}"
+        );
+        assert!(
+            !delete.contains("E'"),
+            "SQLite DDL must never emit PostgreSQL E'...' literals: {delete}"
+        );
+    }
+
+    #[test]
+    fn postgres_append_only_retention_ddl_escapes_literals_and_dollar_quotes() {
+        let plain =
+            render_append_only_statements(DatabaseBackend::Postgres, "gold_children", true, true);
+        assert!(plain[2].contains("AS $$ BEGIN IF TG_OP = 'DELETE'"));
+        assert!(plain[2].contains("= 'gold_children' THEN"));
+        assert!(plain[5].starts_with("DO $graphql_orm$ "));
+        assert!(plain[5].contains("'gold_children'::pg_catalog.regclass"));
+
+        let tricky_table = r#"audit\logs$$$graphql_orm$'x"#;
+        let statements =
+            render_append_only_statements(DatabaseBackend::Postgres, tricky_table, true, true);
+        let create_fn = &statements[2];
+        assert!(
+            create_fn.contains("AS $graphql_orm_0$ ") && create_fn.ends_with(" $graphql_orm_0$"),
+            "function body containing $$ must switch away from $$ delimiter: {create_fn}"
+        );
+        assert!(
+            create_fn.contains(r"= E'audit\\logs$$$graphql_orm$''x' THEN"),
+            "retention entity literal must escape backslashes and single quotes: {create_fn}"
+        );
+        let owner_do = &statements[5];
+        assert!(
+            owner_do.starts_with("DO $graphql_orm_0$ ") && owner_do.ends_with(" $graphql_orm_0$"),
+            "DO body containing $graphql_orm$ must switch away from $graphql_orm$ delimiter: {owner_do}"
+        );
+        assert!(
+            owner_do.contains(r#"E'"audit\\logs$$$graphql_orm$''x"'::pg_catalog.regclass"#),
+            "regclass literal must escape backslashes and single quotes: {owner_do}"
+        );
+
+        #[cfg(feature = "postgres")]
+        {
+            let body = create_fn
+                .split_once("AS $graphql_orm_0$")
+                .and_then(|(_, rest)| rest.strip_suffix("$graphql_orm_0$"))
+                .expect("extract dollar-quoted body");
+            assert!(
+                postgres_retention_function_body_matches(body, tricky_table),
+                "drift matcher must match escaped retention function body: {body}"
+            );
+        }
     }
 }

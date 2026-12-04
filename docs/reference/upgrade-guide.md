@@ -72,18 +72,27 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.265.0**; **`graphql-orm-macros` 0.265.0**; `graphql-orm-operation-catalog` 0.20.0; **`graphql-orm-storage` 0.24.0**; **`graphql-orm-backup` 0.37.0**; `graphql-orm-ai-tool-profiles` 0.34.0; `graphql-orm-ai` 0.181.0; **`graphql-orm-router-protocol` 0.5.0**; **`graphql-orm-router` 0.25.0**.
 
+- **No action** — AI 0.189.0 forwards
+  `FieldPolicy::is_read_field_row_independent` through `CustodyFieldPolicy` so a
+  host's row-independence opt-in survives the custody database handle.
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01820-to-01890-custody-field-policy-row-independence-forwarding)
 - **Action needed** — ORM/macros 0.271.0 rechecks authority on idle runtime live
   streams, rechecks `where`-filter field policies on derived `Changed`
   subscription authority ticks, validates static `search(language = ...)`
   identifiers at compile time, binds PostgreSQL search language as a
-  `regconfig` parameter and escapes backslashes in PostgreSQL RLS, journal, and
-  migration DDL string literals, excludes skipped fields on externally owned
-  `SimpleObject` / `schema_only` entities from `searchable` and `search_json`
-  declarations, enforces per-row field policies on local and `search_relation`
-  full-text search hits (returning `PAGE_LIMIT_EXCEEDED` on field-policy scan
-  budget exhaustion and honouring `PaginationConfig::max_scanned_rows: None`),
-  and adds `FieldPolicy::is_read_field_row_independent` to opt row-independent
-  policies back into the single-query native search fast path.
+  `regconfig` parameter and escapes backslashes (and unsafe dollar-quote
+  delimiters) in PostgreSQL RLS, journal, and migration DDL string literals,
+  excludes hidden or output-restricted fields (`skip`, `skip_output`, `visible`,
+  `guard`, `inaccessible`, `flatten`) on externally owned `SimpleObject` /
+  `schema_only` entities from `searchable` and `search_json` declarations,
+  enforces per-row field policies on local and batched observed
+  `search_relation` full-text search hits (returning `PAGE_LIMIT_EXCEEDED` on
+  field-policy scan budget exhaustion, honouring
+  `PaginationConfig::max_scanned_rows: None`, and failing closed with
+  `AUTHORIZATION_MISCONFIGURED` for hand-written `SearchableEntity` /
+  `schema_only` relation sources), and adds
+  `FieldPolicy::is_read_field_row_independent` to opt row-independent policies
+  back into the single-query native search fast path.
   [ORM migration](../../MIGRATION.md#02710-live-subscription-rechecks-and-search-field-policies)
 - **Action needed** for keys that depend on Windows filename aliases. Storage 0.24.0 refuses them and skips nonportable entries during local listing and multipart cleanup. [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0230-to-0240-portable-windows-local-keys)
 - **No action** for existing manifests. Backup 0.37.0 adds opt-in read ceilings for authenticated format-3 manifests. Hosts can designate their current key for library-written manifests with measured sizes. [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0360-to-0370-authenticated-object-read-ceilings-and-index-limits)

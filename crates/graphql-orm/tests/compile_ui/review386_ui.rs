@@ -24,6 +24,16 @@ fn unreadable_generated_keys_and_search_are_rejected() {
     cases.compile_fail("tests/ui/review386/input_only_search.rs");
     cases.compile_fail("tests/ui/review386/read_false_search.rs");
     cases.compile_fail("tests/ui/review386/graphql_skip_search.rs");
+    cases.compile_fail("tests/ui/review386/graphql_skip_output_search.rs");
+    cases.compile_fail("tests/ui/review386/graphql_visible_false_search.rs");
+    cases.compile_fail("tests/ui/review386/graphql_visible_fn_search.rs");
+    cases.compile_fail("tests/ui/review386/graphql_guard_search.rs");
+    cases.compile_fail("tests/ui/review386/graphql_inaccessible_search.rs");
+    cases.compile_fail("tests/ui/review386/graphql_schema_only_skip_output_search.rs");
+    cases.compile_fail("tests/ui/review386/graphql_schema_only_visible_false_search.rs");
+    cases.compile_fail("tests/ui/review386/graphql_schema_only_visible_fn_search.rs");
+    cases.compile_fail("tests/ui/review386/graphql_schema_only_guard_search.rs");
+    cases.compile_fail("tests/ui/review386/graphql_schema_only_inaccessible_search.rs");
     cases.compile_fail("tests/ui/review386/input_only_search_json.rs");
     cases.compile_fail("tests/ui/review386/read_false_search_json.rs");
     cases.compile_fail("tests/ui/review386/graphql_skip_search_json.rs");

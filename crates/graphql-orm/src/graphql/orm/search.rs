@@ -170,19 +170,20 @@ pub trait SearchableEntity: DatabaseSearchSchema {
     }
 
     /// Evaluate per-hit field read policies on rows referenced by this entity's
-    /// `search_relation` declarations.
+    /// `search_relation` declarations across a batch of candidate hits.
     ///
-    /// Generated entities load matching target rows for each relation whose
-    /// copied target fields are not declared row-independent and evaluate their
-    /// field policies against each target record. The default fails closed when
-    /// the entity declares relation search sources.
+    /// Generated entities batch-load matching target rows per relation per
+    /// candidate batch for any relation whose copied target fields are not
+    /// declared row-independent, and evaluate their field policies against each
+    /// matched target record. The default fails closed when the entity declares
+    /// relation search sources.
     #[doc(hidden)]
-    fn authorize_search_relation_hit<'a, B: OrmBackend>(
-        &'a self,
+    fn authorize_search_relation_hits<'a, B: OrmBackend>(
+        hits: &'a [&'a Self],
         _db: &'a crate::db::Database<B>,
         _ctx: Option<&'a async_graphql::Context<'_>>,
         _auth: Option<&'a DbAuthContext>,
-    ) -> futures::future::BoxFuture<'a, async_graphql::Result<bool>>
+    ) -> futures::future::BoxFuture<'a, async_graphql::Result<Vec<bool>>>
     where
         Self: Sized + Send + Sync,
     {
@@ -196,8 +197,29 @@ pub trait SearchableEntity: DatabaseSearchSchema {
                 )
                 .into_graphql_error())
             } else {
-                Ok(true)
+                Ok(vec![true; hits.len()])
             }
+        })
+    }
+
+    /// Evaluate per-hit field read policies on rows referenced by this entity's
+    /// `search_relation` declarations for a single candidate hit.
+    ///
+    /// Delegates to [`Self::authorize_search_relation_hits`].
+    #[doc(hidden)]
+    fn authorize_search_relation_hit<'a, B: OrmBackend>(
+        &'a self,
+        db: &'a crate::db::Database<B>,
+        ctx: Option<&'a async_graphql::Context<'_>>,
+        auth: Option<&'a DbAuthContext>,
+    ) -> futures::future::BoxFuture<'a, async_graphql::Result<bool>>
+    where
+        Self: Sized + Send + Sync,
+    {
+        Box::pin(async move {
+            let hits = [self];
+            let allowed = Self::authorize_search_relation_hits(&hits, db, ctx, auth).await?;
+            Ok(allowed.into_iter().next().unwrap_or(false))
         })
     }
 }
@@ -736,7 +758,7 @@ where
             .map_err(crate::graphql::errors::sqlx_error_from_graphql)
     }
 
-    async fn ensure_hit_fields(&self, hit: &SearchHit<T>) -> crate::Result<()> {
+    async fn ensure_hit_local_fields(&self, hit: &SearchHit<T>) -> crate::Result<()> {
         let metadata = T::metadata();
         let record = hit.entity.repository_policy_record();
         for field in T::repository_field_policies() {
@@ -774,15 +796,22 @@ where
                 .await
                 .map_err(crate::graphql::errors::sqlx_error_from_public)?;
         }
+        Ok(())
+    }
+
+    async fn ensure_batch_relation_fields(&self, hits: &[SearchHit<T>]) -> crate::Result<()> {
+        if hits.is_empty() {
+            return Ok(());
+        }
         if super::read_authorization::has_row_dependent_search_relation_sources::<T, B>(self.db)
             .map_err(crate::graphql::errors::sqlx_error_from_public)?
         {
-            let allowed = hit
-                .entity
-                .authorize_search_relation_hit(self.db, None, self.auth.as_ref())
-                .await
-                .map_err(crate::graphql::errors::sqlx_error_from_graphql)?;
-            if !allowed {
+            let hit_refs = hits.iter().map(|hit| &hit.entity).collect::<Vec<_>>();
+            let allowed =
+                T::authorize_search_relation_hits(&hit_refs, self.db, None, self.auth.as_ref())
+                    .await
+                    .map_err(crate::graphql::errors::sqlx_error_from_graphql)?;
+            if allowed.len() != hits.len() || allowed.into_iter().any(|ok| !ok) {
                 return Err(crate::graphql::errors::sqlx_error_from_public(
                     crate::graphql::errors::OrmPublicError::forbidden(),
                 ));
@@ -800,12 +829,13 @@ where
         let mut refused = false;
         for hit in hits {
             if self.hit_readable(&hit).await? {
-                self.ensure_hit_fields(&hit).await?;
+                self.ensure_hit_local_fields(&hit).await?;
                 visible.push(hit);
             } else {
                 refused = true;
             }
         }
+        self.ensure_batch_relation_fields(&visible).await?;
         Ok((visible, refused))
     }
 
@@ -902,6 +932,7 @@ where
             native = true;
             let fetched = hits.len();
             let mut examined = 0;
+            let mut batch_visible = Vec::new();
             for hit in hits.into_iter().take(batch.examine) {
                 if !scan.wants_more() {
                     break;
@@ -909,10 +940,12 @@ where
                 examined += 1;
                 let readable = self.hit_readable(&hit).await?;
                 if scan.record(readable) {
-                    self.ensure_hit_fields(&hit).await?;
-                    visible.push(hit);
+                    self.ensure_hit_local_fields(&hit).await?;
+                    batch_visible.push(hit);
                 }
             }
+            self.ensure_batch_relation_fields(&batch_visible).await?;
+            visible.extend(batch_visible);
             scan.finish_batch(batch, fetched, examined);
         }
         Ok(visible)
@@ -958,9 +991,10 @@ where
                 skip -= 1;
                 continue;
             }
-            self.ensure_hit_fields(&hit).await?;
+            self.ensure_hit_local_fields(&hit).await?;
             visible.push(hit);
         }
+        self.ensure_batch_relation_fields(&visible).await?;
         Ok(visible)
     }
 }
@@ -1746,6 +1780,7 @@ where
                 return Err(budget_exceeded());
             }
             scanned = scanned.saturating_add(u64::try_from(fetched).unwrap_or(u64::MAX));
+            let mut batch_candidates = Vec::with_capacity(hits.len());
             for hit in hits {
                 if visibility.requires_residual_checks()
                     && !db
@@ -1772,14 +1807,29 @@ where
                 {
                     continue;
                 }
-                if has_row_dependent_relations
-                    && !hit
-                        .entity
-                        .authorize_search_relation_hit(db, Some(ctx), auth)
-                        .await?
-                {
-                    continue;
+                batch_candidates.push(hit);
+            }
+            if has_row_dependent_relations && !batch_candidates.is_empty() {
+                let hit_refs = batch_candidates
+                    .iter()
+                    .map(|hit| &hit.entity)
+                    .collect::<Vec<_>>();
+                let allowed =
+                    T::authorize_search_relation_hits(&hit_refs, db, Some(ctx), auth).await?;
+                if allowed.len() != batch_candidates.len() {
+                    return Err(crate::graphql::errors::OrmPublicError::new(
+                        crate::graphql::errors::OrmErrorCode::AuthorizationMisconfigured,
+                    )
+                    .with_internal("search_relation hit authorization returned mismatched length")
+                    .into_graphql_error());
                 }
+                batch_candidates = batch_candidates
+                    .into_iter()
+                    .zip(allowed)
+                    .filter_map(|(hit, ok)| ok.then_some(hit))
+                    .collect();
+            }
+            for hit in batch_candidates {
                 if native == Some(true) {
                     if total >= offset as i64 && retained.len() < limit {
                         retained.push(hit);
