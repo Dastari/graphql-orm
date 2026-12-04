@@ -43,24 +43,37 @@ codes.
     store in place (older `readiness_proof()` treats any live fingerprint change
     as a module upgrade).
   - **Restoring an older backup onto `0.87.0`:** Restore the tables from the
-    older (`0.85.0`, or unreleased `0.86.0`) backup, apply the `AiSchemaModule`
+    older (`0.85.0`, or unreleased `0.86.0`) backup. The portable
+    `graphql-orm-backup` restore requires the target's schema hash to equal the
+    backup's exactly, so a `0.85.0` backup must first be restored into a target
+    that still has the older schema it was taken from; a target that already
+    has the `0.87.0` columns is refused with
+    `BackupError::RestoreSchemaMismatch`. Then apply the `AiSchemaModule`
     `0.87.0` migration plan (two additive nullable columns from `0.85.0`, or
     verify zero DDL steps from unreleased `0.86.0`), run `reconcile_restore`
     passing the **authentic module fingerprint from the verified backup
-    manifest** (never substitute the destination `0.87.0` fingerprint), confirm
-    that no coordinator-checkpoint errors are reported
+    manifest** (never substitute the destination `0.87.0` fingerprint), and
+    review the issues. For a backup without pending waiters (described below),
+    confirm that no coordinator-checkpoint errors are reported
     (`invalid_coordinator_checkpoint_count == 0`, no
     `AI_RESTORE_COORDINATOR_CHECKPOINT_INVALID`) and that
     `AI_RESTORE_SCHEMA_FINGERPRINT_MISMATCH` is the single expected fatal issue
     (alongside any `AI_RESTORE_AUDIT_INCOMPLETE` items for unimplemented
-    audits), and then call
-    `acknowledge_reviewed_restore` to open a live `0.87.0` epoch. Previously
+    audits). After that review, call `acknowledge_reviewed_restore` to open a
+    live `0.87.0` epoch. Previously
     valid settled states (`adopted` with `consumed` adoption, `cancelled`, and
     `recovery_required`) remain valid under `0.87.0` alongside `"failed"`.
     Pending waiters (`waiting`, `claimed`, and `adopted` without a `consumed`
     adoption) are **not** rewritten by closure: `OrmAiRestoreFactCollector`
     still counts them as `AI_RESTORE_COORDINATOR_CHECKPOINT_INVALID` while
-    closure moves unfinished runs to `RecoveryRequired`.
+    closure moves unfinished runs to `RecoveryRequired`. A backup that holds
+    pending waiters therefore always reports that issue, together with a fatal
+    `AI_RESTORE_AUDIT_INVALID` for `coordinator_checkpoints`. Both are expected
+    alongside the fingerprint mismatch: before acknowledging, confirm that the
+    collected `invalid_coordinator_checkpoint_count` equals the number of
+    pending waiters in the backup, investigate any excess (such as an unknown
+    state, an orphaned adoption or a truncated audit), and review the issues
+    under your restore policy.
 - **Required checkpoint-trait method for custom adapters and wrappers.**
   `AiAgentCheckpointAdopter` and `AiAgentSupervisedCheckpointControl` add a
   required `subscription_adoption_egress_denied_closed(&self, lease: &AiRunLease)

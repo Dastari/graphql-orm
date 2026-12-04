@@ -37,11 +37,16 @@ or `check_changed_where_ceiling`, or inspect durable wait terminal codes.
   an older (`0.85.0` or unreleased `0.86.0`) backup onto `0.87.0`, restore the
   tables, apply the `AiSchemaModule` `0.87.0` migration plan (zero DDL from
   `0.86.0`), run `reconcile_restore` with the **authentic module fingerprint
-  from the verified backup manifest**, review the single expected fingerprint
-  mismatch (with clean coordinator-checkpoint audits; waiting/claimed waiters
-  and adopted waiters without a `consumed` adoption are still flagged as
-  invalid and are not rewritten by closure), and call
-  `acknowledge_reviewed_restore` to open a live `0.87.0` epoch.
+  from the verified backup manifest**, review the expected fingerprint
+  mismatch, and call `acknowledge_reviewed_restore` to open a live `0.87.0`
+  epoch. A `0.85.0` backup must first be restored into a target that still has
+  the older schema it was taken from, because the portable restore requires the
+  backup's schema hash to match the target's exactly; apply the `0.87.0` plan
+  after that restore. A backup without pending waiters should show no
+  coordinator-checkpoint issue. A backup with pending waiters (`waiting`,
+  `claimed`, or `adopted` without a `consumed` adoption) always reports
+  `AI_RESTORE_COORDINATOR_CHECKPOINT_INVALID`, because closure does not rewrite
+  them; see the AI migration for what to check before acknowledging.
 - **Required checkpoint-trait method.** `AiAgentCheckpointAdopter` and
   `AiAgentSupervisedCheckpointControl` require
   `subscription_adoption_egress_denied_closed` with no default implementation;
@@ -414,7 +419,7 @@ catalogue, index and existing plan fingerprints are unchanged, and approvals
 stay valid. See the [AI migration guide](crates/graphql-orm-ai/MIGRATION.md#capability-broker-version-3-551).
 No data migration is needed.
 
-### 8. Apply AI schema module 0.86.0 for brokered generated mutations (#551)
+### 8. Apply AI schema module 0.87.0 for brokered generated mutations (#551)
 
 **Action needed** for hosts of the graphql-orm-ai ORM services. Apply AI
 schema module 0.87.0 (superseding the unreleased 0.86.0 module in this breaking
