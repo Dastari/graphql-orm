@@ -10,6 +10,26 @@ supersedes: []
 
 # Migration Guide
 
+## 0.275.0: Reduced per-entity macro expansion and shared repository write runtime
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together.
+Generated public Rust APIs, GraphQL SDL, operation catalogues, semantic
+catalogues, and SQL statements remain unchanged.
+
+- Single-key repository writes, `find_by_key`, `search_similar`, and GraphQL
+  bulk mutations (`updateMany` / `deleteMany`) now delegate to shared generic
+  runtime helpers in `graphql-orm`, and create/update field-write policy checks
+  iterate over static per-entity field descriptor tables instead of expanding
+  per-field `.await` chains in every method body.
+- Generated `InputObject`, `Enum`, and remaining wrapper `SimpleObject` types
+  are hand-emitted over shared runtime helpers in `graphql_orm::graphql`, and
+  plain entity scalar dispatch uses static field tables covering `spatial`,
+  managed `RecordVersion`, and `NodeId` fields without generating unused
+  private async getters.
+- Entities that do not declare related, derived-scalar, clock-dependent, or
+  spatial filters emit no-op stubs for those helper checks rather than
+  recursive traversals and boxed async state machines.
+
 ## 0.265.0: Server-derived scalar filters and keyset ordering
 
 **No action.** Upgrade ORM and macros together. Existing entities and cursors

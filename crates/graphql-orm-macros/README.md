@@ -10,6 +10,14 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.275.0 reduces per-entity macro expansion size and compile-time memory
+by delegating single-key repository writes, bulk GraphQL mutations, and
+per-field write policy checks to shared runtime helpers, hand-emitting
+generated `InputObject`, `Enum`, and wrapper `SimpleObject` types, removing
+dead private scalar getters, and collapsing no-op filter/order traversals. It
+aligns with ORM 0.275.0.
+[Migration](../../MIGRATION.md#02750-reduced-per-entity-macro-expansion-and-shared-repository-write-runtime)
+
 Version 0.265.0 adds compile-time parsing, portability validation, and code
 generation for opt-in `#[graphql_orm(derived_scalar(...))]` server-derived
 scalars across SQLite, PostgreSQL, and SQL Server. It aligns with ORM 0.265.0.

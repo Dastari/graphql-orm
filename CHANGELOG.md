@@ -14,6 +14,37 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.275.0
+
+- **No action** (refs #677, #1030). Reduce per-entity macro expansion size,
+  generated `async fn` state machines, and `rustc` compile memory without
+  changing the generated public API, GraphQL SDL, operation catalogues, or SQL:
+  - Hoist single-key repository write and key-read state machines (`insert`,
+    `insert_many`, `update_by_id`, `update_where`, `delete_by_id`,
+    `delete_where`, `replace_all`, bounded updates/deletes, `find_by_key`,
+    `search_similar`, and their `MutationContext` forms) and GraphQL bulk
+    mutations (`updateMany`, `deleteMany`) into shared generic runtime
+    functions in `graphql-orm`.
+  - Share per-entity create and update field-write policy checks across GraphQL
+    and repository paths through static descriptor tables
+    (`GeneratedCreateField` and `GeneratedUpdateField`) instead of inlining
+    per-field `.await` chains into every write resolver and repository helper.
+  - Hand-emit generated `InputObject` (`WhereInput`, `OrderByInput`,
+    `KeysetOrderByInput`, `AggregateMetricInput`, create/update/nested-create
+    inputs, and derived-scalar filters), `Enum` (`AggregateField`), and
+    remaining `SimpleObject` wrappers (`SearchEdge`, `SearchConnection`,
+    `UpsertResult`, `mutation_result!`) over shared runtime helpers.
+  - Replace dead generated private `async fn` field getters on plain
+    `GraphQLEntity` objects with static `GeneratedScalarObjectFields` table
+    dispatch, and extend scalar-object dispatch to entities with `spatial`,
+    managed `RecordVersion`, and `NodeId` fields.
+  - Collapse recursive no-op filter and ordering traversals on entities that do
+    not declare related, derived-scalar, clock-dependent, or spatial filters.
+  - Add `scripts/measure-macro-expansion.py` to measure expanded lines,
+    generated `async fn` counts, and single-threaded `rustc` peak RSS using
+    stable tooling.
+  [Migration](MIGRATION.md#02750-reduced-per-entity-macro-expansion-and-shared-repository-write-runtime)
+
 ## Unreleased - ORM/macros 0.265.0
 
 - **No action** (refs #1026). Add opt-in entity-level

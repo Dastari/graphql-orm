@@ -56,22 +56,28 @@ pub(in crate::operations) fn search(
         ..
     } = *context;
     let search_connection_definitions = if has_search {
-        quote! {
-            #[derive(::graphql_orm::async_graphql::SimpleObject, Debug, Clone)]
+        let search_edge_object = crate::wrapper_object::wrapper_object(quote! {
+            #[derive(Debug, Clone)]
             #[graphql(name = #search_edge_type_str, rename_fields = #field_case_rule)]
             pub struct #search_edge_type {
                 pub node: #struct_name,
                 pub cursor: ::std::string::String,
                 pub score: f64,
             }
-
-            #[derive(::graphql_orm::async_graphql::SimpleObject, Debug, Clone)]
+        });
+        let search_connection_object = crate::wrapper_object::wrapper_object(quote! {
+            #[derive(Debug, Clone)]
             #[graphql(name = #search_connection_type_str, rename_fields = #field_case_rule)]
             pub struct #search_connection_type {
                 pub edges: ::std::vec::Vec<#search_edge_type>,
                 #[graphql(name = #page_info_field_name)]
                 pub page_info: ::graphql_orm::graphql::pagination::PageInfo,
             }
+        });
+        quote! {
+            #search_edge_object
+
+            #search_connection_object
 
             impl #search_connection_type {
                 pub fn from_generic(conn: ::graphql_orm::graphql::orm::SearchConnection<#struct_name>) -> Self {

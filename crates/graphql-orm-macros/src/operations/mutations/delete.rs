@@ -253,9 +253,7 @@ pub(in crate::operations) fn bulk(input: BulkInput<'_>) -> TokenStream {
         struct_name,
         notify_bulk_deleted,
     } = input;
-    let entity = write_entity(struct_name);
-    let request = admitted_request();
-    let admit = admit_request(struct_name, "DeleteMany", delete_many_scope_arguments);
+    let reject_unplanned = !reject_unplanned_delete_effects.is_empty();
     quote! {
             #[doc = #delete_many_operation_description]
             #[graphql(name = #delete_many_mutation_name, #delete_many_requires_scopes #authenticated_directive)]
@@ -268,56 +266,35 @@ pub(in crate::operations) fn bulk(input: BulkInput<'_>) -> TokenStream {
                 // The root's error reports what its write did (opt-in).
                 let __gom_outcome = ::graphql_orm::graphql::errors::MutationOutcomeTracker::new();
                 let __gom_result: ::graphql_orm::async_graphql::Result<#delete_many_result_type> = async {
-                ::graphql_orm::graphql::input_validation::require_generated_input_validation(ctx)?;
-                use ::graphql_orm::graphql::orm::{DatabaseEntity, DatabaseFilter, EntityQuery};
-
-                #reject_unplanned_delete_effects
-                #entity
-                #admit
-                let __gom_write = match __gom_request.__admit_entity_bulk(ctx).await? {
-                    ::std::result::Result::Ok(admission) => admission,
-                    ::std::result::Result::Err(error) => {
-                        return ::std::result::Result::Ok(#delete_many_result_type::from_graphql_error(error));
-                    }
-                };
-                let __gom_authority = __gom_write.authority();
-                let db = __gom_write.db();
-
-                let filter = match where_input {
-                    ::std::option::Option::Some(ref f) if !f.is_empty() => f,
-                    _ => return ::std::result::Result::Ok(#delete_many_result_type::__gom_refusal(::graphql_orm::graphql::errors::OrmErrorCode::InvalidInput, "Where filter is required for bulk delete and must not be empty")),
-                };
-
-                if let ::std::result::Result::Err(error) = filter.__gom_require_scalar_write_filter() {
-                    return ::std::result::Result::Ok(#delete_many_result_type::from_graphql_error(error.into_graphql_error()));
-                }
-                // A bulk-write filter reveals the fields it names through the
-                // affected count: it needs the same read authority as a query.
-                if let ::std::result::Result::Err(error) = ::graphql_orm::graphql::orm::authorize_read_fields::<#struct_name, #backend_marker>(
-                    db, ctx, ::graphql_orm::graphql::orm::DatabaseFilter::referenced_fields(filter),
-                ).await {
-                    return ::std::result::Result::Ok(#delete_many_result_type::from_graphql_error(error));
-                }
-                let mut notification_rows = ::std::vec::Vec::new();
-                match #struct_name::__gom_delete_where_with_auth(db, filter.clone(), __gom_write.auth_context(), #request, ::std::option::Option::Some(&mut notification_rows), ::std::option::Option::Some(&__gom_outcome)).await {
-                    ::std::result::Result::Ok(deleted_count) => {
-                        #[allow(unused_mut)]
-                        let mut result = #delete_many_result_type::ok(deleted_count);
-                        #notify_bulk_deleted
-                        ::std::result::Result::Ok(result)
-                    },
-                    ::std::result::Result::Err(e) => {
-                        let error = ::graphql_orm::graphql::errors::graphql_error_from_sqlx(e);
-                        // As for updateMany: a failed commit is a top-level `unknown` error.
-                        if __gom_outcome.outcome() == ::graphql_orm::graphql::errors::MutationOutcome::Unknown
-                            && ::graphql_orm::graphql::errors::MutationOutcomeTracker::enabled::<#backend_marker>(ctx)
-                        {
-                            return ::std::result::Result::Err(error);
+                    match ::graphql_orm::graphql::orm::__run_generated_bulk_delete::<#struct_name, #backend_marker>(
+                        ctx,
+                        #delete_many_scope_arguments,
+                        where_input,
+                        #reject_unplanned,
+                        &__gom_outcome,
+                    ).await? {
+                        ::graphql_orm::graphql::orm::GeneratedBulkWriteOutcome::EmptyFilter(message) => {
+                            ::std::result::Result::Ok(#delete_many_result_type::__gom_refusal(
+                                ::graphql_orm::graphql::errors::OrmErrorCode::InvalidInput,
+                                message,
+                            ))
                         }
-                        ::std::result::Result::Ok(#delete_many_result_type::from_graphql_error(error))
-                    },
-                }
-            }.await;
+                        ::graphql_orm::graphql::orm::GeneratedBulkWriteOutcome::Refused(error) => {
+                            ::std::result::Result::Ok(#delete_many_result_type::from_graphql_error(error))
+                        }
+                        ::graphql_orm::graphql::orm::GeneratedBulkWriteOutcome::Committed {
+                            count: deleted_count,
+                            rows: notification_rows,
+                            db,
+                        } => {
+                            let _ = (&notification_rows, db);
+                            #[allow(unused_mut)]
+                            let mut result = #delete_many_result_type::ok(deleted_count);
+                            #notify_bulk_deleted
+                            ::std::result::Result::Ok(result)
+                        }
+                    }
+                }.await;
                 __gom_outcome.finish::<_, #backend_marker>(ctx, __gom_result)
             }
     }

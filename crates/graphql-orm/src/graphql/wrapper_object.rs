@@ -151,6 +151,7 @@ pub async fn resolve_field(
 }
 
 /// Read policy for a stored field on an ordinary generated entity object.
+#[derive(Clone, Copy)]
 pub struct ScalarFieldPolicy {
     /// Entity name used by the field policy provider.
     pub entity: &'static str,
@@ -183,6 +184,163 @@ impl ScalarFieldPolicy {
             .await
             .map_err(crate::graphql::errors::graphql_error_from_callback)
     }
+}
+
+/// Authorization rule for one field on a generated entity object.
+#[derive(Clone, Copy)]
+pub enum ScalarFieldAuth {
+    /// Stored scalar, spatial, or managed `RecordVersion` field.
+    Field(ScalarFieldPolicy),
+    /// Generated global `NodeId` field.
+    NodeId {
+        /// Entity name used by the field policy provider.
+        entity: &'static str,
+        /// Primary-key GraphQL field names disclosed by the `NodeId`.
+        disclosed: &'static [&'static str],
+    },
+}
+
+impl ScalarFieldAuth {
+    /// Run the field's read authorization checks under `ctx`.
+    pub async fn authorize<B: crate::graphql::orm::OrmBackend>(
+        &self,
+        ctx: &Context<'_>,
+        record: &(dyn std::any::Any + Send + Sync),
+    ) -> async_graphql::Result<()> {
+        match self {
+            Self::Field(policy) => policy.authorize::<B>(ctx, record).await,
+            Self::NodeId { entity, disclosed } => {
+                let db = crate::db::request_database::<B>(ctx)?;
+                crate::graphql::federation::authorize_node_id_fields(
+                    db, ctx, entity, disclosed, record,
+                )
+                .await
+            }
+        }
+    }
+}
+
+/// Either a borrowed field reference or an owned computed/validated field value.
+pub enum ScalarValue<'a> {
+    /// Zero-copy borrow of a stored field implementing `OutputType`.
+    Borrowed(&'a dyn WrapperFieldValue),
+    /// Owned value produced by validation, conversion, or encoding.
+    Owned(Box<dyn WrapperFieldValue + 'a>),
+}
+
+impl ScalarValue<'_> {
+    fn as_field_value(&self) -> &dyn WrapperFieldValue {
+        match self {
+            Self::Borrowed(value) => *value,
+            Self::Owned(value) => &**value,
+        }
+    }
+}
+
+/// Static descriptor for one field on a generated entity object.
+pub struct ScalarObjectField<T: ?Sized> {
+    /// GraphQL field name.
+    pub name: &'static str,
+    /// Trimmed field description.
+    pub description: Option<&'static str>,
+    /// `<OutputType>::create_type_info` for this field.
+    pub type_info: fn(&mut Registry) -> String,
+    /// Authorization check run before reading the field.
+    pub auth: ScalarFieldAuth,
+    /// Field reader / validator.
+    pub read: fn(&T) -> async_graphql::Result<ScalarValue<'_>>,
+}
+
+/// Static field table shared between `OutputType::create_type_info` and
+/// `ContainerType::resolve_field` for plain generated entity objects.
+pub trait GeneratedScalarObjectFields: Sized + 'static {
+    /// Declared GraphQL fields of the entity in schema order.
+    const FIELDS: &'static [ScalarObjectField<Self>];
+}
+
+/// Register a generated entity object from its static [`ScalarObjectField`] table.
+pub fn create_scalar_type_info<T: OutputType + ?Sized>(
+    registry: &mut Registry,
+    name: &'static str,
+    description: Option<&'static str>,
+    fields: &[ScalarObjectField<T>],
+) -> String {
+    registry.create_output_type::<T, _>(MetaTypeId::Object, |registry| MetaType::Object {
+        name: name.to_owned(),
+        description: description.map(ToString::to_string),
+        fields: {
+            let mut map = async_graphql::indexmap::IndexMap::with_capacity(fields.len());
+            for field in fields {
+                map.insert(
+                    field.name.to_owned(),
+                    MetaField {
+                        name: field.name.to_owned(),
+                        description: field.description.map(ToString::to_string),
+                        args: Default::default(),
+                        ty: (field.type_info)(registry),
+                        deprecation: Deprecation::NoDeprecated,
+                        cache_control: CacheControl {
+                            public: true,
+                            max_age: 0,
+                        },
+                        external: false,
+                        provides: None,
+                        requires: None,
+                        shareable: false,
+                        inaccessible: false,
+                        tags: Vec::new(),
+                        override_from: None,
+                        visible: None,
+                        compute_complexity: None,
+                        directive_invocations: Vec::new(),
+                        requires_scopes: Vec::new(),
+                    },
+                );
+            }
+            map
+        },
+        cache_control: CacheControl {
+            public: true,
+            max_age: 0,
+        },
+        extends: false,
+        shareable: false,
+        resolvable: true,
+        inaccessible: false,
+        interface_object: false,
+        tags: Vec::new(),
+        keys: None,
+        visible: None,
+        is_subscription: false,
+        rust_typename: Some(std::any::type_name::<T>()),
+        directive_invocations: Vec::new(),
+        requires_scopes: Vec::new(),
+    })
+}
+
+/// Authorize and resolve the selected field of a generated entity object from
+/// its static [`ScalarObjectField`] table without per-field async arms.
+pub async fn resolve_scalar_object<B: crate::graphql::orm::OrmBackend, T: Send + Sync + 'static>(
+    record: &T,
+    ctx: &Context<'_>,
+    fields: &[ScalarObjectField<T>],
+) -> ServerResult<Option<Value>> {
+    let selected = ctx.item.node.name.node.as_str();
+    let Some(field) = fields.iter().find(|field| field.name == selected) else {
+        return Ok(None);
+    };
+    let value = field
+        .auth
+        .authorize::<B>(ctx, record)
+        .await
+        .and_then(|()| (field.read)(record))
+        .map_err(|error| ctx.set_error_path(error.into_server_error(ctx.item.pos)))?;
+    let ctx_obj = ctx.with_selection_set(&ctx.item.node.selection_set);
+    value
+        .as_field_value()
+        .resolve_value(&ctx_obj, ctx.item)
+        .await
+        .map(Some)
 }
 
 /// Authorize a generated field before reading or validating its value.

@@ -10,6 +10,13 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.275.0 adds shared generic runtime helpers for single-key repository
+writes, bulk GraphQL mutations, per-field write policy tables, hand-emitted
+input/enum/scalar-object dispatch, and reproducible macro-expansion
+measurement (`scripts/measure-macro-expansion.py`) without changing generated
+public APIs, GraphQL SDL, or SQL.
+[Migration](../../MIGRATION.md#02750-reduced-per-entity-macro-expansion-and-shared-repository-write-runtime)
+
 Version 0.265.0 adds opt-in `#[graphql_orm(derived_scalar(...))]` server-derived
 read scalars with generated `where` filters, `orderBy`, keyset cursor clock
 binding, and `gomp2` clock-pinned authorized pages (`PolicyClock`,
