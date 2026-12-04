@@ -10,6 +10,40 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.182.0
+
+- **Added:** Phase 1 of the provider-neutral AI harness control plane
+  (ADR-0016, #1054) with no persistence or `AI_SCHEMA_MODULE_VERSION` changes:
+  - Validated `AiHarnessDriverKind` and `AiHarnessInstanceId` identities,
+    per-instance fail-closed `AiHarnessUsageAccess` consent state,
+    `AiHarnessControlPlaneAction`/`AiHarnessControlPlaneAccessPolicy`, and
+    per-instance single-flight `AiHarnessInstanceLockRegistry`.
+  - Informational discovery (`AiHarnessDiscoveryService`,
+    `AiInstalledHarnessView`, `AiHarnessReadiness`,
+    `AiHarnessCapabilitiesView`).
+  - Typed model/option catalogs (`AiHarnessModelCatalogService`,
+    `AiHarnessModelCatalogEntry`, `AiProviderOptionDescriptor` with
+    `from_reasoning_effort_profile` projection).
+  - Maintenance advisories and reviewed updates (`AiHarnessMaintenanceService`,
+    `AiHarnessInstallOrigin`, `AiHarnessUpdateArgvPlan`,
+    `AiHarnessUpdateAdvisory`, `AiHarnessUpdateOutcome` requiring verified
+    post-update version and binary SHA-256).
+  - Redacted account status and interactive login flows
+    (`AiHarnessAccountService`, `AiHarnessAccountStatusView`,
+    `AiHarnessAuthFlowState`, `AiHarnessAuthInteraction`, `AiHarnessAuthUrl`
+    allowing `https://` and exact loopback `http://`, `AiHarnessHttpsUrl`
+    allowing `https://` only, and `SecretString`-wrapped write-only callback
+    and credential submissions with strictly external credential custody).
+  - Lightweight quota/plan-limit snapshots (`AiHarnessQuotaService`,
+    `AiHarnessQuotaSnapshot`, `AiQuotaWindow`), deterministic sparse updates
+    (`apply_quota_update`), transient-failure preservation with
+    credential-fingerprint invalidation (`resolve_quota_after_probe`), and
+    multi-instance pooling (`pool_harness_quotas`).
+  - Composable GraphQL roots `AiHarnessQueryRoot` and `AiHarnessMutationRoot`,
+    automatically registered in `ai_control_plane_root_fields()` so tools
+    cannot invoke them, supporting both camelCase and PascalCase builds.
+  [Migration](MIGRATION.md#01810-to-01820-ai-harness-control-plane-phase-1)
+
 ## Unreleased - 0.181.0
 
 - **Hardening:** validate `AiDisclosureSchema` shape invariants and canonical

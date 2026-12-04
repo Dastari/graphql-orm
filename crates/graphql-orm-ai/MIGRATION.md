@@ -10,6 +10,32 @@ supersedes: []
 
 # Migration Guide
 
+## 0.181.0 to 0.182.0 AI harness control plane Phase 1
+
+**No action** for existing hosts. This release is strictly additive and does
+not alter existing provider traits, `ProviderCapabilities`, existing GraphQL
+roots, or ORM persistence.
+
+- **Opt-in harness control-plane contracts:** Hosts that want to surface local
+  or multi-account AI harness discovery, model/option catalogs, update
+  advisories/reviewed updates, redacted account/login flows, or lightweight
+  quota snapshots and pooling may implement the new traits
+  (`AiHarnessDiscoveryService`, `AiHarnessModelCatalogService`,
+  `AiHarnessMaintenanceService`, `AiHarnessAccountService`,
+  `AiHarnessQuotaService`) and compose `AiHarnessQueryRoot` and
+  `AiHarnessMutationRoot` via `schema_roots!` alongside their
+  `AiHarnessControlPlaneAccessPolicy`.
+- **Control-plane tool isolation:** All fields on `AiHarnessQueryRoot` and
+  `AiHarnessMutationRoot` are automatically included in
+  `ai_control_plane_root_fields()` and refused to model-invoked tools.
+- **Credential custody and URL bounds:** Interactive browser URLs accept only
+  `https://` or loopback `http://` (`127.0.0.1`, `[::1]`, `localhost`) without
+  userinfo; device-code verification URLs accept `https://` only; raw
+  credentials and callback codes are never stored in the ORM database.
+
+No schema or data migration is needed (`AI_SCHEMA_MODULE_VERSION` remains
+`0.85.0`).
+
 ## 0.180.0 to 0.181.0 disclosure, provider, and harness hardening
 
 **Action needed** if a host supplies altered `AiDisclosureSchema` instances,

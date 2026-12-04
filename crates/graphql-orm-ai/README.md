@@ -10,6 +10,18 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.182.0 adds Phase 1 of the provider-neutral AI harness control plane
+(ADR-0016, #1054): validated `AiHarnessDriverKind`/`AiHarnessInstanceId`
+identities and `AiHarnessUsageAccess` consent state, opt-in host traits for
+informational harness discovery, typed model/option catalogs
+(`AiProviderOptionDescriptor`), verified-origin maintenance advisories and
+reviewed updates (`AiHarnessUpdateArgvPlan`), redacted account/auth flows with
+strictly external credential custody, lightweight quota snapshots with sparse
+merge/transient-failure retention/multi-instance pooling, and composable
+`AiHarnessQueryRoot`/`AiHarnessMutationRoot` control-plane roots. No schema or
+data migration is needed.
+See the [migration guide](MIGRATION.md#01810-to-01820-ai-harness-control-plane-phase-1).
+
 AI 0.181.0 validates `AiDisclosureSchema` integrity at tool registration and
 execution, marks Anthropic `x-api-key` headers sensitive and rejects empty or
 whitespace-only provider credentials, enforces entity-reference freshness
