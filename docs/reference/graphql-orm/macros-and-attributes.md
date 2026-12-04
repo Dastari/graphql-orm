@@ -428,7 +428,11 @@ pub struct DeliveryWindow {
   on SQLite, PostgreSQL, SQL Server, and Rust. Sub-microsecond digits are
   truncated, unparseable stored text evaluates to SQL `NULL` / Rust `UNKNOWN`
   (falling through to `ELSE`) rather than failing the query with a cast error,
-  and `DateText` literals in `expression` are validated at compile time.
+  and `DateText` literals in `expression` are validated at compile time. Stored
+  shapes accepted by the write path outside this grammar — leap seconds (`:60`),
+  Unicode minus signs, offsets beyond `±14:00` or with non-zero seconds, more
+  than 9 fractional digits, non-ASCII suffixes, and UTC instants outside years
+  `0001`–`9999` — are treated as unknown on every backend.
 - `:now` comparisons are supported against integer Unix-epoch (`i64`) columns
   and UTC/RFC 3339 temporal columns (`chrono::DateTime<Utc>`,
   `time::OffsetDateTime`, or ISO-8601 `DateText` strings).

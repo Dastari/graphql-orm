@@ -1346,6 +1346,10 @@ mod round2_schema {
         expression = "CASE WHEN deadline_text <= :now THEN 'due' ELSE 'future' END",
     ))]
     #[graphql_orm(derived_scalar(
+        name = "deadline_range_state",
+        expression = "CASE WHEN deadline_text <= :now THEN 'due' WHEN deadline_text > :now THEN 'future' ELSE 'unknown' END",
+    ))]
+    #[graphql_orm(derived_scalar(
         name = "deadline_literal_state",
         expression = "CASE WHEN deadline_text <= '2023-11-14' THEN 'on_or_before' ELSE 'after' END",
     ))]
@@ -2565,12 +2569,13 @@ async fn derived_scalar_temporal_parity_shapes_subms_non_utc_and_unparseable()
     let t1: i64 = 1_700_000_100;
     let clock = PolicyClock::from_unix_micros(t1 * 1_000_000 + 400)?;
 
-    // (id, deadline_text, expires_utc_rfc3339, expected_deadline_state, expected_chrono_state)
-    let seed: &[(&str, &str, &str, &str, &str)] = &[
+    // (id, deadline_text, expires_utc_rfc3339, expected_deadline_state, expected_range_state, expected_chrono_state)
+    let seed: &[(&str, &str, &str, &str, &str, &str)] = &[
         (
             "01-date-only",
             "2023-11-14",
             "2023-11-14T22:15:00.000350Z",
+            "due",
             "due",
             "due",
         ),
@@ -2580,11 +2585,13 @@ async fn derived_scalar_temporal_parity_shapes_subms_non_utc_and_unparseable()
             "2023-11-14T22:15:00.000400Z",
             "due",
             "due",
+            "due",
         ),
         (
             "03-offset-hh-pos",
             "2023-11-14T23:15:00+01",
             "2023-11-14T22:15:00.000450Z",
+            "due",
             "due",
             "future",
         ),
@@ -2592,6 +2599,7 @@ async fn derived_scalar_temporal_parity_shapes_subms_non_utc_and_unparseable()
             "04-offset-hhmm-eq",
             "2023-11-14T23:15:00.000400+0100",
             "2023-11-14T22:15:00.000500Z",
+            "due",
             "due",
             "future",
         ),
@@ -2601,6 +2609,7 @@ async fn derived_scalar_temporal_parity_shapes_subms_non_utc_and_unparseable()
             "2023-11-15T00:15:00.000450+02:00",
             "future",
             "future",
+            "future",
         ),
         (
             "06-offset-colon-before",
@@ -2608,11 +2617,13 @@ async fn derived_scalar_temporal_parity_shapes_subms_non_utc_and_unparseable()
             "2023-11-15T00:15:00.000400+02:00",
             "due",
             "due",
+            "due",
         ),
         (
             "07-offset-hms-after",
             "2023-11-14 22:15:00.000450 +00:00:00",
             "2023-11-14T22:15:00.000450Z",
+            "future",
             "future",
             "future",
         ),
@@ -2623,6 +2634,7 @@ async fn derived_scalar_temporal_parity_shapes_subms_non_utc_and_unparseable()
             "2023-11-14T22:15:00.000399Z",
             "due",
             "due",
+            "due",
         ),
         (
             "09-no-offset-future",
@@ -2630,11 +2642,13 @@ async fn derived_scalar_temporal_parity_shapes_subms_non_utc_and_unparseable()
             "2023-11-14T22:15:00.000401Z",
             "future",
             "future",
+            "future",
         ),
         (
             "10-utc-suffix",
             "2023-11-14 22:15:00.000400 UTC",
             "2023-11-14T22:15:00.000400Z",
+            "due",
             "due",
             "due",
         ),
@@ -2645,11 +2659,13 @@ async fn derived_scalar_temporal_parity_shapes_subms_non_utc_and_unparseable()
             "2023-11-14T22:15:00.000450Z",
             "future",
             "future",
+            "future",
         ),
         (
             "12-subms-500us",
             "2023-11-14T22:15:00.000500Z",
             "2023-11-14T22:15:00.000500Z",
+            "future",
             "future",
             "future",
         ),
@@ -2659,13 +2675,15 @@ async fn derived_scalar_temporal_parity_shapes_subms_non_utc_and_unparseable()
             "2023-11-14T22:15:00.000400Z",
             "due",
             "due",
+            "due",
         ),
-        // Unparseable stored text: SQL yields NULL, Rust yields UNKNOWN -> ELSE ('future'), never a query error
+        // Unparseable stored text: SQL yields NULL, Rust yields UNKNOWN -> ELSE ('future'/'unknown'), never a query error
         (
             "14-bad-text",
             "not-a-date",
             "2023-11-14T22:15:00.000400Z",
             "future",
+            "unknown",
             "due",
         ),
         (
@@ -2673,6 +2691,7 @@ async fn derived_scalar_temporal_parity_shapes_subms_non_utc_and_unparseable()
             "2023-02-30",
             "2023-11-14T22:15:00.000400Z",
             "future",
+            "unknown",
             "due",
         ),
         (
@@ -2680,11 +2699,78 @@ async fn derived_scalar_temporal_parity_shapes_subms_non_utc_and_unparseable()
             "",
             "2023-11-14T22:15:00.000400Z",
             "future",
+            "unknown",
+            "due",
+        ),
+        // Round-4 Finding 1: full-width suffixes and punctuation must yield NULL/UNKNOWN on SQL Server
+        (
+            "17-fullwidth-z",
+            "2023-11-14T22:15:00\u{FF3A}",
+            "2023-11-14T22:15:00.000400Z",
+            "future",
+            "unknown",
+            "due",
+        ),
+        (
+            "18-fullwidth-z-lower",
+            "2023-11-14T22:15:00\u{FF5A}",
+            "2023-11-14T22:15:00.000400Z",
+            "future",
+            "unknown",
+            "due",
+        ),
+        (
+            "19-fullwidth-utc",
+            "2023-11-14 22:15:00 \u{FF35}\u{FF34}\u{FF23}",
+            "2023-11-14T22:15:00.000400Z",
+            "future",
+            "unknown",
+            "due",
+        ),
+        (
+            "20-fullwidth-dot",
+            "2023-11-14T22:15:00\u{FF0E}123Z",
+            "2023-11-14T22:15:00.000400Z",
+            "future",
+            "unknown",
+            "due",
+        ),
+        // Round-4 Finding 2: UTC instants outside 0001..=9999 must yield NULL/UNKNOWN on SQLite and PostgreSQL
+        (
+            "21-year-0001-underflow",
+            "0001-01-01T00:00:00+05:00",
+            "2023-11-14T22:15:00.000400Z",
+            "future",
+            "unknown",
+            "due",
+        ),
+        (
+            "22-year-0001-min-valid",
+            "0001-01-01T05:00:00+05:00",
+            "2023-11-14T22:15:00.000400Z",
+            "due",
+            "due",
+            "due",
+        ),
+        (
+            "23-year-9999-overflow",
+            "9999-12-31T23:59:59-05:00",
+            "2023-11-14T22:15:00.000400Z",
+            "future",
+            "unknown",
+            "due",
+        ),
+        (
+            "24-year-9999-max-valid",
+            "9999-12-31T18:59:59.999999-05:00",
+            "2023-11-14T22:15:00.000400Z",
+            "future",
+            "future",
             "due",
         ),
     ];
 
-    for &(id, deadline_text, utc_str, _, _) in seed {
+    for &(id, deadline_text, utc_str, _, _, _) in seed {
         #[cfg(feature = "sqlite")]
         {
             let _ = utc_str;
@@ -2784,13 +2870,18 @@ async fn derived_scalar_temporal_parity_shapes_subms_non_utc_and_unparseable()
     assert_eq!(all_rows.len(), seed.len());
 
     // Verify expected Rust evaluator classification on every single seeded row.
-    for &(id, _, _, exp_deadline, exp_chrono) in seed {
+    for &(id, _, _, exp_deadline, exp_range, exp_chrono) in seed {
         let _ = exp_chrono;
         let row = all_rows.iter().find(|r| r.id == id).unwrap();
         assert_eq!(
             row.eval_deadline_state(clock),
             exp_deadline,
             "Rust eval_deadline_state mismatch for {id}"
+        );
+        assert_eq!(
+            row.eval_deadline_range_state(clock),
+            exp_range,
+            "Rust eval_deadline_range_state mismatch for {id}"
         );
         #[cfg(any(feature = "postgres", feature = "mssql"))]
         assert_eq!(
@@ -2805,7 +2896,7 @@ async fn derived_scalar_temporal_parity_shapes_subms_non_utc_and_unparseable()
             "Rust eval_offset_state mismatch for {id}"
         );
     }
-    // Date-only literal comparison (`deadline_text <= '2023-11-14'`): only 01-date-only matches.
+    // Date-only literal comparison (`deadline_text <= '2023-11-14'`).
     assert_eq!(
         all_rows
             .iter()
@@ -2831,6 +2922,11 @@ async fn derived_scalar_temporal_parity_shapes_subms_non_utc_and_unparseable()
         ("deadlineState", &["due", "future"], |r, c| {
             r.eval_deadline_state(c)
         }),
+        (
+            "deadlineRangeState",
+            &["due", "future", "unknown"],
+            |r, c| r.eval_deadline_range_state(c),
+        ),
         (
             "deadlineLiteralState",
             &["on_or_before", "after"],
@@ -3034,9 +3130,11 @@ async fn relation_field_where_refuses_nested_relation_filter()
             .data(clock),
         )
         .await;
-    assert!(
-        !nested.errors.is_empty(),
-        "nested relation filter inside relation-field `where` must be refused"
+    assert_eq!(
+        error_code(&nested).as_deref(),
+        Some("INTERNAL_ERROR"),
+        "nested relation filter inside relation-field `where` must be refused with INTERNAL_ERROR: {:?}",
+        nested.errors
     );
 
     // Derived scalar filter directly on relation-field `where` still works.

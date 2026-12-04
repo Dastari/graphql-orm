@@ -29,7 +29,11 @@ for historical context.
   and mapping unparseable stored text to `NULL`/`UNKNOWN`) before pagination
   and counts, compose with row and source-column field policies, inherit source
   classification and export policy, and refuse incompatible clock or derived
-  statement parameter bounds. Derived scalars are excluded from write inputs,
+  statement parameter bounds. Stored temporal shapes accepted by the write path
+  outside the portable grammar (leap seconds `:60`, Unicode minus signs, offsets
+  beyond `±14:00` or with non-zero seconds, more than 9 fractional digits,
+  non-ASCII suffixes, and UTC instants outside years `0001`–`9999`) are treated
+  as unknown on every backend. Derived scalars are excluded from write inputs,
   bulk-write filters, `Changed` subscriptions, migrations, and backup.
   [Migration](MIGRATION.md#02650-server-derived-scalar-filters-and-keyset-ordering)
 

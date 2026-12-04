@@ -59,7 +59,11 @@ can opt in with `#[graphql_orm(derived_scalar(...))]`.
   within `±14:00`) to microsecond UTC instants on both SQL and Rust, mapping
   unparseable stored text to SQL `NULL` / Rust `UNKNOWN` (`ELSE` branch)
   instead of raising a cast error, and validating `DateText` literals at
-  compile time. Queries containing derived-scalar filter or order terms (root
+  compile time. Stored shapes accepted by the write path outside this grammar —
+  leap seconds (`:60`), Unicode minus signs, offsets beyond `±14:00` or with
+  non-zero seconds, more than 9 fractional digits, non-ASCII suffixes, and UTC
+  instants outside years `0001`–`9999` — are treated as unknown on every
+  backend. Queries containing derived-scalar filter or order terms (root
   list, keyset, relation, and aggregate queries) cap total SQL Server statement
   parameters at 2,000 and return `INVALID_INPUT`; non-derived queries are
   unchanged.

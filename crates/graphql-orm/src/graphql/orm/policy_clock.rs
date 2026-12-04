@@ -650,6 +650,7 @@ pub fn __gom_sql_temporal_text_expr(backend: DatabaseBackend, col_sql: &str) -> 
                    AND substr({s}, 12, 2) <= '23' AND substr({s}, 15, 2) <= '59' AND substr({s}, 18, 2) <= '59' \
                    AND substr({s}, 20, 1) NOT GLOB '[0-9]' \
                    AND (substr({s}, 20, 1) <> '.' OR ({flen} BETWEEN 1 AND 9)) \
+                   AND length({utc_sec}) = 19 AND substr({utc_sec}, 1, 4) BETWEEN '0001' AND '9999' \
                    THEN {utc_sec} || '.' || {frac6} || 'Z' \
                  END) COLLATE BINARY)"
             )
@@ -678,7 +679,9 @@ pub fn __gom_sql_temporal_text_expr(backend: DatabaseBackend, col_sql: &str) -> 
                    THEN (CASE \
                      WHEN {s} ~ '^[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}[Tt ][0-9]{{2}}:[0-9]{{2}}:[0-9]{{2}}(\\.[0-9]{{1,9}}){{0,1}}$' \
                        THEN ({trunc6} || '+00:00')::pg_catalog.timestamptz \
-                     ELSE ({offset_cleaned})::pg_catalog.timestamptz \
+                     WHEN ({offset_cleaned})::pg_catalog.timestamptz BETWEEN '0001-01-01T00:00:00.000000+00:00'::pg_catalog.timestamptz AND '9999-12-31T23:59:59.999999+00:00'::pg_catalog.timestamptz \
+                       THEN ({offset_cleaned})::pg_catalog.timestamptz \
+                     ELSE NULL \
                    END) \
                  ELSE NULL \
                  END)"
@@ -686,20 +689,22 @@ pub fn __gom_sql_temporal_text_expr(backend: DatabaseBackend, col_sql: &str) -> 
         }
         DatabaseBackend::Mssql => {
             let s = format!(
-                "TRIM(CHAR(9) + CHAR(10) + CHAR(13) + N' ' FROM CONVERT(nvarchar(max), {col_sql}))"
+                "TRIM(CHAR(9) + CHAR(10) + CHAR(13) + N' ' FROM (CONVERT(nvarchar(max), {col_sql}) COLLATE Latin1_General_100_BIN2))"
             );
-            let flen = format!("(PATINDEX(N'%[^0-9]%', SUBSTRING({s}, 21, LEN({s})) + N'!') - 1)");
+            let flen = format!(
+                "(PATINDEX(N'%[^0-9]%', (SUBSTRING({s}, 21, LEN({s})) + N'!') COLLATE Latin1_General_100_BIN2) - 1)"
+            );
             let frac6 = format!(
-                "(CASE WHEN SUBSTRING({s}, 20, 1) = N'.' THEN \
+                "(CASE WHEN SUBSTRING({s}, 20, 1) COLLATE Latin1_General_100_BIN2 = N'.' THEN \
                  (CASE WHEN {flen} BETWEEN 1 AND 9 THEN LEFT(SUBSTRING({s}, 21, {flen}) + N'000000', 6) END) \
                  ELSE N'000000' END)"
             );
             let tz = format!(
-                "SUBSTRING({s}, 20 + CASE WHEN SUBSTRING({s}, 20, 1) = N'.' THEN PATINDEX(N'%[^0-9]%', SUBSTRING({s}, 21, LEN({s})) + N'!') ELSE 0 END, LEN({s}))"
+                "SUBSTRING({s}, 20 + CASE WHEN SUBSTRING({s}, 20, 1) COLLATE Latin1_General_100_BIN2 = N'.' THEN PATINDEX(N'%[^0-9]%', (SUBSTRING({s}, 21, LEN({s})) + N'!') COLLATE Latin1_General_100_BIN2) ELSE 0 END, LEN({s}))"
             );
             let tz_norm = format!(
                 "(CASE \
-                 WHEN {tz} = N'' OR UPPER({tz}) = N'Z' OR UPPER({tz}) = N' UTC' THEN N'+00:00' \
+                 WHEN {tz} COLLATE Latin1_General_100_BIN2 = N'' OR UPPER({tz} COLLATE Latin1_General_100_BIN2) COLLATE Latin1_General_100_BIN2 = N'Z' OR UPPER({tz} COLLATE Latin1_General_100_BIN2) COLLATE Latin1_General_100_BIN2 = N' UTC' THEN N'+00:00' \
                  WHEN {tz} COLLATE Latin1_General_100_BIN2 LIKE N'[+-][0-9][0-9]:[0-9][0-9]' THEN {tz} \
                  WHEN {tz} COLLATE Latin1_General_100_BIN2 LIKE N' [+-][0-9][0-9]:[0-9][0-9]' THEN SUBSTRING({tz}, 2, 6) \
                  WHEN {tz} COLLATE Latin1_General_100_BIN2 LIKE N'[+-][0-9][0-9][0-9][0-9]' THEN LEFT({tz}, 3) + N':' + RIGHT({tz}, 2) \
