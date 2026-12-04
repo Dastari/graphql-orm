@@ -233,6 +233,7 @@ impl MultipartBlobStore for S3StorageBackend {
         options: MultipartStartOptions,
     ) -> Result<MultipartUploadHandle, StorageError> {
         let provider_key = self.provider_key(key)?;
+        self.check_transport_policy("start_multipart")?;
         if options.if_not_exists {
             self.require_conditional_create().await?;
         }
@@ -271,6 +272,7 @@ impl MultipartBlobStore for S3StorageBackend {
         let limits = self.limits();
         check_part_number(&handle.key, part_number, limits)?;
         let provider_key = self.provider_key(&handle.key)?;
+        self.check_transport_policy("upload_part")?;
 
         // S3 needs the part length before its body, so the part is held in a
         // buffer bounded by the configured maximum part size.
@@ -325,6 +327,7 @@ impl MultipartBlobStore for S3StorageBackend {
     ) -> Result<Vec<PartReceipt>, StorageError> {
         check_handle(handle, StorageBackend::S3)?;
         let provider_key = self.provider_key(&handle.key)?;
+        self.check_transport_policy("list_parts")?;
         self.stored_parts(handle, &provider_key).await
     }
 
@@ -335,6 +338,7 @@ impl MultipartBlobStore for S3StorageBackend {
     ) -> Result<MultipartCompleteOutcome, StorageError> {
         check_handle(handle, StorageBackend::S3)?;
         let provider_key = self.provider_key(&handle.key)?;
+        self.check_transport_policy("complete_multipart")?;
         if handle.if_not_exists {
             self.require_conditional_create().await?;
         }
@@ -400,6 +404,7 @@ impl MultipartBlobStore for S3StorageBackend {
     async fn abort_multipart(&self, handle: &MultipartUploadHandle) -> Result<(), StorageError> {
         check_handle(handle, StorageBackend::S3)?;
         let provider_key = self.provider_key(&handle.key)?;
+        self.check_transport_policy("abort_multipart")?;
         match self
             .client
             .abort_multipart_upload()
@@ -438,6 +443,7 @@ impl MultipartBlobStore for S3StorageBackend {
             None => (None, None),
         };
         let provider_prefix = self.listing_prefix(prefix)?;
+        self.check_transport_policy("list_incomplete_multipart")?;
         let output = self
             .client
             .list_multipart_uploads()

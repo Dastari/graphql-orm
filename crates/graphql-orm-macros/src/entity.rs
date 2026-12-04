@@ -2154,6 +2154,15 @@ pub(crate) fn relation_key_disclosure_mask(
             "{option_name} relations cannot declare `nested_create`: nested creates bind keys from client input rather than server-side internal keys"
         ));
     }
+    let emits_foreign_key = metadata
+        .relation_emit_foreign_key
+        .unwrap_or(!metadata.relation_multiple);
+    if !internal_decls.is_empty() && emits_foreign_key {
+        return Err(syn::Error::new(
+            internal_decls[0].span,
+            "internal_key relations require `emit_fk = false`: a database foreign key over an internal key lets write success or failure reveal whether matching rows exist",
+        ));
+    }
     Ok(mask)
 }
 

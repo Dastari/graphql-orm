@@ -424,9 +424,15 @@ marks one composite key pair whose target column stays off every generated Graph
 while the generated join still uses it; see
 [server-only partition keys](entities-and-relations.md#server-only-partition-keys).
 `internal_key(from = "...", to = "...", side = "source" | "target" | "both")` opts a key
-pair into an asymmetric server-side join where the declared internal side stays off public
-projections and client relation coordinates while the other side—or the target's repository
-write API and admitted non-read surfaces—keeps its existing surface; see
+pair into an asymmetric server-side join (requiring `emit_fk = false`) where the declared
+internal side stays off public projections and client relation coordinates while the other
+side—or the target's repository write API and admitted non-read surfaces—keeps its existing
+surface. Store internal key members in canonical form on both sides (SQL Server tuple
+matching follows the column collation and ignores trailing spaces), and note what each
+`side` still reveals through the opposite side's admitted surfaces (`side = "source"`
+returns readable target values verbatim; `side = "both"` allows recovery through retained
+target filters; `side = "target"` gives source creators an equality test against the target's
+unreadable column); see
 [asymmetric internal relation keys](entities-and-relations.md#asymmetric-internal-relation-keys).
 
 An unconditional readable relation can add a correlated count to its parent

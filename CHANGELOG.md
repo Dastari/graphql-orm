@@ -21,12 +21,32 @@ for historical context.
   relation option for asymmetric server-side join pairs where one side stays
   off public GraphQL projections and client relation coordinates while the
   other side—or the target's repository write API and admitted non-read
-  surfaces—keeps its existing surface. Ordinary disclosure checks and strict
-  `server_only_key` remain unchanged. Traversal binds the complete tuple with
-  batched/direct database-match parity, reapplies both entities' authorization,
-  and refuses `filter`, `order_aggregate`, `search_relation`,
-  `propagate_change = "up"` and `nested_create` at compile time.
+  surfaces—keeps its existing surface. Ordinary disclosure checks remain the
+  default. Traversal binds the complete tuple with batched/direct
+  database-match parity (following SQL Server column collation for case and
+  trailing-space comparison; store key members in canonical form), reapplies
+  both entities' authorization, and refuses `filter`, `order_aggregate`,
+  `search_relation`, `propagate_change = "up"`, `nested_create` and `emit_fk`
+  at compile time. Each `side` discloses whatever the opposite side's admitted
+  surfaces expose: a readable target column returns the source's private value
+  verbatim (`side = "source"`), retained target filters allow character-by-character
+  recovery through traversal (`side = "both"` / `"source"`), and a writable
+  readable source key gives creators a chosen-value equality test against the
+  target's unreadable column (`side = "target"`). For existing
+  `server_only_key` relations, targets with non-ASCII or over-63-byte table
+  names are now refused as documented, and `nested_create` is refused directly
+  (already refused in practice via public create-field checks).
   [Migration](MIGRATION.md#02680-asymmetric-internal-relation-keys)
+
+## Unreleased - ORM/macros 0.264.0
+
+- **No action** (refs #724). Standalone generated single-row GraphQL creates
+  share a runtime pipeline for authorization, insert, readback, and commit.
+  Create preparation and admission state, including the transformed input
+  and prepared key, stays alive through output authorization and notification.
+  Composite hook IDs also keep key temporaries alive through dispatch.
+  Public append-only entities can use private key types.
+  [Migration](MIGRATION.md#02640-standalone-graphql-creates)
 
 ## Unreleased - Operation catalog 0.20.0
 

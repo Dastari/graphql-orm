@@ -3,7 +3,7 @@ title: "Native SMB2/SMB3 Blob Storage"
 kind: reference
 status: active
 owner: graphql-orm-storage-maintainers
-last_reviewed: 2026-11-15
+last_reviewed: 2026-12-03
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -360,6 +360,35 @@ directory reported by enumeration is not found, or does not open as a
 directory, the listing fails with a non-retryable `Protocol` error instead of
 silently omitting its subtree. This backend never removes directories, so this
 indicates outside modification of the share.
+
+## Reparse points and links
+
+Normal `BlobStore` operations (`get_blob`, `get_blob_range`, `head_blob`,
+`blob_exists`, `put_blob`, `put_blob_if_not_exists`, `copy_blob`, `delete_blob`,
+`delete_blob_once`, `list_blobs`, and `list_blobs_page`), directory creation,
+and temporary-file writes open SMB handles with `FILE_OPEN_REPARSE_POINT` and
+check the opened handle's `FileBasicInformation` attributes before reading,
+writing, listing, renaming, linking, or deleting. Any handle whose attributes
+report `FILE_ATTRIBUTE_REPARSE_POINT` is closed and rejected with a
+non-retryable `StorageProviderErrorKind::Protocol` error. Directory enumeration
+uniformly skips entries reporting `FILE_ATTRIBUTE_REPARSE_POINT` in both normal
+listing and temporary-file sweep modes, so reparse points are neither listed nor
+entered.
+
+Residual SMB protocol limits:
+
+- SMB2 has no `openat(dirfd, component)` relative-open primitive for ordinary
+  key paths. `FILE_OPEN_REPARSE_POINT` prevents following a reparse point at
+  the opened component, and SMB2 servers reject intermediate symbolic links
+  with `STATUS_STOPPED_ON_SYMLINK` (which this client never follows), but an
+  intermediate directory converted into an NTFS junction or mount point after
+  parent validation or concurrently with a leaf open is resolved server-side.
+- Servers that resolve POSIX symbolic links transparently without setting
+  `FILE_ATTRIBUTE_REPARSE_POINT` (such as Samba with default
+  `follow symlinks = yes` for intra-share symlinks) present targets as ordinary
+  files or directories. Keep Samba's `wide links = no` default (and prefer
+  `follow symlinks = no` when the share is dedicated to blob storage), and
+  restrict share write permissions to trusted storage accounts.
 
 ## Resource bounds
 

@@ -257,14 +257,36 @@ impl BlobStoreRestoreObjectSink {
         self.check_restore_target(object)?;
         let key = &object.storage_key;
         if self.store.blob_exists(key).await? {
-            let existing = self.store.get_blob(key).await?.body;
-            if hash_stream(existing).await? != object.sha256_hex {
+            let existing = self.store.get_blob(key).await?;
+            let expected_size = object.size_bytes;
+            if existing
+                .metadata
+                .as_ref()
+                .and_then(|metadata| metadata.size_bytes)
+                .is_some_and(|actual| actual != expected_size)
+            {
                 return Err(BackupError::RestoreObjectConflict {
                     storage_key: key.clone(),
                 });
             }
-            // Consume the backup stream so the caller still verifies it.
-            hash_stream(body).await?;
+            let existing_matches = match hash_stream_bounded(existing.body, expected_size).await? {
+                Some((digest, actual_size)) => {
+                    actual_size == expected_size && digest == object.sha256_hex
+                }
+                None => false,
+            };
+            if !existing_matches {
+                return Err(BackupError::RestoreObjectConflict {
+                    storage_key: key.clone(),
+                });
+            }
+            // Consume the backup stream (bounded by the verified object size)
+            // so the caller's digest check still observes EOF.
+            if hash_stream_bounded(body, expected_size).await?.is_none() {
+                return Err(BackupError::CapacityExceeded {
+                    limit_bytes: expected_size,
+                });
+            }
             return Ok(());
         }
         let options = BlobPutOptions {
@@ -323,13 +345,32 @@ impl RestoreObjectSink for BlobStoreRestoreObjectSink {
     }
 }
 
-async fn hash_stream(body: StorageByteStream) -> Result<String, BackupError> {
+/// Hashes `body` up to at most `max_bytes`.
+///
+/// Returns `Ok(None)` without draining the remainder as soon as the stream's
+/// declared size hint or cumulative bytes exceed `max_bytes`.
+async fn hash_stream_bounded(
+    body: StorageByteStream,
+    max_bytes: u64,
+) -> Result<Option<(String, u64)>, BackupError> {
+    if body.size_hint().is_some_and(|hint| hint > max_bytes) {
+        return Ok(None);
+    }
     let mut body = body.into_inner();
     let mut hasher = Sha256::new();
+    let mut size = 0_u64;
     while let Some(chunk) = body.next().await {
-        hasher.update(&chunk?);
+        let chunk = chunk?;
+        let Some(next) = size.checked_add(chunk.len() as u64) else {
+            return Ok(None);
+        };
+        if next > max_bytes {
+            return Ok(None);
+        }
+        size = next;
+        hasher.update(&chunk);
     }
-    Ok(format!("{:x}", hasher.finalize()))
+    Ok(Some((format!("{:x}", hasher.finalize()), size)))
 }
 
 /// Applies `graphql-orm-storage` key rules to a live-store object key: no

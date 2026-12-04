@@ -10,6 +10,12 @@ supersedes: []
 
 # `graphql-orm-ai-tool-profiles`
 
+AI tool profiles 0.34.0 validates `AiDisclosureSchema` shape invariants and
+recomputes its canonical SHA-256 fingerprint on deserialization, evaluation,
+profile compilation, and manifest validation, and inspects `@transientInput`
+directives on input-object fields as well as field arguments.
+See the [migration guide](MIGRATION.md#0340-disclosure-schema-and-transient-input-hardening).
+
 AI tool profiles 0.32.0 refuses tool profiles, loaded manifests and typed
 capabilities that would carry a transient mutation argument
 (`@transientInput`).

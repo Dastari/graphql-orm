@@ -984,11 +984,22 @@ projections:
 
 Unlike `server_only_key`, an `internal_key` relation may consist solely of
 internal pairs (including single-key joins such as a private source fingerprint
-to a public target column). All other safety invariants match
+to a public target column). All other safety invariants match or tighten
 `server_only_key`:
 
-- Every key member of the relation must be an exact type (integer, string or
-  UUID; floating-point and boolean members are refused).
+- **An exact key, stored in canonical form.** Every key member of the relation
+  must be an exact type (integer, string or UUID; floating-point and boolean
+  members are refused). Equality is the database's own comparison of the
+  complete tuple. SQLite applies column affinity. On SQL Server, tuple matching
+  follows the column collation, so the default case-insensitive collation folds
+  case (`Tenant` and `TENANT` match as one partition; a binary collation
+  distinguishes case), and `=` ignores trailing spaces under every collation,
+  binary ones included (`Tenant` and `Tenant  ` always match). Use values that
+  differ by more than case or trailing spaces where partition separation
+  matters. Members are compared by decoded value and bound in canonical form
+  (on SQLite a UUID is bound as lower-case hyphenated text), so a target UUID
+  stored in another spelling matches nothing. Store internal key members in
+  canonical form on both sides.
 - Every `internal_key` source member must be a persisted scalar field read as
   stored (no `skip_db`, read transform, `json`, `date_field`, `boolean_field`,
   decimal or spatial mapping).
@@ -997,8 +1008,10 @@ to a public target column). All other safety invariants match
   explicitly implement the corresponding `GeneratedRelationReadability`
   constants.
 - The macro refuses `filter` (related-row filters), `order_aggregate`,
-  `search_relation`, `propagate_change = "up"` and `nested_create` on any
-  `internal_key` relation.
+  `search_relation`, `propagate_change = "up"`, `nested_create` and `emit_fk`
+  (including the default to-one foreign key; declare `emit_fk = false`) on any
+  `internal_key` relation. A database foreign key over an internal key lets
+  write success or failure reveal whether matching rows exist.
 - Traversal always binds the complete tuple on both the batched
   `RelationLoader` path (via database match identity) and the direct query
   path, reapplies source and target authorization (entity, row and field
@@ -1006,6 +1019,37 @@ to a public target column). All other safety invariants match
   `no_exposed_key` in client metadata relation coordinates, and returns the
   same absence (`null` or empty connection, no error) for missing,
   mismatched/cross-partition and row-hidden targets.
+
+#### What the relation reveals
+
+Keeping an internal member off public projections and client relation
+coordinates does not prevent the opposite side's admitted surfaces from
+revealing the matched value. Declare `internal_key` only where the disclosure
+of the chosen `side` is acceptable for rows the caller may already read:
+
+- **`side = "source"`:** if the target column is readable, traversing the
+  relation returns the source's private value verbatim—not merely the fact of a
+  match. If the target column is filterable or orderable, target queries can
+  also recover the matched value.
+- **`side = "both"`:** any retained filter on the target column (such as
+  `startsWith` or range predicates) lets a caller recover the source's private
+  value character by character: traverse the relation to learn the matched
+  target row's public identifier, then query the target root with its retained
+  filter on that identifier and column.
+- **`side = "target"`:** when the readable source key is writable through the
+  source's generated create or update input, any caller who may create or
+  update a source row gains a chosen-value equality test against the target's
+  unreadable column across every target row the caller may read (especially on
+  single-key or all-internal relations with no public anchor key).
+
+Converting such an entity into a runtime GraphQL schema reports the unreadable
+column as unsupported, as for any statically unreadable column. As with
+`server_only_key`, the ORM cannot see surfaces the host writes itself:
+handwritten resolvers and object fields, custom roots, trusted
+`order_expression` SQL, repository helpers, search documents and
+`search_relation(fields = [...])` on another relation copying an internal
+column can still expose or reveal it, and keeping them private remains the
+host's responsibility.
 
 `tests/internal_relation_keys.rs` exercises all variants (including a caller
 authorized for both target partitions with a cross-partition target excluded by

@@ -380,6 +380,7 @@ graphql_orm::schema_roots!(
 #[cfg(feature = "mssql")]
 graphql_orm::schema_roots!(
     backend: "mssql",
+    schema_policy: "external_writable",
     client_metadata: true,
     entities: [
         AsymmetricPublicTarget,
@@ -1093,6 +1094,36 @@ async fn verify_asymmetric_joins_and_parity(base: &Database<Backend>) -> TestRes
             assert_eq!(conn["pageInfo"]["totalCount"], 2);
             assert_eq!(conn["pageInfo"]["hasNextPage"], true);
             assert_eq!(conn["pageInfo"]["hasPreviousPage"], false);
+
+            // Unauthorized scope on to-many: caller scoped to PART_B querying a PART_A source
+            // sees an empty connection with totalCount = 0, hasNextPage = false, and no errors.
+            let mut scope_b_caller = Caller::both();
+            scope_b_caller.scope = "b";
+            scope_b_caller.residual_row_policy = residual;
+            let batched_unauth = run_query(&db, false, scope_b_caller.clone(), &paged_query).await;
+            let direct_unauth = run_query(&db, true, scope_b_caller, &paged_query).await;
+            assert!(
+                batched_unauth.errors.is_empty(),
+                "mode={mode:?} residual={residual}: {:?}",
+                batched_unauth.errors
+            );
+            assert!(
+                direct_unauth.errors.is_empty(),
+                "mode={mode:?} residual={residual}: {:?}",
+                direct_unauth.errors
+            );
+            let batched_unauth_json = batched_unauth.data.into_json()?;
+            let direct_unauth_json = direct_unauth.data.into_json()?;
+            assert_eq!(
+                batched_unauth_json, direct_unauth_json,
+                "unauthorized to-many parity mismatch (mode={mode:?} residual={residual})"
+            );
+            let unauth_conn =
+                &batched_unauth_json[r("asymmetricReadableSource")][f("targetsInBinding")];
+            assert_eq!(unauth_conn["edges"].as_array().unwrap().len(), 0);
+            assert_eq!(unauth_conn["pageInfo"]["totalCount"], 0);
+            assert_eq!(unauth_conn["pageInfo"]["hasNextPage"], false);
+            assert_eq!(unauth_conn["pageInfo"]["hasPreviousPage"], false);
         }
 
         // 3. Absence equivalence: missing, cross-partition mismatch, and row-hidden
@@ -1166,7 +1197,15 @@ async fn verify_asymmetric_joins_and_parity(base: &Database<Backend>) -> TestRes
             .await;
             assert!(!resp.errors.is_empty());
             assert_eq!(resp.errors[0].message, "forbidden");
-            assert!(!resp.errors[0].message.contains("binding"));
+            let serialized_error = serde_json::to_string(&resp.errors)?;
+            assert!(
+                !serialized_error.to_ascii_lowercase().contains("binding"),
+                "error payload leaked internal key name: {serialized_error}"
+            );
+            assert!(
+                !serialized_error.contains(PART_A) && !serialized_error.contains(PART_B),
+                "error payload leaked internal key value: {serialized_error}"
+            );
 
             // Target field read policy denied -> FORBIDDEN on selected field.
             let mut field_denied = Caller::both();
@@ -1272,6 +1311,82 @@ async fn verify_retained_surfaces_and_hidden_projections(base: &Database<Backend
         );
         assert_eq!(resp.data.into_json()?, Value::Null);
     }
+
+    // 3b. Verify SDL omits internal members from internal sides' object, filter, order, and input types.
+    let sdl_field_names = |header: &str| -> Vec<String> {
+        let start = sdl
+            .find(header)
+            .unwrap_or_else(|| panic!("missing SDL block `{header}` in:\n{sdl}"));
+        let rest = &sdl[start + header.len()..];
+        let end = rest.find("\n}").unwrap_or(rest.len());
+        let mut in_doc = false;
+        let mut names = Vec::new();
+        for line in rest[..end].lines() {
+            let trimmed = line.trim();
+            if trimmed == "\"\"\"" {
+                in_doc = !in_doc;
+                continue;
+            }
+            if in_doc || trimmed.is_empty() || trimmed.starts_with('"') || trimmed.starts_with('#')
+            {
+                continue;
+            }
+            if let Some((head, _)) = trimmed.split_once(':') {
+                let name = head.split('(').next().unwrap_or(head).trim();
+                if !name.is_empty() {
+                    names.push(name.to_ascii_lowercase());
+                }
+            }
+        }
+        names
+    };
+    for header in [
+        "type AsymmetricObservation {",
+        "input AsymmetricObservationWhereInput {",
+        "input AsymmetricObservationOrderByInput {",
+        "input CreateAsymmetricObservationInput {",
+        "input UpdateAsymmetricObservationInput {",
+    ] {
+        let fields = sdl_field_names(header);
+        assert!(
+            !fields
+                .iter()
+                .any(|name| name == "binding" || name == "fingerprint"),
+            "internal source field leaked into {header}: {fields:?}"
+        );
+    }
+    for header in [
+        "type AsymmetricRepoTarget {",
+        "input AsymmetricRepoTargetWhereInput {",
+        "input AsymmetricRepoTargetOrderByInput {",
+        "input CreateAsymmetricRepoTargetInput {",
+        "input UpdateAsymmetricRepoTargetInput {",
+    ] {
+        let fields = sdl_field_names(header);
+        assert!(
+            !fields.iter().any(|name| name == "binding"),
+            "internal target field leaked into {header}: {fields:?}"
+        );
+    }
+    // Filtered-hidden target keeps `binding` off its object type while retaining Where/Create/Update.
+    assert!(
+        !sdl_field_names("type AsymmetricFilteredTarget {")
+            .iter()
+            .any(|name| name == "binding"),
+        "unreadable binding leaked into AsymmetricFilteredTarget object"
+    );
+    assert!(
+        sdl_field_names("input AsymmetricFilteredTargetWhereInput {")
+            .iter()
+            .any(|name| name == "binding"),
+        "AsymmetricFilteredTargetWhereInput should retain typed filter on binding"
+    );
+    assert!(
+        sdl_field_names("input CreateAsymmetricFilteredTargetInput {")
+            .iter()
+            .any(|name| name == "binding"),
+        "CreateAsymmetricFilteredTargetInput should retain input on binding"
+    );
 
     // 4. Client metadata keeps every internal_key relation off client relation coordinates
     //    (every relationship emits `"no_exposed_key"`, never `"batchable"`).

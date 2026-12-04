@@ -17,6 +17,10 @@ writes retain their existing surface.
 See [asymmetric internal relation keys](../../docs/reference/graphql-orm/entities-and-relations.md#asymmetric-internal-relation-keys) ·
 [Migration](../../MIGRATION.md#02680-asymmetric-internal-relation-keys).
 
+Version 0.264.0 runs standalone generated single-row GraphQL creates through a
+shared runtime pipeline for authorization, insert, readback, and commit.
+[Migration](../../MIGRATION.md#02640-standalone-graphql-creates).
+
 Version 0.263.0 preserves typed read snapshot errors under Rust 1.99 Clippy.
 [Migration](../../MIGRATION.md#02630-rust-199-clippy-compatibility).
 

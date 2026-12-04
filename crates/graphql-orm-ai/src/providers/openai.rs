@@ -7,8 +7,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use base64::Engine;
 use futures::StreamExt;
-use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
-use secrecy::ExposeSecret;
+use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use serde_json::{Value, json};
 
 use super::sse::SseDecoder;
@@ -162,6 +161,7 @@ pub struct OpenAiProvider {
     compatible_binding: Option<CompatibleRouteBinding>,
     #[cfg(feature = "provider-openai-compatible-core")]
     endpoint_guard: Option<super::endpoint::ProviderEndpointGuard>,
+    entity_reference_delivery_age: Duration,
 }
 
 /// Native OpenAI exact-reference file deletion boundary.
@@ -316,10 +316,12 @@ impl OpenAiFileDeletionService {
             .resolve(&self.config.credential)
             .await
             .map_err(|_| AiError::ProviderFailed)?;
+        let authorization = super::http::sensitive_bearer_secret(&secret)
+            .map_err(|error| AiError::InvalidConfiguration(error.to_string()))?;
         self.client
             .request(method, endpoint)
             .headers(self.request_headers()?)
-            .bearer_auth(secret.expose_secret())
+            .header(AUTHORIZATION, authorization)
             .send()
             .await
             .map_err(|_| AiError::ProviderFailed)
@@ -741,7 +743,29 @@ impl OpenAiProvider {
             compatible_binding,
             #[cfg(feature = "provider-openai-compatible-core")]
             endpoint_guard: None,
+            entity_reference_delivery_age: super::http::HTTP_ENTITY_REFERENCE_DELIVERY_AGE,
         })
+    }
+
+    /// Tightens the freshness bound for resolved entity-reference delivery on
+    /// this adapter.
+    ///
+    /// By default HTTP adapters enforce
+    /// [`crate::AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE`] (60 seconds).
+    /// When the bound passes before HTTP dispatch begins, entity references
+    /// are sent as unavailable markers instead of resolved data.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProviderError::InvalidConfiguration`] when `maximum_age` is
+    /// zero or exceeds [`crate::AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE`].
+    pub fn with_entity_reference_delivery_age(
+        mut self,
+        maximum_age: Duration,
+    ) -> Result<Self, ProviderError> {
+        self.entity_reference_delivery_age =
+            super::http::validate_entity_reference_delivery_age(maximum_age)?;
+        Ok(self)
     }
 
     /// Lets this provider's client use the process proxy environment
@@ -1145,10 +1169,12 @@ impl AiProvider for OpenAiProvider {
             return Err(ProviderError::EgressDenied);
         }
         self.request_body(request, context)?;
-        self.secrets
+        let secret = self
+            .secrets
             .resolve(&self.config.credential)
             .await
             .map_err(|_| ProviderError::CredentialUnavailable)?;
+        super::http::sensitive_bearer_secret(&secret)?;
         Ok(())
     }
 
@@ -1181,24 +1207,35 @@ impl AiProvider for OpenAiProvider {
         {
             return Err(ProviderError::EgressDenied);
         }
-        let mut body = self.dispatch_body(&request, &context, &references)?;
-        body["stream"] = Value::Bool(false);
-        body["background"] = Value::Bool(true);
-        body["metadata"] = json!({
-            "graphql_orm_ai_submission": binding.submission_id().to_string(),
-            "graphql_orm_ai_binding": binding.submission_key(),
-        });
+        let build_background_body = |refs: &crate::ModelDispatchReferences| {
+            let mut body = self.dispatch_body(&request, &context, refs)?;
+            body["stream"] = Value::Bool(false);
+            body["background"] = Value::Bool(true);
+            body["metadata"] = json!({
+                "graphql_orm_ai_submission": binding.submission_id().to_string(),
+                "graphql_orm_ai_binding": binding.submission_key(),
+            });
+            Ok(body)
+        };
+        let prepared = super::http::PreparedHttpBody::encode(
+            &request,
+            references,
+            self.entity_reference_delivery_age,
+            &build_background_body,
+        )?;
         let secret = self
             .secrets
             .resolve(&self.config.credential)
             .await
             .map_err(|_| ProviderError::CredentialUnavailable)?;
+        let authorization = super::http::sensitive_bearer_secret(&secret)?;
         self.recheck_endpoint()?;
+        let body = prepared.finalize_before_send(&request, &build_background_body)?;
         let response = self
             .client
             .post(&self.endpoint)
             .headers(self.request_headers()?)
-            .bearer_auth(secret.expose_secret())
+            .header(AUTHORIZATION, authorization)
             .json(&body)
             .send()
             .await
@@ -1294,6 +1331,7 @@ impl AiProvider for OpenAiProvider {
             .resolve(&self.config.credential)
             .await
             .map_err(|_| ProviderError::CredentialUnavailable)?;
+        let authorization = super::http::sensitive_bearer_secret(&secret)?;
         self.recheck_endpoint()?;
         let endpoint = format!("{}/{}", self.endpoint, binding.response_id());
         let response = self
@@ -1301,7 +1339,7 @@ impl AiProvider for OpenAiProvider {
             .get(endpoint)
             .timeout(binding.request_timeout())
             .headers(self.request_headers()?)
-            .bearer_auth(secret.expose_secret())
+            .header(AUTHORIZATION, authorization)
             .send()
             .await
             .map_err(|_| ProviderError::Unavailable)?;
@@ -1346,18 +1384,27 @@ impl AiProvider for OpenAiProvider {
         {
             return Err(ProviderError::EgressDenied);
         }
-        let body = self.dispatch_body(&request, &context, &references)?;
+        let prepared = super::http::PreparedHttpBody::encode(
+            &request,
+            references,
+            self.entity_reference_delivery_age,
+            |refs| self.dispatch_body(&request, &context, refs),
+        )?;
         let secret = self
             .secrets
             .resolve(&self.config.credential)
             .await
             .map_err(|_| ProviderError::CredentialUnavailable)?;
+        let authorization = super::http::sensitive_bearer_secret(&secret)?;
         self.recheck_endpoint()?;
+        let body = prepared.finalize_before_send(&request, |refs| {
+            self.dispatch_body(&request, &context, refs)
+        })?;
         let response = self
             .client
             .post(&self.endpoint)
             .headers(self.request_headers()?)
-            .bearer_auth(secret.expose_secret())
+            .header(AUTHORIZATION, authorization)
             .json(&body)
             .send()
             .await
@@ -5128,5 +5175,284 @@ mod tests {
                 response_id: Some(_)
             }
         )));
+    }
+
+    async fn mock_server_capturing(
+        content_type: &'static str,
+        body: String,
+    ) -> (
+        String,
+        tokio::sync::oneshot::Receiver<String>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("loopback listener should bind");
+        let address = listener.local_addr().expect("listener should have address");
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("request should connect");
+            let mut request = vec![0_u8; 128 * 1024];
+            let count = socket
+                .read(&mut request)
+                .await
+                .expect("request should read");
+            request.truncate(count);
+            let _ = tx.send(String::from_utf8_lossy(&request).into_owned());
+            let headers = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                body.len()
+            );
+            socket
+                .write_all(headers.as_bytes())
+                .await
+                .expect("headers should write");
+            socket
+                .write_all(body.as_bytes())
+                .await
+                .expect("body should write");
+        });
+        (format!("http://{address}/v1/responses"), rx, task)
+    }
+
+    #[tokio::test]
+    async fn empty_and_whitespace_secrets_are_refused() {
+        let reference = SecretRef::parse("openai/empty-test").expect("reference should parse");
+        let request = ModelRequest {
+            model: "test-model".to_owned(),
+            instructions: vec!["Respond briefly.".to_owned()],
+            input: vec![ModelInputBlock::Text {
+                text: "synthetic hello".to_owned(),
+            }],
+            continuation: None,
+            continuation_mode: crate::ModelContinuationMode::StatelessReplay,
+            tools: vec![],
+            builtin_tools: vec![],
+            maximum_builtin_tool_calls: None,
+            reasoning_summary: ModelReasoningSummaryRequest::Disabled,
+            reasoning_effort: crate::ModelReasoningEffort::Unspecified,
+            output_schema: None,
+            maximum_output_tokens: Some(32),
+        };
+        for bad_secret in ["", "   ", "\t "] {
+            let (endpoint, _rx, server) =
+                mock_server_capturing("text/event-stream", String::new()).await;
+            let provider = OpenAiProvider::for_loopback_test(
+                OpenAiProviderConfig::new(reference.clone()),
+                Arc::new(TestSecrets(reference.clone(), bad_secret.to_owned())),
+                endpoint,
+            )
+            .expect("provider should build");
+            let ctx = context("test-model", request.conservative_egress_bytes());
+            let result = provider.stream(request.clone().into(), ctx).await;
+            server.abort();
+            assert!(
+                matches!(result, Err(ProviderError::InvalidConfiguration(_))),
+                "empty or whitespace secret {bad_secret:?} must be refused"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn expired_entity_reference_deadline_sends_unavailable_marker() {
+        let sse = concat!(
+            "event: response.created\n",
+            "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_ref\",\"model\":\"test-model\"}}\n\n",
+            "event: response.output_text.delta\n",
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\n",
+            "event: response.completed\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_ref\",\"model\":\"test-model\",\"status\":\"completed\",\"usage\":{\"input_tokens\":3,\"output_tokens\":2}}}\n\n"
+        )
+        .to_owned();
+        let base_request = ModelRequest {
+            model: "test-model".to_owned(),
+            instructions: vec!["Respond briefly.".to_owned()],
+            input: vec![ModelInputBlock::Text {
+                text: "synthetic hello".to_owned(),
+            }],
+            continuation: None,
+            continuation_mode: crate::ModelContinuationMode::StatelessReplay,
+            tools: vec![],
+            builtin_tools: vec![],
+            maximum_builtin_tool_calls: None,
+            reasoning_summary: ModelReasoningSummaryRequest::Disabled,
+            reasoning_effort: crate::ModelReasoningEffort::Unspecified,
+            output_schema: None,
+            maximum_output_tokens: Some(32),
+        };
+        let mut dispatch = crate::ModelDispatchRequest::resolved_for_test(
+            base_request,
+            crate::AiEntityReferenceInput {
+                kind: "record".to_owned(),
+                id: "rec-1".to_owned(),
+            },
+            json!({"secret_note": "openai-resolved-sentinel"}),
+        )
+        .await;
+        dispatch.expire_for_test();
+        let (endpoint, rx, server) = mock_server_capturing("text/event-stream", sse).await;
+        let reference = SecretRef::parse("openai/ref-test").expect("reference should parse");
+        let provider = OpenAiProvider::for_loopback_test(
+            OpenAiProviderConfig::new(reference.clone()),
+            Arc::new(TestSecrets(reference, "not-a-real-key".to_owned())),
+            endpoint,
+        )
+        .expect("provider should build");
+        let ctx = context("test-model", dispatch.request().conservative_egress_bytes());
+        let _events = provider
+            .stream(dispatch, ctx)
+            .await
+            .expect("expired reference falls back to unavailable marker")
+            .try_collect::<Vec<_>>()
+            .await
+            .expect("stream completes");
+        let captured = rx.await.expect("captured");
+        server.await.expect("server completes");
+        assert!(
+            !captured.contains("openai-resolved-sentinel"),
+            "expired entity reference data must not be sent: {captured}"
+        );
+        assert!(
+            captured.contains("unavailable"),
+            "expired entity reference must degrade to unavailable marker: {captured}"
+        );
+
+        // Fresh dispatch delivers resolved data.
+        let fresh_dispatch = crate::ModelDispatchRequest::resolved_for_test(
+            ModelRequest {
+                model: "test-model".to_owned(),
+                instructions: vec!["Respond briefly.".to_owned()],
+                input: vec![ModelInputBlock::Text {
+                    text: "synthetic hello".to_owned(),
+                }],
+                continuation: None,
+                continuation_mode: crate::ModelContinuationMode::StatelessReplay,
+                tools: vec![],
+                builtin_tools: vec![],
+                maximum_builtin_tool_calls: None,
+                reasoning_summary: ModelReasoningSummaryRequest::Disabled,
+                reasoning_effort: crate::ModelReasoningEffort::Unspecified,
+                output_schema: None,
+                maximum_output_tokens: Some(32),
+            },
+            crate::AiEntityReferenceInput {
+                kind: "record".to_owned(),
+                id: "rec-1".to_owned(),
+            },
+            json!({"secret_note": "openai-fresh-sentinel"}),
+        )
+        .await;
+        let sse_fresh = concat!(
+            "event: response.created\n",
+            "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_fresh\",\"model\":\"test-model\"}}\n\n",
+            "event: response.output_text.delta\n",
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\n",
+            "event: response.completed\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_fresh\",\"model\":\"test-model\",\"status\":\"completed\",\"usage\":{\"input_tokens\":3,\"output_tokens\":2}}}\n\n"
+        )
+        .to_owned();
+        let (endpoint, rx, server) = mock_server_capturing("text/event-stream", sse_fresh).await;
+        let reference = SecretRef::parse("openai/ref-fresh").expect("reference should parse");
+        let provider = OpenAiProvider::for_loopback_test(
+            OpenAiProviderConfig::new(reference.clone()),
+            Arc::new(TestSecrets(reference.clone(), "not-a-real-key".to_owned())),
+            endpoint,
+        )
+        .expect("provider should build");
+        let ctx = context(
+            "test-model",
+            fresh_dispatch.request().conservative_egress_bytes(),
+        );
+        let _events = provider
+            .stream(fresh_dispatch, ctx)
+            .await
+            .expect("fresh reference should stream")
+            .try_collect::<Vec<_>>()
+            .await
+            .expect("stream completes");
+        let fresh_captured = rx.await.expect("captured");
+        server.await.expect("server completes");
+        assert!(
+            fresh_captured.contains("openai-fresh-sentinel"),
+            "fresh entity reference data must be sent: {fresh_captured}"
+        );
+
+        // Background submission also enforces the freshness deadline.
+        let submission_id = uuid::Uuid::new_v4();
+        let binding =
+            ProviderBackgroundBinding::new(submission_id, "b".repeat(64), "profile-1".to_owned());
+        let ack_body = json!({
+            "id": "resp_bg_expired_1",
+            "object": "response",
+            "status": "queued",
+            "created_at": 1_760_000_000,
+            "model": "test-model",
+            "background": true,
+            "store": false,
+            "max_output_tokens": 32,
+            "metadata": {
+                "graphql_orm_ai_submission": submission_id.to_string(),
+                "graphql_orm_ai_binding": binding.submission_key(),
+            }
+        })
+        .to_string();
+        let (bg_endpoint, bg_rx, bg_server) =
+            mock_server_capturing("application/json", ack_body).await;
+        let bg_provider = OpenAiProvider::for_loopback_test(
+            OpenAiProviderConfig::new(reference.clone()),
+            Arc::new(TestSecrets(reference, "not-a-real-key".to_owned())),
+            bg_endpoint,
+        )
+        .expect("background provider should build");
+        let mut bg_dispatch = crate::ModelDispatchRequest::resolved_for_test(
+            ModelRequest {
+                model: "test-model".to_owned(),
+                instructions: vec!["Respond eventually.".to_owned()],
+                input: vec![ModelInputBlock::Text {
+                    text: "synthetic background input".to_owned(),
+                }],
+                continuation: None,
+                continuation_mode: crate::ModelContinuationMode::ProviderRetained,
+                tools: vec![],
+                builtin_tools: vec![],
+                maximum_builtin_tool_calls: None,
+                reasoning_summary: ModelReasoningSummaryRequest::Disabled,
+                reasoning_effort: crate::ModelReasoningEffort::Unspecified,
+                output_schema: None,
+                maximum_output_tokens: Some(32),
+            },
+            crate::AiEntityReferenceInput {
+                kind: "record".to_owned(),
+                id: "rec-bg-1".to_owned(),
+            },
+            json!({"secret_note": "openai-bg-expired-sentinel"}),
+        )
+        .await;
+        bg_dispatch.expire_for_test();
+        let bg_bytes = bg_dispatch.request().conservative_egress_bytes();
+        bg_provider
+            .submit_background(
+                bg_dispatch,
+                background_context("test-model", bg_bytes),
+                binding,
+            )
+            .await
+            .expect("expired background reference falls back to unavailable marker");
+        let bg_captured = bg_rx.await.expect("captured");
+        bg_server.await.expect("server completes");
+        assert!(
+            !bg_captured.contains("openai-bg-expired-sentinel"),
+            "expired background entity reference data must not be sent: {bg_captured}"
+        );
+        assert!(
+            bg_captured.contains("unavailable"),
+            "expired background entity reference must degrade to unavailable marker: {bg_captured}"
+        );
+
+        // Delivery-age validation rejects zero and > 60s.
+        assert!(matches!(
+            bg_provider.with_entity_reference_delivery_age(Duration::ZERO),
+            Err(ProviderError::InvalidConfiguration(_))
+        ));
     }
 }

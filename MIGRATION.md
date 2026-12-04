@@ -17,15 +17,32 @@ opt-in `#[relation(...)]` option generalizing `server_only_key` (#1018) for
 joins where one side stays off public GraphQL projections and client relation
 coordinates while the other side—or the target's repository write API and
 admitted non-read surfaces—keeps its existing surface. Existing entities,
-ordinary disclosure defaults, strict `server_only_key` relations, and
-hand-written `GeneratedRelationReadability` implementations require no changes
-(the new `INTERNAL_UNREADABLE_COLUMNS` and `INTERNAL_JOIN_COLUMNS` trait
-constants default to empty and fail closed).
+ordinary disclosure defaults, and hand-written
+`GeneratedRelationReadability` implementations require no changes (the new
+`INTERNAL_UNREADABLE_COLUMNS` and `INTERNAL_JOIN_COLUMNS` trait constants
+default to empty and fail closed). For existing `server_only_key` targets,
+non-ASCII or over-63-byte table names are now refused at compile time as
+documented, and `nested_create` is refused directly (already refused in
+practice via public create-field checks).
 
 To opt in, declare
 `internal_key(from = "source_field", to = "target_column", side = "source" | "target" | "both")`
-on the relation. See
+with `emit_fk = false` on the relation. Store internal key members in canonical
+form on both sides (on SQL Server, tuple matching follows the column collation
+and ignores trailing spaces). Review what each `side` discloses before opting
+in: a readable target column returns the source's private value verbatim
+(`side = "source"`), retained target filters allow recovering a private source
+value character by character through traversal (`side = "both"` / `"source"`),
+and a client-writable readable source key gives creators a chosen-value
+equality test against the target's unreadable column (`side = "target"`). See
 [asymmetric internal relation keys](docs/reference/graphql-orm/entities-and-relations.md#asymmetric-internal-relation-keys).
+
+## 0.264.0: Standalone GraphQL creates
+
+**No action.** Upgrade ORM and macros together. Standalone generated create
+mutations use the shared runtime pipeline through commit. Authorization,
+input transformation, hooks, change recording, and notifications run in the
+same order.
 
 ## Operation catalog 0.20.0: Canonical hashing and type parsing
 

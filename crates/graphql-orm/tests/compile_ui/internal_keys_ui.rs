@@ -6,8 +6,10 @@ fn internal_relation_keys_are_explicit_and_fail_closed() {
     let cases = ui::test_cases();
     cases.pass("tests/ui/internal_keys/pass.rs");
     cases.compile_fail("tests/ui/internal_keys/bool_key.rs");
+    cases.compile_fail("tests/ui/internal_keys/default_emit_fk.rs");
     cases.compile_fail("tests/ui/internal_keys/duplicate.rs");
     cases.compile_fail("tests/ui/internal_keys/duplicate_with_server_only.rs");
+    cases.compile_fail("tests/ui/internal_keys/explicit_emit_fk.rs");
     cases.compile_fail("tests/ui/internal_keys/float_key.rs");
     cases.compile_fail("tests/ui/internal_keys/hand_written_target.rs");
     cases.compile_fail("tests/ui/internal_keys/invalid_side.rs");
