@@ -20,10 +20,22 @@ Upgrade ORM and macros together.
 - **No action** for existing live request behavior. To use caller task-local
   data in work that continues after cancellation, capture the required
   values when registering the deferred action.
+- **Action needed** for graceful shutdown. A cancelled standalone generated
+  write whose commit has started finishes on a Tokio task. Call
+  `Database::drain_detached_writes()` after the server stops accepting
+  requests and before the runtime is dropped, or that work ends at its next
+  await point. At most `DatabaseBuilder::detached_write_concurrency` detached
+  writes (default 64) run deferred actions at once; raise or lower it for slow
+  actions. A detached commit failure is logged at error level under the
+  `graphql_orm::post_commit` target and dispatches nothing.
 - **Action needed** for post-image row policies that query state written by
   the active transaction. Move those reads to `RowPolicy::can_write_post_image`
-  and use its transaction-bound reader. Other policies keep their existing
-  callbacks. See [written-row authorization](docs/reference/graphql-orm/strict-authorization.md#row-policy-on-generated-writes).
+  and use its transaction-bound reader. The reader decides every read for the
+  write's caller: for a generated GraphQL write, entity, row and field policies
+  receive the request context and the write's surface (for example
+  `GraphqlMutation`), and field decisions use `FieldPolicy::can_read_field`.
+  Repository writes read on the `Repository` surface under the transaction's
+  own authority. Other policies keep their existing callbacks. See [written-row authorization](docs/reference/graphql-orm/strict-authorization.md#row-policy-on-generated-writes).
 
 ## 0.265.0: Server-derived scalar filters and keyset ordering
 

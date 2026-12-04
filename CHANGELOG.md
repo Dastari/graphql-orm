@@ -18,11 +18,19 @@ for historical context.
 
 - Preserve queued change events, generated subscription delivery, and deferred
   actions after request cancellation once a standalone generated write starts
-  committing (#1021).
+  committing (#1021). Detached writes run their deferred actions under a
+  per-database concurrency bound (`DatabaseBuilder::detached_write_concurrency`,
+  default 64), are counted for graceful shutdown
+  (`Database::drain_detached_writes`), and log a failed commit at error level
+  under `graphql_orm::post_commit`. Outside a Tokio runtime the commit stays on
+  the caller's future.
 - Associate batched SQL Server relation rows and counts by database equality
   when a string-shaped key can represent a native temporal value (#1049).
 - Add `RowPolicy::can_write_post_image` with a transaction-bound reader for
-  policy decisions that depend on uncommitted writes (#1050).
+  policy decisions that depend on uncommitted writes (#1050). Its reads are
+  decided for the write's caller: a generated GraphQL write's request context
+  and surface reach entity, row and field policies, and a repository write's
+  reads keep the transaction's authority.
 
 [Migration](MIGRATION.md#02730-generated-write-dispatch-and-transaction-bound-policies)
 

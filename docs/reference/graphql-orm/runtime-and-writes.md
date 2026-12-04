@@ -628,6 +628,20 @@ MSSQL:
   them when deferring the action. GraphQL `notify_with` handlers borrow the
   request context and run only while that request is active. Use the change
   journal or a transactional job row for durable delivery.
+  - The detached work runs on the Tokio runtime that was polling the write.
+    Outside a Tokio runtime it stays on the caller's future and ends with it.
+  - Once its connection is back in the pool, a detached write waits for one
+    of `DatabaseBuilder::detached_write_concurrency` turns (default
+    `DEFAULT_DETACHED_WRITE_CONCURRENCY`, 64) before its next deferred action.
+    An action that was already running when the caller left finishes first.
+    The commit itself is bounded by the pool, since it holds its connection.
+  - `Database::detached_writes_in_flight` counts this work, and
+    `Database::drain_detached_writes` waits for it. Call the drain during
+    graceful shutdown, before dropping the runtime, which otherwise ends the
+    work at its next await point. Handles cloned from one built database share
+    the count.
+  - If a detached commit fails, it dispatches nothing and the failure is
+    logged at error level under the `graphql_orm::post_commit` target.
 - **Awaited, at most once, not persisted.** Actions run one at a time before the write returns, so a
   slow action delays the response. They are not retried, and nothing records them. The callback isn't
   durable: a crash after commit loses it. That is why the durable job goes in the transaction and the

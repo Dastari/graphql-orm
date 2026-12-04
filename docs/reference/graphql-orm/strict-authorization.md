@@ -466,7 +466,13 @@ create a row outside the caller's write scope or move one out of it.
 When the decision needs another read, implement `can_write_post_image` and
 query through its `PostImageReader`. For example,
 `reader.query::<RelatedRecord>().filter(filter).fetch_one().await` reads using
-the pinned connection and applies the transaction's repository read policies.
+the pinned connection. Each read is decided for the write's caller, under the
+transaction's authority. For a generated GraphQL write, entity, row and field
+policies receive the request context and the write's surface, and field
+decisions use `FieldPolicy::can_read_field`. A caller-scoped policy therefore
+shows the caller its own new row and hides other callers' rows. A strict policy
+such as `AgqlCurrentAuthorityEntityPolicy` admits the read. A repository write
+reads on the `Repository` surface with no request, as its other checks do.
 The callback can also inspect the supplied row directly. Queries through
 `db.pool()` acquire another connection, which can see older data, wait on locks
 held by the write, or wait for a pool slot. If such a query errors or times out,

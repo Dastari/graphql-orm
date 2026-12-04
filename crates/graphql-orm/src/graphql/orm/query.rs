@@ -2386,13 +2386,29 @@ where
     T: Entity + FromSqlRow<B> + Clone + Send + Sync + 'static,
     B: OrmBackend,
 {
+    repository_read_plan_as(
+        view,
+        None,
+        super::core::EntityAccessSurface::Repository,
+        query,
+    )
+    .await
+}
+
+/// [`repository_read_plan`] decided for an explicit request and surface.
+pub(crate) async fn repository_read_plan_as<T, B>(
+    view: super::core::PolicyView<'_, B>,
+    ctx: Option<&async_graphql::Context<'_>>,
+    surface: super::core::EntityAccessSurface,
+    query: Option<&mut EntityQuery<T, B>>,
+) -> crate::Result<RowCheckMode>
+where
+    T: Entity + FromSqlRow<B> + Clone + Send + Sync + 'static,
+    B: OrmBackend,
+{
     let db = view.db;
     let visibility = db
-        .read_visibility_as::<T>(
-            view.authority,
-            None,
-            super::core::EntityAccessSurface::Repository,
-        )
+        .read_visibility_as::<T>(view.authority, ctx, surface)
         .await
         .map_err(crate::graphql::errors::sqlx_error_from_graphql)?;
     let applies_predicate = query.is_some();
