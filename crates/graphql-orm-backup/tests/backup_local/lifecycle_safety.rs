@@ -36,6 +36,35 @@ use uuid::Uuid;
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
+async fn dedupe_comparison_reads_are_bounded_by_the_confirmed_source_size() {
+    let temp = TempDir::new().expect("temp dir");
+    let source = b"payload";
+    let key = object_content_key(&bytes_sha256_hex(source));
+    let mut repository = Hooked::new(repository(&temp));
+    let longer = Bytes::from_static(b"payload++++");
+    repository
+        .put_blob(&key, longer.clone())
+        .await
+        .expect("existing longer blob");
+    let chunks_read = Arc::new(AtomicUsize::new(0));
+    repository.counted_object_read = Some((key, longer, Arc::clone(&chunks_read)));
+
+    let result = create_full_backup(
+        &repository,
+        &Database::with_rows("users", 1),
+        &Objects::with_object(source),
+        full_request(id(1), 1),
+    )
+    .await;
+
+    assert_eq!(chunks_read.load(Ordering::SeqCst), source.len() + 1);
+    assert!(matches!(
+        result,
+        Err(BackupError::CapacityExceeded { limit_bytes: 7 })
+    ));
+}
+
+#[tokio::test]
 async fn prune_refuses_keep_last_zero_without_touching_the_repository() {
     let temp = TempDir::new().expect("temp dir");
     let repository = repository(&temp);
@@ -2087,6 +2116,7 @@ struct Hooked {
     fail_delete_under: Mutex<Option<String>>,
     /// Serves these bytes for a key from its second read on.
     grown: Mutex<Option<(String, Bytes, usize)>>,
+    counted_object_read: Option<(String, Bytes, Arc<AtomicUsize>)>,
     /// Holds this many conditional object-content creates until all of them
     /// have started, so they race on the same key.
     content_race: AtomicUsize,
@@ -2108,6 +2138,7 @@ impl Hooked {
             fail_lock_release: AtomicBool::new(false),
             fail_delete_under: Mutex::new(None),
             grown: Mutex::new(None),
+            counted_object_read: None,
             content_race: AtomicUsize::new(0),
             content_creates_started: AtomicUsize::new(0),
             content_creates_won: AtomicUsize::new(0),
@@ -2219,6 +2250,17 @@ impl BackupRepository for Hooked {
             if *reads > 1 {
                 return Ok(StorageByteStream::from_bytes(bytes.clone()));
             }
+        }
+        if let Some((counted_key, bytes, chunks_read)) = &self.counted_object_read
+            && counted_key == key
+        {
+            let bytes = bytes.clone();
+            let chunks_read = Arc::clone(chunks_read);
+            let stream = futures::stream::iter(0..bytes.len()).map(move |offset| {
+                chunks_read.fetch_add(1, Ordering::SeqCst);
+                Ok(bytes.slice(offset..offset + 1))
+            });
+            return Ok(StorageByteStream::new(Box::pin(stream)));
         }
         self.inner.get_blob_stream(key).await
     }

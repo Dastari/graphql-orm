@@ -10,6 +10,13 @@ supersedes: []
 
 # graphql-orm-backup
 
+Version 0.37.0 adds opt-in object read ceilings from authenticated format-3
+manifests. Hosts can designate the current signing key for library-written
+manifests. Hosts that seal manifests themselves must confirm the sizes first.
+This version also bounds dedupe comparison reads by the confirmed source size
+and documents ORM object-index backfill limits.
+[Migration](MIGRATION.md#0360-to-0370-authenticated-object-read-ceilings-and-index-limits).
+
 Version 0.36.0 bounds table and change-log payload verification with
 `BackupCapacityLimits::buffered_bytes`, checks declared stream size hints
 before reading, enforces per-chunk object-size limits when hashing deduplicated

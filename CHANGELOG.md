@@ -20,6 +20,38 @@ for historical context.
   to `1` even when the version field has no schema default.
   [Migration](MIGRATION.md#02700-runtime-create-without-a-version-default)
 
+## Unreleased - ORM/macros 0.265.0
+
+- **No action** (refs #1026). Add opt-in entity-level
+  `#[graphql_orm(derived_scalar(...))]` declarations for compile-time,
+  backend-portable computed read scalars over an entity's persisted columns and
+  a bounded server-supplied request clock (`PolicyClock`, `:now`). Generated
+  root and relation `where` filters (`eq`, `ne`, `inList`, `notIn`), `orderBy`,
+  keyset cursors, and signed clock-pinned authorized pages
+  (`fetch_authorized_page_with_clock`, `AuthorizedPageClock`, `PinnedClockNode`,
+  `gomp2`) evaluate the derived scalar with aligned cross-backend string
+  (binary/`"C"`/SQL Server `BIN2` with trailing-space preservation) and
+  microsecond UTC temporal comparisons (normalizing ISO-8601/RFC 3339 shapes
+  and mapping unparseable stored text to `NULL`/`UNKNOWN`) before pagination
+  and counts, compose with row and source-column field policies, inherit source
+  classification and export policy, and refuse incompatible clock or derived
+  statement parameter bounds. Stored temporal shapes accepted by the write path
+  outside the portable grammar (leap seconds `:60`, Unicode minus signs, offsets
+  beyond `±14:00` or with non-zero seconds, more than 9 fractional digits, and
+  UTC instants outside years `0001`–`9999`) are treated as unknown on every
+  backend. Any non-ASCII character anywhere in the stored value, or surrounding
+  whitespace other than space, tab, CR, or LF, also makes the derived comparison
+  unknown. Derived scalars are excluded from write inputs, bulk-write filters,
+  `Changed` subscriptions, migrations, and backup.
+  [Migration](MIGRATION.md#02650-server-derived-scalar-filters-and-keyset-ordering)
+
+- **No action** (refs #1026). Generated `WhereInput` types with relation filters
+  gain a hidden internal field, `__gom_related_clock`, which keeps the
+  clock-rebindable renderers for prepared relation predicates so that related-row
+  filters can be re-evaluated at the verified pinned clock. It is marked
+  `#[doc(hidden)]` and `#[graphql(skip)]` and is not part of the public GraphQL
+  schema.
+
 ## Unreleased - ORM/macros 0.264.0
 
 - **No action** (refs #724). Standalone generated single-row GraphQL creates

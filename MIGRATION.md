@@ -17,6 +17,68 @@ supersedes: []
 continues to reject client-supplied versions. Existing schema defaults may
 stay in place.
 
+## 0.265.0: Server-derived scalar filters and keyset ordering
+
+**No action.** Upgrade ORM and macros together. Existing entities and cursors
+are unaffected.
+
+Entities that need generated `where` filters (`eq`, `ne`, `inList`, `notIn`),
+`orderBy`, counts, and keyset cursors over a read-only server-computed scalar
+(such as a lifecycle state derived from timestamp columns and the request clock)
+can opt in with `#[graphql_orm(derived_scalar(...))]`.
+
+- Supply one consistent `PolicyClock` per request in GraphQL request data (or
+  via `EntityQuery::with_policy_clock` / `AuthorizedPageRequest::with_pinned_clock`
+  / `AuthorizedPageRequest::with_exact_clock`) when filtering, ordering,
+  traversing relation `where`/`orderBy`, or reading a clock-dependent derived
+  scalar. Requests that omit `PolicyClock` fail closed with
+  `AUTHORIZATION_MISCONFIGURED`.
+- Unsigned keyset (`gomk1`) and scan (`goms1`) cursors bind the clock in the
+  cursor fingerprint and refuse continuation under a different clock with
+  `CURSOR_INVALID`. With a fresh `PolicyClock::now()` per request, generated
+  `*Keyset` and `*Scan` roots over a clock-dependent derived scalar are
+  effectively single-page; use `EntityQuery::fetch_authorized_page_with_clock`
+  with `AuthorizedPageRequest::with_pinned_clock(PolicyClock::now())` (`gomp2`)
+  for multi-page continuation across advancing wall clocks.
+- Signed authorized pages (`EntityQuery::fetch_authorized_page_with_clock`) use
+  the additive `gomp2` AEAD codec to pin the server clock across pages within
+  the cursor TTL (or require an exact match with `AuthorizedPageClock::Exact`),
+  refusing incompatible clocks with `CURSOR_INVALID` and
+  `reason: "AUTHORIZED_PAGE_CURSOR_CLOCK_INCOMPATIBLE"`. Nested related-row
+  filters re-evaluate at the verified pinned clock, and
+  `AuthorizedClockPage::pinned_nodes()` (`PinnedClockNode`) scopes GraphQL
+  derived scalar getters and child relation fields to that pinned clock.
+- Derived scalars are read-only: they are omitted from create/update inputs,
+  migrations, backup, and `Changed` subscriptions, refused in bulk-write
+  filters, inherit the strictest classification, `NeverExport` export policy,
+  and `sensitive` flag of their referenced source columns, and require read
+  authority on every referenced source column as well as their own optional
+  `read_policy`.
+- String derived expressions use binary/code-point collations (`COLLATE BINARY`
+  on SQLite, `COLLATE pg_catalog."C"` on PostgreSQL, and
+  `Latin1_General_100_BIN2` with trailing-space preservation on SQL Server;
+  note that SQL Server orders by UTF-16 code units rather than UTF-8 scalar
+  value for supplementary-plane characters above U+FFFF compared against
+  U+E000..=U+FFFF). Temporal derived expressions (`DateText`, `DateTime<Utc>`,
+  and `OffsetDateTime`) normalize accepted ISO-8601/RFC 3339 shapes (date-only
+  `YYYY-MM-DD` as midnight UTC, offset-less timestamps as UTC regardless of
+  PostgreSQL session `TimeZone`, `Z`/`UTC`, and `±HH`/`±HHMM`/`±HH:MM` offsets
+  within `±14:00`) to microsecond UTC instants on both SQL and Rust, mapping
+  unparseable stored text to SQL `NULL` / Rust `UNKNOWN` (`ELSE` branch)
+  instead of raising a cast error, and validating `DateText` literals at
+  compile time. Stored shapes accepted by the write path outside this grammar —
+  leap seconds (`:60`), Unicode minus signs, offsets beyond `±14:00` or with
+  non-zero seconds, more than 9 fractional digits, and UTC instants outside
+  years `0001`–`9999` — are treated as unknown on every backend. Any non-ASCII
+  character anywhere in the stored value, or surrounding whitespace other than
+  space, tab, CR, or LF, also makes the derived comparison unknown. Queries
+  containing derived-scalar filter or order terms (root list, keyset, relation,
+  and aggregate queries) cap total SQL Server statement parameters at 2,000 and
+  return `INVALID_INPUT`; non-derived queries are unchanged.
+
+See [Server-derived scalars](docs/reference/graphql-orm/macros-and-attributes.md#server-derived-scalars)
+and [context-bound authorized pages](docs/reference/graphql-orm/pagination-migration.md#context-bound-authorized-pages-for-handwritten-resolvers-01620).
+
 ## 0.264.0: Standalone GraphQL creates
 
 **No action.** Upgrade ORM and macros together. Standalone generated create

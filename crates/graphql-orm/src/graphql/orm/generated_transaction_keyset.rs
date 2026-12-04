@@ -4,8 +4,7 @@ use futures::future::BoxFuture;
 
 use super::{
     AuthorizedKeysetEntity, DatabaseFilter, EntityQuery, FromSqlRow, MutationContext, PageInput,
-    PaginationConfig, WriteBackend, bind_keyset_fingerprint, render_keyset_after,
-    render_keyset_before,
+    PaginationConfig, WriteBackend, bind_keyset_fingerprint_with_clock,
 };
 use crate::graphql::errors::{OrmErrorCode, OrmPublicError};
 use crate::graphql::pagination::{
@@ -89,19 +88,32 @@ where
 {
     Box::pin(async move {
         let order = T::KEYSET_ORDER;
-        let fingerprint = bind_keyset_fingerprint(
+        let uses_clock = filter.requires_policy_clock()
+            || order.iter().any(|c| T::keyset_column_uses_clock(c.column));
+        let clock = filter.policy_clock();
+        if uses_clock && clock.is_none() {
+            return Err(OrmPublicError::new(
+                OrmErrorCode::AuthorizationMisconfigured,
+            ));
+        }
+        let fingerprint = bind_keyset_fingerprint_with_clock(
             Some(T::entity_name()),
             T::KEYSET_FINGERPRINT,
             &filter
                 .keyset_filter_identity()
                 .into_iter()
                 .collect::<Vec<_>>(),
+            uses_clock.then(|| clock.expect("validated clock above")),
         );
         if filter.requires_in_memory_filtering(B::DIALECT) {
             return Err(OrmPublicError::new(OrmErrorCode::InvalidInput));
         }
         let window = request.resolve(hook_ctx.database().pagination_config())?;
-        let mut query = EntityQuery::<T, B>::new().filter(&filter);
+        let mut query = EntityQuery::<T, B>::new();
+        if let Some(clock) = clock {
+            query = query.with_policy_clock(clock);
+        }
+        query = query.filter(&filter);
         // The count includes all matching rows, regardless of the cursor.
         let total_count = if window.include_total_count {
             Some(
@@ -114,24 +126,57 @@ where
         } else {
             None
         };
+        let resolved_terms = order
+            .iter()
+            .map(|part| {
+                if let Some((expr, binds, nullable)) =
+                    T::render_derived_keyset_column(B::DIALECT, part.column, clock).map_err(
+                        |_| OrmPublicError::new(OrmErrorCode::AuthorizationMisconfigured),
+                    )?
+                {
+                    Ok(super::query::ResolvedKeysetTerm {
+                        expr,
+                        binds,
+                        nullable,
+                        direction: part.direction,
+                        nulls: part.nulls,
+                    })
+                } else {
+                    Ok(super::query::ResolvedKeysetTerm::physical(*part))
+                }
+            })
+            .collect::<Result<Vec<_>, OrmPublicError>>()?;
         if let Some(cursor) = window.cursor.as_deref() {
             let values = decode_keyset_cursor(cursor, &fingerprint, order.len())?;
-            let render = if window.backward {
-                render_keyset_before
-            } else {
-                render_keyset_after
-            };
-            let (predicate, binds) = render(B::DIALECT, order, &values, query.values.len() + 1)?;
+            let binds_cursor = values
+                .iter()
+                .map(|value| match value {
+                    crate::graphql::pagination::KeysetValue::Null => Ok(None),
+                    other => super::keyset_sql_value(other)
+                        .map(Some)
+                        .ok_or_else(|| OrmPublicError::new(OrmErrorCode::CursorInvalid)),
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let (predicate, binds) = super::query::render_keyset_bound_terms(
+                B::DIALECT,
+                &resolved_terms,
+                &binds_cursor,
+                query.values.len() + 1,
+                window.backward,
+            )?;
             query = query.where_values(&predicate, binds);
         }
-        query.order_clauses = if window.backward {
-            order
-                .iter()
-                .map(|column| column.reversed().order_sql())
-                .collect()
-        } else {
-            order.iter().map(|column| column.order_sql()).collect()
-        };
+        query.order_clauses.clear();
+        query.order_values.clear();
+        for term in &resolved_terms {
+            let sort = if window.backward {
+                term.reversed().to_sort_expression()
+            } else {
+                term.to_sort_expression()
+            };
+            query.order_clauses.push(sort.clause);
+            query.order_values.push(sort.values);
+        }
         query = query.paginate(&PageInput {
             limit: Some(window.limit.saturating_add(1)),
             offset: Some(0),
@@ -149,11 +194,16 @@ where
         }
         let edges = entities
             .into_iter()
-            .map(|entity| Edge {
-                cursor: encode_keyset_cursor(&fingerprint, entity.keyset_values()),
-                node: entity,
+            .map(|entity| {
+                let values = entity
+                    .keyset_values_at(clock)
+                    .map_err(|_| OrmPublicError::new(OrmErrorCode::AuthorizationMisconfigured))?;
+                Ok(Edge {
+                    cursor: encode_keyset_cursor(&fingerprint, values),
+                    node: entity,
+                })
             })
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>, OrmPublicError>>()?;
         let had_cursor = window.cursor.is_some();
         Ok(Connection {
             page_info: PageInfo {
