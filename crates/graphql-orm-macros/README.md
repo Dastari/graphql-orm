@@ -13,6 +13,9 @@ supersedes: []
 Version 0.270.0 aligns with
 [ORM 0.270.0](../../MIGRATION.md#02700-runtime-create-without-a-version-default).
 
+Version 0.269.0 aligns with the ORM schema introspection and runtime IR update.
+[Migration](../../MIGRATION.md#02690-opaque-catalog-indexes).
+
 Version 0.268.0 adds the `internal_key(from, to, side = "source" | "target" | "both")`
 relation option for asymmetric server-side join keys.
 See [asymmetric internal relation keys](../../docs/reference/graphql-orm/entities-and-relations.md#asymmetric-internal-relation-keys) ·

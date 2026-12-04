@@ -5666,8 +5666,8 @@ pub struct IndexDef {
     pub is_unique: bool,
     pub method: IndexMethod,
     pub is_spatial: bool,
-    /// Optional partial-index predicate. Declarations use the portable
-    /// closed-set form.
+    /// Optional partial-index predicate or opaque catalog index metadata.
+    /// Declarations use the portable closed-set form.
     pub predicate: Option<IndexPredicateDef>,
 }
 
@@ -5679,11 +5679,15 @@ impl PartialEq for IndexDef {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IndexPredicateDef {
-    /// Physical column, or empty for an opaque catalog filter.
+    /// Physical column, or empty for opaque catalog index metadata.
     pub column: &'static str,
     /// Closed-set literals. An empty list represents `IS NOT NULL` when a
     /// column is present. For an opaque filter this holds the catalog
-    /// expression or definition, if available.
+    /// expression or definition, if available. For a covering index the
+    /// values are `"INCLUDE"` and a JSON object with `columns` (in catalog
+    /// order), `has_filter`, and `filter` (null when absent or unavailable).
+    /// Other unsupported index properties use `"INDEX DEFINITION"` followed
+    /// by the catalog's index SQL.
     pub values: &'static [&'static str],
 }
 
@@ -6557,20 +6561,17 @@ impl SchemaAbi {
     }
 }
 
-/// One pending [`SchemaStage`] planned against the schema before it: the
-/// previous stage's target, or, for the first pending stage, the target of
-/// the last stage recorded as applied (the live schema when none is).
+/// One pending [`SchemaStage`] planned against the live schema or the
+/// projected result of the preceding pending stage.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlannedSchemaStage {
     pub version: String,
     pub description: String,
     pub target_schema_hash: String,
     pub plan: MigrationPlan,
-    /// The schema this stage is planned against. For the first pending stage
-    /// it is the target of the last stage recorded as applied or, when no
-    /// stage is recorded yet, the introspected live schema restricted to
-    /// stage-declared tables. For each later stage it is the previous stage's
-    /// target.
+    /// The live schema restricted to stage-declared tables for the first pending
+    /// stage. Later stages use the projected schema, including opaque indexes
+    /// preserved by earlier stages.
     pub source_schema: SchemaModel,
 }
 

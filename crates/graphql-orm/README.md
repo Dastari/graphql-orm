@@ -14,6 +14,10 @@ Version 0.270.0 allows runtime Create to initialize a managed node version
 without a schema default.
 [Migration](../../MIGRATION.md#02700-runtime-create-without-a-version-default)
 
+Version 0.269.0 preserves covering indexes and opaque filters in schema
+diffs, and converts quoted portable PostgreSQL names to runtime schema IR.
+[Migration](../../MIGRATION.md#02690-opaque-catalog-indexes).
+
 Version 0.268.0 adds the opt-in `internal_key(from, to, side)` relation option
 for asymmetric server-side join keys where one side stays off public
 projections and relation coordinates while the other side or target repository

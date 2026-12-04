@@ -20,6 +20,17 @@ for historical context.
   to `1` even when the version field has no schema default.
   [Migration](MIGRATION.md#02700-runtime-create-without-a-version-default)
 
+## Unreleased - ORM/macros 0.269.0
+
+- **Action needed** (#880). PostgreSQL and SQL Server introspection retain
+  included columns as opaque catalog metadata. SQLite and PostgreSQL also
+  retain index properties the model cannot express. Migration diffs preserve
+  these indexes on retained tables. Validation, migration planning, and
+  runtime baseline certification reject conflicting declarations.
+  [Migration](MIGRATION.md#02690-opaque-catalog-indexes)
+- **No action** (#1038). Runtime static conversion decodes portable PostgreSQL
+  quoted names. CI exercises explicit SQLite and SQL Server conversion in one build.
+
 ## Unreleased - ORM/macros 0.268.0
 
 - **No action** (refs #1018). Add the opt-in

@@ -75,6 +75,16 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
 - **No action** — ORM/macros 0.270.0 initializes runtime node versions on
   Create without a schema default (#1071).
   [Migration](../../MIGRATION.md#02700-runtime-create-without-a-version-default)
+- **Action needed** — ORM/macros 0.269.0 preserves opaque index metadata
+  during schema diffing and reports conflicting declarations during
+  migration planning (#880). [Migration](../../MIGRATION.md#02690-opaque-catalog-indexes)
+- **No action** — ORM/macros 0.269.0 accepts quoted portable PostgreSQL
+  identifiers in static runtime schema conversion (#1038).
+  [Migration](../../MIGRATION.md#02690-quoted-postgresql-identifiers)
+- **Action needed** — AI 0.184.0 reports conflicts during ORM planning if a
+  host covering or opaque filtered index shares the legacy approval lookup
+  index name. The plain legacy index uses the existing upgrade flow.
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01840-legacy-approval-lookup-index-planning)
 - **No action** — ORM/macros 0.268.0 adds the opt-in
   `internal_key(from, to, side = "source" | "target" | "both")` relation option
   for asymmetric server-side join pairs where one side stays off public
