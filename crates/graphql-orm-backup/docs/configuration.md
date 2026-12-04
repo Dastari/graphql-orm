@@ -3,7 +3,7 @@ title: "Backup configuration and limits"
 kind: reference
 status: active
 owner: graphql-orm-backup-maintainers
-last_reviewed: 2026-11-12
+last_reviewed: 2026-12-04
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -40,9 +40,11 @@ configuration of its own; adapt a configured `graphql-orm-storage::BlobStore`.
 | [`BackupCapacityLimits`](../src/capacity.rs) | `buffered_bytes`, `decompressed_bytes`, `stage_bytes` and `object_bytes` on the repository handle. | 64 MiB stored payload or manifest, 256 MiB decoded payload, 512 MiB decoded stage, unbounded object. Backups, compaction, restore and verification enforce the same values, so use one configuration for backup and restore. |
 | [`FullBackupRequest`](../src/backup.rs) | `snapshot_id`, UTC `created_at`, stable `app_id`, and `app_version`. | No default. |
 | [`IncrementalBackupRequest`](../src/backup.rs) | Full-request fields plus `parent_snapshot_id`. | No default; parent must be a valid chain member. |
-| [`CompactChainRequest`](../src/backup.rs) | New `snapshot_id`, `source_snapshot_id`, time, app ID, and version. | No default; source chain is validated before publication. |
+| [`CompactChainRequest`](../src/compact.rs) | New `snapshot_id`, `source_snapshot_id`, time, app ID, and version. | No default; source chain is validated before publication. |
 | [`VerificationOptions`](../src/verify.rs) | `blob_concurrency` for object/table/change checksum reads, `lock`, `lock_mode` and `cancellation`. | Defaults to 8; an explicit value below one is normalized to one. Verification holds the exclusive repository lock unless `lock_mode` is `AssumeNoConcurrentWriters`. |
 | [`RestoreOptions`](../src/restore.rs) | `lock_mode`, `lock` and `cancellation` for `restore_snapshot_with_options` and `restore_objects_with_options`. | `RepositoryLockMode::Exclusive`, which needs write access. `AssumeNoConcurrentWriters` reads without the lock for read-only repositories; the caller guarantees no concurrent prune, deletion or compaction. |
+| [`RestoreSnapshotConfig`](../src/restore.rs) and [`RestoreObjectVerification`](../src/restore.rs) | Extended options for `restore_snapshot_with_config`: `restore`, `object_verification` (`VerifyBeforeWrite` or `SkipObjects`), and `blob_concurrency`. | Defaults to `RestoreObjectVerification::VerifyBeforeWrite` and concurrency 8 (values below one normalize to one). Use `SkipObjects` only when verifying or restoring objects separately before publishing the staging database. |
+| [`RestoreObjectsConfig`](../src/restore.rs) | Extended options for `restore_objects_with_config`: `restore` and `object_concurrency`. | Defaults to concurrency 8 (values below one normalize to one). Effective sink concurrency is `min(object_concurrency, sink.max_concurrency())`. |
 | [`RestoreMode`](../src/restore.rs) and [`RestoreContext`](../src/restore.rs) | `EmptyDatabase`/`DryRun`; `disable_policies` and `disable_change_journal`. | `RestoreContext::empty_database()` is the safe applying-mode constructor; dry run never calls adapter import. |
 | [`KeepPolicy`](../src/prune.rs) | `keep_last` newest chains and `lock`. | Defaults to keeping one chain and default lock settings. `keep_last: 0` is refused with `InvalidRetentionPolicy`. It does not bypass verification or locking. |
 

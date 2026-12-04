@@ -3,7 +3,7 @@ title: "Usage Guide"
 kind: reference
 status: active
 owner: graphql-orm-backup-maintainers
-last_reviewed: 2026-11-15
+last_reviewed: 2026-12-04
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -388,8 +388,13 @@ create a whole-chain transaction. Cancellation or dropping the restore future
 does not return progress or roll back an active adapter call. Treat cancellation
 during apply as an unknown outcome and use the same staging-target recovery.
 
-Object restore is a separate boundary: earlier objects and a custom sink's
-partially written failing object can remain, including after checksum failure.
+Object restore is a separate boundary: `restore_objects` calls
+`RestoreObjectSink::restore_object_stream` concurrently across up to 8 objects
+by default (lowerable to `1` via `RestoreObjectsConfig::with_object_concurrency`
+or `RestoreObjectSink::max_concurrency`). After a failure no new object writes
+are scheduled, while writes already in flight finish before the lock is
+released, so earlier or sibling in-flight objects and a custom sink's partially
+written failing object can remain, including after checksum failure.
 Use an isolated staging object namespace and publish only after all required
 restore, verification and application consistency checks succeed. The library
 does not roll back database/object stores together.

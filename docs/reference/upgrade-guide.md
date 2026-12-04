@@ -72,6 +72,23 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.265.0**; **`graphql-orm-macros` 0.265.0**; `graphql-orm-operation-catalog` 0.20.0; **`graphql-orm-storage` 0.24.0**; **`graphql-orm-backup` 0.37.0**; `graphql-orm-ai-tool-profiles` 0.34.0; `graphql-orm-ai` 0.181.0; **`graphql-orm-router-protocol` 0.5.0**; **`graphql-orm-router` 0.25.0**.
 
+- **Action needed** for custom non-reentrant `RestoreObjectSink`
+  implementations (or buffered-default sinks needing a single-object memory
+  ceiling). Backup 0.38.0 runs `restore_objects` sink calls concurrently
+  (default 8); override `RestoreObjectSink::max_concurrency` to `1` or pass
+  `RestoreObjectsConfig::default().with_object_concurrency(1)` to
+  `restore_objects_with_config` for sequential writes (#1033).
+  [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0370-to-0380-streaming-payload-codecs-deduplicated-reads-and-dependency-cleanup)
+- **No action** for all other hosts — Backup 0.38.0 eliminates redundant object
+  dedup, verify, restore, compaction, and prune repository I/O while keeping
+  pre-write chain and unique-object validation by default (adding opt-in
+  `RestoreObjectVerification::SkipObjects` via `restore_snapshot_with_config`);
+  streams single-pass JSONL + zstd encode/decode off Tokio async worker threads
+  while checking stage limits before writing; runs prune deletions with bounded
+  concurrency and lock-safe draining; switches
+  `OrmBackupAdapter::restore_target_is_empty` to `SELECT 1 ... LIMIT 1`; and
+  trims `futures`/`secrecy` dependencies (#1033).
+  [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0370-to-0380-streaming-payload-codecs-deduplicated-reads-and-dependency-cleanup)
 - **Action needed** for post-image policies that read uncommitted state, and
   for graceful shutdown. ORM and macros 0.273.0 add a caller-scoped,
   transaction-bound reader for those checks. They preserve queued write

@@ -249,6 +249,10 @@ pub struct BackupChangeExport {
     /// Change action.
     pub action: BackupChangeAction,
     /// Row body for create/update changes.
+    ///
+    /// A `Create` or `Update` entry with `None` is passed through to restore
+    /// adapters as-is and ignored by [`crate::compact_chain`] because there is
+    /// no row body to materialize into a synthetic full snapshot.
     pub row: Option<BackupRow>,
     /// Change time as UTC Unix seconds.
     pub changed_at: i64,
