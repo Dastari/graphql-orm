@@ -804,6 +804,7 @@ async fn tampered_truncated_oversized_expired_and_rotated_cursors_are_refused()
         String::new(),
         cursor.replacen("gomp1.", "gomp2.", 1),
         cursor.replacen("gomp1.", "goms1.", 1),
+        cursor.replacen("gomp1.", "goms2.", 1),
         format!("{cursor}{}", "A".repeat(4)),
         format!("gomp1.k1.{}", "A".repeat(64 * 1024)),
         "A".repeat(AUTHORIZED_PAGE_DEFAULT_MAX_CURSOR_BYTES + 1),
@@ -1006,7 +1007,7 @@ async fn pages_fail_closed_unconfigured_and_stay_separate_from_existing_scans()
         .unwrap();
     assert_eq!(scanned.page_info.status, ScanStatus::BudgetExhausted);
     let scan_cursor = scanned.page_info.continuation.unwrap();
-    assert!(scan_cursor.starts_with("goms1."));
+    assert!(scan_cursor.starts_with("goms2."));
     let paged = query()
         .fetch_authorized_page(&both, None, None, request(None).limit(Some(3)))
         .await

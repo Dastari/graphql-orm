@@ -38,10 +38,24 @@
 //!   post-update version and binary SHA-256 evidence.
 //! - [`AiHarnessQueryRoot`] and [`AiHarnessMutationRoot`] enforce
 //!   [`AiHarnessControlPlaneAccessPolicy`] from the GraphQL schema context and
-//!   fail closed when absent or denied; live sign-in material (`Browser` URLs,
-//!   `DeviceCode` user codes, `Credentials` prompts, and `Terminal` excerpts)
-//!   is projected only to principals authorized for
-//!   [`AiHarnessControlPlaneAction::ManageAccountAuth`].
+//!   fail closed when absent or denied. List and pooled queries
+//!   (`aiHarnesses`, `aiHarnessQuotas`, `aiHarnessPooledQuota`) authorize
+//!   scope-level listing with `instance_id == None` first, then filter every
+//!   returned instance with `Some(&instance_id)` and drop denied rows before
+//!   validation or pooling.
+//! - Live sign-in material (`Browser` URLs, `DeviceCode` user codes,
+//!   `Credentials` prompts, and `Terminal` excerpts) is projected only to
+//!   principals authorized for
+//!   [`AiHarnessControlPlaneAction::ManageAccountAuth`]. Drivers must never
+//!   place URLs, device user codes, prompts, or terminal output in
+//!   [`AiHarnessAuthFlowState::status_message`].
+//! - Secret-bearing GraphQL inputs (`callbackPayload`, credential `entries`
+//!   and `value`) are marked `#[graphql(secret)]` so `async-graphql`'s
+//!   `Logger` and `Tracing` extensions redact them. Upstream
+//!   `async_graphql::extensions::OpenTelemetry`, however, records raw
+//!   `graphql.variables` and `graphql.source` attributes at span start, so
+//!   hosts must not enable that extension on schemas composing these roots or
+//!   must scrub those span attributes before export.
 
 mod account;
 mod catalog;
@@ -494,10 +508,34 @@ pub enum AiHarnessControlPlaneAction {
 /// Implementations must fail closed on unknown actions, unknown scopes, or
 /// authorization-dependency errors. Allowing a control-plane action never
 /// grants provider execution, data egress, or application-tool authority.
+///
+/// # Scope-level (`None`) vs. per-instance (`Some`) checks
+///
+/// - When `instance_id` is `None`, the caller is requesting scope-level
+///   permission to invoke a list or aggregate query (`aiHarnesses` with
+///   [`AiHarnessControlPlaneAction::ReadDiscovery`], or `aiHarnessQuotas` and
+///   `aiHarnessPooledQuota` with [`AiHarnessControlPlaneAction::ReadQuota`]).
+///   Returning `false` refuses the query with [`AiError::Forbidden`] before
+///   the underlying service is invoked.
+/// - Returning `true` for `None` grants only entry to the list query: the
+///   GraphQL list resolvers subsequently call `can_access_harness` again with
+///   `Some(&instance_id)` for every returned instance and drop any denied rows
+///   before validation or quota pooling.
+/// - Hosts enforcing per-instance grants should allow `None` only for
+///   principals permitted to list within `scope` and enforce the exact
+///   per-instance check when `instance_id` is `Some(_)`. Hosts that forbid
+///   scope-level listing altogether should return `false` for `None`.
 #[async_trait]
 pub trait AiHarnessControlPlaneAccessPolicy: Send + Sync {
-    /// Returns whether `principal` may perform `action` within `scope`
-    /// (optionally narrowed to one `instance_id`).
+    /// Returns whether `principal` may perform `action` within `scope`, either
+    /// at scope level (`instance_id == None`, gating entry to list and pooled
+    /// queries) or for one specific harness instance
+    /// (`instance_id == Some(_)`).
+    ///
+    /// List resolvers (`aiHarnesses`, `aiHarnessQuotas`,
+    /// `aiHarnessPooledQuota`) first check `instance_id == None` to authorize
+    /// scope-level listing, then check `Some(&instance_id)` for every returned
+    /// instance and drop denied rows before validation or pooling.
     async fn can_access_harness(
         &self,
         principal: &AuthPrincipal,

@@ -3118,7 +3118,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm"
-version = "0.265.0"
+version = "0.273.0"
 dependencies = [
  "agql-auth",
  "async-graphql",
@@ -3214,11 +3214,11 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-backup"
-version = "0.37.0"
+version = "0.38.0"
 dependencies = [
  "async-trait",
  "bytes",
- "futures",
+ "futures-util",
  "graphql-orm",
  "graphql-orm-storage",
  "hkdf",
@@ -3237,7 +3237,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-macros"
-version = "0.265.0"
+version = "0.273.0"
 dependencies = [
  "Inflector",
  "convert_case 0.7.1",
@@ -3300,7 +3300,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-storage"
-version = "0.24.0"
+version = "0.25.0"
 dependencies = [
  "async-trait",
  "aws-credential-types",
@@ -3321,10 +3321,7 @@ dependencies = [
  "sha2 0.10.9",
  "smb",
  "smb-dtyp",
- "smb-fscc",
  "smb-msg",
- "smb-rpc",
- "smb-transport",
  "tempfile",
  "thiserror 2.0.18",
  "time",

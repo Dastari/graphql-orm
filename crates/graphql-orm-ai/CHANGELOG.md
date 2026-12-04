@@ -3,8 +3,8 @@ title: "Changelog"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-11-21
-review_by: 2027-02-01
+last_reviewed: 2026-12-04
+review_by: 2027-06-04
 supersedes: []
 ---
 
@@ -20,6 +20,64 @@ supersedes: []
   [Migration](MIGRATION.md#01870-harness-configuration-characters)
 - **Changed:** Harness update advisories reject U+2028 and U+2029 in
   display-only manual update commands.
+
+## Unreleased - 0.185.0
+
+- **Security / Changed:** `aiHarnesses`, `aiHarnessQuotas`, and
+  `aiHarnessPooledQuota` on `AiHarnessQueryRoot` now enforce two-stage
+  authorization through `AiHarnessControlPlaneAccessPolicy`: after checking
+  scope-level list permission (`instance_id == None`), each resolver calls
+  `can_access_harness` again with `Some(&instance_id)` for every returned
+  instance and drops denied rows before validation or quota pooling, so
+  `aiHarnessPooledQuota` aggregates strictly over permitted instances.
+  Documented exact `None` vs. `Some(&instance_id)` semantics on
+  `AiHarnessControlPlaneAccessPolicy`.
+- **Hardening:** added deterministic `AiHarnessAuthFlowState::validate_status_message_contract`
+  (invoked automatically by `AiHarnessAuthFlowState::validate` and callable
+  directly in driver contract tests) rejecting `http://`/`https://` URLs and
+  echoes of active `interaction` sign-in material (browser/device URLs, device
+  `user_code`, or terminal excerpts) in `status_message`, and documented on
+  `statusMessage` (Rustdoc and GraphQL SDL), `AiHarnessAccountService`, and
+  `docs/harness-control-plane.md` that drivers must never put URLs, device
+  codes, prompts, or terminal output in `statusMessage`.
+- **Documentation:** documented in `docs/harness-control-plane.md`,
+  `docs/security.md`, `docs/operational-telemetry.md`, and the secret-input
+  Rustdoc/GraphQL descriptions (`SetAiProviderCredentialInput`,
+  `SubmitAiHarnessAuthCallbackInput`, `SubmitAiHarnessAuthCredentialsInput`)
+  that upstream `async_graphql::extensions::OpenTelemetry` records raw
+  `graphql.variables` and `graphql.source` in spans at span start so hosts must
+  not enable it on credential-bearing schemas or must scrub those attributes
+  before export. Recorded ADR-0016 Phase 3 security preconditions in
+  `docs/plans/active/ai-harness-control-plane/README.md`.
+  [Migration](MIGRATION.md#01820-to-01850-ai-harness-list-policy-filtering-and-secret-channel-docs)
+
+## Unreleased - 0.184.0
+
+- Verify legacy approval lookup upgrades with the ORM's opaque-index refusal.
+  The plain legacy lookup index still upgrades through live admission. A
+  same-name filtered or covering index is refused during migration planning.
+  [Migration](MIGRATION.md#01840-legacy-approval-lookup-index-planning)
+
+## Unreleased - 0.183.0
+
+- **Added:** `AiProviderDnsResolver` trait and `with_dns_resolver` builder
+  method on `OpenAiCompatibleProvider`, `AnthropicProvider`, `OpenAiProvider`,
+  `OpenAiFileDeletionService`, `OpenAiStoredResponseDeletionService`,
+  `XAiProvider`, `ChatCompletionsProvider`, and `OllamaProvider` so hosts can
+  validate and pin outbound socket addresses per new connection without a
+  second system DNS lookup, with a 60-second `pool_idle_timeout` cap when a
+  resolver is installed and connect-timeout-bounded, non-leaking IP-literal
+  validation before entity-reference freshness finalization (#1072). Default
+  DNS resolution and `localhost` loopback pinning are unchanged unless a
+  resolver is installed.
+- **Hardening:** set a static client-level `connect_timeout` of
+  `min(timeout, AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE)` (60 seconds ceiling)
+  on shared HTTP provider clients to bound DNS resolution, TCP connect, and TLS
+  handshake without disabling connection pooling (Refs #1064).
+- **Verified:** add live-listener regression coverage proving empty or
+  whitespace Anthropic credentials are refused in `prepare_dispatch` and
+  `dispatch` before any socket connection is opened (Refs #1064).
+  [Migration](MIGRATION.md#01820-to-01830-http-provider-dns-pinning-and-connect-timeout)
 
 ## Unreleased - 0.182.0
 

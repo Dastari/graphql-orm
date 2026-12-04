@@ -3,12 +3,62 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: graphql-orm-backup-maintainers
-last_reviewed: 2026-12-03
+last_reviewed: 2026-12-04
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.37.0 to 0.38.0: streaming payload codecs, deduplicated reads, and dependency cleanup
+
+**Action needed** if you implement a custom non-reentrant `RestoreObjectSink`
+(or rely on the buffered default of `RestoreObjectSink::restore_object_stream`
+with a single-object memory budget). **No action** for all other hosts:
+manifest formats, repository layout, authentication seals, object-size bounds,
+pre-write chain validation, and existing public signatures are unchanged.
+
+- **Concurrent `restore_objects` sink calls (Action needed for non-reentrant or
+  single-buffer custom sinks).** `restore_objects` now runs preflight
+  verification and `RestoreObjectSink::restore_object_stream` calls
+  concurrently across up to `DEFAULT_OBJECT_CONCURRENCY` (8) objects at a time
+  (stopping new writes after a failure while awaiting in-flight writes before
+  releasing the lock). A custom sink that relies on the buffered default may
+  hold up to `8 × buffered_byte_limit()` bytes in memory at once (512 MiB at
+  defaults). If your sink is not reentrant or needs a single-object memory
+  ceiling, override `RestoreObjectSink::max_concurrency` to return `1`, call
+  `BlobStoreRestoreObjectSink::with_max_concurrency(1)`, or pass
+  `RestoreObjectsConfig::default().with_object_concurrency(1)` to
+  `restore_objects_with_config`.
+- **Reduced repository and source I/O (No action).** Full/incremental backups
+  batch-deduplicate object `content_key`s and check `blob_exists` before
+  uploading while continuing to check decoded, stage, and stored limits before
+  any database payload write; `restore_snapshot` keeps pre-write validation of
+  every chain database payload (streaming SHA-256 + `buffered_bytes`, without
+  full decode) and deduplicated verification of unique chain object blobs
+  (with `repository-id` checked once per chain), and adds an explicit opt-in
+  (`restore_snapshot_with_config` with `RestoreObjectVerification::SkipObjects`)
+  for hosts that verify or restore objects separately before publishing the
+  staging database; `compact_chain` verifies each unique object and database
+  payload once (continuing to ignore row-less `Create`/`Update` changes for
+  compatibility); `prune` and `delete_snapshot` reuse loaded manifests and
+  snapshot listings and execute blob deletions with bounded concurrency while
+  awaiting every in-flight delete before releasing the lock on error; and
+  `BlobStoreRestoreObjectSink` issues `put_blob_if_not_exists` directly without
+  a preceding `blob_exists` call.
+- **Off-worker streaming JSONL + zstd codecs (No action).** Table and change
+  encoding now runs in a single streaming pass and restore decoding parses
+  JSONL line-by-line from a bounded `zstd` decoder, both offloaded off Tokio
+  async worker threads via `tokio::runtime::Handle::spawn_blocking` (or a
+  dedicated OS thread when driven outside Tokio).
+- **ORM adapter checks (No action).** `OrmBackupAdapter::restore_target_is_empty`
+  short-circuits with `SELECT 1 FROM <table> LIMIT 1`, and
+  `OrmBackupObjectIndex` aligns recorded SHA-256 validation with canonical
+  lowercase hex.
+- **Dependency cleanup (No action).** `graphql-orm-backup` now depends on
+  `futures-util` instead of the `futures` umbrella crate and no longer enables
+  `secrecy` through its `smb` feature (hosts constructing `SmbStorageConfig`
+  depend on `secrecy` directly or via `graphql-orm-storage/smb`).
 
 ## 0.36.0 to 0.37.0 authenticated object read ceilings and index limits
 

@@ -4,11 +4,8 @@ use super::*;
 use crate::db::Database;
 use crate::graphql::errors::{OrmErrorCode, OrmPublicError};
 use crate::graphql::pagination::*;
-use chacha20poly1305::{
-    XChaCha20Poly1305,
-    aead::{Aead, AeadCore, KeyInit, OsRng},
-};
 use std::any::TypeId;
+use std::time::Duration;
 
 fn invalid() -> async_graphql::Error {
     OrmPublicError::new(OrmErrorCode::AuthorizationMisconfigured).into_graphql_error()
@@ -4550,102 +4547,503 @@ pub trait ReadQueryObserver: Send + Sync {
     fn on_read(&self, sql: &str, fetched_rows: usize);
 }
 
-/// Server-owned scan bounds and cursor encryption key. Scan endpoints are
-/// disabled until installed on a Database. Debug output redacts the key.
+/// Default key identifier used by [`AuthorizedScanConfig::new`].
+pub const AUTHORIZED_SCAN_DEFAULT_KEY_ID: &str = "default";
+/// Default scan cursor lifetime (matches [`AUTHORIZED_PAGE_DEFAULT_CURSOR_TTL`]).
+pub const AUTHORIZED_SCAN_DEFAULT_CURSOR_TTL: Duration = AUTHORIZED_PAGE_DEFAULT_CURSOR_TTL;
+/// Default scan cursor size bound, in bytes (matches
+/// [`AUTHORIZED_PAGE_DEFAULT_MAX_CURSOR_BYTES`]).
+pub const AUTHORIZED_SCAN_DEFAULT_MAX_CURSOR_BYTES: usize =
+    AUTHORIZED_PAGE_DEFAULT_MAX_CURSOR_BYTES;
+
+/// Codec version 2 token prefix for caller-bound, expiring scan cursors.
+const SCAN_TOKEN_PREFIX: &str = "goms2";
+/// Domain separator authenticated with every version 2 scan cursor.
+const SCAN_AAD_DOMAIN: &[u8] = b"graphql-orm/authorized-scan/v2";
+
+/// Server-authored host binding component for `goms2` authorized scan cursors.
+///
+/// Wraps an [`AuthorizedPageBinding`] built from trusted server state (never
+/// GraphQL arguments, client-controlled headers, or other browser values). Use
+/// this when a host identifies callers or scopes visibility through custom
+/// request context data or external server state beyond the built-in ORM
+/// identity types (`AuthSubject`, `DbAuthContext`, `SystemAccess`).
+///
+/// Attach it on a GraphQL request with
+/// `Request::data(ScanCursorBinding::new(binding))`, on a query with
+/// [`EntityQuery::with_scan_cursor_binding`], or on a scoped repository handle
+/// with [`Database::with_scan_cursor_binding`]. Hosts that prefer a centralized
+/// extractor can instead configure [`AuthorizedScanConfig::with_binding_fn`].
+///
+/// `Debug` output is redacted.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ScanCursorBinding(AuthorizedPageBinding);
+
+impl ScanCursorBinding {
+    /// Wrap a server-authored [`AuthorizedPageBinding`] for `goms2` scan cursors.
+    pub fn new(binding: AuthorizedPageBinding) -> Self {
+        Self(binding)
+    }
+
+    /// Construct from canonical server-authored bytes (1 to
+    /// [`AUTHORIZED_PAGE_MAX_BINDING_BYTES`] bytes).
+    pub fn from_bytes(bytes: impl AsRef<[u8]>) -> Result<Self, AuthorizedPageBindingError> {
+        AuthorizedPageBinding::from_bytes(bytes).map(Self)
+    }
+
+    /// Borrow the underlying [`AuthorizedPageBinding`].
+    pub fn binding(&self) -> &AuthorizedPageBinding {
+        &self.0
+    }
+
+    /// Unwrap the underlying [`AuthorizedPageBinding`].
+    pub fn into_inner(self) -> AuthorizedPageBinding {
+        self.0
+    }
+}
+
+impl From<AuthorizedPageBinding> for ScanCursorBinding {
+    fn from(binding: AuthorizedPageBinding) -> Self {
+        Self::new(binding)
+    }
+}
+
+impl std::fmt::Debug for ScanCursorBinding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ScanCursorBinding([redacted])")
+    }
+}
+
+type ScanCursorBindingHook = dyn Fn(
+        Option<&async_graphql::Context<'_>>,
+        Option<&DbAuthContext>,
+    ) -> async_graphql::Result<Option<AuthorizedPageBinding>>
+    + Send
+    + Sync;
+
+/// Server-owned scan bounds, cursor sealing keys, and cursor lifetime.
+///
+/// Scan endpoints are disabled until installed on a [`Database`]. Continuations
+/// use the `goms2` AEAD codec, authenticating the active key identifier, query
+/// surface (`graphql` vs `repository`), entity name, keyset order, filter
+/// identities, optional [`PolicyClock`], ORM identity and grant fields
+/// (`AuthSubject`, `DbAuthContext`, and `SystemAccess` from request context or
+/// [`Database::system_access`]), and any host-contributed [`ScanCursorBinding`]
+/// or [`Self::with_binding_fn`] bytes into the associated data, while enforcing
+/// [`Self::cursor_ttl`].
+///
+/// On the GraphQL surface (`ctx = Some(...)`), a scan fails closed with
+/// `AUTHORIZATION_MISCONFIGURED` if neither an ORM identity nor a host binding
+/// is present (matching [`AuthorizedPageConfig`], which requires a non-empty
+/// binding). Cursors are positions, never credentials: every page still
+/// re-evaluates entity, row, and field authorization. `Debug` output shows no
+/// key material.
 #[derive(Clone)]
 pub struct AuthorizedScanConfig {
     pub batch_size: u32,
     pub max_scanned_rows: u32,
-    key: [u8; 32],
+    keys: AuthorizedPageKeys,
+    cursor_ttl: Duration,
+    max_cursor_bytes: usize,
+    binding_fn: Option<std::sync::Arc<ScanCursorBindingHook>>,
 }
 impl std::fmt::Debug for AuthorizedScanConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AuthorizedScanConfig")
             .field("batch_size", &self.batch_size)
             .field("max_scanned_rows", &self.max_scanned_rows)
+            .field("keys", &self.keys)
+            .field("cursor_ttl", &self.cursor_ttl)
+            .field("max_cursor_bytes", &self.max_cursor_bytes)
+            .field("has_binding_fn", &self.binding_fn.is_some())
             .finish_non_exhaustive()
     }
 }
 impl AuthorizedScanConfig {
     /// Use a secret randomly generated 32-byte key, shared by server instances
-    /// that need to accept one another's cursors. Rotating it invalidates cursors.
+    /// that need to accept one another's cursors.
+    ///
+    /// Seals cursors under [`AUTHORIZED_SCAN_DEFAULT_KEY_ID`] with
+    /// [`AUTHORIZED_SCAN_DEFAULT_CURSOR_TTL`] and
+    /// [`AUTHORIZED_SCAN_DEFAULT_MAX_CURSOR_BYTES`]. For zero-downtime key
+    /// rotation, construct with [`Self::with_keys`].
     pub fn new(key: [u8; 32], batch_size: u32, max_scanned_rows: u32) -> Self {
         Self {
-            key,
             batch_size,
             max_scanned_rows,
+            keys: AuthorizedPageKeys::new(AUTHORIZED_SCAN_DEFAULT_KEY_ID, key)
+                .expect("default scan key identifier is valid"),
+            cursor_ttl: AUTHORIZED_SCAN_DEFAULT_CURSOR_TTL,
+            max_cursor_bytes: AUTHORIZED_SCAN_DEFAULT_MAX_CURSOR_BYTES,
+            binding_fn: None,
         }
     }
+
+    /// Configure scan bounds with a rotatable [`AuthorizedPageKeys`] key ring.
+    ///
+    /// The active key seals new `goms2` cursors while accepted older keys
+    /// continue to open in-flight cursors until removed. Both `batch_size` and
+    /// `max_scanned_rows` must be non-zero, and `batch_size` cannot exceed
+    /// `max_scanned_rows`.
+    pub fn with_keys(
+        keys: AuthorizedPageKeys,
+        batch_size: u32,
+        max_scanned_rows: u32,
+    ) -> Result<Self, AuthorizedPageConfigError> {
+        if batch_size == 0 || batch_size > max_scanned_rows {
+            return Err(AuthorizedPageConfigError::InvalidBound);
+        }
+        Ok(Self {
+            batch_size,
+            max_scanned_rows,
+            keys,
+            cursor_ttl: AUTHORIZED_SCAN_DEFAULT_CURSOR_TTL,
+            max_cursor_bytes: AUTHORIZED_SCAN_DEFAULT_MAX_CURSOR_BYTES,
+            binding_fn: None,
+        })
+    }
+
+    /// Attach a server-side hook that contributes an extra
+    /// [`AuthorizedPageBinding`] component to every `goms2` scan cursor on both
+    /// the GraphQL (`ctx = Some(...)`) and repository (`ctx = None`) surfaces.
+    ///
+    /// Use this when the host identifies callers or scopes visibility through
+    /// custom GraphQL context data (for example a host-defined `CurrentUser` or
+    /// `TenantId` type) or external server state (such as a workspace, snapshot
+    /// generation, or policy revision) beyond the built-in ORM identity types.
+    /// Return `Ok(Some(binding))` to authenticate those server-authored bytes
+    /// into the cursor, `Ok(None)` when no extra component applies, or an error
+    /// to refuse the scan before reading rows.
+    pub fn with_binding_fn<F>(mut self, f: F) -> Self
+    where
+        F: Fn(
+                Option<&async_graphql::Context<'_>>,
+                Option<&DbAuthContext>,
+            ) -> async_graphql::Result<Option<AuthorizedPageBinding>>
+            + Send
+            + Sync
+            + 'static,
+    {
+        self.binding_fn = Some(std::sync::Arc::new(f));
+        self
+    }
+
+    /// How long a scan continuation stays usable after the page that issued it.
+    ///
+    /// Must be at least one millisecond and at most
+    /// [`AUTHORIZED_PAGE_CURSOR_TTL_CEILING`].
+    pub fn with_cursor_ttl(mut self, ttl: Duration) -> Result<Self, AuthorizedPageConfigError> {
+        if ttl.as_millis() == 0 || ttl > AUTHORIZED_PAGE_CURSOR_TTL_CEILING {
+            return Err(AuthorizedPageConfigError::InvalidBound);
+        }
+        self.cursor_ttl = ttl;
+        Ok(self)
+    }
+
+    /// Longest scan cursor accepted or issued, in bytes: 256 to
+    /// [`AUTHORIZED_PAGE_CURSOR_BYTES_CEILING`].
+    pub fn with_max_cursor_bytes(
+        mut self,
+        bytes: usize,
+    ) -> Result<Self, AuthorizedPageConfigError> {
+        if !(256..=AUTHORIZED_PAGE_CURSOR_BYTES_CEILING).contains(&bytes) {
+            return Err(AuthorizedPageConfigError::InvalidBound);
+        }
+        self.max_cursor_bytes = bytes;
+        Ok(self)
+    }
+
+    /// Lifetime of each scan continuation.
+    pub fn cursor_ttl(&self) -> Duration {
+        self.cursor_ttl
+    }
+
+    /// Longest scan cursor accepted or issued, in bytes.
+    pub fn max_cursor_bytes(&self) -> usize {
+        self.max_cursor_bytes
+    }
+
+    fn scan_fingerprint<T: AuthorizedKeysetEntity>(
+        filter_identities: &[String],
+        clock: Option<PolicyClock>,
+    ) -> String {
+        bind_keyset_fingerprint_with_clock(
+            None,
+            &format!("scan:{}:{}", T::entity_name(), T::KEYSET_FINGERPRINT),
+            filter_identities,
+            clock,
+        )
+    }
+
     fn encode<T: AuthorizedKeysetEntity>(
         &self,
+        binding: &AuthorizedPageBinding,
         values: Vec<KeysetValue>,
         filter_identities: &[String],
         clock: Option<PolicyClock>,
     ) -> async_graphql::Result<String> {
-        let cipher = XChaCha20Poly1305::new((&self.key).into());
-        let nonce = XChaCha20Poly1305::generate_nonce(&mut OsRng);
-        let plaintext = encode_keyset_cursor(
-            &bind_keyset_fingerprint_with_clock(
-                None,
-                &format!("scan:{}:{}", T::entity_name(), T::KEYSET_FINGERPRINT),
-                filter_identities,
-                clock,
-            ),
+        self.encode_at(
+            binding,
+            T::entity_name(),
+            &Self::scan_fingerprint::<T>(filter_identities, clock),
             values,
-        );
-        let ciphertext = cipher
-            .encrypt(&nonce, plaintext.as_bytes())
-            .map_err(|_| invalid())?;
-        let bytes: Vec<u8> = nonce.iter().chain(ciphertext.iter()).copied().collect();
-        Ok(format!(
-            "goms1.{}",
-            bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
-        ))
+            super::authorized_page::now_ms(),
+        )
     }
+
     fn decode<T: AuthorizedKeysetEntity>(
         &self,
+        binding: &AuthorizedPageBinding,
         cursor: &str,
         filter_identities: &[String],
         clock: Option<PolicyClock>,
     ) -> async_graphql::Result<Vec<KeysetValue>> {
-        let error = || OrmPublicError::new(OrmErrorCode::CursorInvalid).into_graphql_error();
-        let text = cursor.strip_prefix("goms1.").ok_or_else(error)?;
-        if text.len() > 32768
-            || !text.len().is_multiple_of(2)
-            || !text.bytes().all(|b| b.is_ascii_hexdigit())
-        {
-            return Err(error());
-        }
-        let bytes = (0..text.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).map_err(|_| error()))
-            .collect::<Result<Vec<_>, _>>()?;
-        if bytes.len() < 40 {
-            return Err(error());
-        }
-        let cipher = XChaCha20Poly1305::new((&self.key).into());
-        let plaintext = cipher
-            .decrypt(bytes[..24].into(), &bytes[24..])
-            .map_err(|_| error())?;
-        let plaintext = std::str::from_utf8(&plaintext).map_err(|_| error())?;
-        decode_keyset_cursor(
-            plaintext,
-            &bind_keyset_fingerprint_with_clock(
-                None,
-                &format!("scan:{}:{}", T::entity_name(), T::KEYSET_FINGERPRINT),
-                filter_identities,
-                clock,
-            ),
+        self.decode_at(
+            binding,
+            T::entity_name(),
+            &Self::scan_fingerprint::<T>(filter_identities, clock),
             T::KEYSET_ORDER.len(),
+            cursor,
+            super::authorized_page::now_ms(),
         )
-        .map_err(|e| e.into_graphql_error())
     }
+
+    fn encode_at(
+        &self,
+        binding: &AuthorizedPageBinding,
+        entity: &str,
+        fingerprint: &str,
+        values: Vec<KeysetValue>,
+        now_ms: u64,
+    ) -> async_graphql::Result<String> {
+        super::authorized_page::seal_token_at(
+            &self.keys,
+            SCAN_TOKEN_PREFIX,
+            SCAN_AAD_DOMAIN,
+            self.max_cursor_bytes,
+            self.cursor_ttl,
+            binding,
+            entity,
+            fingerprint,
+            values,
+            now_ms,
+        )
+    }
+
+    fn decode_at(
+        &self,
+        binding: &AuthorizedPageBinding,
+        entity: &str,
+        fingerprint: &str,
+        expected_values: usize,
+        cursor: &str,
+        now_ms: u64,
+    ) -> async_graphql::Result<Vec<KeysetValue>> {
+        super::authorized_page::open_token_at(
+            &self.keys,
+            SCAN_TOKEN_PREFIX,
+            SCAN_AAD_DOMAIN,
+            self.max_cursor_bytes,
+            binding,
+            entity,
+            fingerprint,
+            expected_values,
+            cursor,
+            now_ms,
+        )
+        // Every refusal (binding mismatch, expiry, removed/unknown key,
+        // tampering, legacy goms1 cursor, or garbage) maps to the exact same
+        // public error so no oracle distinguishes them.
+        .map_err(|_| OrmPublicError::new(OrmErrorCode::CursorInvalid).into_graphql_error())
+    }
+}
+
+fn hash_opt_str(hasher: &mut sha2::Sha256, value: Option<&str>) {
+    use sha2::Digest;
+    match value {
+        Some(value) => {
+            hasher.update([1u8]);
+            hasher.update((value.len() as u64).to_be_bytes());
+            hasher.update(value.as_bytes());
+        }
+        None => {
+            hasher.update([0u8]);
+        }
+    }
+}
+
+fn hash_sorted_str_set(hasher: &mut sha2::Sha256, values: &[String]) {
+    use sha2::Digest;
+    let mut normalized: Vec<&str> = values.iter().map(String::as_str).collect();
+    normalized.sort_unstable();
+    normalized.dedup();
+    hasher.update((normalized.len() as u64).to_be_bytes());
+    for item in normalized {
+        hasher.update((item.len() as u64).to_be_bytes());
+        hasher.update(item.as_bytes());
+    }
+}
+
+fn hash_scan_subject(subject: &crate::graphql::auth::AuthSubject) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let domain = b"scan-subject-v2";
+    let mut hasher = Sha256::new();
+    hasher.update((domain.len() as u64).to_be_bytes());
+    hasher.update(domain);
+    hash_opt_str(&mut hasher, Some(subject.id.as_str()));
+    hash_opt_str(&mut hasher, subject.user_id.as_deref());
+    hash_opt_str(&mut hasher, subject.tenant_id.as_deref());
+    hash_opt_str(&mut hasher, subject.organization_id.as_deref());
+    hash_opt_str(&mut hasher, subject.actor_id.as_deref());
+    hash_sorted_str_set(&mut hasher, &subject.roles);
+    hash_sorted_str_set(&mut hasher, &subject.scopes);
+    hasher.finalize().into()
+}
+
+fn hash_scan_db_auth(db_auth: &DbAuthContext) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let domain = b"scan-db-auth-v2";
+    let mut hasher = Sha256::new();
+    hasher.update((domain.len() as u64).to_be_bytes());
+    hasher.update(domain);
+    hash_opt_str(&mut hasher, db_auth.subject.as_deref());
+    hash_opt_str(&mut hasher, db_auth.user_id.as_deref());
+    hash_opt_str(&mut hasher, db_auth.tenant_id.as_deref());
+    hash_opt_str(&mut hasher, db_auth.organization_id.as_deref());
+    hash_opt_str(&mut hasher, db_auth.actor_id.as_deref());
+    hash_opt_str(&mut hasher, db_auth.policy_version.as_deref());
+    hash_sorted_str_set(&mut hasher, &db_auth.roles);
+    hash_sorted_str_set(&mut hasher, &db_auth.scopes);
+    hasher.finalize().into()
+}
+
+fn hash_scan_system_access(system: &crate::graphql::auth::SystemAccess) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let domain = b"scan-system-v2";
+    let mut hasher = Sha256::new();
+    hasher.update((domain.len() as u64).to_be_bytes());
+    hasher.update(domain);
+    hash_opt_str(&mut hasher, Some(system.name.as_str()));
+    hash_sorted_str_set(&mut hasher, &system.capabilities);
+    hasher.finalize().into()
+}
+
+fn hash_scan_host_binding(binding: &AuthorizedPageBinding) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let domain = b"scan-host-binding-v1";
+    let bytes = binding.as_bytes();
+    let mut hasher = Sha256::new();
+    hasher.update((domain.len() as u64).to_be_bytes());
+    hasher.update(domain);
+    hasher.update((bytes.len() as u64).to_be_bytes());
+    hasher.update(bytes);
+    hasher.finalize().into()
+}
+
+/// Build the caller binding authenticated into every `goms2` scan cursor.
+///
+/// Binds surface (`graphql` vs `repository`), ORM identity and grant fields
+/// (`AuthSubject`, `DbAuthContext`, and `SystemAccess` from request context and
+/// [`Database::system_access`]), and any host-contributed [`ScanCursorBinding`]
+/// or [`AuthorizedScanConfig::with_binding_fn`] component. Keeps `token_id`,
+/// `session_id`, and `correlation_id` out so cursors survive token refresh.
+///
+/// On the GraphQL surface (`ctx = Some(...)`), fails closed with
+/// `AUTHORIZATION_MISCONFIGURED` if no ORM identity and no host binding is
+/// present at all.
+fn scan_caller_binding<B: OrmBackend>(
+    db: &Database<B>,
+    config: &AuthorizedScanConfig,
+    ctx: Option<&async_graphql::Context<'_>>,
+    auth: Option<&DbAuthContext>,
+    query_binding: Option<&ScanCursorBinding>,
+) -> async_graphql::Result<AuthorizedPageBinding> {
+    let surface = if ctx.is_some() {
+        "graphql"
+    } else {
+        "repository"
+    };
+    let subject = ctx.and_then(|ctx| ctx.data_opt::<crate::graphql::auth::AuthSubject>());
+    let ctx_auth = ctx.and_then(|ctx| ctx.data_opt::<DbAuthContext>());
+    let ctx_system = ctx.and_then(|ctx| ctx.data_opt::<crate::graphql::auth::SystemAccess>());
+    let db_system = db.system_access();
+    let host_ctx = ctx
+        .and_then(|ctx| ctx.data_opt::<ScanCursorBinding>())
+        .map(ScanCursorBinding::binding);
+    let host_db = db.scan_cursor_binding().map(ScanCursorBinding::binding);
+    let host_query = query_binding.map(ScanCursorBinding::binding);
+    let host_fn = match &config.binding_fn {
+        Some(hook) => {
+            hook(ctx, auth).map_err(crate::graphql::errors::graphql_error_from_callback)?
+        }
+        None => None,
+    };
+
+    let has_identity_or_host_binding = subject.is_some()
+        || ctx_auth.is_some()
+        || auth.is_some()
+        || ctx_system.is_some()
+        || db_system.is_some()
+        || host_ctx.is_some()
+        || host_db.is_some()
+        || host_query.is_some()
+        || host_fn.is_some();
+    if ctx.is_some() && !has_identity_or_host_binding {
+        return Err(
+            OrmPublicError::new(OrmErrorCode::AuthorizationMisconfigured)
+                .with_internal(
+                    "GraphQL authorized scan requires an ORM identity (AuthSubject, DbAuthContext, or SystemAccess) or a host ScanCursorBinding / AuthorizedScanConfig::with_binding_fn",
+                )
+                .into_graphql_error(),
+        );
+    }
+
+    let mut builder = AuthorizedPageBinding::builder().component("surface", surface);
+    builder = match subject {
+        Some(subject) => builder.component("subject", hash_scan_subject(subject)),
+        None => builder.component("subject", b"none"),
+    };
+    builder = match ctx_auth {
+        Some(db_auth) => builder.component("ctx_auth", hash_scan_db_auth(db_auth)),
+        None => builder.component("ctx_auth", b"none"),
+    };
+    builder = match auth {
+        Some(db_auth) => builder.component("auth", hash_scan_db_auth(db_auth)),
+        None => builder.component("auth", b"none"),
+    };
+    builder = match ctx_system {
+        Some(system) => builder.component("system", hash_scan_system_access(system)),
+        None => builder.component("system", b"none"),
+    };
+    builder = match db_system {
+        Some(system) => builder.component("db_system", hash_scan_system_access(system)),
+        None => builder.component("db_system", b"none"),
+    };
+    builder = match host_ctx {
+        Some(binding) => builder.component("host_ctx", hash_scan_host_binding(binding)),
+        None => builder.component("host_ctx", b"none"),
+    };
+    builder = match host_db {
+        Some(binding) => builder.component("host_db", hash_scan_host_binding(binding)),
+        None => builder.component("host_db", b"none"),
+    };
+    builder = match host_query {
+        Some(binding) => builder.component("host_query", hash_scan_host_binding(binding)),
+        None => builder.component("host_query", b"none"),
+    };
+    builder = match host_fn.as_ref() {
+        Some(binding) => builder.component("host_fn", hash_scan_host_binding(binding)),
+        None => builder.component("host_fn", b"none"),
+    };
+    Ok(builder
+        .build()
+        .expect("scan caller binding fits within AuthorizedPageBinding bounds"))
 }
 
 /// The continuation codec and bounds of one bounded scan.
 enum ScanCursors<'a> {
-    /// `fetch_authorized_scan`: the `goms1` codec of [`AuthorizedScanConfig`].
-    Scan(&'a AuthorizedScanConfig),
+    /// `fetch_authorized_scan`: the `goms2` codec of [`AuthorizedScanConfig`].
+    Scan(&'a AuthorizedScanConfig, AuthorizedPageBinding),
     /// `fetch_authorized_page`: the context-bound `gomp1` codec.
     Page(&'a AuthorizedPageConfig, &'a AuthorizedPageBinding),
     /// `fetch_authorized_page` with a cursor-bound server clock (`gomp2` codec).
@@ -4659,7 +5057,7 @@ impl ScanCursors<'_> {
     /// `(batch_size, max_scanned_rows)`, both non-zero.
     fn bounds(&self) -> (u32, u32) {
         match self {
-            Self::Scan(config) => (config.batch_size, config.max_scanned_rows),
+            Self::Scan(config, _) => (config.batch_size, config.max_scanned_rows),
             Self::Page(config, _) | Self::PageWithClock(config, _, _) => {
                 (config.batch_size(), config.max_scanned_rows())
             }
@@ -4679,8 +5077,8 @@ impl ScanCursors<'_> {
         scan_clock: Option<PolicyClock>,
     ) -> async_graphql::Result<(Vec<KeysetValue>, Option<PolicyClock>)> {
         match self {
-            Self::Scan(config) => Ok((
-                config.decode::<T>(cursor, filter_identities, scan_clock)?,
+            Self::Scan(config, binding) => Ok((
+                config.decode::<T>(binding, cursor, filter_identities, scan_clock)?,
                 scan_clock,
             )),
             Self::Page(config, binding) => Ok((
@@ -4713,7 +5111,9 @@ impl ScanCursors<'_> {
         effective_clock: Option<PolicyClock>,
     ) -> async_graphql::Result<String> {
         match self {
-            Self::Scan(config) => config.encode::<T>(values, filter_identities, effective_clock),
+            Self::Scan(config, binding) => {
+                config.encode::<T>(binding, values, filter_identities, effective_clock)
+            }
             Self::Page(config, binding) => config.seal(
                 binding,
                 T::entity_name(),
@@ -5397,13 +5797,15 @@ where
             .limit
             .unwrap_or(PaginationConfig::DEFAULT_LIMIT)
             .max(1) as usize;
+        let binding =
+            scan_caller_binding(db, config, ctx, auth, self.scan_cursor_binding.as_ref())?;
         let (page, _) = self
             .scan_authorized_candidates(
                 db,
                 ctx,
                 auth,
                 &visibility,
-                ScanCursors::Scan(config),
+                ScanCursors::Scan(config, binding),
                 page.after.as_deref(),
                 limit,
                 page.include_total_count,
@@ -5535,7 +5937,7 @@ where
                 }
                 Some(clock_mode.now())
             }
-            ScanCursors::Scan(_) => {
+            ScanCursors::Scan(_, _) => {
                 if base.has_clock_conflict() {
                     return Err(invalid());
                 }
@@ -6895,5 +7297,351 @@ mod predicate_tests {
         for clause in ["\"rank\" = ?", "\"col1\" = 10", "\"x1\" = 0", "\"a\" <> ?"] {
             assert!(sqlite_fragment(clause, vec![]).not().is_ok(), "{clause}");
         }
+    }
+}
+
+#[cfg(test)]
+mod scan_cursor_tests {
+    use super::*;
+
+    const ENTITY: &str = "Record";
+    const FINGERPRINT: &str = "scan:Record:rank asc, id asc";
+
+    fn caller_binding(subject: &str, tenant: &str) -> AuthorizedPageBinding {
+        let auth_subject = crate::graphql::auth::AuthSubject::builder(subject)
+            .tenant_id(tenant)
+            .build();
+        AuthorizedPageBinding::builder()
+            .component("surface", "graphql")
+            .component("subject", hash_scan_subject(&auth_subject))
+            .component("ctx_auth", b"none")
+            .component("auth", b"none")
+            .component("system", b"none")
+            .component("db_system", b"none")
+            .component("host_ctx", b"none")
+            .component("host_db", b"none")
+            .component("host_query", b"none")
+            .component("host_fn", b"none")
+            .build()
+            .unwrap()
+    }
+
+    fn position() -> Vec<KeysetValue> {
+        vec![KeysetValue::Int(42), KeysetValue::String("row-42".into())]
+    }
+
+    fn assert_uniform_cursor_invalid(result: async_graphql::Result<Vec<KeysetValue>>, label: &str) {
+        let error = result.unwrap_err();
+        assert_eq!(error.message, "invalid cursor", "{label}: message");
+        let extensions = error
+            .extensions
+            .as_ref()
+            .expect("invalid cursor must include extensions");
+        assert_eq!(
+            serde_json::to_value(extensions).unwrap(),
+            serde_json::json!({ "code": "CURSOR_INVALID" }),
+            "{label}: extensions must match exact invalid-cursor shape without reason oracle"
+        );
+    }
+
+    #[test]
+    fn scan_cursor_binds_caller_entity_and_filter_with_error_parity() {
+        let config = AuthorizedScanConfig::new([7; 32], 4, 16);
+        assert_eq!(config.cursor_ttl(), AUTHORIZED_SCAN_DEFAULT_CURSOR_TTL);
+        assert_eq!(
+            config.max_cursor_bytes(),
+            AUTHORIZED_SCAN_DEFAULT_MAX_CURSOR_BYTES
+        );
+        let debug = format!("{config:?}");
+        assert!(!debug.contains("7, 7"));
+
+        let binding_a_t1 = caller_binding("principal-a", "tenant-1");
+        let binding_b_t1 = caller_binding("principal-b", "tenant-1");
+        let binding_a_t2 = caller_binding("principal-a", "tenant-2");
+
+        let token = config
+            .encode_at(&binding_a_t1, ENTITY, FINGERPRINT, position(), 1_000)
+            .unwrap();
+        assert!(token.starts_with("goms2.default."));
+
+        assert_eq!(
+            config
+                .decode_at(&binding_a_t1, ENTITY, FINGERPRINT, 2, &token, 2_000)
+                .unwrap(),
+            position()
+        );
+        assert_uniform_cursor_invalid(
+            config.decode_at(&binding_b_t1, ENTITY, FINGERPRINT, 2, &token, 2_000),
+            "wrong principal",
+        );
+        assert_uniform_cursor_invalid(
+            config.decode_at(&binding_a_t2, ENTITY, FINGERPRINT, 2, &token, 2_000),
+            "wrong tenant",
+        );
+        assert_uniform_cursor_invalid(
+            config.decode_at(&binding_a_t1, "OtherEntity", FINGERPRINT, 2, &token, 2_000),
+            "wrong entity",
+        );
+        assert_uniform_cursor_invalid(
+            config.decode_at(
+                &binding_a_t1,
+                ENTITY,
+                "scan:Record:rank asc, id asc:filter-v1:deadbeef",
+                2,
+                &token,
+                2_000,
+            ),
+            "wrong filter",
+        );
+        assert_uniform_cursor_invalid(
+            config.decode_at(
+                &binding_a_t1,
+                ENTITY,
+                FINGERPRINT,
+                2,
+                "goms1.00112233",
+                2_000,
+            ),
+            "legacy goms1 cursor",
+        );
+        assert_uniform_cursor_invalid(
+            config.decode_at(
+                &binding_a_t1,
+                ENTITY,
+                FINGERPRINT,
+                2,
+                &token.replacen("goms2.", "gomp1.", 1),
+                2_000,
+            ),
+            "page cursor prefix",
+        );
+    }
+
+    #[test]
+    fn scan_cursor_enforces_exact_ttl_and_key_rotation_with_no_oracle() {
+        let k1 =
+            AuthorizedScanConfig::with_keys(AuthorizedPageKeys::new("k1", [1; 32]).unwrap(), 4, 16)
+                .unwrap()
+                .with_cursor_ttl(Duration::from_millis(500))
+                .unwrap();
+        let binding = caller_binding("principal-a", "tenant-1");
+        let token = k1
+            .encode_at(&binding, ENTITY, FINGERPRINT, position(), 1_000)
+            .unwrap();
+        assert!(token.starts_with("goms2.k1."));
+
+        // Exact TTL boundary: valid at expires_at - 1, refused at expires_at and beyond.
+        assert_eq!(
+            k1.decode_at(&binding, ENTITY, FINGERPRINT, 2, &token, 1_499)
+                .unwrap(),
+            position()
+        );
+        for now in [1_500, 9_999, u64::MAX] {
+            assert_uniform_cursor_invalid(
+                k1.decode_at(&binding, ENTITY, FINGERPRINT, 2, &token, now),
+                "expired",
+            );
+        }
+
+        // Rotation: k2 active, k1 accepted. Old k1 cursor decrypts; new cursors use k2.
+        let rotating = AuthorizedScanConfig::with_keys(
+            AuthorizedPageKeys::new("k2", [2; 32])
+                .unwrap()
+                .accepting("k1", [1; 32])
+                .unwrap(),
+            4,
+            16,
+        )
+        .unwrap();
+        assert_eq!(
+            rotating
+                .decode_at(&binding, ENTITY, FINGERPRINT, 2, &token, 1_200)
+                .unwrap(),
+            position()
+        );
+        let fresh = rotating
+            .encode_at(&binding, ENTITY, FINGERPRINT, position(), 1_200)
+            .unwrap();
+        assert!(fresh.starts_with("goms2.k2."));
+        // Relabelling key_id fails AAD verification.
+        let relabelled = token.replacen("goms2.k1.", "goms2.k2.", 1);
+        assert_uniform_cursor_invalid(
+            rotating.decode_at(&binding, ENTITY, FINGERPRINT, 2, &relabelled, 1_200),
+            "relabelled key id",
+        );
+
+        // After k1 is removed, k1 cursors fail identically to tampered/garbage/expired.
+        let k2_only =
+            AuthorizedScanConfig::with_keys(AuthorizedPageKeys::new("k2", [2; 32]).unwrap(), 4, 16)
+                .unwrap();
+        assert_uniform_cursor_invalid(
+            k2_only.decode_at(&binding, ENTITY, FINGERPRINT, 2, &token, 1_200),
+            "removed key",
+        );
+        assert_eq!(
+            k2_only
+                .decode_at(&binding, ENTITY, FINGERPRINT, 2, &fresh, 1_200)
+                .unwrap(),
+            position()
+        );
+
+        // Rotating from the legacy single-key constructor (`AUTHORIZED_SCAN_DEFAULT_KEY_ID`)
+        // accepts existing default-key cursors while sealing new ones under the new active key.
+        let default_cfg = AuthorizedScanConfig::new([5; 32], 4, 16);
+        let default_token = default_cfg
+            .encode_at(&binding, ENTITY, FINGERPRINT, position(), 1_000)
+            .unwrap();
+        let rotated_from_default = AuthorizedScanConfig::with_keys(
+            AuthorizedPageKeys::new("k2", [6; 32])
+                .unwrap()
+                .accepting(AUTHORIZED_SCAN_DEFAULT_KEY_ID, [5; 32])
+                .unwrap(),
+            4,
+            16,
+        )
+        .unwrap();
+        assert_eq!(
+            rotated_from_default
+                .decode_at(&binding, ENTITY, FINGERPRINT, 2, &default_token, 1_200)
+                .unwrap(),
+            position()
+        );
+
+        // Tampering any character in the sealed body is refused identically.
+        let body_start = token.rfind('.').unwrap() + 1;
+        for index in body_start..token.len() {
+            let mut bytes = token.clone().into_bytes();
+            bytes[index] = if bytes[index] == b'A' { b'B' } else { b'A' };
+            assert_uniform_cursor_invalid(
+                k1.decode_at(
+                    &binding,
+                    ENTITY,
+                    FINGERPRINT,
+                    2,
+                    std::str::from_utf8(&bytes).unwrap(),
+                    1_200,
+                ),
+                "tampered byte",
+            );
+        }
+
+        // Validation bounds match AuthorizedPageConfig.
+        assert_eq!(
+            AuthorizedScanConfig::with_keys(AuthorizedPageKeys::new("k1", [1; 32]).unwrap(), 0, 4)
+                .unwrap_err(),
+            AuthorizedPageConfigError::InvalidBound
+        );
+        assert_eq!(
+            AuthorizedScanConfig::with_keys(AuthorizedPageKeys::new("k1", [1; 32]).unwrap(), 5, 4)
+                .unwrap_err(),
+            AuthorizedPageConfigError::InvalidBound
+        );
+        for bad_ttl in [
+            Duration::ZERO,
+            Duration::from_nanos(1),
+            Duration::from_micros(999),
+            AUTHORIZED_PAGE_CURSOR_TTL_CEILING + Duration::from_secs(1),
+        ] {
+            assert_eq!(
+                k1.clone().with_cursor_ttl(bad_ttl).unwrap_err(),
+                AuthorizedPageConfigError::InvalidBound
+            );
+        }
+        assert_eq!(
+            k1.clone().with_max_cursor_bytes(255).unwrap_err(),
+            AuthorizedPageConfigError::InvalidBound
+        );
+        assert_eq!(
+            k1.clone()
+                .with_max_cursor_bytes(AUTHORIZED_PAGE_CURSOR_BYTES_CEILING + 1)
+                .unwrap_err(),
+            AuthorizedPageConfigError::InvalidBound
+        );
+    }
+
+    #[test]
+    fn scan_identity_hash_separates_fields_presence_grants_and_host_bindings() {
+        use crate::graphql::auth::{AuthSubject, SystemAccess};
+
+        // Field boundary separation and None vs Some("").
+        let a = AuthSubject::builder("ab").user_id("c").build();
+        let b = AuthSubject::builder("a").user_id("bc").build();
+        let c = AuthSubject::builder("ab").tenant_id("c").build();
+        let empty_tenant = AuthSubject::builder("ab").tenant_id("").build();
+        let no_tenant = AuthSubject::builder("ab").build();
+        assert_ne!(hash_scan_subject(&a), hash_scan_subject(&b));
+        assert_ne!(hash_scan_subject(&a), hash_scan_subject(&c));
+        assert_ne!(
+            hash_scan_subject(&empty_tenant),
+            hash_scan_subject(&no_tenant)
+        );
+
+        // Roles and scopes are order-independent, deduplicated, and distinct from each other.
+        let mut s1 = AuthSubject::new("alice");
+        s1.roles = vec!["b".into(), "a".into(), "b".into()];
+        s1.scopes = vec!["x".into(), "y".into()];
+        let mut s2 = AuthSubject::new("alice");
+        s2.roles = vec!["a".into(), "b".into()];
+        s2.scopes = vec!["y".into(), "x".into(), "x".into()];
+        s2.token_id = Some("refreshed-token".into());
+        s2.session_id = Some("refreshed-session".into());
+        s2.correlation_id = Some("new-correlation".into());
+        assert_eq!(hash_scan_subject(&s1), hash_scan_subject(&s2));
+
+        let mut swapped = AuthSubject::new("alice");
+        swapped.roles = vec!["x".into(), "y".into()];
+        swapped.scopes = vec!["a".into(), "b".into()];
+        assert_ne!(hash_scan_subject(&s1), hash_scan_subject(&swapped));
+
+        // DbAuthContext policy_version and grants participate while token/session/correlation do not.
+        let mut d1 = DbAuthContext::from_parts(
+            "alice",
+            vec!["r2".into(), "r1".into()],
+            vec!["s1".into()],
+            Some("t1".into()),
+        );
+        d1.policy_version = Some("v1".into());
+        let mut d2 = DbAuthContext::from_parts(
+            "alice",
+            vec!["r1".into(), "r2".into(), "r1".into()],
+            vec!["s1".into()],
+            Some("t1".into()),
+        );
+        d2.policy_version = Some("v1".into());
+        d2.token_id = Some("tok-2".into());
+        d2.session_id = Some("sess-2".into());
+        d2.correlation_id = Some("corr-2".into());
+        assert_eq!(hash_scan_db_auth(&d1), hash_scan_db_auth(&d2));
+
+        let mut d3 = d2.clone();
+        d3.policy_version = Some("v2".into());
+        assert_ne!(hash_scan_db_auth(&d1), hash_scan_db_auth(&d3));
+
+        // SystemAccess name and capabilities are order-independent and distinct.
+        let sys1 = SystemAccess {
+            name: "worker".into(),
+            capabilities: vec!["b".into(), "a".into(), "b".into()],
+        };
+        let sys2 = SystemAccess::new("worker").with_capabilities(vec!["a".into(), "b".into()]);
+        let sys3 = SystemAccess::new("worker").with_capabilities(vec!["a".into()]);
+        assert_eq!(
+            hash_scan_system_access(&sys1),
+            hash_scan_system_access(&sys2)
+        );
+        assert_ne!(
+            hash_scan_system_access(&sys1),
+            hash_scan_system_access(&sys3)
+        );
+
+        // ScanCursorBinding redacts Debug and hashes even max-size AuthorizedPageBinding values.
+        let max_binding =
+            ScanCursorBinding::from_bytes([0x42; AUTHORIZED_PAGE_MAX_BINDING_BYTES]).unwrap();
+        let other_binding =
+            ScanCursorBinding::from_bytes([0x43; AUTHORIZED_PAGE_MAX_BINDING_BYTES]).unwrap();
+        assert_eq!(format!("{max_binding:?}"), "ScanCursorBinding([redacted])");
+        assert_ne!(
+            hash_scan_host_binding(max_binding.binding()),
+            hash_scan_host_binding(other_binding.binding())
+        );
     }
 }

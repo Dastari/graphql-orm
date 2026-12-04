@@ -1,0 +1,42 @@
+name: Set up Linux CI Rust test tools
+description: Install reviewed x86_64 Linux test tools and enable mold for Rust
+inputs:
+  nextest:
+    description: Install cargo-nextest as well as mold
+    default: 'true'
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        INSTALL_NEXTEST: ${{ inputs.nextest }}
+      run: |
+        set -euo pipefail
+        tool_dir="$(mktemp -d "${RUNNER_TEMP}/ci-rust-tools.XXXXXX")"
+
+        download_verified() {
+          local url=$1 checksum=$2 archive=$3
+          curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL --retry 3 -o "$archive" "$url"
+          printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check --strict
+        }
+
+        mold='mold-3.0.0-x86_64-linux'
+        download_verified "https://github.com/rui314/mold/releases/download/v3.0.0/$mold.tar.gz" \
+          6c90d4a474c7c0409dfb575be03a5345878ac14fdba18de8b40fa58c60121189 "$tool_dir/mold.tar.gz"
+        tar -xzf "$tool_dir/mold.tar.gz" -C "$tool_dir" "$mold/bin/mold"
+        # clang resolves -fuse-ld=mold through PATH. Use a stable Rust flag so
+        # the temporary installation directory does not invalidate Cargo's cache.
+        ln -s mold "$tool_dir/$mold/bin/ld.mold"
+        printf '%s\n' "$tool_dir/$mold/bin" >> "$GITHUB_PATH"
+        {
+          echo 'CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang'
+          echo 'CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold'
+        } >> "$GITHUB_ENV"
+
+        if [[ "$INSTALL_NEXTEST" == true ]]; then
+          nextest='cargo-nextest-0.9.152'
+          download_verified "https://github.com/nextest-rs/nextest/releases/download/$nextest/$nextest-x86_64-unknown-linux-gnu.tar.gz" \
+            d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a "$tool_dir/nextest.tar.gz"
+          tar -xzf "$tool_dir/nextest.tar.gz" -C "$tool_dir" cargo-nextest
+          printf '%s\n' "$tool_dir" >> "$GITHUB_PATH"
+        fi

@@ -3,8 +3,8 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-11-21
-review_by: 2027-02-01
+last_reviewed: 2026-12-04
+review_by: 2027-06-04
 supersedes: []
 ---
 
@@ -19,6 +19,92 @@ separator in configured arguments or version strings with permitted text.
 This also applies to the executable path and arguments in host-provided
 reviewed updater plans and to display-only manual update commands in
 host-provided update advisories.
+
+No schema or data migration is needed.
+
+## 0.182.0 to 0.185.0 AI harness list policy filtering and secret-channel docs
+
+**Action needed** if your host implements `AiHarnessControlPlaneAccessPolicy`
+or installs `async_graphql::extensions::OpenTelemetry` on a schema composing
+credential-bearing AI roots (`setAiProviderCredential`,
+`submitAiHarnessAuthCallback`, or `submitAiHarnessAuthCredentials`).
+**No action** for other hosts.
+
+- **Per-instance filtering on harness list and pooled queries:**
+  `aiHarnesses`, `aiHarnessQuotas`, and `aiHarnessPooledQuota` now treat
+  `can_access_harness(..., None, action)` as scope-level permission to invoke
+  the list/pooled query, and then call
+  `can_access_harness(..., Some(&instance_id), action)` for every returned
+  instance, dropping denied rows before validation or pooling. Ensure your
+  policy allows `Some(&instance_id)` for each instance a principal may read (a
+  policy that previously returned `true` for `None` and `false` for `Some(_)`
+  will now receive empty lists and zero-instance pooled summaries).
+- **`statusMessage` sign-in-material contract:** `AiHarnessAuthFlowState::validate`
+  now calls `AiHarnessAuthFlowState::validate_status_message_contract()`,
+  deterministically rejecting `http://`/`https://` URLs and echoes of active
+  `interaction` URLs, device `user_code`s, or terminal excerpts in
+  `status_message` (mapped to `AI_INVALID_CONFIGURATION` at the GraphQL
+  boundary). Drivers must keep all interactive sign-in material strictly inside
+  the `ManageAccountAuth`-gated `interaction` field.
+- **OpenTelemetry tracing warning for secret inputs:** upstream
+  `async_graphql::extensions::OpenTelemetry` records raw `graphql.variables`
+  and `graphql.source` on spans at span start before `#[graphql(secret)]`
+  redaction. Disable that extension on schemas composing credential-bearing
+  roots, or scrub `graphql.variables` and `graphql.source` in your exporter.
+  `async-graphql`'s `Logger` and `Tracing` extensions remain safe for
+  `#[graphql(secret)]` inputs.
+
+See the [AI harness control plane reference](docs/harness-control-plane.md).
+No schema or data migration is needed (`AI_SCHEMA_MODULE_VERSION` remains
+`0.85.0`).
+
+## 0.184.0: Legacy approval lookup index planning
+
+**No action** for databases with the plain legacy approval lookup index. Use
+the existing live admission and apply flow to replace it with the unique
+index. No data migration is needed for this release.
+
+**Action needed** if a host has a covering index or an opaque filtered index
+with the legacy lookup index name. ORM planning now reports the conflict
+before live admission. Review and reconcile the host index explicitly before
+continuing the schema upgrade.
+
+## 0.182.0 to 0.183.0 HTTP provider DNS pinning and connect timeout
+
+**No action.** All changes are additive on top of 0.182.0 unless a deployment
+requires a single HTTP connect phase (DNS resolution, TCP connect, and TLS
+handshake) to take longer than 60 seconds.
+
+- **Opt-in DNS resolver and address validation (`AiProviderDnsResolver`):**
+  install a host-owned resolver via `with_dns_resolver(Arc<dyn AiProviderDnsResolver>)`
+  on `OpenAiCompatibleProvider`, `AnthropicProvider`, `OpenAiProvider`,
+  `OpenAiFileDeletionService`, `OpenAiStoredResponseDeletionService`,
+  `XAiProvider`, `ChatCompletionsProvider`, or `OllamaProvider`. When
+  installed, the HTTP connector consults the resolver per new connection and
+  dials only the socket addresses returned by the resolver without a second
+  system DNS lookup, caps `pool_idle_timeout` at 60 seconds
+  (`AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE`), routes `localhost` through
+  the resolver instead of the default loopback override, and validates
+  IP-literal endpoints through the resolver before every request (bounded by
+  the connect timeout, before entity-reference freshness finalization, and
+  mapping resolver errors without forwarding free-form text). Idle pooled
+  connections may still be reused after an address is revoked until they
+  close or expire; withdraw the endpoint in `AiProviderEndpointPolicy` or
+  rebuild the adapter to drop pooled connections immediately. Redirects stay
+  disabled and proxies stay ignored unless `with_environment_proxy` is called;
+  when an environment proxy applies, the resolver checks only the proxy
+  hostname (and is not consulted at all if the proxy address is an IP
+  literal), while the proxy resolves the target host. Without
+  `with_dns_resolver`, default DNS resolution and `localhost` loopback
+  pinning are unchanged.
+- **Static client-level HTTP connect timeout:** shared HTTP provider clients
+  now set `connect_timeout` to
+  `min(timeout, AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE)` (60 seconds ceiling)
+  while preserving connection pooling.
+- **Anthropic credential pre-check parity:** `AnthropicProvider::prepare_dispatch`
+  (introduced in 0.181.0) is covered by live-listener regression tests proving
+  an empty or whitespace credential is refused before any socket connection is
+  opened.
 
 No schema or data migration is needed.
 

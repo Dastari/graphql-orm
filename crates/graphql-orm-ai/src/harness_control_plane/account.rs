@@ -351,18 +351,27 @@ pub struct AiHarnessAuthFlowState {
     /// terminal excerpt while `Starting`/`Verifying`).
     pub interaction: Option<AiHarnessAuthInteraction>,
     /// Redacted human-readable status or failure summary.
+    ///
+    /// Exposed to [`super::AiHarnessControlPlaneAction::ReadAccountStatus`]
+    /// callers via [`Self::to_status_only_view`]. Drivers must **never** put
+    /// URLs, device user codes, credential prompts, or terminal output in this
+    /// field; live sign-in material belongs exclusively in the
+    /// [`super::AiHarnessControlPlaneAction::ManageAccountAuth`]-gated
+    /// [`Self::interaction`] field.
     pub status_message: Option<String>,
     /// Last state transition timestamp in Unix seconds.
     pub updated_at: i64,
 }
 
 impl AiHarnessAuthFlowState {
-    /// Validates identifiers, state-machine invariants, and nested interaction.
+    /// Validates identifiers, state-machine invariants, status-message
+    /// sign-in-material exclusions, and nested interaction.
     ///
     /// # Errors
     ///
-    /// Returns [`AiError::InvalidInput`] on malformed fields/interactions or
-    /// when a terminal/idle flow carries an active interactive prompt.
+    /// Returns [`AiError::InvalidInput`] on malformed fields/interactions,
+    /// when `status_message` violates [`Self::validate_status_message_contract`],
+    /// or when a terminal/idle flow carries an active interactive prompt.
     pub fn validate(&self) -> Result<(), AiError> {
         if let Some(flow_id) = &self.flow_id {
             validate_identifier(flow_id, "auth flow id")?;
@@ -388,6 +397,72 @@ impl AiHarnessAuthFlowState {
                     "AI harness auth interaction is not permitted in this flow state".to_owned(),
                 ));
             }
+        }
+        self.validate_status_message_contract()?;
+        Ok(())
+    }
+
+    /// Deterministically checks that `status_message` does not contain URLs
+    /// (`http://` / `https://`) or echo active sign-in material from
+    /// [`Self::interaction`] (browser/device URLs, device `user_code`, or
+    /// terminal excerpts).
+    ///
+    /// This helper performs deterministic contract checking (not heuristic
+    /// redaction) and is invoked automatically by [`Self::validate`]. Driver
+    /// contract tests may also call it directly. It cannot detect arbitrary
+    /// free-text prompts or unlisted secrets, so drivers remain responsible
+    /// for never placing sign-in material in `status_message`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AiError::InvalidInput`] if `status_message` contains an
+    /// `http://` or `https://` URL or echoes active `interaction` material.
+    pub fn validate_status_message_contract(&self) -> Result<(), AiError> {
+        let Some(message) = self.status_message.as_deref() else {
+            return Ok(());
+        };
+        let lower_message = message.to_ascii_lowercase();
+        if lower_message.contains("http://") || lower_message.contains("https://") {
+            return Err(AiError::InvalidInput(
+                "AI harness auth status_message must not contain URLs".to_owned(),
+            ));
+        }
+        match &self.interaction {
+            Some(AiHarnessAuthInteraction::Browser { url, .. }) => {
+                if lower_message.contains(&url.as_str().to_ascii_lowercase()) {
+                    return Err(AiError::InvalidInput(
+                        "AI harness auth status_message must not echo interaction sign-in material"
+                            .to_owned(),
+                    ));
+                }
+            }
+            Some(AiHarnessAuthInteraction::DeviceCode { url, user_code }) => {
+                let code_trimmed = user_code.trim();
+                if lower_message.contains(&url.as_str().to_ascii_lowercase())
+                    || (!code_trimmed.is_empty()
+                        && lower_message.contains(&code_trimmed.to_ascii_lowercase()))
+                {
+                    return Err(AiError::InvalidInput(
+                        "AI harness auth status_message must not echo interaction sign-in material"
+                            .to_owned(),
+                    ));
+                }
+            }
+            Some(AiHarnessAuthInteraction::Terminal {
+                redacted_output_excerpt,
+                ..
+            }) => {
+                let excerpt = redacted_output_excerpt.trim();
+                if !excerpt.is_empty()
+                    && (message.trim() == excerpt
+                        || (excerpt.len() >= 8 && message.contains(excerpt)))
+                {
+                    return Err(AiError::InvalidInput(
+                        "AI harness auth status_message must not echo terminal output".to_owned(),
+                    ));
+                }
+            }
+            Some(AiHarnessAuthInteraction::Credentials { .. }) | None => {}
         }
         Ok(())
     }
@@ -416,6 +491,10 @@ impl AiHarnessAuthFlowState {
     /// Projects this auth flow state without live interactive sign-in material
     /// (`interaction` is always `None`), suitable for principals authorized
     /// only for [`super::AiHarnessControlPlaneAction::ReadAccountStatus`].
+    ///
+    /// Because `status_message` is forwarded unchanged to read-only callers,
+    /// drivers must never place URLs, device user codes, credential prompts,
+    /// or terminal output in `status_message`.
     pub fn to_status_only_view(&self) -> AiHarnessAuthFlowStateView {
         AiHarnessAuthFlowStateView {
             flow_id: self.flow_id.clone(),
@@ -443,7 +522,11 @@ pub struct AiHarnessAuthFlowStateView {
     pub status: AiHarnessAuthFlowStatus,
     /// Active redacted interaction, if any.
     pub interaction: Option<AiHarnessAuthInteractionView>,
-    /// Redacted status summary.
+    /// Redacted human-readable status or failure summary (visible to
+    /// `ReadAccountStatus` callers). Drivers must never put URLs, device user
+    /// codes, credential prompts, or terminal output in this field; live
+    /// sign-in material belongs only in the `ManageAccountAuth`-gated
+    /// `interaction` field.
     pub status_message: Option<String>,
     /// Last state transition timestamp in Unix seconds.
     pub updated_at: i64,
@@ -572,6 +655,18 @@ impl AiHarnessAuthCredentialEntry {
 /// [`super::AiHarnessInstanceLockRegistry`]), keep all credentials strictly
 /// external (never in the ORM database), and invalidate cached account and
 /// quota snapshots when authentication completes or signs out.
+///
+/// # `status_message` contract
+///
+/// Drivers must **never** place URLs, device user codes, credential prompts,
+/// or terminal output in [`AiHarnessAuthFlowState::status_message`]. That
+/// field is forwarded to [`super::AiHarnessControlPlaneAction::ReadAccountStatus`]
+/// principals via [`AiHarnessAuthFlowState::to_status_only_view`]; all live
+/// sign-in material belongs exclusively in the
+/// [`super::AiHarnessControlPlaneAction::ManageAccountAuth`]-gated
+/// [`AiHarnessAuthFlowState::interaction`] field. Driver tests can call
+/// [`AiHarnessAuthFlowState::validate_status_message_contract`] to verify
+/// generated states.
 #[async_trait]
 pub trait AiHarnessAccountService: Send + Sync {
     /// Returns the redacted account status for one harness instance.

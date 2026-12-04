@@ -1,4 +1,5 @@
 //! Explicit, bounded GraphQL dependent deletes for generated static entities.
+use super::core::WriteTransaction;
 use super::*;
 use crate::async_graphql::{Context, Error, Result};
 use futures::future::BoxFuture;
@@ -746,7 +747,7 @@ impl<B: StaticDeleteBackend> StaticDependentDeletes<B> {
             .map_err(crate::graphql::errors::graphql_error_from_sqlx)?;
         let declarations = self.entities.keys().copied().collect::<Vec<_>>();
         let ownership = static_delete_ownership::<B>(&declarations).map_err(|_| refusal())?;
-        let physical = B::dependencies_for_entities(&mut tx.tx, &ownership, &declarations)
+        let physical = dependencies_for_context::<B>(&mut tx, &ownership, &declarations)
             .await
             .map_err(|_| refusal())?;
         if !self.entities.keys().all(|name| {
@@ -757,9 +758,15 @@ impl<B: StaticDeleteBackend> StaticDependentDeletes<B> {
         }) {
             return Err(refusal());
         }
-        B::apply_auth_context_to_write_transaction(&mut tx.tx, auth)
-            .await
-            .map_err(|_| refusal())?;
+        match &mut tx.tx {
+            WriteTransaction::Borrowed(tx) => {
+                B::apply_auth_context_to_write_transaction(tx, auth).await
+            }
+            WriteTransaction::Owned(tx) => {
+                B::apply_auth_context_to_write_transaction(tx, auth).await
+            }
+        }
+        .map_err(|_| refusal())?;
         let root = self.entities.get(table).ok_or_else(refusal)?;
         root.ensure_rls_context(ctx)?;
         let root_key = declared_column_sql(B::DIALECT, root.metadata().primary_key);
@@ -1100,6 +1107,21 @@ impl<B: StaticDeleteBackend> StaticDependentDeletes<B> {
     }
 }
 
+async fn dependencies_for_context<B: StaticDeleteBackend>(
+    ctx: &mut MutationContext<'_, B>,
+    ownership: &ManagedTableSet,
+    declarations: &[&str],
+) -> crate::Result<OwnedSchemaModel> {
+    match &mut ctx.tx {
+        WriteTransaction::Borrowed(tx) => {
+            B::dependencies_for_entities(tx, ownership, declarations).await
+        }
+        WriteTransaction::Owned(tx) => {
+            B::dependencies_for_entities(tx, ownership, declarations).await
+        }
+    }
+}
+
 // Keep the original plan: never rediscover rows or accept a changed dependency
 // graph after grants and bounds have been verified. Existing transaction fences
 // remain held while both full validation and snapshot comparison run.
@@ -1109,7 +1131,7 @@ async fn revalidate<B: StaticDeleteBackend>(
     declarations: &[&str],
     verified: &OwnedSchemaModel,
 ) -> Result<()> {
-    let current = B::dependencies_for_entities(&mut tx.tx, ownership, declarations)
+    let current = dependencies_for_context::<B>(tx, ownership, declarations)
         .await
         .map_err(|_| refusal())?;
     if &current != verified {

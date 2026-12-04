@@ -12,12 +12,15 @@ use aws_sdk_s3::{
     primitives::ByteStream,
     types::{CompletedMultipartUpload, CompletedPart},
 };
-use bytes::{Bytes, BytesMut};
-use futures_util::StreamExt;
+use bytes::{Buf, Bytes, BytesMut};
+use futures_util::{
+    StreamExt,
+    future::{Either, select},
+    stream::{self, FuturesOrdered},
+};
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 use tokio::sync::OnceCell;
-use tokio_util::io::ReaderStream;
 use zeroize::Zeroize;
 
 use crate::{
@@ -27,6 +30,11 @@ use crate::{
 };
 
 const MULTIPART_PART_SIZE: usize = 8 * 1024 * 1024;
+const MULTIPART_IN_FLIGHT: usize = 4;
+const DEFAULT_MULTIPART_BUFFER_BUDGET: usize = 32 * 1024 * 1024;
+const MAX_STREAMING_PART_SIZE: usize = 64 * 1024 * 1024;
+const LATE_PART_THRESHOLD: i32 = 8_192;
+const MAX_PART_NUMBER: i32 = crate::MULTIPART_MAX_PART_NUMBER as i32;
 const DEFAULT_S3_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_S3_READ_TIMEOUT: Duration = Duration::from_secs(60);
 const DEFAULT_S3_OPERATION_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(300);
@@ -75,6 +83,7 @@ pub struct S3StorageBackend {
     pub(crate) config: S3StorageConfig,
     pub(crate) client: Client,
     pub(crate) multipart_max_part_size: u64,
+    multipart_buffer_budget: usize,
     allow_insecure_http: bool,
     connect_timeout: Duration,
     read_timeout: Duration,
@@ -124,6 +133,7 @@ impl S3StorageBackend {
             config,
             client,
             multipart_max_part_size: crate::s3_multipart::DEFAULT_MAX_PART_SIZE,
+            multipart_buffer_budget: DEFAULT_MULTIPART_BUFFER_BUDGET,
             allow_insecure_http: false,
             connect_timeout,
             read_timeout,
@@ -140,6 +150,18 @@ impl S3StorageBackend {
     #[must_use]
     pub fn with_allow_insecure_http(mut self, allow: bool) -> Self {
         self.allow_insecure_http = allow;
+        self
+    }
+
+    /// Sets the byte budget per automatic multipart upload (default 32 MiB).
+    ///
+    /// The budget covers queued part bodies and the part being assembled.
+    /// Up to four requests may run concurrently. A part larger than the
+    /// budget runs alone, so adaptive part sizes can still reach 64 MiB.
+    /// Caller stream frames and HTTP client overhead are outside this budget.
+    #[must_use]
+    pub fn with_multipart_buffer_budget(mut self, bytes: usize) -> Self {
+        self.multipart_buffer_budget = bytes;
         self
     }
 
@@ -332,9 +354,15 @@ impl S3StorageBackend {
 
         let mut state = self.create_multipart_upload(provider_key, &options).await?;
         let guard = MultipartAbortGuard::new(self, provider_key, &state);
-        if let Err(error) = self.upload_part(provider_key, &mut state, second).await {
-            guard.abort().await;
-            return Err(error);
+        match self
+            .upload_part(provider_key, &state.upload_id, 1, second)
+            .await
+        {
+            Ok(part) => state.completed_parts.push(part),
+            Err(error) => {
+                guard.abort().await;
+                return Err(error);
+            }
         }
         // Completion aborts the upload itself unless it creates the object.
         let completed = self
@@ -442,78 +470,95 @@ impl S3StorageBackend {
     ) -> Result<Option<BlobWriteOutcome>, StorageError> {
         let provider_key = self.provider_key(key)?;
         self.check_transport_policy("put")?;
-        let mut stream = body.into_inner();
-        let mut buffer = BytesMut::new();
-        let mut hasher = Sha256::new();
-        let mut size_bytes = 0_u64;
-        let mut multipart: Option<(MultipartUploadState, MultipartAbortGuard)> = None;
+        let hint = body.size_hint();
+        let mut reader = UploadPartReader {
+            stream: body.into_inner().fuse(),
+            pending: Bytes::new(),
+            hasher: Sha256::new(),
+            size_bytes: 0,
+        };
+        let first = reader.next_part(MULTIPART_PART_SIZE).await?;
+        if first.len() < MULTIPART_PART_SIZE {
+            let written = self
+                .put_single_blob(&provider_key, first, options, if_not_exists)
+                .await?;
+            return Ok(written.then(|| reader.outcome()));
+        }
 
-        // Once an upload has started, a failure, whether the body's or a
-        // part's, aborts it rather than leaving its parts stored; the guard
-        // does the same if this write is cancelled.
+        let mut state = self
+            .create_multipart_upload(&provider_key, &options)
+            .await?;
+        let guard = MultipartAbortGuard::new(self, &provider_key, &state);
+        // Keep at most four requests in flight and retain their receipts in
+        // part order even if the server completes requests out of order.
         let streamed: Result<(), StorageError> = async {
-            while let Some(chunk) = stream.next().await {
-                let chunk = chunk?;
-                size_bytes =
-                    size_bytes.saturating_add(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
-                hasher.update(&chunk);
-                buffer.extend_from_slice(&chunk);
-
-                while buffer.len() >= MULTIPART_PART_SIZE {
-                    if multipart.is_none() {
-                        let state = self
-                            .create_multipart_upload(&provider_key, &options)
-                            .await?;
-                        let guard = MultipartAbortGuard::new(self, &provider_key, &state);
-                        multipart = Some((state, guard));
-                    }
-                    let (state, _) = multipart.as_mut().expect("multipart state exists");
-                    let part = buffer.split_to(MULTIPART_PART_SIZE).freeze();
-                    self.upload_part(&provider_key, state, part).await?;
+            let upload_part = |number, bytes: Bytes| {
+                let size = bytes.len();
+                let upload = self.upload_part(&provider_key, &state.upload_id, number, bytes);
+                async move { Ok::<_, StorageError>((size, upload.await?)) }
+            };
+            let mut pending = FuturesOrdered::new();
+            pending.push_back(upload_part(1, first));
+            let mut pending_bytes = MULTIPART_PART_SIZE;
+            let mut number = 2;
+            loop {
+                let part_size = streaming_part_size(number, hint);
+                // Reserve space before reading. A part larger than the budget
+                // must run alone to keep the full adaptive range of part sizes.
+                let remaining_budget = self.multipart_buffer_budget.saturating_sub(part_size);
+                while pending.len() == MULTIPART_IN_FLIGHT || pending_bytes > remaining_budget {
+                    let (size, part) = pending.next().await.expect("queued part")?;
+                    pending_bytes -= size;
+                    state.completed_parts.push(part);
                 }
+
+                // Keep polling earlier requests even if the body stalls.
+                // A completed upload must not cancel the reader mid-part.
+                let mut reading = std::pin::pin!(reader.next_part(part_size));
+                let bytes = loop {
+                    if pending.is_empty() {
+                        break reading.await?;
+                    }
+                    match select(reading.as_mut(), pending.next()).await {
+                        Either::Left((bytes, _)) => break bytes?,
+                        Either::Right((part, _)) => {
+                            let (size, part) = part.expect("a nonempty queue has a part")?;
+                            pending_bytes -= size;
+                            state.completed_parts.push(part);
+                        }
+                    }
+                };
+                if bytes.is_empty() {
+                    break;
+                }
+                if number > MAX_PART_NUMBER {
+                    return Err(crate::multipart::multipart_error(
+                        key,
+                        crate::MultipartErrorKind::PartNumberOutOfRange,
+                    ));
+                }
+                pending_bytes += bytes.len();
+                pending.push_back(upload_part(number, bytes));
+                number += 1;
             }
-            if let Some((state, _)) = multipart.as_mut()
-                && !buffer.is_empty()
-            {
-                let part = buffer.split().freeze();
-                self.upload_part(&provider_key, state, part).await?;
+            while let Some(part) = pending.next().await {
+                state.completed_parts.push(part?.1);
             }
             Ok(())
         }
         .await;
         if let Err(error) = streamed {
-            if let Some((_, guard)) = multipart {
-                guard.abort().await;
-            }
+            guard.abort().await;
             return Err(error);
         }
-
-        let outcome = BlobWriteOutcome {
-            size_bytes,
-            sha256_hex: format!("{:x}", hasher.finalize()),
-        };
-
-        match multipart {
-            Some((state, guard)) => {
-                // Completion aborts the upload itself when it fails.
-                let completed = self
-                    .complete_multipart_upload(&provider_key, state, if_not_exists)
-                    .await;
-                guard.disarm();
-                Ok(completed?.then_some(outcome))
-            }
-            None => {
-                let bytes = buffer.freeze();
-                let written = self
-                    .put_single_blob(&provider_key, bytes, options, if_not_exists)
-                    .await?;
-                Ok(written.then_some(outcome))
-            }
-        }
+        // Completion aborts the upload itself when it fails.
+        let completed = self
+            .complete_multipart_upload(&provider_key, state, if_not_exists)
+            .await;
+        guard.disarm();
+        Ok(completed?.then(|| reader.outcome()))
     }
 
-    /// Writes one object, returning `false` when `if_not_exists` is set and
-    /// the key already exists.
     async fn put_single_blob(
         &self,
         provider_key: &str,
@@ -573,7 +618,6 @@ impl S3StorageBackend {
 
         Ok(MultipartUploadState {
             upload_id: upload_id.to_string(),
-            next_part_number: 1,
             completed_parts: Vec::new(),
         })
     }
@@ -581,29 +625,26 @@ impl S3StorageBackend {
     async fn upload_part(
         &self,
         provider_key: &str,
-        state: &mut MultipartUploadState,
+        upload_id: &str,
+        part_number: i32,
         bytes: Bytes,
-    ) -> Result<(), StorageError> {
-        let part_number = state.next_part_number;
+    ) -> Result<CompletedPart, StorageError> {
         let output = self
             .client
             .upload_part()
             .bucket(&self.config.bucket)
             .key(provider_key)
-            .upload_id(&state.upload_id)
+            .upload_id(upload_id)
             .part_number(part_number)
             .body(ByteStream::from(bytes))
             .send()
             .await
             .map_err(map_s3_error)?;
 
-        let completed_part = CompletedPart::builder()
+        Ok(CompletedPart::builder()
             .set_e_tag(output.e_tag().map(ToString::to_string))
             .part_number(part_number)
-            .build();
-        state.completed_parts.push(completed_part);
-        state.next_part_number += 1;
-        Ok(())
+            .build())
     }
 
     /// Completes the upload, returning `false` when `if_not_exists` is set
@@ -799,18 +840,11 @@ impl BlobStore for S3StorageBackend {
             etag: output.e_tag().map(ToString::to_string),
             last_modified: s3_time(output.last_modified()),
         };
-        let stream = ReaderStream::new(output.body.into_async_read()).map(move |chunk| {
-            chunk.map_err(|source| StorageError::Provider {
-                backend: StorageBackend::S3.as_str().to_string(),
-                message: format!("S3 object stream failed: {source}"),
-                retryable: true,
-            })
-        });
-
+        let body = s3_body(output.body, metadata.size_bytes, "S3 object stream failed");
         Ok(BlobBody {
             key: key.to_string(),
             metadata: Some(metadata),
-            body: StorageByteStream::new(Box::pin(stream)),
+            body,
         })
     }
 
@@ -826,9 +860,15 @@ impl BlobStore for S3StorageBackend {
             });
         }
         if range.start == range.end {
+            let metadata = self
+                .head_blob(key)
+                .await?
+                .ok_or_else(|| StorageError::MissingBlob {
+                    key: key.to_string(),
+                })?;
             return Ok(BlobBody {
                 key: key.to_string(),
-                metadata: self.head_blob(key).await?,
+                metadata: Some(metadata),
                 body: StorageByteStream::from_bytes(Bytes::new()),
             });
         }
@@ -864,18 +904,15 @@ impl BlobStore for S3StorageBackend {
             etag: output.e_tag().map(ToString::to_string),
             last_modified: s3_time(output.last_modified()),
         };
-        let stream = ReaderStream::new(output.body.into_async_read()).map(move |chunk| {
-            chunk.map_err(|source| StorageError::Provider {
-                backend: StorageBackend::S3.as_str().to_string(),
-                message: format!("S3 object range stream failed: {source}"),
-                retryable: true,
-            })
-        });
-
+        let body = s3_body(
+            output.body,
+            metadata.size_bytes,
+            "S3 object range stream failed",
+        );
         Ok(BlobBody {
             key: key.to_string(),
             metadata: Some(metadata),
-            body: StorageByteStream::with_size_hint(Box::pin(stream), range.end - range.start),
+            body,
         })
     }
 
@@ -1014,7 +1051,7 @@ impl ObjectStorage for S3StorageBackend {
         let bytes = collect_storage_stream(body.body).await?;
         Ok(StorageObjectBody {
             object: object.clone(),
-            bytes: bytes.to_vec(),
+            bytes: Vec::from(bytes),
         })
     }
 
@@ -1023,10 +1060,70 @@ impl ObjectStorage for S3StorageBackend {
     }
 }
 
+/// Increase later part sizes before exhausting the part-number budget.
+/// A known length can trigger larger parts earlier, while an unknown
+/// length reserves larger parts near the end. Bound per-request buffering
+/// even when a caller supplies an inaccurate size hint.
+fn streaming_part_size(number: i32, hint: Option<u64>) -> usize {
+    if number > LATE_PART_THRESHOLD {
+        return MAX_STREAMING_PART_SIZE;
+    }
+    // Part one is always the minimum streaming part size.
+    let hinted = hint
+        .unwrap_or_default()
+        .saturating_sub(MULTIPART_PART_SIZE as u64)
+        .div_ceil((MAX_PART_NUMBER - 1) as u64)
+        .clamp(MULTIPART_PART_SIZE as u64, MAX_STREAMING_PART_SIZE as u64);
+    hinted as usize
+}
+
+struct UploadPartReader {
+    stream: stream::Fuse<crate::BoxedStorageStream>,
+    pending: Bytes,
+    hasher: Sha256,
+    size_bytes: u64,
+}
+
+impl UploadPartReader {
+    async fn next_part(&mut self, limit: usize) -> Result<Bytes, StorageError> {
+        let mut part = Vec::new();
+        loop {
+            if part.is_empty() && self.pending.len() >= limit {
+                return Ok(self.pending.split_to(limit));
+            }
+            let count = self.pending.len().min(limit - part.len());
+            let needed = part.len() + count;
+            if needed > part.capacity() {
+                // Grow without allocating beyond the reservation for this part.
+                let capacity = needed.max((part.capacity() * 2).min(limit));
+                part.reserve_exact(capacity - part.len());
+            }
+            part.extend_from_slice(&self.pending[..count]);
+            self.pending.advance(count);
+            if part.len() == limit {
+                return Ok(Bytes::from(part));
+            }
+            let Some(chunk) = self.stream.next().await else {
+                return Ok(Bytes::from(part));
+            };
+            let chunk = chunk?;
+            self.size_bytes = self.size_bytes.saturating_add(chunk.len() as u64);
+            self.hasher.update(&chunk);
+            self.pending = chunk;
+        }
+    }
+
+    fn outcome(self) -> BlobWriteOutcome {
+        BlobWriteOutcome {
+            size_bytes: self.size_bytes,
+            sha256_hex: format!("{:x}", self.hasher.finalize()),
+        }
+    }
+}
+
 #[derive(Debug)]
 struct MultipartUploadState {
     upload_id: String,
-    next_part_number: i32,
     completed_parts: Vec<CompletedPart>,
 }
 
@@ -1043,10 +1140,29 @@ fn service_error_status<E>(err: &SdkError<E, HttpResponse>) -> Option<u16> {
     }
 }
 
+fn s3_body(body: ByteStream, size: Option<u64>, error_message: &'static str) -> StorageByteStream {
+    let stream: crate::BoxedStorageStream =
+        Box::pin(stream::try_unfold(body, move |mut body| async move {
+            match body.next().await {
+                Some(Ok(chunk)) => Ok(Some((chunk, body))),
+                Some(Err(source)) => Err(StorageError::Provider {
+                    backend: StorageBackend::S3.as_str().to_string(),
+                    message: format!("{error_message}: {source}"),
+                    retryable: true,
+                }),
+                None => Ok(None),
+            }
+        }));
+    match size {
+        Some(size) => StorageByteStream::with_size_hint(stream, size),
+        None => StorageByteStream::new(stream),
+    }
+}
+
 /// Whether `err` reports a missing key: the code `NoSuchKey` or `NotFound`,
 /// or a 404 without a code, as a body-less HEAD response returns. Another
 /// coded 404, such as `NoSuchBucket`, is a provider error.
-fn is_missing_error<E: ProvideErrorMetadata>(err: &SdkError<E, HttpResponse>) -> bool {
+pub(crate) fn is_missing_error<E: ProvideErrorMetadata>(err: &SdkError<E, HttpResponse>) -> bool {
     match service_error_code(err) {
         Some(code) => matches!(code, "NoSuchKey" | "NotFound"),
         None => service_error_status(err) == Some(404),
@@ -1273,6 +1389,35 @@ fn percent_encode_segment(out: &mut String, input: &str) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn streaming_part_sizes_reserve_part_numbers_for_larger_objects() {
+        let large = 100 * 1024 * 1024 * 1024;
+        assert_eq!(streaming_part_size(2, None), MULTIPART_PART_SIZE);
+        assert!(streaming_part_size(2, Some(large)) > MULTIPART_PART_SIZE);
+        assert_eq!(
+            streaming_part_size(LATE_PART_THRESHOLD + 1, None),
+            MAX_STREAMING_PART_SIZE
+        );
+        assert_eq!(
+            streaming_part_size(2, Some(u64::MAX)),
+            MAX_STREAMING_PART_SIZE
+        );
+    }
+
+    #[tokio::test]
+    async fn native_s3_body_preserves_the_frame_and_its_byte_hint() {
+        let bytes = Bytes::from(vec![7; 80 * 1024]);
+        let body = s3_body(
+            ByteStream::from(bytes.clone()),
+            Some(bytes.len() as u64),
+            "read",
+        );
+        assert_eq!(body.size_hint(), Some(bytes.len() as u64));
+        let mut stream = body.into_inner();
+        assert_eq!(stream.next().await.unwrap().unwrap(), bytes);
+        assert!(stream.next().await.is_none());
+    }
+
     use super::*;
 
     #[test]

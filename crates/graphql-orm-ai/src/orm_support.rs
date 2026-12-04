@@ -11,6 +11,19 @@ use uuid::Uuid;
 use crate::persistence::{AiPricingPolicyRecord, AiSessionRecord};
 use crate::{AiError, AiScope, ContentProtectionContext};
 
+/// Constructs a large future in this short-lived frame and moves it to the heap.
+///
+/// `Box::pin(large())` inside an `async` body still materializes the future in
+/// the caller's poll frame, which unoptimized builds keep for the whole poll.
+/// Building it here releases that temporary before the caller polls it, so
+/// nested native-approval and provider phases fit ordinary thread stacks.
+#[inline(never)]
+pub(crate) fn heap_future<F: std::future::Future>(
+    make: impl FnOnce() -> F,
+) -> std::pin::Pin<Box<F>> {
+    Box::pin(make())
+}
+
 pub(crate) fn map_orm(error: OrmPublicError) -> AiError {
     if crate::orm_runtime_recovery::is_epoch_not_live(&error) {
         return AiError::RuntimeNotReady;

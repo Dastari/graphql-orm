@@ -70,6 +70,17 @@ fi
 repository_root=$(git rev-parse --show-toplevel)
 cd "${repository_root}"
 
+run_tests() {
+  local features=$1
+  shift
+  if [[ "${GRAPHQL_ORM_AI_NEXTEST:-0}" == 1 ]]; then
+    cargo nextest run -p graphql-orm-ai --no-default-features --features "${features}" --locked "$@"
+    cargo test -p graphql-orm-ai --no-default-features --features "${features}" --locked --doc
+  else
+    cargo test -p graphql-orm-ai --no-default-features --features "${features}" --locked "$@"
+  fi
+}
+
 for provider in "${providers[@]}"; do
   lane_started=${SECONDS}
   features="sqlite,${provider}"
@@ -87,8 +98,11 @@ for provider in "${providers[@]}"; do
         # retain dependency libraries, build scripts and other packages' tests.
         artifacts=$(mktemp)
         trap 'rm -f "${artifacts}"' EXIT
-        cargo test -p graphql-orm-ai --no-default-features --features "${features}" \
-          --locked --message-format=json | tee "${artifacts}"
+        if [[ "${GRAPHQL_ORM_AI_NEXTEST:-0}" == 1 ]]; then
+          run_tests "${features}" --cargo-message-format=json | tee "${artifacts}"
+        else
+          run_tests "${features}" --message-format=json | tee "${artifacts}"
+        fi
         python3 - "${artifacts}" <<'PYTHON'
 import json
 from pathlib import Path
@@ -115,7 +129,7 @@ PYTHON
         rm -f "${artifacts}"
         trap - EXIT
       else
-        cargo test -p graphql-orm-ai --no-default-features --features "${features}" --locked
+        run_tests "${features}"
       fi
       ;;
     check)

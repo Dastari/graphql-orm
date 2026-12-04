@@ -955,7 +955,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm"
-version = "0.265.0"
+version = "0.273.0"
 dependencies = [
  "async-graphql",
  "base64",
@@ -987,11 +987,11 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-backup"
-version = "0.37.0"
+version = "0.38.0"
 dependencies = [
  "async-trait",
  "bytes",
- "futures",
+ "futures-util",
  "graphql-orm",
  "graphql-orm-storage",
  "hkdf",
@@ -1000,6 +1000,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror 2.0.18",
+ "tokio",
  "uuid",
  "zeroize",
  "zstd",
@@ -1007,7 +1008,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-macros"
-version = "0.265.0"
+version = "0.273.0"
 dependencies = [
  "Inflector",
  "convert_case",
@@ -1028,7 +1029,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-storage"
-version = "0.24.0"
+version = "0.25.0"
 dependencies = [
  "async-trait",
  "bytes",

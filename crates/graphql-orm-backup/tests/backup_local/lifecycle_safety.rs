@@ -9,7 +9,7 @@ use std::sync::{
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use futures::StreamExt;
+use futures_util::StreamExt;
 use graphql_orm_backup::{
     BackupByteLimit, BackupCancellation, BackupCapacityLimitKind, BackupCapacityLimits,
     BackupChangeAction, BackupChangeExport, BackupError, BackupExecutionOptions, BackupObjectIndex,
@@ -527,7 +527,9 @@ async fn duplicate_content_objects_written_concurrently_share_one_verified_blob(
     let objects = Objects::with_object(b"the same bytes in three live objects")
         .and_duplicate("media/copy-1")
         .and_duplicate("media/copy-2");
-    repository.race_content_creates(3);
+    // Batch deduplication uploads each unique content_key once instead of
+    // racing duplicate uploads against each other.
+    repository.race_content_creates(1);
 
     let result = create_full_backup_with_options(
         &repository,
@@ -540,9 +542,9 @@ async fn duplicate_content_objects_written_concurrently_share_one_verified_blob(
         },
     )
     .await
-    .expect("concurrent writers of the same content all succeed");
+    .expect("duplicate references to the same content all succeed");
 
-    assert_eq!(repository.content_creates_started.load(Ordering::SeqCst), 3);
+    assert_eq!(repository.content_creates_started.load(Ordering::SeqCst), 1);
     assert_eq!(
         repository.content_creates_won.load(Ordering::SeqCst),
         1,
@@ -1341,12 +1343,25 @@ async fn failed_release_after_cancellation_is_reported_with_the_run() {
 async fn object_restore_cancelled_partway_keeps_earlier_objects_and_unlocks() {
     let temp = TempDir::new().expect("temp dir");
     let repository = repository(&temp);
+    // Include more objects than DEFAULT_OBJECT_CONCURRENCY so cancelling
+    // after the first object completes leaves later objects unstarted while
+    // in-flight restores finish cleanly.
+    let objects = Objects::with_object(b"restored object 0")
+        .and_object(b"restored object 1")
+        .and_object(b"restored object 2")
+        .and_object(b"restored object 3")
+        .and_object(b"restored object 4")
+        .and_object(b"restored object 5")
+        .and_object(b"restored object 6")
+        .and_object(b"restored object 7")
+        .and_object(b"restored object 8")
+        .and_object(b"restored object 9")
+        .and_object(b"restored object 10")
+        .and_object(b"restored object 11");
     create_full_backup(
         &repository,
         &Database::with_rows("users", 1),
-        &Objects::with_object(b"first restored object")
-            .and_object(b"second restored object")
-            .and_object(b"third restored object"),
+        &objects,
         full_request(id(1), 1),
     )
     .await
@@ -1371,10 +1386,15 @@ async fn object_restore_cancelled_partway_keeps_earlier_objects_and_unlocks() {
     .expect_err("cancelled after the first object");
 
     assert!(matches!(error, BackupError::Cancelled), "{error:?}");
-    assert_eq!(
-        sink.restored.lock().expect("sink").as_slice(),
-        &[object_ref(&manifest.objects[0])],
-        "only the object restored before cancellation reached the sink"
+    let restored = sink.restored.lock().expect("sink").clone();
+    let expected: Vec<_> = manifest.objects.iter().map(object_ref).collect();
+    assert!(
+        !restored.is_empty()
+            && restored.len() < expected.len()
+            && restored.iter().all(|item| expected.contains(item)),
+        "cancellation stopped remaining objects after in-flight work: restored {} of {}",
+        restored.len(),
+        expected.len()
     );
     assert_unlocked(&repository).await;
 }
@@ -2069,7 +2089,7 @@ impl BackupObjectIndex for Objects {
             .chunks(2)
             .map(Bytes::copy_from_slice)
             .collect::<Vec<_>>();
-        let stream = futures::stream::iter(chunks).then(move |chunk| async move {
+        let stream = futures_util::stream::iter(chunks).then(move |chunk| async move {
             for _ in 0..yields {
                 tokio::task::yield_now().await;
             }
@@ -2256,7 +2276,7 @@ impl BackupRepository for Hooked {
         {
             let bytes = bytes.clone();
             let chunks_read = Arc::clone(chunks_read);
-            let stream = futures::stream::iter(0..bytes.len()).map(move |offset| {
+            let stream = futures_util::stream::iter(0..bytes.len()).map(move |offset| {
                 chunks_read.fetch_add(1, Ordering::SeqCst);
                 Ok(bytes.slice(offset..offset + 1))
             });
@@ -2428,4 +2448,207 @@ async fn a_prefixed_repository_lists_only_keys_below_its_prefix() {
         repository.list_blobs("snapshots").await.expect("list"),
         ["snapshots/a"]
     );
+}
+
+/// Records the highest number of overlapping sink calls.
+struct ReviewConcurrencyProbeSink {
+    in_flight: AtomicUsize,
+    max_in_flight: AtomicUsize,
+    declared_max_concurrency: Option<usize>,
+}
+
+impl Default for ReviewConcurrencyProbeSink {
+    fn default() -> Self {
+        Self {
+            in_flight: AtomicUsize::new(0),
+            max_in_flight: AtomicUsize::new(0),
+            declared_max_concurrency: None,
+        }
+    }
+}
+
+#[async_trait]
+impl RestoreObjectSink for ReviewConcurrencyProbeSink {
+    fn max_concurrency(&self) -> usize {
+        self.declared_max_concurrency
+            .unwrap_or(graphql_orm_backup::DEFAULT_OBJECT_CONCURRENCY)
+    }
+
+    async fn restore_object(
+        &self,
+        _object: BackupObjectRef,
+        _bytes: Bytes,
+    ) -> Result<(), BackupError> {
+        Ok(())
+    }
+    async fn restore_object_stream(
+        &self,
+        _object: BackupObjectRef,
+        body: StorageByteStream,
+    ) -> Result<(), BackupError> {
+        let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+        self.max_in_flight.fetch_max(now, Ordering::SeqCst);
+        for _ in 0..16 {
+            tokio::task::yield_now().await;
+        }
+        let drained =
+            graphql_orm_backup::collect_backup_stream(body, BackupByteLimit::Unbounded).await;
+        self.in_flight.fetch_sub(1, Ordering::SeqCst);
+        drained.map(|_| ())
+    }
+}
+
+/// R6 (F4): callers and sinks can lower `restore_objects` concurrency to `1`
+/// so sink calls never overlap (default concurrency is 8).
+#[tokio::test]
+async fn review_1089_r6_restore_objects_sink_calls_do_not_overlap() {
+    let temp = TempDir::new().expect("temp dir");
+    let repository = repository(&temp);
+    let objects = Objects::with_object(b"object 0")
+        .and_object(b"object 1")
+        .and_object(b"object 2")
+        .and_object(b"object 3");
+    create_full_backup(
+        &repository,
+        &Database::with_rows("users", 1),
+        &objects,
+        full_request(id(1), 1),
+    )
+    .await
+    .expect("snapshot");
+    let manifest = load_manifest(&repository, id(1)).await.expect("manifest");
+
+    // 1. Caller-side config knob lowers concurrency to 1.
+    let sink = ReviewConcurrencyProbeSink::default();
+    let config = graphql_orm_backup::RestoreObjectsConfig::default().with_object_concurrency(1);
+    graphql_orm_backup::restore_objects_with_config(&repository, &manifest, &sink, &config)
+        .await
+        .expect("restore objects with object_concurrency=1");
+    assert_eq!(
+        sink.max_in_flight.load(Ordering::SeqCst),
+        1,
+        "sink calls overlapped when object_concurrency=1"
+    );
+
+    // 2. Sink-side `max_concurrency()` = 1 also prevents overlapping calls
+    // even through plain `restore_objects`.
+    let sequential_sink = ReviewConcurrencyProbeSink {
+        declared_max_concurrency: Some(1),
+        ..ReviewConcurrencyProbeSink::default()
+    };
+    restore_objects(&repository, &manifest, &sequential_sink)
+        .await
+        .expect("restore objects with sequential sink");
+    assert_eq!(
+        sequential_sink.max_in_flight.load(Ordering::SeqCst),
+        1,
+        "sink calls overlapped when sink max_concurrency=1"
+    );
+
+    // 3. Default concurrency (8) runs multiple objects concurrently.
+    let concurrent_sink = ReviewConcurrencyProbeSink::default();
+    restore_objects(&repository, &manifest, &concurrent_sink)
+        .await
+        .expect("restore objects with default concurrency");
+    assert!(
+        concurrent_sink.max_in_flight.load(Ordering::SeqCst) > 1,
+        "default restore_objects concurrency should allow concurrent sink calls"
+    );
+}
+
+/// F4: after an object write fails, `restore_objects` stops scheduling new
+/// object writes and unlocks cleanly.
+#[tokio::test]
+async fn restore_objects_stops_scheduling_new_writes_after_failure() {
+    struct FailFirstSink {
+        calls: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl RestoreObjectSink for FailFirstSink {
+        async fn restore_object(
+            &self,
+            _object: BackupObjectRef,
+            _bytes: Bytes,
+        ) -> Result<(), BackupError> {
+            Ok(())
+        }
+
+        async fn restore_object_stream(
+            &self,
+            object: BackupObjectRef,
+            body: StorageByteStream,
+        ) -> Result<(), BackupError> {
+            let call = self.calls.fetch_add(1, Ordering::SeqCst);
+            let _ =
+                graphql_orm_backup::collect_backup_stream(body, BackupByteLimit::Unbounded).await?;
+            if call == 0 {
+                return Err(BackupError::RestoreObjectConflict {
+                    storage_key: object.storage_key,
+                });
+            }
+            Ok(())
+        }
+    }
+
+    let temp = TempDir::new().expect("temp dir");
+    let repository = repository(&temp);
+    let payloads: [&'static [u8]; 10] = [
+        b"obj 0", b"obj 1", b"obj 2", b"obj 3", b"obj 4", b"obj 5", b"obj 6", b"obj 7", b"obj 8",
+        b"obj 9",
+    ];
+    let mut objects = Objects::with_object(payloads[0]);
+    for payload in &payloads[1..] {
+        objects = objects.and_object(payload);
+    }
+    create_full_backup(
+        &repository,
+        &Database::with_rows("users", 1),
+        &objects,
+        full_request(id(1), 1),
+    )
+    .await
+    .expect("snapshot");
+    let manifest = load_manifest(&repository, id(1)).await.expect("manifest");
+
+    // With concurrency = 1, exactly 1 write runs and the remaining 15 never start.
+    let sink_seq = FailFirstSink {
+        calls: AtomicUsize::new(0),
+    };
+    let err = graphql_orm_backup::restore_objects_with_config(
+        &repository,
+        &manifest,
+        &sink_seq,
+        &graphql_orm_backup::RestoreObjectsConfig::default().with_object_concurrency(1),
+    )
+    .await
+    .expect_err("first object failure reported");
+    assert!(matches!(err, BackupError::RestoreObjectConflict { .. }));
+    assert_eq!(
+        sink_seq.calls.load(Ordering::SeqCst),
+        1,
+        "no later object write scheduled after failure"
+    );
+    assert_unlocked(&repository).await;
+
+    // With concurrency = 2, at most the 2 already-in-flight objects run;
+    // remaining queued objects are never scheduled.
+    let sink_conc = FailFirstSink {
+        calls: AtomicUsize::new(0),
+    };
+    let err = graphql_orm_backup::restore_objects_with_config(
+        &repository,
+        &manifest,
+        &sink_conc,
+        &graphql_orm_backup::RestoreObjectsConfig::default().with_object_concurrency(2),
+    )
+    .await
+    .expect_err("failure reported with concurrency=2");
+    assert!(matches!(err, BackupError::RestoreObjectConflict { .. }));
+    assert!(
+        sink_conc.calls.load(Ordering::SeqCst) <= 2,
+        "at most in-flight writes ran, saw {}",
+        sink_conc.calls.load(Ordering::SeqCst)
+    );
+    assert_unlocked(&repository).await;
 }
