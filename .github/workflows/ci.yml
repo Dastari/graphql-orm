@@ -74,6 +74,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1
         with:
           components: rustfmt
+      - uses: ./.github/actions/ci-rust-test-tools
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
       - name: Check documentation governance
         run: python3 scripts/check-documentation.py --base "${BASE_SHA}"
@@ -116,9 +117,12 @@ jobs:
         run: |
           python3 scripts/check-graphql-features.py
           scripts/check-graphql-consumer.sh
-      - run: cargo test -p graphql-orm-storage
-      - run: cargo test -p graphql-orm-backup --features orm-sqlite
-      - run: cargo test -p graphql-orm-operation-catalog -p graphql-orm-ai-tool-profiles
+      - run: cargo nextest run -p graphql-orm-storage
+      - run: cargo test -p graphql-orm-storage --doc
+      - run: cargo nextest run -p graphql-orm-backup --features orm-sqlite
+      - run: cargo test -p graphql-orm-backup --features orm-sqlite --doc
+      - run: cargo nextest run -p graphql-orm-operation-catalog -p graphql-orm-ai-tool-profiles
+      - run: cargo test -p graphql-orm-operation-catalog -p graphql-orm-ai-tool-profiles --doc
       - name: Measure capability startup against the number of roots
         run: |
           mkdir -p target/capability-startup-benchmark
@@ -146,9 +150,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1
         with:
           components: clippy
+      - uses: ./.github/actions/ci-rust-test-tools
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
       - name: Require owned lost-response and trusted/untrusted HTTPS regressions
-        run: bash scripts/run-owned-s3-security-tests.sh
+        run: bash scripts/run-owned-s3-security-tests.sh --nextest
       - name: Lint the supported storage target profile
         run: cargo clippy -p graphql-orm-storage --locked --no-default-features --features local,s3,azure --all-targets -- -D warnings
       - name: Document local and S3 storage with warnings denied
@@ -170,13 +175,23 @@ jobs:
       - uses: dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1
         with:
           components: clippy,rust-src
+      - uses: ./.github/actions/ci-rust-test-tools
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
       # The fixture runner tests run in orm-fixtures; scripts/check-ci-orm-split.py
       # requires this list to be exactly the tests those binaries define.
-      - run: cargo test -p graphql-orm -- --exact --skip backend_coexistence_fixture::sqlite_and_mssql_services_can_share_one_graphql_orm_build --skip backend_coexistence_fixture::direct_host_dependency_resolves_one_exact_agql_auth_universe --skip cross_crate_relations_fixture::generated_relationships_execute_across_real_crate_boundaries --skip federation_end_to_end_fixture::two_orm_subgraphs_compose_and_join_through_the_router --skip migration_api_compatibility_fixture::external_legacy_migration_surface_compiles --skip relationship_capability_fixture::pascal_relationship_semantics_compile_as_a_complete_query_capability --skip repository_aggregate_consumer_fixture::external_repository_aggregate_consumer_requires_no_direct_graphql_dependency
-      - run: cargo test -p graphql-orm --locked --features time --test time_host_fields --test implicit_timestamp_defaults
-      - run: cargo test -p graphql-orm --no-default-features --features sqlite,router-protocol --test federation_entity_keys_contract --test operation_catalog_sdl_conformance --test sqlite_input_disclosure
-      - run: cargo test -p graphql-orm --no-default-features --features sqlite --test federation_entity_keys_case_features
+      - run: >-
+          cargo nextest run -p graphql-orm -E
+          'not ((binary(=consumer_fixtures) & test(=backend_coexistence_fixture::sqlite_and_mssql_services_can_share_one_graphql_orm_build))
+          | (binary(=consumer_fixtures) & test(=backend_coexistence_fixture::direct_host_dependency_resolves_one_exact_agql_auth_universe))
+          | (binary(=cross_crate_fixtures) & test(=cross_crate_relations_fixture::generated_relationships_execute_across_real_crate_boundaries))
+          | (binary(=cross_crate_fixtures) & test(=federation_end_to_end_fixture::two_orm_subgraphs_compose_and_join_through_the_router))
+          | (binary(=consumer_fixtures) & test(=migration_api_compatibility_fixture::external_legacy_migration_surface_compiles))
+          | (binary(=consumer_fixtures) & test(=relationship_capability_fixture::pascal_relationship_semantics_compile_as_a_complete_query_capability))
+          | (binary(=consumer_fixtures) & test(=repository_aggregate_consumer_fixture::external_repository_aggregate_consumer_requires_no_direct_graphql_dependency)))'
+      - run: cargo test -p graphql-orm --doc
+      - run: cargo nextest run -p graphql-orm --locked --features time --test time_host_fields --test implicit_timestamp_defaults
+      - run: cargo nextest run -p graphql-orm --no-default-features --features sqlite,router-protocol --test federation_entity_keys_contract --test operation_catalog_sdl_conformance --test sqlite_input_disclosure
+      - run: cargo nextest run -p graphql-orm --no-default-features --features sqlite --test federation_entity_keys_case_features
         env:
           GRAPHQL_ORM_FIELD_CASE: PascalCase
           GRAPHQL_ORM_ARGUMENT_CASE: snake_case
@@ -185,12 +200,13 @@ jobs:
           GRAPHQL_ORM_RESOLVER_CASE: PascalCase
           GRAPHQL_ORM_ARGUMENT_CASE: PascalCase
           GRAPHQL_ORM_FIELD_CASE: PascalCase
-        run: cargo test -p graphql-orm --features router-protocol --test keyed_changed_subscriptions --test subscription_path_order --test empty_filter_semantics --test composite_subscription_scopes --test node_id_version_relations --test link_relation_patterns --test operation_catalog_sdl_conformance --test sqlite_input_disclosure --test client_facing_metadata
+        run: cargo nextest run -p graphql-orm --features router-protocol --test keyed_changed_subscriptions --test subscription_path_order --test empty_filter_semantics --test composite_subscription_scopes --test node_id_version_relations --test link_relation_patterns --test operation_catalog_sdl_conformance --test sqlite_input_disclosure --test client_facing_metadata
       - run: cargo clippy -p graphql-orm --all-targets -- -D warnings
       # The opt-in replay feature reads cfgs that graphql-orm's build script
       # sets; only the release replay profile built it before (#774 review).
       - name: Lint and run owned-planning replay on the qualified toolchain
         run: |
+          unset CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS
           cargo clippy -p graphql-orm --locked --no-default-features --features sqlite,owned-planning-replay --lib -- -D warnings
           cargo test -p graphql-orm --locked --no-default-features --features sqlite,owned-planning-replay --lib replay_positive
       - run: RUSTDOCFLAGS="-D warnings" cargo doc -p graphql-orm -p graphql-orm-macros --no-deps
@@ -206,6 +222,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1
         with:
           components: rustfmt
+      - uses: ./.github/actions/ci-rust-test-tools
+        with:
+          nextest: 'false'
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
       - run: scripts/check-schema-export.sh
 
@@ -218,8 +237,11 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1
+      - uses: ./.github/actions/ci-rust-test-tools
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-      - run: cargo test -p graphql-orm --test consumer_fixtures --test cross_crate_fixtures
+      # Keep the fixture binaries sequential because they share target/fixtures.
+      - run: cargo nextest run -p graphql-orm --test consumer_fixtures
+      - run: cargo nextest run -p graphql-orm --test cross_crate_fixtures
       - name: Check backup adapter backend selection
         run: bash scripts/check-backup-backend-fixture.sh
       - name: Run the graphql-orm-usage skill examples and behaviour contract
@@ -236,14 +258,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1
         with:
           components: clippy,rust-src
+      - uses: ./.github/actions/ci-rust-test-tools
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
       - name: Execute opt-in runtime GraphQL reads and mutations on owned backends
         env:
           CARGO_BUILD_JOBS: "2"
         run: |
-          cargo test -p graphql-orm --locked --no-default-features --features sqlite,runtime-graphql --lib --test runtime_graphql --test runtime_mutations --test runtime_scalar_readback --test sqlite_runtime_queries --test runtime_live --test runtime_search_graphql --test runtime_search_writes --test runtime_operation_assurance --test runtime_graphql_formats -- --test-threads=1
-          cargo test -p graphql-orm --locked --no-default-features --features postgres,runtime-graphql --lib --test runtime_graphql --test runtime_mutations --test runtime_scalar_readback --test runtime_live --test runtime_search_graphql --test runtime_search_writes --test runtime_search_ir --test runtime_many_to_many --test runtime_search_long_tables -- --test-threads=1
-          cargo test -p graphql-orm --locked --no-default-features --features mssql,runtime-graphql --test runtime_graphql_unsupported
+          cargo nextest run -p graphql-orm --locked --no-default-features --features sqlite,runtime-graphql --lib --test runtime_graphql --test runtime_mutations --test runtime_scalar_readback --test sqlite_runtime_queries --test runtime_live --test runtime_search_graphql --test runtime_search_writes --test runtime_operation_assurance --test runtime_graphql_formats --test-threads 1
+          cargo nextest run --profile ci-postgres -p graphql-orm --locked --no-default-features --features postgres,runtime-graphql --lib --test runtime_graphql --test runtime_mutations --test runtime_scalar_readback --test runtime_live --test runtime_search_graphql --test runtime_search_writes --test runtime_search_ir --test runtime_many_to_many --test runtime_search_long_tables
+          cargo nextest run -p graphql-orm --locked --no-default-features --features mssql,runtime-graphql --test runtime_graphql_unsupported
           cargo clippy -p graphql-orm -p graphql-orm-macros --locked --no-default-features --features sqlite,mssql,runtime-graphql --all-targets -- -D warnings
 
   # Fixture workspaces build into the shared target/fixtures directory used by
@@ -259,6 +282,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1
         with:
           components: clippy,rust-src
+      - uses: ./.github/actions/ci-rust-test-tools
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
       - name: Compile and lint every backend target
         run: |
@@ -267,33 +291,33 @@ jobs:
           done
       - name: Type write admissions by backend (compile-only, #921)
         run: |
-          cargo test -p graphql-orm --locked --no-default-features --features sqlite,postgres --test compile_ui write_pipeline_ui::
-      - run: cargo test -p graphql-orm --no-default-features --features postgres --test federation_entity_keys_postgres --test zero_public_write_inputs_backends
+          cargo nextest run -p graphql-orm --locked --no-default-features --features sqlite,postgres --test compile_ui write_pipeline_ui::
+      - run: cargo nextest run -p graphql-orm --no-default-features --features postgres --test federation_entity_keys_postgres --test zero_public_write_inputs_backends
       - name: Verify nested create on owned PostgreSQL
         run: |
-          cargo test -p graphql-orm --locked --no-default-features --features postgres --test nested_create -- --include-ignored --test-threads=1
-          cargo test -p graphql-orm --locked --no-default-features --features postgres --test compile_ui nested_create_ui::
+          cargo nextest run --profile ci-postgres -p graphql-orm --locked --no-default-features --features postgres --test nested_create --run-ignored all
+          cargo nextest run -p graphql-orm --locked --no-default-features --features postgres --test compile_ui nested_create_ui::
       - name: Check composite subscription scope declarations on native backends
         run: |
           for backend in postgres mssql; do
-            cargo test -p graphql-orm --locked --no-default-features --features "$backend,router-protocol" --test composite_subscription_scopes
+            cargo nextest run -p graphql-orm --locked --no-default-features --features "$backend,router-protocol" --test composite_subscription_scopes
           done
       - name: Verify owned PostgreSQL lifetime, non-bypass RLS, managed versions, keyed subscriptions, node ids and FK/key migration order
         env:
           CARGO_BUILD_JOBS: "1"
         run: |
-          cargo test -p graphql-orm --locked --no-default-features --features postgres --test full_text_search --test search_helper_conflicts --test like_escape_matrix --test loader_chunks_postgres --test query_loader_batch --test order_aggregate_visibility --test owned_postgres_lifecycle --test computed_field_invalidation --test postgres_rls --test postgres_rls_drift --test write_assurance_contracts --test empty_filter_semantics --test keyed_changed_subscriptions --test node_ids --test point_read_visibility_backends --test server_only_relation_keys --test principal_bound_upserts --test postgres_table_case --test migration_safety --test migration_composite_uniques --test postgres_table_contracts --test temporal_bind_compatibility --test mutation_hook_public_errors --test visible_row_pages --test write_scope_contracts --test ordered_sort --test keyset_decimals --test page_limit_contract --test client_error_contract --test client_facing_metadata -- --include-ignored --test-threads=1
-          cargo test -p graphql-orm --locked --no-default-features --features postgres,change-journal --test postgres_rls_coverage --test postgres_change_journal_paths --test postgres_change_journal_truncate --test ordinary_write_pipeline --test dependent_delete_repro --test backup_roundtrip -- --include-ignored --test-threads=1
-          cargo test -p graphql-orm --locked --no-default-features --features postgres,change-journal --lib catalog_read_cancellation -- --include-ignored --test-threads=1
-          cargo test -p graphql-orm --locked --no-default-features --features sqlite,change-journal --test ordinary_write_pipeline --test dependent_delete_repro --test backup_roundtrip --test generated_error_sanitization
+          cargo nextest run --profile ci-postgres -p graphql-orm --locked --no-default-features --features postgres --test full_text_search --test search_helper_conflicts --test like_escape_matrix --test loader_chunks_postgres --test query_loader_batch --test order_aggregate_visibility --test owned_postgres_lifecycle --test computed_field_invalidation --test postgres_rls --test postgres_rls_drift --test write_assurance_contracts --test empty_filter_semantics --test keyed_changed_subscriptions --test node_ids --test point_read_visibility_backends --test server_only_relation_keys --test principal_bound_upserts --test postgres_table_case --test migration_safety --test migration_composite_uniques --test postgres_table_contracts --test temporal_bind_compatibility --test mutation_hook_public_errors --test visible_row_pages --test write_scope_contracts --test ordered_sort --test keyset_decimals --test page_limit_contract --test client_error_contract --test client_facing_metadata --run-ignored all
+          cargo nextest run --profile ci-postgres -p graphql-orm --locked --no-default-features --features postgres,change-journal --test postgres_rls_coverage --test postgres_change_journal_paths --test postgres_change_journal_truncate --test ordinary_write_pipeline --test dependent_delete_repro --test backup_roundtrip --run-ignored all
+          cargo nextest run --profile ci-postgres -p graphql-orm --locked --no-default-features --features postgres,change-journal --lib catalog_read_cancellation --run-ignored all
+          cargo nextest run -p graphql-orm --locked --no-default-features --features sqlite,change-journal --test ordinary_write_pipeline --test dependent_delete_repro --test backup_roundtrip --test generated_error_sanitization
       - name: Execute the global node lookup through the router on owned PostgreSQL
         env:
           CARGO_BUILD_JOBS: "2"
-        run: cargo test -p graphql-orm --locked --no-default-features --features sqlite --test cross_crate_fixtures -- --ignored federation_end_to_end_fixture::node_lookup_through_the_router_on_owned_postgres
+        run: cargo nextest run --profile ci-postgres -p graphql-orm --locked --no-default-features --features sqlite --test cross_crate_fixtures -- --ignored federation_end_to_end_fixture::node_lookup_through_the_router_on_owned_postgres
       - name: Execute runtime strings and binding identity on owned PostgreSQL
         env:
           CARGO_BUILD_JOBS: "2"
-        run: cargo test -p graphql-orm --locked --no-default-features --features postgres --test runtime_strings -- --include-ignored --test-threads=1
+        run: cargo nextest run --profile ci-postgres -p graphql-orm --locked --no-default-features --features postgres --test runtime_strings --run-ignored all
       - name: Execute the private runtime string consumer on owned PostgreSQL
         env:
           CARGO_BUILD_JOBS: "2"
@@ -302,19 +326,19 @@ jobs:
         run: cargo run --manifest-path crates/graphql-orm/tests/fixtures/repository-aggregate-consumer/Cargo.toml --target-dir target/fixtures --locked --no-default-features --features sqlite --example runtime_strings
       - name: Execute owned runtime migration preservation and compatibility
         run: |
-          cargo test -p graphql-orm --locked --no-default-features --features postgres --test runtime_mutations --test runtime_migrations --test runtime_schema_ir --test runtime_migration_memory --test migration_planner --test migration_apply_contracts --test migration_safety -- --test-threads=1
-          cargo test -p graphql-orm --locked --no-default-features --features mssql --test runtime_migrations_unsupported
+          cargo nextest run --profile ci-postgres -p graphql-orm --locked --no-default-features --features postgres --test runtime_mutations --test runtime_migrations --test runtime_schema_ir --test runtime_migration_memory --test migration_planner --test migration_apply_contracts --test migration_safety
+          cargo nextest run -p graphql-orm --locked --no-default-features --features mssql --test runtime_migrations_unsupported
           for backend in postgres mssql; do
             cargo test --manifest-path crates/graphql-orm/tests/fixtures/migration-api-compatibility/Cargo.toml --target-dir target/fixtures --locked --no-default-features --features "$backend"
           done
       - name: Execute host timestamps on owned PostgreSQL
-        run: cargo test -p graphql-orm --locked --no-default-features --features postgres --test host_timestamps -- --ignored --test-threads=1
+        run: cargo nextest run --profile ci-postgres -p graphql-orm --locked --no-default-features --features postgres --test host_timestamps --run-ignored ignored-only
       - name: Execute the private PostgreSQL host timestamp consumer
         run: cargo test --manifest-path crates/graphql-orm/tests/fixtures/repository-aggregate-consumer/Cargo.toml --target-dir target/fixtures --locked --no-default-features --features postgres --test host_timestamps -- --ignored --test-threads=1
       - name: Check standalone MSSQL production graph without dev-dependency unification
         run: cargo check -p graphql-orm --locked --no-default-features --features mssql
       - name: Execute MSSQL schema and query regressions without a database
-        run: cargo test -p graphql-orm --locked --no-default-features --features mssql --test mssql_federation_contracts --test runtime_record_contracts --test runtime_schema_ir --test composite_primary_keys --test zero_public_write_inputs_backends --test mssql_owned_connections --test mssql_owned_queries --test mssql_owned_writes
+        run: cargo nextest run -p graphql-orm --locked --no-default-features --features mssql --test mssql_federation_contracts --test runtime_record_contracts --test runtime_schema_ir --test composite_primary_keys --test zero_public_write_inputs_backends --test mssql_owned_connections --test mssql_owned_queries --test mssql_owned_writes
 
   orm-security-sqlite:
     name: Current authority and subscription privacy (SQLite)
@@ -327,6 +351,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1
+      - uses: ./.github/actions/ci-rust-test-tools
+        with:
+          nextest: 'false'
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
       - name: Require current authority, strict policies, pagination, and private event delivery
         run: |
@@ -354,6 +381,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1
         with:
           components: clippy
+      - uses: ./.github/actions/ci-rust-test-tools
+        with:
+          nextest: 'false'
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           key: orm-security-portable-${{ matrix.backend }}
@@ -373,6 +403,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1
+      - uses: ./.github/actions/ci-rust-test-tools
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
       - name: Execute the complete owned MSSQL lane
         env:
@@ -381,7 +412,7 @@ jobs:
       - name: Verify TLS and retained query notifications on owned servers
         env:
           GRAPHQL_ORM_TEST_MSSQL_PULL: missing
-        run: cargo test -p graphql-orm --locked --no-default-features --features mssql --test mssql_owned_connections -- --ignored --test-threads=1
+        run: cargo nextest run --profile ci-mssql -p graphql-orm --locked --no-default-features --features mssql --test mssql_owned_connections --run-ignored ignored-only
 
   orm-text-group-pages:
     runs-on: ubuntu-latest
@@ -393,17 +424,18 @@ jobs:
       - uses: dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1
         with:
           components: clippy
+      - uses: ./.github/actions/ci-rust-test-tools
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
       - name: Execute complete SQLite groups and authorized aggregates
-        run: cargo test -p graphql-orm --locked --no-default-features --features sqlite --lib --test complete_group_pages --test portable_group_pages --test grouped_aggregates
+        run: cargo nextest run -p graphql-orm --locked --no-default-features --features sqlite --lib --test complete_group_pages --test portable_group_pages --test grouped_aggregates
       - name: Execute the dependency-minimal private repository example
         run: cargo run --manifest-path crates/graphql-orm/tests/fixtures/repository-aggregate-consumer/Cargo.toml --target-dir target/fixtures --locked --no-default-features --features sqlite --example complete_events
       - name: Verify unsupported profiles before pool I/O
         run: |
-          cargo test -p graphql-orm --locked --no-default-features --features postgres --lib
-          cargo test -p graphql-orm --locked --no-default-features --features mssql --lib --test complete_group_pages_unsupported
+          cargo nextest run -p graphql-orm --locked --no-default-features --features postgres --lib
+          cargo nextest run -p graphql-orm --locked --no-default-features --features mssql --lib --test complete_group_pages_unsupported
       - name: Execute existing aggregates on a test-owned PostgreSQL container
-        run: cargo test -p graphql-orm --locked --no-default-features --features postgres --test grouped_aggregates_postgres --test portable_group_pages -- --ignored --test-threads=1
+        run: cargo nextest run --profile ci-postgres -p graphql-orm --locked --no-default-features --features postgres --test grouped_aggregates_postgres --test portable_group_pages --run-ignored ignored-only
       - name: Execute the private PostgreSQL consumer without query SQL
         run: cargo test --manifest-path crates/graphql-orm/tests/fixtures/repository-aggregate-consumer/Cargo.toml --target-dir target/fixtures --locked --no-default-features --features postgres --test portable_groups -- --ignored --test-threads=1
       - name: Check explicit backend Clippy and Rustdoc lanes
@@ -424,10 +456,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1
         with:
           components: clippy
+      - uses: ./.github/actions/ci-rust-test-tools
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-      - run: cargo test -p graphql-orm --locked --no-default-features --features sqlite --test projection_visibility --test read_projections
+      - run: cargo nextest run -p graphql-orm --locked --no-default-features --features sqlite --test projection_visibility --test read_projections
       - name: Execute projection authorization on a test-owned PostgreSQL container
-        run: cargo test -p graphql-orm --locked --no-default-features --features postgres --test projection_visibility
+        run: cargo nextest run --profile ci-postgres -p graphql-orm --locked --no-default-features --features postgres --test projection_visibility
       - run: cargo run --manifest-path crates/graphql-orm/tests/fixtures/repository-aggregate-consumer/Cargo.toml --target-dir target/fixtures --locked --no-default-features --features sqlite --example policy_projections
       - name: Check explicit backend lanes
         run: |
@@ -450,9 +483,10 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1
+      - uses: ./.github/actions/ci-rust-test-tools
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-      - run: cargo test -p graphql-orm --locked --no-default-features --features sqlite --test write_assurance_contracts --test empty_filter_semantics --test keyed_changed_subscriptions --test node_ids --test grouped_aggregates --test subscription_path_order --test composite_subscription_scopes --test operation_catalog_sdl_conformance --test sqlite_input_disclosure --test client_facing_metadata
-      - run: cargo test -p graphql-orm --locked --no-default-features --features sqlite --test compile_ui record_version_ui
+      - run: cargo nextest run -p graphql-orm --locked --no-default-features --features sqlite --test write_assurance_contracts --test empty_filter_semantics --test keyed_changed_subscriptions --test node_ids --test grouped_aggregates --test subscription_path_order --test composite_subscription_scopes --test operation_catalog_sdl_conformance --test sqlite_input_disclosure --test client_facing_metadata
+      - run: cargo nextest run -p graphql-orm --locked --no-default-features --features sqlite --test compile_ui record_version_ui
 
   # Enumerate provider lanes from scripts/check-ai-provider-lanes.sh and fan
   # them across parallel runners, mirroring release.yml.
@@ -495,6 +529,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1
+      - uses: ./.github/actions/ci-rust-test-tools
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           key: ai-provider-tests-no-debug-${{ matrix.provider }}
@@ -506,6 +541,7 @@ jobs:
         run: python3 scripts/run-with-resource-logging.py scripts/check-ai-provider-lanes.sh test "${PROVIDER}"
         env:
           PROVIDER: ${{ matrix.provider }}
+          GRAPHQL_ORM_AI_NEXTEST: "1"
           GRAPHQL_ORM_AI_PRUNE_TEST_EXECUTABLES: "1"
       - name: Runner resources after provider lane
         if: always()
@@ -530,8 +566,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1
         with:
           components: clippy
+      - uses: ./.github/actions/ci-rust-test-tools
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-      - run: cargo test -p graphql-orm-ai --test graphql_naming
+      - run: cargo nextest run -p graphql-orm-ai --test graphql_naming
         env:
           GRAPHQL_ORM_AI_CASE: PascalCase
           GRAPHQL_ORM_RESOLVER_CASE: PascalCase
@@ -563,10 +600,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1
         with:
           components: clippy
+      - uses: ./.github/actions/ci-rust-test-tools
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-      - run: cargo test -p graphql-orm-router-protocol --locked
-      - run: cargo test -p graphql-orm-router --locked
-      - run: cargo test -p graphql-orm-router --locked --features auth-agql
+      - run: cargo nextest run -p graphql-orm-router-protocol --locked
+      - run: cargo test -p graphql-orm-router-protocol --locked --doc
+      - run: cargo nextest run -p graphql-orm-router --locked
+      - run: cargo test -p graphql-orm-router --locked --doc
+      - run: cargo nextest run -p graphql-orm-router --locked --features auth-agql
+      - run: cargo test -p graphql-orm-router --locked --features auth-agql --doc
       - name: Check standalone router production graph with auth-agql
         run: cargo check -p graphql-orm-router --features auth-agql --locked
       - name: Validate a fresh standalone router consumer without an input lockfile
@@ -632,6 +673,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1
         with:
           components: clippy
+      - uses: ./.github/actions/ci-rust-test-tools
+        with:
+          nextest: 'false'
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
       - name: Compile and lint every AI target on alternate backends
         run: |
@@ -676,6 +720,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1
+      - uses: ./.github/actions/ci-rust-test-tools
+        with:
+          nextest: 'false'
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
       - name: Run ORM parity against a test-owned disposable PostgreSQL container
         run: scripts/run-owned-database-lanes.sh ai-postgres
@@ -692,6 +739,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1
+      - uses: ./.github/actions/ci-rust-test-tools
+        with:
+          nextest: 'false'
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
       - name: Run ORM parity against a test-owned disposable SQL Server container
         env:
