@@ -79,7 +79,7 @@ an unbounded value.
 | `subgraphs` | At least one static source is required. |
 | `allowPlaintextHttp` | `false`. Outbound `http` URLs are accepted only for `localhost` and loopback IP literals; `true` also accepts them for other hosts. See [Outbound transport](#outbound-transport). |
 | `useEnvironmentProxy` | `false`. The schema client ignores proxy environment variables; `true` routes it through them. See [Outbound transport](#outbound-transport). |
-| `forwardedHeaders` | Empty. Credential, cookie, hop-by-hop, transport, caller-identity, router-internal (`x-graphql-orm-router*`, `graphql-orm-router*`), and underscore-containing names are rejected. |
+| `forwardedHeaders` | Empty. Credential, cookie, hop-by-hop, transport, forwarding/client-IP, client-certificate/mTLS, proxy caller-identity, router-internal (`x-graphql-orm-router*`, `graphql-orm-router*`), and underscore-containing names are rejected. |
 | `schemaFetchTimeoutMs` | 10000. |
 | `maxSdlBytes` | 2097152 per SDL or protocol response. |
 | `schemaPollIntervalMs` | 30000. |
@@ -491,7 +491,10 @@ operations per connection, downstream broadcast capacity 32, upstream buffer
 capacity 1024, 64 KiB client messages (enforced in the WebSocket frame codec),
 a 3000 ms `connection_init` deadline, a 60000 ms idle timeout (`idleTimeoutMs`),
 and a 30000 ms server keepalive `Ping` interval (`pingIntervalMs`, defaulting
-to half of `idleTimeoutMs`). Configure the attempt budget with
+to half of `idleTimeoutMs`). After any server-initiated WebSocket `Close` frame
+the router allows a short close-handshake grace period (1 s) before shutting
+down the underlying TCP transport so silent peers cannot retain sockets outside
+`maxConnections`. Configure the attempt budget with
 `maxConnectionAttemptsPerSecond`. Excess attempts return HTTP 429 with
 `Retry-After: 1`. All queues are bounded. Delivery is ephemeral and
 unreplayed.
@@ -634,10 +637,14 @@ Upstream requests carry only these client headers: `Accept`,
 `If-Range` when `allowRange` is set, the verified `Authorization`, and the
 route's `forwardRequestHeaders`. Cookies, `Forwarded`, `X-Forwarded-*`,
 client-supplied identity and client-address headers, method-override and
-URL-rewrite headers, proxy-asserted identity headers (such as
-`X-Amzn-Oidc-*`, `X-Ms-Client-Principal*`, `X-Goog-Iap-Jwt-Assertion`,
-`Cf-Access-Jwt-Assertion`, `X-Jwt-Assertion`, `X-Consumer-*`,
-`X-Ssl-Client-*`, `X-Client-Cert`, and `X-Forwarded-Client-Cert`), router
+URL-rewrite headers, proxy-asserted identity and client-certificate headers
+(such as `Remote-*`, `X-Remote-*`, `X-Amzn-Oidc-*`, `X-Amzn-Mtls-*`,
+`X-Ms-Client-Principal*`, `X-Ms-Token-*`, `X-Goog-Iap-*`,
+`X-Goog-Authenticated-User-*`, `Cf-Access-*`, `X-Pomerium-*`,
+`Tailscale-User-*`, `Tailscale-Cap-*`, `X-Appengine-*`, `X-Jwt-Assertion`,
+`X-Consumer-*`, `X-Credential-*`, `Ssl-Client-*`, `X-Ssl-Client-*`,
+`X-Tls-Client-*`, `Client-Cert`, `Client-Cert-Chain`, `X-Client-Cert*`, and
+`X-Forwarded-Client-Cert`), router
 internal headers, and hop-by-hop headers are never forwarded. Neither is any
 header the client names in its `Connection` header (RFC 9110 section 7.6.1).
 Configured names must not contain `_`, because CGI-style servers read

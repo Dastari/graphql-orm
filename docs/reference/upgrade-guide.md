@@ -72,6 +72,23 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.261.0; `graphql-orm-macros` 0.261.0; `graphql-orm-operation-catalog` 0.19.0; `graphql-orm-storage` 0.21.0; `graphql-orm-backup` 0.34.0; `graphql-orm-ai-tool-profiles` 0.33.0; `graphql-orm-ai` 0.179.0; `graphql-orm-router-protocol` 0.4.0; `graphql-orm-router` 0.23.0.
 
+- **Action needed** — Router 0.25.0 extends the shared request-header deny-list
+  for `RouterConfig::forward_header` (`forwardedHeaders`) and byte-route
+  `forward_request_header` (`forwardRequestHeaders`) with additional proxy-set
+  identity, client-certificate/mTLS, and forwarding headers; shuts down the
+  underlying WebSocket transport after a 1 s close-handshake grace period
+  following any server-initiated `Close` frame; pins subgraph
+  `execution_targets` inside each immutable `ActiveRouterGraph`; bounds
+  retained dynamic registration `admission_attempts` to 256 entries; and
+  decouples JWKS key refreshes from role-scope catalogue refreshes under
+  `auth-agql` (#1044, #1034).
+  [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0240-to-0250-websocket-transport-close-header-deny-list-and-reliability-fixes)
+- **No action** — Router protocol 0.5.0 enforces a 128-level JSON nesting depth
+  cap and zero-allocation streaming 1 MiB byte-size check during
+  `DescriptorExtension` validation, and canonicalizes extension JSON values
+  iteratively without call-stack recursion (#1034).
+  [Router protocol migration](../../crates/graphql-orm-router-protocol/MIGRATION.md#040-to-050-bounded-extension-validation-and-iterative-canonicalization)
+
 - **No action** — Operation catalog 0.20.0 makes RFC 8785 canonicalization,
   legacy canonical JSON hashing, and `parse_graphql_type` iterative with a
   safe-integer RFC 8785 fast path, rejects malformed repeated `!` markers,

@@ -3,12 +3,25 @@ title: graphql-orm-router-protocol changelog
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-08-11
+last_reviewed: 2026-12-04
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.5.0
+
+- **No action.** Bound `DescriptorExtension` validation against excessive JSON
+  nesting depth (maximum 128 container levels, matching `serde_json`'s wire
+  limit) and replace full-payload `Vec<u8>` buffering during size validation
+  with a bounded counting `io::Write` sink that stops immediately at the 1 MiB
+  cap.
+- **No action.** Make `canonical_json_value` iterative with an explicit
+  container stack so canonicalizing extension payloads never risks call-stack
+  overflow. Protocol wire format, fingerprints, and public signatures are
+  unchanged.
+  [Migration](MIGRATION.md#040-to-050-bounded-extension-validation-and-iterative-canonicalization)
 
 ## Unreleased - 0.4.0
 

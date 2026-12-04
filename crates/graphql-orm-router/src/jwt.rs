@@ -830,13 +830,19 @@ impl JwksAuthenticationProvider {
     }
 
     async fn refresh_verification_state(&self) -> Result<(), AuthenticationError> {
-        self.refresh_keys().await?;
+        let keys_result = self.refresh_keys().await;
         #[cfg(feature = "auth-agql")]
-        if let Err(error) = self.refresh_role_scope_catalogue().await {
-            self.role_scope_refresh_failure_total
-                .fetch_add(1, Ordering::Relaxed);
-            return Err(error);
-        }
+        let catalogue_result = {
+            let result = self.refresh_role_scope_catalogue().await;
+            if result.is_err() {
+                self.role_scope_refresh_failure_total
+                    .fetch_add(1, Ordering::Relaxed);
+            }
+            result
+        };
+        keys_result?;
+        #[cfg(feature = "auth-agql")]
+        catalogue_result?;
         Ok(())
     }
 

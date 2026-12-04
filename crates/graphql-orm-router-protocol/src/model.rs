@@ -326,8 +326,8 @@ impl DescriptorExtension {
             payload,
             fingerprint: Fingerprint::sha256("pending descriptor extension"),
         };
-        extension.canonicalize();
         extension.validate_shape()?;
+        extension.canonicalize();
         extension.fingerprint = extension.compute_fingerprint();
         Ok(extension)
     }
@@ -354,16 +354,22 @@ impl DescriptorExtension {
                 "descriptor extension name must be lower-case and version must be positive",
             ));
         }
-        let payload_bytes = serde_json::to_vec(&self.payload).map_err(|_| {
-            ProtocolError::new(
-                ProtocolErrorKind::InvalidDescriptor,
-                "descriptor extension payload is not valid JSON",
-            )
-        })?;
-        if payload_bytes.len() > 1024 * 1024 {
+        validate_json_depth(&self.payload, MAX_EXTENSION_JSON_DEPTH)?;
+        let mut counter = BoundedByteCounter {
+            written: 0,
+            limit: MAX_EXTENSION_PAYLOAD_BYTES,
+            exceeded: false,
+        };
+        if serde_json::to_writer(&mut counter, &self.payload).is_err() {
+            if counter.exceeded {
+                return Err(ProtocolError::new(
+                    ProtocolErrorKind::InvalidDescriptor,
+                    "descriptor extension payload exceeds one mebibyte",
+                ));
+            }
             return Err(ProtocolError::new(
                 ProtocolErrorKind::InvalidDescriptor,
-                "descriptor extension payload exceeds one mebibyte",
+                "descriptor extension payload is not valid JSON",
             ));
         }
         Ok(())
@@ -500,6 +506,9 @@ impl SubgraphDescriptorBuilder {
 
     /// Canonicalizes, fingerprints, and validates the complete descriptor.
     pub fn build(mut self) -> Result<SubgraphDescriptor, ProtocolError> {
+        for extension in &self.descriptor.extensions {
+            extension.validate_shape()?;
+        }
         self.descriptor.canonicalize();
         self.descriptor.fingerprints.authorization = self.descriptor.authorization_fingerprint();
         self.descriptor.fingerprints.combined = self.descriptor.combined_fingerprint();
@@ -719,22 +728,171 @@ fn fingerprint_json(value: &impl Serialize) -> Fingerprint {
     Fingerprint::sha256(bytes)
 }
 
-fn canonical_json_value(value: Value) -> Value {
-    match value {
-        Value::Array(values) => {
-            Value::Array(values.into_iter().map(canonical_json_value).collect())
+const MAX_EXTENSION_PAYLOAD_BYTES: usize = 1024 * 1024;
+const MAX_EXTENSION_JSON_DEPTH: usize = 128;
+
+struct BoundedByteCounter {
+    written: usize,
+    limit: usize,
+    exceeded: bool,
+}
+
+impl std::io::Write for BoundedByteCounter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let Some(next) = self.written.checked_add(buf.len()) else {
+            self.exceeded = true;
+            return Err(std::io::Error::other("payload byte limit exceeded"));
+        };
+        if next > self.limit {
+            self.exceeded = true;
+            return Err(std::io::Error::other("payload byte limit exceeded"));
         }
-        Value::Object(values) => {
-            let mut entries = values.into_iter().collect::<Vec<_>>();
-            entries.sort_by(|left, right| left.0.cmp(&right.0));
-            Value::Object(
-                entries
-                    .into_iter()
-                    .map(|(name, value)| (name, canonical_json_value(value)))
-                    .collect(),
-            )
+        self.written = next;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+enum JsonDepthFrame<'a> {
+    Array(std::slice::Iter<'a, Value>),
+    Object(serde_json::map::Values<'a>),
+}
+
+fn validate_json_depth(root: &Value, max_depth: usize) -> Result<(), ProtocolError> {
+    let mut stack = Vec::new();
+    let mut current = root;
+    loop {
+        match current {
+            Value::Array(values) => {
+                if stack.len() >= max_depth {
+                    return Err(ProtocolError::new(
+                        ProtocolErrorKind::InvalidDescriptor,
+                        "descriptor extension payload exceeds maximum nesting depth",
+                    ));
+                }
+                stack.push(JsonDepthFrame::Array(values.iter()));
+            }
+            Value::Object(values) => {
+                if stack.len() >= max_depth {
+                    return Err(ProtocolError::new(
+                        ProtocolErrorKind::InvalidDescriptor,
+                        "descriptor extension payload exceeds maximum nesting depth",
+                    ));
+                }
+                stack.push(JsonDepthFrame::Object(values.values()));
+            }
+            _ => {}
         }
-        scalar => scalar,
+
+        let next = loop {
+            match stack.last_mut() {
+                None => return Ok(()),
+                Some(JsonDepthFrame::Array(iter)) => {
+                    if let Some(value) = iter.next() {
+                        break value;
+                    }
+                    stack.pop();
+                }
+                Some(JsonDepthFrame::Object(iter)) => {
+                    if let Some(value) = iter.next() {
+                        break value;
+                    }
+                    stack.pop();
+                }
+            }
+        };
+        current = next;
+    }
+}
+
+enum CanonicalJsonFrame {
+    Array {
+        remaining: std::vec::IntoIter<Value>,
+        built: Vec<Value>,
+    },
+    Object {
+        current_key: String,
+        remaining: std::vec::IntoIter<(String, Value)>,
+        built: serde_json::Map<String, Value>,
+    },
+}
+
+fn canonical_json_value(mut current: Value) -> Value {
+    let mut stack: Vec<CanonicalJsonFrame> = Vec::new();
+    loop {
+        match current {
+            Value::Array(values) => {
+                let len = values.len();
+                let mut remaining = values.into_iter();
+                if let Some(first) = remaining.next() {
+                    stack.push(CanonicalJsonFrame::Array {
+                        remaining,
+                        built: Vec::with_capacity(len),
+                    });
+                    current = first;
+                    continue;
+                }
+                current = Value::Array(Vec::new());
+            }
+            Value::Object(values) => {
+                let mut entries = values.into_iter().collect::<Vec<_>>();
+                entries.sort_by(|left, right| left.0.cmp(&right.0));
+                let len = entries.len();
+                let mut remaining = entries.into_iter();
+                if let Some((key, first)) = remaining.next() {
+                    stack.push(CanonicalJsonFrame::Object {
+                        current_key: key,
+                        remaining,
+                        built: serde_json::Map::with_capacity(len),
+                    });
+                    current = first;
+                    continue;
+                }
+                current = Value::Object(serde_json::Map::new());
+            }
+            scalar => {
+                current = scalar;
+            }
+        }
+
+        loop {
+            let Some(frame) = stack.last_mut() else {
+                return current;
+            };
+            match frame {
+                CanonicalJsonFrame::Array { remaining, built } => {
+                    built.push(current);
+                    if let Some(next) = remaining.next() {
+                        current = next;
+                        break;
+                    }
+                    let Some(CanonicalJsonFrame::Array { built, .. }) = stack.pop() else {
+                        unreachable!("top frame was just matched as Array");
+                    };
+                    current = Value::Array(built);
+                }
+                CanonicalJsonFrame::Object {
+                    current_key,
+                    remaining,
+                    built,
+                } => {
+                    let finished_key = std::mem::take(current_key);
+                    built.insert(finished_key, current);
+                    if let Some((next_key, next_value)) = remaining.next() {
+                        *current_key = next_key;
+                        current = next_value;
+                        break;
+                    }
+                    let Some(CanonicalJsonFrame::Object { built, .. }) = stack.pop() else {
+                        unreachable!("top frame was just matched as Object");
+                    };
+                    current = Value::Object(built);
+                }
+            }
+        }
     }
 }
 
@@ -902,4 +1060,36 @@ fn validate_scope_template(value: &str) -> Result<(), String> {
         return Err("scope template has an unmatched closing brace".to_string());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn bounded_byte_counter_stops_at_limit_without_buffering() {
+        let mut counter = BoundedByteCounter {
+            written: 0,
+            limit: 16,
+            exceeded: false,
+        };
+        let payload = json!({"a": "0123456789abcdef0123456789abcdef"});
+        assert!(serde_json::to_writer(&mut counter, &payload).is_err());
+        assert!(counter.exceeded);
+        assert!(counter.written <= 16);
+    }
+
+    #[test]
+    fn canonical_json_value_sorts_nested_objects_iteratively() {
+        let input = json!({
+            "z": [{"b": 2, "a": 1}, []],
+            "a": {"d": {}, "c": true}
+        });
+        let canonical = canonical_json_value(input);
+        assert_eq!(
+            serde_json::to_string(&canonical).unwrap(),
+            r#"{"a":{"c":true,"d":{}},"z":[{"a":1,"b":2},[]]}"#
+        );
+    }
 }

@@ -3,12 +3,24 @@ title: graphql-orm-router
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-03
+last_reviewed: 2026-12-04
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # graphql-orm-router
+
+Version 0.25.0 shuts down the underlying WebSocket transport after a 1 s
+close-handshake grace period whenever the router initiates a `Close` frame;
+extends the shared request-header deny-list for `forwardedHeaders` and byte
+routes with additional proxy-set identity, client-certificate/mTLS, and
+forwarding headers (**Action needed** if configured to forward them); pins
+subgraph execution targets inside each immutable `ActiveRouterGraph` so dynamic
+hot reloads and failed dynamic registrations never affect in-flight requests;
+bounds retained dynamic registration `admission_attempts` to 256 entries; and
+decouples JWKS key refreshes from role-scope catalogue refreshes under
+`auth-agql`. See
+[MIGRATION.md](MIGRATION.md#0240-to-0250-websocket-transport-close-header-deny-list-and-reliability-fixes).
 
 Version 0.24.0 hardens request, WebSocket, and directive handling: rejects
 duplicate `Authorization` headers across GraphQL, admin, byte-route, and
