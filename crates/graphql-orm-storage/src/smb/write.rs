@@ -1,6 +1,11 @@
+use bytes::Buf;
 use sha2::{Digest, Sha256};
 
 use super::*;
+
+// Give a slow producer a chance to fill the request, while still sending a
+// partial batch when the producer stalls.
+const WRITE_BATCH_DELAY: Duration = Duration::from_millis(5);
 
 #[async_trait]
 pub(super) trait SmbBlockWriter: Send + Sync {
@@ -57,13 +62,49 @@ pub(super) async fn write_stream_to_writer<W: SmbBlockWriter + ?Sized>(
     let mut source = body.into_inner();
     let mut offset = 0_u64;
     let mut hasher = Sha256::new();
-    while let Some(chunk) = source.next().await {
-        let chunk = chunk?;
-        hasher.update(&chunk);
+    let mut chunk = Bytes::new();
+    let mut batch = Vec::new();
+    let mut eof = false;
+    loop {
+        if chunk.is_empty() {
+            chunk = match source.next().await {
+                Some(item) => item?,
+                None => break,
+            };
+            if chunk.is_empty() {
+                continue;
+            }
+        }
+
+        let direct;
+        let request = if chunk.len() >= request_limit {
+            // Large source frames can supply a complete request without copying.
+            direct = chunk.split_to(request_limit);
+            direct.as_ref()
+        } else {
+            let deadline = tokio::time::Instant::now() + WRITE_BATCH_DELAY;
+            while batch.len() < request_limit {
+                let count = chunk.len().min(request_limit - batch.len());
+                batch.extend_from_slice(&chunk[..count]);
+                chunk.advance(count);
+                if batch.len() == request_limit {
+                    break;
+                }
+                match tokio::time::timeout_at(deadline, source.next()).await {
+                    Ok(Some(item)) => chunk = item?,
+                    Ok(None) => {
+                        eof = true;
+                        break;
+                    }
+                    Err(_) => break,
+                }
+            }
+            batch.as_slice()
+        };
+        hasher.update(request);
         let mut written = 0_usize;
-        while written < chunk.len() {
-            let request_end = written.saturating_add(request_limit).min(chunk.len());
-            let request = &chunk[written..request_end];
+        while written < request.len() {
+            let request = &request[written..];
             diagnostics.write_requests.fetch_add(1, Ordering::Relaxed);
             let count = writer.write_block(request, offset).await?;
             if count == 0 {
@@ -125,6 +166,10 @@ pub(super) async fn write_stream_to_writer<W: SmbBlockWriter + ?Sized>(
                 );
                 next_progress = offset.saturating_add(WRITE_PROGRESS_INTERVAL);
             }
+        }
+        batch.clear();
+        if eof {
+            break;
         }
     }
 

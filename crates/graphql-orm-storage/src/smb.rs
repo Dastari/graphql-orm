@@ -18,8 +18,8 @@ use smb::{
     Client, ClientConfig, ConnectionConfig, CreateOptions, Dialect, DirAccessMask, Directory, File,
     FileAccessMask, FileAttributes, FileBasicInformation, FileCreateArgs,
     FileDispositionInformation, FileFullDirectoryInformation, FileLinkInformation,
-    FileRenameInformation, FileStandardInformation, Resource, ShareAccessFlags, Status, UncPath,
-    connection::EncryptionMode,
+    FileRenameInformation, FileStandardInformation, GetLen, Resource, ShareAccessFlags, Status,
+    UncPath, connection::EncryptionMode,
 };
 use smb_dtyp::binrw_util::sized_wide_string::SizedWideString;
 use time::OffsetDateTime;
@@ -54,8 +54,7 @@ const TEMP_KEY_EXTRA_BYTES: usize = 48;
 /// Bytes charged per retained name or path, beyond its text, for its
 /// allocation and container slot.
 const LISTED_PATH_OVERHEAD: usize = 64;
-/// Most pages one continuation chain of `list_blobs_page` may return. Each
-/// page re-lists the whole tree; `list_blobs` lists it once.
+/// Most pages one continuation chain of `list_blobs_page` may return.
 const MAX_LISTING_PAGES: u64 = 1_024;
 /// Shortest age [`SmbStorageBackend::sweep_temp_files`] accepts, so that a
 /// small clock difference with the server cannot make an upload in progress
@@ -63,7 +62,8 @@ const MAX_LISTING_PAGES: u64 = 1_024;
 const MIN_TEMP_SWEEP_AGE: Duration = Duration::from_secs(60 * 60);
 /// Prefix of this backend's continuation tokens.
 const CONTINUATION_PREFIX: &str = "smb1:";
-const READ_CHUNK_SIZE: usize = 256 * 1024;
+// As with writes, bound the memory and credit demand of an individual request.
+const READ_REQUEST_CAP: u32 = 1024 * 1024;
 // SMB2 MaxWriteSize is the maximum WRITE payload and excludes SMB framing,
 // signing, and encryption overhead. Limit smb-rs requests to one MiB anyway,
 // and align larger payloads to the 64-KiB SMB2 credit unit. This is deliberately
@@ -1525,19 +1525,14 @@ impl SmbStorageBackend {
         range: Option<std::ops::Range<u64>>,
     ) -> Result<BlobBody, StorageError> {
         validate_blob_key(key)?;
-        let file = self
-            .open_file(key, FileAccessMask::new().with_generic_read(true))
+        let (file, generation, properties, last_modified) = self
+            .open_file_with_facts(key, FileAccessMask::new().with_generic_read(true))
             .await?;
-        let generation = self.client_snapshot().await.generation;
-        let (size, last_modified) = match self.query_file_facts(&file).await {
-            Ok(facts) => facts,
-            Err(error) => {
-                if error.is_retryable() {
-                    self.recover_connection(generation).await;
-                }
-                return Err(error);
-            }
-        };
+        let size = file
+            .get_len()
+            .await
+            .map_err(|error| map_smb_error("open", error))?;
+        let request_limit = read_request_limit(properties.max_read_size)?;
         let (start, end) = range.map_or((0, size), |range| {
             (range.start.min(size), range.end.min(size))
         });
@@ -1571,8 +1566,8 @@ impl SmbStorageBackend {
                         close?;
                         return Ok(None);
                     }
-                    let chunk_len = usize::try_from((size - offset).min(READ_CHUNK_SIZE as u64))
-                        .unwrap_or(READ_CHUNK_SIZE);
+                    // The request limit is capped to fit into usize.
+                    let chunk_len = (size - offset).min(u64::from(request_limit)) as usize;
                     let mut buffer = vec![0_u8; chunk_len];
                     // Held for this READ only: a consumer that stops polling
                     // the stream holds the open handle but no permit.
@@ -1649,20 +1644,6 @@ impl SmbStorageBackend {
             }),
             body: StorageByteStream::with_size_hint(Box::pin(body), end - start),
         })
-    }
-
-    /// The size and last-write time an open handle reports.
-    async fn query_file_facts(
-        &self,
-        file: &File,
-    ) -> Result<(u64, Option<OffsetDateTime>), StorageError> {
-        let standard: FileStandardInformation =
-            self.with_timeout("head", file.query_info()).await?;
-        let basic: FileBasicInformation = self.with_timeout("head", file.query_info()).await?;
-        Ok((
-            standard.end_of_file,
-            file_time(basic.last_write_time.since_epoch()).map(OffsetDateTime::from),
-        ))
     }
 
     async fn client_snapshot(&self) -> ConnectedClient {
@@ -1982,14 +1963,24 @@ impl SmbStorageBackend {
     }
 
     async fn open_file(&self, key: &str, access: FileAccessMask) -> Result<File, StorageError> {
+        self.open_file_with_facts(key, access)
+            .await
+            .map(|(file, _, _, _)| file)
+    }
+
+    async fn open_file_with_facts(
+        &self,
+        key: &str,
+        access: FileAccessMask,
+    ) -> Result<(File, u64, SmbConnectionProperties, Option<OffsetDateTime>), StorageError> {
         let path = self.remote_path(key)?;
         let args = open_existing_file_args(access);
         let snapshot = self.client_snapshot().await;
         let first = self
             .with_timeout("open", snapshot.client.create_file(&path, &args))
             .await;
-        let (resource, generation) = match first {
-            Ok(resource) => (resource, snapshot.generation),
+        let (resource, snapshot) = match first {
+            Ok(resource) => (resource, snapshot),
             Err(error) if error.is_retryable() => {
                 self.reconnect_after(snapshot.generation).await?;
                 let retry = self.client_snapshot().await;
@@ -2001,7 +1992,7 @@ impl SmbStorageBackend {
                 {
                     self.recover_connection(retry.generation).await;
                 }
-                (result?, retry.generation)
+                (result?, retry)
             }
             Err(error) => return Err(error),
         };
@@ -2014,7 +2005,7 @@ impl SmbStorageBackend {
                             // Closing a handle whose attributes could not be verified is best effort.
                             let _ = self.with_timeout("close", file.close()).await;
                             if error.is_retryable() {
-                                self.recover_connection(generation).await;
+                                self.recover_connection(snapshot.generation).await;
                             }
                             return Err(error);
                         }
@@ -2034,7 +2025,16 @@ impl SmbStorageBackend {
                         false,
                     ));
                 }
-                Ok(file)
+                // Reuse the attributes query required to reject reparse
+                // points. File::get_len uses the verified CREATE response.
+                let last_modified =
+                    file_time(basic.last_write_time.since_epoch()).map(OffsetDateTime::from);
+                Ok((
+                    file,
+                    snapshot.generation,
+                    snapshot.properties,
+                    last_modified,
+                ))
             }
             other => {
                 // Closing an unexpected resource is best-effort cleanup.
@@ -2056,10 +2056,16 @@ impl SmbStorageBackend {
         &self,
         key: &str,
         body: StorageByteStream,
-    ) -> Result<BlobWriteOutcome, StorageError> {
+    ) -> Result<(BlobWriteOutcome, WriteCleanupGuard), StorageError> {
         let mut upload = UploadDiagnosticGuard::new(Arc::clone(&self.inner));
         let (file, generation, request_limit) =
-            self.create_write_file(key, &temp_create_args()).await?;
+            match self.create_write_file(key, &temp_create_args()).await {
+                Ok(opened) => opened,
+                Err(error) => {
+                    let _ = self.remove_file(key).await;
+                    return Err(error);
+                }
+            };
         let mut cleanup = WriteCleanupGuard::new(self.clone(), key.to_string(), file, generation);
 
         // Delete-on-close makes cancellation safe after CREATE succeeds. The flag
@@ -2139,14 +2145,6 @@ impl SmbStorageBackend {
             cleanup.cleanup().await;
             return Err(error);
         }
-        if let Err(error) = self.with_timeout("close", cleanup.file().close()).await {
-            if error.is_retryable() {
-                self.recover_connection(generation).await;
-            }
-            cleanup.cleanup().await;
-            return Err(error);
-        }
-        cleanup.disarm();
         upload.complete();
         tracing::info!(
             target: "graphql_orm_storage::smb",
@@ -2154,7 +2152,7 @@ impl SmbStorageBackend {
             key,
             size_bytes = outcome.size_bytes,
         );
-        Ok(outcome)
+        Ok((outcome, cleanup))
     }
 
     /// Creates the unique temporary key `key`. Its name is never reused, so
@@ -2236,34 +2234,28 @@ impl SmbStorageBackend {
         ))
     }
 
-    async fn rename(&self, from: &str, to: &str, replace: bool) -> Result<(), StorageError> {
-        self.ensure_parent_directories(to).await?;
-        let file = self
-            .open_file(
-                from,
-                FileAccessMask::new()
-                    .with_generic_read(true)
-                    .with_delete(true),
-            )
-            .await?;
-        let generation = self.client_snapshot().await.generation;
+    async fn rename_written_file(
+        &self,
+        upload: &WriteCleanupGuard,
+        to: &str,
+    ) -> Result<(), StorageError> {
         let destination = self.mapped_key(to)?.replace('/', "\\");
         let result = self
             .with_timeout(
                 "rename",
-                file.set_info(FileRenameInformation {
-                    replace_if_exists: replace.into(),
+                upload.file().set_info(FileRenameInformation {
+                    replace_if_exists: true.into(),
                     root_directory: 0,
                     file_name: SizedWideString::from(destination),
                 }),
             )
             .await;
-        let close_result = self.with_timeout("close", file.close()).await;
+        let close_result = self.with_timeout("close", upload.file().close()).await;
         let combined = result.and(close_result);
         if let Err(error) = &combined
             && error.is_retryable()
         {
-            self.recover_connection(generation).await;
+            self.recover_connection(upload.generation).await;
         }
         combined
     }
@@ -2274,13 +2266,9 @@ impl SmbStorageBackend {
     /// `EEXIST`), with `STATUS_OBJECT_NAME_COLLISION`. Returns the link
     /// request's outcome and the result of closing the handle that sent it;
     /// an error means no link was requested. The request is never replayed.
-    async fn link_without_replace(&self, temp: &str, key: &str) -> PublishAttempt {
-        self.ensure_parent_directories(key).await?;
+    async fn link_without_replace(&self, upload: &WriteCleanupGuard, key: &str) -> PublishAttempt {
         let info = link_information(&self.mapped_key(key)?.replace('/', "\\"))?;
-        let file = self
-            .open_file(temp, FileAccessMask::new().with_generic_read(true))
-            .await?;
-        let generation = self.client_snapshot().await.generation;
+        let file = upload.file();
         let linked =
             match tokio::time::timeout(self.inner.config.operation_timeout, file.set_info(info))
                 .await
@@ -2294,13 +2282,13 @@ impl SmbStorageBackend {
                     true,
                 ))),
             };
-        // The handle never had delete-on-close set, so closing it, or
-        // failing to, cannot remove the file now linked at the key.
+        // The write cleared delete-on-close after FLUSH and before linking.
+        // Closing this handle cannot remove the published name.
         let closed = self.with_timeout("close", file.close()).await;
         let connection_lost = matches!(&linked, Err(LinkFailure::Unknown(error)) if error.is_retryable())
             || closed.as_ref().is_err_and(StorageError::is_retryable);
         if connection_lost {
-            self.recover_connection(generation).await;
+            self.recover_connection(upload.generation).await;
         }
         Ok((linked, closed))
     }
@@ -2408,6 +2396,36 @@ impl SmbStorageBackend {
             }
             other => other,
         }
+    }
+
+    async fn collect_page(
+        &self,
+        prefix: &str,
+        position: &ListingContinuation,
+        limit: usize,
+    ) -> Result<Vec<String>, StorageError> {
+        let limits = ListingLimits::from_config(&self.inner.config);
+        let base = self.share_path()?;
+        let root = self.inner.config.root_prefix.as_deref().unwrap_or_default();
+        within_listing_deadline(
+            limits.timeout,
+            retry_listing_once(|| async {
+                let snapshot = self.client_snapshot().await;
+                let source = SmbListingSource {
+                    backend: self,
+                    client: &snapshot.client,
+                    base: base.clone(),
+                    sweep: None,
+                };
+                let result =
+                    walk_listing_page(&source, root, prefix, &position.after, limit, limits).await;
+                if result.as_ref().is_err_and(StorageError::is_retryable) {
+                    self.reconnect_after(snapshot.generation).await?;
+                }
+                result
+            }),
+        )
+        .await
     }
 
     async fn collect_files_once(
@@ -3119,61 +3137,17 @@ async fn walk_listing_files<S: ListingSource>(
     limits: ListingLimits,
 ) -> Result<Vec<ListedFile>, StorageError> {
     let mut budget = ListingBudget::new(limits);
-    // Each entry is a root-relative directory path, whether enumeration
-    // discovered it, and its depth below the root.
-    let mut stack = vec![(String::new(), false, 0_usize)];
+    let mut stack = vec![(String::new(), 0_usize)];
     let mut files = Vec::new();
-    while let Some((directory, discovered, depth)) = stack.pop() {
-        let path = match (root.is_empty(), directory.is_empty()) {
-            (true, _) => directory.clone(),
-            (false, true) => root.clone(),
-            (false, false) => format!("{root}/{directory}"),
-        };
-        let Some(entries) = source
-            .list_directory(&path, discovered, &mut budget)
-            .await?
-        else {
-            continue;
-        };
-        for entry in entries {
-            let name_len = entry.name.len();
-            let child = if directory.is_empty() {
-                entry.name
-            } else {
-                format!("{directory}/{}", entry.name)
-            };
-            // The name was charged when enumerated; charge the parent path.
-            budget.charge(child.len() - name_len)?;
-            if !may_hold_prefix(&child, entry.directory, prefix) {
-                continue;
-            }
-            // A name no key can address, such as the reserved internal
-            // namespace at the root or a name with the stream separator `:`,
-            // is skipped. Every key below such a directory contains the same
-            // component, so it is not entered.
-            if validate_blob_key(&child).is_err() || child.contains(':') {
-                continue;
-            }
-            // An interrupted upload's temporary file may be longer than its
-            // target key; it is filtered from the result.
-            if child.len() > key_byte_limit(&child) {
-                return Err(listing_limit_exceeded(format!(
-                    "listing reached a path longer than {MAX_KEY_BYTES} bytes"
-                )));
-            }
+    while let Some((directory, depth)) = stack.pop() {
+        let children = listing_children(&mut budget, source, &root, &directory, prefix).await?;
+        for (key, entry) in children {
             if entry.directory {
-                // A self-nesting directory (for example, a server-side link
-                // to an ancestor) would otherwise be listed forever.
-                if depth >= limits.max_depth {
-                    return Err(listing_limit_exceeded(format!(
-                        "listing exceeded the maximum directory depth of {} at {child:?}",
-                        limits.max_depth
-                    )));
-                }
-                stack.push((child, true, depth + 1));
+                check_listing_depth(limits, depth, &key)?;
+                stack.push((key, depth + 1));
             } else {
                 files.push(ListedFile {
-                    key: child,
+                    key,
                     last_write: entry.last_write,
                     size: entry.size,
                 });
@@ -3181,6 +3155,114 @@ async fn walk_listing_files<S: ListingSource>(
         }
     }
     Ok(files)
+}
+
+async fn listing_children(
+    budget: &mut ListingBudget,
+    source: &impl ListingSource,
+    root: &str,
+    directory: &str,
+    prefix: &str,
+) -> Result<Vec<(String, ListedEntry)>, StorageError> {
+    let path = match (root.is_empty(), directory.is_empty()) {
+        (true, _) => directory.to_string(),
+        (false, true) => root.to_string(),
+        (false, false) => format!("{root}/{directory}"),
+    };
+    let Some(entries) = source
+        .list_directory(&path, !directory.is_empty(), budget)
+        .await?
+    else {
+        return Ok(Vec::new());
+    };
+    let mut children = Vec::new();
+    for mut entry in entries {
+        let name = std::mem::take(&mut entry.name);
+        let key = if directory.is_empty() {
+            name
+        } else {
+            budget.charge(directory.len() + 1)?;
+            format!("{directory}/{name}")
+        };
+        if !may_hold_prefix(&key, entry.directory, prefix) {
+            continue;
+        }
+        // Unaddressable paths cannot contain an addressable key.
+        if validate_blob_key(&key).is_err() || key.contains(':') {
+            continue;
+        }
+        // Temporary upload paths may be longer than their target keys.
+        if key.len() > key_byte_limit(&key) {
+            return Err(listing_limit_exceeded(format!(
+                "listing reached a path longer than {MAX_KEY_BYTES} bytes"
+            )));
+        }
+        children.push((key, entry));
+    }
+    Ok(children)
+}
+
+fn check_listing_depth(
+    limits: ListingLimits,
+    depth: usize,
+    child: &str,
+) -> Result<(), StorageError> {
+    if depth >= limits.max_depth {
+        return Err(listing_limit_exceeded(format!(
+            "listing exceeded the maximum directory depth of {} at {child:?}",
+            limits.max_depth
+        )));
+    }
+    Ok(())
+}
+
+/// Returns up to `limit + 1` keys, using the extra key to detect continuation.
+/// Each directory's entries are unsorted on the wire, so read that directory
+/// once and sort its children before descending. Order directories by their
+/// key plus '/' so e.g. 'a-b' comes before every key below 'a/'.
+async fn walk_listing_page(
+    source: &impl ListingSource,
+    root: &str,
+    prefix: &str,
+    after: &str,
+    limit: usize,
+    limits: ListingLimits,
+) -> Result<Vec<String>, StorageError> {
+    let mut budget = ListingBudget::new(limits);
+    let mut stack = vec![(String::new(), true, 0_usize)];
+    let mut keys = Vec::new();
+    while let Some((mut order, directory, depth)) = stack.pop() {
+        if !directory {
+            keys.push(order);
+            if keys.len() > limit {
+                break;
+            }
+            continue;
+        }
+        if !order.is_empty() {
+            order.pop(); // Strip the ordering slash.
+            check_listing_depth(limits, depth - 1, &order)?;
+        }
+        let mut children = listing_children(&mut budget, source, root, &order, prefix)
+            .await?
+            .into_iter()
+            .filter_map(|(mut key, entry)| {
+                if entry.directory {
+                    key.push('/');
+                    // Ancestors of the cursor may still contain later keys.
+                    if key.as_str() < after && !after.starts_with(&key) {
+                        return None;
+                    }
+                } else if key.as_str() <= after || is_temp_key(&key) {
+                    return None;
+                }
+                Some((key, entry.directory, depth + 1))
+            })
+            .collect::<Vec<_>>();
+        children.sort_unstable_by(|left, right| right.0.cmp(&left.0));
+        stack.extend(children);
+    }
+    Ok(keys)
 }
 
 /// Whether the root-relative `path` can hold keys starting with `prefix`: a
@@ -3255,8 +3337,7 @@ fn listing_limit_exceeded(reason: String) -> StorageError {
     )
 }
 
-/// Position in a chain of `list_blobs_page` calls. Every page re-lists the
-/// tree, so the chain carries its own count to bound the total work.
+/// Position and counters in a chain of `list_blobs_page` calls.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct ListingContinuation {
     pages: u64,
@@ -3284,7 +3365,9 @@ impl ListingContinuation {
             // A malformed counter returns the invalid continuation error.
             .and_then(|v| v.parse().ok())
             .ok_or_else(invalid)?;
-        let after = parts.next().ok_or_else(invalid)?.to_string();
+        let after = parts.next().ok_or_else(invalid)?;
+        check_key(after).map_err(|_| invalid())?;
+        let after = after.to_string();
         Ok(Self {
             pages,
             returned,
@@ -3312,47 +3395,33 @@ impl ListingContinuation {
     }
 }
 
-/// Selects one page from a complete, sorted listing. A chain fails once it
-/// has returned more keys than one listing may enumerate, or more than
-/// [`MAX_LISTING_PAGES`] pages, so a server that adds names between pages
-/// cannot keep it going forever.
-fn listing_page(
-    keys: Vec<String>,
-    prefix: &str,
-    continuation: Option<&str>,
+/// A chain fails once it has returned more keys than one listing may
+/// enumerate, even if the server adds names between pages.
+fn finish_listing_page(
+    position: &ListingContinuation,
+    pages: u64,
+    mut keys: Vec<String>,
     limit: usize,
     max_entries: usize,
 ) -> Result<BlobListPage, StorageError> {
-    let position = continuation
-        .map(ListingContinuation::parse)
-        .transpose()?
-        .unwrap_or_default();
-    let pages = position.next_page()?;
-    let mut matching = keys.into_iter().filter(|key| {
-        key.starts_with(prefix)
-            && (continuation.is_none() || key.as_str() > position.after.as_str())
-    });
-    let page: Vec<String> = matching.by_ref().take(limit).collect();
-    let more = matching.next().is_some();
-    let returned = position.returned.saturating_add(page.len() as u64);
+    let more = keys.len() > limit;
+    keys.truncate(limit);
+    let returned = position.returned.saturating_add(keys.len() as u64);
     if returned > max_entries as u64 {
         return Err(listing_limit_exceeded(format!(
             "paged listing returned more than {max_entries} keys"
         )));
     }
-    let next_continuation = match page.last() {
-        Some(last) if more => Some(
-            ListingContinuation {
-                pages,
-                returned,
-                after: last.clone(),
-            }
-            .encode(),
-        ),
-        _ => None,
-    };
+    let next_continuation = keys.last().filter(|_| more).map(|last| {
+        ListingContinuation {
+            pages,
+            returned,
+            after: last.clone(),
+        }
+        .encode()
+    });
     Ok(BlobListPage {
-        keys: page,
+        keys,
         next_continuation,
     })
 }
@@ -3672,6 +3741,18 @@ impl Drop for WriteCleanupGuard {
     }
 }
 
+fn read_request_limit(max_read_size: u32) -> Result<u32, StorageError> {
+    if max_read_size == 0 {
+        return Err(remote_error(
+            StorageProviderErrorKind::Protocol,
+            "read",
+            "negotiated maximum read size is zero",
+            false,
+        ));
+    }
+    Ok(max_read_size.min(READ_REQUEST_CAP))
+}
+
 /// Create arguments for opening an existing blob without following reparse points.
 fn open_existing_file_args(access: FileAccessMask) -> FileCreateArgs {
     let mut args = FileCreateArgs::make_open_existing(access.with_file_read_attributes(true));
@@ -3782,21 +3863,12 @@ impl BlobStore for SmbStorageBackend {
         // Checks the caller's key, not the longer temporary key.
         self.check_write_policy(key)?;
         let temp = temp_key(key)?;
-        let result = self.write_file(&temp, body).await;
-        let outcome = match result {
-            Ok(outcome) => outcome,
-            Err(error) => {
-                // Removal of abandoned temporary data is best effort.
-                let _ = self.remove_file(&temp).await;
-                return Err(error);
-            }
-        };
-        let mut cleanup = TempObjectCleanupGuard::new(self.clone(), temp.clone());
-        if let Err(error) = self.rename(&temp, key, true).await {
-            cleanup.cleanup().await;
+        let (outcome, mut upload) = self.write_file(&temp, body).await?;
+        if let Err(error) = self.rename_written_file(&upload, key).await {
+            upload.cleanup().await;
             return Err(error);
         }
-        cleanup.disarm();
+        upload.disarm();
         Ok(outcome)
     }
 
@@ -3812,23 +3884,28 @@ impl BlobStore for SmbStorageBackend {
         // caller's key, not the longer temporary key.
         self.check_write_policy(key)?;
         let temp = temp_key(key)?;
-        let outcome = match self.write_file(&temp, body).await {
-            Ok(outcome) => outcome,
-            Err(error) => {
-                // Removal of abandoned temporary data is best effort.
-                let _ = self.remove_file(&temp).await;
-                return Err(error);
-            }
-        };
+        let (outcome, mut upload) = self.write_file(&temp, body).await?;
         // Cancellation removes the temporary name only; a link the server
         // already made at the key keeps the object there.
-        let mut cleanup = TempObjectCleanupGuard::new(self.clone(), temp.clone());
-        let decision = decide_publish(self.link_without_replace(&temp, key).await);
-        if decision.removes_temp() {
-            cleanup.cleanup().await;
-        } else {
-            cleanup.disarm();
-        }
+        let result = self.link_without_replace(&upload, key).await;
+        let decision = match result {
+            Ok(result) => {
+                // The handle has already been closed or attempted.
+                upload.disarm();
+                let mut cleanup = TempObjectCleanupGuard::new(self.clone(), temp);
+                let decision = decide_publish(Ok(result));
+                if decision.removes_temp() {
+                    cleanup.cleanup().await;
+                } else {
+                    cleanup.disarm();
+                }
+                decision
+            }
+            Err(error) => {
+                upload.cleanup().await;
+                PublishDecision::Failed(error)
+            }
+        };
         match decision {
             PublishDecision::Created => Ok(Some(outcome)),
             PublishDecision::Taken => Ok(None),
@@ -3879,24 +3956,18 @@ impl BlobStore for SmbStorageBackend {
 
     async fn head_blob(&self, key: &str) -> Result<Option<BlobMetadata>, StorageError> {
         validate_blob_key(key)?;
-        let file = match self
-            .open_file(key, FileAccessMask::new().with_generic_read(true))
+        let (file, generation, _, last_modified) = match self
+            .open_file_with_facts(key, FileAccessMask::new().with_generic_read(true))
             .await
         {
-            Ok(file) => file,
+            Ok(opened) => opened,
             Err(error) if is_not_found(&error) => return Ok(None),
             Err(error) => return Err(error),
         };
-        let generation = self.client_snapshot().await.generation;
-        let (size, last_modified) = match self.query_file_facts(&file).await {
-            Ok(facts) => facts,
-            Err(error) => {
-                if error.is_retryable() {
-                    self.recover_connection(generation).await;
-                }
-                return Err(error);
-            }
-        };
+        let size = file
+            .get_len()
+            .await
+            .map_err(|error| map_smb_error("open", error))?;
         match self.with_timeout("close", file.close()).await {
             Ok(()) => {}
             Err(error) if error.is_retryable() => {
@@ -3926,23 +3997,23 @@ impl BlobStore for SmbStorageBackend {
                 condition: "list limit must be greater than zero".to_string(),
             });
         }
-        // A malformed token or an exhausted chain fails before the tree is
-        // listed again.
-        if let Some(token) = continuation.as_deref() {
-            ListingContinuation::parse(token)?.next_page()?;
-        }
-        let keys = self.collect_keys(prefix).await?;
-        listing_page(
+        let position = continuation
+            .as_deref()
+            .map(ListingContinuation::parse)
+            .transpose()?
+            .unwrap_or_default();
+        let pages = position.next_page()?;
+        let keys = self.collect_page(prefix, &position, limit).await?;
+        finish_listing_page(
+            &position,
+            pages,
             keys,
-            prefix,
-            continuation.as_deref(),
             limit,
             self.inner.config.max_listing_entries,
         )
     }
 
-    /// Lists the tree once, within one deadline and one set of limits,
-    /// instead of re-listing it for every page.
+    /// Lists the full tree in one pass, within one deadline and set of limits.
     async fn list_blobs(&self, prefix: &str) -> Result<Vec<String>, StorageError> {
         check_listing_prefix(prefix)?;
         let mut keys = self.collect_keys(prefix).await?;
@@ -3992,8 +4063,7 @@ fn classify_link_error(error: smb::Error) -> LinkFailure {
 }
 
 /// A publishing link's outcome and the result of closing the handle that
-/// sent it; an error means the temporary file did not open, so no link was
-/// requested.
+/// sent it. An outer error means no link was requested.
 type PublishAttempt = Result<(Result<(), LinkFailure>, Result<(), StorageError>), StorageError>;
 
 /// The outcome of a conditional write's publishing link.
@@ -4024,7 +4094,7 @@ impl PublishDecision {
 fn decide_publish(published: PublishAttempt) -> PublishDecision {
     let linked = match published {
         Ok((linked, _closed)) => linked,
-        // The temporary file was not opened, so no link was requested.
+        // Publication stopped before requesting the link.
         Err(error) => return PublishDecision::Failed(error),
     };
     match linked {
@@ -4612,6 +4682,6 @@ fn provider_error_kind(error: &StorageError) -> Option<StorageProviderErrorKind>
 mod tests;
 
 mod write;
-use write::{TimedSmbBlockWriter, write_request_payload_limit, write_stream_to_writer};
 #[cfg(test)]
 use write::SmbBlockWriter;
+use write::{TimedSmbBlockWriter, write_request_payload_limit, write_stream_to_writer};

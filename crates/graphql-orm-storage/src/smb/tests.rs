@@ -126,11 +126,7 @@ async fn write_test_stream(
     .await
 }
 
-async fn simulate_cached_directory(
-    cache: &DirectoryCache,
-    path: &str,
-    remote_creates: &AtomicU64,
-) {
+async fn simulate_cached_directory(cache: &DirectoryCache, path: &str, remote_creates: &AtomicU64) {
     if cache.contains(path).await {
         return;
     }
@@ -176,8 +172,7 @@ fn listing_limits_and_server_pin_defaults_and_validation() {
     assert_eq!(defaults.max_listing_bytes, DEFAULT_MAX_LISTING_BYTES);
     assert_eq!(defaults.expected_server_guid, None);
     for update in [
-        (|config: &mut SmbStorageConfig| config.max_listing_depth = 0)
-            as fn(&mut SmbStorageConfig),
+        (|config: &mut SmbStorageConfig| config.max_listing_depth = 0) as fn(&mut SmbStorageConfig),
         |config| config.max_listing_entries = 0,
         |config| config.listing_timeout = Duration::ZERO,
         |config| config.max_listing_bytes = 0,
@@ -505,14 +500,75 @@ fn keys(range: std::ops::Range<usize>) -> Vec<String> {
     range.map(|index| format!("k{index:06}")).collect()
 }
 
+fn listing_page(
+    keys: Vec<String>,
+    prefix: &str,
+    continuation: Option<&str>,
+    limit: usize,
+    max_entries: usize,
+) -> Result<BlobListPage, StorageError> {
+    let position = continuation
+        .map(ListingContinuation::parse)
+        .transpose()?
+        .unwrap_or_default();
+    let pages = position.next_page()?;
+    let keys = keys
+        .into_iter()
+        .filter(|key| key.starts_with(prefix) && key > &position.after)
+        .take(limit + 1)
+        .collect();
+    finish_listing_page(&position, pages, keys, limit, max_entries)
+}
+
+#[tokio::test]
+async fn paging_resumes_with_a_fresh_walker_and_skips_covered_subtrees() {
+    fn entries(path: &str) -> Vec<(String, bool)> {
+        match path {
+            "root" => vec![("b", true), ("a", true), ("a-b", false), ("b.c", false)],
+            "root/a" => vec![("2", false), ("1", false)],
+            "root/b" => vec![("2", false), ("1", false)],
+            _ => panic!("unexpected path {path}"),
+        }
+        .into_iter()
+        .map(|(name, dir)| (name.to_string(), dir))
+        .collect()
+    }
+
+    let limits = limits(8, 100, Duration::from_secs(1));
+    let first = FakeListing::new(entries);
+    let keys = walk_listing_page(&first, "root", "", "", 3, limits)
+        .await
+        .unwrap();
+    let page = finish_listing_page(&ListingContinuation::default(), 1, keys, 3, 100).unwrap();
+    assert_eq!(page.keys, ["a-b", "a/1", "a/2"]);
+    assert_eq!(first.paths_listed(), ["root", "root/a"]);
+
+    let resumed = FakeListing::new(entries);
+    let token = ListingContinuation::parse(&page.next_continuation.unwrap()).unwrap();
+    // An ancestor containing the cursor is read again, but once the cursor
+    // moves past a subtree subsequent pages need not open that subtree.
+    let keys = walk_listing_page(&resumed, "root", "", &token.after, 1, limits)
+        .await
+        .unwrap();
+    let page = finish_listing_page(&token, 2, keys, 1, 100).unwrap();
+    assert_eq!(page.keys, ["b.c"]);
+
+    let resumed = FakeListing::new(entries);
+    let token = ListingContinuation::parse(&page.next_continuation.unwrap()).unwrap();
+    let keys = walk_listing_page(&resumed, "root", "", &token.after, 10, limits)
+        .await
+        .unwrap();
+    assert_eq!(keys, ["b/1", "b/2"]);
+    assert_eq!(resumed.paths_listed(), ["root", "root/b"]);
+}
+
 #[test]
 fn paged_listing_returns_every_key_once() {
     let all = keys(0..10);
     let mut collected = Vec::new();
     let mut continuation = None;
     loop {
-        let page =
-            listing_page(all.clone(), "", continuation.as_deref(), 3, 100).expect("page");
+        let page = listing_page(all.clone(), "", continuation.as_deref(), 3, 100).expect("page");
         collected.extend(page.keys);
         continuation = page.next_continuation;
         if continuation.is_none() {
@@ -1384,8 +1440,8 @@ fn a_negotiated_dialect_below_the_minimum_fails_the_connection() {
         (SmbDialect::Smb3_1_1, SmbDialect::Smb3_0),
         (SmbDialect::Smb3_0, SmbDialect::Smb2_1),
     ] {
-        let error = check_negotiated_dialect(minimum, negotiated)
-            .expect_err("a dialect below the minimum");
+        let error =
+            check_negotiated_dialect(minimum, negotiated).expect_err("a dialect below the minimum");
         assert!(!error.is_retryable());
         assert_eq!(
             provider_error_kind(&error),
@@ -1834,4 +1890,32 @@ fn reparse_point_handles_and_listed_entries_are_refused_in_normal_mode() {
     let tally = SweepTally::default();
     assert!(skip_reparse_listed_entry(true, Some(&tally)));
     assert_eq!(tally.reparse_points.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn small_stream_frames_share_smb_write_requests() {
+    const FRAME_SIZE: usize = 4096;
+    const REQUEST_SIZE: usize = 1024 * 1024;
+    let frame = Bytes::from(vec![42; FRAME_SIZE]);
+    let frames = (0..257).map(|_| Ok(frame.clone()));
+    let body = StorageByteStream::new(Box::pin(stream::iter(frames.collect::<Vec<_>>())));
+    let writer = RecordingWriter::default();
+
+    let outcome = write_test_stream(&writer, body, REQUEST_SIZE)
+        .await
+        .unwrap();
+
+    assert_eq!(outcome.size_bytes, (REQUEST_SIZE + FRAME_SIZE) as u64);
+    assert_eq!(
+        *writer.request_lengths.lock().unwrap(),
+        [REQUEST_SIZE, FRAME_SIZE]
+    );
+}
+
+#[test]
+fn reads_respect_the_negotiated_maximum_and_memory_cap() {
+    assert_eq!(read_request_limit(65_536).unwrap(), 65_536);
+    assert_eq!(read_request_limit(524_288).unwrap(), 524_288);
+    assert_eq!(read_request_limit(u32::MAX).unwrap(), READ_REQUEST_CAP);
+    assert!(read_request_limit(0).is_err());
 }
