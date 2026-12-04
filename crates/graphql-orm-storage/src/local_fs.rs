@@ -331,26 +331,35 @@ impl Dir {
         sys::remove_dir(self, name)
     }
 
-    /// Removes the directory `name` and everything below it, without
-    /// following links: a link inside is removed, not its target.
+    /// Removes an upload directory without following links. Windows cleanup
+    /// leaves refused entries and their containing directories in place.
     pub(crate) fn remove_tree(&self, name: &str) -> io::Result<()> {
-        check_single_component(name)?;
+        self.remove_tree_entry(name).map(|_| ())
+    }
+
+    /// Returns whether the entry is gone after cleanup.
+    fn remove_tree_entry(&self, name: &str) -> io::Result<bool> {
         let Some(child) = self.child_dir(name)? else {
             return match self.info(name)? {
-                None => Ok(()),
-                Some(_) => self.remove_file(name),
+                None => Ok(true),
+                Some(_) => self.remove_file(name).map(|()| true),
             };
         };
+        let mut empty = true;
         for entry in child.entries()? {
-            let Some(entry_name) = entry.name.to_str() else {
+            let name = entry.name.to_str();
+            if cfg!(windows) && name.is_none_or(|name| !crate::blob::is_portable_component(name)) {
+                empty = false;
+                continue;
+            }
+            let Some(entry_name) = name else {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "entry name is not valid Unicode",
                 ));
             };
-            check_single_component(entry_name)?;
             match entry.kind {
-                Kind::Dir => child.remove_tree(entry_name)?,
+                Kind::Dir => empty &= child.remove_tree_entry(entry_name)?,
                 _ => match child.remove_file(entry_name) {
                     Ok(()) => {}
                     Err(err) if err.kind() == io::ErrorKind::NotFound => {}
@@ -359,9 +368,12 @@ impl Dir {
             }
         }
         drop(child);
+        if !empty {
+            return Ok(false);
+        }
         match self.remove_dir(name) {
-            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-            result => result,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(true),
+            result => result.map(|()| true),
         }
     }
 
@@ -1266,6 +1278,35 @@ mod sys {
     #[cfg(test)]
     mod tests {
         use crate::local_fs::{check_single_component, is_refusal};
+
+        #[test]
+        fn remove_tree_skips_windows_aliases_and_cleans_other_entries() {
+            let temp = tempfile::tempdir().unwrap();
+            // Canonicalization gives a verbatim path so the fixture can create
+            // a name ending in a dot without Windows stripping it.
+            let root = temp.path().canonicalize().unwrap();
+            let upload = root.join("upload");
+            let nested = upload.join("nested");
+            std::fs::create_dir_all(&nested).unwrap();
+            let alias = nested.join("part.");
+            let portable = nested.join("part");
+            let sibling = upload.join("sibling");
+            for path in [&alias, &portable, &sibling] {
+                std::fs::write(path, b"fixture").unwrap();
+            }
+
+            let dir = crate::local_fs::Dir::open_root_nofollow(&root)
+                .unwrap()
+                .unwrap();
+            dir.remove_tree("upload").unwrap();
+            assert!(alias.is_file());
+            assert!(!portable.exists());
+            assert!(!sibling.exists());
+
+            std::fs::remove_file(alias).unwrap();
+            dir.remove_tree("upload").unwrap();
+            assert!(!upload.exists());
+        }
 
         #[test]
         fn check_single_component_rejects_windows_reserved_names_and_aliases() {

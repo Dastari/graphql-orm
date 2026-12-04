@@ -12,12 +12,17 @@ supersedes: []
 
 ## 0.36.0 to 0.37.0 authenticated object read ceilings and index limits
 
-**No action** for existing manifests. To cap verification and restore reads
-for new snapshots by their authenticated sizes, rotate to a fresh signing key
-and configure its id with
-`ManifestAuthenticator::with_object_size_limits_for_key`. Keep the previous
-key for verifying historical snapshots. See the [usage guide](docs/usage.md#buffer-and-decoding-limits)
-for an example.
+**No action** for existing manifests. Format-3 manifests written by
+graphql-orm-backup 0.17.0 or later record measured sizes. You can opt in with
+your current signing key through
+`ManifestAuthenticator::with_object_size_limits_for_key`. If you seal
+manifests yourself with `authenticate_manifest`, designate a key only if every
+format-3 manifest sealed with it records measured sizes. See the
+[usage guide](docs/usage.md#object-verification-and-restore-ceilings).
+
+**No action** for deduplication. Backup bounds dedupe comparison reads by the
+confirmed source size and rejects repository blobs that exceed it with
+`BackupError::CapacityExceeded`.
 
 **Action needed** if you configured a repository object limit and want that
 same limit to cover live ORM metadata backfill. The repository and

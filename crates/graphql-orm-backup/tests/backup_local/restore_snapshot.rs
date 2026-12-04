@@ -513,12 +513,12 @@ async fn object_sizes_are_observed_for_new_deduplicated_and_historical_restores(
         .await
         .expect("historical advisory size fixture");
     let rotated_key = graphql_orm_backup::ManifestKey::from_bytes(&[9; 32]).unwrap();
-    let rotated_key_id = rotated_key.key_id().to_owned();
     let rotated = LocalBackupRepository::new(temp.path()).with_manifest_authenticator(
-        graphql_orm_backup::ManifestAuthenticator::new(rotated_key)
+        graphql_orm_backup::ManifestAuthenticator::new(rotated_key.clone())
             .with_repository_identity(Uuid::from_u128(1))
             .with_previous_key(graphql_orm_backup::ManifestKey::from_bytes(&[7; 32]).unwrap())
-            .with_object_size_limits_for_key(rotated_key_id),
+            .with_object_size_limits_for_key(&rotated_key)
+            .expect("designate current key"),
     );
     let mut understated = historical.clone();
     understated.objects[0].size_bytes = 1;
@@ -756,7 +756,7 @@ async fn authenticated_object_cap_stops_verify_and_restore_at_the_signed_boundar
         original.clone(),
     )
     .await;
-    let key_id = authenticator.key_id().to_owned();
+    let key = graphql_orm_backup::ManifestKey::from_bytes(&[7; 32]).unwrap();
     let mut repository = VersionedObjectRepository {
         key: manifest.objects[0].content_key.clone(),
         preflight_chunks: vec![
@@ -767,7 +767,9 @@ async fn authenticated_object_cap_stops_verify_and_restore_at_the_signed_boundar
         restore_chunks: vec![original.clone(), Bytes::from_static(b"tail")],
         reads: AtomicUsize::new(0),
         chunks_read: Arc::default(),
-        authenticator: authenticator.with_object_size_limits_for_key(key_id),
+        authenticator: authenticator
+            .with_object_size_limits_for_key(&key)
+            .expect("designate current key"),
         size_hint: None,
         lock: Mutex::default(),
     };

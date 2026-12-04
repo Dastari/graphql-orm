@@ -312,31 +312,28 @@ resource budget. See the migration guide before restoring large existing data.
 
 ### Object verification and restore ceilings
 
-To bound reads for new snapshots by the recorded object sizes, use a fresh
-signing key and designate its id on the repository authenticator. Keep the
-repository identity and retain the previous verification key with
-`with_previous_key`.
+Format-3 manifests written by graphql-orm-backup 0.17.0 or later record measured
+object sizes. You can designate your current signing key on the repository
+authenticator. If you seal manifests yourself with `authenticate_manifest`,
+designate a key only if every format-3 manifest sealed with it records measured
+object sizes.
 
 ```rust
-use graphql_orm_backup::{ManifestAuthenticator, ManifestKey};
+use graphql_orm_backup::{BackupError, ManifestAuthenticator, ManifestKey};
 use uuid::Uuid;
 
-fn rotated_authenticator(
+fn bounded_authenticator(
     repository_id: Uuid,
-    new_key: ManifestKey,
-    previous_key: ManifestKey,
-) -> ManifestAuthenticator {
-    let key_id = new_key.key_id().to_owned();
-    ManifestAuthenticator::new(new_key)
+    signing_key: ManifestKey,
+) -> Result<ManifestAuthenticator, BackupError> {
+    ManifestAuthenticator::new(signing_key.clone())
         .with_repository_identity(repository_id)
-        .with_previous_key(previous_key)
-        .with_object_size_limits_for_key(key_id)
+        .with_object_size_limits_for_key(&signing_key)
 }
 ```
 
-Designate only keys that seal manifests with byte counts measured from the
-actual object content. Keep designating those keys while they are accepted for
-reads. A format 3 manifest sealed by a designated key is subject to both the
+The authenticator accepts only its signing key and keys already registered with
+`with_previous_key` for this policy. A format 3 manifest sealed by a designated key is subject to both the
 repository's `object_bytes` limit and the authenticated object size. This
 applies to authenticated verification and both reads during object restore.
 Checksum-only verification and manifests signed with other keys use the

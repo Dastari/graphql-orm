@@ -284,18 +284,32 @@ impl ManifestAuthenticator {
         self
     }
 
-    /// Caps object verification and restore reads at the sizes in repository-bound
-    /// manifests sealed with this key id. Calling this again adds another key id.
+    /// Caps object verification and restore reads for manifests sealed with this key.
     ///
-    /// Enable this only for keys used exclusively to seal manifests with measured
-    /// object sizes. To opt in for new backups, rotate to a fresh signing key and
-    /// retain the historical signing key with [`Self::with_previous_key`]. Older
-    /// manifests can have advisory sizes even when they carry a valid seal.
-    /// Retain this policy for a key when rotating it out of signing use.
-    #[must_use]
-    pub fn with_object_size_limits_for_key(mut self, key_id: impl Into<String>) -> Self {
-        self.object_size_limit_keys.insert(key_id.into());
-        self
+    /// Format-3 manifests written by graphql-orm-backup 0.17.0 or later record
+    /// measured sizes. You can designate your current key. If you seal manifests
+    /// yourself with [`crate::authenticate_manifest`], designate a key only if
+    /// every format-3 manifest sealed with it records measured sizes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackupError::InvalidManifestKey`] if the key is neither the
+    /// signing key nor a registered previous key.
+    pub fn with_object_size_limits_for_key(
+        mut self,
+        key: &ManifestKey,
+    ) -> Result<Self, BackupError> {
+        let key_id = key.key_id();
+        if !std::iter::once(&self.signing_key)
+            .chain(&self.previous_keys)
+            .any(|accepted| accepted.key_id() == key_id)
+        {
+            return Err(BackupError::InvalidManifestKey {
+                reason: "object size limits require a signing or previous manifest key".into(),
+            });
+        }
+        self.object_size_limit_keys.insert(key_id.to_owned());
+        Ok(self)
     }
 
     // Call only after authenticating the manifest and checking its repository binding.
@@ -412,6 +426,35 @@ mod tests {
         let debug = format!("{key:?}");
         assert!(debug.contains(key.key_id()));
         assert!(!debug.contains("mac_key"));
+    }
+
+    #[test]
+    fn object_size_limits_require_a_registered_key() {
+        let current = ManifestKey::from_bytes(&[1; 32]).expect("key");
+        let previous = ManifestKey::from_bytes(&[2; 32]).expect("key");
+        let authenticator = ManifestAuthenticator::new(current.clone())
+            .with_object_size_limits_for_key(&current)
+            .expect("current key can be designated");
+        assert!(matches!(
+            authenticator
+                .clone()
+                .with_object_size_limits_for_key(&previous),
+            Err(BackupError::InvalidManifestKey { .. })
+        ));
+        let authenticator = authenticator
+            .with_previous_key(previous.clone())
+            .with_object_size_limits_for_key(&previous)
+            .expect("registered previous key can be designated");
+        assert!(
+            authenticator
+                .object_size_limit_keys
+                .contains(current.key_id())
+        );
+        assert!(
+            authenticator
+                .object_size_limit_keys
+                .contains(previous.key_id())
+        );
     }
 
     #[test]
