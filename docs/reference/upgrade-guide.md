@@ -69,8 +69,12 @@ changelog to decide.
 ### Unreleased
 
 - **Action needed** (ORM/macros 0.277.0, #1082). Set `emit_fk = false` on
-  to-one relations with a `server_only_key` and review deployed constraints
-  on the affected key tuples.
+  to-one relations with a `server_only_key`, remove any deployed foreign-key
+  constraint on the affected key tuple, and enforce referential integrity and
+  dependent delete behavior in application code (with `emit_fk = false`, the
+  database no longer applies `on_delete`, `StaticDependentDeletes` does not
+  traverse non-FK relations, and `DependentDeleteGuard` refuses target deletes
+  when a registered non-FK to-one relation keeps `cascade` or `set_null`).
   [Migration](../../MIGRATION.md#disable-foreign-key-emission-for-server-only-relations-1082)
 
 - **Action needed** — Operation catalog 0.23.0 (ORM/macros 0.266.0) refuses to

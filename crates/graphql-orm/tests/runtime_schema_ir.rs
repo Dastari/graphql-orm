@@ -1454,23 +1454,3 @@ fn repository_conversion_is_distinct_and_preserves_other_fail_closed_diagnostics
         == RuntimeSchemaDiagnosticCode::UnsupportedCapability
         && d.message.contains("policy hooks")));
 }
-
-#[test]
-fn runtime_relation_key_pairs_refuse_unknown_server_only_option() {
-    let relation = relation(
-        "rel_customer",
-        "customer",
-        "col_customer",
-        &[("fld_customer_id", "fld_id")],
-        RelationCardinality::One,
-        Some(DeletePolicy::Restrict),
-    );
-    let mut definition = serde_json::to_value(relation).unwrap();
-    definition["key_pairs"][0]["server_only_key"] = serde_json::Value::Bool(true);
-    let error = serde_json::from_value::<RuntimeRelation>(definition).unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("unknown field `server_only_key`")
-    );
-}

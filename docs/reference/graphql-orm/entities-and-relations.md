@@ -829,7 +829,18 @@ one pair must stay public. The macro also requires:
 - **No emitted foreign key.** Set `emit_fk = false` explicitly on to-one joins,
   and do not set `emit_fk = true` on `multiple` joins. A foreign-key check
   involving the server-only key can reveal whether a target row exists through
-  the result of a write.
+  the result of a write. Because no physical foreign key is emitted, the
+  database does not enforce referential integrity or apply `on_delete` on that
+  tuple (`cascade` and `set_null` leave dependent rows untouched, and `restrict`
+  allows deleting a referenced target). `StaticDependentDeletes` only walks
+  single-column physical foreign keys (and `dependent_deletes` rejects composite
+  relations), and when `DependentDeleteGuard` is active it refuses target
+  deletes if a registered entity declares a non-FK to-one relation targeting
+  the deleted entity (or a reachable cascade target) with `on_delete = "cascade"`
+  or `"set_null"`. Enforce dependent deletes, reassignment, or restrictions in
+  application code instead (for example through `MutationContext` in a `Before`
+  hook) and omit non-default `on_delete` policies on `emit_fk = false`
+  relations.
 - **An exact key.** Every member of such a relation is an integer, string or
   UUID. Floating-point and boolean members are refused. Equality is the
   database's own comparison of the complete tuple. SQLite applies column

@@ -25,10 +25,49 @@ Review deployed constraints on the affected tuple. Apply a migration to
 remove the constraint from databases that serve client writes. The attribute
 change updates the desired schema.
 
+Removing the physical foreign key also removes database enforcement of
+referential integrity and `on_delete` on that tuple:
+
+- With `on_delete = "cascade"` or `on_delete = "set_null"`, deleting a target
+  row leaves orphaned (or unmodified) source rows instead of cascading or
+  nullifying them at the database level.
+- With `on_delete = "restrict"` (the default), deleting a referenced target row
+  now succeeds instead of being refused by the database.
+- Static derives continue to accept `on_delete` alongside `emit_fk = false`
+  (matching other `emit_fk = false` relations), so an existing `on_delete`
+  attribute remains inert in DDL unless removed.
+- Handle dependent cleanup, reassignment, or delete blocking in application
+  code (for example, deleting or updating dependents through `MutationContext`
+  in a `Before` hook).
+- `StaticDependentDeletes` only discovers and applies dependent writes along
+  single-column physical foreign keys (and `#[graphql_entity(dependent_deletes)]`
+  rejects composite-key relations at compile time), so it does not cascade,
+  nullify, or restrict a `server_only_key` relation. When
+  `DependentDeleteGuard` is attached to the request context,
+  `StaticDependentDeletes` also refuses target deletes if any registered entity
+  has a to-one relation targeting the deleted entity (or a reachable cascade
+  target) with `emit_foreign_key == false` and `on_delete != DeletePolicy::Restrict`
+  (`cascade` or `set_null`), because the ORM cannot prove that non-FK delete
+  policy on that path. Remove stale `on_delete = "cascade"` / `"set_null"`
+  declarations from those relations when switching to `emit_fk = false`. On the
+  runtime schema path, static-to-runtime conversion drops `on_delete` to `None`
+  when `emit_foreign_key` is `false`, and
+  `RuntimeMutationRequest::with_dependent_changes` acts only on physical foreign
+  keys.
+
 If you construct `RelationMetadata` directly, set `has_server_only_keys` to
-reflect the key pairs in the relation. Both static-to-runtime conversion paths
-refuse the combination with `server_only_relation_foreign_key`. In exhaustive
-matches on `RuntimeSchemaDiagnosticCode`, handle `ServerOnlyRelationForeignKey`.
+reflect the key pairs in the relation and keep `emit_foreign_key = false`
+whenever `has_server_only_keys` is `true`. Both static-to-runtime conversion
+paths refuse the combination with `server_only_relation_foreign_key`, and
+entity-driven schema validation and migration planning
+(`SchemaManager::validate_against_entities`,
+`SchemaManager::plan_migration_to_entities*`, and
+`OwnedSchemaModel::with_static_entities`) refuse it as well. Infallible direct
+constructors (`SchemaModel::from_entities`, `TableModel::from`,
+`SchemaTarget::from_entities`, `SchemaStage::from_entities`, and
+`backup_descriptors_from_entities`) read `emit_foreign_key` directly without
+inspecting `has_server_only_keys`. In exhaustive matches on
+`RuntimeSchemaDiagnosticCode`, handle `ServerOnlyRelationForeignKey`.
 
 ### Limit semantic type reference nesting (#1047)
 
