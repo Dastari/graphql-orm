@@ -14,6 +14,28 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.277.0 (breaking release)
+
+### Unreleased
+
+- **Action needed (#1082, ORM/macros 0.277.0).** Set `emit_fk = false` on
+  to-one relations that declare a `server_only_key` and review any existing
+  constraint for removal. A foreign-key check on the private join can reveal
+  whether a target row exists.
+  [Migration](MIGRATION.md#disable-foreign-key-emission-for-server-only-relations-1082)
+
+## Unreleased - ORM/macros 0.266.0, operation catalog 0.23.0 (breaking release)
+
+- **Breaking (#1047).** Semantic type references enforce the catalogue's
+  16-list nesting limit: decoding stops before reading a deeper item,
+  `parse_graphql_type` and catalogue composition refuse a deeper type signature,
+  and serializing a deeper value built in code returns an error. Dropping,
+  cloning, comparing and formatting such a value no longer grow the stack with
+  its depth. `GraphqlSemanticTypeRef` now implements `Drop`, so its fields
+  cannot be moved out by value. Serialized bytes and fingerprints for valid
+  catalogue metadata stay the same.
+  [Migration](MIGRATION.md#limit-semantic-type-reference-nesting-1047)
+
 ## Unreleased - AI 0.185.0, tool profiles 0.47.0 (breaking release)
 
 - **Breaking (#912).** AI 0.184.0 and tool profiles 0.46.0 require the
@@ -34,15 +56,7 @@ for historical context.
   The compilers refuse mapped transient arguments and nested input fields.
   [Migration](MIGRATION.md#validate-ai-tools-against-finished-sdl-912)
 
-## Unreleased - ORM/macros 0.277.0 (breaking release)
-
-### Unreleased
-
-- **Action needed (#1082, ORM/macros 0.277.0).** Set `emit_fk = false` on
-  to-one relations that declare a `server_only_key` and review any existing
-  constraint for removal. A foreign-key check on the private join can reveal
-  whether a target row exists.
-  [Migration](MIGRATION.md#disable-foreign-key-emission-for-server-only-relations-1082)
+## Unreleased - ORM/macros 0.265.0 (breaking release)
 
 - **Breaking (#521).** Generated SQL Server insert, update and upsert bind
   declared temporal columns natively on every pool. Date-annotated writable
