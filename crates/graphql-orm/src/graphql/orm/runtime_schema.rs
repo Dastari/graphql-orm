@@ -51,6 +51,7 @@ use super::core::{
     BackupValueKind, ColumnBackupPolicy, DecimalDef, DeletePolicy, EntityMetadata, FieldMetadata,
     IndexMethod, RelationChangePropagation, SchemaPolicy, fnv1a64,
 };
+use super::dialect::{DatabaseBackend, current_backend};
 
 /// Maximum length accepted for physical identifiers; the portable bound across supported
 /// backends (PostgreSQL truncates at 63 bytes).
@@ -2985,6 +2986,9 @@ impl RuntimeSchema {
     /// carry no meaning beyond it, so compare converted schemas with
     /// [`ValidatedRuntimeSchema::structural_fingerprint`].
     ///
+    /// In a build with multiple backend features, use
+    /// [`Self::from_static_entities_with_backend`] for SQL Server metadata.
+    ///
     /// Static declarations using capabilities the IR does not represent yet (spatial, search,
     /// partial/GiST indexes, check constraints, conditional relations, statically unreadable fields) are reported as diagnostics rather than dropped.
     /// Legacy epoch-second defaults on DateTime fields are rejected with `UnsupportedDefault`;
@@ -2992,7 +2996,24 @@ impl RuntimeSchema {
     pub fn from_static_entities(
         entities: &[&EntityMetadata],
     ) -> Result<Self, RuntimeSchemaDiagnostics> {
-        Self::convert_static_entities(entities, false)
+        Self::from_static_entities_with_backend(entities, current_backend())
+    }
+
+    /// Converts static metadata from the specified backend.
+    ///
+    /// Pass the backend that generated the metadata. Use this in a
+    /// multi-backend build for a graph of SQL Server entities.
+    /// SQL Server metadata can contain delimited identifiers, which are decoded
+    /// before synthesizing IDs for portable names.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same diagnostics as [`Self::from_static_entities`].
+    pub fn from_static_entities_with_backend(
+        entities: &[&EntityMetadata],
+        backend: DatabaseBackend,
+    ) -> Result<Self, RuntimeSchemaDiagnostics> {
+        Self::convert_static_entities(entities, backend, false)
     }
 
     /// Converts static metadata for trusted, server-authored repository queries only.
@@ -3003,6 +3024,9 @@ impl RuntimeSchema {
     /// This does not authorize any query or make private values safe for disclosure.
     /// Hosts must keep this marker and must not serve copies of its collections.
     ///
+    /// In a build with multiple backend features, use
+    /// [`Self::from_static_entities_for_repository_with_backend`] for SQL Server metadata.
+    ///
     /// # Errors
     ///
     /// Returns the same unsupported-capability and conversion diagnostics as
@@ -3011,11 +3035,26 @@ impl RuntimeSchema {
     pub fn from_static_entities_for_repository(
         entities: &[&EntityMetadata],
     ) -> Result<Self, RuntimeSchemaDiagnostics> {
-        Self::convert_static_entities(entities, true)
+        Self::from_static_entities_for_repository_with_backend(entities, current_backend())
+    }
+
+    /// Converts static metadata from the specified backend for trusted repository queries.
+    ///
+    /// Use this in a multi-backend build for a graph of SQL Server entities.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same diagnostics as [`Self::from_static_entities_for_repository`].
+    pub fn from_static_entities_for_repository_with_backend(
+        entities: &[&EntityMetadata],
+        backend: DatabaseBackend,
+    ) -> Result<Self, RuntimeSchemaDiagnostics> {
+        Self::convert_static_entities(entities, backend, true)
     }
 
     fn convert_static_entities(
         entities: &[&EntityMetadata],
+        backend: DatabaseBackend,
         repository_only: bool,
     ) -> Result<Self, RuntimeSchemaDiagnostics> {
         let mut diagnostics = Vec::new();
@@ -3027,7 +3066,8 @@ impl RuntimeSchema {
             .collect();
 
         for entity in entities {
-            let cid = match CollectionId::new(entity.table_name) {
+            let table = static_identifier(entity.table_name, backend);
+            let cid = match CollectionId::new(table) {
                 Ok(cid) => cid,
                 Err(diagnostic) => {
                     diagnostics.push(diagnostic);
@@ -3089,7 +3129,7 @@ impl RuntimeSchema {
                 ));
             }
 
-            let field_id = |column: &str| FieldId::new(format!("{}.{column}", entity.table_name));
+            let field_id = |column: &str| static_field_id(&cid, column, backend);
 
             let mut fields = Vec::new();
             for field in entity.fields.iter() {
@@ -3190,7 +3230,7 @@ impl RuntimeSchema {
                     export: None,
                     id,
                     api_name: field.api_name.to_string(),
-                    physical_column: field.name.to_string(),
+                    physical_column: static_identifier(field.name, backend).to_string(),
                     value_kind,
                     nullable: field.nullable,
                     unique: field.is_unique,
@@ -3232,15 +3272,13 @@ impl RuntimeSchema {
                     ));
                     continue;
                 }
-                let id =
-                    match RelationId::new(format!("{}.{}", entity.table_name, relation.field_name))
-                    {
-                        Ok(id) => id,
-                        Err(diagnostic) => {
-                            diagnostics.push(diagnostic);
-                            continue;
-                        }
-                    };
+                let id = match RelationId::new(format!("{table}.{}", relation.field_name)) {
+                    Ok(id) => id,
+                    Err(diagnostic) => {
+                        diagnostics.push(diagnostic);
+                        continue;
+                    }
+                };
                 if relation.search_fields.is_some() {
                     diagnostics.push(RuntimeSchemaDiagnostic::scoped(
                         RuntimeSchemaDiagnosticCode::UnsupportedCapability,
@@ -3275,13 +3313,14 @@ impl RuntimeSchema {
                     ));
                     continue;
                 };
-                let target = match CollectionId::new(target_entity.table_name) {
-                    Ok(target) => target,
-                    Err(diagnostic) => {
-                        diagnostics.push(diagnostic);
-                        continue;
-                    }
-                };
+                let target =
+                    match CollectionId::new(static_identifier(target_entity.table_name, backend)) {
+                        Ok(target) => target,
+                        Err(diagnostic) => {
+                            diagnostics.push(diagnostic);
+                            continue;
+                        }
+                    };
                 let mut key_pairs = Vec::new();
                 for (source, target_column) in relation
                     .source_columns
@@ -3289,8 +3328,7 @@ impl RuntimeSchema {
                     .zip(relation.target_columns.iter())
                 {
                     let source = field_id(source);
-                    let target_field =
-                        FieldId::new(format!("{}.{target_column}", target_entity.table_name));
+                    let target_field = static_field_id(&target, target_column, backend);
                     match (source, target_field) {
                         (Ok(source), Ok(target)) => {
                             key_pairs.push(RelationKeyPair { source, target });
@@ -3340,7 +3378,8 @@ impl RuntimeSchema {
 
             let mut indexes = Vec::new();
             for index in entity.indexes.iter() {
-                let id = match IndexId::new(index.name) {
+                let name = static_identifier(index.name, backend);
+                let id = match IndexId::new(name) {
                     Ok(id) => id,
                     Err(diagnostic) => {
                         diagnostics.push(diagnostic);
@@ -3371,7 +3410,7 @@ impl RuntimeSchema {
                 }
                 indexes.push(RuntimeIndex {
                     id,
-                    name: index.name.to_string(),
+                    name: name.to_string(),
                     fields: index_fields,
                     unique: index.is_unique,
                 });
@@ -3397,7 +3436,7 @@ impl RuntimeSchema {
                 composite_unique.push(fields);
             }
 
-            let default_order = match static_default_order(entity, &cid) {
+            let default_order = match static_default_order(entity, &cid, backend) {
                 Ok(order) => order,
                 Err(diagnostic) => {
                     diagnostics.push(diagnostic);
@@ -3417,7 +3456,7 @@ impl RuntimeSchema {
                 id: cid,
                 api_type_name: entity.entity_name.to_string(),
                 api_plural_name: entity.plural_name.to_string(),
-                physical_table: entity.table_name.to_string(),
+                physical_table: table.to_string(),
                 primary_key,
                 append_only: entity.append_only,
                 retention_purge: entity.retention_policy.is_some(),
@@ -3443,9 +3482,35 @@ impl RuntimeSchema {
     }
 }
 
+// A portable inner name is exactly one identifier with no escaped delimiters.
+// Leave other names intact for validation, including schema-qualified paths.
+fn static_identifier(name: &str, backend: DatabaseBackend) -> &str {
+    if backend != DatabaseBackend::Mssql {
+        return name;
+    }
+    name.strip_prefix('[')
+        .and_then(|inner| inner.strip_suffix(']'))
+        .or_else(|| {
+            name.strip_prefix('"')
+                .and_then(|inner| inner.strip_suffix('"'))
+        })
+        .filter(|inner| valid_physical_name(inner))
+        .unwrap_or(name)
+}
+
+fn static_field_id(
+    collection: &CollectionId,
+    column: &str,
+    backend: DatabaseBackend,
+) -> Result<FieldId, RuntimeSchemaDiagnostic> {
+    let column = static_identifier(column, backend);
+    FieldId::new(format!("{collection}.{column}"))
+}
+
 fn static_default_order(
     entity: &EntityMetadata,
     cid: &CollectionId,
+    backend: DatabaseBackend,
 ) -> Result<Vec<RuntimeOrderTerm>, RuntimeSchemaDiagnostic> {
     if entity.default_sort_terms.is_empty() && !entity.default_sort.trim().is_empty() {
         return Err(RuntimeSchemaDiagnostic::scoped(
@@ -3460,7 +3525,7 @@ fn static_default_order(
         .iter()
         .map(|term| {
             Ok(RuntimeOrderTerm {
-                field: FieldId::new(format!("{}.{}", entity.table_name, term.column))?,
+                field: static_field_id(cid, term.column, backend)?,
                 direction: if term.descending {
                     RuntimeOrderDirection::Desc
                 } else {

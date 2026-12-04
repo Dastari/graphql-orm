@@ -889,7 +889,7 @@ impl Fixture {
         title: &str,
         expected: Option<i64>,
         rollback: bool,
-    ) -> Result<RuntimeMutationEffect, TransactionError> {
+    ) -> Result<RuntimeMutationEffect, Box<TransactionError>> {
         let projection = self
             .schema
             .resolve_projection(
@@ -946,6 +946,7 @@ impl Fixture {
                 })
             })
             .await
+            .map_err(Box::new)
     }
 }
 #[tokio::test]
@@ -2570,7 +2571,7 @@ impl Fixture {
         &self,
         request: RuntimeMutationRequest,
         expect_conflict: bool,
-    ) -> Result<RuntimeMutationEffect, TransactionError> {
+    ) -> Result<RuntimeMutationEffect, Box<TransactionError>> {
         let environment = self.environment.clone();
         let authority = VersionWrite(self.schema.clone());
         self.db
@@ -2590,6 +2591,7 @@ impl Fixture {
                 })
             })
             .await
+            .map_err(Box::new)
     }
     async fn assert_version_and_stale_cas(&self, version: i64) {
         let row = self.image("visible", &["id", "title", "rowVersion"]).await;

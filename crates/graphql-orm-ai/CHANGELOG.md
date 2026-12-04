@@ -10,7 +10,7 @@ supersedes: []
 
 # Changelog
 
-## Unreleased - 0.184.0 (breaking release)
+## Unreleased - 0.185.0 (breaking release)
 
 - **Breaking (#912).** Static GraphQL tool registration requires the exact
   finished SDL and refuses mapped transient inputs before catalog admission.
@@ -321,6 +321,39 @@ supersedes: []
   triggers a forced tree kill, and attempted writes retire their request IDs.
   The protocol actor still allowlists lifecycle metadata in thread and turn
   snapshots and user-message echoes. No data migration is needed.
+
+## Unreleased - 0.181.0
+
+- **Hardening:** validate `AiDisclosureSchema` shape invariants and canonical
+  SHA-256 fingerprint binding during `AiToolCatalog` registration and execution
+  request validation (`graphql-orm-ai-tool-profiles` 0.34.0).
+- **Hardening:** mark the Anthropic `x-api-key` HTTP header sensitive so
+  `Debug` formatting never reveals it, and reject empty or whitespace-only
+  provider credentials with `ProviderError::InvalidConfiguration` across
+  Anthropic, OpenAI, xAI, OpenAI-compatible, and Chat Completions adapters.
+- **Hardening:** enforce the entity-reference freshness deadline
+  (`AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE`, 60 seconds by default) across
+  all built-in HTTP provider paths (OpenAI streaming and background submission,
+  xAI, OpenAI-compatible, Anthropic, Chat Completions, and Ollama), degrading
+  stale resolutions to unavailable markers immediately before dispatch, and add
+  `with_entity_reference_delivery_age` to tighten the bound per adapter.
+- **Hardening:** reject ASCII and Unicode control characters (including CR and
+  LF) and Unicode format characters (General Category `Cf`, including
+  bidirectional controls and zero-width format characters) in
+  `AiLocalHarnessRegistration` executable paths, working directories, fixed
+  arguments, and executable versions at configuration time, and refuse
+  executable paths and working directories that are not valid UTF-8.
+- **Changed:** Anthropic `dispatch()` reports a request refused by
+  `prepare_dispatch` validation as `RejectedBeforeDispatch` rather than
+  `FailedAfterPossibleDispatch`, matching OpenAI and Chat Completions.
+  [Migration](MIGRATION.md#01800-to-01810-disclosure-provider-and-harness-hardening)
+
+## Unreleased - 0.180.0
+
+- Preserve the error types used by ORM-backed operations under Rust 1.99
+  Clippy (#980).
+- Exclude repository-only `.agents` files from the Cargo package (#545).
+  [Migration](MIGRATION.md#01790-to-01800-rust-199-clippy-and-package-contents)
 
 ## Unreleased - 0.179.0
 

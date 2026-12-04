@@ -679,16 +679,25 @@ fn arguments_match(
 
 /// A semantic type as GraphQL spells it, for example `[Child!]!`.
 fn graphql_type_text(type_ref: &GraphqlSemanticTypeRef) -> String {
-    match type_ref {
-        GraphqlSemanticTypeRef::Named { name, nullable, .. } => {
-            format!("{name}{}", if *nullable { "" } else { "!" })
-        }
-        GraphqlSemanticTypeRef::List { item, nullable, .. } => {
-            format!(
-                "[{}]{}",
-                graphql_type_text(item),
-                if *nullable { "" } else { "!" }
-            )
+    let suffix = |nullable: bool| if nullable { "" } else { "!" };
+    let mut lists = Vec::new();
+    let mut current = type_ref;
+    loop {
+        match current {
+            GraphqlSemanticTypeRef::List { item, nullable, .. } => {
+                lists.push(*nullable);
+                current = item;
+            }
+            GraphqlSemanticTypeRef::Named { name, nullable, .. } => {
+                let mut text = "[".repeat(lists.len());
+                text.push_str(name);
+                text.push_str(suffix(*nullable));
+                for nullable in lists.into_iter().rev() {
+                    text.push(']');
+                    text.push_str(suffix(nullable));
+                }
+                return text;
+            }
         }
     }
 }
@@ -1101,12 +1110,22 @@ impl GraphqlResolverCatalog {
         let mismatch = || {
             GraphqlSemanticError::new("resolver catalogue relation does not match the catalogue")
         };
-        let semantic_entity = |entity_name: &str| {
-            catalog
-                .entities
-                .iter()
-                .find(|entity| entity.entity_name == entity_name)
-        };
+        let mut semantic_entities: BTreeMap<&str, &GraphqlEntitySemanticMetadata> = BTreeMap::new();
+        for entity in &catalog.entities {
+            semantic_entities
+                .entry(entity.entity_name.as_str())
+                .or_insert(entity);
+        }
+        let mut semantic_fields: BTreeMap<(&str, &str), &GraphqlSemanticFieldMetadata> =
+            BTreeMap::new();
+        for (&entity_name, &entity) in &semantic_entities {
+            for field in &entity.fields {
+                semantic_fields
+                    .entry((entity_name, field.field_name.as_str()))
+                    .or_insert(field);
+            }
+        }
+        let semantic_entity = |entity_name: &str| semantic_entities.get(entity_name).copied();
         // One served type per catalogue entity, and one entity per type.
         let mut served_by_entity = BTreeMap::new();
         let mut entity_by_served = BTreeMap::new();
@@ -1129,13 +1148,9 @@ impl GraphqlResolverCatalog {
                 .semantic_target
                 .as_deref()
                 .unwrap_or(&relation.target);
-            let field = semantic_entity(entity_name)
-                .and_then(|entity| {
-                    entity
-                        .fields
-                        .iter()
-                        .find(|field| field.field_name == relation.field_name)
-                })
+            let field = semantic_fields
+                .get(&(entity_name, relation.field_name.as_str()))
+                .copied()
                 .ok_or_else(mismatch)?;
             let relationship = field.relationship.as_ref().ok_or_else(mismatch)?;
             let root_valid = match &relation.authorization {
@@ -2707,6 +2722,86 @@ mod tests {
         }
     }
 
+    #[test]
+    fn lookups_preserve_first_match_on_reversed_and_duplicate_vectors() {
+        let mut resolvers = composed();
+        assert!(resolvers.relations.len() >= 2);
+        assert!(!resolvers.entities.is_empty());
+        if resolvers.entities.len() < 2 {
+            let mut extra = resolvers.entities[0].clone();
+            extra.type_name = "ZetaEntity".to_owned();
+            resolvers.entities.push(extra);
+        }
+        let original_relations = resolvers.relations.clone();
+        let original_entities = resolvers.entities.clone();
+
+        resolvers.relations.reverse();
+        resolvers.entities.reverse();
+        for expected in &original_relations {
+            assert_eq!(
+                resolvers.relation(&expected.type_name, &expected.field_name),
+                Some(expected)
+            );
+        }
+        for expected in &original_entities {
+            assert_eq!(resolvers.entity(&expected.type_name), Some(expected));
+        }
+
+        let mut duplicate = original_relations[0].clone();
+        duplicate.target = "DifferentTarget".to_owned();
+        resolvers.relations.insert(0, original_relations[0].clone());
+        resolvers.relations.push(duplicate);
+        assert_eq!(
+            resolvers
+                .relation(
+                    &original_relations[0].type_name,
+                    &original_relations[0].field_name
+                )
+                .unwrap()
+                .target,
+            original_relations[0].target
+        );
+
+        let mut duplicate_entity = original_entities[0].clone();
+        duplicate_entity.authorization = GraphqlResolverAuthorization::SubgraphOnly;
+        let first_entity = original_entities[0].clone();
+        resolvers.entities = vec![first_entity.clone(), duplicate_entity];
+        assert_eq!(
+            resolvers.entity(&first_entity.type_name),
+            Some(&first_entity)
+        );
+    }
+
+    #[test]
+    fn validate_against_rejects_duplicate_semantic_field_when_first_lacks_relationship() {
+        let mut semantic = catalog();
+        let resolvers = composed();
+        assert!(resolvers.validate_against(&semantic).is_ok());
+
+        let relation = resolvers.relations[0].clone();
+        let entity_name = relation
+            .semantic_entity_name
+            .as_deref()
+            .unwrap_or(&relation.type_name);
+        let entity = semantic
+            .entities
+            .iter_mut()
+            .find(|entity| entity.entity_name == entity_name)
+            .unwrap();
+        let mut non_relationship = entity
+            .fields
+            .iter()
+            .find(|field| field.field_name == relation.field_name)
+            .unwrap()
+            .clone();
+        non_relationship.relationship = None;
+        let mut fields = entity.fields.to_vec();
+        fields.insert(0, non_relationship);
+        entity.fields = fields.into_boxed_slice();
+
+        assert!(resolvers.validate_against(&semantic).is_err());
+    }
+
     #[cfg(feature = "router-protocol")]
     #[test]
     fn router_extension_carries_the_versioned_document() {
@@ -2716,5 +2811,30 @@ mod tests {
         let text = encoded.to_string();
         assert!(text.contains(GRAPHQL_RESOLVER_CATALOG_EXTENSION_NAME));
         assert!(text.contains(&resolvers.fingerprint));
+    }
+
+    #[test]
+    fn spells_nested_list_types_without_recursion() {
+        let text = graphql_type_text(&GraphqlSemanticTypeRef::list(
+            true,
+            None,
+            GraphqlSemanticTypeRef::list(false, None, scalar("String")),
+        ));
+        assert_eq!(text, "[[String!]!]");
+        std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(|| {
+                let deep = (0..100_000).fold(scalar("String"), |item, _| {
+                    GraphqlSemanticTypeRef::list(false, None, item)
+                });
+                let text = graphql_type_text(&deep);
+                assert_eq!(
+                    text,
+                    format!("{}String!{}", "[".repeat(100_000), "]!".repeat(100_000))
+                );
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 }

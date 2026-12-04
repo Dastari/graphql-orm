@@ -3,12 +3,52 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: graphql-orm-storage-maintainers
-last_reviewed: 2026-11-18
+last_reviewed: 2026-12-03
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.22.0 to 0.23.0: local multipart, SMB reparse-point, and S3 hardening
+
+**Action needed** for hosts using plaintext `http://` S3 endpoints or SMB
+shares that intentionally rely on server-side reparse points or symbolic links:
+
+1. **Plaintext `http://` S3 endpoints require explicit opt-in (Action needed).**
+   `S3StorageBackend` now refuses `http://` endpoints before sending any
+   request, returning a non-retryable `StorageError::RemoteProvider` with
+   `StorageProviderErrorKind::SecurityNegotiation`. Switch production endpoints
+   to `https://`, or call `S3StorageBackend::with_allow_insecure_http(true)`
+   explicitly for local or test-only plaintext endpoints. Default connect
+   (10 s), socket-read (60 s), and per-attempt operation (300 s) timeouts are
+   now configured on every S3 client and can be adjusted with
+   `with_connect_timeout`, `with_read_timeout`, and
+   `with_operation_attempt_timeout`.
+2. **Native SMB operations refuse reparse points (Action needed if shares use
+   reparse points).** Normal `BlobStore` reads, writes, metadata checks,
+   renames, deletes, directory creation, and listings now open handles with
+   `FILE_OPEN_REPARSE_POINT`, reject handles reporting
+   `FILE_ATTRIBUTE_REPARSE_POINT` with a non-retryable `Protocol` error, and
+   skip reparse-point entries during enumeration. Replace share-side reparse
+   points with real directories or files; see
+   [native-smb.md](docs/native-smb.md#reparse-points-and-links) for residual
+   SMB protocol limits.
+3. **S3 `copy_blob`, local multipart, and local sweep hardening (No action).**
+   S3 `copy_blob` now percent-encodes `x-amz-copy-source` segments while
+   preserving `/` separators, fixing keys containing `?`, `#`, `%`, `+`,
+   spaces, or non-ASCII characters. Local multipart receipts strictly validate
+   single-component part filenames, bind `abort_multipart` to `manifest.key`,
+   harden upload lock opens against non-regular and hard-linked files, and
+   re-check destination leaf links before publication.
+   `LocalStorageBackend::sweep_temp_files` opens the root directly with
+   no-follow semantics. `S3StorageBackend` zeroizes its retained copy of
+   `secret_access_key` on drop.
+
+## 0.21.0 to 0.22.0 Rust 1.99 Clippy and package contents
+
+**No action.** The SMB temporary-file sweep error retains its partial progress report.
+The Cargo package excludes repository agent tooling. No data migration is needed.
 
 ## 0.20.0 to 0.21.0 workspace lints
 

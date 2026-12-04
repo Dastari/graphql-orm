@@ -650,7 +650,7 @@ impl Fixture {
         request: RuntimeMutationRequest,
         authority: Arc<dyn RuntimeWriteAuthority<Backend>>,
         hook: &Hook,
-    ) -> Result<Vec<String>, TransactionError> {
+    ) -> Result<Vec<String>, Box<TransactionError>> {
         let environment = self.environment.clone();
         let hook = hook.clone();
         self.db
@@ -677,6 +677,7 @@ impl Fixture {
                 })
             })
             .await
+            .map_err(Box::new)
     }
     async fn links(&self, table: &str) -> Vec<(i64, i64)> {
         let (a, b) = match table {

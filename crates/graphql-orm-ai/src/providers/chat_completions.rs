@@ -12,8 +12,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use futures::StreamExt;
-use reqwest::header::CONTENT_TYPE;
-use secrecy::ExposeSecret;
+use reqwest::header::{AUTHORIZATION, CONTENT_TYPE};
 use serde_json::{Value, json};
 use url::Url;
 
@@ -201,6 +200,7 @@ pub struct ChatCompletionsProvider {
     endpoint: Url,
     endpoint_guard: super::endpoint::ProviderEndpointGuard,
     capabilities: ProviderCapabilities,
+    entity_reference_delivery_age: Duration,
 }
 
 impl std::fmt::Debug for ChatCompletionsProvider {
@@ -261,7 +261,29 @@ impl ChatCompletionsProvider {
             endpoint,
             endpoint_guard,
             capabilities,
+            entity_reference_delivery_age: super::http::HTTP_ENTITY_REFERENCE_DELIVERY_AGE,
         })
+    }
+
+    /// Tightens the freshness bound for resolved entity-reference delivery on
+    /// this adapter.
+    ///
+    /// By default HTTP adapters enforce
+    /// [`crate::AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE`] (60 seconds).
+    /// When the bound passes before HTTP dispatch begins, entity references
+    /// are sent as unavailable markers instead of resolved data.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProviderError::InvalidConfiguration`] when `maximum_age` is
+    /// zero or exceeds [`crate::AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE`].
+    pub fn with_entity_reference_delivery_age(
+        mut self,
+        maximum_age: Duration,
+    ) -> Result<Self, ProviderError> {
+        self.entity_reference_delivery_age =
+            super::http::validate_entity_reference_delivery_age(maximum_age)?;
+        Ok(self)
     }
 
     /// Lets this provider's client use the process proxy environment
@@ -422,10 +444,12 @@ impl AiProvider for ChatCompletionsProvider {
         self.authorize(request, context)?;
         self.request_body(request)?;
         if let Some(credential) = &self.config.credential {
-            self.secrets
+            let secret = self
+                .secrets
                 .resolve(credential)
                 .await
                 .map_err(|_| ProviderError::CredentialUnavailable)?;
+            super::http::sensitive_bearer_secret(&secret)?;
         }
         Ok(())
     }
@@ -437,16 +461,29 @@ impl AiProvider for ChatCompletionsProvider {
     ) -> Result<ProviderEventStream, ProviderError> {
         let (request, references) = dispatch.into_parts();
         self.authorize(&request, &context)?;
-        let body = self.dispatch_body(&request, &references)?;
+        let prepared = super::http::PreparedHttpBody::encode(
+            &request,
+            references,
+            self.entity_reference_delivery_age,
+            |refs| self.dispatch_body(&request, refs),
+        )?;
         self.endpoint_guard.recheck()?;
+        let authorization = match &self.config.credential {
+            Some(credential) => {
+                let secret = self
+                    .secrets
+                    .resolve(credential)
+                    .await
+                    .map_err(|_| ProviderError::CredentialUnavailable)?;
+                Some(super::http::sensitive_bearer_secret(&secret)?)
+            }
+            None => None,
+        };
+        let body =
+            prepared.finalize_before_send(&request, |refs| self.dispatch_body(&request, refs))?;
         let mut post = self.client.post(self.endpoint.clone()).json(&body);
-        if let Some(credential) = &self.config.credential {
-            let secret = self
-                .secrets
-                .resolve(credential)
-                .await
-                .map_err(|_| ProviderError::CredentialUnavailable)?;
-            post = post.bearer_auth(secret.expose_secret());
+        if let Some(authorization) = authorization {
+            post = post.header(AUTHORIZATION, authorization);
         }
         let response = post.send().await.map_err(|_| ProviderError::Unavailable)?;
         if let Some(error) = http_error(response.status()) {
@@ -1836,5 +1873,99 @@ mod tests {
             .expect("contract")
             .provider_retained_continuation = true;
         assert!(ChatCompletionsProviderConfig::from_profile(&retained, None).is_err());
+    }
+
+    #[tokio::test]
+    async fn empty_and_whitespace_secrets_are_refused() {
+        struct FixedSecrets(SecretRef, String);
+        #[async_trait]
+        impl AiSecretStore for FixedSecrets {
+            async fn resolve(
+                &self,
+                reference: &SecretRef,
+            ) -> Result<secrecy::SecretString, crate::SecretError> {
+                if reference == &self.0 {
+                    Ok(secrecy::SecretString::from(self.1.clone()))
+                } else {
+                    Err(crate::SecretError::Unavailable)
+                }
+            }
+            async fn put(
+                &self,
+                _reference: Option<&SecretRef>,
+                _value: secrecy::SecretString,
+            ) -> Result<SecretRef, crate::SecretError> {
+                Err(crate::SecretError::ReadOnly)
+            }
+            async fn delete(&self, _reference: &SecretRef) -> Result<(), crate::SecretError> {
+                Err(crate::SecretError::ReadOnly)
+            }
+        }
+
+        let model_request = request();
+        for bad_secret in ["", "   ", "\t "] {
+            let (endpoint, _rx, server_task) = serve("200 OK", String::new()).await;
+            let config = ChatCompletionsProviderConfig::new(
+                "chat-profile",
+                &endpoint,
+                Some(reference()),
+                "local-none",
+            );
+            let provider = ChatCompletionsProvider::new(
+                config,
+                Arc::new(Policy(endpoint.clone(), true)),
+                Arc::new(FixedSecrets(reference(), bad_secret.to_owned())),
+            )
+            .expect("chat provider should build");
+            let result = provider
+                .stream(
+                    model_request.clone().into(),
+                    context(&model_request, &endpoint, 0),
+                )
+                .await;
+            server_task.abort();
+            assert!(
+                matches!(result, Err(ProviderError::InvalidConfiguration(_))),
+                "empty or whitespace secret {bad_secret:?} must be refused"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn expired_entity_reference_deadline_sends_unavailable_marker() {
+        let mut dispatch = crate::ModelDispatchRequest::resolved_for_test(
+            request(),
+            crate::AiEntityReferenceInput {
+                kind: "record".to_owned(),
+                id: "rec-1".to_owned(),
+            },
+            json!({"secret_note": "chat-completions-resolved-sentinel"}),
+        )
+        .await;
+        dispatch.expire_for_test();
+        let (endpoint, rx, server_task) = serve(
+            "200 OK",
+            sse(&[chunk(json!({"content": "ok"}), Some("stop")), usage(4, 2)]),
+        )
+        .await;
+        let provider = chat_provider(&endpoint, None, false, false);
+        let ctx = context(dispatch.request(), &endpoint, 0);
+        let _events = provider
+            .stream(dispatch, ctx)
+            .await
+            .expect("expired reference falls back to unavailable marker")
+            .try_collect::<Vec<_>>()
+            .await
+            .expect("stream completes");
+        let captured = rx.await.expect("captured");
+        server_task.await.expect("server completes");
+        assert!(
+            !captured.contains("chat-completions-resolved-sentinel"),
+            "expired entity reference data must not be sent: {captured}"
+        );
+        assert!(
+            captured.contains("unavailable"),
+            "expired entity reference must degrade to unavailable marker: {captured}"
+        );
     }
 }

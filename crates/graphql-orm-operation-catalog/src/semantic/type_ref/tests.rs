@@ -1,11 +1,12 @@
 use super::*;
 use crate::{
     GeneratedGraphqlOperationCategory, GeneratedGraphqlOperationDescriptor,
-    GraphqlOperationCatalog, GraphqlOperationKind,
+    GraphqlOperationArgumentDescriptor, GraphqlOperationCatalog, GraphqlOperationKind,
     semantic::{
         GraphqlEntitySemanticMetadata, GraphqlSemanticArgumentDescriptor, GraphqlSemanticCatalog,
-        GraphqlSemanticClassification, GraphqlSemanticExport, GraphqlSemanticFieldMetadata,
-        GraphqlSemanticOperationDescriptor,
+        GraphqlSemanticClassification, GraphqlSemanticEntitySource, GraphqlSemanticError,
+        GraphqlSemanticExport, GraphqlSemanticFieldMetadata, GraphqlSemanticOperationDescriptor,
+        parse_graphql_type,
     },
 };
 
@@ -249,10 +250,32 @@ fn catalogue_composition_rejects_deep_entity_type_refs() {
     }
 }
 
-// Static roots are fingerprinted as soon as their signature is parsed.
-#[test]
-fn generated_root_with_deep_signature_is_rejected() {
-    let signature = format!("{}String{}", "[".repeat(17), "]".repeat(17));
+// A non-null `String` inside `depth` non-null lists.
+fn signature(depth: usize) -> String {
+    format!("{}String!{}", "[".repeat(depth), "]!".repeat(depth))
+}
+
+// Too small for one stack frame per level of a `DEEP` signature.
+fn on_small_stack(test: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(test)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[derive(Clone, Copy, Debug)]
+enum SignaturePosition {
+    Argument,
+    Result,
+}
+
+fn generated_roots(position: SignaturePosition, signature: String) -> GraphqlOperationCatalog {
+    let (argument, result) = match position {
+        SignaturePosition::Argument => (signature, "String!".to_owned()),
+        SignaturePosition::Result => ("String".to_owned(), signature),
+    };
     let operations: &'static [GeneratedGraphqlOperationDescriptor] =
         Box::leak(Box::new([GeneratedGraphqlOperationDescriptor::generated(
             "example::Record",
@@ -262,12 +285,92 @@ fn generated_root_with_deep_signature_is_rejected() {
             GraphqlOperationKind::Query,
             GeneratedGraphqlOperationCategory::List,
             "records",
-            Vec::new(),
+            vec![GraphqlOperationArgumentDescriptor::generated(
+                "labels", "Labels", argument,
+            )],
             "Record",
-            signature,
+            result,
             "records: Record",
         )]));
-    let catalog = GraphqlOperationCatalog::compose([(operations, false, false)]);
-    let error = GraphqlSemanticCatalog::compose([], &catalog).unwrap_err();
+    GraphqlOperationCatalog::compose([(operations, false, false)])
+}
+
+fn record_entity() -> &'static GraphqlEntitySemanticMetadata {
+    Box::leak(Box::new(GraphqlEntitySemanticMetadata {
+        entity_name: "Record".into(),
+        description: "Record result.".into(),
+        default_classification: GraphqlSemanticClassification::Public,
+        fields: Box::new([]),
+        generated_input_members: Vec::new(),
+        label_fields: Vec::new(),
+        record_version: None,
+    }))
+}
+
+fn compose_every_way(
+    catalog: &GraphqlOperationCatalog,
+) -> [Result<GraphqlSemanticCatalog, GraphqlSemanticError>; 3] {
+    struct Record;
+    let entity = record_entity();
+    [
+        GraphqlSemanticCatalog::compose([entity.clone()], catalog),
+        GraphqlSemanticCatalog::compose_with_custom([entity.clone()], catalog, []),
+        GraphqlSemanticCatalog::compose_with_custom_sources(
+            [GraphqlSemanticEntitySource::of::<Record>(entity)],
+            [],
+            catalog,
+            [],
+            |entity| entity,
+        ),
+    ]
+}
+
+#[test]
+fn parse_graphql_type_enforces_catalogue_depth_boundary() {
+    let accepted = parse_graphql_type(&signature(MAXIMUM_TYPE_LIST_DEPTH)).unwrap();
+    accepted.validate(0).unwrap();
+    assert!(
+        accepted
+            == (0..MAXIMUM_TYPE_LIST_DEPTH).fold(
+                GraphqlSemanticTypeRef::named("String", GraphqlSemanticTypeKind::Scalar, false),
+                |item, _| GraphqlSemanticTypeRef::list(false, None, item),
+            )
+    );
+    let error = parse_graphql_type(&signature(MAXIMUM_TYPE_LIST_DEPTH + 1)).unwrap_err();
     assert_eq!(error.message(), NESTING_INVALID);
+}
+
+#[test]
+fn parse_graphql_type_refuses_a_very_deep_signature_on_a_small_stack() {
+    let signature = signature(DEEP);
+    on_small_stack(move || {
+        let error = parse_graphql_type(&signature).unwrap_err();
+        assert_eq!(error.message(), NESTING_INVALID);
+    });
+}
+
+#[test]
+fn catalogue_composition_enforces_signature_depth_boundary() {
+    for position in [SignaturePosition::Argument, SignaturePosition::Result] {
+        let accepted = generated_roots(position, signature(MAXIMUM_TYPE_LIST_DEPTH));
+        for composed in compose_every_way(&accepted) {
+            composed.unwrap();
+        }
+        let refused = generated_roots(position, signature(MAXIMUM_TYPE_LIST_DEPTH + 1));
+        for composed in compose_every_way(&refused) {
+            assert_eq!(composed.unwrap_err().message(), NESTING_INVALID);
+        }
+    }
+}
+
+#[test]
+fn catalogue_composition_refuses_a_very_deep_signature_on_a_small_stack() {
+    for position in [SignaturePosition::Argument, SignaturePosition::Result] {
+        let catalog = generated_roots(position, signature(DEEP));
+        on_small_stack(move || {
+            for composed in compose_every_way(&catalog) {
+                assert_eq!(composed.unwrap_err().message(), NESTING_INVALID);
+            }
+        });
+    }
 }

@@ -271,6 +271,10 @@ impl OrmAiSessionTitleWorkService {
             .map_err(map_protection)
     }
 
+    #[allow(
+        clippy::result_large_err,
+        reason = "claiming title work preserves the ORM failure for lease retry classification"
+    )]
     async fn claim_once(
         &self,
         worker_id: String,

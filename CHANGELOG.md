@@ -14,18 +14,19 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
-## Unreleased - ORM/macros 0.263.0, operation catalog 0.22.0 (breaking release)
+## Unreleased - ORM/macros 0.266.0, operation catalog 0.23.0 (breaking release)
 
 - **Breaking (#1047).** Semantic type references enforce the catalogue's
-  16-list nesting limit: decoding stops before reading a deeper item, and
-  serializing a deeper value built in code returns an error. Dropping, cloning,
-  comparing and formatting such a value no longer grow the stack with its depth.
-  `GraphqlSemanticTypeRef` now implements `Drop`, so its fields cannot be moved
-  out by value. Serialized bytes and fingerprints for valid catalogue metadata
-  stay the same.
+  16-list nesting limit: decoding stops before reading a deeper item,
+  `parse_graphql_type` and catalogue composition refuse a deeper type signature,
+  and serializing a deeper value built in code returns an error. Dropping,
+  cloning, comparing and formatting such a value no longer grow the stack with
+  its depth. `GraphqlSemanticTypeRef` now implements `Drop`, so its fields
+  cannot be moved out by value. Serialized bytes and fingerprints for valid
+  catalogue metadata stay the same.
   [Migration](MIGRATION.md#limit-semantic-type-reference-nesting-1047)
 
-## Unreleased - AI 0.184.0, tool profiles 0.46.0 (breaking release)
+## Unreleased - AI 0.185.0, tool profiles 0.47.0 (breaking release)
 
 - **Breaking (#912).** AI 0.184.0 and tool profiles 0.46.0 require the
   owning subgraph SDL for GraphQL tool manifest decoding and registration,
@@ -45,7 +46,7 @@ for historical context.
   The compilers refuse mapped transient arguments and nested input fields.
   [Migration](MIGRATION.md#validate-ai-tools-against-finished-sdl-912)
 
-## Unreleased - ORM/macros 0.262.0 (breaking release)
+## Unreleased - ORM/macros 0.265.0 (breaking release)
 
 - **Breaking (#521).** Generated SQL Server insert, update and upsert bind
   declared temporal columns natively on every pool. Date-annotated writable
@@ -62,8 +63,6 @@ for historical context.
   Before events report the supplied key, and After events report the stored
   key.
   [Migration](MIGRATION.md#declare-sql-server-temporal-storage-521)
-
-## Unreleased - ORM/macros 0.261.0 (breaking release)
 
 - **Breaking (#1004).** ORM/macros 0.261.0 emit `@changedWhere` on generated
   Changed roots with opted-in scalar predicates, changing schema fingerprints.
@@ -114,6 +113,38 @@ for historical context.
   with a literal dot must be explicitly delimited as a single identifier.
   Generated DDL, reads, writes and row decoding use that column. Conditional
   indexes on literal dotted predicate columns round-trip on SQLite and PostgreSQL.
+
+## Unreleased - ORM/macros 0.264.0
+
+- **No action** (refs #724). Standalone generated single-row GraphQL creates
+  share a runtime pipeline for authorization, insert, readback, and commit.
+  Create preparation and admission state, including the transformed input
+  and prepared key, stays alive through output authorization and notification.
+  Composite hook IDs also keep key temporaries alive through dispatch.
+  Public append-only entities can use private key types.
+  [Migration](MIGRATION.md#02640-standalone-graphql-creates)
+
+## Unreleased - Operation catalog 0.20.0
+
+- **No action** (refs #1031). Make RFC 8785 canonicalization and legacy
+  canonical JSON hashing iterative and streaming directly into SHA-256 with an
+  RFC 8785 safe-integer fast path, parse `parse_graphql_type` iteratively while
+  rejecting malformed repeated `!` markers, index `validate_against` semantic
+  lookups with first-match preservation, and avoid redundant fingerprint buffer
+  allocations.
+  [Migration](MIGRATION.md#operation-catalog-0200-canonical-hashing-and-type-parsing)
+
+## Unreleased - ORM/macros 0.263.0
+
+- **No action** (refs #980). Scope Rust 1.99 Clippy exceptions to read snapshot
+  operations that carry the existing typed transaction error.
+
+## Unreleased - ORM/macros 0.262.0
+
+- **No action.** Runtime schema conversion uses portable physical names for
+  SQL Server entities, so equivalent static and catalog schemas agree on
+  their structural fingerprint.
+  [Migration](MIGRATION.md#02620-sql-server-runtime-schema-conversion)
 
 ## Unreleased - ORM/macros 0.261.0
 

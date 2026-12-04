@@ -10,13 +10,24 @@ supersedes: []
 
 # `graphql-orm`
 
-Version 0.263.0 re-exports operation catalog 0.22.0, whose
-`GraphqlSemanticTypeRef` now implements `Drop` and is limited to 16 nested
-lists. [Migration](../../MIGRATION.md#limit-semantic-type-reference-nesting-1047)
+Version 0.266.0 re-exports operation catalog 0.23.0, whose
+`GraphqlSemanticTypeRef` now implements `Drop` and, with `parse_graphql_type`,
+is limited to 16 nested lists.
+[Migration](../../MIGRATION.md#limit-semantic-type-reference-nesting-1047)
 
-Version 0.262.0 binds generated SQL Server writes to declared physical
-temporal columns natively by default.
-[Field migration](MIGRATION.md#declare-sql-server-temporal-storage-521).
+The breaking release (0.265.0) binds generated SQL Server writes to declared
+physical temporal columns natively by default.
+[Field migration](../../MIGRATION.md#declare-sql-server-temporal-storage-521).
+
+Version 0.264.0 runs standalone generated single-row GraphQL creates through a
+shared runtime pipeline for authorization, insert, readback, and commit.
+[Migration](../../MIGRATION.md#02640-standalone-graphql-creates).
+
+Version 0.263.0 preserves typed read snapshot errors under Rust 1.99 Clippy.
+[Migration](../../MIGRATION.md#02630-rust-199-clippy-compatibility).
+
+Version 0.262.0 converts portable SQL Server static metadata to the runtime
+schema IR. [Migration](../../MIGRATION.md#02620-sql-server-runtime-schema-conversion)
 
 Version 0.261.0 sanitizes errors from generated resolvers when the schema
 is missing the database registration, documents the runtime database and
