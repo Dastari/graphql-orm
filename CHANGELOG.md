@@ -14,6 +14,18 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.266.0, operation catalog 0.23.0 (breaking release)
+
+- **Breaking (#1047).** Semantic type references enforce the catalogue's
+  16-list nesting limit: decoding stops before reading a deeper item,
+  `parse_graphql_type` and catalogue composition refuse a deeper type signature,
+  and serializing a deeper value built in code returns an error. Dropping,
+  cloning, comparing and formatting such a value no longer grow the stack with
+  its depth. `GraphqlSemanticTypeRef` now implements `Drop`, so its fields
+  cannot be moved out by value. Serialized bytes and fingerprints for valid
+  catalogue metadata stay the same.
+  [Migration](MIGRATION.md#limit-semantic-type-reference-nesting-1047)
+
 ## Unreleased - AI 0.185.0, tool profiles 0.47.0 (breaking release)
 
 - **Breaking (#912).** AI 0.184.0 and tool profiles 0.46.0 require the

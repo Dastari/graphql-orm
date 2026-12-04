@@ -68,6 +68,12 @@ changelog to decide.
 
 ### Unreleased
 
+- **Action needed** — Operation catalog 0.23.0 (ORM/macros 0.266.0) refuses to
+  parse, decode or serialize semantic type references with more than 16 nested
+  lists, and `GraphqlSemanticTypeRef` fields can no longer be moved out by
+  value.
+  [Migration](../../MIGRATION.md#limit-semantic-type-reference-nesting-1047)
+
 - **Action needed** — AI 0.184.0 and tool profiles 0.46.0 require the owning
   subgraph SDL for GraphQL tool registration and manifest decoding, bump
   `AI_CAPABILITY_INDEX_VERSION` to `4` (recompile persisted capability
