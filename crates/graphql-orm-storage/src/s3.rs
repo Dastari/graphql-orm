@@ -15,6 +15,7 @@ use aws_sdk_s3::{
 use bytes::{Buf, Bytes, BytesMut};
 use futures_util::{
     StreamExt,
+    future::{Either, select},
     stream::{self, FuturesOrdered},
 };
 use sha2::{Digest, Sha256};
@@ -487,13 +488,18 @@ impl S3StorageBackend {
 
                 // Keep polling earlier requests even if the body stalls.
                 // A completed upload must not cancel the reader mid-part.
-                let reading = reader.next_part(streaming_part_size(number, hint));
-                tokio::pin!(reading);
+                let mut reading =
+                    std::pin::pin!(reader.next_part(streaming_part_size(number, hint)));
                 let bytes = loop {
-                    tokio::select! {
-                        bytes = &mut reading => break bytes?,
-                        Some(part) = pending.next(), if !pending.is_empty() => {
-                            state.completed_parts.push(part?);
+                    if pending.is_empty() {
+                        break reading.await?;
+                    }
+                    match select(reading.as_mut(), pending.next()).await {
+                        Either::Left((bytes, _)) => break bytes?,
+                        Either::Right((part, _)) => {
+                            state
+                                .completed_parts
+                                .push(part.expect("a nonempty queue has a part")?);
                         }
                     }
                 };
