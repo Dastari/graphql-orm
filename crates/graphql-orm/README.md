@@ -14,6 +14,13 @@ Version 0.270.0 allows runtime Create to initialize a managed node version
 without a schema default.
 [Migration](../../MIGRATION.md#02700-runtime-create-without-a-version-default)
 
+Version 0.268.0 adds the opt-in `internal_key(from, to, side)` relation option
+for asymmetric server-side join keys where one side stays off public
+projections and relation coordinates while the other side or target repository
+writes retain their existing surface.
+See [asymmetric internal relation keys](../../docs/reference/graphql-orm/entities-and-relations.md#asymmetric-internal-relation-keys) ·
+[Migration](../../MIGRATION.md#02680-asymmetric-internal-relation-keys).
+
 Version 0.265.0 adds opt-in `#[graphql_orm(derived_scalar(...))]` server-derived
 read scalars with generated `where` filters, `orderBy`, keyset cursor clock
 binding, and `gomp2` clock-pinned authorized pages (`PolicyClock`,

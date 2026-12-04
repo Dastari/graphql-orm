@@ -75,6 +75,12 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
 - **No action** — ORM/macros 0.270.0 initializes runtime node versions on
   Create without a schema default (#1071).
   [Migration](../../MIGRATION.md#02700-runtime-create-without-a-version-default)
+- **No action** — ORM/macros 0.268.0 adds the opt-in
+  `internal_key(from, to, side = "source" | "target" | "both")` relation option
+  for asymmetric server-side join pairs where one side stays off public
+  projections and client relation coordinates while the other side or target
+  repository writes keep their existing admitted surface (#1018).
+  [Migration](../../MIGRATION.md#02680-asymmetric-internal-relation-keys)
 - **Action needed** for keys that depend on Windows filename aliases. Storage 0.24.0 refuses them and skips nonportable entries during local listing and multipart cleanup. [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0230-to-0240-portable-windows-local-keys)
 - **No action** for existing manifests. Backup 0.37.0 adds opt-in read ceilings for authenticated format-3 manifests. Hosts can designate their current key for library-written manifests with measured sizes. [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0360-to-0370-authenticated-object-read-ceilings-and-index-limits)
 - **No action** for deduplication. Backup 0.37.0 bounds dedupe comparison reads by the confirmed source size. [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0360-to-0370-authenticated-object-read-ceilings-and-index-limits)
