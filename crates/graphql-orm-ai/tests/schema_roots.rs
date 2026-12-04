@@ -34,6 +34,7 @@ mod full {
             AiApprovalQueryRoot,
             AiAttachmentQueryRoot,
             AiConfigurationQueryRoot,
+            AiHarnessQueryRoot,
             AiProposalQueryRoot,
             AiRuleQueryRoot,
             AiSkillQueryRoot,
@@ -43,6 +44,7 @@ mod full {
             AiApprovalMutationRoot,
             AiAttachmentMutationRoot,
             AiConfigurationMutationRoot,
+            AiHarnessMutationRoot,
             AiProposalMutationRoot,
             AiRuleMutationRoot,
             AiSkillMutationRoot,
@@ -70,21 +72,23 @@ async fn ai_roots_compose_with_an_ordinary_entity() {
     assert!(full.contains("type Note {"));
 
     #[cfg(not(graphql_case_pascal))]
-    let (query, mutation, subscription, usage) = (
+    let (query, mutation, subscription, usage, harness) = (
         "aiSessions",
         "createAiSession",
         "aiSessionEvents",
         "aiUsage",
+        "aiHarnesses",
     );
     #[cfg(graphql_case_pascal)]
-    let (query, mutation, subscription, usage) = (
+    let (query, mutation, subscription, usage, harness) = (
         "AiSessions",
         "CreateAiSession",
         "AiSessionEvents",
         "AiUsage",
+        "AiHarnesses",
     );
 
-    for field in [query, mutation, subscription, usage] {
+    for field in [query, mutation, subscription, usage, harness] {
         assert!(full.contains(&format!("\t{field}(")), "{field}");
     }
     assert!(usage_only.contains(&format!("\t{usage}(")));
