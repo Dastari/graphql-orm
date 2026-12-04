@@ -5,9 +5,10 @@ use async_graphql_parser::types::{TypeKind, TypeSystemDefinition};
 use graphql_orm::graphql::orm::GraphqlRootFieldNames;
 use graphql_orm_ai::{
     AiApprovalMutationRoot, AiApprovalQueryRoot, AiAttachmentMutationRoot, AiAttachmentQueryRoot,
-    AiConfigurationMutationRoot, AiConfigurationQueryRoot, AiMutationRoot, AiProposalMutationRoot,
-    AiProposalQueryRoot, AiQueryRoot, AiRuleMutationRoot, AiRuleQueryRoot, AiSkillMutationRoot,
-    AiSkillQueryRoot, AiSubscriptionRoot, AiUsageQueryRoot,
+    AiConfigurationMutationRoot, AiConfigurationQueryRoot, AiHarnessMutationRoot,
+    AiHarnessQueryRoot, AiMutationRoot, AiProposalMutationRoot, AiProposalQueryRoot, AiQueryRoot,
+    AiRuleMutationRoot, AiRuleQueryRoot, AiSkillMutationRoot, AiSkillQueryRoot, AiSubscriptionRoot,
+    AiUsageQueryRoot,
 };
 
 fn assert_sdl_fields<T: GraphqlRootFieldNames>(sdl: &str, type_name: &str) {
@@ -64,6 +65,7 @@ fn declared_root_field_names_equal_sdl() {
         AiConfigurationMutationRoot,
         EmptySubscription
     );
+    check_pair!(AiHarnessQueryRoot, AiHarnessMutationRoot, EmptySubscription);
     check_pair!(
         AiProposalQueryRoot,
         AiProposalMutationRoot,
@@ -96,6 +98,9 @@ fn configured_graphql_case_is_coherent_without_aliases() {
         .finish()
         .sdl();
     let rule_sdl = Schema::build(AiRuleQueryRoot, AiRuleMutationRoot, EmptySubscription)
+        .finish()
+        .sdl();
+    let harness_sdl = Schema::build(AiHarnessQueryRoot, AiHarnessMutationRoot, EmptySubscription)
         .finish()
         .sdl();
 
@@ -133,6 +138,23 @@ fn configured_graphql_case_is_coherent_without_aliases() {
         assert!(rule_sdl.contains("aiRulePolicy(scope:"));
         assert!(rule_sdl.contains("setAiRulePolicy(input:"));
         assert!(rule_sdl.contains("allowedProviderCapabilities: [AiRuleProviderCapability!]"));
+        assert!(harness_sdl.contains("aiHarnesses(scope:"));
+        assert!(harness_sdl.contains("aiHarnessModels(scope:"));
+        assert!(harness_sdl.contains("aiHarnessUpdateAdvisory(scope:"));
+        assert!(harness_sdl.contains("aiHarnessAccountStatus(scope:"));
+        assert!(harness_sdl.contains("aiHarnessAuthFlow(scope:"));
+        assert!(harness_sdl.contains("aiHarnessQuota(scope:"));
+        assert!(harness_sdl.contains("aiHarnessQuotas(scope:"));
+        assert!(harness_sdl.contains("aiHarnessPooledQuota(scope:"));
+        assert!(harness_sdl.contains("setAiHarnessUsageAccess(input:"));
+        assert!(harness_sdl.contains("applyAiHarnessUpdate(input:"));
+        assert!(harness_sdl.contains("startAiHarnessAuthFlow(input:"));
+        assert!(harness_sdl.contains("submitAiHarnessAuthCallback(input:"));
+        assert!(harness_sdl.contains("submitAiHarnessAuthCredentials(input:"));
+        assert!(harness_sdl.contains("cancelAiHarnessAuthFlow(input:"));
+        assert!(harness_sdl.contains("signOutAiHarnessAccount(input:"));
+        assert!(harness_sdl.contains("NATIVE_INSTALLER"));
+        assert!(!harness_sdl.contains("AiHarnesses("));
         assert!(!sdl.contains("AiSessions("));
     }
 
@@ -171,6 +193,24 @@ fn configured_graphql_case_is_coherent_without_aliases() {
         assert!(rule_sdl.contains("AiRulePolicy(Scope:"));
         assert!(rule_sdl.contains("SetAiRulePolicy(Input:"));
         assert!(rule_sdl.contains("AllowedProviderCapabilities: [AiRuleProviderCapability!]"));
+        assert!(harness_sdl.contains("AiHarnesses(Scope:"));
+        assert!(harness_sdl.contains("AiHarnessModels(Scope:"));
+        assert!(harness_sdl.contains("AiHarnessUpdateAdvisory(Scope:"));
+        assert!(harness_sdl.contains("AiHarnessAccountStatus(Scope:"));
+        assert!(harness_sdl.contains("AiHarnessAuthFlow(Scope:"));
+        assert!(harness_sdl.contains("AiHarnessQuota(Scope:"));
+        assert!(harness_sdl.contains("AiHarnessQuotas(Scope:"));
+        assert!(harness_sdl.contains("AiHarnessPooledQuota(Scope:"));
+        assert!(harness_sdl.contains("SetAiHarnessUsageAccess(Input:"));
+        assert!(harness_sdl.contains("ApplyAiHarnessUpdate(Input:"));
+        assert!(harness_sdl.contains("StartAiHarnessAuthFlow(Input:"));
+        assert!(harness_sdl.contains("SubmitAiHarnessAuthCallback(Input:"));
+        assert!(harness_sdl.contains("SubmitAiHarnessAuthCredentials(Input:"));
+        assert!(harness_sdl.contains("CancelAiHarnessAuthFlow(Input:"));
+        assert!(harness_sdl.contains("SignOutAiHarnessAccount(Input:"));
+        assert!(harness_sdl.contains("NativeInstaller"));
+        assert!(!harness_sdl.contains("aiHarnesses("));
+        assert!(!harness_sdl.contains("NATIVE_INSTALLER"));
         assert!(!rule_sdl.contains("aiRulePolicy("));
         assert!(!configuration_sdl.contains("LOCAL_HARNESS"));
         assert!(!sdl.contains("aiSessions("));

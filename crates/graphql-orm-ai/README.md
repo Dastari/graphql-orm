@@ -16,7 +16,21 @@ hosts can validate and pin resolved socket addresses at connect time, adds a
 static client-level `connect_timeout` (`min(timeout, 60s)`) to shared HTTP
 provider clients while keeping connection pooling, and verifies Anthropic
 credential pre-checks without opening a socket.
-See the [migration guide](MIGRATION.md#01810-to-01830-http-provider-dns-pinning-and-connect-timeout).
+See the [migration guide](MIGRATION.md#01820-to-01830-http-provider-dns-pinning-and-connect-timeout).
+
+AI 0.182.0 adds Phase 1 of the provider-neutral AI harness control plane
+(ADR-0016, #1054): validated `AiHarnessDriverKind`/`AiHarnessInstanceId`
+identities and `AiHarnessUsageAccess` consent state, opt-in host traits for
+informational harness discovery, typed model/option catalogs
+(`AiProviderOptionDescriptor`), verified-origin maintenance advisories and
+reviewed updates (`AiHarnessUpdateArgvPlan`), redacted account/auth flows with
+strictly external credential custody and `#[graphql(secret)]` inputs,
+lightweight quota snapshots with sparse merge/transient-failure
+retention/multi-instance pooling, and composable
+`AiHarnessQueryRoot`/`AiHarnessMutationRoot` roots that enforce
+`AiHarnessControlPlaneAccessPolicy` fail-closed in the library. No schema or
+data migration is needed.
+See the [migration guide](MIGRATION.md#01810-to-01820-ai-harness-control-plane-phase-1).
 
 AI 0.181.0 validates `AiDisclosureSchema` integrity at tool registration and
 execution, marks Anthropic `x-api-key` headers sensitive and rejects empty or
