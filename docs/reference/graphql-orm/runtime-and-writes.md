@@ -642,6 +642,8 @@ MSSQL:
     the count.
   - If a detached commit fails, it dispatches nothing and the failure is
     logged at error level under the `graphql_orm::post_commit` target.
+  - Every generated write emits a trace-level event under the
+    `graphql_orm::write` target just before it sends COMMIT.
 - **Awaited, at most once, not persisted.** Actions run one at a time before the write returns, so a
   slow action delays the response. They are not retried, and nothing records them. The callback isn't
   durable: a crash after commit loses it. That is why the durable job goes in the transaction and the

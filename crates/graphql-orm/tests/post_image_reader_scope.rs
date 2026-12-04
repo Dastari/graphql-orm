@@ -307,19 +307,20 @@ async fn graphql_post_image_reads_see_only_the_callers_rows() {
     let response = create(&db, "alice", "a1").await;
     assert!(response.errors.is_empty(), "{response:?}");
 
-    let seen = policies.seen.lock().unwrap();
-    // The reader sees the caller's own uncommitted row, and neither the
-    // repository actor's row nor another caller's.
-    assert_eq!(seen.visible, ["a1"]);
-    let alice = || ("alice".to_string(), EntityAccessSurface::GraphqlMutation);
-    assert_eq!(
-        seen.reader.entity,
-        [(Some(alice().0), EntityAccessSurface::GraphqlMutation)]
-    );
-    assert_eq!(seen.reader.rows, [alice(), alice(), alice()]);
-    // Field decisions use the GraphQL field policy with the caller.
-    assert_eq!(seen.reader.fields, ["alice"]);
-    drop(seen);
+    {
+        let seen = policies.seen.lock().unwrap();
+        // The reader sees the caller's own uncommitted row, and neither the
+        // repository actor's row nor another caller's.
+        assert_eq!(seen.visible, ["a1"]);
+        let alice = || ("alice".to_string(), EntityAccessSurface::GraphqlMutation);
+        assert_eq!(
+            seen.reader.entity,
+            [(Some(alice().0), EntityAccessSurface::GraphqlMutation)]
+        );
+        assert_eq!(seen.reader.rows, [alice(), alice(), alice()]);
+        // Field decisions use the GraphQL field policy with the caller.
+        assert_eq!(seen.reader.fields, ["alice"]);
+    }
     assert_eq!(stored(&db).await, ["a1", "b1", "r1"]);
 }
 

@@ -538,6 +538,61 @@ struct Fixture {
     _server: owned_mssql::OwnedSqlServer,
     #[cfg(feature = "sqlite")]
     _file: SqliteFile,
+    /// Keeps the owned server of a relayed pool alive.
+    #[cfg(feature = "postgres")]
+    _origin: Option<sqlx::PgPool>,
+}
+
+/// Relay TCP connections to `target` from a task on the test's runtime.
+///
+/// On the current-thread test runtime the relay forwards a reply only after
+/// the test task yields. A reply therefore never arrives within the poll that
+/// sent its statement, so every round trip, COMMIT included, leaves the
+/// caller pending at a point the test can drop it.
+#[cfg(any(feature = "postgres", feature = "mssql"))]
+async fn same_thread_relay(target: (String, u16)) -> u16 {
+    async fn pump(from: tokio::net::tcp::OwnedReadHalf, to: tokio::net::tcp::OwnedWriteHalf) {
+        let mut buffer = vec![0; 16 * 1024];
+        loop {
+            if from.readable().await.is_err() {
+                return;
+            }
+            let read = match from.try_read(&mut buffer) {
+                Ok(0) => return,
+                Ok(read) => read,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => continue,
+                Err(_) => return,
+            };
+            let mut written = 0;
+            while written < read {
+                if to.writable().await.is_err() {
+                    return;
+                }
+                match to.try_write(&buffer[written..read]) {
+                    Ok(count) => written += count,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+                    Err(_) => return,
+                }
+            }
+        }
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((inbound, _)) = listener.accept().await {
+            let target = target.clone();
+            tokio::spawn(async move {
+                if let Ok(outbound) = tokio::net::TcpStream::connect(target).await {
+                    let (inbound_read, inbound_write) = inbound.into_split();
+                    let (outbound_read, outbound_write) = outbound.into_split();
+                    tokio::spawn(pump(inbound_read, outbound_write));
+                    pump(outbound_read, inbound_write).await;
+                }
+            });
+        }
+    });
+    port
 }
 
 /// A request dropped mid-statement can close its pooled connection, and a
@@ -573,6 +628,12 @@ async fn database() -> Fixture {
 }
 
 async fn database_with_connections(connections: u32) -> Fixture {
+    database_with(connections, false).await
+}
+
+/// `relay` routes a server backend's connections through [`same_thread_relay`].
+#[cfg_attr(feature = "sqlite", allow(unused_variables))]
+async fn database_with(connections: u32, relay: bool) -> Fixture {
     #[cfg(feature = "sqlite")]
     let file = SqliteFile::new();
     #[cfg(feature = "sqlite")]
@@ -589,11 +650,39 @@ async fn database_with_connections(connections: u32) -> Fixture {
     let pool = owned_postgres::OwnedPostgres::pool("ordinary-write", connections)
         .await
         .unwrap();
+    #[cfg(feature = "postgres")]
+    let (pool, origin) = if relay {
+        let options = pool.connect_options().as_ref().clone();
+        let port = same_thread_relay((options.get_host().to_owned(), options.get_port())).await;
+        let relayed = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(connections)
+            .connect_with(options.host("127.0.0.1").port(port))
+            .await
+            .unwrap();
+        (relayed, Some(pool))
+    } else {
+        (pool, None)
+    };
     #[cfg(feature = "mssql")]
     let owned = owned_mssql::OwnedSqlServer::start().await.unwrap();
     #[cfg(feature = "mssql")]
+    let connection_string = if relay {
+        const SERVER: &str = "server=tcp:127.0.0.1,";
+        let start = owned.connection_string.find(SERVER).unwrap() + SERVER.len();
+        let end = start + owned.connection_string[start..].find(';').unwrap();
+        let port = owned.connection_string[start..end].parse().unwrap();
+        let relay = same_thread_relay(("127.0.0.1".to_owned(), port)).await;
+        format!(
+            "{}{relay}{}",
+            &owned.connection_string[..start],
+            &owned.connection_string[end..]
+        )
+    } else {
+        owned.connection_string.clone()
+    };
+    #[cfg(feature = "mssql")]
     let pool = graphql_orm::db::mssql::MssqlPool::connect_ado_external_writable_with(
-        &owned.connection_string,
+        &connection_string,
         graphql_orm::db::mssql::MssqlPoolOptions::new()
             .max_connections(connections as usize)
             .query_timeout(Some(TIMEOUT)),
@@ -641,6 +730,8 @@ async fn database_with_connections(connections: u32) -> Fixture {
         _server: owned,
         #[cfg(feature = "sqlite")]
         _file: file,
+        #[cfg(feature = "postgres")]
+        _origin: origin,
     }
 }
 
@@ -1151,13 +1242,32 @@ async fn cancelling_create_during_commit_keeps_the_queued_event() {
     assert_eq!(db.detached_writes_in_flight(), 0);
 }
 
-/// Counts error events the ORM records for detached writes.
-#[cfg(feature = "sqlite")]
+/// Records the ORM's own trace events on the test's thread.
 #[derive(Clone, Default)]
-struct DetachedErrors(Arc<Mutex<Vec<String>>>);
+struct OrmTrace(Arc<Mutex<Vec<(tracing::Level, String)>>>);
 
-#[cfg(feature = "sqlite")]
-impl tracing::Subscriber for DetachedErrors {
+impl OrmTrace {
+    fn errors(&self) -> Vec<String> {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(level, _)| *level == tracing::Level::ERROR)
+            .map(|(_, message)| message.clone())
+            .collect()
+    }
+
+    #[cfg_attr(feature = "sqlite", allow(dead_code))]
+    fn commit_started(&self) -> bool {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(_, message)| message.contains("commit started"))
+    }
+}
+
+impl tracing::Subscriber for OrmTrace {
     fn register_callsite(
         &self,
         _: &'static tracing::Metadata<'static>,
@@ -1165,7 +1275,7 @@ impl tracing::Subscriber for DetachedErrors {
         tracing::subscriber::Interest::sometimes()
     }
     fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-        metadata.target() == "graphql_orm::post_commit"
+        metadata.target().starts_with("graphql_orm::")
     }
     fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
         tracing::span::Id::from_u64(1)
@@ -1175,28 +1285,29 @@ impl tracing::Subscriber for DetachedErrors {
     fn enter(&self, _: &tracing::span::Id) {}
     fn exit(&self, _: &tracing::span::Id) {}
     fn event(&self, event: &tracing::Event<'_>) {
-        struct Message(Option<String>);
+        struct Message(String);
         impl tracing::field::Visit for Message {
             fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
                 if field.name() == "message" {
-                    self.0 = Some(format!("{value:?}"));
+                    self.0 = format!("{value:?}");
                 }
             }
         }
-        if *event.metadata().level() == tracing::Level::ERROR {
-            let mut message = Message(None);
-            event.record(&mut message);
-            self.0.lock().unwrap().extend(message.0);
-        }
+        let mut message = Message(String::new());
+        event.record(&mut message);
+        self.0
+            .lock()
+            .unwrap()
+            .push((*event.metadata().level(), message.0));
     }
 }
 
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn failed_commit_after_cancellation_dispatches_nothing_and_is_logged() {
-    let errors = DetachedErrors::default();
+    let trace = OrmTrace::default();
     // The test runtime is single-threaded, so the detached task records here.
-    let _trace = tracing::subscriber::set_default(errors.clone());
+    let _trace = tracing::subscriber::set_default(trace.clone());
     let fixture = database().await;
     let mut db = fixture.db.clone();
     db.set_row_policy(Policy);
@@ -1247,7 +1358,7 @@ async fn failed_commit_after_cancellation_dispatches_nothing_and_is_logged() {
             .unwrap()
             .is_empty()
     );
-    let errors = errors.0.lock().unwrap();
+    let errors = trace.errors();
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert!(errors[0].contains("did not commit"), "{errors:?}");
 }
@@ -1318,14 +1429,15 @@ async fn post_image_policy_can_read_its_uncommitted_insert() {
 
 /// Drop a generated create after each wake-up in turn, on every backend.
 /// Whatever the drop point, queued events and deferred actions run exactly
-/// when the write commits. A drop while COMMIT is in flight leaves the write
-/// detached; the sweep must reach that point at least once.
+/// when the write commits, and a detached write always commits. Which drop
+/// lands inside COMMIT depends on timing; the during-commit tests pin that
+/// point.
 #[tokio::test]
 #[cfg_attr(
     any(feature = "postgres", feature = "mssql"),
     ignore = "requires a test-owned backend container"
 )]
-async fn dropping_a_generated_create_at_each_wake_dispatches_with_commit() {
+async fn dropping_a_generated_create_at_any_wake_dispatches_only_with_commit() {
     struct Wakes(Notify);
     impl std::task::Wake for Wakes {
         fn wake(self: Arc<Self>) {
@@ -1341,7 +1453,6 @@ async fn dropping_a_generated_create_at_each_wake_dispatches_with_commit() {
         .ensure_event_sender::<OrdinaryWriteRecordChangedEvent>()
         .subscribe();
     let schema = schema_builder(db.clone()).data(Arc::clone(&probe)).finish();
-    let mut detached = 0;
     for wakes in 0.. {
         let wake = Arc::new(Wakes(Notify::new()));
         let waker = std::task::Waker::from(Arc::clone(&wake));
@@ -1385,7 +1496,6 @@ async fn dropping_a_generated_create_at_each_wake_dispatches_with_commit() {
         assert_eq!(emitted, committed, "after {wakes} wake-ups");
         if was_detached {
             assert!(committed, "after {wakes} wake-ups");
-            detached += 1;
         }
         if completed {
             assert!(committed);
@@ -1401,7 +1511,68 @@ async fn dropping_a_generated_create_at_each_wake_dispatches_with_commit() {
             .unwrap();
         }
     }
-    assert!(detached > 0, "no drop point fell inside COMMIT");
+}
+
+/// A generated GraphQL create dropped while its COMMIT is in flight still
+/// commits and dispatches. The server's reply comes through a relay on this
+/// task's runtime, so it cannot arrive within the poll that sent COMMIT.
+#[cfg(any(feature = "postgres", feature = "mssql"))]
+#[tokio::test]
+#[ignore = "requires a test-owned backend container"]
+async fn dropping_a_generated_create_during_commit_keeps_dispatch() {
+    let trace = OrmTrace::default();
+    let _trace = tracing::subscriber::set_default(trace.clone());
+    let fixture = database_with(1, true).await;
+    let mut db = fixture.db.clone();
+    db.set_row_policy(Policy);
+    let probe = Arc::new(Probe::default());
+    let mut events = db
+        .ensure_event_sender::<OrdinaryWriteRecordChangedEvent>()
+        .subscribe();
+    let schema = schema_builder(db.clone()).data(Arc::clone(&probe)).finish();
+    let mut execution = Box::pin(
+        schema.execute(
+            async_graphql::Request::new(CREATE_MUTATION)
+                .data(Mode::CancelDuringCommit)
+                .data(create_subject()),
+        ),
+    );
+    tokio::time::timeout(TIMEOUT, async {
+        loop {
+            assert!(
+                graphql_orm::futures::poll!(execution.as_mut()).is_pending(),
+                "the create finished before its commit was observed"
+            );
+            if trace.commit_started() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(events.try_recv().is_err());
+    drop(execution);
+    assert_eq!(db.detached_writes_in_flight(), 1);
+
+    tokio::time::timeout(TIMEOUT, db.drain_detached_writes())
+        .await
+        .unwrap();
+    assert_eq!(db.detached_writes_in_flight(), 0);
+    events.try_recv().unwrap();
+    assert!(
+        probe
+            .take_calls()
+            .ends_with(&["deferred-before", "deferred-after"])
+    );
+    assert_eq!(
+        DefaultBackend::fetch_rows(db.pool(), CREATED, &[])
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(trace.errors().is_empty(), "{:?}", trace.errors());
 }
 
 #[cfg(feature = "postgres")]

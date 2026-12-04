@@ -3503,6 +3503,10 @@ where
         if let Some(outcome) = outcome {
             outcome.commit_started();
         }
+        tracing::trace!(
+            target: "graphql_orm::write",
+            "graphql-orm write transaction commit started"
+        );
         B::commit_write_transaction(tx).await?;
         if let Some(outcome) = outcome {
             outcome.committed();
