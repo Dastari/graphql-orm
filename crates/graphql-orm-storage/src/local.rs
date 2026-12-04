@@ -31,6 +31,7 @@ use crate::{
 /// [`LocalStorageBackend`] refuses any other name that resolves to it.
 pub(crate) const INTERNAL_STORAGE_DIR: &str = crate::blob::INTERNAL_NAMESPACE;
 const OBJECT_METADATA_DIR: &str = "object-metadata";
+const READ_BUFFER_SIZE: usize = 64 * 1024;
 /// Most directories a backend remembers as durable before it forgets them all.
 const MAX_DURABLE_DIRS: usize = 4_096;
 
@@ -218,7 +219,7 @@ impl LocalStorageBackend {
         .await
     }
 
-    /// The root-relative path of a caller's key.
+    /// The root-relative path of a caller's key. Call on the blocking pool.
     pub(crate) fn rel_for(&self, key: &str) -> Result<String, StorageError> {
         validate_blob_key(key)?;
         self.check_root_name(key)?;
@@ -250,6 +251,7 @@ impl LocalStorageBackend {
     /// filesystem resolves to the internal directory can never claim it first:
     /// it resolves to the existing directory and [`Self::check_root_name`]
     /// refuses it. Best effort; a write that cannot create it fails on its own.
+    /// Call on the blocking pool.
     pub(crate) fn ensure_internal_dir(&self) {
         if let Err(error) = std::fs::create_dir_all(&self.root) {
             tracing::warn!(kind = ?error.kind(), "local storage root setup failed");
@@ -281,7 +283,8 @@ impl LocalStorageBackend {
     /// Local checks for a caller's root-relative key, listing prefix or bucket,
     /// after the shared lexical validation: on Windows no component contains
     /// `:`, which names an alternate data stream there, and the first
-    /// component does not resolve to the internal directory.
+    /// component does not resolve to the internal directory. Call on the
+    /// blocking pool.
     pub(crate) fn check_root_name(&self, name: &str) -> Result<(), StorageError> {
         refuse_colon(name)?;
         let first = name.split('/').next().unwrap_or_default();
@@ -460,30 +463,46 @@ impl LocalStorageBackend {
         Ok(located)
     }
 
-    /// [`Self::prepare_blocking`] on the blocking pool.
-    pub(crate) async fn prepare(&self, rel: String, key: &str) -> Result<Located, StorageError> {
+    /// Sets up the internal namespace, validates the caller's write key,
+    /// and creates its parent on the blocking pool.
+    async fn prepare_blob_write(&self, key: &str) -> Result<Located, StorageError> {
         let key = key.to_string();
-        self.blocking(move |backend| backend.prepare_blocking(&rel, &key))
-            .await
+        self.blocking(move |backend| {
+            backend.ensure_internal_dir();
+            backend.check_write_key(&key)?;
+            let rel = backend.rel_for(&key)?;
+            check_leaf(&rel, &key)?;
+            backend.prepare_blocking(&rel, &key)
+        })
+        .await
     }
 
-    /// Opens a caller's key for reading, or `None` when nothing is stored
-    /// there.
+    /// Opens a caller's key for reading without following a link.
+    fn open_key_blocking(
+        &self,
+        rel: &str,
+        key: &str,
+    ) -> Result<Option<(std::fs::File, std::fs::Metadata, PathBuf)>, StorageError> {
+        let Some(located) = self.locate_blocking(rel, key)? else {
+            return Ok(None);
+        };
+        let path = located.path();
+        Ok(located
+            .open_read(key)?
+            .map(|(file, metadata)| (file, metadata, path)))
+    }
+
+    /// Resolves and opens the caller's key on the blocking pool.
     async fn open_key(
         &self,
-        rel: String,
         key: &str,
+        resolve: impl FnOnce(&Self, &str) -> Result<String, StorageError> + Send + 'static,
     ) -> Result<Option<(tokio::fs::File, std::fs::Metadata, PathBuf)>, StorageError> {
         let key = key.to_string();
         let opened = self
             .blocking(move |backend| {
-                let Some(located) = backend.locate_blocking(&rel, &key)? else {
-                    return Ok(None);
-                };
-                let path = located.path();
-                Ok(located
-                    .open_read(&key)?
-                    .map(|(file, metadata)| (file, metadata, path)))
+                let rel = resolve(&backend, &key)?;
+                backend.open_key_blocking(&rel, &key)
             })
             .await?;
         Ok(opened.map(|(file, metadata, path)| (tokio::fs::File::from_std(file), metadata, path)))
@@ -492,13 +511,10 @@ impl LocalStorageBackend {
     /// What is stored at a caller's key, inspected without following it, or
     /// `None` when nothing is. A link is refused, and so is a file with more
     /// than one hard link.
-    async fn key_info(
-        &self,
-        rel: String,
-        key: &str,
-    ) -> Result<Option<local_fs::Info>, StorageError> {
+    async fn key_info(&self, key: &str) -> Result<Option<local_fs::Info>, StorageError> {
         let key = key.to_string();
         self.blocking(move |backend| {
+            let rel = backend.rel_for(&key)?;
             let Some(located) = backend.locate_blocking(&rel, &key)? else {
                 return Ok(None);
             };
@@ -538,9 +554,9 @@ impl BlobStore for LocalStorageBackend {
         // A refused key changes nothing, so it is not a single-attempt
         // failure. One filesystem removal, with no retry or background path
         // replay.
-        let rel = self.rel_for(key)?;
         let key = key.to_string();
         self.blocking(move |backend| {
+            let rel = backend.rel_for(&key)?;
             backend
                 .delete_blocking(&rel, &key)
                 .map_err(|error| match error {
@@ -565,11 +581,7 @@ impl BlobStore for LocalStorageBackend {
         body: StorageByteStream,
         _options: BlobPutOptions,
     ) -> Result<BlobWriteOutcome, StorageError> {
-        self.ensure_internal_dir();
-        self.check_write_key(key)?;
-        let rel = self.rel_for(key)?;
-        check_leaf(&rel, key)?;
-        let located = self.prepare(rel, key).await?;
+        let located = self.prepare_blob_write(key).await?;
         let temp = TempFile::new(Arc::clone(&located.dir));
         let outcome = write_stream_to_temp(&temp, body).await?;
         let key = key.to_string();
@@ -605,11 +617,7 @@ impl BlobStore for LocalStorageBackend {
         body: StorageByteStream,
         _options: BlobPutOptions,
     ) -> Result<Option<BlobWriteOutcome>, StorageError> {
-        self.ensure_internal_dir();
-        self.check_write_key(key)?;
-        let rel = self.rel_for(key)?;
-        check_leaf(&rel, key)?;
-        let located = self.prepare(rel, key).await?;
+        let located = self.prepare_blob_write(key).await?;
         let temp = TempFile::new(Arc::clone(&located.dir));
         let outcome = write_stream_to_temp(&temp, body).await?;
         let key = key.to_string();
@@ -655,20 +663,20 @@ impl BlobStore for LocalStorageBackend {
     }
 
     async fn get_blob(&self, key: &str) -> Result<BlobBody, StorageError> {
-        let rel = self.rel_for(key)?;
-        let Some((file, metadata, path)) = self.open_key(rel, key).await? else {
+        let Some((file, metadata, path)) = self.open_key(key, Self::rel_for).await? else {
             return Err(StorageError::MissingBlob {
                 key: key.to_string(),
             });
         };
+        let length = metadata.len();
         let metadata = Some(blob_metadata(key, &metadata));
-        let stream = ReaderStream::new(file)
+        let stream = ReaderStream::with_capacity(file, READ_BUFFER_SIZE)
             .map(move |chunk| chunk.map_err(|source| StorageError::io(&path, source)));
 
         Ok(BlobBody {
             key: key.to_string(),
             metadata,
-            body: StorageByteStream::new(Box::pin(stream)),
+            body: StorageByteStream::with_size_hint(Box::pin(stream), length),
         })
     }
 
@@ -684,8 +692,7 @@ impl BlobStore for LocalStorageBackend {
             });
         }
 
-        let rel = self.rel_for(key)?;
-        let Some((mut file, metadata, path)) = self.open_key(rel, key).await? else {
+        let Some((mut file, metadata, path)) = self.open_key(key, Self::rel_for).await? else {
             return Err(StorageError::MissingBlob {
                 key: key.to_string(),
             });
@@ -693,9 +700,10 @@ impl BlobStore for LocalStorageBackend {
         file.seek(SeekFrom::Start(range.start))
             .await
             .map_err(|source| StorageError::io(&path, source))?;
-        let length = range.end - range.start;
-        let stream = ReaderStream::new(file.take(length))
-            .map(move |chunk| chunk.map_err(|source| StorageError::io(&path, source)));
+        let length = range.end.min(metadata.len()).saturating_sub(range.start);
+        let stream =
+            ReaderStream::with_capacity(file.take(range.end - range.start), READ_BUFFER_SIZE)
+                .map(move |chunk| chunk.map_err(|source| StorageError::io(&path, source)));
 
         Ok(BlobBody {
             key: key.to_string(),
@@ -705,16 +713,14 @@ impl BlobStore for LocalStorageBackend {
     }
 
     async fn blob_exists(&self, key: &str) -> Result<bool, StorageError> {
-        let rel = self.rel_for(key)?;
         Ok(self
-            .key_info(rel, key)
+            .key_info(key)
             .await?
             .is_some_and(|info| info.kind == Kind::File))
     }
 
     async fn head_blob(&self, key: &str) -> Result<Option<BlobMetadata>, StorageError> {
-        let rel = self.rel_for(key)?;
-        Ok(self.key_info(rel, key).await?.map(|info| BlobMetadata {
+        Ok(self.key_info(key).await?.map(|info| BlobMetadata {
             key: key.to_string(),
             size_bytes: Some(info.len),
             sha256_hex: None,
@@ -740,20 +746,23 @@ impl BlobStore for LocalStorageBackend {
     }
 
     async fn copy_blob(&self, from: &str, to: &str) -> Result<(), StorageError> {
-        self.ensure_internal_dir();
-        self.check_write_key(to)?;
-        let from_rel = self.rel_for(from)?;
-        let to_rel = self.rel_for(to)?;
-        check_leaf(&to_rel, to)?;
-        // The source is opened without following a link before anything is
-        // created, so a refused or missing source leaves nothing behind.
-        let Some((source, _, source_path)) = self.open_key(from_rel, from).await? else {
-            return Err(StorageError::MissingBlob {
-                key: from.to_string(),
-            });
-        };
-        let mut source = source.into_std().await;
-        let located = self.prepare(to_rel, to).await?;
+        let from = from.to_string();
+        let to_key = to.to_string();
+        let (mut source, source_path, located) = self
+            .blocking(move |backend| {
+                backend.ensure_internal_dir();
+                backend.check_write_key(&to_key)?;
+                let from_rel = backend.rel_for(&from)?;
+                let to_rel = backend.rel_for(&to_key)?;
+                check_leaf(&to_rel, &to_key)?;
+                // Refuse a bad source before preparing the destination.
+                let (source, _, path) = backend
+                    .open_key_blocking(&from_rel, &from)?
+                    .ok_or(StorageError::MissingBlob { key: from })?;
+                let located = backend.prepare_blocking(&to_rel, &to_key)?;
+                Ok((source, path, located))
+            })
+            .await?;
         let temp = TempFile::new(Arc::clone(&located.dir));
         temp.run_blocking(move |dir, name| {
             let mut output = dir.create_new(name)?;
@@ -784,10 +793,12 @@ impl BlobStore for LocalStorageBackend {
     }
 
     async fn delete_blob(&self, key: &str) -> Result<(), StorageError> {
-        let rel = self.rel_for(key)?;
         let key = key.to_string();
-        self.blocking(move |backend| backend.delete_blocking(&rel, &key))
-            .await
+        self.blocking(move |backend| {
+            let rel = backend.rel_for(&key)?;
+            backend.delete_blocking(&rel, &key)
+        })
+        .await
     }
 }
 
@@ -875,13 +886,21 @@ impl StreamingObjectStore for LocalStorageBackend {
         content_type: Option<String>,
         metadata: ObjectMetadata,
     ) -> Result<BoxedMultipartWriter, StorageError> {
-        self.ensure_internal_dir();
-        let object_rel = self.object_rel_for(bucket, key)?;
-        let metadata_rel = self.object_metadata_rel_for(bucket, key)?;
-        self.check_write_key(&object_rel)?;
-        check_leaf(&object_rel, key)?;
-        let object = self.prepare(object_rel, key).await?;
-        let metadata_location = self.prepare(metadata_rel, key).await?;
+        let bucket_name = bucket.to_string();
+        let object_key = key.to_string();
+        let (object, metadata_location) = self
+            .blocking(move |backend| {
+                backend.ensure_internal_dir();
+                let object_rel = backend.object_rel_for(&bucket_name, &object_key)?;
+                let metadata_rel = backend.object_metadata_rel_for(&bucket_name, &object_key)?;
+                backend.check_write_key(&object_rel)?;
+                check_leaf(&object_rel, &object_key)?;
+                Ok((
+                    backend.prepare_blocking(&object_rel, &object_key)?,
+                    backend.prepare_blocking(&metadata_rel, &object_key)?,
+                ))
+            })
+            .await?;
         let temp = TempFile::new(Arc::clone(&object.dir));
         let metadata_temp = TempFile::new(Arc::clone(&metadata_location.dir));
         let file = temp.create().await?;
@@ -917,8 +936,13 @@ impl StreamingObjectStore for LocalStorageBackend {
 
         // The object file is opened, without following links, before its
         // metadata is read, so a key through a link is refused either way.
-        let object_rel = self.object_rel_for(bucket, key)?;
-        let Some((mut file, _, object_path)) = self.open_key(object_rel, key).await? else {
+        let bucket_name = bucket.to_string();
+        let Some((mut file, _, object_path)) = self
+            .open_key(key, move |backend, key| {
+                backend.object_rel_for(&bucket_name, key)
+            })
+            .await?
+        else {
             return Err(StorageError::MissingBlob {
                 key: format!("{bucket}/{key}"),
             });
@@ -935,7 +959,7 @@ impl StreamingObjectStore for LocalStorageBackend {
         file.seek(SeekFrom::Start(range.start))
             .await
             .map_err(|source| StorageError::io(&object_path, source))?;
-        let stream = ReaderStream::new(file.take(length))
+        let stream = ReaderStream::with_capacity(file.take(length), READ_BUFFER_SIZE)
             .map(move |chunk| chunk.map_err(|source| StorageError::io(&object_path, source)));
 
         let total_size = object.size_bytes;
@@ -956,8 +980,13 @@ impl StreamingObjectStore for LocalStorageBackend {
         bucket: &str,
         key: &str,
     ) -> Result<ObjectInfo, StorageError> {
-        let metadata_rel = self.object_metadata_rel_for(bucket, key)?;
-        let Some((mut file, _, metadata_path)) = self.open_key(metadata_rel, key).await? else {
+        let bucket_name = bucket.to_string();
+        let Some((mut file, _, metadata_path)) = self
+            .open_key(key, move |backend, key| {
+                backend.object_metadata_rel_for(&bucket_name, key)
+            })
+            .await?
+        else {
             return Err(StorageError::MissingBlob {
                 key: format!("{bucket}/{key}"),
             });
@@ -980,8 +1009,6 @@ impl StreamingObjectStore for LocalStorageBackend {
     ) -> Result<Vec<ObjectInfo>, StorageError> {
         validate_object_bucket(bucket)?;
         crate::blob::validate_blob_prefix(prefix)?;
-        self.check_root_name(bucket)?;
-        refuse_colon(prefix)?;
         let start_key = listing_start_key(prefix).to_string();
         let mut start: Vec<String> = vec![bucket.to_string()];
         start.extend(
@@ -993,6 +1020,8 @@ impl StreamingObjectStore for LocalStorageBackend {
         let prefix_owned = prefix.to_string();
         let keys = self
             .blocking(move |backend| {
+                backend.check_root_name(&start[0])?;
+                refuse_colon(&prefix_owned)?;
                 let components: Vec<&str> = start.iter().map(String::as_str).collect();
                 let Some(start_dir) = backend.open_dir_blocking(&components, &prefix_owned)? else {
                     return Ok(Vec::new());
@@ -1056,10 +1085,11 @@ impl StreamingObjectStore for LocalStorageBackend {
     }
 
     async fn delete_object(&self, bucket: &str, key: &str) -> Result<(), StorageError> {
-        let object_rel = self.object_rel_for(bucket, key)?;
-        let metadata_rel = self.object_metadata_rel_for(bucket, key)?;
+        let bucket = bucket.to_string();
         let key = key.to_string();
         self.blocking(move |backend| {
+            let object_rel = backend.object_rel_for(&bucket, &key)?;
+            let metadata_rel = backend.object_metadata_rel_for(&bucket, &key)?;
             // Both are checked before either is removed.
             if let Some(located) = backend.locate_blocking(&object_rel, &key)? {
                 located.refuse_link_leaf(&key)?;
@@ -1795,6 +1825,6 @@ mod windows_construction_tests;
 mod publish_error_tests;
 
 mod listing;
-use listing::{directory_may_match, listing_start_key};
 #[cfg(test)]
 use listing::{ListingWalk, ListingWork, Resume};
+use listing::{directory_may_match, listing_start_key};

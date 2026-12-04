@@ -4,8 +4,8 @@ use bytes::Bytes;
 use tempfile::TempDir;
 
 use super::{
-    DurabilityStep, KNOWN_DIRECTORY_SYNC_ERRNOS, LocalStorageBackend,
-    directory_sync_unsupported, durability_log, is_uploading_temp_file,
+    DurabilityStep, KNOWN_DIRECTORY_SYNC_ERRNOS, LocalStorageBackend, directory_sync_unsupported,
+    durability_log, is_uploading_temp_file,
 };
 use crate::{
     BlobPutOptions, BlobStore, MultipartBlobStore, MultipartStartOptions, ObjectMetadata,
@@ -261,8 +261,7 @@ async fn object_completion_never_exposes_an_object_without_durable_metadata() {
     );
     for crash in 0..=steps.len() {
         let done = &steps[..crash];
-        let object_may_be_present =
-            position(done, DurabilityStep::Published, &object).is_some();
+        let object_may_be_present = position(done, DurabilityStep::Published, &object).is_some();
         assert!(
             !object_may_be_present || durably_present(done, &metadata),
             "a crash after step {crash} can keep the object without its metadata: {done:?}"
@@ -489,4 +488,72 @@ fn only_unsupported_directory_sync_errors_are_tolerated() {
             &std::io::Error::from_raw_os_error(code)
         ));
     }
+}
+
+#[tokio::test]
+async fn multipart_post_publication_sync_failure_is_single_attempt() {
+    let temp = TempDir::new().expect("temp dir");
+    let backend = LocalStorageBackend::new(temp.path());
+    backend
+        .put_blob("objects/warm", body(), BlobPutOptions::default())
+        .await
+        .expect("prepare durable parent");
+    let upload = backend
+        .start_multipart("objects/item", MultipartStartOptions::default())
+        .await
+        .expect("start upload");
+    let receipt = backend
+        .upload_part(&upload, 1, body())
+        .await
+        .expect("store part");
+    durability_log::fail_next_dir_sync(&temp.path().join("objects"));
+
+    let error = backend
+        .complete_multipart(&upload, &[receipt])
+        .await
+        .expect_err("post-publication sync failure");
+    assert!(matches!(error, StorageError::SingleAttemptFailed { .. }));
+    assert!(!error.is_retryable());
+    assert!(
+        backend
+            .blob_exists("objects/item")
+            .await
+            .expect("check publication")
+    );
+}
+
+#[tokio::test]
+async fn local_blob_reads_report_lengths_and_use_larger_frames() {
+    use futures_util::StreamExt;
+
+    let temp = TempDir::new().expect("temp dir");
+    let backend = LocalStorageBackend::new(temp.path());
+    let bytes = Bytes::from(vec![42; 128 * 1024]);
+    backend
+        .put_blob(
+            "file",
+            StorageByteStream::from_bytes(bytes.clone()),
+            BlobPutOptions::default(),
+        )
+        .await
+        .unwrap();
+
+    let blob = backend.get_blob("file").await.unwrap();
+    assert_eq!(blob.body.size_hint(), Some(bytes.len() as u64));
+    let first = blob.body.into_inner().next().await.unwrap().unwrap();
+    assert!(first.len() > 4096);
+    assert_eq!(first, bytes.slice(..first.len()));
+
+    let range = backend
+        .get_blob_range("file", (bytes.len() as u64 - 1)..u64::MAX)
+        .await
+        .unwrap();
+    assert_eq!(range.body.size_hint(), Some(1));
+    assert_eq!(
+        crate::collect_storage_stream(range.body)
+            .await
+            .unwrap()
+            .as_ref(),
+        [42]
+    );
 }

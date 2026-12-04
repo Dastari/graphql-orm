@@ -359,10 +359,6 @@ impl MultipartBlobStore for LocalStorageBackend {
         options: MultipartStartOptions,
     ) -> Result<MultipartUploadHandle, StorageError> {
         // Refuse a key the completed upload could not be written to.
-        self.ensure_internal_dir();
-        self.check_write_key(key)?;
-        let rel = self.rel_for(key)?;
-        check_leaf(&rel, key)?;
         let id = Uuid::new_v4().hyphenated().to_string();
         let manifest = Manifest {
             format_version: MANIFEST_FORMAT,
@@ -375,6 +371,10 @@ impl MultipartBlobStore for LocalStorageBackend {
         let owned_key = key.to_string();
         let upload_id = id.clone();
         self.blocking(move |backend| {
+            backend.ensure_internal_dir();
+            backend.check_write_key(&owned_key)?;
+            let rel = backend.rel_for(&owned_key)?;
+            check_leaf(&rel, &owned_key)?;
             if let Some(target) = backend.locate_blocking(&rel, &owned_key)? {
                 target.refuse_link_leaf(&owned_key)?;
             }
@@ -530,19 +530,23 @@ impl MultipartBlobStore for LocalStorageBackend {
         // it does to every other write: an upload started before canonical
         // keys were enabled cannot publish a key they refuse.
         self.check_write_key(&handle.key)?;
-        let rel = self.rel_for(&handle.key)?;
-        // Refuse a temporary-shaped key before taking the lock or creating any
-        // directory.
-        check_leaf(&rel, &handle.key)?;
         let key = handle.key.clone();
         let parts = parts.to_vec();
         let limits = self.multipart_limits();
         let handle_condition = handle.if_not_exists;
         let lookup_key = key.clone();
-        let uploads = self
-            .blocking(move |backend| backend.uploads_blocking(&lookup_key))
-            .await?
-            .ok_or_else(|| multipart_error(&handle.key, MultipartErrorKind::UnknownUpload))?;
+        let (uploads, rel) = self
+            .blocking(move |backend| {
+                // Refuse a temporary-shaped key before taking the lock or
+                // creating any directory.
+                let rel = backend.rel_for(&lookup_key)?;
+                check_leaf(&rel, &lookup_key)?;
+                let uploads = backend.uploads_blocking(&lookup_key)?.ok_or_else(|| {
+                    multipart_error(&lookup_key, MultipartErrorKind::UnknownUpload)
+                })?;
+                Ok((uploads, rel))
+            })
+            .await?;
         let backend = self.clone();
         let held = Arc::clone(&uploads);
         let upload_id = id.clone();
@@ -649,7 +653,7 @@ impl MultipartBlobStore for LocalStorageBackend {
                 let _ = target.dir.remove_file(&temp);
                 published?;
                 trace_published(Some(&temp_path), &target_path);
-                sync_dir(&target.dir)?;
+                sync_dir(&target.dir).map_err(StorageError::single_attempt)?;
 
                 // The object is published; the staged parts are no longer needed.
                 drop(dir);
@@ -742,7 +746,6 @@ impl MultipartBlobStore for LocalStorageBackend {
         limit: usize,
     ) -> Result<IncompleteMultipartPage, StorageError> {
         crate::blob::validate_blob_prefix(prefix)?;
-        self.check_root_name(prefix)?;
         let after = continuation
             .map(|token| {
                 serde_json::from_str::<(String, String)>(&token).map_err(|_| {
@@ -756,6 +759,7 @@ impl MultipartBlobStore for LocalStorageBackend {
         let prefix = prefix.to_string();
         let mut found = self
             .blocking(move |backend| {
+                backend.check_root_name(&prefix)?;
                 let mut found = Vec::new();
                 let Some(uploads) = backend.uploads_blocking(&prefix)? else {
                     return Ok(found);

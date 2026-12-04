@@ -9,10 +9,10 @@ impl LocalStorageBackend {
         limit: usize,
     ) -> Result<BlobListPage, StorageError> {
         crate::blob::validate_blob_prefix(prefix)?;
-        self.check_root_name(prefix)?;
         let prefix = prefix.to_string();
         let (page, work) = self
             .blocking(move |backend| {
+                backend.check_root_name(&prefix)?;
                 let start_key = listing_start_key(&prefix).to_string();
                 let components: Vec<&str> = start_key
                     .split('/')
