@@ -1447,7 +1447,7 @@ async fn missing_completed_multipart_distinguishes_a_missing_bucket() {
     let (endpoint, server) = serve_scripted_s3(
         |request| {
             let code = match request.method.as_str() {
-                "GET" if request.query.starts_with("uploadId=") => "NoSuchUpload",
+                "GET" if request.query.contains("uploadId=") => "NoSuchUpload",
                 "HEAD" => {
                     return ScriptedReply::Respond("404 Not Found", String::new(), String::new());
                 }
