@@ -3,8 +3,8 @@ title: Cumulative upgrade guide
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-03
-review_by: 2027-02-15
+last_reviewed: 2026-12-04
+review_by: 2027-06-04
 supersedes: []
 ---
 
@@ -72,6 +72,14 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.265.0**; **`graphql-orm-macros` 0.265.0**; `graphql-orm-operation-catalog` 0.20.0; **`graphql-orm-storage` 0.24.0**; **`graphql-orm-backup` 0.37.0**; `graphql-orm-ai-tool-profiles` 0.34.0; `graphql-orm-ai` 0.181.0; **`graphql-orm-router-protocol` 0.5.0**; **`graphql-orm-router` 0.25.0**.
 
+- **Action needed** — AI 0.185.0 enforces per-instance
+  `AiHarnessControlPlaneAccessPolicy` filtering on `aiHarnesses`,
+  `aiHarnessQuotas`, and `aiHarnessPooledQuota` (pooling only over permitted
+  instances), adds deterministic `statusMessage` sign-in-material validation,
+  and warns hosts not to enable `async_graphql::extensions::OpenTelemetry`
+  without scrubbing `graphql.variables` and `graphql.source` on
+  credential-bearing schemas.
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01820-to-01850-ai-harness-list-policy-filtering-and-secret-channel-docs)
 - **No action** — ORM/macros 0.270.0 initializes runtime node versions on
   Create without a schema default (#1071).
   [Migration](../../MIGRATION.md#02700-runtime-create-without-a-version-default)

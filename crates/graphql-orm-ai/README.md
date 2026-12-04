@@ -3,12 +3,22 @@ title: "graphql-orm-ai"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-11-16
-review_by: 2027-02-01
+last_reviewed: 2026-12-04
+review_by: 2027-06-04
 supersedes: []
 ---
 
 # graphql-orm-ai
+
+AI 0.185.0 enforces per-instance `AiHarnessControlPlaneAccessPolicy` filtering
+on `aiHarnesses`, `aiHarnessQuotas`, and `aiHarnessPooledQuota` (after the
+scope-level `instance_id == None` check), adds deterministic
+`AiHarnessAuthFlowState::validate_status_message_contract` guarding
+`statusMessage` against URLs and active sign-in material, and documents the
+`async_graphql::extensions::OpenTelemetry` raw-variable warning for
+credential-bearing roots. No schema or data migration is needed.
+See the [AI harness control plane reference](docs/harness-control-plane.md) and
+[migration guide](MIGRATION.md#01820-to-01850-ai-harness-list-policy-filtering-and-secret-channel-docs).
 
 AI 0.184.0 verifies the legacy approval index upgrade under ORM catalog
 conflict checks. The plain legacy lookup index remains eligible for live

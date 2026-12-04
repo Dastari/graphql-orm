@@ -3,8 +3,8 @@ title: "Security Model"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-11-15
-review_by: 2027-02-01
+last_reviewed: 2026-12-04
+review_by: 2027-06-04
 supersedes: []
 ---
 
@@ -31,7 +31,14 @@ built-ins, and remote MCP data as untrusted input.
   a credentialed profile's provider kind or normalized endpoint, which decides
   where its credential is sent, requires both actions and fails with
   `Forbidden` otherwise. Credential administrators should check a profile's
-  current endpoint before attaching a credential to it.
+  current endpoint before attaching a credential to it. Although
+  `setAiProviderCredential` (and the harness control-plane auth mutations) mark
+  secret inputs with `#[graphql(secret)]` so `async-graphql`'s `Logger` and
+  `Tracing` extensions redact them, upstream
+  `async_graphql::extensions::OpenTelemetry` records raw `graphql.variables`
+  and `graphql.source` in spans at span start, so secret-marked variables reach
+  traces; hosts must not enable that extension on these schemas or must scrub
+  those span attributes before export.
 - Approval and proposal lookups apply a crate-level tenant predicate before
   the host access policy. When the principal's token carries a tenant claim,
   an approval or proposal is visible, decidable or reviewable only when its
