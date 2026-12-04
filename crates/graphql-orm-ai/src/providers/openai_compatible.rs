@@ -261,6 +261,26 @@ impl OpenAiCompatibleProvider {
         self.inner = self.inner.with_environment_proxy()?;
         Ok(self)
     }
+
+    /// Tightens the freshness bound for resolved entity-reference delivery on
+    /// this adapter.
+    ///
+    /// By default HTTP adapters enforce
+    /// [`crate::AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE`] (60 seconds).
+    /// When the bound passes before HTTP dispatch begins, entity references
+    /// are sent as unavailable markers instead of resolved data.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProviderError::InvalidConfiguration`] when `maximum_age` is
+    /// zero or exceeds [`crate::AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE`].
+    pub fn with_entity_reference_delivery_age(
+        mut self,
+        maximum_age: Duration,
+    ) -> Result<Self, ProviderError> {
+        self.inner = self.inner.with_entity_reference_delivery_age(maximum_age)?;
+        Ok(self)
+    }
 }
 
 #[async_trait]

@@ -45,7 +45,7 @@ and
 
 ### Validate AI tools against finished SDL (#912)
 
-**Action needed** in AI 0.184.0 and tool profiles 0.46.0. Supply the finished
+**Action needed** in AI 0.185.0 and tool profiles 0.47.0. Supply the finished
 SDL when loading or registering GraphQL tools, recompile persisted capability
 indexes for index format version 4, and keep GraphQL tool documents within the
 128-level syntactic delimiter nesting limit. No AI schema-module or database
@@ -230,7 +230,7 @@ export change, the provider must discover and describe the target again in
 its current session. No data migration is needed.
 [AI setup](crates/graphql-orm-ai/docs/capability-discovery-and-execution.md#pin-a-reviewed-query-resolver-catalogue)
 
-Upgrade ORM and macros together to 0.262.0.
+Upgrade ORM and macros together to 0.265.0.
 
 ### Opt into chrono host fields (#768)
 
@@ -450,6 +450,41 @@ No schema or data migration is needed.
 
 This batch also adds [typed Changed filters for eligible brokered waits](#refresh-changed-subscription-schema-pins-1004).
 Direct GraphQL clients can continue using the opt-in scalar Changed `where` filter.
+
+## 0.264.0: Standalone GraphQL creates
+
+**No action.** Upgrade ORM and macros together. Standalone generated create
+mutations use the shared runtime pipeline through commit. Authorization,
+input transformation, hooks, change recording, and notifications run in the
+same order.
+
+## Operation catalog 0.20.0: Canonical hashing and type parsing
+
+**No action.** All canonical JSON bytes, RFC 8785 encodings, SHA-256
+fingerprints, and public lookup results remain identical for valid inputs.
+Both canonical JSON writers and `parse_graphql_type` now run iteratively on
+heap stacks without narrowing accepted nesting depth. `parse_graphql_type` now
+rejects malformed repeated non-null markers (such as `String!!`), which the
+GraphQL type grammar already forbids.
+
+## 0.263.0: Rust 1.99 Clippy compatibility
+
+**No action.** Upgrade ORM and macros together. Read snapshot errors retain
+their existing variants and payloads. No schema or data migration is needed.
+
+## 0.262.0: SQL Server runtime schema conversion
+
+**No action.** Upgrade ORM and macros together. SQL Server static metadata
+now converts to the runtime schema IR when its physical names are portable.
+Previously, validation refused the bracketed names generated for tables and
+primary-key references before it could produce a fingerprint. The fix
+preserves existing validated runtime fingerprints, static schema and backup
+hashes, and persisted runtime schemas. Hosts can keep existing bindings and
+durable waits.
+
+In a build with multiple backend features, use the
+[explicit backend conversion methods](docs/reference/graphql-orm/runtime-schema-ir.md#static-conversion)
+for SQL Server metadata.
 
 ## 0.261.0: Public API documentation
 

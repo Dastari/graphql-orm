@@ -755,6 +755,53 @@ No GraphQL SDL, AI schema-module or data migration is needed.
 ORM backends explicitly. Continue selecting one AI persistence backend. No
 schema or data migration is needed.
 
+## 0.180.0 to 0.181.0 disclosure, provider, and harness hardening
+
+**Action needed** if a host supplies altered `AiDisclosureSchema` instances,
+resolves empty or whitespace-only provider credentials, dispatches resolved
+entity references over HTTP after more than 60 seconds, passes control or
+Unicode format characters in `AiLocalHarnessRegistration` paths, fixed
+arguments, or executable versions, passes non-UTF-8 harness paths, or matches
+on the Anthropic dispatch outcome for invalid requests.
+
+- **Disclosure schema validation:** `AiToolCatalog` registration and execution
+  now call `AiDisclosureSchema::validate()` (recomputing the canonical SHA-256
+  fingerprint and validating recursive shape invariants) in addition to matching
+  fingerprint strings. Existing unmodified schemas built via
+  `AiDisclosureSchema::new` continue to work with unchanged fingerprints.
+- **Provider credentials:** Anthropic `x-api-key` headers are marked sensitive
+  so debug/tracing formatters redact them. Anthropic, OpenAI, xAI,
+  OpenAI-compatible, and Chat Completions adapters now reject empty or
+  whitespace-only resolved secrets (and invalid header bytes) with
+  `ProviderError::InvalidConfiguration` before HTTP dispatch (including in
+  `prepare_dispatch`).
+- **HTTP entity-reference freshness:** OpenAI (streaming and background),
+  xAI, OpenAI-compatible, Anthropic, Chat Completions, and Ollama adapters now
+  enforce `ModelDispatchReferences::write_deadline` before encoding and again
+  immediately before HTTP dispatch using
+  `AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE` (60 seconds) by default. Stale
+  resolutions degrade to unavailable markers, matching the local-process
+  adapters. Call `with_entity_reference_delivery_age(duration)` on an HTTP
+  adapter to tighten the bound.
+- **Local harness registration fields:** `AiLocalHarnessRegistration::new` now
+  rejects any ASCII or Unicode control character (including `\r` and `\n`) and
+  any Unicode format character (General Category `Cf`, including bidirectional
+  controls and zero-width format characters) in `executable`,
+  `working_directory`, fixed arguments, and `executable_version` with
+  `ProviderError::InvalidConfiguration`. `executable` and `working_directory`
+  must also be valid UTF-8.
+- **Anthropic dispatch outcome:** an invalid request or credential is refused
+  in `prepare_dispatch`, so `dispatch()` reports `RejectedBeforeDispatch`
+  instead of `FailedAfterPossibleDispatch`, as OpenAI and Chat Completions
+  already do.
+
+No schema or data migration is needed.
+
+## 0.179.0 to 0.180.0 Rust 1.99 Clippy and package contents
+
+**No action.** ORM-backed operations retain their existing error types.
+The Cargo package excludes repository agent tooling. No data migration is needed.
+
 ## 0.178.0 to 0.179.0 provider activity exports
 
 **No action.** Existing provider activity imports and feature selections

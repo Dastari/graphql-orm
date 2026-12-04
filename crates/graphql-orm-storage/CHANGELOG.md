@@ -3,12 +3,58 @@ title: "Changelog"
 kind: reference
 status: active
 owner: graphql-orm-storage-maintainers
-last_reviewed: 2026-11-18
+last_reviewed: 2026-12-03
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.23.0
+
+- **Local multipart and filesystem hardening:**
+  - Strictly validate staged multipart part receipt `data_file` values on
+    deserialization to match `part-<5 digits>.<canonical-uuid>.data` for the
+    receipt's part number, verify receipt filenames match their stored part
+    numbers, and enforce single-component entry names in `local_fs::Dir`.
+  - Harden `local_fs::Dir::open_or_create` (used for multipart upload locks)
+    with `O_NONBLOCK | O_NOCTTY` on Unix and regular-file / single-hard-link
+    verification on Unix and Windows.
+  - Bind `LocalStorageBackend::abort_multipart` (and `upload_part` under lock)
+    to `manifest.key == handle.key`, and re-check `refuse_link_leaf` right
+    before publishing in `complete_multipart`.
+  - Open the root directly without following links (`O_NOFOLLOW` on Unix;
+    `FILE_FLAG_OPEN_REPARSE_POINT` plus attribute check on Windows) in
+    `LocalStorageBackend::sweep_temp_files`.
+- **Native SMB reparse-point hardening (Action needed if a share relies on
+  server-side reparse points):**
+  - Open files, temporary upload files, parent directories, and listed
+    directories with `FILE_OPEN_REPARSE_POINT` and reject opened handles whose
+    attributes report `FILE_ATTRIBUTE_REPARSE_POINT`.
+  - Skip directory enumeration entries reporting `FILE_ATTRIBUTE_REPARSE_POINT`
+    uniformly across both normal listing and temporary-file sweep modes.
+  - Document residual SMB protocol limits in
+    [native-smb.md](docs/native-smb.md#reparse-points-and-links).
+- **S3 copy-source encoding, transport policy, timeouts, and secret
+  zeroization (Action needed for plaintext `http://` S3 endpoints):**
+  - Percent-encode each `/`-delimited segment of bucket and key in
+    `S3StorageBackend::copy_blob`'s `x-amz-copy-source` header per RFC 3986
+    while preserving `/` separators.
+  - Refuse plaintext `http://` S3 endpoints by default with a non-retryable
+    `SecurityNegotiation` error before any network request; add
+    `S3StorageBackend::with_allow_insecure_http(true)` for explicit opt-in.
+  - Configure default connect (10 s), socket read (60 s), and per-attempt
+    operation (300 s) timeouts on `S3StorageBackend`, with additive
+    `with_connect_timeout`, `with_read_timeout`, and
+    `with_operation_attempt_timeout` overrides.
+  - Zeroize `S3StorageBackend`'s retained copy of `secret_access_key` on drop.
+
+## Unreleased - 0.22.0
+
+- Preserve the SMB temporary-file sweep error and its partial report under
+  Rust 1.99 Clippy (#980).
+- Exclude repository-only `.agents` files from the Cargo package (#545).
+  [Migration](MIGRATION.md#0210-to-0220-rust-199-clippy-and-package-contents)
 
 ## Unreleased - 0.21.0
 

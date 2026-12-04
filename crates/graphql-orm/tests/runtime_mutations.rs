@@ -230,7 +230,7 @@ impl Fixture {
         &self,
         request: RuntimeMutationRequest,
         authority: Authority,
-    ) -> Result<RuntimeMutationEffect, TransactionError> {
+    ) -> Result<RuntimeMutationEffect, Box<TransactionError>> {
         let environment = self.environment.clone();
         self.db
             .transaction(TransactionMode::StateMachine, move |tx| {
@@ -241,6 +241,7 @@ impl Fixture {
                 })
             })
             .await
+            .map_err(Box::new)
     }
     async fn count(&self) -> i64 {
         let rows = Backend::fetch_rows(

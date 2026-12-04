@@ -90,6 +90,7 @@ pub struct OllamaProvider {
     client: reqwest::Client,
     endpoint: Url,
     endpoint_guard: super::endpoint::ProviderEndpointGuard,
+    entity_reference_delivery_age: Duration,
 }
 
 impl std::fmt::Debug for OllamaProvider {
@@ -155,7 +156,29 @@ impl OllamaProvider {
             client,
             endpoint,
             endpoint_guard,
+            entity_reference_delivery_age: super::http::HTTP_ENTITY_REFERENCE_DELIVERY_AGE,
         })
+    }
+
+    /// Tightens the freshness bound for resolved entity-reference delivery on
+    /// this adapter.
+    ///
+    /// By default HTTP adapters enforce
+    /// [`crate::AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE`] (60 seconds).
+    /// When the bound passes before HTTP dispatch begins, entity references
+    /// are sent as unavailable markers instead of resolved data.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProviderError::InvalidConfiguration`] when `maximum_age` is
+    /// zero or exceeds [`crate::AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE`].
+    pub fn with_entity_reference_delivery_age(
+        mut self,
+        maximum_age: Duration,
+    ) -> Result<Self, ProviderError> {
+        self.entity_reference_delivery_age =
+            super::http::validate_entity_reference_delivery_age(maximum_age)?;
+        Ok(self)
     }
 
     /// Lets this provider's client use the process proxy environment
@@ -363,14 +386,22 @@ impl AiProvider for OllamaProvider {
             request.maximum_output_tokens,
             self.config.maximum_stream_chunks,
         );
-        let body = self.dispatch_body(&request, &context, &references)?;
-        let expected_model = request.model;
+        let prepared = super::http::PreparedHttpBody::encode(
+            &request,
+            references,
+            self.entity_reference_delivery_age,
+            |refs| self.dispatch_body(&request, &context, refs),
+        )?;
+        let expected_model = request.model.clone();
         let offered_tools = request
             .tools
-            .into_iter()
-            .map(|tool| (tool.provider_name, tool.tool_id))
+            .iter()
+            .map(|tool| (tool.provider_name.clone(), tool.tool_id.clone()))
             .collect();
         self.endpoint_guard.recheck()?;
+        let body = prepared.finalize_before_send(&request, |refs| {
+            self.dispatch_body(&request, &context, refs)
+        })?;
         let response = self
             .client
             .post(self.endpoint.clone())
@@ -1529,5 +1560,59 @@ mod tests {
             normalize_chunk(&done, "local-test", &BTreeMap::new(), &mut state),
             Err(ProviderError::Rejected)
         ));
+    }
+
+    #[tokio::test]
+    async fn expired_entity_reference_deadline_sends_unavailable_marker() {
+        let base_request = ModelRequest {
+            model: "local-test".to_owned(),
+            instructions: vec!["Respond briefly.".to_owned()],
+            input: vec![ModelInputBlock::Text {
+                text: "synthetic hello".to_owned(),
+            }],
+            continuation: None,
+            continuation_mode: ModelContinuationMode::StatelessReplay,
+            tools: Vec::new(),
+            builtin_tools: Vec::new(),
+            maximum_builtin_tool_calls: None,
+            reasoning_summary: crate::ModelReasoningSummaryRequest::Disabled,
+            reasoning_effort: crate::ModelReasoningEffort::Unspecified,
+            output_schema: None,
+            maximum_output_tokens: Some(64),
+        };
+        let mut dispatch = crate::ModelDispatchRequest::resolved_for_test(
+            base_request,
+            crate::AiEntityReferenceInput {
+                kind: "record".to_owned(),
+                id: "rec-1".to_owned(),
+            },
+            json!({"secret_note": "ollama-resolved-sentinel"}),
+        )
+        .await;
+        dispatch.expire_for_test();
+        let response = concat!(
+            "{\"model\":\"local-test\",\"message\":{\"role\":\"assistant\",\"content\":\"ok\"},\"done\":false}\n",
+            "{\"model\":\"local-test\",\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true,\"done_reason\":\"stop\",\"prompt_eval_count\":3,\"eval_count\":2}\n"
+        );
+        let (base_url, rx, server) = mock_server(response).await;
+        let provider = provider(&base_url);
+        let ctx = context("local-test", dispatch.request(), None, &base_url);
+        let _events = provider
+            .stream(dispatch, ctx)
+            .await
+            .expect("expired reference falls back to unavailable marker")
+            .try_collect::<Vec<_>>()
+            .await
+            .expect("stream completes");
+        let captured = String::from_utf8(rx.await.expect("captured")).expect("utf8");
+        server.await.expect("server completes");
+        assert!(
+            !captured.contains("ollama-resolved-sentinel"),
+            "expired entity reference data must not be sent: {captured}"
+        );
+        assert!(
+            captured.contains("unavailable"),
+            "expired entity reference must degrade to unavailable marker: {captured}"
+        );
     }
 }

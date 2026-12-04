@@ -122,6 +122,10 @@ impl OrmAiBudgetService {
         &self.host_database
     }
 
+    #[allow(
+        clippy::result_large_err,
+        reason = "budget reservation distinguishes business refusals from ORM failures that allow a fresh transaction"
+    )]
     async fn reserve_once(
         &self,
         principal: ResolvedPrincipal,
@@ -403,6 +407,10 @@ impl OrmAiBudgetService {
             .await
     }
 
+    #[allow(
+        clippy::result_large_err,
+        reason = "budget reconciliation distinguishes its business outcome from a retryable or terminal ORM failure"
+    )]
     async fn reconcile_once(
         &self,
         principal: ResolvedPrincipal,

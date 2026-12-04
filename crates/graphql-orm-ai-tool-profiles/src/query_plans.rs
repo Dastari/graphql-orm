@@ -4189,12 +4189,14 @@ struct FinishedSchema {
     mutation_root: Option<String>,
     subscription_root: Option<String>,
     types: BTreeMap<String, SchemaType>,
+    /// Input-object type names from which any `@transientInput` field is
+    /// reachable through input-object fields (computed once in linear time).
+    transient_input_types: BTreeSet<String>,
     /// Handwritten-input classification and host declarations resolved
     /// against this exact schema. Unbound schemas resolve an empty
     /// declaration on demand, which discloses no handwritten field.
     custom_inputs: Option<CustomInputBinding>,
     resolver_visibility: Option<ResolverVisibility>,
-    has_transient_input_members: bool,
     changed_where_target_maximum_items: Option<u32>,
     unguarded_changed_entities: BTreeSet<String>,
 }
@@ -4370,17 +4372,15 @@ impl FinishedSchema {
                 .contains_key("Mutation")
                 .then(|| "Mutation".to_owned())
         });
-        let has_transient_input_members = types.values().any(|ty| {
-            matches!(ty, SchemaType::InputObject(fields) if fields.values().any(|field| field.transient))
-        });
+        let transient_input_types = compute_transient_input_types(&types);
         Ok(Self {
             query_root,
             mutation_root,
             subscription_root,
             types,
+            transient_input_types,
             custom_inputs: None,
             resolver_visibility: None,
-            has_transient_input_members,
             changed_where_target_maximum_items: None,
             unguarded_changed_entities: BTreeSet::new(),
         })
@@ -4469,6 +4469,18 @@ impl FinishedSchema {
                         .get(entity)
                         .is_some_and(|fields| fields.contains_key(&field.field_name)))
         })
+    }
+
+    /// Returns whether `input` itself or any reachable nested input-object
+    /// field is declared `@transientInput`.
+    fn input_has_transient(&self, input: &SchemaInput) -> bool {
+        if input.transient {
+            return true;
+        }
+        let inner = input
+            .ty
+            .trim_matches(|c: char| matches!(c, '[' | ']' | '!') || c.is_whitespace());
+        !inner.is_empty() && self.transient_input_types.contains(inner)
     }
 
     /// Binds the host's explicit handwritten-input disclosure to this schema.
@@ -4592,7 +4604,7 @@ impl FinishedSchema {
             if input.transient {
                 return Err(transient(parent, name));
             }
-            if !self.has_transient_input_members {
+            if !self.input_has_transient(input) {
                 continue;
             }
             for input_type in all_reachable_inputs(self, &input.ty) {
@@ -4620,6 +4632,54 @@ impl FinishedSchema {
             _ => Err(configuration_error("unsupported semantic operation kind")),
         }
     }
+}
+
+/// Computes the set of `InputObject` type names that can reach any
+/// `@transientInput` field through an iterative reverse-graph traversal.
+fn compute_transient_input_types(types: &BTreeMap<String, SchemaType>) -> BTreeSet<String> {
+    let mut transient_refs: BTreeSet<&str> = BTreeSet::new();
+    let mut worklist: Vec<&str> = Vec::new();
+    for (type_name, schema_type) in types {
+        if let SchemaType::InputObject(fields) = schema_type
+            && fields.values().any(|field| field.transient)
+            && transient_refs.insert(type_name.as_str())
+        {
+            worklist.push(type_name.as_str());
+        }
+    }
+    if worklist.is_empty() {
+        return BTreeSet::new();
+    }
+
+    let mut reverse_edges: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (type_name, schema_type) in types {
+        let SchemaType::InputObject(fields) = schema_type else {
+            continue;
+        };
+        for field in fields.values() {
+            let inner = field
+                .ty
+                .trim_matches(|c: char| matches!(c, '[' | ']' | '!') || c.is_whitespace());
+            if !inner.is_empty() && matches!(types.get(inner), Some(SchemaType::InputObject(_))) {
+                reverse_edges
+                    .entry(inner)
+                    .or_default()
+                    .push(type_name.as_str());
+            }
+        }
+    }
+
+    while let Some(target) = worklist.pop() {
+        if let Some(parents) = reverse_edges.get(target) {
+            for &parent in parents {
+                if transient_refs.insert(parent) {
+                    worklist.push(parent);
+                }
+            }
+        }
+    }
+
+    transient_refs.into_iter().map(str::to_owned).collect()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -13492,6 +13552,32 @@ mod tests {
     }
 
     #[test]
+    fn mutation_capabilities_refuse_transient_input_object_fields() {
+        let semantics = mutation_semantic_catalog();
+        assert!(SDL.contains("name: String!"));
+        let marked_sdl = SDL.replace("name: String!", "name: String! @transientInput");
+        let result = AiGraphqlMutationCapabilityCatalog::compile_with_options(
+            "inventory",
+            GraphqlExecutionTargetId::parse("inventory.graphql").expect("target"),
+            &marked_sdl,
+            &semantics,
+            AiGraphqlQueryCapabilityLimits::default(),
+            AiGraphqlQueryCapabilityOptions::default().with_custom_input_disclosure(
+                AiCustomInputDisclosure::new()
+                    .with_exportable_field("ParentMutationInput", "name")
+                    .expect("declared field"),
+            ),
+        );
+        assert!(
+            matches!(
+                result,
+                Err(AiError::InvalidConfiguration(message)) if message.contains("transient")
+            ),
+            "mutation capability referencing an input object with an @transientInput field must be refused"
+        );
+    }
+
+    #[test]
     fn mutation_capabilities_are_typed_classified_and_default_prohibited() {
         let semantics = mutation_semantic_catalog();
         // Handwritten mutation inputs disclose nothing by default, and an
@@ -15772,6 +15858,119 @@ mod tests {
                     .compile(legacy_unknown)
                     .expect_err("legacy unknown predicate must fail")
             )
+        );
+    }
+
+    fn relation_filter_sdl(entities: usize, degree: usize, mark_last_transient: bool) -> String {
+        let mut sdl = String::from(
+            "directive @transientInput on ARGUMENT_DEFINITION | INPUT_FIELD_DEFINITION\n\
+             input StringFilter { eq: String ne: String in: [String!] }\n",
+        );
+        for i in 0..entities {
+            let extra = if mark_last_transient && i + 1 == entities {
+                "  transientNote: String @transientInput\n"
+            } else {
+                ""
+            };
+            sdl.push_str(&format!(
+                "input E{i}WhereInput {{\n  id: StringFilter\n{extra}  and: [E{i}WhereInput!]\n  or: [E{i}WhereInput!]\n  not: E{i}WhereInput\n"
+            ));
+            for step in 1..=degree {
+                let j = (i + step * 7 + step * step) % entities;
+                if j != i {
+                    sdl.push_str(&format!("  rel{step}: [E{j}WhereInput!]\n"));
+                }
+            }
+            sdl.push_str("}\n");
+            sdl.push_str(&format!("type E{i} {{ id: ID! }}\n"));
+        }
+        sdl.push_str("type Query {\n");
+        for i in 0..entities {
+            sdl.push_str(&format!("  e{i}s(where: E{i}WhereInput): [E{i}!]!\n"));
+        }
+        sdl.push_str("}\n");
+        sdl
+    }
+
+    #[test]
+    fn transient_input_reachability_scales_linearly_on_cross_referencing_schemas() {
+        for (entities, degree) in [(40, 4), (200, 6)] {
+            for mark_last_transient in [false, true] {
+                let sdl = relation_filter_sdl(entities, degree, mark_last_transient);
+                let started = std::time::Instant::now();
+                let schema = FinishedSchema::parse(&sdl).expect("schema parses");
+                let mut any_transient = false;
+                for i in 0..entities {
+                    let root = schema
+                        .operation_root_field(GraphqlOperationKind::Query, &format!("e{i}s"))
+                        .expect("root");
+                    if root
+                        .arguments
+                        .values()
+                        .any(|input| schema.input_has_transient(input))
+                    {
+                        any_transient = true;
+                    }
+                    let elapsed = started.elapsed();
+                    assert!(
+                        elapsed < std::time::Duration::from_secs(1),
+                        "transient reachability exceeded 1s for entities={entities} degree={degree} root=e{i}s transient={mark_last_transient}: {elapsed:?}"
+                    );
+                }
+                assert_eq!(
+                    any_transient, mark_last_transient,
+                    "entities={entities} degree={degree} mark_last_transient={mark_last_transient}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn deep_non_transient_input_chain_is_not_treated_as_transient() {
+        let build_chain = |depth: usize, transient_leaf: bool| {
+            let mut sdl = String::from(
+                "directive @transientInput on ARGUMENT_DEFINITION | INPUT_FIELD_DEFINITION\n\
+                 type Query { ping: Boolean! }\n\
+                 type Record { id: ID! }\n",
+            );
+            for i in 0..depth {
+                sdl.push_str(&format!(
+                    "input Chain{i} {{ leaf: String next: Chain{} }}\n",
+                    i + 1
+                ));
+            }
+            let leaf_field = if transient_leaf {
+                "leaf: String @transientInput"
+            } else {
+                "leaf: String"
+            };
+            sdl.push_str(&format!("input Chain{depth} {{ {leaf_field} }}\n"));
+            sdl.push_str("type Mutation { change(input: Chain0!): Record! }\n");
+            sdl
+        };
+
+        let clean_schema = FinishedSchema::parse(&build_chain(80, false)).expect("clean schema");
+        let clean_root = clean_schema
+            .operation_root_field(GraphqlOperationKind::Mutation, "change")
+            .expect("mutation root");
+        assert!(
+            !clean_root
+                .arguments
+                .values()
+                .any(|input| clean_schema.input_has_transient(input)),
+            "deep non-transient input-object chain must not be treated as transient"
+        );
+
+        let marked_schema = FinishedSchema::parse(&build_chain(80, true)).expect("marked schema");
+        let marked_root = marked_schema
+            .operation_root_field(GraphqlOperationKind::Mutation, "change")
+            .expect("mutation root");
+        assert!(
+            marked_root
+                .arguments
+                .values()
+                .any(|input| marked_schema.input_has_transient(input)),
+            "deep input-object chain ending in @transientInput must be detected as transient"
         );
     }
 }

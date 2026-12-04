@@ -10,9 +10,18 @@ supersedes: []
 
 # `graphql-orm-macros`
 
-Version 0.262.0 extends SQL Server `mssql_type` to temporal columns and
-requires it on ambiguous writable date-annotated String fields.
+The breaking release (0.265.0) extends SQL Server `mssql_type` to temporal
+columns and requires it on ambiguous writable date-annotated String fields.
 [Field migration](../../MIGRATION.md#declare-sql-server-temporal-storage-521).
+
+Version 0.264.0 delegates standalone generated single-row GraphQL creates
+to the ORM runtime. [Migration](../../MIGRATION.md#02640-standalone-graphql-creates).
+
+Version 0.263.0 aligns with
+[ORM 0.263.0](../../MIGRATION.md#02630-rust-199-clippy-compatibility).
+
+Version 0.262.0 aligns with
+[ORM 0.262.0](../../MIGRATION.md#02620-sql-server-runtime-schema-conversion).
 
 Version 0.261.0 qualifies generated standard-library and Serde paths,
 improves declaration diagnostics, and requires Rustdoc for exported macros.
