@@ -68,6 +68,10 @@ changelog to decide.
 
 ### Unreleased
 
+- **Action needed** (Storage 0.26.0, #1045). Convert
+  `S3StorageConfig::secret_access_key` to `secrecy::SecretString` in Rust
+  config builders. [Migration](../../MIGRATION.md#wrap-s3-secret-access-keys-1045)
+
 - **Action needed** — AI 0.184.0 and tool profiles 0.46.0 require the owning
   subgraph SDL for GraphQL tool registration and manifest decoding, bump
   `AI_CAPABILITY_INDEX_VERSION` to `4` (recompile persisted capability

@@ -7,6 +7,8 @@ use graphql_orm_storage::{
 use graphql_orm_storage::{BlobStore, StorageBackend};
 #[cfg(feature = "s3")]
 use graphql_orm_storage::{S3StorageBackend, S3StorageConfig};
+#[cfg(feature = "s3")]
+use secrecy::{ExposeSecret, SecretString};
 #[cfg(feature = "azure")]
 use time::OffsetDateTime;
 #[cfg(feature = "azure")]
@@ -19,6 +21,30 @@ fn s3_debug_output_redacts_secret_access_key() {
     let debug = format!("{config:?}");
     assert!(!debug.contains("super-secret-s3-key"));
     assert!(debug.contains("<redacted>"));
+    assert!(!format!("{:?}", config.secret_access_key).contains("super-secret-s3-key"));
+}
+
+#[cfg(feature = "s3")]
+#[test]
+fn s3_config_deserializes_secret_access_key() {
+    let config: S3StorageConfig = serde_json::from_str(
+        r#"{
+            "endpoint_url": "https://s3.example.test",
+            "region": "test-region",
+            "bucket": "objects",
+            "key_prefix": "prefix",
+            "access_key_id": "access-key",
+            "secret_access_key": "super-secret-s3-key",
+            "path_style": true
+        }"#,
+    )
+    .expect("deserialize S3 configuration");
+
+    assert_eq!(config, s3_config());
+    let mut clone = config.clone();
+    assert_eq!(config, clone);
+    clone.secret_access_key = "different-secret-s3-key".into();
+    assert_ne!(config, clone);
 }
 
 #[cfg(feature = "s3")]
@@ -28,6 +54,9 @@ async fn s3_backend_exposes_config_and_backend_without_leaking_secrets() {
 
     assert_eq!(backend.backend(), StorageBackend::S3);
     assert_eq!(backend.config().bucket, "objects");
+    let retained_secret: &SecretString = &backend.config().secret_access_key;
+    assert!(retained_secret.expose_secret() == "super-secret-s3-key");
+    assert!(!format!("{backend:?}").contains("super-secret-s3-key"));
 }
 
 #[cfg(feature = "azure")]
@@ -100,7 +129,7 @@ fn s3_config() -> S3StorageConfig {
         bucket: "objects".to_string(),
         key_prefix: Some("prefix".to_string()),
         access_key_id: "access-key".to_string(),
-        secret_access_key: "super-secret-s3-key".to_string(),
+        secret_access_key: "super-secret-s3-key".into(),
         path_style: true,
     }
 }

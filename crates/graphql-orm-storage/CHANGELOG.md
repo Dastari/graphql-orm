@@ -10,6 +10,13 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.26.0
+
+- **Breaking (#1045):** `S3StorageConfig::secret_access_key` is a
+  `secrecy::SecretString` that redacts its debug output and zeroizes on drop.
+  S3 configs can be deserialized and have no serialization implementation.
+  [Migration](MIGRATION.md#0260-zeroizing-s3-secret-access-keys)
+
 ## Unreleased - 0.23.0
 
 - **Local multipart and filesystem hardening:**

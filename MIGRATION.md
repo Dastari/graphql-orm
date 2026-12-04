@@ -12,6 +12,13 @@ supersedes: []
 
 ## Breaking release (unreleased)
 
+### Wrap S3 secret access keys (#1045)
+
+**Action needed** in Storage 0.26.0. Convert the value assigned to
+`S3StorageConfig::secret_access_key` with `.into()` or pass a
+`secrecy::SecretString`. See the
+[storage migration](crates/graphql-orm-storage/MIGRATION.md#0260-zeroizing-s3-secret-access-keys).
+
 ### Validate AI tools against finished SDL (#912)
 
 **Action needed** in AI 0.185.0 and tool profiles 0.47.0. Supply the finished
