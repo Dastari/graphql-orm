@@ -270,8 +270,8 @@ host name, path or version string: names and sort text enter only through the
 hash, and only a digest of the salt does.
 
 It does not see a change that keeps these inputs, such as a row policy that
-now hides rows a cursor pointed at. The sealing key of `AuthorizedScanConfig`
-is not an input; rotating it invalidates sealed scan cursors, so pass a salt
+now hides rows a cursor pointed at. The sealing key ring of `AuthorizedScanConfig`
+is not an input; removing an old key invalidates scan cursors sealed under it, so pass a salt
 that changes with it (for example a key version, never the key). A host that
 wants a value per deployment can pass its own build identifier as the salt,
 at the cost of discarding client state on every deploy.

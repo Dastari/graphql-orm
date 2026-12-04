@@ -14,6 +14,36 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.272.0
+
+- **Action needed.** Bind authorized scan cursors to the caller, grants, and
+  optional host context, and add cursor expiry. `AuthorizedScanConfig` now seals
+  continuations with the `goms2.<key_id>.<sealed>` XChaCha20-Poly1305 codec,
+  authenticating `AuthSubject` (`id`, `user_id`, `tenant_id`, `organization_id`,
+  `actor_id`, `roles`, `scopes`), `DbAuthContext` (`subject`, `user_id`,
+  `tenant_id`, `organization_id`, `actor_id`, `roles`, `scopes`,
+  `policy_version`), `SystemAccess` (`name`, `capabilities` from request context
+  and `Database::system_access()`), optional host-authored `ScanCursorBinding` /
+  `AuthorizedScanConfig::with_binding_fn` components (on both GraphQL and
+  repository surfaces, including `EntityQuery::with_scan_cursor_binding` and
+  `Database::with_scan_cursor_binding`), query surface (`graphql` vs
+  `repository`), entity name, keyset order, filter identities, and optional
+  `PolicyClock` in AEAD associated data. GraphQL scans without any ORM identity
+  or host binding fail closed with `AUTHORIZATION_MISCONFIGURED`. Continuations
+  enforce a configurable cursor TTL (default 1 hour,
+  `AUTHORIZED_SCAN_DEFAULT_CURSOR_TTL`) and an 8 KiB default cursor cap
+  (`AUTHORIZED_SCAN_DEFAULT_MAX_CURSOR_BYTES`; positions over the cap fail at
+  issue with `AUTHORIZATION_MISCONFIGURED`, raisable up to 64 KiB via
+  `with_max_cursor_bytes`), and support key-ID rotation through
+  `AuthorizedScanConfig::with_keys` (`AuthorizedPageKeys`) and
+  `with_cursor_ttl`. Existing `AuthorizedScanConfig::new` callers continue to
+  compile under `AUTHORIZED_SCAN_DEFAULT_KEY_ID`. Pre-upgrade `goms1` cursors
+  become invalid (during rolling deploys, old and new replicas refuse each
+  other's cursors), all cursor refusal paths return the same `CURSOR_INVALID`
+  error without a `reason` extension, and cursors remain positions rather than
+  credentials.
+  [Migration](MIGRATION.md#02720-bind-authorized-scan-cursors-to-the-caller-and-add-expiry)
+
 ## Unreleased - ORM/macros 0.270.0
 
 - **No action** (refs #1071). Runtime Create initializes managed node versions

@@ -10,6 +10,81 @@ supersedes: []
 
 # Migration Guide
 
+## 0.272.0: Bind authorized scan cursors to the caller and add expiry
+
+**Action needed.** Upgrade `graphql-orm` and `graphql-orm-macros` together.
+Outstanding `goms1` scan cursors issued before this upgrade are invalidated and
+must be restarted from the first page; clients that pass an older `goms1` cursor
+receive `CURSOR_INVALID`. During a rolling deploy, old replicas also refuse
+`goms2` cursors issued by new replicas (and new replicas refuse `goms1` cursors
+from old replicas), so clients bouncing between versions can see
+`CURSOR_INVALID` in both directions until the rollout completes.
+
+`AuthorizedScanConfig` now seals continuations with the `goms2.<key_id>.<sealed>`
+XChaCha20-Poly1305 codec:
+
+- **Exact caller, grant, and query binding in AEAD AAD.** Every scan
+  continuation authenticates:
+  - query surface (`graphql` vs `repository`), entity name, keyset order, filter
+    identities, and optional `PolicyClock`;
+  - `AuthSubject` (`id`, `user_id`, `tenant_id`, `organization_id`, `actor_id`,
+    normalized `roles`, and normalized `scopes`);
+  - `DbAuthContext` from GraphQL request context data and/or the explicit
+    repository `auth` argument (`subject`, `user_id`, `tenant_id`,
+    `organization_id`, `actor_id`, normalized `roles`, normalized `scopes`, and
+    `policy_version`);
+  - `SystemAccess` from GraphQL request context data and/or
+    `Database::system_access()` (`name` and normalized `capabilities`); and
+  - any host-authored binding contributed via `ScanCursorBinding` (in GraphQL
+    `Request::data`, `EntityQuery::with_scan_cursor_binding`, or
+    `Database::with_scan_cursor_binding`) or
+    `AuthorizedScanConfig::with_binding_fn`.
+  Per-token/request identifiers (`token_id`, `session_id`, `correlation_id`) are
+  deliberately excluded so cursors survive token refresh; `claims` /
+  `claims_json`, `assurance`, and custom host context types are not inspected
+  automatically. A cursor issued under one combination of these bound inputs is
+  refused for any other. The binding is not a credential: every page still
+  re-evaluates entity, row, and field authorization.
+- **Custom host context data and fail-closed GraphQL scans (Action needed for
+  custom-auth or anonymous GraphQL scans).** On the GraphQL surface, if neither
+  an ORM identity (`AuthSubject`, `DbAuthContext`, or `SystemAccess`) nor a host
+  binding (`ScanCursorBinding` or `AuthorizedScanConfig::with_binding_fn`) is
+  present, authorized scans fail closed with `AUTHORIZATION_MISCONFIGURED`
+  before reading rows (matching `AuthorizedPageConfig`, which refuses empty
+  bindings). Hosts that identify GraphQL callers only through custom context
+  types (such as `CurrentUser` or `TenantId` under `auth = "none"` or
+  `"optional"`), depend on custom claims/assurance, or serve deliberately
+  public/anonymous GraphQL scans must supply a server-authored binding via
+  `ScanCursorBinding` in `Request::data` or
+  `AuthorizedScanConfig::with_binding_fn` (or use
+  `EntityQuery::fetch_authorized_page` with an explicit
+  `AuthorizedPageBinding`).
+- **Cursor expiry and 8 KiB cursor cap (Action needed for wide keyset
+  columns).** Continuations expire after `AuthorizedScanConfig::cursor_ttl`
+  (default 1 hour, `AUTHORIZED_SCAN_DEFAULT_CURSOR_TTL`, matching
+  `AuthorizedPageConfig`). Customize the lifetime (1 ms to 30 days) with
+  `AuthorizedScanConfig::with_cursor_ttl`. Keyset positions whose sealed `goms2`
+  cursor exceeds the 8 KiB default cap
+  (`AUTHORIZED_SCAN_DEFAULT_MAX_CURSOR_BYTES`) now fail at issue with
+  `AUTHORIZATION_MISCONFIGURED`; raise the cap (256 B to 64 KiB) with
+  `AuthorizedScanConfig::with_max_cursor_bytes` when paging over long text or
+  byte keyset columns.
+- **Key-ID rotation.** Existing `AuthorizedScanConfig::new(key, batch_size, max_scanned_rows)`
+  call sites keep compiling with `AUTHORIZED_SCAN_DEFAULT_KEY_ID` (`"default"`),
+  a 1-hour TTL, and an 8 KiB cursor cap. To rotate keys without invalidating
+  in-flight cursors, construct `AuthorizedScanConfig::with_keys(keys, batch_size, max_scanned_rows)?`
+  with an `AuthorizedPageKeys` ring (adding the new key with `accepting`,
+  promoting it to active while retaining the previous key for at least the
+  cursor TTL, then removing the old key). Hosts migrating from
+  `AuthorizedScanConfig::new` can retain the previous key under
+  `AUTHORIZED_SCAN_DEFAULT_KEY_ID`.
+- **Uniform refusal shape.** Binding mismatches, expired cursors, removed or
+  unknown key identifiers, tampered or truncated tokens, and legacy `goms1`
+  cursors all return the same `CURSOR_INVALID` error (`"invalid cursor"`, no
+  `reason` extension).
+
+See [Opt-in bounded scans](docs/reference/graphql-orm/pagination-migration.md#opt-in-bounded-scans).
+
 ## 0.270.0: Runtime Create without a version default
 
 **No action.** Upgrade ORM and macros together. Runtime Create initializes

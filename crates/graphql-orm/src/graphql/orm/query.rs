@@ -5890,6 +5890,8 @@ pub struct EntityQuery<T, B: OrmBackend = DefaultBackend> {
     clock_conflict: bool,
     /// True when any derived-scalar filter or order term was added to this query.
     has_derived_terms: bool,
+    /// Optional server-authored host binding for `goms2` scan cursors.
+    pub(crate) scan_cursor_binding: Option<super::ScanCursorBinding>,
     _marker: PhantomData<(T, B)>,
 }
 
@@ -5914,6 +5916,7 @@ impl<T, B: OrmBackend> Clone for EntityQuery<T, B> {
             eager_clock_bound: self.eager_clock_bound,
             clock_conflict: self.clock_conflict,
             has_derived_terms: self.has_derived_terms,
+            scan_cursor_binding: self.scan_cursor_binding.clone(),
             _marker: PhantomData,
         }
     }
@@ -5948,6 +5951,7 @@ where
             eager_clock_bound: false,
             clock_conflict: false,
             has_derived_terms: false,
+            scan_cursor_binding: None,
             _marker: PhantomData,
         }
     }
@@ -5959,6 +5963,17 @@ where
     /// conflicted and refuses execution with `AUTHORIZATION_MISCONFIGURED`.
     pub fn with_policy_clock(mut self, clock: super::PolicyClock) -> Self {
         self.record_policy_clock(clock);
+        self
+    }
+
+    /// Attach a server-authored [`super::ScanCursorBinding`] for `goms2` scan
+    /// cursors issued or opened by
+    /// [`EntityQuery::fetch_authorized_scan`].
+    pub fn with_scan_cursor_binding(
+        mut self,
+        binding: impl Into<super::ScanCursorBinding>,
+    ) -> Self {
+        self.scan_cursor_binding = Some(binding.into());
         self
     }
 
