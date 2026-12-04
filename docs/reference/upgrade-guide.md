@@ -68,8 +68,9 @@ changelog to decide.
 
 ### Unreleased
 
-- **Action needed** — Operation catalog 0.22.0 rejects standalone semantic type
-  references with more than 16 nested lists.
+- **Action needed** — Operation catalog 0.22.0 refuses to decode or serialize
+  semantic type references with more than 16 nested lists, and
+  `GraphqlSemanticTypeRef` fields can no longer be moved out by value.
   [Migration](../../MIGRATION.md#limit-semantic-type-reference-nesting-1047)
 
 - **Action needed** — AI 0.184.0 and tool profiles 0.46.0 require the owning

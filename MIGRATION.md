@@ -14,11 +14,27 @@ supersedes: []
 
 ### Limit semantic type reference nesting (#1047)
 
-**Action needed** in operation catalog 0.22.0 for code that decodes standalone
-`GraphqlSemanticTypeRef` values with more than 16 nested lists. Regenerate those
-values with at most 16 list wrappers around the named type before decoding them.
-Valid catalogues already meet this limit and retain their wire format and
-fingerprints.
+**Action needed** in operation catalog 0.22.0 for code that moves a field out of
+a `GraphqlSemanticTypeRef` by value, or that decodes or serializes standalone
+values with more than 16 nested lists. Valid catalogues already meet the limit
+and retain their wire format and fingerprints.
+
+- `GraphqlSemanticTypeRef` implements `Drop`, so a pattern that binds `item` or
+  `name` by value no longer compiles (E0509). Match by reference, and clone the
+  part you need to keep:
+
+  ```rust
+  // Before: `while let GraphqlSemanticTypeRef::List { item, .. } = current { current = *item }`
+  let mut current = &type_ref;
+  while let GraphqlSemanticTypeRef::List { item, .. } = current {
+      current = item;
+  }
+  ```
+
+- Keep at most 16 list wrappers around the named type. Decoding a deeper value
+  fails, and serializing one built in code now returns an error. Regenerate
+  stored values that are deeper.
+- `Debug` output stops at the same limit and marks the omitted item with `..`.
 
 ### Validate AI tools against finished SDL (#912)
 
