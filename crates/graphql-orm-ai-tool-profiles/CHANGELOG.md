@@ -10,7 +10,7 @@ supersedes: []
 
 # Changelog
 
-## Unreleased - 0.46.0 (breaking release)
+## Unreleased - 0.47.0 (breaking release)
 
 - **Breaking (#912).** Manifest decoding and direct registration require the
   owning subgraph SDL. Manifest catalog callbacks take schema-validated entries.
@@ -151,6 +151,17 @@ supersedes: []
   of a compiled page redacts the cursor. Existing capability, catalogue,
   index and plan fingerprints, documents and plan schemas are unchanged.
   [Migration](MIGRATION.md#0320-continuable-keyset-pages)
+
+## Unreleased - 0.34.0
+
+- **Hardening:** add `AiDisclosureSchema::validate`, validate shape invariants
+  and recompute the canonical SHA-256 fingerprint during `Deserialize`,
+  `AiDisclosureSchema::evaluate`, profile compilation, and
+  `AiGraphqlToolManifest` validation, and add `AiDisclosureError::InvalidSchema`.
+- **Hardening:** inspect `@transientInput` directives on `INPUT_FIELD_DEFINITION`
+  input-object fields during schema parsing, profile compilation, manifest
+  document validation, and typed capability compilation.
+  [Migration](MIGRATION.md#0340-disclosure-schema-and-transient-input-hardening)
 
 ## Unreleased - 0.33.0
 

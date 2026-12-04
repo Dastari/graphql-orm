@@ -1,0 +1,5 @@
+error[E0616]: field `_admission` of struct `orm::write_pipeline::standalone_create::GeneratedCreateState` is private
+  --> tests/ui/write_pipeline/create_authority_escape.rs:18:28
+   |
+18 |     let _authority = state._admission.into_authority();
+   |                            ^^^^^^^^^^ private field

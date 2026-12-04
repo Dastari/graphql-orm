@@ -400,6 +400,111 @@ fn deployment_registration_is_fixed_redacted_and_capability_narrow() {
         ),
         Err(ProviderError::InvalidConfiguration(_))
     ));
+
+    for bad_arg in [
+        "--flag\r--injected",
+        "--flag\n--injected",
+        "--flag\r\n--injected",
+        "--flag\tvalue",
+        "--flag\x1b[31m",
+        "--flag\0value",
+        "--flag\u{202E}value",
+        "--flag\u{2066}value",
+        "--flag\u{200B}value",
+        "--flag\u{FEFF}value",
+        "--flag\u{00AD}value",
+    ] {
+        assert!(
+            matches!(
+                AiLocalHarnessRegistration::new(
+                    "local/synthetic",
+                    "/opt/harness",
+                    vec![bad_arg.to_owned()],
+                    "/var/empty",
+                    registration.executable_sha256(),
+                    "1.0.0",
+                    "sandbox",
+                    AiLocalHarnessLimits::default(),
+                    capabilities(),
+                ),
+                Err(ProviderError::InvalidConfiguration(_))
+            ),
+            "fixed argument containing control or format character must be refused: {bad_arg:?}"
+        );
+    }
+
+    for bad_version in [
+        "1.0.0\r\n2.0.0",
+        "1.0.0\x1b[31m",
+        "1.0.0\u{202E}",
+        "1.0.0\u{200B}",
+        "1.0.0\u{FEFF}",
+    ] {
+        assert!(
+            matches!(
+                AiLocalHarnessRegistration::new(
+                    "local/synthetic",
+                    "/opt/harness",
+                    vec![],
+                    "/var/empty",
+                    registration.executable_sha256(),
+                    bad_version,
+                    "sandbox",
+                    AiLocalHarnessLimits::default(),
+                    capabilities(),
+                ),
+                Err(ProviderError::InvalidConfiguration(_))
+            ),
+            "executable_version containing control or format character must be refused: {bad_version:?}"
+        );
+    }
+
+    for bad_path in [
+        "/opt/harness\rname",
+        "/opt/harness\nname",
+        "/opt/harness\x1b[31m",
+        "/opt/harness\u{0085}name",
+        "/opt/harness\u{202E}name",
+        "/opt/harness\u{2066}name",
+        "/opt/harness\u{200B}name",
+        "/opt/harness\u{FEFF}name",
+        "/opt/harness\u{061C}name",
+    ] {
+        assert!(
+            matches!(
+                AiLocalHarnessRegistration::new(
+                    "local/synthetic",
+                    bad_path,
+                    vec![],
+                    "/var/empty",
+                    registration.executable_sha256(),
+                    "1.0.0",
+                    "sandbox",
+                    AiLocalHarnessLimits::default(),
+                    capabilities(),
+                ),
+                Err(ProviderError::InvalidConfiguration(_))
+            ),
+            "executable path containing control or format character must be refused: {bad_path:?}"
+        );
+        assert!(
+            matches!(
+                AiLocalHarnessRegistration::new(
+                    "local/synthetic",
+                    "/opt/harness",
+                    vec![],
+                    bad_path,
+                    registration.executable_sha256(),
+                    "1.0.0",
+                    "sandbox",
+                    AiLocalHarnessLimits::default(),
+                    capabilities(),
+                ),
+                Err(ProviderError::InvalidConfiguration(_))
+            ),
+            "working_directory containing control or format character must be refused: {bad_path:?}"
+        );
+    }
 }
 
 #[tokio::test]

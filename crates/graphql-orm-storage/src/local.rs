@@ -163,15 +163,12 @@ impl LocalStorageBackend {
     /// stale temp file cannot be removed.
     pub async fn sweep_temp_files(&self, older_than: Duration) -> Result<usize, StorageError> {
         let now = SystemTime::now();
-        match tokio::fs::symlink_metadata(&self.root).await {
-            Ok(metadata) if metadata.file_type().is_symlink() => return Ok(0),
-            Ok(_) => {}
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(0),
-            Err(source) => return Err(StorageError::io(&self.root, source)),
-        }
         self.blocking(move |backend| {
-            let Some(root) = backend.open_root()? else {
-                return Ok(0);
+            let root = match Dir::open_root_nofollow(&backend.root) {
+                Ok(Some(root)) => root,
+                Ok(None) => return Ok(0),
+                Err(err) if local_fs::is_refusal(&err) => return Ok(0),
+                Err(source) => return Err(StorageError::io(&backend.root, source)),
             };
             let mut removed = 0;
             let mut stack = vec![root];

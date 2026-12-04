@@ -2430,6 +2430,10 @@ where
     /// Returns a typed [`ReadSnapshotError`](crate::graphql::orm::ReadSnapshotError)
     /// for unsupported settings, nested transactions on the same task, write
     /// attempts, and callback or transaction failures.
+    #[allow(
+        clippy::result_large_err,
+        reason = "the public snapshot API preserves its by-value transaction failure"
+    )]
     pub async fn read_snapshot_transaction<T, F>(
         &self,
         callback: F,
@@ -2451,6 +2455,10 @@ where
     /// savepoints or post-commit actions. Read policies receive a pool-free
     /// database view, including when cloned. Independently acquired driver
     /// handles and independently spawned tasks are outside the snapshot scope.
+    #[allow(
+        clippy::result_large_err,
+        reason = "the authorized snapshot API preserves the same typed failures as the standard snapshot API"
+    )]
     pub async fn read_snapshot_transaction_with_auth<T, F>(
         &self,
         auth: Option<&crate::graphql::orm::DbAuthContext>,
