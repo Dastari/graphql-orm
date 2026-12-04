@@ -72,6 +72,16 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.265.0**; **`graphql-orm-macros` 0.265.0**; `graphql-orm-operation-catalog` 0.20.0; **`graphql-orm-storage` 0.24.0**; **`graphql-orm-backup` 0.37.0**; `graphql-orm-ai-tool-profiles` 0.34.0; `graphql-orm-ai` 0.181.0; **`graphql-orm-router-protocol` 0.5.0**; **`graphql-orm-router` 0.25.0**.
 
+- **Action needed** to apply additive `AiSchemaModule` `0.88.0` (no data
+  migration needed). AI 0.190.0 adds per-principal session triage
+  (`settle`/`unsettle` with `PendingTurnEnd` deferred settling and automatic
+  unsettle on failures, pending approvals, or new user messages; deterministic
+  pinning; timed snooze with inbox wakeups) and lightweight per-principal
+  visit/unread tracking via `AiSessionTriageService` /
+  `OrmAiSessionTriageService`, additive tables
+  `graphql_orm_ai_session_triage` and `graphql_orm_ai_session_visits`, and
+  optional GraphQL fields on `AiQueryRoot`/`AiMutationRoot` (#1057).
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01850-to-01900-session-triage-and-visit-tracking)
 - **Action needed** for custom non-reentrant `RestoreObjectSink`
   implementations (or buffered-default sinks needing a single-object memory
   ceiling). Backup 0.38.0 runs `restore_objects` sink calls concurrently

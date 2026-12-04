@@ -2019,3 +2019,166 @@ async fn owned_mssql_upgrades_legacy_approval_lookup_index() {
     };
     legacy_approval_upgrade::legacy_approval_upgrade(&database).await;
 }
+
+#[tokio::test]
+async fn owned_database_session_triage_and_visit_tracking_roundtrip() {
+    let Some((server, database)) = owned_database().await else {
+        return;
+    };
+    let module = AiSchemaModule;
+    let plan = database
+        .schema()
+        .plan_migration_to_entities("ai-triage-parity-v1", "AI triage parity", module.entities())
+        .await
+        .expect("AI triage parity should plan");
+    apply_parity_migration(&server, &database, &plan).await;
+    OrmAiRuntimeRecoveryService::new(database.clone(), Arc::new(SystemClock))
+        .readiness_proof()
+        .await
+        .expect("parity store should record live epoch");
+
+    let now = OffsetDateTime::now_utc();
+    let clock = Arc::new(FixedClock::new(now));
+    let access: Arc<dyn AiAccessPolicy> = Arc::new(AllowAll);
+    let protection_policy: Arc<dyn AiContentProtectionPolicyResolver> = Arc::new(ProtectionPolicy);
+    let protector: Arc<dyn AiContentProtector> = Arc::new(DatabaseManagedContentProtector);
+    let sessions = OrmAiSessionService::new(
+        database.clone(),
+        access.clone(),
+        protection_policy.clone(),
+        protector.clone(),
+    );
+    let triage = OrmAiSessionTriageService::new(database.clone(), access.clone(), clock.clone());
+
+    let alice = AuthPrincipal::User(AuthUser {
+        user_id: "parity-alice".to_owned(),
+        session_id: Uuid::new_v4(),
+        roles: vec![],
+        scopes: vec!["ai:chat".to_owned()],
+        session: SessionContext::default(),
+        token_claims: AccessTokenMetadata {
+            tenant_id: Some("tenant-parity".to_owned()),
+            ..AccessTokenMetadata::default()
+        },
+    });
+    let bob = AuthPrincipal::User(AuthUser {
+        user_id: "parity-bob".to_owned(),
+        session_id: Uuid::new_v4(),
+        roles: vec![],
+        scopes: vec!["ai:chat".to_owned()],
+        session: SessionContext::default(),
+        token_claims: AccessTokenMetadata {
+            tenant_id: Some("tenant-parity".to_owned()),
+            ..AccessTokenMetadata::default()
+        },
+    });
+    let scope = AiScopeInput {
+        kind: "workspace".to_owned(),
+        id: "parity-triage".to_owned(),
+        tenant_id: Some("tenant-parity".to_owned()),
+    };
+
+    let s1 = sessions
+        .create_session(
+            &alice,
+            CreateAiSessionInput {
+                execution_selection: None,
+                scope: scope.clone(),
+                title: Some("Parity 1".to_owned()),
+            },
+        )
+        .await
+        .expect("s1 should create");
+    let s2 = sessions
+        .create_session(
+            &alice,
+            CreateAiSessionInput {
+                execution_selection: None,
+                scope,
+                title: Some("Parity 2".to_owned()),
+            },
+        )
+        .await
+        .expect("s2 should create");
+
+    let pinned = triage
+        .pin_session(
+            &alice,
+            PinAiSessionInput {
+                session_id: s2.id,
+                pin_order_key: Some("0001".to_owned()),
+            },
+        )
+        .await
+        .expect("pin should succeed");
+    assert!(pinned.pinned);
+
+    let snooze_until = now.unix_timestamp() + 120;
+    let snoozed = triage
+        .snooze_session(
+            &alice,
+            SnoozeAiSessionInput {
+                session_id: s1.id,
+                snoozed_until: snooze_until,
+            },
+        )
+        .await
+        .expect("snooze should succeed");
+    assert!(snoozed.snoozed);
+
+    let settled = triage
+        .settle_session(&alice, SettleAiSessionInput { session_id: s2.id })
+        .await
+        .expect("settle should succeed");
+    assert!(settled.settled);
+
+    let visited = triage
+        .mark_session_visited(
+            &alice,
+            MarkAiSessionVisitedInput {
+                session_id: s2.id,
+                visited_at: None,
+            },
+        )
+        .await
+        .expect("mark visited should succeed");
+    assert!(!visited.unread);
+
+    let listed = triage
+        .list_triage_sessions(&alice, AiSessionTriageFilterInput::default(), 50)
+        .await
+        .expect("list triage sessions should succeed");
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0].session.id, s2.id);
+
+    // Cross-user isolation on owned PostgreSQL / MSSQL.
+    assert_eq!(
+        triage
+            .session_triage(&bob, AiSessionId(s2.id))
+            .await
+            .expect("cross-user read should return None"),
+        None
+    );
+    assert!(matches!(
+        triage
+            .unsettle_session(&bob, UnsettleAiSessionInput { session_id: s2.id })
+            .await,
+        Err(AiError::NotFound)
+    ));
+
+    // Advance clock past snooze_until and wake expired snoozes.
+    let later_clock = Arc::new(FixedClock::new(now + Duration::seconds(180)));
+    let later_triage = OrmAiSessionTriageService::new(database.clone(), access, later_clock);
+    let report = later_triage
+        .wake_expired_snoozes()
+        .await
+        .expect("snooze wakeup pass should succeed");
+    assert_eq!(report.sessions_woken, 1);
+    let after_wake = later_triage
+        .session_triage(&alice, AiSessionId(s1.id))
+        .await
+        .expect("session triage read")
+        .expect("session should be visible");
+    assert!(!after_wake.snoozed);
+    assert!(after_wake.last_snooze_wake_at.is_some());
+}

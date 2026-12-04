@@ -10,6 +10,40 @@ supersedes: []
 
 # Migration Guide
 
+## 0.185.0 to 0.190.0: session triage and visit tracking
+
+**Action needed** to apply the additive `AiSchemaModule` `0.88.0` migration and
+(optionally) install `Arc<dyn AiSessionTriageService>` and schedule
+`AiSessionSnoozeWakeupService::wake_expired_snoozes`.
+**No action** for existing Rust callers of `AiSessionView`, `AiSessionService`,
+or existing data rows (no data migration is needed).
+
+- **Additive schema module `0.88.0`:** apply `AiSchemaModule` `0.88.0` through
+  `Database::schema().plan_migration_to_entities` with
+  `AiSchemaModule.entities()`. The upgrade adds two tables —
+  `graphql_orm_ai_session_triage` and `graphql_orm_ai_session_visits` — and
+  their indexes without altering `graphql_orm_ai_sessions` or any existing
+  table. Pre-0.88.0 (`0.85.0`) portable backups remain compatible: existing
+  sessions start with default unsettled, unpinned, unsnoozed triage state and
+  unread status derived from existing session heads. No data backfill is
+  required.
+- **GraphQL and service wiring (additive):** `AiQueryRoot` adds
+  `aiSessionTriage`, `aiSessionsTriage`, and `aiTriageSessions`;
+  `AiMutationRoot` adds `settleAiSession`, `unsettleAiSession`, `pinAiSession`,
+  `unpinAiSession`, `snoozeAiSession`, `unsnoozeAiSession`,
+  `markAiSessionVisited`, and `markAiSessionUnread`. Hosts that want to serve
+  these fields install `Arc::new(OrmAiSessionTriageService::new(...)) as
+  Arc<dyn AiSessionTriageService>` in the GraphQL schema context and schedule
+  `OrmAiSessionTriageService::wake_expired_snoozes` on a background interval so
+  elapsed snoozes emit durable `session_snooze_woke` inbox events. Re-approve
+  any pinned GraphQL SDL or operation catalog snapshots.
+- **Authorization and per-principal isolation:** all triage and visit queries
+  and mutations refuse delegated credentials, enforce `AiAccessPolicy` plus
+  session ownership/scope checks, and scope state strictly to the authenticated
+  `AuthPrincipal` (`principal_kind`, `principal_subject`). Marking a session
+  visited or unread never modifies `AiSessionRecord.last_activity_at`,
+  `stream_head`, or durable event streams.
+
 ## 0.182.0 to 0.185.0 AI harness list policy filtering and secret-channel docs
 
 **Action needed** if your host implements `AiHarnessControlPlaneAccessPolicy`

@@ -4235,6 +4235,14 @@ impl OrmAiRunService {
                             session_id: session.id,
                             sequence: event_sequence,
                         });
+                        crate::orm_support::heap_future(|| {
+                            crate::orm_session_triage::on_pending_approval(
+                                tx,
+                                &session,
+                                now.unix_timestamp(),
+                            )
+                        })
+                        .await?;
                         if has_parked_provider_wait {
                             approval_wait_proof_from_record(&lease, &updated_run)
                         } else {
@@ -7761,9 +7769,9 @@ pub(crate) async fn append_terminal_run_event(
         return Err(OrmPublicError::new(OrmErrorCode::Conflict));
     }
     let scope = AiScope {
-        kind: session.scope_kind,
-        id: session.scope_id,
-        tenant_id: session.tenant_id,
+        kind: session.scope_kind.clone(),
+        id: session.scope_id.clone(),
+        tenant_id: session.tenant_id.clone(),
     };
     let event_id = Uuid::new_v4();
     let inbox_event_id = Uuid::new_v4();
@@ -7818,8 +7826,8 @@ pub(crate) async fn append_terminal_run_event(
         tx,
         PreparedAiInboxEvent {
             id: inbox_event_id,
-            principal_kind: session.owner_principal_kind,
-            principal_subject: session.owner_subject,
+            principal_kind: session.owner_principal_kind.clone(),
+            principal_subject: session.owner_subject.clone(),
             scope,
             session_id: session.id,
             event_type: terminal.event_type().to_owned(),
@@ -7827,6 +7835,16 @@ pub(crate) async fn append_terminal_run_event(
             created_at: now.unix_timestamp(),
         },
     )
+    .await?;
+    crate::orm_support::heap_future(|| {
+        crate::orm_session_triage::on_run_terminal(
+            tx,
+            &session,
+            run.id,
+            final_state,
+            now.unix_timestamp(),
+        )
+    })
     .await?;
     Ok(())
 }

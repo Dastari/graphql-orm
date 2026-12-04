@@ -557,6 +557,16 @@ impl AiRunCancellationService for OrmAiRunCancellationService {
                         )
                         .await?;
                         crate::orm_support::heap_future(|| {
+                            crate::orm_session_triage::on_run_terminal(
+                                tx,
+                                &session,
+                                run.id,
+                                AiRunState::Cancelled,
+                                now_unix,
+                            )
+                        })
+                        .await?;
+                        crate::orm_support::heap_future(|| {
                             tx.insert::<AiAuditEventRecord>(CreateAiAuditEventRecordInput {
                                 actor_principal_kind: principal_kind,
                                 actor_subject: principal_subject,

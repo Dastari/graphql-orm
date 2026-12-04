@@ -10,6 +10,45 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.190.0
+
+- **Added:** per-principal session triage and lightweight visit/unread tracking
+  (#1057), bumping `AI_SCHEMA_MODULE_VERSION` from `0.85.0` to `0.88.0` with
+  two additive tables (`graphql_orm_ai_session_triage` and
+  `graphql_orm_ai_session_visits`) and no column changes to existing tables:
+  - Added `AiSessionTriageService`, `AiSessionSnoozeWakeupService`,
+    `OrmAiSessionTriageService`, `AiSessionTriageLimits`,
+    `AiSessionSnoozeWakeupReport`, `AiSessionSettledOverride`,
+    `AiSessionTriageView`, `AiSessionVisitView`, `AiSessionTriageEntry`,
+    `AiSessionTriageFilterInput`, and typed triage/visit inputs.
+  - Added composable GraphQL fields on `AiQueryRoot` (`aiSessionTriage`,
+    `aiSessionsTriage`, `aiTriageSessions`) and `AiMutationRoot`
+    (`settleAiSession`, `unsettleAiSession`, `pinAiSession`, `unpinAiSession`,
+    `snoozeAiSession`, `unsnoozeAiSession`, `markAiSessionVisited`,
+    `markAiSessionUnread`), automatically registered as AI control-plane roots
+    and respecting camelCase/PascalCase build conventions.
+  - **Settle / Unsettle:** settling an idle active session applies immediately
+    without overloading `archived`; settling during an active run records
+    `PendingTurnEnd` and applies cleanly when the turn completes with no
+    remaining active/waiting runs; failed/cancelled/recovery runs, pending
+    approvals, and newly queued user messages or retries automatically unsettle
+    the session back to active.
+  - **Pin & Snooze:** pinning supports explicit or deterministic chronological
+    `pin_order_key` sorting; snoozing accepts bounded future timestamps and
+    wakes sessions back to active with durable `session_snooze_woke` inbox
+    events when `snoozed_until` elapses (`wake_expired_snoozes`) or when new
+    user input arrives.
+  - **Lightweight per-principal visit / unread tracking:** `markAiSessionVisited`
+    and `markAiSessionUnread` update `graphql_orm_ai_session_visits` strictly
+    for the authenticated `AuthPrincipal` without mutating `AiSessionRecord`
+    timestamps, `stream_head`, `row_version`, or session/inbox event streams.
+  - **Security & Retention:** all triage and visit APIs refuse delegated
+    credentials, enforce `AiAccessPolicy` and ownership/scope boundaries, and
+    isolate rows strictly by `(session_id, principal_kind, principal_subject)`;
+    session deletion retention (`OrmAiSessionRetentionService`) purges triage
+    and visit rows when finalizing deleted sessions.
+  [Migration](MIGRATION.md#01850-to-01900-session-triage-and-visit-tracking)
+
 ## Unreleased - 0.185.0
 
 - **Security / Changed:** `aiHarnesses`, `aiHarnessQuotas`, and
