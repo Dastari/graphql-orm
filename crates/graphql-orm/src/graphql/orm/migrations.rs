@@ -8005,6 +8005,8 @@ mod backend_risk_regressions {
 
     #[test]
     fn postgres_search_metadata_ddl_escapes_backslashes_and_json_strings() {
+        use crate::graphql::orm::{SearchFieldModel, SearchJsonPathModel, SearchWeight};
+
         let index = SearchIndexModel {
             name: "idx_notes".into(),
             table_name: "notes".into(),
