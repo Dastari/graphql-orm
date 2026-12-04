@@ -150,7 +150,10 @@ pub struct ObjectBackupEntry {
     pub content_key: String,
     /// SHA-256 checksum of the object bytes.
     pub sha256_hex: String,
-    /// Observed object size for new entries; historical values remain advisory.
+    /// Measured object size for library-written format-3 manifests; enforced as
+    /// a per-object read ceiling by default unless the sealing key opted out
+    /// through [`crate::ManifestAuthenticator::without_object_size_limits_for_key`].
+    /// Historical format-1/2 values remain advisory.
     pub size_bytes: u64,
     /// Optional MIME type.
     pub mime_type: Option<String>,
@@ -216,7 +219,10 @@ pub fn verify_manifest_checksum(manifest: &BackupSnapshotManifest) -> Result<(),
 /// Sets the checksum and host-keyed seal on a current-format manifest.
 ///
 /// The manifest's entries are validated first, so a manifest that restore
-/// would refuse is never sealed.
+/// would refuse is never sealed. Format-3 object `size_bytes` values bound
+/// verification, restore, and compaction reads by default; hosts sealing their
+/// own manifests with advisory sizes must opt the sealing key out with
+/// [`ManifestAuthenticator::without_object_size_limits_for_key`].
 ///
 /// # Errors
 ///

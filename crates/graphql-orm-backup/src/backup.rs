@@ -589,7 +589,8 @@ async fn compact_chain_inner(
             operation: "compacting a canonical PostgreSQL chain requires the canonical-journal-keys feature for exact float decoding".into(),
         });
     }
-    let legacy_pins = match required_authenticator(repository)?.legacy_manifest_policy() {
+    let authenticator = required_authenticator(repository)?;
+    let legacy_pins = match authenticator.legacy_manifest_policy() {
         crate::LegacyManifestPolicy::TrustPinned(pins) => Some(pins),
         _ => None,
     };
@@ -700,15 +701,24 @@ async fn compact_chain_inner(
         });
     }
 
-    let mut object_entries = compact_object_entries(&chain);
-    for object in &mut object_entries {
-        object.size_bytes = crate::verify::verify_blob_checksum(
-            repository,
-            object.content_key.clone(),
-            object.sha256_hex.clone(),
+    let compacted_objects = compact_object_entries(&chain, authenticator);
+    let mut object_entries = Vec::with_capacity(compacted_objects.len());
+    for mut compacted in compacted_objects {
+        options.cancellation.check()?;
+        let bounds = crate::verify::ObjectReadBounds::new(
             limits.object_bytes,
-        )
-        .await?;
+            compacted
+                .enforce_object_size
+                .then_some(compacted.entry.size_bytes),
+        )?;
+        compacted.entry.size_bytes = bounds
+            .verify_checksum(
+                repository,
+                compacted.entry.content_key.clone(),
+                compacted.entry.sha256_hex.clone(),
+            )
+            .await?;
+        object_entries.push(compacted.entry);
     }
     options.cancellation.check()?;
     let latest = chain
@@ -1271,7 +1281,7 @@ async fn write_object_entry(
             repository,
             content_key.clone(),
             object.sha256_hex.clone(),
-            limit,
+            BackupByteLimit::Bytes(source_size),
         )
         .await?;
         (object.sha256_hex.clone(), size)
@@ -1362,24 +1372,39 @@ fn changes_to_tombstones(changes: &[BackupChangeExport]) -> Vec<BackupTombstone>
         .collect()
 }
 
-fn compact_object_entries(chain: &[BackupSnapshotManifest]) -> Vec<ObjectBackupEntry> {
+struct CompactedObjectEntry {
+    entry: ObjectBackupEntry,
+    enforce_object_size: bool,
+}
+
+fn compact_object_entries(
+    chain: &[BackupSnapshotManifest],
+    authenticator: &crate::ManifestAuthenticator,
+) -> Vec<CompactedObjectEntry> {
     let tombstoned_objects = chain
         .iter()
         .flat_map(|manifest| &manifest.tombstones)
         .filter_map(|tombstone| tombstone.object_id)
         .collect::<std::collections::HashSet<_>>();
-    let mut objects_by_id = HashMap::<Uuid, ObjectBackupEntry>::new();
+    let mut objects_by_id = HashMap::<Uuid, CompactedObjectEntry>::new();
 
     for manifest in chain {
+        let enforce_object_size = authenticator.enforces_object_sizes(manifest);
         for object in &manifest.objects {
             if !tombstoned_objects.contains(&object.object_id) {
-                objects_by_id.insert(object.object_id, object.clone());
+                objects_by_id.insert(
+                    object.object_id,
+                    CompactedObjectEntry {
+                        entry: object.clone(),
+                        enforce_object_size,
+                    },
+                );
             }
         }
     }
 
     let mut objects = objects_by_id.into_values().collect::<Vec<_>>();
-    objects.sort_by_key(|object| object.object_id);
+    objects.sort_by_key(|item| item.entry.object_id);
     objects
 }
 

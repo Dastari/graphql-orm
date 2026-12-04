@@ -766,7 +766,10 @@ fn restore_stage_error(
 /// [`restore_objects_with_options`] for read-only repositories or cooperative
 /// cancellation. Objects larger than
 /// [`crate::BackupCapacityLimits::object_bytes`] are refused, on both reads,
-/// before the sink receives more than the limit.
+/// before the sink receives more than the limit. Authenticated format-3
+/// manifests also cap both reads at each entry's recorded `size_bytes` by
+/// default unless the sealing key opted out through
+/// [`crate::ManifestAuthenticator::without_object_size_limits_for_key`].
 ///
 /// # Errors
 ///
@@ -796,17 +799,21 @@ pub async fn restore_objects_with_options(
     sink: &dyn RestoreObjectSink,
     options: &RestoreOptions,
 ) -> Result<(), BackupError> {
-    verify_manifest_authenticity(required_authenticator(repository)?, manifest)?;
+    let authenticator = required_authenticator(repository)?;
+    verify_manifest_authenticity(authenticator, manifest)?;
     crate::manifest::verify_repository_binding(repository, manifest).await?;
+    let enforce_object_sizes = authenticator.enforces_object_sizes(manifest);
     for object in &manifest.objects {
         validate_storage_key(&object.storage_key)?;
         sink.check_restore_target(&object_ref_from_entry(object))?;
     }
     if options.lock_mode == crate::RepositoryLockMode::AssumeNoConcurrentWriters {
-        return restore_objects_locked(repository, manifest, sink, options).await;
+        return restore_objects_locked(repository, manifest, sink, options, enforce_object_sizes)
+            .await;
     }
     let lock = RepositoryLock::acquire_for(repository, &options.lock, "restore_objects").await?;
-    let result = restore_objects_locked(repository, manifest, sink, options).await;
+    let result =
+        restore_objects_locked(repository, manifest, sink, options, enforce_object_sizes).await;
     lock.finish(result, |()| None).await
 }
 
@@ -816,32 +823,41 @@ async fn restore_objects_locked(
     manifest: &BackupSnapshotManifest,
     sink: &dyn RestoreObjectSink,
     options: &RestoreOptions,
+    enforce_object_sizes: bool,
 ) -> Result<(), BackupError> {
     let object_limit = repository.capacity_limits().object_bytes;
     for object in &manifest.objects {
         options.cancellation.check()?;
-        // Historical size metadata was advisory. Verify/count without collection
-        // before calling the sink, then retain the streamed checksum guard below.
-        let observed_size = crate::verify::verify_blob_checksum(
-            repository,
-            object.content_key.clone(),
-            object.sha256_hex.clone(),
+        let bounds = crate::verify::ObjectReadBounds::new(
             object_limit,
-        )
-        .await?;
+            enforce_object_sizes.then_some(object.size_bytes),
+        )?;
+        // Verify and count without collection before calling the sink. Historical
+        // or opted-out size metadata can differ from the actual number of bytes.
+        let observed_size = bounds
+            .verify_checksum(
+                repository,
+                object.content_key.clone(),
+                object.sha256_hex.clone(),
+            )
+            .await?;
         let mut reference = object_ref_from_entry(object);
         reference.size_bytes = observed_size;
-        let source = repository.get_blob_stream(&object.content_key).await?;
+        let restore_limit = bounds.limit.min(BackupByteLimit::Bytes(observed_size));
+        let source = bounds.open(repository, &object.content_key).await?;
+        if let Some(hint) = source.size_hint() {
+            restore_limit.check(hint)?;
+        }
         // The repository may serve different bytes on this second read. The
         // stream fails at its end on a digest mismatch, so a conditional create
         // aborts before committing and no forged object reaches the sink's store.
-        // It is also capped at the object limit, so oversized bytes never
-        // reach the sink.
+        // It is also capped at the effective object ceiling, so oversized bytes
+        // never reach the sink.
         let (stream, outcome) = digest_checked_stream(
             source,
             object.content_key.clone(),
             object.sha256_hex.clone(),
-            object_limit,
+            restore_limit,
         );
         let restored = sink.restore_object_stream(reference, stream).await;
         let outcome = match outcome.lock() {

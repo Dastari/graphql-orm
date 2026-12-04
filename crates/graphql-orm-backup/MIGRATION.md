@@ -3,12 +3,63 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: graphql-orm-backup-maintainers
-last_reviewed: 2026-12-03
+last_reviewed: 2026-12-04
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.39.0 to 0.40.0: default-on manifest object-size bounds and compaction reads
+
+**Action needed** for hosts that seal format-3 manifests directly through
+`authenticate_manifest` with advisory or unmeasured `ObjectBackupEntry::size_bytes`
+values, or for hosts upgrading from `0.37.0`/`0.38.0` that called
+`ManifestAuthenticator::with_object_size_limits_for_key`:
+
+1. **Default-on format-3 object-size bounds.** Format-3 manifests written by
+   `graphql-orm-backup` 0.17.0 or later always record measured object sizes.
+   `verify_manifest_and_objects*`, `restore_objects*` (both preflight and
+   streaming reads), and `compact_chain*` (preflight and final compaction
+   object re-reads) now enforce each authenticated format-3 entry's `size_bytes`
+   as a read ceiling by default without opt-in. A smaller configured
+   `BackupCapacityLimits::object_bytes` still takes precedence. Oversized stream
+   size hints are rejected before polling, and chunks that cross the ceiling are
+   rejected with `BackupError::CapacityExceeded { limit_bytes }` before hashing
+   or forwarding to a sink. Unhinted streams stop at the authenticated boundary.
+2. **Per-key opt-out for host-sealed advisory sizes.** If your host seals
+   format-3 manifests directly with `authenticate_manifest` and stores advisory
+   or unmeasured `size_bytes`, opt that key out explicitly on the
+   `ManifestAuthenticator` (register retired keys with `with_previous_key`
+   first and retain the opt-out while those manifests remain readable):
+
+   ```rust
+   let authenticator = ManifestAuthenticator::new(current_key)
+       .with_repository_identity(repository_id)
+       .with_previous_key(host_sealed_key.clone())
+       .without_object_size_limits_for_key(&host_sealed_key)?;
+   ```
+
+   Opted-out keys fall back to `BackupCapacityLimits::object_bytes` (which can
+   be configured explicitly upward or left `BackupByteLimit::Unbounded`).
+   Callers upgrading from `0.37.0`/`0.38.0` can remove calls to
+   `with_object_size_limits_for_key`, which is superseded by the default-on
+   policy.
+3. **Historical format-1/2 and mixed-provenance compaction (No action).**
+   Format-1 and format-2 manifests continue to use
+   `BackupCapacityLimits::object_bytes` across verification, restore, and
+   compaction. Compaction retains per-entry manifest provenance, so legacy or
+   opted-out entries measure their real size into the compacted format-3
+   synthetic full while library-written format-3 entries in the same chain stay
+   bounded at their recorded sizes.
+4. **Deduplication comparison bound (No action).** Deduplicating an existing
+   repository object during `create_full_backup*` or
+   `create_incremental_backup*` bounds the repository comparison read by the
+   confirmed source size and fails with `BackupError::CapacityExceeded` if the
+   stored blob exceeds it.
+
+See the [usage guide](docs/usage.md#object-verification-restore-and-compaction-ceilings)
+for configuration details.
 
 ## 0.39.0: Storage 0.26 compatibility
 

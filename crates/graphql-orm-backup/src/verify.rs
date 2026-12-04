@@ -4,6 +4,7 @@ use crate::{
     manifest::required_authenticator, verify_manifest_authenticity,
 };
 use futures::{StreamExt, TryStreamExt, stream};
+use graphql_orm_storage::StorageByteStream;
 use sha2::{Digest, Sha256};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -44,6 +45,9 @@ impl Default for VerificationOptions {
 /// [`BackupError::RepositoryLocked`] while another operation holds the lock.
 /// Objects larger than [`crate::BackupCapacityLimits::object_bytes`] fail
 /// with [`BackupError::CapacityExceeded`], as object restore would.
+/// Authenticated format-3 manifests also cap each object read at its recorded
+/// `size_bytes` by default unless the sealing key opted out through
+/// [`crate::ManifestAuthenticator::without_object_size_limits_for_key`].
 ///
 /// # Errors
 ///
@@ -89,9 +93,16 @@ pub(crate) async fn verify_manifest_and_objects_unlocked(
     manifest: &BackupSnapshotManifest,
     options: &VerificationOptions,
 ) -> Result<(), BackupError> {
-    verify_manifest_authenticity(required_authenticator(repository)?, manifest)?;
+    let authenticator = required_authenticator(repository)?;
+    verify_manifest_authenticity(authenticator, manifest)?;
     crate::manifest::verify_repository_binding(repository, manifest).await?;
-    verify_object_checksums_unlocked(repository, manifest, options).await
+    verify_object_checksums_unlocked(
+        repository,
+        manifest,
+        options,
+        authenticator.enforces_object_sizes(manifest),
+    )
+    .await
 }
 
 /// Verifies object, table, and change payload checksums in a manifest.
@@ -124,10 +135,10 @@ pub async fn verify_object_checksums_with_options(
     options: &VerificationOptions,
 ) -> Result<(), BackupError> {
     if options.lock_mode == crate::RepositoryLockMode::AssumeNoConcurrentWriters {
-        return verify_object_checksums_unlocked(repository, manifest, options).await;
+        return verify_object_checksums_unlocked(repository, manifest, options, false).await;
     }
     let lock = RepositoryLock::acquire_for(repository, &options.lock, "verify").await?;
-    let result = verify_object_checksums_unlocked(repository, manifest, options).await;
+    let result = verify_object_checksums_unlocked(repository, manifest, options, false).await;
     lock.finish(result, |()| None).await
 }
 
@@ -135,6 +146,7 @@ async fn verify_object_checksums_unlocked(
     repository: &dyn BackupRepository,
     manifest: &BackupSnapshotManifest,
     options: &VerificationOptions,
+    enforce_object_sizes: bool,
 ) -> Result<(), BackupError> {
     crate::validate_manifest_entries(manifest)?;
     options.cancellation.check()?;
@@ -144,18 +156,25 @@ async fn verify_object_checksums_unlocked(
     let payload_limit = limits.buffered_bytes;
     let cancellation = &options.cancellation;
 
-    // Owned (key, checksum) pairs keep the streams free of higher-ranked
+    // Owned entries keep the streams free of higher-ranked
     // borrows, which otherwise break `Send` future inference in async
     // resolvers that await this function.
     let mut object_checks = Vec::with_capacity(manifest.objects.len());
     for object in &manifest.objects {
-        object_checks.push((object.content_key.clone(), object.sha256_hex.clone()));
+        object_checks.push((
+            object.content_key.clone(),
+            object.sha256_hex.clone(),
+            enforce_object_sizes.then_some(object.size_bytes),
+        ));
     }
     stream::iter(object_checks)
-        .map(|(content_key, sha256)| async move {
+        .map(|(content_key, sha256, authenticated_size)| async move {
             // Reads only: dropping an in-flight read on cancellation is harmless.
             cancellation.check()?;
-            verify_blob_checksum(repository, content_key, sha256, object_limit).await
+            let bounds = ObjectReadBounds::new(object_limit, authenticated_size)?;
+            bounds
+                .verify_checksum(repository, content_key, sha256)
+                .await
         })
         .buffer_unordered(concurrency)
         .try_collect::<Vec<_>>()
@@ -183,6 +202,69 @@ async fn verify_object_checksums_unlocked(
     Ok(())
 }
 
+/// The repository limit and the optional additional ceiling from a verified seal.
+#[derive(Clone, Copy)]
+pub(crate) struct ObjectReadBounds {
+    pub(crate) limit: BackupByteLimit,
+    authenticated_size: Option<u64>,
+}
+
+impl ObjectReadBounds {
+    pub(crate) fn new(
+        limit: BackupByteLimit,
+        authenticated_size: Option<u64>,
+    ) -> Result<Self, BackupError> {
+        let limit = if let Some(size) = authenticated_size {
+            limit.check(size)?;
+            BackupByteLimit::Bytes(size)
+        } else {
+            limit
+        };
+        Ok(Self {
+            limit,
+            authenticated_size,
+        })
+    }
+
+    pub(crate) async fn open(
+        self,
+        repository: &dyn BackupRepository,
+        key: &str,
+    ) -> Result<StorageByteStream, BackupError> {
+        let source = repository.get_blob_stream(key).await?;
+        if let Some(hint) = source.size_hint() {
+            self.limit.check(hint)?;
+        }
+        let Some(size) = self.authenticated_size else {
+            return Ok(source);
+        };
+        // Consumers reject any chunk that crosses the ceiling before hashing
+        // or forwarding it. An exact boundary never needs another source poll.
+        let bounded = stream::unfold(
+            (source.into_inner(), 0_u64),
+            move |(mut inner, seen)| async move {
+                if seen >= size {
+                    return None;
+                }
+                let chunk = inner.next().await?;
+                let len = chunk.as_ref().map_or(0, |bytes| bytes.len() as u64);
+                Some((chunk, (inner, seen.saturating_add(len))))
+            },
+        );
+        Ok(StorageByteStream::new(Box::pin(bounded)))
+    }
+
+    pub(crate) async fn verify_checksum(
+        self,
+        repository: &dyn BackupRepository,
+        key: String,
+        sha256: String,
+    ) -> Result<u64, BackupError> {
+        let body = self.open(repository, &key).await?;
+        verify_stream_checksum(body, key, sha256, self.limit).await
+    }
+}
+
 pub(crate) async fn verify_blob_checksum(
     repository: &dyn BackupRepository,
     content_key: String,
@@ -190,6 +272,15 @@ pub(crate) async fn verify_blob_checksum(
     limit: BackupByteLimit,
 ) -> Result<u64, BackupError> {
     let body = repository.get_blob_stream(&content_key).await?;
+    verify_stream_checksum(body, content_key, expected_sha256_hex, limit).await
+}
+
+async fn verify_stream_checksum(
+    body: StorageByteStream,
+    content_key: String,
+    expected_sha256_hex: String,
+    limit: BackupByteLimit,
+) -> Result<u64, BackupError> {
     if let Some(hint) = body.size_hint() {
         limit.check(hint)?;
     }

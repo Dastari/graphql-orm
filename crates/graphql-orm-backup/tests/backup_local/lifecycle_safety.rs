@@ -36,6 +36,162 @@ use uuid::Uuid;
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
+async fn dedupe_comparison_reads_are_bounded_by_the_confirmed_source_size() {
+    let temp = TempDir::new().expect("temp dir");
+    let source = b"payload";
+    let key = object_content_key(&bytes_sha256_hex(source));
+    let mut repository = Hooked::new(repository(&temp));
+    let longer = Bytes::from_static(b"payload++++");
+    repository
+        .put_blob(&key, longer.clone())
+        .await
+        .expect("existing longer blob");
+    let chunks_read = Arc::new(AtomicUsize::new(0));
+    repository.counted_object_read = Some((key, longer, Arc::clone(&chunks_read)));
+
+    let result = create_full_backup(
+        &repository,
+        &Database::with_rows("users", 1),
+        &Objects::with_object(source),
+        full_request(id(1), 1),
+    )
+    .await;
+
+    assert_eq!(chunks_read.load(Ordering::SeqCst), source.len() + 1);
+    assert!(matches!(
+        result,
+        Err(BackupError::CapacityExceeded { limit_bytes: 7 })
+    ));
+}
+
+#[tokio::test]
+async fn compaction_enforces_manifest_object_size_bound_by_default() {
+    let temp = TempDir::new().expect("temp dir");
+    let original = Bytes::from_static(b"original");
+    let base_repo = repository(&temp);
+    let source = create_full_backup(
+        &base_repo,
+        &Database::with_rows("users", 1),
+        &Objects::with_object(b"original"),
+        full_request(id(1), 1),
+    )
+    .await
+    .expect("create format-3 backup");
+    let object_key = source.manifest.objects[0].content_key.clone();
+
+    // 1. Both preflight verify and compaction re-read stop at the recorded size (8 bytes)
+    //    without polling trailing chunks.
+    let hooked = Hooked::new(repository(&temp));
+    let chunks_read = Arc::new(AtomicUsize::new(0));
+    *hooked.scripted_object_reads.lock().expect("hook") = Some(ScriptedObjectReads {
+        key: object_key.clone(),
+        reads: vec![
+            (
+                vec![
+                    original.slice(..4),
+                    original.slice(4..),
+                    Bytes::from_static(b"tail"),
+                ],
+                None,
+            ),
+            (
+                vec![
+                    original.slice(..4),
+                    original.slice(4..),
+                    Bytes::from_static(b"tail"),
+                ],
+                None,
+            ),
+        ],
+        chunks_read: Arc::clone(&chunks_read),
+    });
+    let compacted = compact_chain(
+        &hooked,
+        CompactChainRequest {
+            snapshot_id: id(2),
+            source_snapshot_id: id(1),
+            created_at: 2,
+            app_id: "example-app".to_string(),
+            app_version: "0.1.0".to_string(),
+        },
+    )
+    .await
+    .expect("compaction succeeds and stops at recorded size");
+    assert_eq!(compacted.manifest.objects[0].size_bytes, 8);
+    assert_eq!(
+        chunks_read.load(Ordering::SeqCst),
+        4,
+        "2 chunks for preflight + 2 chunks for compaction re-read; never polls trailing chunk"
+    );
+
+    // 2. When preflight succeeds cleanly, a straddling chunk on the compaction re-read
+    //    is rejected before hashing or polling further chunks.
+    let hooked = Hooked::new(repository(&temp));
+    let chunks_read = Arc::new(AtomicUsize::new(0));
+    *hooked.scripted_object_reads.lock().expect("hook") = Some(ScriptedObjectReads {
+        key: object_key.clone(),
+        reads: vec![
+            (vec![original.clone()], None),
+            (
+                vec![
+                    Bytes::from_static(b"original-tail"),
+                    Bytes::from_static(b"unread"),
+                ],
+                None,
+            ),
+        ],
+        chunks_read: Arc::clone(&chunks_read),
+    });
+    let error = compact_chain(
+        &hooked,
+        CompactChainRequest {
+            snapshot_id: id(3),
+            source_snapshot_id: id(1),
+            created_at: 3,
+            app_id: "example-app".to_string(),
+            app_version: "0.1.0".to_string(),
+        },
+    )
+    .await
+    .expect_err("compaction re-read must enforce manifest size bound");
+    assert!(
+        matches!(error, BackupError::CapacityExceeded { limit_bytes: 8 }),
+        "expected CapacityExceeded(8), got {error:?}"
+    );
+    assert_eq!(chunks_read.load(Ordering::SeqCst), 2);
+
+    // 3. When preflight succeeds cleanly, an oversized size hint on the compaction re-read
+    //    is rejected before polling any chunk of the second read.
+    let hooked = Hooked::new(repository(&temp));
+    let chunks_read = Arc::new(AtomicUsize::new(0));
+    *hooked.scripted_object_reads.lock().expect("hook") = Some(ScriptedObjectReads {
+        key: object_key,
+        reads: vec![
+            (vec![original.clone()], None),
+            (vec![original.clone(), Bytes::from_static(b"x")], Some(9)),
+        ],
+        chunks_read: Arc::clone(&chunks_read),
+    });
+    let error = compact_chain(
+        &hooked,
+        CompactChainRequest {
+            snapshot_id: id(4),
+            source_snapshot_id: id(1),
+            created_at: 4,
+            app_id: "example-app".to_string(),
+            app_version: "0.1.0".to_string(),
+        },
+    )
+    .await
+    .expect_err("compaction re-read must reject oversized hint");
+    assert!(
+        matches!(error, BackupError::CapacityExceeded { limit_bytes: 8 }),
+        "expected CapacityExceeded(8), got {error:?}"
+    );
+    assert_eq!(chunks_read.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
 async fn prune_refuses_keep_last_zero_without_touching_the_repository() {
     let temp = TempDir::new().expect("temp dir");
     let repository = repository(&temp);
@@ -1219,8 +1375,9 @@ async fn object_restore_caps_the_streamed_read_at_the_object_limit() {
         .await
         .expect_err("the second read grew past the limit");
 
+    // Authenticated format-3 manifests enforce min(object_bytes=8, size_bytes=5) = 5 by default.
     assert!(
-        matches!(error, BackupError::CapacityExceeded { limit_bytes: 8 }),
+        matches!(error, BackupError::CapacityExceeded { limit_bytes: 5 }),
         "{error:?}"
     );
     assert!(sink.restored.lock().expect("sink").is_empty());
@@ -2077,6 +2234,12 @@ impl RestoreObjectSink for CollectingSink {
 
 /// Forwards to a local repository, with hooks for concurrent prune, hidden
 /// listings and failed lock release.
+struct ScriptedObjectReads {
+    key: String,
+    reads: Vec<(Vec<Bytes>, Option<u64>)>,
+    chunks_read: Arc<AtomicUsize>,
+}
+
 struct Hooked {
     inner: LocalBackupRepository,
     prune_on_read: Mutex<Option<String>>,
@@ -2087,6 +2250,9 @@ struct Hooked {
     fail_delete_under: Mutex<Option<String>>,
     /// Serves these bytes for a key from its second read on.
     grown: Mutex<Option<(String, Bytes, usize)>>,
+    counted_object_read: Option<(String, Bytes, Arc<AtomicUsize>)>,
+    /// Scripted per-read chunk sequences (and optional size hint) for one object key.
+    scripted_object_reads: Mutex<Option<ScriptedObjectReads>>,
     /// Holds this many conditional object-content creates until all of them
     /// have started, so they race on the same key.
     content_race: AtomicUsize,
@@ -2108,6 +2274,8 @@ impl Hooked {
             fail_lock_release: AtomicBool::new(false),
             fail_delete_under: Mutex::new(None),
             grown: Mutex::new(None),
+            counted_object_read: None,
+            scripted_object_reads: Mutex::new(None),
             content_race: AtomicUsize::new(0),
             content_creates_started: AtomicUsize::new(0),
             content_creates_won: AtomicUsize::new(0),
@@ -2219,6 +2387,39 @@ impl BackupRepository for Hooked {
             if *reads > 1 {
                 return Ok(StorageByteStream::from_bytes(bytes.clone()));
             }
+        }
+        if let Some((counted_key, bytes, chunks_read)) = &self.counted_object_read
+            && counted_key == key
+        {
+            let bytes = bytes.clone();
+            let chunks_read = Arc::clone(chunks_read);
+            let stream = futures::stream::iter(0..bytes.len()).map(move |offset| {
+                chunks_read.fetch_add(1, Ordering::SeqCst);
+                Ok(bytes.slice(offset..offset + 1))
+            });
+            return Ok(StorageByteStream::new(Box::pin(stream)));
+        }
+        let scripted = {
+            let mut guard = self.scripted_object_reads.lock().expect("hook");
+            if let Some(scripted) = guard.as_mut()
+                && scripted.key == key
+                && !scripted.reads.is_empty()
+            {
+                let (chunks, hint) = scripted.reads.remove(0);
+                Some((chunks, hint, Arc::clone(&scripted.chunks_read)))
+            } else {
+                None
+            }
+        };
+        if let Some((chunks, hint, chunks_read)) = scripted {
+            let stream = futures::stream::iter(chunks.into_iter().map(move |chunk| {
+                chunks_read.fetch_add(1, Ordering::SeqCst);
+                Ok(chunk)
+            }));
+            return Ok(match hint {
+                Some(hint) => StorageByteStream::with_size_hint(Box::pin(stream), hint),
+                None => StorageByteStream::new(Box::pin(stream)),
+            });
         }
         self.inner.get_blob_stream(key).await
     }

@@ -156,6 +156,7 @@ pub struct ManifestAuthenticator {
     repository_identity: Option<Uuid>,
     known_snapshots: Option<BTreeSet<Uuid>>,
     revoked_snapshots: BTreeSet<Uuid>,
+    advisory_object_size_keys: BTreeSet<String>,
 }
 
 impl ManifestAuthenticator {
@@ -170,6 +171,7 @@ impl ManifestAuthenticator {
             repository_identity: None,
             known_snapshots: None,
             revoked_snapshots: BTreeSet::new(),
+            advisory_object_size_keys: BTreeSet::new(),
         }
     }
 
@@ -282,6 +284,55 @@ impl ManifestAuthenticator {
         self
     }
 
+    /// Opts a registered key out of default-on manifest object-size ceilings,
+    /// falling back to [`crate::BackupCapacityLimits::object_bytes`] for
+    /// format-3 manifests sealed with `key`.
+    ///
+    /// Format-3 manifests written by `graphql-orm-backup` record measured
+    /// object sizes, so authenticated verification, object restore, and
+    /// compaction reads are capped at each entry's authenticated `size_bytes`
+    /// by default (or `object_bytes` if smaller). Call this only for a key
+    /// used to seal format-3 manifests directly through
+    /// [`crate::authenticate_manifest`] with advisory or unmeasured object
+    /// sizes. Register a retired key with [`Self::with_previous_key`] before
+    /// opting it out, and retain the opt-out while historical manifests sealed
+    /// under that key remain readable.
+    ///
+    /// Format-1 and format-2 manifests always use
+    /// [`crate::BackupCapacityLimits::object_bytes`] and do not need this
+    /// opt-out.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackupError::InvalidManifestKey`] if `key` is neither the
+    /// signing key nor a registered previous key.
+    pub fn without_object_size_limits_for_key(
+        mut self,
+        key: &ManifestKey,
+    ) -> Result<Self, BackupError> {
+        let key_id = key.key_id();
+        if !std::iter::once(&self.signing_key)
+            .chain(&self.previous_keys)
+            .any(|accepted| accepted.key_id() == key_id)
+        {
+            return Err(BackupError::InvalidManifestKey {
+                reason: "object size limit opt-out requires a signing or previous manifest key"
+                    .into(),
+            });
+        }
+        self.advisory_object_size_keys.insert(key_id.to_owned());
+        Ok(self)
+    }
+
+    // Call only after authenticating the manifest and checking its repository binding.
+    pub(crate) fn enforces_object_sizes(&self, manifest: &crate::BackupSnapshotManifest) -> bool {
+        manifest.format_version == crate::BACKUP_FORMAT_VERSION
+            && manifest
+                .authentication
+                .as_ref()
+                .is_some_and(|seal| !self.advisory_object_size_keys.contains(&seal.key_id))
+    }
+
     /// Selects how older unbound manifests are treated.
     #[must_use]
     pub fn with_legacy_manifest_policy(mut self, policy: LegacyManifestPolicy) -> Self {
@@ -387,6 +438,41 @@ mod tests {
         let debug = format!("{key:?}");
         assert!(debug.contains(key.key_id()));
         assert!(!debug.contains("mac_key"));
+    }
+
+    #[test]
+    fn object_size_limit_opt_out_requires_a_registered_key() {
+        let current = ManifestKey::from_bytes(&[1; 32]).expect("key");
+        let previous = ManifestKey::from_bytes(&[2; 32]).expect("key");
+        let authenticator = ManifestAuthenticator::new(current.clone());
+        assert!(matches!(
+            authenticator
+                .clone()
+                .without_object_size_limits_for_key(&previous),
+            Err(BackupError::InvalidManifestKey { .. })
+        ));
+        let authenticator = authenticator
+            .with_previous_key(previous.clone())
+            .without_object_size_limits_for_key(&previous)
+            .expect("registered previous key can opt out");
+        assert!(
+            !authenticator
+                .advisory_object_size_keys
+                .contains(current.key_id())
+        );
+        assert!(
+            authenticator
+                .advisory_object_size_keys
+                .contains(previous.key_id())
+        );
+        let authenticator = authenticator
+            .without_object_size_limits_for_key(&current)
+            .expect("current signing key can opt out");
+        assert!(
+            authenticator
+                .advisory_object_size_keys
+                .contains(current.key_id())
+        );
     }
 
     #[test]

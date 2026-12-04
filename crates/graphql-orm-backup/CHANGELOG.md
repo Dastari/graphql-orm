@@ -3,12 +3,28 @@ title: "Changelog"
 kind: reference
 status: active
 owner: graphql-orm-backup-maintainers
-last_reviewed: 2026-12-03
+last_reviewed: 2026-12-04
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.40.0
+
+- **Breaking (Action needed):** Enforce authenticated format-3 manifest
+  `ObjectBackupEntry::size_bytes` read ceilings by default without opt-in across
+  `verify_manifest_and_objects*`, `restore_objects*` (both reads), and
+  `compact_chain*` (preflight and final compaction re-reads with per-entry
+  manifest provenance), failing with `BackupError::CapacityExceeded` on exceed
+  (#1074).
+  - Add `ManifestAuthenticator::without_object_size_limits_for_key(&key)` as an
+    explicit per-key opt-out for host-sealed format-3 manifests with advisory
+    sizes; historical format-1 and format-2 manifests keep using
+    `BackupCapacityLimits::object_bytes`.
+  - Bound deduplication comparison reads during backup creation by the confirmed
+    source size.
+  - [Migration](MIGRATION.md#0390-to-0400-default-on-manifest-object-size-bounds-and-compaction-reads)
 
 ## Unreleased - 0.39.0
 

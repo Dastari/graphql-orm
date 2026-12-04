@@ -3,7 +3,7 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-04
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -11,6 +11,31 @@ supersedes: []
 # Migration Guide
 
 ## Breaking release (unreleased)
+
+### Enforce format-3 manifest object-size bounds by default (#1074)
+
+**Action needed** in Backup 0.40.0 for hosts that seal format-3 manifests
+directly through `authenticate_manifest` with advisory or unmeasured
+`ObjectBackupEntry::size_bytes` values, or that previously called the opt-in
+`ManifestAuthenticator::with_object_size_limits_for_key`.
+
+- Library-written format-3 manifests (`graphql-orm-backup` 0.17.0 and later)
+  always record measured object sizes. Authenticated verification
+  (`verify_manifest_and_objects*`), object restore (`restore_objects*`), and
+  compaction (`compact_chain*`, including per-entry provenance on compaction
+  re-reads) now cap object reads at each entry's authenticated `size_bytes` by
+  default (or `BackupCapacityLimits::object_bytes` if smaller), failing with
+  `BackupError::CapacityExceeded { limit_bytes }` on oversized hints or chunks.
+- Deduplication comparison reads during backup creation (`create_full_backup*`,
+  `create_incremental_backup*`) are bounded by the confirmed source size.
+- Historical format-1 and format-2 manifests continue to use
+  `BackupCapacityLimits::object_bytes` without changes.
+- Hosts that seal format-3 manifests themselves with advisory sizes must opt
+  each affected registered key out explicitly with
+  `ManifestAuthenticator::without_object_size_limits_for_key(&key)?` (and keep
+  that opt-out while historical manifests sealed under that key remain
+  readable). See the
+  [backup migration](crates/graphql-orm-backup/MIGRATION.md#0390-to-0400-default-on-manifest-object-size-bounds-and-compaction-reads).
 
 ### Wrap S3 secret access keys (#1045)
 

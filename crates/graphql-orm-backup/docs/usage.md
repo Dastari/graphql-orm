@@ -3,7 +3,7 @@ title: "Usage Guide"
 kind: reference
 status: active
 owner: graphql-orm-backup-maintainers
-last_reviewed: 2026-11-15
+last_reviewed: 2026-12-04
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -309,6 +309,50 @@ Native streams avoid compatibility collection. These byte limits do not bound
 RSS or total snapshot size: provider-owned buffers/current chunks, parsed JSON,
 accumulated rows and adapter/application allocations still require a separate
 resource budget. See the migration guide before restoring large existing data.
+
+### Object verification, restore, and compaction ceilings
+
+Format-3 manifests written by `graphql-orm-backup` 0.17.0 or later always
+record measured object sizes. Authenticated verification
+(`verify_manifest_and_objects*`), both reads of object restore
+(`restore_objects*`), and compaction (`compact_chain*`, including compaction
+object re-reads) enforce each entry's authenticated `size_bytes` as a read
+ceiling by default without opt-in. A smaller configured
+`BackupCapacityLimits::object_bytes` takes precedence.
+
+An oversized stream size hint fails with `BackupError::CapacityExceeded` before
+polling the body. A chunk that crosses the ceiling fails with
+`BackupError::CapacityExceeded` before hashing or forwarding to a sink.
+Unhinted streams whose chunks reach the authenticated boundary exactly are
+verified up to that byte count and are left unpolled after it. Provider
+prefetch and buffering can still happen before a chunk reaches the backup
+reader. Deduplication comparison reads during backup creation are bounded by
+the confirmed source size.
+
+Historical format-1 and format-2 manifests continue to use
+`BackupCapacityLimits::object_bytes`, and compaction retains per-entry manifest
+provenance across mixed chains. Unauthenticated `verify_object_checksums*`
+does not trust unverified manifest sizes and uses `object_bytes`.
+
+If a host seals format-3 manifests directly with `authenticate_manifest` using
+advisory or unmeasured `size_bytes`, opt that registered key out explicitly so
+reads for manifests sealed with it fall back to `BackupCapacityLimits::object_bytes`:
+
+```rust
+use graphql_orm_backup::{BackupError, ManifestAuthenticator, ManifestKey};
+use uuid::Uuid;
+
+fn authenticator_with_host_sealed_key(
+    repository_id: Uuid,
+    current_key: ManifestKey,
+    host_sealed_key: ManifestKey,
+) -> Result<ManifestAuthenticator, BackupError> {
+    ManifestAuthenticator::new(current_key)
+        .with_repository_identity(repository_id)
+        .with_previous_key(host_sealed_key.clone())
+        .without_object_size_limits_for_key(&host_sealed_key)
+}
+```
 
 ## Restore failures and recovery
 

@@ -1229,7 +1229,7 @@ async fn object_swapped_after_verification_never_reaches_the_live_store() {
     let swapping = SwappingRepository::new(
         inner.clone(),
         &object_key,
-        Bytes::from_static(b"forged object"),
+        Bytes::from_static(b"forged bytes"),
     );
 
     let live: Arc<dyn BlobStore> = Arc::new(LocalStorageBackend::new(live_root.path()));
@@ -1251,6 +1251,25 @@ async fn object_swapped_after_verification_never_reaches_the_live_store() {
     assert!(
         walk(live_root.path()).is_empty(),
         "no temporary or partial file remains"
+    );
+
+    // A longer swap on read 2 is refused even earlier by the default format-3
+    // manifest object-size bound before the sink sees any bytes.
+    let longer_swapping = SwappingRepository::new(
+        inner.clone(),
+        &object_key,
+        Bytes::from_static(b"forged object"),
+    );
+    let error = restore_objects(&longer_swapping, &manifest, &sink)
+        .await
+        .expect_err("longer swapped object refused by manifest size bound");
+    assert!(matches!(
+        error,
+        BackupError::CapacityExceeded { limit_bytes: 12 }
+    ));
+    assert!(
+        walk(live_root.path()).is_empty(),
+        "no temporary or partial file remains after size refusal"
     );
 
     // A buffering sink never receives the forged bytes either.
@@ -2336,4 +2355,270 @@ async fn a_truncated_payload_fails_verification_and_is_never_restored() {
         "the payload's checksum refuses it"
     );
     assert!(target.restored().is_empty());
+}
+
+/// Historical format-1 and format-2 snapshots keep advisory object sizes across
+/// verification, restore, and compaction, while mixed-provenance compaction
+/// chains enforce manifest object-size bounds on format-3 entries without
+/// breaking legacy or opted-out base entries (#1074).
+#[tokio::test]
+async fn historical_formats_and_mixed_provenance_compaction_honor_object_size_bounds() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    // 1. Format-1 (pinned) and Format-2 (pinned) with understated advisory size_bytes=1
+    //    both verify, restore, and compact with measured output sizes.
+    for is_format_two in [false, true] {
+        let dir = TempDir::new().unwrap();
+        let repo = repository(&dir);
+        let original = backup_with_object(&repo, "media/legacy.txt").await;
+        let actual_size = b"object bytes".len() as u64;
+        let mut historical = if is_format_two {
+            let mut m = original.clone();
+            m.objects[0].size_bytes = 1;
+            seal_format_two(&mut m);
+            m
+        } else {
+            let mut m = legacy(&original);
+            m.objects[0].size_bytes = 1;
+            set_manifest_checksum(&mut m).unwrap();
+            m
+        };
+        write_raw_manifest(&repo, &mut historical).await;
+
+        let pinned = legacy_repository(
+            &dir,
+            LegacyManifestPolicy::TrustPinned(BTreeMap::from([(
+                historical.snapshot_id,
+                historical.checksum.clone(),
+            )])),
+        );
+        verify_manifest_and_objects(&pinned, &historical)
+            .await
+            .expect("historical format-1/2 verifies with advisory size");
+        let restore_dir = TempDir::new().unwrap();
+        let live_store: Arc<dyn BlobStore> = Arc::new(LocalStorageBackend::new(restore_dir.path()));
+        let sink = BlobStoreRestoreObjectSink::new(
+            Arc::clone(&live_store),
+            RestoreKeyScope::prefixes(["media"]).unwrap(),
+        );
+        restore_objects(&pinned, &historical, &sink)
+            .await
+            .expect("historical format-1/2 restores with advisory size");
+        assert_eq!(read(&live_store, "media/legacy.txt").await, "object bytes");
+
+        let compacted = compact_chain(&pinned, compact_request(historical.snapshot_id))
+            .await
+            .expect("historical format-1/2 compacts with advisory size");
+        assert_eq!(compacted.manifest.objects[0].size_bytes, actual_size);
+    }
+
+    // 2. Mixed-provenance compaction: format-2 pinned base (understated size_bytes=1)
+    //    plus format-3 incremental (measured size_bytes=8). Compaction allows the
+    //    format-2 base entry to measure its real size while enforcing the recorded
+    //    8-byte bound on the format-3 incremental entry during both preflight and
+    //    compaction re-read.
+    let dir = TempDir::new().unwrap();
+    let repo = repository(&dir);
+    let base_original = backup_with_object(&repo, "media/base.txt").await;
+    let base_actual_size = b"object bytes".len() as u64;
+    let mut base_v2 = base_original.clone();
+    base_v2.objects[0].size_bytes = 1;
+    seal_format_two(&mut base_v2);
+    write_raw_manifest(&repo, &mut base_v2).await;
+
+    let pinned_base_repo = legacy_repository(
+        &dir,
+        LegacyManifestPolicy::TrustPinned(BTreeMap::from([(
+            base_v2.snapshot_id,
+            base_v2.checksum.clone(),
+        )])),
+    );
+    let inc_bytes = Bytes::from_static(b"original");
+    let inc_object = BackupObjectRef {
+        object_id: Uuid::new_v4(),
+        storage_key: "media/inc.txt".to_string(),
+        sha256_hex: bytes_sha256_hex(&inc_bytes),
+        size_bytes: inc_bytes.len() as u64,
+        mime_type: None,
+    };
+    struct IncrementalObjectIndex {
+        object: BackupObjectRef,
+        bytes: Bytes,
+    }
+    #[async_trait]
+    impl BackupObjectIndex for IncrementalObjectIndex {
+        async fn objects_from_incremental_export(
+            &self,
+            _parent_snapshot_id: Uuid,
+            _changes: &[BackupChangeExport],
+        ) -> Result<Vec<BackupObjectRef>, BackupError> {
+            Ok(vec![self.object.clone()])
+        }
+        async fn list_objects_for_full_backup(&self) -> Result<Vec<BackupObjectRef>, BackupError> {
+            Ok(vec![self.object.clone()])
+        }
+        async fn list_objects_for_incremental_backup(
+            &self,
+            _since_snapshot_id: Uuid,
+        ) -> Result<Vec<BackupObjectRef>, BackupError> {
+            Ok(vec![self.object.clone()])
+        }
+        async fn load_object(&self, _object: &BackupObjectRef) -> Result<Bytes, BackupError> {
+            Ok(self.bytes.clone())
+        }
+    }
+
+    let inc = create_incremental_backup(
+        &pinned_base_repo,
+        &MockDatabase::default(),
+        &IncrementalObjectIndex {
+            object: inc_object,
+            bytes: inc_bytes.clone(),
+        },
+        IncrementalBackupRequest {
+            snapshot_id: Uuid::new_v4(),
+            parent_snapshot_id: base_v2.snapshot_id,
+            created_at: base_v2.created_at + 1,
+            app_id: base_v2.app_id.clone(),
+            app_version: base_v2.app_version.clone(),
+        },
+    )
+    .await
+    .expect("create format-3 incremental over pinned format-2 base")
+    .manifest;
+    let inc_content_key = inc.objects[0].content_key.clone();
+
+    struct MixedCompactionRepo {
+        inner: LocalBackupRepository,
+        target_key: String,
+        reads: Mutex<Vec<Vec<Bytes>>>,
+        chunks_read: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl BackupRepository for MixedCompactionRepo {
+        fn manifest_authenticator(&self) -> Option<&ManifestAuthenticator> {
+            self.inner.manifest_authenticator()
+        }
+        async fn put_blob(&self, key: &str, body: Bytes) -> Result<(), BackupError> {
+            self.inner.put_blob(key, body).await
+        }
+        async fn put_blob_stream(
+            &self,
+            key: &str,
+            body: StorageByteStream,
+        ) -> Result<(), BackupError> {
+            self.inner.put_blob_stream(key, body).await
+        }
+        async fn put_blob_if_absent(&self, key: &str, body: Bytes) -> Result<bool, BackupError> {
+            self.inner.put_blob_if_absent(key, body).await
+        }
+        async fn put_blob_stream_if_absent(
+            &self,
+            key: &str,
+            body: StorageByteStream,
+        ) -> Result<bool, BackupError> {
+            self.inner.put_blob_stream_if_absent(key, body).await
+        }
+        async fn get_blob(&self, key: &str) -> Result<Bytes, BackupError> {
+            self.inner.get_blob(key).await
+        }
+        async fn get_blob_stream(&self, key: &str) -> Result<StorageByteStream, BackupError> {
+            if key == self.target_key {
+                let mut reads = self.reads.lock().unwrap();
+                if !reads.is_empty() {
+                    let chunks = reads.remove(0);
+                    let chunks_read = Arc::clone(&self.chunks_read);
+                    let stream = futures::stream::iter(chunks.into_iter().map(move |chunk| {
+                        chunks_read.fetch_add(1, Ordering::SeqCst);
+                        Ok(chunk)
+                    }));
+                    return Ok(StorageByteStream::new(Box::pin(stream)));
+                }
+            }
+            self.inner.get_blob_stream(key).await
+        }
+        async fn blob_exists(&self, key: &str) -> Result<bool, BackupError> {
+            self.inner.blob_exists(key).await
+        }
+        async fn list_blobs(&self, prefix: &str) -> Result<Vec<String>, BackupError> {
+            self.inner.list_blobs(prefix).await
+        }
+        async fn delete_blob(&self, key: &str) -> Result<(), BackupError> {
+            self.inner.delete_blob(key).await
+        }
+        async fn delete_blob_once(&self, key: &str) -> Result<(), BackupError> {
+            self.inner.delete_blob_once(key).await
+        }
+    }
+
+    let chunks_read = Arc::new(AtomicUsize::new(0));
+    let mixed_repo = MixedCompactionRepo {
+        inner: pinned_base_repo,
+        target_key: inc_content_key.clone(),
+        reads: Mutex::new(vec![
+            // Preflight of format-3 incremental: stops at 8 bytes (2 chunks).
+            vec![
+                inc_bytes.slice(..4),
+                inc_bytes.slice(4..),
+                Bytes::from_static(b"tail"),
+            ],
+            // Compaction re-read of format-3 incremental: stops at 8 bytes (2 chunks).
+            vec![
+                inc_bytes.slice(..4),
+                inc_bytes.slice(4..),
+                Bytes::from_static(b"tail"),
+            ],
+        ]),
+        chunks_read: Arc::clone(&chunks_read),
+    };
+    let compacted = compact_chain(&mixed_repo, compact_request(inc.snapshot_id))
+        .await
+        .expect("mixed-provenance compaction succeeds");
+    assert_eq!(chunks_read.load(Ordering::SeqCst), 4);
+    assert_eq!(compacted.manifest.objects.len(), 2);
+    let base_entry = compacted
+        .manifest
+        .objects
+        .iter()
+        .find(|entry| entry.storage_key == "media/base.txt")
+        .expect("base object preserved");
+    let inc_entry = compacted
+        .manifest
+        .objects
+        .iter()
+        .find(|entry| entry.storage_key == "media/inc.txt")
+        .expect("incremental object preserved");
+    assert_eq!(base_entry.size_bytes, base_actual_size);
+    assert_eq!(inc_entry.size_bytes, 8);
+
+    // And if the format-3 incremental object exceeds its recorded size on compaction
+    // re-read after passing preflight, compaction fails closed with CapacityExceeded.
+    let chunks_read = Arc::new(AtomicUsize::new(0));
+    let failing_mixed_repo = MixedCompactionRepo {
+        inner: legacy_repository(
+            &dir,
+            LegacyManifestPolicy::TrustPinned(BTreeMap::from([(
+                base_v2.snapshot_id,
+                base_v2.checksum.clone(),
+            )])),
+        ),
+        target_key: inc_content_key,
+        reads: Mutex::new(vec![
+            vec![inc_bytes.clone()],
+            vec![
+                Bytes::from_static(b"original-tail"),
+                Bytes::from_static(b"unread"),
+            ],
+        ]),
+        chunks_read: Arc::clone(&chunks_read),
+    };
+    let error = compact_chain(&failing_mixed_repo, compact_request(inc.snapshot_id))
+        .await
+        .expect_err("format-3 entry must enforce bound during mixed compaction re-read");
+    assert!(matches!(
+        error,
+        BackupError::CapacityExceeded { limit_bytes: 8 }
+    ));
+    assert_eq!(chunks_read.load(Ordering::SeqCst), 2);
 }

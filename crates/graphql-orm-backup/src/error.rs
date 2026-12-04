@@ -4,7 +4,7 @@ use std::path::PathBuf;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum BackupError {
-    /// A configured buffering or decoding byte limit was exceeded.
+    /// A configured buffering, decoding, or authenticated object-size byte limit was exceeded.
     #[error("backup payload exceeds configured byte limit {limit_bytes}")]
     CapacityExceeded {
         /// Maximum accepted bytes.

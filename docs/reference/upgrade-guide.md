@@ -3,7 +3,7 @@ title: Cumulative upgrade guide
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-03
+last_reviewed: 2026-12-04
 review_by: 2027-02-15
 supersedes: []
 ---
@@ -67,6 +67,15 @@ changelog to decide.
 ## Releases
 
 ### Unreleased
+
+- **Action needed** (Backup 0.40.0, #1074). Authenticated format-3 manifests now
+  enforce recorded `ObjectBackupEntry::size_bytes` read ceilings by default
+  across verification, restore, and compaction reads (retaining per-entry
+  manifest provenance), and deduplication comparison reads are bounded by the
+  confirmed source size. Opt out keys used to seal format-3 manifests with
+  advisory sizes via
+  `ManifestAuthenticator::without_object_size_limits_for_key`.
+  [Migration](../../MIGRATION.md#enforce-format-3-manifest-object-size-bounds-by-default-1074) · [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0390-to-0400-default-on-manifest-object-size-bounds-and-compaction-reads)
 
 - **Action needed** (Storage 0.26.0, #1045). Convert
   `S3StorageConfig::secret_access_key` to `secrecy::SecretString` in Rust

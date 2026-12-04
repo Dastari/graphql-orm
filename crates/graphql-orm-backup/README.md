@@ -3,12 +3,19 @@ title: "graphql-orm-backup"
 kind: reference
 status: active
 owner: graphql-orm-backup-maintainers
-last_reviewed: 2026-12-03
+last_reviewed: 2026-12-04
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # graphql-orm-backup
+
+Version 0.40.0 enforces authenticated format-3 manifest object-size bounds by
+default across verification, restore, and compaction reads (with per-entry
+manifest provenance), bounds deduplication comparison reads by the confirmed
+source size, and adds `ManifestAuthenticator::without_object_size_limits_for_key`
+for host-sealed manifests with advisory sizes (#1074).
+See the [migration guide](MIGRATION.md#0390-to-0400-default-on-manifest-object-size-bounds-and-compaction-reads).
 
 Version 0.39.0 uses `graphql-orm-storage` 0.26 for its `BlobStore` adapters.
 See the [migration guide](MIGRATION.md#0390-storage-026-compatibility).
