@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Require CI's orm job to skip exactly the tests that orm-fixtures runs.
 
-The orm job runs the default graphql-orm suite with `--exact --skip` for the
-fixture runner tests, and orm-fixtures runs those runner binaries. This check
-keeps the two in step, so a skip can never hide a test that no job runs:
+The orm job runs the default graphql-orm suite with nextest and skips the
+fixture runner tests. orm-fixtures runs those binaries separately. This check
+keeps the two jobs in step, so a skip can never hide a test that no job runs:
 
 - every skipped name is a non-ignored test of a binary orm-fixtures runs;
 - every non-ignored test of those binaries is skipped;
@@ -54,13 +54,15 @@ def main():
     workflow = (ROOT / ".github/workflows/ci.yml").read_text()
     orm = job(workflow, "orm")
     fixtures = job(workflow, "orm-fixtures")
-    suite = re.search(r"cargo test -p graphql-orm -- --exact((?: --skip [a-z0-9_:]+)+)\n", orm)
+    suite = re.search(r"cargo nextest run -p graphql-orm -- --exact((?: --skip [a-z0-9_:]+)+)\n", orm)
     if not suite:
-        fail("orm must run `cargo test -p graphql-orm -- --exact --skip ...`")
+        fail("orm must run `cargo nextest run -p graphql-orm -- --exact --skip ...`")
+    if "cargo test -p graphql-orm --doc\n" not in orm:
+        fail("orm must run doctests separately from nextest")
     skipped = re.findall(r"--skip ([a-z0-9_:]+)", suite[1])
-    run = re.search(r"cargo test -p graphql-orm((?: --test [a-z0-9_]+)+)\n", fixtures)
+    run = re.search(r"cargo nextest run -p graphql-orm((?: --test [a-z0-9_]+)+)\n", fixtures)
     if not run:
-        fail("orm-fixtures must run `cargo test -p graphql-orm --test ...`")
+        fail("orm-fixtures must run `cargo nextest run -p graphql-orm --test ...`")
     binaries = re.findall(r"--test ([a-z0-9_]+)", run[1])
 
     targets = {path.stem: path for path in TESTS.glob("*.rs")}

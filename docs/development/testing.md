@@ -55,6 +55,21 @@ publication job. Changes must preserve every backend and provider validation
 lane and the protected release gate. This follows
 [GitHub's secure-use guidance](https://docs.github.com/en/actions/reference/security/secure-use).
 
+The Linux test and Clippy jobs in CI use mold. The
+[`ci-rust-test-tools` action](../../.github/actions/ci-rust-test-tools/action.yml)
+verifies both the mold and cargo-nextest archives against committed SHA-256
+digests before extracting them. Linker selection uses the CI job environment.
+Release publication and replay use the default toolchain linker.
+
+Nextest runs the converted CI suites. Cargo continues to run doctests
+(`cargo test --doc`) and the dedicated security runner that checks libtest's
+passing-test count for each target. The
+[nextest configuration](../../.config/nextest.toml) limits each owned-service
+test group to one thread. Select `--profile ci-postgres` or `--profile ci-mssql`
+for mixed test binaries running against an owned database. Use
+`--run-ignored ignored-only` for ignored tests alone, or `--run-ignored all` to
+include them with the regular suite. Automatic retries are disabled.
+
 ## Baseline ORM lane
 
 ```sh
@@ -402,9 +417,10 @@ by its exact module-qualified name in the `storage_s3` binary. It runs the
 loopback HTTP regressions, the ignored HTTPS parent, and the ignored multipart
 conformance test. Run the environment-configured S3 round trip separately.
 Proxy and real-service test environment settings are cleared within the script.
-Each Cargo process must succeed and its final parent summary must report a
-nonzero passing-test count; nested HTTPS child summaries cannot satisfy an
-empty parent invocation. Tests run with one thread.
+In CI, the script uses nextest with an exact filter and fails on an empty
+match. The Cargo mode used by release validation requires a nonzero passing
+count in the final parent summary. Nested HTTPS child summaries cannot
+satisfy that check. Both modes run the selected cases one at a time.
 
 Each job has one Cargo build worker and a finite timeout. It also runs storage
 all-targets Clippy with explicit `local,s3,azure` features, warnings-denied
