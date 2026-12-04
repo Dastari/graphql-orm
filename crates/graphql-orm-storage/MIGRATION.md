@@ -10,6 +10,25 @@ supersedes: []
 
 # Migration Guide
 
+## 0.24.0 to 0.25.0 provider I/O and paging
+
+**No action** for existing keys, uploads, and SMB listing continuations.
+Refresh the consumer lockfile with storage 0.25.0.
+
+- SMB continuations still use the last returned key. Resuming reads the
+  relevant ancestor directories and skips subtrees that sort before the
+  cursor.
+- Local multipart completion can return `StorageError::SingleAttemptFailed`
+  if the object's directory fails to sync after publication. The key may
+  already exist. Inspect the outcome before attempting recovery.
+- An empty S3 range returns `StorageError::MissingBlob` when the key is
+  absent. S3 retries that recognise completed uploads request SHA-256 via
+  `HeadObject`. For SSE-KMS objects, allow the provider's required KMS
+  permissions for checksum access.
+- A newly generated key omits the extension if it exceeds 218 UTF-8 bytes
+  or contains invalid filename characters.
+
+
 ## 0.23.0 to 0.24.0 portable Windows local keys
 
 **Action needed** if you send Windows local storage keys containing device names
