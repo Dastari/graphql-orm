@@ -178,11 +178,12 @@ pub fn object_content_key(sha256_hex: &str) -> String {
 /// Creates a full snapshot in the repository.
 ///
 /// Under the repository lock it refuses a snapshot id that already has a
-/// manifest or payloads, and checks every payload against the repository
-/// handle's [`crate::BackupCapacityLimits`] while encoding it, so the snapshot
-/// can be restored with the same limits. A run that fails or is cancelled
-/// before its manifest write removes the snapshot payloads it wrote; object
-/// blobs it added stay content-addressed and unreferenced until [`crate::prune`].
+/// manifest or payloads, and checks every database payload against the
+/// repository handle's [`crate::BackupCapacityLimits`] before writing any
+/// payload, so the snapshot can be restored with the same limits. A run that
+/// fails or is cancelled before its manifest write removes the snapshot
+/// payloads it wrote; object blobs it added stay content-addressed and
+/// unreferenced until [`crate::prune`].
 ///
 /// # Errors
 ///
@@ -267,7 +268,7 @@ async fn create_full_backup_inner(
     check_declared_object_sizes(limits, &plan.objects)?;
 
     let stage_name = format!("snapshots/{}/database", request.snapshot_id);
-    let mut table_entries = Vec::with_capacity(plan.tables.len());
+    let mut encoded_tables = Vec::with_capacity(plan.tables.len());
     let mut row_count = 0_u64;
     let mut stage_decoded = 0_u64;
     for table in plan.tables {
@@ -283,15 +284,22 @@ async fn create_full_backup_inner(
         )
         .await?;
         stage_decoded = stage_decoded.saturating_add(encoded.decoded_bytes);
-        repository.put_blob(&content_key, encoded.bytes).await?;
-
         row_count += table_row_count;
-        table_entries.push(TableBackupEntry {
-            table_name: table.table_name,
-            row_count: table_row_count,
-            content_key,
-            sha256_hex: encoded.sha256_hex,
-        });
+        encoded_tables.push((
+            TableBackupEntry {
+                table_name: table.table_name,
+                row_count: table_row_count,
+                content_key,
+                sha256_hex: encoded.sha256_hex,
+            },
+            encoded.bytes,
+        ));
+    }
+    let mut table_entries = Vec::with_capacity(encoded_tables.len());
+    for (entry, bytes) in encoded_tables {
+        options.cancellation.check()?;
+        repository.put_blob(&entry.content_key, bytes).await?;
+        table_entries.push(entry);
     }
 
     let object_entries = write_object_entries(repository, objects, &plan.objects, options).await?;
@@ -431,11 +439,11 @@ async fn create_incremental_backup_inner(
     validate_object_refs(request.snapshot_id, &object_refs)?;
     check_declared_object_sizes(limits, &object_refs)?;
 
-    let mut change_entries = Vec::new();
     let mut change_count = 0_u64;
     let tombstones = changes_to_tombstones(&changes);
     let groups = group_changes_by_table(changes);
     let stage_name = format!("snapshots/{}/database", request.snapshot_id);
+    let mut encoded_changes = Vec::with_capacity(groups.len());
     let mut stage_decoded = 0_u64;
     for group in groups {
         options.cancellation.check()?;
@@ -450,15 +458,22 @@ async fn create_incremental_backup_inner(
         )
         .await?;
         stage_decoded = stage_decoded.saturating_add(encoded.decoded_bytes);
-        repository.put_blob(&content_key, encoded.bytes).await?;
-
         change_count += table_change_count;
-        change_entries.push(TableBackupEntry {
-            table_name: group.table_name,
-            row_count: table_change_count,
-            content_key,
-            sha256_hex: encoded.sha256_hex,
-        });
+        encoded_changes.push((
+            TableBackupEntry {
+                table_name: group.table_name,
+                row_count: table_change_count,
+                content_key,
+                sha256_hex: encoded.sha256_hex,
+            },
+            encoded.bytes,
+        ));
+    }
+    let mut change_entries = Vec::with_capacity(encoded_changes.len());
+    for (entry, bytes) in encoded_changes {
+        options.cancellation.check()?;
+        repository.put_blob(&entry.content_key, bytes).await?;
+        change_entries.push(entry);
     }
 
     let object_entries = write_object_entries(repository, objects, &object_refs, options).await?;

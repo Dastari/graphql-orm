@@ -3,7 +3,7 @@ title: "graphql-orm-backup"
 kind: reference
 status: active
 owner: graphql-orm-backup-maintainers
-last_reviewed: 2026-12-03
+last_reviewed: 2026-12-04
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -13,13 +13,17 @@ supersedes: []
 Version 0.38.0 eliminates redundant repository I/O and blocking codec work:
 object backups batch-deduplicate content keys and check existence before
 uploading; table and change JSONL+zstd encoding and line-by-line decoding run
-in a single pass off Tokio async worker threads; verification, compaction,
-restore, and pruning eliminate duplicate object, payload, manifest, listing,
-and repository-identity reads; object restore runs with bounded concurrency
-and direct conditional puts; `OrmBackupAdapter::restore_target_is_empty` uses
-`SELECT 1 ... LIMIT 1`; compaction rejects `Create`/`Update` changes missing a
-row payload; and `futures` is replaced by `futures-util` with `secrecy` moved
-to dev-dependencies.
+in a single pass off Tokio async worker threads (checking stage limits before
+any payload write); verification, compaction, restore, and pruning eliminate
+duplicate object, manifest, listing, and repository-identity reads while
+preserving pre-write chain validation by default (with an explicit
+`RestoreObjectVerification::SkipObjects` opt-in via
+`restore_snapshot_with_config`); object restore runs with configurable bounded
+concurrency (default 8; lowerable to 1 via `RestoreObjectsConfig` or
+`RestoreObjectSink::max_concurrency`) and direct conditional puts;
+`OrmBackupAdapter::restore_target_is_empty` uses `SELECT 1 ... LIMIT 1`; and
+`futures` is replaced by `futures-util` with `secrecy` moved to
+dev-dependencies.
 [Migration](MIGRATION.md#0370-to-0380-streaming-payload-codecs-deduplicated-reads-and-dependency-cleanup).
 
 Version 0.37.0 adds opt-in object read ceilings from authenticated format-3

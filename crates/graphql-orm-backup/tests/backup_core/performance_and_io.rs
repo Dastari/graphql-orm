@@ -15,10 +15,11 @@ use graphql_orm_backup::{
     BlobStoreRestoreObjectSink, CompactChainRequest, DatabaseBackupManifest, FullBackupRequest,
     GraphqlOrmBackupAdapter, GraphqlOrmBackupSchema, IncrementalBackupRequest, KeepPolicy,
     ManifestAuthenticator, ManifestKey, REPOSITORY_ID_KEY, RestoreContext, RestoreKeyScope,
-    RestoreOptions, TableBackupEntry, authenticate_manifest, bytes_sha256_hex, compact_chain,
-    compress_payload, create_full_backup, create_incremental_backup, database_changes_key, prune,
-    restore_objects, restore_objects_with_options, restore_snapshot, snapshot_manifest_key,
-    verify_manifest_and_objects, write_manifest,
+    RestoreObjectVerification, RestoreOptions, RestoreSnapshotConfig, TableBackupEntry,
+    authenticate_manifest, bytes_sha256_hex, compact_chain, compress_payload, create_full_backup,
+    create_incremental_backup, database_changes_key, prune, restore_objects,
+    restore_objects_with_options, restore_snapshot, restore_snapshot_with_config,
+    snapshot_manifest_key, verify_manifest_and_objects, write_manifest,
 };
 use graphql_orm_storage::{
     BlobBody, BlobListPage, BlobMetadata, BlobPutOptions, BlobStore, BlobWriteOutcome,
@@ -682,7 +683,7 @@ async fn verify_deduplicates_duplicate_object_content_keys() {
 }
 
 #[tokio::test]
-async fn restore_snapshot_reads_db_payloads_once_and_skips_objects() {
+async fn restore_snapshot_deduplicates_chain_object_verification_and_supports_skip_opt_in() {
     let (repo, _, inc_id, _, _) = seed_chain_fixture().await;
     repo.counters.reset();
     let target_db = MockDb::default();
@@ -696,14 +697,46 @@ async fn restore_snapshot_reads_db_payloads_once_and_skips_objects() {
     let restore_db_gets = repo.counters.db_payload_gets.load(Ordering::SeqCst);
     let restore_id_gets = repo.counters.repo_id_gets.load(Ordering::SeqCst);
     eprintln!(
-        "[IO:restore_snapshot] object_gets={restore_obj_gets} db_gets={restore_db_gets} repo_id_gets={restore_id_gets}"
+        "[IO:restore_snapshot:default] object_gets={restore_obj_gets} db_gets={restore_db_gets} repo_id_gets={restore_id_gets}"
     );
     assert_eq!(
-        restore_obj_gets, 0,
-        "restore_snapshot must not download object blobs"
+        restore_obj_gets, 3,
+        "default restore_snapshot verifies each unique chain object once (3 unique across 5 entries)"
     );
-    assert_eq!(restore_db_gets, 3, "each DB payload read once");
+    assert_eq!(
+        restore_db_gets, 6,
+        "each DB payload verified in Validation preflight and again during Preparation decode"
+    );
     assert_eq!(restore_id_gets, 1, "repository-id read once for chain");
+
+    // Explicit opt-in skips object blob reads while still preflight-verifying
+    // every database payload in the chain before any write.
+    repo.counters.reset();
+    let target_skip = MockDb::default();
+    let config = RestoreSnapshotConfig::default()
+        .with_object_verification(RestoreObjectVerification::SkipObjects);
+    let restored_skip = restore_snapshot_with_config(
+        &repo,
+        &target_skip,
+        inc_id,
+        RestoreContext::empty_database(),
+        &config,
+    )
+    .await
+    .expect("restore snapshot with SkipObjects");
+    assert_eq!(restored_skip, restored);
+    let skip_obj_gets = repo.counters.object_gets.load(Ordering::SeqCst);
+    let skip_db_gets = repo.counters.db_payload_gets.load(Ordering::SeqCst);
+    let skip_id_gets = repo.counters.repo_id_gets.load(Ordering::SeqCst);
+    eprintln!(
+        "[IO:restore_snapshot:skip_objects] object_gets={skip_obj_gets} db_gets={skip_db_gets} repo_id_gets={skip_id_gets}"
+    );
+    assert_eq!(
+        skip_obj_gets, 0,
+        "SkipObjects opt-in does not download object blobs during restore_snapshot"
+    );
+    assert_eq!(skip_db_gets, 6);
+    assert_eq!(skip_id_gets, 1);
 }
 
 #[tokio::test]
@@ -871,7 +904,7 @@ async fn prune_eliminates_redundant_manifest_reads_and_snapshot_listings() {
 }
 
 #[tokio::test]
-async fn compact_chain_rejects_create_or_update_change_without_row() {
+async fn compact_chain_ignores_create_or_update_change_without_row() {
     for action in [BackupChangeAction::Create, BackupChangeAction::Update] {
         let (auth, _) = authenticator_with_size_limits();
         let repo = InstrumentedRepo::new(auth.clone());
@@ -898,14 +931,14 @@ async fn compact_chain_rejects_create_or_update_change_without_row() {
         .expect("full");
 
         let inc_id = Uuid::from_u128(301);
-        let malformed = BackupChangeExport {
+        let rowless = BackupChangeExport {
             table_name: "users".to_string(),
             primary_key: "2".to_string(),
             action: action.clone(),
             row: None,
             changed_at: 301,
         };
-        let mut raw_jsonl = serde_json::to_vec(&malformed).expect("serialize");
+        let mut raw_jsonl = serde_json::to_vec(&rowless).expect("serialize");
         raw_jsonl.push(b'\n');
         let compressed = compress_payload(&raw_jsonl).expect("compress");
         let change_key = database_changes_key(inc_id, "users");
@@ -948,7 +981,7 @@ async fn compact_chain_rejects_create_or_update_change_without_row() {
             .expect("write inc manifest");
 
         let compact_id = Uuid::from_u128(302);
-        let err = compact_chain(
+        let compacted = compact_chain(
             &repo,
             CompactChainRequest {
                 snapshot_id: compact_id,
@@ -959,18 +992,30 @@ async fn compact_chain_rejects_create_or_update_change_without_row() {
             },
         )
         .await
-        .expect_err("malformed Create/Update without row must fail compaction");
-        assert!(
-            matches!(err, BackupError::InvalidManifestEntry { snapshot_id, .. } if snapshot_id == inc_id),
-            "expected InvalidManifestEntry for {action:?} with row=None, got {err:?}"
+        .expect("row-less Create/Update change compacts non-breakingly");
+        assert_eq!(
+            compacted.manifest.database.row_count, 1,
+            "row-less {action:?} is ignored without altering existing rows"
         );
-        assert!(
-            !repo
-                .blob_exists(&snapshot_manifest_key(compact_id))
-                .await
-                .expect("exists"),
-            "failed compaction must not write synthetic manifest"
-        );
+        let restored_target = MockDb::default();
+        restore_snapshot(
+            &repo,
+            &restored_target,
+            compact_id,
+            RestoreContext::empty_database(),
+        )
+        .await
+        .expect("restore compacted");
+        let restored_users = restored_target
+            .restored_full
+            .lock()
+            .expect("full")
+            .iter()
+            .find(|t| t.table_name == "users")
+            .expect("users table")
+            .rows
+            .clone();
+        assert_eq!(restored_users, vec![row("users", "1", "Ada")]);
     }
 }
 

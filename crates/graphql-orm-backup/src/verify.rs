@@ -8,6 +8,7 @@ use crate::{
 use futures_util::{StreamExt, TryStreamExt, stream};
 use graphql_orm_storage::StorageByteStream;
 use sha2::{Digest, Sha256};
+use uuid::Uuid;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 /// Verification concurrency settings.
@@ -198,29 +199,139 @@ pub(crate) async fn verify_chain_objects_unlocked(
     concurrency: usize,
     cancellation: &BackupCancellation,
 ) -> Result<HashMap<String, u64>, BackupError> {
-    cancellation.check()?;
+    verify_chain_objects_with_manifest_id_unlocked(
+        repository,
+        chain,
+        authenticator,
+        concurrency,
+        cancellation,
+    )
+    .await
+    .map_err(|(_, error)| error)
+}
+
+/// Like [`verify_chain_objects_unlocked`], also reporting the first manifest id
+/// in `chain` that referenced a failing object.
+pub(crate) async fn verify_chain_objects_with_manifest_id_unlocked(
+    repository: &dyn BackupRepository,
+    chain: &[BackupSnapshotManifest],
+    authenticator: &ManifestAuthenticator,
+    concurrency: usize,
+    cancellation: &BackupCancellation,
+) -> Result<HashMap<String, u64>, (Option<Uuid>, BackupError)> {
+    cancellation.check().map_err(|error| (None, error))?;
     let concurrency = concurrency.max(1);
     let object_limit = repository.capacity_limits().object_bytes;
-    let checks = deduplicate_object_checks(
-        chain.iter().flat_map(|manifest| {
-            let enforce = authenticator.enforces_object_sizes(manifest);
-            manifest.objects.iter().map(move |object| (object, enforce))
-        }),
-        object_limit,
-    )?;
 
-    let verified = stream::iter(checks)
-        .map(|(content_key, sha256, bounds)| async move {
-            cancellation.check()?;
+    struct ChainObjectCheck {
+        manifest_id: Uuid,
+        content_key: String,
+        sha256_hex: String,
+        authenticated_size: Option<u64>,
+    }
+
+    let mut checks = Vec::<ChainObjectCheck>::new();
+    let mut index_by_key = HashMap::<String, usize>::new();
+    for manifest in chain {
+        let enforce = authenticator.enforces_object_sizes(manifest);
+        for object in &manifest.objects {
+            let authenticated_size = enforce.then_some(object.size_bytes);
+            if let Some(size) = authenticated_size {
+                object_limit
+                    .check(size)
+                    .map_err(|error| (Some(manifest.snapshot_id), error))?;
+            }
+            if let Some(&position) = index_by_key.get(&object.content_key) {
+                let existing = &mut checks[position];
+                existing.authenticated_size =
+                    match (existing.authenticated_size, authenticated_size) {
+                        (Some(current), Some(candidate)) => Some(current.min(candidate)),
+                        (Some(size), None) | (None, Some(size)) => Some(size),
+                        (None, None) => None,
+                    };
+            } else {
+                index_by_key.insert(object.content_key.clone(), checks.len());
+                checks.push(ChainObjectCheck {
+                    manifest_id: manifest.snapshot_id,
+                    content_key: object.content_key.clone(),
+                    sha256_hex: object.sha256_hex.clone(),
+                    authenticated_size,
+                });
+            }
+        }
+    }
+
+    let bounded_checks = checks
+        .into_iter()
+        .map(|check| {
+            let bounds = ObjectReadBounds::new(object_limit, check.authenticated_size)
+                .map_err(|error| (Some(check.manifest_id), error))?;
+            Ok((
+                check.manifest_id,
+                check.content_key,
+                check.sha256_hex,
+                bounds,
+            ))
+        })
+        .collect::<Result<Vec<_>, (Option<Uuid>, BackupError)>>()?;
+
+    let verified = stream::iter(bounded_checks)
+        .map(|(manifest_id, content_key, sha256, bounds)| async move {
+            cancellation
+                .check()
+                .map_err(|error| (Some(manifest_id), error))?;
             let size = bounds
                 .verify_checksum(repository, content_key.clone(), sha256)
-                .await?;
-            Ok::<_, BackupError>((content_key, size))
+                .await
+                .map_err(|error| (Some(manifest_id), error))?;
+            Ok::<_, (Option<Uuid>, BackupError)>((content_key, size))
         })
         .buffer_unordered(concurrency)
         .try_collect::<HashMap<String, u64>>()
         .await?;
     Ok(verified)
+}
+
+/// Verifies every table and change payload across a manifest chain (streaming
+/// SHA-256 and stored-size limit, without decompression or JSON decoding).
+pub(crate) async fn verify_chain_database_payloads_unlocked(
+    repository: &dyn BackupRepository,
+    chain: &[BackupSnapshotManifest],
+    concurrency: usize,
+    cancellation: &BackupCancellation,
+) -> Result<(), (Option<Uuid>, BackupError)> {
+    cancellation.check().map_err(|error| (None, error))?;
+    let concurrency = concurrency.max(1);
+    let payload_limit = repository.capacity_limits().buffered_bytes;
+    let mut entry_checks = Vec::new();
+    for manifest in chain {
+        for entry in manifest
+            .database
+            .tables
+            .iter()
+            .chain(manifest.database.changes.iter())
+        {
+            entry_checks.push((
+                manifest.snapshot_id,
+                entry.content_key.clone(),
+                entry.sha256_hex.clone(),
+            ));
+        }
+    }
+    stream::iter(entry_checks)
+        .map(|(manifest_id, content_key, sha256)| async move {
+            cancellation
+                .check()
+                .map_err(|error| (Some(manifest_id), error))?;
+            verify_blob_checksum(repository, content_key, sha256, payload_limit)
+                .await
+                .map_err(|error| (Some(manifest_id), error))?;
+            Ok::<(), (Option<Uuid>, BackupError)>(())
+        })
+        .buffer_unordered(concurrency)
+        .try_collect::<Vec<_>>()
+        .await?;
+    Ok(())
 }
 
 async fn verify_object_checksums_unlocked(

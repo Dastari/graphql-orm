@@ -3,7 +3,7 @@ title: "Restore Semantics"
 kind: reference
 status: active
 owner: graphql-orm-backup-maintainers
-last_reviewed: 2026-11-15
+last_reviewed: 2026-12-04
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -77,9 +77,16 @@ with `LegacyManifestRefused` unless the host opts in with a
 - Load and validate the selected manifest chain before writing.
 - Authenticate every manifest in the chain and bind it to its path before
   writing.
-- Verify object checksums before final success.
-- Verify table payload checksums against the stored compressed bytes, both
-  during verification and again on the exact bytes buffered for decoding.
+- Verify object checksums before final success. By default `restore_snapshot`
+  verifies every unique object blob referenced across the manifest chain before
+  writing to the database; opt out with `restore_snapshot_with_config` and
+  `RestoreObjectVerification::SkipObjects` only when the host verifies or
+  restores objects separately (`verify_manifest_and_objects` or
+  `restore_objects`) before publishing the staging database.
+- Verify table and change payload checksums against the stored compressed
+  bytes, both during chain validation preflight (streaming SHA-256 and
+  `buffered_bytes` limit, without decompression) and again on the exact bytes
+  buffered for decoding.
 - Decompress table payloads only after checksum verification.
 - Refuse a manifest backend/schema hash that differs from the target before
   checking emptiness or writing.
@@ -152,6 +159,19 @@ with an atomic conditional write and never overwrites: a key that already
 holds the same bytes is left in place, and a key that holds different bytes
 fails with `RestoreObjectConflict`. Restore into an empty staging namespace.
 
+`restore_objects` invokes `RestoreObjectSink::restore_object_stream`
+concurrently across up to `DEFAULT_OBJECT_CONCURRENCY` (8) objects at a time by
+default. Effective sink concurrency is bounded by both
+`RestoreObjectsConfig::object_concurrency` (through
+`restore_objects_with_config`) and `RestoreObjectSink::max_concurrency`
+(configurable on `BlobStoreRestoreObjectSink` via `with_max_concurrency`).
+Sinks relying on the buffered default of `restore_object_stream` may therefore
+buffer up to `concurrency × buffered_byte_limit()` bytes at once; set
+concurrency to `1` for non-reentrant or strictly sequential sinks. After the
+first failure or cancellation, `restore_objects` stops scheduling new object
+writes while awaiting writes already in flight before releasing the repository
+lock.
+
 The object stream handed to a sink fails at its end when its bytes do not
 match the manifest digest, and `restore_objects` then returns
 `ChecksumMismatch`. A bundled `BlobStore` discards such a write, and none of
@@ -174,23 +194,34 @@ object records. This is accepted behaviour.
 
 ### Repository reads
 
-A full restore reads each table or change payload from the repository once and
-each unique object blob twice (plus one additional read per duplicate object
-entry during sink streaming). `restore_snapshot` authenticates the manifest
-chain, checks schema and target compatibility, and reads each database payload
-once — verifying its SHA-256 digest before streaming decompression and JSONL
-parsing — without downloading object blobs. `restore_objects` deduplicates its
-preflight size/digest verification across unique `content_key`s in the
-manifest, then opens a digest-checked stream per object entry for the sink with
-bounded concurrency.
+A full restore reads each table or change payload from the repository twice:
+once during `Validation` preflight (streaming SHA-256 and `buffered_bytes`
+check across the entire chain, without decompression or JSON decoding, so a
+corrupt or oversized later incremental is refused before any adapter write) and
+again during `Preparation` on the exact bytes buffered for streaming zstd and
+JSONL decoding.
+
+By default (`RestoreObjectVerification::VerifyBeforeWrite`), `restore_snapshot`
+also verifies each unique object `content_key` across the manifest chain once
+during `Validation` (deduplicated across manifests, with `repository-id` checked
+once per chain), and `restore_objects` then deduplicates its preflight
+size/digest verification across unique `content_key`s in the manifest before
+opening a digest-checked stream per object entry for the sink with bounded
+concurrency. Hosts that verify or restore objects separately before publishing
+the staging database can opt into `RestoreObjectVerification::SkipObjects` via
+`restore_snapshot_with_config` to avoid downloading object blobs during
+`restore_snapshot`.
 
 This is accepted and intended. A repository can serve different bytes on a
 later read than it served to preflight verification, so every read whose bytes
 are used is checked again, and an object's verified size is known before the
-sink sees any of it. Plan restore time and repository egress for about twice
-the unique object bytes and once the database payload bytes. A single verified
-streaming pass for objects would need a sink that can stage and roll back
-unverified bytes, which the `RestoreObjectSink` contract does not require.
+sink sees any of it. Plan restore time and repository egress for twice the
+database payload bytes plus up to three reads of unique object bytes (or twice
+the unique object bytes when `RestoreObjectVerification::SkipObjects` is used
+with `restore_objects`, plus one additional read per duplicate object entry
+during sink streaming). A single verified streaming pass for objects would need
+a sink that can stage and roll back unverified bytes, which the
+`RestoreObjectSink` contract does not require.
 
 A successful database restore does not imply that external objects,
 credentials, provider continuations, application reconciliation, or runtime

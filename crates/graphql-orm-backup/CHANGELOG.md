@@ -3,7 +3,7 @@ title: "Changelog"
 kind: reference
 status: active
 owner: graphql-orm-backup-maintainers
-last_reviewed: 2026-12-03
+last_reviewed: 2026-12-04
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -12,36 +12,49 @@ supersedes: []
 
 ## Unreleased - 0.38.0
 
+- **Action needed for non-reentrant or single-buffer custom `RestoreObjectSink`
+  implementations:** `restore_objects` now invokes
+  `RestoreObjectSink::restore_object_stream` concurrently across up to
+  `DEFAULT_OBJECT_CONCURRENCY` (8) objects at a time (stopping new writes after
+  a failure while awaiting writes already in flight before releasing the lock).
+  Override `RestoreObjectSink::max_concurrency` to `1`, call
+  `BlobStoreRestoreObjectSink::with_max_concurrency(1)`, or pass
+  `RestoreObjectsConfig::default().with_object_concurrency(1)` to
+  `restore_objects_with_config` for sequential writes.
 - **Deduplicated backup object I/O:** Batch-deduplicate object references by
   `content_key`, check `repository.blob_exists` before uploading, and reuse the
   streamed source SHA-256 when a conditional upload races and reaches EOF,
   eliminating redundant uploads and duplicate source reads while preserving
   independent source and bounded repository verification.
 - **Single-pass streaming JSONL + zstd codecs off async workers:** Encode table
-  and change payloads in a single streaming pass (eliminating the pre-sizing
-  serialization pass), decode restore payloads line-by-line from
-  `BufReader<zstd::Decoder<_>>` without buffering whole decompressed payloads,
-  and offload compression/decompression off Tokio async worker threads.
+  and change payloads in a single streaming pass (enforcing decoded, stage, and
+  stored limits before writing any database payload), decode restore payloads
+  line-by-line from `BufReader<zstd::Decoder<_>>` without buffering whole
+  decompressed payloads, and offload compression/decompression off Tokio async
+  worker threads.
 - **Eliminate redundant verify, restore, compaction, and prune reads:**
-  - `restore_snapshot` authenticates the chain and reads/verifies each database
-    payload once without downloading object blobs.
+  - `restore_snapshot` preserves secure-by-default pre-write validation of every
+    chain database payload (streaming SHA-256 + `buffered_bytes`, without full
+    decode) and deduplicated verification of unique chain object blobs with
+    `repository-id` checked once per chain; adds `restore_snapshot_with_config`,
+    `RestoreSnapshotConfig`, and `RestoreObjectVerification::SkipObjects` as an
+    explicit opt-in to skip object blob reads when objects are verified or
+    restored separately before publishing the staging database.
   - `load_manifest_chain`, `prune`, `delete_snapshot`, backup, and compaction
     verify `repository-id` once per operation instead of once per manifest.
-  - `prune` resolves retained chains from already-loaded manifests, reuses its
-    post-delete snapshot listing for orphan cleanup, and executes blob deletions
-    with bounded concurrency.
+  - `prune` and `delete_snapshot` resolve retained chains from already-loaded
+    manifests, reuse the post-delete snapshot listing for orphan cleanup, and
+    execute blob deletions with bounded concurrency while awaiting every
+    in-flight delete outcome before releasing the repository lock on error.
   - `verify_object_checksums`, `verify_manifest_and_objects`, `compact_chain`,
     and `restore_objects` deduplicate `content_key` verification reads, and
-    `compact_chain` reuses verified object sizes instead of verifying twice.
-  - `restore_objects` runs with bounded concurrency (`DEFAULT_OBJECT_CONCURRENCY`)
-    and `BlobStoreRestoreObjectSink` uses direct `put_blob_if_not_exists`
-    without a preceding `blob_exists` round trip.
-- **ORM adapter & correctness fixes:**
+    `compact_chain` reuses verified object sizes instead of verifying twice
+    while continuing to accept and ignore row-less `Create`/`Update` changes.
+  - `BlobStoreRestoreObjectSink` uses direct `put_blob_if_not_exists` without a
+    preceding `blob_exists` round trip.
+- **ORM adapter checks:**
   - `OrmBackupAdapter::restore_target_is_empty` uses `SELECT 1 FROM <table> LIMIT 1`
     instead of `SELECT COUNT(*)`.
-  - `compact_chain` returns `BackupError::InvalidManifestEntry` for
-    `BackupChangeAction::Create | Update` changes missing `row` instead of
-    silently ignoring them.
   - `OrmBackupObjectIndex` aligns recorded SHA-256 validation with canonical
     lowercase hex (`manifest::validate_sha256_hex`).
 - **Dependency & structure cleanup:** Replace umbrella `futures` with

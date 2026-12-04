@@ -1,6 +1,12 @@
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
-use futures_util::{StreamExt, TryStreamExt, stream};
+use futures_util::{StreamExt, stream};
 use uuid::Uuid;
 
 use crate::{
@@ -330,11 +336,32 @@ async fn delete_blobs_concurrently(
     keys: Vec<String>,
 ) -> Result<usize, BackupError> {
     let count = keys.len();
-    stream::iter(keys)
-        .map(|key| async move { repository.delete_blob(&key).await })
+    // Set by the first failure. Deletes already in flight are awaited rather
+    // than dropped mid-request, so none can land after the repository lock is
+    // released.
+    let stop = Arc::new(AtomicBool::new(false));
+    let outcomes = stream::iter(keys)
+        .map(|key| {
+            let stop = Arc::clone(&stop);
+            async move {
+                if stop.load(Ordering::SeqCst) {
+                    return None;
+                }
+                let outcome = repository.delete_blob(&key).await;
+                if outcome.is_err() {
+                    stop.store(true, Ordering::SeqCst);
+                }
+                Some(outcome)
+            }
+        })
         .buffer_unordered(DEFAULT_OBJECT_CONCURRENCY)
-        .try_collect::<Vec<_>>()
-        .await?;
+        .collect::<Vec<_>>()
+        .await;
+    for outcome in outcomes {
+        if let Some(Err(error)) = outcome {
+            return Err(error);
+        }
+    }
     Ok(count)
 }
 

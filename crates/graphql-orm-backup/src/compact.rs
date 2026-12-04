@@ -43,8 +43,12 @@ pub struct CompactChainResult {
 ///
 /// Like [`crate::create_full_backup`], it refuses a snapshot id already in use,
 /// checks the merged synthetic full against the repository's capacity limits
-/// before sealing it, and removes its payloads if it fails or is cancelled
-/// before the manifest write.
+/// before writing any payload, and removes its payloads if it fails or is
+/// cancelled before the manifest write.
+///
+/// `Create` and `Update` incremental changes whose `row` is `None` have no row
+/// body to materialize and are ignored, preserving compatibility with chains
+/// produced by [`crate::create_incremental_backup`].
 /// Every format-2 input requires its own host-held checksum in
 /// [`crate::LegacyManifestPolicy::TrustPinned`]. A valid unbound seal alone
 /// cannot establish the repository provenance of the synthetic full.
@@ -185,14 +189,9 @@ async fn compact_chain_inner(
             let rows = table_rows.entry(change.table_name.clone()).or_default();
             match change.action {
                 BackupChangeAction::Create | BackupChangeAction::Update => {
-                    let row = change.row.ok_or_else(|| BackupError::InvalidManifestEntry {
-                        snapshot_id: manifest.snapshot_id,
-                        reason: format!(
-                            "{:?} change for table {} primary key {} is missing its row payload",
-                            change.action, change.table_name, change.primary_key
-                        ),
-                    })?;
-                    rows.insert(change.primary_key, row);
+                    if let Some(row) = change.row {
+                        rows.insert(change.primary_key, row);
+                    }
                 }
                 BackupChangeAction::Delete => {
                     rows.remove(&change.primary_key);
@@ -202,7 +201,7 @@ async fn compact_chain_inner(
     }
 
     let stage_name = format!("snapshots/{}/database", request.snapshot_id);
-    let mut table_entries = Vec::with_capacity(table_rows.len());
+    let mut encoded_tables = Vec::with_capacity(table_rows.len());
     let mut row_count = 0_u64;
     let mut stage_decoded = 0_u64;
     for (table_name, rows_map) in table_rows {
@@ -219,15 +218,23 @@ async fn compact_chain_inner(
         )
         .await?;
         stage_decoded = stage_decoded.saturating_add(encoded.decoded_bytes);
-        repository.put_blob(&content_key, encoded.bytes).await?;
-
         row_count += table_row_count;
-        table_entries.push(TableBackupEntry {
-            table_name,
-            row_count: table_row_count,
-            content_key,
-            sha256_hex: encoded.sha256_hex,
-        });
+        encoded_tables.push((
+            TableBackupEntry {
+                table_name,
+                row_count: table_row_count,
+                content_key,
+                sha256_hex: encoded.sha256_hex,
+            },
+            encoded.bytes,
+        ));
+    }
+
+    let mut table_entries = Vec::with_capacity(encoded_tables.len());
+    for (entry, bytes) in encoded_tables {
+        options.cancellation.check()?;
+        repository.put_blob(&entry.content_key, bytes).await?;
+        table_entries.push(entry);
     }
 
     let mut object_entries = compact_object_entries(&chain);

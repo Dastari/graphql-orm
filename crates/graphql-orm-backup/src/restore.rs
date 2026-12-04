@@ -124,10 +124,34 @@ pub struct RestoreResult {
 
 #[async_trait]
 /// Sink used by `restore_objects` to rehydrate application object stores.
+///
+/// # Concurrency and buffering
+///
+/// [`restore_objects`] invokes [`restore_object_stream`](Self::restore_object_stream)
+/// concurrently across up to [`DEFAULT_OBJECT_CONCURRENCY`] (8) objects at a
+/// time by default, bounded by [`max_concurrency`](Self::max_concurrency) and
+/// [`RestoreObjectsConfig::object_concurrency`].
+///
+/// Non-reentrant sinks, or sinks relying on the buffered default of
+/// [`restore_object_stream`](Self::restore_object_stream) that want to bound
+/// peak memory to one [`buffered_byte_limit`](Self::buffered_byte_limit) body
+/// (rather than `concurrency × buffered_byte_limit()`), should override
+/// [`max_concurrency`](Self::max_concurrency) to return `1` or pass
+/// [`RestoreObjectsConfig::with_object_concurrency`] set to `1`.
 pub trait RestoreObjectSink: Send + Sync {
     /// Limit used by the buffered default, independently for each object.
     fn buffered_byte_limit(&self) -> BackupByteLimit {
         BackupByteLimit::default()
+    }
+
+    /// Maximum number of concurrent [`restore_object_stream`](Self::restore_object_stream)
+    /// calls this sink accepts.
+    ///
+    /// Defaults to [`DEFAULT_OBJECT_CONCURRENCY`] (8). Override to `1` for
+    /// non-reentrant or strictly sequential sinks. Values below `1` are
+    /// normalized to `1`.
+    fn max_concurrency(&self) -> usize {
+        DEFAULT_OBJECT_CONCURRENCY
     }
 
     /// Checks whether this sink may write an object, before any object is
@@ -248,6 +272,7 @@ impl RestoreKeyScope {
 pub struct BlobStoreRestoreObjectSink {
     store: Arc<dyn BlobStore>,
     scope: RestoreKeyScope,
+    max_concurrency: usize,
 }
 
 impl BlobStoreRestoreObjectSink {
@@ -255,7 +280,20 @@ impl BlobStoreRestoreObjectSink {
     /// writes only keys inside `scope`.
     #[must_use]
     pub fn new(store: Arc<dyn BlobStore>, scope: RestoreKeyScope) -> Self {
-        Self { store, scope }
+        Self {
+            store,
+            scope,
+            max_concurrency: DEFAULT_OBJECT_CONCURRENCY,
+        }
+    }
+
+    /// Caps how many object restores [`restore_objects`] may invoke on this
+    /// sink concurrently. Defaults to [`DEFAULT_OBJECT_CONCURRENCY`] (8).
+    /// Values below `1` are normalized to `1`.
+    #[must_use]
+    pub fn with_max_concurrency(mut self, max_concurrency: usize) -> Self {
+        self.max_concurrency = max_concurrency.max(1);
+        self
     }
 
     async fn create_only(
@@ -330,12 +368,17 @@ impl fmt::Debug for BlobStoreRestoreObjectSink {
         formatter
             .debug_struct("BlobStoreRestoreObjectSink")
             .field("scope", &self.scope)
+            .field("max_concurrency", &self.max_concurrency)
             .finish_non_exhaustive()
     }
 }
 
 #[async_trait]
 impl RestoreObjectSink for BlobStoreRestoreObjectSink {
+    fn max_concurrency(&self) -> usize {
+        self.max_concurrency
+    }
+
     fn check_restore_target(&self, object: &BackupObjectRef) -> Result<(), BackupError> {
         if self.scope.permits(&object.storage_key) {
             Ok(())
@@ -471,6 +514,132 @@ pub struct RestoreOptions {
     pub cancellation: crate::BackupCancellation,
 }
 
+/// Controls whether [`restore_snapshot_with_config`] verifies referenced object
+/// blobs before applying database stages.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum RestoreObjectVerification {
+    /// Verify every unique object blob referenced by the manifest chain
+    /// (digest, repository object limit, and any authenticated object-size
+    /// ceiling) in the validation phase before writing to the database.
+    ///
+    /// This is the secure default.
+    #[default]
+    VerifyBeforeWrite,
+    /// Skip downloading and verifying object blobs during database restore.
+    ///
+    /// Every database table and change payload in the chain is still verified
+    /// before any write. Use this option only when the host verifies or
+    /// restores objects separately (with [`crate::verify_manifest_and_objects`]
+    /// or [`restore_objects`]) before publishing the staging database.
+    SkipObjects,
+}
+
+/// Extended options for [`restore_snapshot_with_config`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct RestoreSnapshotConfig {
+    /// Lock and cancellation options shared with
+    /// [`restore_snapshot_with_options`].
+    pub restore: RestoreOptions,
+    /// Whether to verify referenced object blobs before applying database
+    /// stages. Defaults to [`RestoreObjectVerification::VerifyBeforeWrite`].
+    pub object_verification: RestoreObjectVerification,
+    /// Maximum number of concurrent payload and object checksum reads during
+    /// preflight validation. Defaults to [`DEFAULT_OBJECT_CONCURRENCY`] (8).
+    /// Values below `1` are normalized to `1`.
+    pub blob_concurrency: usize,
+}
+
+impl Default for RestoreSnapshotConfig {
+    fn default() -> Self {
+        Self {
+            restore: RestoreOptions::default(),
+            object_verification: RestoreObjectVerification::VerifyBeforeWrite,
+            blob_concurrency: DEFAULT_OBJECT_CONCURRENCY,
+        }
+    }
+}
+
+impl RestoreSnapshotConfig {
+    /// Creates default snapshot restore configuration.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sets lock and cancellation options.
+    #[must_use]
+    pub fn with_restore_options(mut self, restore: RestoreOptions) -> Self {
+        self.restore = restore;
+        self
+    }
+
+    /// Sets whether referenced object blobs are verified before database writes.
+    #[must_use]
+    pub fn with_object_verification(
+        mut self,
+        object_verification: RestoreObjectVerification,
+    ) -> Self {
+        self.object_verification = object_verification;
+        self
+    }
+
+    /// Sets the maximum number of concurrent validation checksum reads.
+    /// Values below `1` are normalized to `1`.
+    #[must_use]
+    pub fn with_blob_concurrency(mut self, blob_concurrency: usize) -> Self {
+        self.blob_concurrency = blob_concurrency.max(1);
+        self
+    }
+}
+
+/// Extended options for [`restore_objects_with_config`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct RestoreObjectsConfig {
+    /// Lock and cancellation options shared with
+    /// [`restore_objects_with_options`].
+    pub restore: RestoreOptions,
+    /// Maximum number of concurrent preflight checksum reads and sink restore
+    /// calls. Defaults to [`DEFAULT_OBJECT_CONCURRENCY`] (8). Values below `1`
+    /// are normalized to `1`. Effective sink concurrency is also capped by
+    /// [`RestoreObjectSink::max_concurrency`].
+    pub object_concurrency: usize,
+}
+
+impl Default for RestoreObjectsConfig {
+    fn default() -> Self {
+        Self {
+            restore: RestoreOptions::default(),
+            object_concurrency: DEFAULT_OBJECT_CONCURRENCY,
+        }
+    }
+}
+
+impl RestoreObjectsConfig {
+    /// Creates default object restore configuration.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sets lock and cancellation options.
+    #[must_use]
+    pub fn with_restore_options(mut self, restore: RestoreOptions) -> Self {
+        self.restore = restore;
+        self
+    }
+
+    /// Sets the maximum number of concurrent preflight checksum reads and sink
+    /// restore calls. Values below `1` are normalized to `1`.
+    #[must_use]
+    pub fn with_object_concurrency(mut self, object_concurrency: usize) -> Self {
+        self.object_concurrency = object_concurrency.max(1);
+        self
+    }
+}
+
 impl RestoreContext {
     /// Builds the default empty-database restore context.
     #[must_use]
@@ -530,6 +699,16 @@ async fn verify_restore_schema(
 
 /// Restores a database snapshot chain through a `graphql-orm` backup adapter.
 ///
+/// Before writing to the target database, this authenticates the entire
+/// manifest chain, validates every table and change payload (streaming SHA-256
+/// and stored-size ceiling, without full decode), verifies every unique
+/// referenced object blob across the chain (digest, repository object limit,
+/// and any authenticated object-size ceiling), and checks schema and target
+/// emptiness. Use [`restore_snapshot_with_config`] with
+/// [`RestoreObjectVerification::SkipObjects`] to opt out of pre-write object
+/// blob verification when the host verifies or restores objects separately
+/// before publishing the staging database.
+///
 /// In [`RestoreMode::DryRun`] this validates, verifies, downloads, decompresses,
 /// and parses all database payloads without calling adapter restore methods.
 ///
@@ -567,12 +746,12 @@ pub async fn restore_snapshot(
     snapshot_id: Uuid,
     context: RestoreContext,
 ) -> Result<RestoreResult, BackupError> {
-    restore_snapshot_with_options(
+    restore_snapshot_with_config(
         repository,
         database,
         snapshot_id,
         context,
-        &RestoreOptions::default(),
+        &RestoreSnapshotConfig::default(),
     )
     .await
 }
@@ -593,6 +772,27 @@ pub async fn restore_snapshot_with_options(
     context: RestoreContext,
     options: &RestoreOptions,
 ) -> Result<RestoreResult, BackupError> {
+    let config = RestoreSnapshotConfig::default().with_restore_options(options.clone());
+    restore_snapshot_with_config(repository, database, snapshot_id, context, &config).await
+}
+
+/// Restores a database snapshot chain with extended configuration, including
+/// preflight concurrency and optional [`RestoreObjectVerification::SkipObjects`].
+///
+/// [`restore_snapshot`] and [`restore_snapshot_with_options`] use
+/// [`RestoreSnapshotConfig::default`], which verifies every unique referenced
+/// object blob before writing to the database.
+///
+/// # Errors
+///
+/// As [`restore_snapshot_with_options`].
+pub async fn restore_snapshot_with_config(
+    repository: &dyn BackupRepository,
+    database: &dyn GraphqlOrmBackupAdapter,
+    snapshot_id: Uuid,
+    context: RestoreContext,
+    config: &RestoreSnapshotConfig,
+) -> Result<RestoreResult, BackupError> {
     database.ensure_backup_restore_allowed()?;
     let validation_error = |source| {
         restore_stage_error(
@@ -605,13 +805,13 @@ pub async fn restore_snapshot_with_options(
     };
     // Refuse before the lock write: without a key no manifest can be trusted.
     required_authenticator(repository).map_err(validation_error)?;
-    if options.lock_mode == crate::RepositoryLockMode::AssumeNoConcurrentWriters {
-        return restore_snapshot_locked(repository, database, snapshot_id, context, options).await;
+    if config.restore.lock_mode == crate::RepositoryLockMode::AssumeNoConcurrentWriters {
+        return restore_snapshot_locked(repository, database, snapshot_id, context, config).await;
     }
-    let lock = RepositoryLock::acquire_for(repository, &options.lock, "restore")
+    let lock = RepositoryLock::acquire_for(repository, &config.restore.lock, "restore")
         .await
         .map_err(validation_error)?;
-    let result = restore_snapshot_locked(repository, database, snapshot_id, context, options).await;
+    let result = restore_snapshot_locked(repository, database, snapshot_id, context, config).await;
     lock.finish(result, |_| None).await
 }
 
@@ -621,8 +821,9 @@ async fn restore_snapshot_locked(
     database: &dyn GraphqlOrmBackupAdapter,
     snapshot_id: Uuid,
     context: RestoreContext,
-    options: &RestoreOptions,
+    config: &RestoreSnapshotConfig,
 ) -> Result<RestoreResult, BackupError> {
+    let options = &config.restore;
     let cancelled = |manifest: Option<Uuid>, phase, completed: &[Uuid]| {
         options
             .cancellation
@@ -632,9 +833,7 @@ async fn restore_snapshot_locked(
     cancelled(None, RestoreFailurePhase::Validation, &[])?;
     // `load_manifest_chain` authenticates every manifest in the chain, checks
     // repository binding once, validates every entry namespace, and checks
-    // chain consistency. Each database payload is then read and SHA-256
-    // verified once during preparation; object blobs are restored and verified
-    // separately by `restore_objects`.
+    // chain consistency.
     let chain = load_manifest_chain(repository, snapshot_id)
         .await
         .map_err(|source| {
@@ -646,6 +845,55 @@ async fn restore_snapshot_locked(
                 source,
             )
         })?;
+    let authenticator = required_authenticator(repository).map_err(|source| {
+        restore_stage_error(
+            snapshot_id,
+            None,
+            RestoreFailurePhase::Validation,
+            &[],
+            source,
+        )
+    })?;
+    let concurrency = config.blob_concurrency.max(1);
+    // Validate every database table and change payload across the entire chain
+    // (streaming SHA-256 + stored-size ceiling, no decompression/JSON decode)
+    // before any write so a corrupt or oversized later incremental never leaves
+    // earlier stages applied to the target.
+    crate::verify::verify_chain_database_payloads_unlocked(
+        repository,
+        &chain,
+        concurrency,
+        &options.cancellation,
+    )
+    .await
+    .map_err(|(failed_manifest_id, source)| {
+        restore_stage_error(
+            snapshot_id,
+            failed_manifest_id,
+            RestoreFailurePhase::Validation,
+            &[],
+            source,
+        )
+    })?;
+    if config.object_verification == RestoreObjectVerification::VerifyBeforeWrite {
+        crate::verify::verify_chain_objects_with_manifest_id_unlocked(
+            repository,
+            &chain,
+            authenticator,
+            concurrency,
+            &options.cancellation,
+        )
+        .await
+        .map_err(|(failed_manifest_id, source)| {
+            restore_stage_error(
+                snapshot_id,
+                failed_manifest_id,
+                RestoreFailurePhase::Validation,
+                &[],
+                source,
+            )
+        })?;
+    }
 
     let full_manifest = chain.first().ok_or_else(|| {
         restore_stage_error(
@@ -810,16 +1058,28 @@ fn restore_stage_error(
 /// again and verifies its checksum after sink consumption. No whole-object
 /// buffering is required by this preflight, and existing manifests are not changed.
 ///
-/// This is a separate boundary from database restore. Earlier objects may remain
-/// after a later failure, and the failing object can be partially written by a
-/// custom sink. Checksum errors can be reported after sink writes. Use an owned
-/// staging object namespace and publish only after all required verification and
+/// This is a separate boundary from database restore. Preflight checksum reads
+/// and sink restore calls run with bounded concurrency (default
+/// [`DEFAULT_OBJECT_CONCURRENCY`] = 8, capped by
+/// [`RestoreObjectSink::max_concurrency`] and
+/// [`RestoreObjectsConfig::object_concurrency`]). Sinks relying on the buffered
+/// default of [`RestoreObjectSink::restore_object_stream`] may therefore hold
+/// up to `concurrency × buffered_byte_limit()` bytes at once; lower concurrency
+/// to `1` for non-reentrant or strictly sequential sinks.
+///
+/// After the first failure or cancellation, no new object writes are scheduled,
+/// while writes already in flight are awaited before releasing the repository
+/// lock. Earlier or sibling in-flight objects may therefore remain after a
+/// failure, and the failing object can be partially written by a custom sink.
+/// Checksum errors can be reported after sink writes. Use an owned staging
+/// object namespace and publish only after all required verification and
 /// database/object work succeeds; no cross-store rollback is provided.
 ///
 /// Object restore holds the repository lock while it reads, like
 /// [`restore_snapshot`]; the two calls take it separately. Use
 /// [`restore_objects_with_options`] for read-only repositories or cooperative
-/// cancellation. Objects larger than
+/// cancellation, or [`restore_objects_with_config`] to also tune object
+/// concurrency. Objects larger than
 /// [`crate::BackupCapacityLimits::object_bytes`] are refused, on both reads,
 /// before the sink receives more than the limit. A key configured with
 /// [`crate::ManifestAuthenticator::with_object_size_limits_for_key`] adds a
@@ -838,7 +1098,7 @@ pub async fn restore_objects(
     manifest: &BackupSnapshotManifest,
     sink: &dyn RestoreObjectSink,
 ) -> Result<(), BackupError> {
-    restore_objects_with_options(repository, manifest, sink, &RestoreOptions::default()).await
+    restore_objects_with_config(repository, manifest, sink, &RestoreObjectsConfig::default()).await
 }
 
 /// Restores object blobs with explicit lock and cancellation options;
@@ -853,6 +1113,25 @@ pub async fn restore_objects_with_options(
     sink: &dyn RestoreObjectSink,
     options: &RestoreOptions,
 ) -> Result<(), BackupError> {
+    let config = RestoreObjectsConfig::default().with_restore_options(options.clone());
+    restore_objects_with_config(repository, manifest, sink, &config).await
+}
+
+/// Restores object blobs with extended configuration, including bounded
+/// concurrency tuning via [`RestoreObjectsConfig::object_concurrency`].
+///
+/// Effective sink concurrency is
+/// `config.object_concurrency.max(1).min(sink.max_concurrency().max(1))`.
+///
+/// # Errors
+///
+/// As [`restore_objects_with_options`].
+pub async fn restore_objects_with_config(
+    repository: &dyn BackupRepository,
+    manifest: &BackupSnapshotManifest,
+    sink: &dyn RestoreObjectSink,
+    config: &RestoreObjectsConfig,
+) -> Result<(), BackupError> {
     let authenticator = required_authenticator(repository)?;
     verify_manifest_authenticity(authenticator, manifest)?;
     crate::manifest::verify_repository_binding(repository, manifest).await?;
@@ -861,13 +1140,14 @@ pub async fn restore_objects_with_options(
         validate_storage_key(&object.storage_key)?;
         sink.check_restore_target(&object_ref_from_entry(object))?;
     }
-    if options.lock_mode == crate::RepositoryLockMode::AssumeNoConcurrentWriters {
-        return restore_objects_locked(repository, manifest, sink, options, enforce_object_sizes)
+    if config.restore.lock_mode == crate::RepositoryLockMode::AssumeNoConcurrentWriters {
+        return restore_objects_locked(repository, manifest, sink, config, enforce_object_sizes)
             .await;
     }
-    let lock = RepositoryLock::acquire_for(repository, &options.lock, "restore_objects").await?;
+    let lock =
+        RepositoryLock::acquire_for(repository, &config.restore.lock, "restore_objects").await?;
     let result =
-        restore_objects_locked(repository, manifest, sink, options, enforce_object_sizes).await;
+        restore_objects_locked(repository, manifest, sink, config, enforce_object_sizes).await;
     lock.finish(result, |()| None).await
 }
 
@@ -876,12 +1156,15 @@ async fn restore_objects_locked(
     repository: &dyn BackupRepository,
     manifest: &BackupSnapshotManifest,
     sink: &dyn RestoreObjectSink,
-    options: &RestoreOptions,
+    config: &RestoreObjectsConfig,
     enforce_object_sizes: bool,
 ) -> Result<(), BackupError> {
+    let options = &config.restore;
     options.cancellation.check()?;
     let object_limit = repository.capacity_limits().object_bytes;
     let cancellation = &options.cancellation;
+    let preflight_concurrency = config.object_concurrency.max(1);
+    let sink_concurrency = preflight_concurrency.min(sink.max_concurrency().max(1));
 
     // Deduplicate preflight checksum/size verification across identical
     // content keys in the manifest with bounded concurrency.
@@ -900,7 +1183,7 @@ async fn restore_objects_locked(
                 .await?;
             Ok::<_, BackupError>((content_key, size))
         })
-        .buffer_unordered(DEFAULT_OBJECT_CONCURRENCY)
+        .buffer_unordered(preflight_concurrency)
         .try_collect::<std::collections::HashMap<String, u64>>()
         .await?;
 
@@ -924,15 +1207,17 @@ async fn restore_objects_locked(
                     object_limit,
                     enforce_object_sizes,
                     &observed_sizes,
+                    &cancellation,
+                    &stop,
                 )
                 .await;
-                if outcome.is_err() {
+                if matches!(outcome, Some(Err(_))) {
                     stop.store(true, Ordering::SeqCst);
                 }
-                Some(outcome)
+                outcome
             }
         })
-        .buffer_unordered(DEFAULT_OBJECT_CONCURRENCY)
+        .buffer_unordered(sink_concurrency)
         .collect::<Vec<_>>()
         .await;
 
@@ -951,6 +1236,7 @@ async fn restore_objects_locked(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn restore_single_object(
     repository: &dyn BackupRepository,
     sink: &dyn RestoreObjectSink,
@@ -958,16 +1244,29 @@ async fn restore_single_object(
     object_limit: BackupByteLimit,
     enforce_object_sizes: bool,
     observed_sizes: &std::collections::HashMap<String, u64>,
-) -> Result<(), BackupError> {
-    let bounds = crate::verify::ObjectReadBounds::new(
+    cancellation: &crate::BackupCancellation,
+    stop: &AtomicBool,
+) -> Option<Result<(), BackupError>> {
+    let bounds = match crate::verify::ObjectReadBounds::new(
         object_limit,
         enforce_object_sizes.then_some(object.size_bytes),
-    )?;
+    ) {
+        Ok(bounds) => bounds,
+        Err(error) => return Some(Err(error)),
+    };
     let mut reference = object_ref_from_entry(&object);
     if let Some(&observed_size) = observed_sizes.get(&object.content_key) {
         reference.size_bytes = observed_size;
     }
-    let source = bounds.open(repository, &object.content_key).await?;
+    let source = match bounds.open(repository, &object.content_key).await {
+        Ok(source) => source,
+        Err(error) => return Some(Err(error)),
+    };
+    // Stop before invoking the sink if cancellation or a sibling failure landed
+    // while opening the repository stream.
+    if cancellation.is_cancelled() || stop.load(Ordering::SeqCst) {
+        return None;
+    }
     // The repository may serve different bytes on this second read. The
     // stream fails at its end on a digest mismatch, so a conditional create
     // aborts before committing and no forged object reaches the sink's store.
@@ -984,7 +1283,7 @@ async fn restore_single_object(
         Ok(outcome) => outcome.clone(),
         Err(poisoned) => poisoned.into_inner().clone(),
     };
-    match (outcome, restored) {
+    Some(match (outcome, restored) {
         (DigestOutcome::TooLarge(limit_bytes), _) => {
             Err(BackupError::CapacityExceeded { limit_bytes })
         }
@@ -1003,7 +1302,7 @@ async fn restore_single_object(
                 actual: "unverified: the sink did not read the whole object".to_string(),
             })
         }
-    }
+    })
 }
 
 #[derive(Clone, Debug)]

@@ -162,8 +162,10 @@ pub use prune::{
 pub use repository::{BackupRepository, BlobStoreBackupRepository};
 pub use restore::{
     BlobStoreRestoreObjectSink, RestoreContext, RestoreFailurePhase, RestoreFailureProgress,
-    RestoreKeyScope, RestoreMode, RestoreObjectSink, RestoreOptions, RestoreResult,
-    ensure_empty_restore_target, restore_objects, restore_objects_with_options, restore_snapshot,
+    RestoreKeyScope, RestoreMode, RestoreObjectSink, RestoreObjectVerification,
+    RestoreObjectsConfig, RestoreOptions, RestoreResult, RestoreSnapshotConfig,
+    ensure_empty_restore_target, restore_objects, restore_objects_with_config,
+    restore_objects_with_options, restore_snapshot, restore_snapshot_with_config,
     restore_snapshot_with_options,
 };
 pub use verify::{
