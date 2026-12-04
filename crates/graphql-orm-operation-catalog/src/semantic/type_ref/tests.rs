@@ -16,15 +16,30 @@ fn nested_json(depth: usize) -> String {
 
 #[test]
 fn type_ref_rejects_ten_thousand_lists_with_json_depth_limit_disabled() {
-    let json = nested_json(10_000);
-    let mut decoder = serde_json::Deserializer::from_str(&json);
-    decoder.disable_recursion_limit();
-    let error = GraphqlSemanticTypeRef::deserialize(&mut decoder).unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("semantic type nesting is invalid")
+    let positional = format!(
+        "{}{NAMED}{}",
+        r#"["list",true,null,"#.repeat(10_000),
+        "]".repeat(10_000)
     );
+    for json in [nested_json(10_000), positional] {
+        let mut decoder = serde_json::Deserializer::from_str(&json);
+        decoder.disable_recursion_limit();
+        let error = GraphqlSemanticTypeRef::deserialize(&mut decoder).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("semantic type nesting is invalid")
+        );
+    }
+}
+
+#[test]
+fn type_ref_decode_preserves_positional_input() {
+    let positional = r#"["list",true,null,["named","String","scalar",false]]"#;
+    let decoded: GraphqlSemanticTypeRef = serde_json::from_str(positional).unwrap();
+    assert_eq!(serde_json::to_string(&decoded).unwrap(), nested_json(1));
+    let extra_field = r#"["named","String","scalar",false,1]"#;
+    assert!(serde_json::from_str::<GraphqlSemanticTypeRef>(extra_field).is_err());
 }
 
 #[test]

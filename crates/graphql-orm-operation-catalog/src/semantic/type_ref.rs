@@ -1,7 +1,7 @@
 use std::fmt;
 
 use serde::Deserialize;
-use serde::de::{DeserializeSeed, Deserializer, Error, MapAccess, Visitor};
+use serde::de::{DeserializeSeed, Deserializer, Error, MapAccess, SeqAccess, Visitor};
 
 use super::{GraphqlSemanticTypeRef, MAXIMUM_TYPE_LIST_DEPTH};
 
@@ -49,6 +49,25 @@ impl<'de> Visitor<'de> for TypeRefAtDepth {
 
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("a semantic GraphQL type reference")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        // Preserve the positional form accepted by the internally tagged derive.
+        let type_ref = match read_element(&mut seq, "shape")? {
+            Shape::Named => GraphqlSemanticTypeRef::named(
+                read_element::<_, String>(&mut seq, "name")?,
+                read_element(&mut seq, "kind")?,
+                read_element(&mut seq, "nullable")?,
+            ),
+            Shape::List => GraphqlSemanticTypeRef::list(
+                read_element(&mut seq, "nullable")?,
+                read_element(&mut seq, "maximum_items")?,
+                seq.next_element_seed(TypeRefAtDepth(self.0 + 1))?
+                    .ok_or_else(|| A::Error::missing_field("item"))?,
+            ),
+        };
+        let _ = seq.next_element_seed(RejectTrailingElement)?;
+        Ok(type_ref)
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
@@ -106,6 +125,25 @@ impl<'de> Visitor<'de> for TypeRefAtDepth {
             }
         }
     }
+}
+
+struct RejectTrailingElement;
+
+impl<'de> DeserializeSeed<'de> for RejectTrailingElement {
+    type Value = ();
+
+    fn deserialize<D: Deserializer<'de>>(self, _: D) -> Result<Self::Value, D::Error> {
+        Err(D::Error::custom("unexpected semantic type reference element"))
+    }
+}
+
+fn read_element<'de, A, T>(seq: &mut A, field: &'static str) -> Result<T, A::Error>
+where
+    A: SeqAccess<'de>,
+    T: Deserialize<'de>,
+{
+    seq.next_element()?
+        .ok_or_else(|| A::Error::missing_field(field))
 }
 
 fn read_field<'de, A, T>(
