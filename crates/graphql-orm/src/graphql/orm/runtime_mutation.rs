@@ -837,10 +837,13 @@ pub(super) fn key_sql(
             let column = backend.quote_identifier(f.physical_column());
             let bind = bind_value(backend, f, v, values);
             if backend == DatabaseBackend::Mssql && f.value_kind() == RuntimeValueKind::String {
-                super::runtime_query::mssql_runtime_text_comparison(
-                    &column,
-                    &bind,
-                    RuntimeScalarOperator::Eq,
+                format!(
+                    "({column} = {bind} AND {})",
+                    super::runtime_query::mssql_runtime_text_comparison(
+                        &column,
+                        &bind,
+                        RuntimeScalarOperator::Eq,
+                    )
                 )
             } else {
                 format!("{column} = {bind}")

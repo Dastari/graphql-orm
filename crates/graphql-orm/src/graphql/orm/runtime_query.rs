@@ -453,6 +453,46 @@ impl RuntimePredicate {
         Some((self.nodes, self.depth, self.binds))
     }
 
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    pub(super) fn validate_for_key_read(
+        &self,
+        schema: &ValidatedRuntimeSchema,
+        collection: &RuntimeCollectionHandle,
+    ) -> bool {
+        fn valid(
+            expr: &PredicateExpr,
+            schema: &ValidatedRuntimeSchema,
+            collection: &RuntimeCollectionHandle,
+        ) -> bool {
+            match expr {
+                PredicateExpr::Constant(_) => true,
+                PredicateExpr::IsNull { field, .. }
+                | PredicateExpr::Compare { field, .. }
+                | PredicateExpr::List { field, .. }
+                | PredicateExpr::Between { field, .. } => schema
+                    .resolve_field(collection, field.id())
+                    .is_ok_and(|current| &current == field && field.filterable()),
+                PredicateExpr::And(children) | PredicateExpr::Or(children) => children
+                    .iter()
+                    .all(|child| valid(child, schema, collection)),
+                PredicateExpr::Not(child) => valid(child, schema, collection),
+                PredicateExpr::Relation {
+                    relation,
+                    grant,
+                    filter,
+                    ..
+                } => {
+                    schema
+                        .resolve_relation(collection, relation.id())
+                        .is_ok_and(|current| &current == relation)
+                        && valid(grant, schema, relation.target())
+                        && valid(filter, schema, relation.target())
+                }
+            }
+        }
+        valid(&self.expr, schema, collection)
+    }
+
     // SQL Server's CHARINDEX truncates its search operand to 8,000
     // characters and cannot search for U+0000 under Windows collations.
     #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
@@ -460,18 +500,13 @@ impl RuntimePredicate {
         fn supported(expr: &PredicateExpr) -> bool {
             match expr {
                 PredicateExpr::Compare {
-                    op,
+                    op:
+                        RuntimeScalarOperator::Contains
+                        | RuntimeScalarOperator::StartsWith
+                        | RuntimeScalarOperator::EndsWith,
                     value: RuntimeValue::String(value),
                     ..
-                } if matches!(
-                    op,
-                    RuntimeScalarOperator::Contains
-                        | RuntimeScalarOperator::StartsWith
-                        | RuntimeScalarOperator::EndsWith
-                ) =>
-                {
-                    !value.contains('\0') && value.encode_utf16().take(8001).count() <= 8000
-                }
+                } => !value.contains('\0') && value.encode_utf16().take(8001).count() <= 8000,
                 PredicateExpr::And(children) | PredicateExpr::Or(children) => {
                     children.iter().all(supported)
                 }
@@ -1805,8 +1840,15 @@ pub(super) fn mssql_runtime_text_comparison(
             } else {
                 ""
             };
+            // Compare equal-length prefixes so SQL Server's space padding never
+            // inverts characters below U+0020 (such as tab or newline).
+            let common_len = format!(
+                "(CASE WHEN DATALENGTH({left}) < DATALENGTH({right}) THEN DATALENGTH({left}) ELSE DATALENGTH({right}) END / 2)"
+            );
+            let left_prefix = format!("LEFT({left}, {common_len})");
+            let right_prefix = format!("LEFT({right}, {common_len})");
             format!(
-                "({left} {order} {right} OR ({left} = {right} AND DATALENGTH({left}) {order}{tie} DATALENGTH({right})))"
+                "({left_prefix} {order} {right_prefix} OR ({left_prefix} = {right_prefix} AND DATALENGTH({left}) {order}{tie} DATALENGTH({right})))"
             )
         }
         O::Contains | O::StartsWith => {

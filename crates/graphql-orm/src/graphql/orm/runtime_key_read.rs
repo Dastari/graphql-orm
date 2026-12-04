@@ -154,9 +154,12 @@ fn validate(
                 .map_err(|source| {
                     RuntimeKeyReadError::new(E::InvalidPredicate).with_source(source)
                 })?;
-            if &current != field || !field.filterable() {
+            if &current != field {
                 return Err(RuntimeKeyReadError::new(E::InvalidPredicate));
             }
+        }
+        if !predicate.validate_for_key_read(schema, key.collection()) {
+            return Err(RuntimeKeyReadError::new(E::InvalidPredicate));
         }
         nodes = nodes
             .checked_add(predicate_nodes)
@@ -309,7 +312,7 @@ impl RuntimeKeyReadRequest {
             return Err(RuntimeKeyReadError::new(E::LimitExceeded));
         }
         let columns = if exists_only {
-            "1 AS graphql_orm_present".to_owned()
+            format!("1 AS {}", dialect.quote_identifier("graphql_orm_present"))
         } else {
             self.projection
                 .fields()
@@ -692,5 +695,299 @@ mod tests {
         assert!(sql.starts_with("SELECT \"label\" FROM "));
         assert!(sql.ends_with(" LIMIT 2"));
         assert_eq!(state.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn render_locked_point_reads_and_mssql_guardrails() {
+        let req = request();
+        for (lock, pg_suffix, mssql_hint) in [
+            (RuntimeRowLockMode::None, "", ""),
+            (
+                RuntimeRowLockMode::ForKeyShare,
+                " FOR KEY SHARE",
+                " WITH (HOLDLOCK, ROWLOCK)",
+            ),
+            (
+                RuntimeRowLockMode::ForShare,
+                " FOR SHARE",
+                " WITH (HOLDLOCK, ROWLOCK)",
+            ),
+            (
+                RuntimeRowLockMode::ForUpdate,
+                " FOR UPDATE",
+                " WITH (UPDLOCK, HOLDLOCK, ROWLOCK)",
+            ),
+        ] {
+            let (pg_read, pg_vals) = req.render(DatabaseBackend::Postgres, lock, false).unwrap();
+            assert_eq!(pg_vals.len(), 1);
+            assert!(pg_read.starts_with("SELECT \"label\" FROM \"point_rows\" WHERE "));
+            assert!(pg_read.ends_with(&format!(" LIMIT 2{pg_suffix}")));
+
+            let (pg_exists, _) = req.render(DatabaseBackend::Postgres, lock, true).unwrap();
+            assert!(
+                pg_exists.starts_with("SELECT 1 AS \"graphql_orm_present\" FROM \"point_rows\"")
+            );
+            assert!(pg_exists.ends_with(&format!(" LIMIT 2{pg_suffix}")));
+
+            let (mssql_read, mssql_vals) = req.render(DatabaseBackend::Mssql, lock, false).unwrap();
+            assert_eq!(mssql_vals.len(), 1);
+            assert!(mssql_read.starts_with(&format!(
+                "SELECT TOP (2) [label] FROM [point_rows]{mssql_hint} WHERE "
+            )));
+
+            let (mssql_exists, _) = req.render(DatabaseBackend::Mssql, lock, true).unwrap();
+            assert!(mssql_exists.starts_with(&format!(
+                "SELECT TOP (2) 1 AS [graphql_orm_present] FROM [point_rows]{mssql_hint} WHERE "
+            )));
+
+            let (sqlite_read, _) = req.render(DatabaseBackend::Sqlite, lock, false).unwrap();
+            assert!(sqlite_read.starts_with("SELECT \"label\" FROM \"point_rows\" WHERE "));
+            assert!(sqlite_read.ends_with(" LIMIT 2"));
+        }
+
+        let mode_err = RuntimeKeyReadError::new(RuntimeKeyReadErrorCode::InvalidTransactionMode);
+        assert_eq!(mode_err.code().as_str(), "invalid_transaction_mode");
+        assert!(format!("{mode_err}").contains("invalid_transaction_mode"));
+        assert!(format!("{mode_err:?}").contains("InvalidTransactionMode"));
+
+        // Non-filterable relation correlation key is valid; MSSQL pattern/bind guardrails reject.
+        let field = |id: &str, name: &str, kind, filterable| RuntimeField {
+            description: None,
+            classification: None,
+            export: None,
+            id: FieldId::new(id).unwrap(),
+            api_name: name.into(),
+            physical_column: name.into(),
+            value_kind: kind,
+            nullable: false,
+            unique: false,
+            filterable,
+            sortable: false,
+            generated: false,
+            default: None,
+            format: None,
+            auto_timestamp: None,
+            auto_actor: None,
+        };
+        let schema = RuntimeSchema {
+            repository_only: true,
+            format_version: RUNTIME_SCHEMA_FORMAT_VERSION,
+            collections: vec![
+                RuntimeCollection {
+                    id: CollectionId::new("parents").unwrap(),
+                    api_type_name: "Parent".into(),
+                    api_plural_name: "Parents".into(),
+                    physical_table: "parents".into(),
+                    primary_key: vec![FieldId::new("parent_id").unwrap()],
+                    fields: vec![
+                        field("parent_id", "id", RuntimeValueKind::String, false),
+                        field("parent_scope", "scope", RuntimeValueKind::String, true),
+                    ],
+                    relations: vec![],
+                    indexes: vec![],
+                    composite_unique: vec![],
+                    default_order: vec![],
+                    label_fields: vec![],
+                    search: None,
+                    node_identity: None,
+                    live_subscriptions: None,
+                    classification: None,
+                    description: None,
+                    append_only: false,
+                    retention_purge: false,
+                },
+                RuntimeCollection {
+                    id: CollectionId::new("children").unwrap(),
+                    api_type_name: "Child".into(),
+                    api_plural_name: "Children".into(),
+                    physical_table: "children".into(),
+                    primary_key: vec![FieldId::new("child_id").unwrap()],
+                    fields: vec![
+                        field("child_id", "id", RuntimeValueKind::Integer, false),
+                        field(
+                            "child_parent_id",
+                            "parent_id",
+                            RuntimeValueKind::String,
+                            false,
+                        ),
+                        field("child_title", "title", RuntimeValueKind::String, true),
+                    ],
+                    relations: vec![RuntimeRelation {
+                        id: RelationId::new("parent").unwrap(),
+                        api_name: "parent".into(),
+                        target: CollectionId::new("parents").unwrap(),
+                        key_pairs: vec![RelationKeyPair {
+                            source: FieldId::new("child_parent_id").unwrap(),
+                            target: FieldId::new("parent_id").unwrap(),
+                        }],
+                        cardinality: RelationCardinality::One,
+                        enforce_foreign_key: false,
+                        on_delete: None,
+                        description: None,
+                        classification: None,
+                        export: None,
+                        join: None,
+                    }],
+                    indexes: vec![],
+                    composite_unique: vec![],
+                    default_order: vec![],
+                    label_fields: vec![],
+                    search: None,
+                    node_identity: None,
+                    live_subscriptions: None,
+                    classification: None,
+                    description: None,
+                    append_only: false,
+                    retention_purge: false,
+                },
+            ],
+        }
+        .validate()
+        .unwrap();
+        let parents = schema
+            .resolve_collection(&CollectionId::new("parents").unwrap())
+            .unwrap();
+        let parent_id_f = schema
+            .resolve_field(&parents, &FieldId::new("parent_id").unwrap())
+            .unwrap();
+        let parent_scope_f = schema
+            .resolve_field(&parents, &FieldId::new("parent_scope").unwrap())
+            .unwrap();
+        let children = schema
+            .resolve_collection(&CollectionId::new("children").unwrap())
+            .unwrap();
+        let child_id_f = schema
+            .resolve_field(&children, &FieldId::new("child_id").unwrap())
+            .unwrap();
+        let child_title_f = schema
+            .resolve_field(&children, &FieldId::new("child_title").unwrap())
+            .unwrap();
+        let parent_rel = schema
+            .resolve_relation(&children, &RelationId::new("parent").unwrap())
+            .unwrap();
+
+        let parent_scope_eq = schema
+            .runtime_compare(
+                &parents,
+                &parent_scope_f,
+                RuntimeScalarOperator::Eq,
+                RuntimeValue::String("north".into()),
+                Default::default(),
+            )
+            .unwrap();
+        let rel_pred = schema
+            .runtime_relation_filter(
+                &children,
+                &parent_rel,
+                RuntimeRelationQuantifier::Is,
+                Some(parent_scope_eq.clone()),
+                Some(parent_scope_eq),
+                Default::default(),
+            )
+            .unwrap();
+        let child_key = schema
+            .runtime_key(&children, &[(child_id_f, RuntimeValue::Integer(1))])
+            .unwrap();
+        let child_proj = schema
+            .resolve_projection(&children, &[child_title_f])
+            .unwrap();
+        let child_req = schema
+            .runtime_key_read_request(&child_key, &child_proj, &rel_pred, None, Default::default())
+            .expect("non-filterable relation correlation key must be accepted");
+        assert!(
+            child_req
+                .render(
+                    DatabaseBackend::Postgres,
+                    RuntimeRowLockMode::ForShare,
+                    false
+                )
+                .is_ok()
+        );
+
+        // String key on MSSQL includes sargable seek predicate alongside exact BIN2 check.
+        let parent_key = schema
+            .runtime_key(
+                &parents,
+                &[(parent_id_f, RuntimeValue::String("p1".into()))],
+            )
+            .unwrap();
+        let parent_proj = schema
+            .resolve_projection(&parents, std::slice::from_ref(&parent_scope_f))
+            .unwrap();
+        let true_pred = schema
+            .runtime_and(&parents, vec![], Default::default())
+            .unwrap();
+        let parent_req = schema
+            .runtime_key_read_request(
+                &parent_key,
+                &parent_proj,
+                &true_pred,
+                None,
+                Default::default(),
+            )
+            .unwrap();
+        let (mssql_pk_sql, mssql_pk_vals) = parent_req
+            .render(DatabaseBackend::Mssql, RuntimeRowLockMode::ForShare, false)
+            .unwrap();
+        assert_eq!(mssql_pk_vals.len(), 1);
+        assert!(mssql_pk_sql.contains("[id] = @P1 AND (CONVERT(nvarchar(max), [id])"));
+
+        // MSSQL pattern guardrails reject U+0000 and >8000 UTF-16 code units.
+        for bad in ["a\0b".to_owned(), "x".repeat(8001)] {
+            let pat = schema
+                .runtime_compare(
+                    &parents,
+                    &parent_scope_f,
+                    RuntimeScalarOperator::Contains,
+                    RuntimeValue::String(bad),
+                    Default::default(),
+                )
+                .unwrap();
+            let req = schema
+                .runtime_key_read_request(&parent_key, &parent_proj, &pat, None, Default::default())
+                .unwrap();
+            assert_eq!(
+                req.render(DatabaseBackend::Mssql, RuntimeRowLockMode::ForShare, true)
+                    .unwrap_err()
+                    .code(),
+                RuntimeKeyReadErrorCode::InvalidPredicate,
+            );
+            assert!(
+                req.render(
+                    DatabaseBackend::Postgres,
+                    RuntimeRowLockMode::ForShare,
+                    true
+                )
+                .is_ok()
+            );
+        }
+
+        // MSSQL enforces the 2,000-parameter ceiling even with looser request limits.
+        let loose = RuntimeQueryLimits {
+            max_values_per_list: 2500,
+            max_bind_parameters: 2500,
+            ..Default::default()
+        };
+        let big_list = schema
+            .runtime_list(
+                &parents,
+                &parent_scope_f,
+                RuntimeListOperator::In,
+                (0..2000)
+                    .map(|i| RuntimeValue::String(format!("s{i}")))
+                    .collect(),
+                loose,
+            )
+            .unwrap();
+        let big_req = schema
+            .runtime_key_read_request(&parent_key, &parent_proj, &big_list, None, loose)
+            .unwrap();
+        assert_eq!(
+            big_req
+                .render(DatabaseBackend::Mssql, RuntimeRowLockMode::ForShare, true)
+                .unwrap_err()
+                .code(),
+            RuntimeKeyReadErrorCode::LimitExceeded,
+        );
     }
 }
