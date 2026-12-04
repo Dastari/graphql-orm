@@ -19,6 +19,37 @@ supersedes: []
 `secrecy::SecretString`. See the
 [storage migration](crates/graphql-orm-storage/MIGRATION.md#0260-zeroizing-s3-secret-access-keys).
 
+### Limit semantic type reference nesting (#1047)
+
+**Action needed** in operation catalog 0.23.0, which ORM 0.266.0 re-exports, for
+code that moves a field out of a `GraphqlSemanticTypeRef` by value, or that
+parses, decodes or serializes standalone types with more than 16 nested lists.
+Upgrade ORM and macros together. Valid catalogues already meet the limit and
+retain their wire format and fingerprints.
+
+- `GraphqlSemanticTypeRef` implements `Drop`, so a pattern that binds `item` or
+  `name` by value no longer compiles (E0509). Match by reference, and clone the
+  part you need to keep:
+
+  ```rust
+  // Before: `while let GraphqlSemanticTypeRef::List { item, .. } = current { current = *item }`
+  let mut current = &type_ref;
+  while let GraphqlSemanticTypeRef::List { item, .. } = current {
+      current = item;
+  }
+  ```
+
+- Keep at most 16 list wrappers around the named type. Decoding a deeper value
+  fails, and serializing one built in code now returns an error. Regenerate
+  stored values that are deeper.
+- `parse_graphql_type` refuses a signature with more than 16 nested lists with
+  `semantic type nesting is invalid`, and catalogue composition returns that
+  error for such an argument or result signature. Earlier releases returned a
+  parsed value from the parser. Generated field, argument and input metadata
+  over the limit never passed catalogue validation, and now panics as soon as
+  it is built. Reduce the list nesting of the declared type.
+- `Debug` output stops at the same limit and marks the omitted item with `..`.
+
 ### Validate AI tools against finished SDL (#912)
 
 **Action needed** in AI 0.185.0 and tool profiles 0.47.0. Supply the finished

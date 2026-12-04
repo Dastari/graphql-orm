@@ -14,6 +14,7 @@ mod client;
 pub use client::*;
 mod resolvers;
 pub use resolvers::*;
+mod type_ref;
 
 /// Current semantic-catalogue wire version.
 pub const GRAPHQL_SEMANTIC_CATALOG_VERSION: u16 = 3;
@@ -30,6 +31,7 @@ const MAXIMUM_ENTITIES: usize = 4_096;
 const MAXIMUM_FIELDS_PER_ENTITY: usize = 2_048;
 const MAXIMUM_OPERATIONS: usize = 8_192;
 const MAXIMUM_ARGUMENTS: usize = 256;
+const MAXIMUM_TYPE_LIST_DEPTH: usize = 16;
 /// Maximum ordered label fields of one semantic entity.
 pub const GRAPHQL_SEMANTIC_MAXIMUM_LABEL_FIELDS: usize = 4;
 
@@ -275,8 +277,15 @@ pub enum GraphqlSemanticTypeKind {
 }
 
 /// Closed public GraphQL type reference.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(tag = "shape", rename_all = "snake_case", deny_unknown_fields)]
+///
+/// Serde encodes this as a `shape`-tagged object. Serialization and
+/// deserialization accept up to 16 nested lists, matching catalogue validation.
+///
+/// The public variants can hold a deeper value. Dropping, cloning and comparing
+/// one use constant stack space, serialization returns an error, and `Debug`
+/// elides items past the limit. The type implements [`Drop`], so match by
+/// reference to inspect `item`; its fields cannot be moved out of a value.
+#[derive(Eq)]
 pub enum GraphqlSemanticTypeRef {
     /// Named scalar, enum, or object.
     Named {
@@ -292,7 +301,6 @@ pub enum GraphqlSemanticTypeRef {
         /// Whether the list itself may be null.
         nullable: bool,
         /// Required positive ceiling for selectable relationship collections.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         maximum_items: Option<u32>,
         /// Public item type.
         item: Box<GraphqlSemanticTypeRef>,
@@ -319,9 +327,12 @@ impl GraphqlSemanticTypeRef {
     }
 
     fn leaf_kind(&self) -> Option<GraphqlSemanticTypeKind> {
-        match self {
-            Self::Named { kind, .. } => Some(*kind),
-            Self::List { item, .. } => item.leaf_kind(),
+        let mut current = self;
+        loop {
+            match current {
+                Self::Named { kind, .. } => return Some(*kind),
+                Self::List { item, .. } => current = item,
+            }
         }
     }
 
@@ -330,32 +341,40 @@ impl GraphqlSemanticTypeRef {
     }
 
     fn set_leaf_kind(&mut self, replacement: GraphqlSemanticTypeKind) {
-        match self {
-            Self::Named { kind, .. } => *kind = replacement,
-            Self::List { item, .. } => item.set_leaf_kind(replacement),
+        let mut current = self;
+        loop {
+            match current {
+                Self::Named { kind, .. } => {
+                    *kind = replacement;
+                    return;
+                }
+                Self::List { item, .. } => current = item,
+            }
         }
     }
 
-    fn validate(&self, depth: usize) -> Result<(), GraphqlSemanticError> {
-        if depth > 16 {
-            return Err(GraphqlSemanticError::new(
-                "semantic type nesting is invalid",
-            ));
-        }
-        match self {
-            Self::Named { name, .. } if !valid_graphql_name(name) => {
-                Err(GraphqlSemanticError::new("semantic type name is invalid"))
+    fn validate(&self, mut depth: usize) -> Result<(), GraphqlSemanticError> {
+        let mut current = self;
+        loop {
+            if depth > MAXIMUM_TYPE_LIST_DEPTH {
+                return Err(GraphqlSemanticError::new(type_ref::NESTING_INVALID));
             }
-            Self::Named { .. } => Ok(()),
-            Self::List {
-                maximum_items,
-                item,
-                ..
-            } => {
-                if maximum_items.is_some_and(|limit| limit == 0) {
-                    return Err(GraphqlSemanticError::new("semantic list bound is invalid"));
+            match current {
+                Self::Named { name, .. } if !valid_graphql_name(name) => {
+                    return Err(GraphqlSemanticError::new("semantic type name is invalid"));
                 }
-                item.validate(depth + 1)
+                Self::Named { .. } => return Ok(()),
+                Self::List {
+                    maximum_items,
+                    item,
+                    ..
+                } => {
+                    if maximum_items.is_some_and(|limit| limit == 0) {
+                        return Err(GraphqlSemanticError::new("semantic list bound is invalid"));
+                    }
+                    current = item;
+                    depth += 1;
+                }
             }
         }
     }
@@ -1328,7 +1347,7 @@ impl GraphqlSemanticCatalog {
                 disclosure.export = GraphqlSemanticExport::NeverExport;
             }
             operation.result_disclosure = Some(disclosure);
-            operation.fingerprint = operation.compute_fingerprint();
+            operation.fingerprint = operation.compute_fingerprint()?;
         }
         operations.sort_by(|left, right| {
             (left.kind, left.field_name.as_str()).cmp(&(right.kind, right.field_name.as_str()))
@@ -1339,7 +1358,7 @@ impl GraphqlSemanticCatalog {
             operations,
             fingerprint: String::new(),
         };
-        catalog.fingerprint = catalog.compute_fingerprint();
+        catalog.fingerprint = catalog.compute_fingerprint()?;
         catalog.validate()?;
         Ok(catalog)
     }
@@ -1399,7 +1418,8 @@ impl GraphqlSemanticCatalog {
                 ));
             }
         }
-        if !valid_fingerprint(&self.fingerprint) || self.compute_fingerprint() != self.fingerprint {
+        if !valid_fingerprint(&self.fingerprint) || self.compute_fingerprint()? != self.fingerprint
+        {
             return Err(GraphqlSemanticError::new(
                 "semantic catalogue fingerprint is stale",
             ));
@@ -1449,7 +1469,7 @@ impl GraphqlSemanticCatalog {
         .map_err(|_| GraphqlSemanticError::new("semantic catalogue extension is invalid"))
     }
 
-    fn compute_fingerprint(&self) -> String {
+    fn compute_fingerprint(&self) -> Result<String, GraphqlSemanticError> {
         #[derive(Serialize)]
         struct FingerprintInput<'a> {
             algorithm: &'static str,
@@ -1497,8 +1517,7 @@ impl GraphqlSemanticCatalog {
                 })
                 .collect(),
         };
-        let value = serde_json::to_value(input).expect("semantic fingerprint input serializes");
-        hex_sha256(&canonical_json_bytes(&value))
+        fingerprint_value(input).map(|value| hex_sha256(&canonical_json_bytes(&value)))
     }
 }
 
@@ -1544,7 +1563,7 @@ impl GraphqlSemanticOperationDescriptor {
                 }),
             fingerprint: String::new(),
         };
-        descriptor.fingerprint = descriptor.compute_fingerprint();
+        descriptor.fingerprint = descriptor.compute_fingerprint()?;
         Ok(descriptor)
     }
 
@@ -1598,7 +1617,7 @@ impl GraphqlSemanticOperationDescriptor {
             fingerprint: String::new(),
         };
         validate_operation_structure(&descriptor)?;
-        descriptor.fingerprint = descriptor.compute_fingerprint();
+        descriptor.fingerprint = descriptor.compute_fingerprint()?;
         Ok(descriptor)
     }
 
@@ -1643,7 +1662,7 @@ impl GraphqlSemanticOperationDescriptor {
             fingerprint: String::new(),
         };
         validate_operation_structure(&descriptor)?;
-        descriptor.fingerprint = descriptor.compute_fingerprint();
+        descriptor.fingerprint = descriptor.compute_fingerprint()?;
         Ok(descriptor)
     }
 
@@ -1664,7 +1683,7 @@ impl GraphqlSemanticOperationDescriptor {
         self.result_disclosure = Some(disclosure);
         self.fingerprint.clear();
         validate_operation_structure(&self)?;
-        self.fingerprint = self.compute_fingerprint();
+        self.fingerprint = self.compute_fingerprint()?;
         Ok(self)
     }
 
@@ -1694,7 +1713,7 @@ impl GraphqlSemanticOperationDescriptor {
         }
         self.fingerprint.clear();
         validate_operation_structure(&self)?;
-        self.fingerprint = self.compute_fingerprint();
+        self.fingerprint = self.compute_fingerprint()?;
         Ok(self)
     }
 
@@ -1719,7 +1738,7 @@ impl GraphqlSemanticOperationDescriptor {
         self.ai_mutation_execution = Some(policy);
         self.fingerprint.clear();
         validate_operation_structure(&self)?;
-        self.fingerprint = self.compute_fingerprint();
+        self.fingerprint = self.compute_fingerprint()?;
         Ok(self)
     }
 
@@ -1739,18 +1758,24 @@ impl GraphqlSemanticOperationDescriptor {
         self.subscription_observation = Some(observation);
         self.fingerprint.clear();
         validate_operation_structure(&self)?;
-        self.fingerprint = self.compute_fingerprint();
+        self.fingerprint = self.compute_fingerprint()?;
         Ok(self)
     }
 
-    fn compute_fingerprint(&self) -> String {
-        let mut value = serde_json::to_value(self).expect("semantic operation serializes");
+    fn compute_fingerprint(&self) -> Result<String, GraphqlSemanticError> {
+        let mut value = fingerprint_value(self)?;
         value
             .as_object_mut()
             .expect("semantic operation is object")
             .remove("fingerprint");
-        hex_sha256(&canonical_json_bytes(&value))
+        Ok(hex_sha256(&canonical_json_bytes(&value)))
     }
+}
+
+// An over-deep type reference is the only part of a fingerprint input that
+// refuses to serialize. Some inputs are fingerprinted before they are validated.
+fn fingerprint_value(input: impl Serialize) -> Result<serde_json::Value, GraphqlSemanticError> {
+    serde_json::to_value(input).map_err(|_| GraphqlSemanticError::new(type_ref::NESTING_INVALID))
 }
 
 fn validate_entity(entity: &GraphqlEntitySemanticMetadata) -> Result<(), GraphqlSemanticError> {
@@ -1994,7 +2019,7 @@ fn validate_operation(
 ) -> Result<(), GraphqlSemanticError> {
     validate_operation_structure(operation)?;
     if !valid_fingerprint(&operation.fingerprint)
-        || operation.compute_fingerprint() != operation.fingerprint
+        || operation.compute_fingerprint()? != operation.fingerprint
     {
         return Err(GraphqlSemanticError::new(
             "semantic operation fingerprint is stale",
@@ -2316,7 +2341,8 @@ fn has_positive_list_bound(type_ref: &GraphqlSemanticTypeRef) -> bool {
 ///
 /// # Errors
 ///
-/// Returns an error for malformed or unsupported type syntax.
+/// Returns an error for malformed or unsupported type syntax, or for a
+/// signature with more than 16 nested lists.
 pub fn parse_graphql_type(value: &str) -> Result<GraphqlSemanticTypeRef, GraphqlSemanticError> {
     let mut current = value;
     let mut list_wrappers = Vec::new();
@@ -2332,6 +2358,9 @@ pub fn parse_graphql_type(value: &str) -> Result<GraphqlSemanticTypeRef, Graphql
             ));
         }
         if let Some(element) = inner.strip_prefix('[').and_then(|v| v.strip_suffix(']')) {
+            if list_wrappers.len() == MAXIMUM_TYPE_LIST_DEPTH {
+                return Err(GraphqlSemanticError::new(type_ref::NESTING_INVALID));
+            }
             list_wrappers.push(nullable);
             current = element;
             continue;
@@ -2369,7 +2398,7 @@ mod entity_source_tests {
     use super::*;
 
     #[test]
-    fn parse_graphql_type_rejects_repeated_non_null_and_parses_deep_lists_iteratively() {
+    fn parse_graphql_type_rejects_repeated_non_null_and_bounds_list_nesting() {
         assert_eq!(
             parse_graphql_type("String!").unwrap(),
             GraphqlSemanticTypeRef::named("String", GraphqlSemanticTypeKind::Scalar, false)
@@ -2387,19 +2416,21 @@ mod entity_source_tests {
                 "expected malformed type {malformed:?} to be rejected"
             );
         }
+        let nested = |depth| format!("{}String!{}", "[".repeat(depth), "]".repeat(depth));
+        let parsed = parse_graphql_type(&nested(MAXIMUM_TYPE_LIST_DEPTH)).unwrap();
+        let mut current = &parsed;
+        let mut unwrapped = 0_usize;
+        while let GraphqlSemanticTypeRef::List { item, .. } = current {
+            unwrapped += 1;
+            current = item;
+        }
+        assert_eq!(unwrapped, MAXIMUM_TYPE_LIST_DEPTH);
+        assert_eq!(
+            *current,
+            GraphqlSemanticTypeRef::named("String", GraphqlSemanticTypeKind::Scalar, false)
+        );
         for depth in [65_usize, 200_usize] {
-            let deep = format!("{}String!{}", "[".repeat(depth), "]".repeat(depth));
-            let mut current = parse_graphql_type(&deep).unwrap();
-            let mut unwrapped = 0_usize;
-            while let GraphqlSemanticTypeRef::List { item, .. } = current {
-                unwrapped += 1;
-                current = *item;
-            }
-            assert_eq!(unwrapped, depth);
-            assert_eq!(
-                current,
-                GraphqlSemanticTypeRef::named("String", GraphqlSemanticTypeKind::Scalar, false)
-            );
+            assert!(parse_graphql_type(&nested(depth)).is_err());
         }
     }
 
