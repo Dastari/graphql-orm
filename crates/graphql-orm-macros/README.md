@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.264.0 delegates standalone generated single-row GraphQL creates
+to the ORM runtime. [Migration](../../MIGRATION.md#02640-standalone-graphql-creates).
+
 Version 0.263.0 aligns with
 [ORM 0.263.0](../../MIGRATION.md#02630-rust-199-clippy-compatibility).
 

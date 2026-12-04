@@ -1248,8 +1248,12 @@ async fn write_object_entry(
         // A matching stored blob does not establish that current source
         // bytes still match the index checksum. Preserve independent
         // source validation before reusing verified repository content.
-        let (source_checksum, source_size) =
-            hash_object_source(objects.load_object_stream(&object).await?).await?;
+        let (source_checksum, source_size) = hash_object_source(
+            objects.load_object_stream(&object).await?,
+            limit,
+            &object.storage_key,
+        )
+        .await?;
         if source_checksum != object.sha256_hex {
             return Err(BackupError::ChecksumMismatch {
                 key: content_key,
@@ -1296,7 +1300,14 @@ async fn write_object_entry(
     ))
 }
 
-async fn hash_object_source(source: StorageByteStream) -> Result<(String, u64), BackupError> {
+pub(crate) async fn hash_object_source(
+    source: StorageByteStream,
+    limit: BackupByteLimit,
+    storage_key: &str,
+) -> Result<(String, u64), BackupError> {
+    if let Some(hint) = source.size_hint() {
+        check_backup_limit(limit, hint, storage_key, BackupCapacityLimitKind::Object)?;
+    }
     let mut hasher = Sha256::new();
     let mut size = 0_u64;
     let mut stream = source.into_inner();
@@ -1307,6 +1318,7 @@ async fn hash_object_source(source: StorageByteStream) -> Result<(String, u64), 
             .ok_or(BackupError::CapacityExceeded {
                 limit_bytes: u64::MAX,
             })?;
+        check_backup_limit(limit, size, storage_key, BackupCapacityLimitKind::Object)?;
         hasher.update(&chunk);
     }
     Ok((format!("{:x}", hasher.finalize()), size))

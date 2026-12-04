@@ -3,12 +3,26 @@ title: "graphql-orm-storage"
 kind: reference
 status: active
 owner: graphql-orm-storage-maintainers
-last_reviewed: 2026-11-18
+last_reviewed: 2026-12-03
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # graphql-orm-storage
+
+Version 0.23.0 hardens local multipart staging, native SMB reparse-point
+handling, and S3 transport and copy-source encoding: local multipart receipts
+strictly validate single-component part filenames, bind `abort_multipart` to
+the upload manifest's key, re-check destination leaf links before publication,
+harden upload lock opens against non-regular and hard-linked files, and open
+the root without following links in `sweep_temp_files`; normal SMB `BlobStore`
+operations open handles with `FILE_OPEN_REPARSE_POINT`, refuse reparse-point
+handles, and skip reparse-point entries in listings; S3 `copy_blob`
+percent-encodes `x-amz-copy-source` segments while preserving `/`, configures
+default connect/read/operation timeouts, zeroizes its retained secret key on
+backend drop, and refuses plaintext `http://` endpoints unless the host calls
+`S3StorageBackend::with_allow_insecure_http(true)`. See
+[MIGRATION.md](MIGRATION.md#0220-to-0230-local-multipart-smb-reparse-point-and-s3-hardening).
 
 Version 0.22.0 preserves the SMB sweep error under Rust 1.99 Clippy and
 omits repository agent tooling from the Cargo package.

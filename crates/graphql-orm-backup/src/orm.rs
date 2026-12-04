@@ -14,7 +14,6 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use futures::StreamExt;
 use graphql_orm::graphql::orm::{
     BackupRestoreExternallyManaged, BackupRow as OrmBackupRow, BackupValue, ColumnBackupPolicy,
     DatabaseBackend, EntityBackupDescriptor, EntityMetadata, GraphqlOrmBackupRuntime,
@@ -27,9 +26,9 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::{
-    BackupByteLimit, BackupChangeExport, BackupError, BackupObjectIndex, BackupObjectRef,
-    BackupRow, BackupTableExport, GraphqlOrmBackupAdapter, GraphqlOrmBackupSchema, RestoreContext,
-    RestoreMode, collect_backup_stream,
+    BackupByteLimit, BackupCapacityLimits, BackupChangeExport, BackupError, BackupObjectIndex,
+    BackupObjectRef, BackupRow, BackupTableExport, GraphqlOrmBackupAdapter, GraphqlOrmBackupSchema,
+    RestoreContext, RestoreMode, collect_backup_stream,
 };
 
 #[cfg(feature = "orm-sqlite")]
@@ -560,6 +559,7 @@ pub struct OrmBackupObjectIndex {
     columns: OrmObjectIndexColumns,
     store: Arc<dyn BlobStore>,
     buffered_limit: BackupByteLimit,
+    object_limit: BackupByteLimit,
 }
 
 impl OrmBackupObjectIndex {
@@ -571,12 +571,14 @@ impl OrmBackupObjectIndex {
         columns: OrmObjectIndexColumns,
         store: Arc<dyn BlobStore>,
     ) -> Self {
+        let defaults = BackupCapacityLimits::default();
         Self {
             database,
             entities,
             columns,
             store,
-            buffered_limit: BackupByteLimit::default(),
+            buffered_limit: defaults.buffered_bytes,
+            object_limit: defaults.object_bytes,
         }
     }
 
@@ -586,6 +588,25 @@ impl OrmBackupObjectIndex {
     #[must_use]
     pub fn with_buffered_byte_limit(mut self, limit: BackupByteLimit) -> Self {
         self.buffered_limit = limit;
+        self
+    }
+
+    /// Configures the maximum object size hashed during live metadata backfill
+    /// (default [`BackupCapacityLimits::object_bytes`], which is unbounded).
+    /// Declared stream size hints and streamed chunks are checked against this
+    /// limit before reading further chunks.
+    #[must_use]
+    pub fn with_object_byte_limit(mut self, limit: BackupByteLimit) -> Self {
+        self.object_limit = limit;
+        self
+    }
+
+    /// Configures both buffered-read and live-backfill object limits from the
+    /// repository's [`BackupCapacityLimits`].
+    #[must_use]
+    pub fn with_capacity_limits(mut self, limits: BackupCapacityLimits) -> Self {
+        self.buffered_limit = limits.buffered_bytes;
+        self.object_limit = limits.object_bytes;
         self
     }
 
@@ -620,6 +641,7 @@ impl OrmBackupObjectIndex {
             &storage_key,
             recorded_sha256,
             recorded_size,
+            self.object_limit,
         )
         .await?;
 
@@ -759,6 +781,7 @@ async fn object_metadata_from_store(
     storage_key: &str,
     recorded_sha256: Option<String>,
     recorded_size: Option<i64>,
+    limit: BackupByteLimit,
 ) -> Result<(String, u64), BackupError> {
     if let (Some(checksum), Some(size)) = (recorded_sha256, recorded_size)
         && is_valid_sha256_hex(&checksum)
@@ -766,20 +789,12 @@ async fn object_metadata_from_store(
     {
         return Ok((checksum.to_ascii_lowercase(), size as u64));
     }
-    // Ignore untrusted size hints: hashing needs neither reservation nor a buffer.
-    let mut stream = load_blob_stream(store, storage_key).await?.into_inner();
-    let mut hasher = Sha256::new();
-    let mut size = 0_u64;
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk?;
-        size = size
-            .checked_add(chunk.len() as u64)
-            .ok_or(BackupError::CapacityExceeded {
-                limit_bytes: u64::MAX,
-            })?;
-        hasher.update(&chunk);
-    }
-    Ok((format!("{:x}", hasher.finalize()), size))
+    crate::backup::hash_object_source(
+        load_blob_stream(store, storage_key).await?,
+        limit,
+        storage_key,
+    )
+    .await
 }
 
 fn crate_row_from_orm(row: OrmBackupRow) -> Result<BackupRow, BackupError> {
@@ -853,6 +868,20 @@ fn row_value<'a>(row: &'a OrmBackupRow, column: &str) -> Result<&'a BackupValue,
     })
 }
 
+fn backup_value_kind_name(value: &BackupValue) -> &'static str {
+    match value {
+        BackupValue::Null => "Null",
+        BackupValue::Bool(_) => "Bool",
+        BackupValue::Integer(_) => "Integer",
+        BackupValue::Float(_) => "Float",
+        BackupValue::Decimal(_) => "Decimal",
+        BackupValue::String(_) => "String",
+        BackupValue::Uuid(_) => "Uuid",
+        BackupValue::Json(_) => "Json",
+        BackupValue::Bytes(_) => "Bytes",
+    }
+}
+
 fn row_uuid(row: &OrmBackupRow, column: &str) -> Result<Uuid, BackupError> {
     match row_value(row, column)? {
         BackupValue::Uuid(value) => Ok(*value),
@@ -866,8 +895,9 @@ fn row_uuid(row: &OrmBackupRow, column: &str) -> Result<Uuid, BackupError> {
         }
         other => Err(BackupError::Database {
             message: format!(
-                "object index column {column} in table {} has unsupported uuid value {other:?}",
-                row.table_name
+                "object index column {column} in table {} has unsupported uuid value type {}",
+                row.table_name,
+                backup_value_kind_name(other)
             ),
         }),
     }
@@ -878,8 +908,9 @@ fn row_string(row: &OrmBackupRow, column: &str) -> Result<String, BackupError> {
         BackupValue::String(value) => Ok(value.clone()),
         other => Err(BackupError::Database {
             message: format!(
-                "object index column {column} in table {} has unsupported string value {other:?}",
-                row.table_name
+                "object index column {column} in table {} has unsupported string value type {}",
+                row.table_name,
+                backup_value_kind_name(other)
             ),
         }),
     }
@@ -925,6 +956,8 @@ fn quote_identifier(identifier: &str) -> String {
 #[cfg(test)]
 mod object_stream_capacity_tests {
     use super::*;
+    use crate::BackupCapacityLimitKind;
+    use futures::StreamExt;
     use graphql_orm_storage::{
         BlobBody, BlobListPage, BlobMetadata, BlobPutOptions, BlobWriteOutcome, StorageBackend,
         StorageError,
@@ -1081,9 +1114,10 @@ mod object_stream_capacity_tests {
             (Some(checksum.clone()), None),
             (Some(checksum.clone()), Some(-1)),
         ] {
-            let actual = object_metadata_from_store(&store, "owned", hash, size)
-                .await
-                .expect("streamed backfill ignores allocation hint");
+            let actual =
+                object_metadata_from_store(&store, "owned", hash, size, BackupByteLimit::Unbounded)
+                    .await
+                    .expect("streamed backfill ignores allocation hint");
             assert_eq!(actual, (checksum.clone(), 6));
         }
         assert_eq!(store.reads.load(Ordering::SeqCst), 4);
@@ -1100,6 +1134,7 @@ mod object_stream_capacity_tests {
             "owned",
             Some(crate::bytes_sha256_hex(b"abcdef")),
             Some(1),
+            BackupByteLimit::Unbounded,
         )
         .await
         .expect("valid metadata deferred to backup integrity verification");
@@ -1126,6 +1161,268 @@ mod object_stream_capacity_tests {
                 .await
                 .expect("reviewed finite override"),
             b"abcdef"[..]
+        );
+    }
+
+    #[test]
+    fn row_uuid_and_row_string_do_not_format_raw_column_values() {
+        let mut values = BTreeMap::new();
+        values.insert("secret_int".to_string(), BackupValue::Integer(987_654_321));
+        values.insert(
+            "secret_json".to_string(),
+            BackupValue::Json(serde_json::json!({"token": "CANARY_SECRET_TOKEN"})),
+        );
+        values.insert(
+            "secret_bytes".to_string(),
+            BackupValue::Bytes(b"RAW_SECRET_BYTES".to_vec()),
+        );
+        let row = OrmBackupRow {
+            table_name: "documents".to_string(),
+            primary_key: "1".to_string(),
+            row_hash: "h".to_string(),
+            values,
+        };
+
+        for (col, forbidden) in [
+            ("secret_int", "987654321"),
+            ("secret_json", "CANARY_SECRET_TOKEN"),
+            ("secret_bytes", "RAW_SECRET_BYTES"),
+        ] {
+            let uuid_err = row_uuid(&row, col).expect_err("non-uuid must fail");
+            let uuid_msg = uuid_err.to_string();
+            assert!(
+                !uuid_msg.contains(forbidden),
+                "row_uuid error leaked raw value ({forbidden}): {uuid_msg}"
+            );
+            let str_err = row_string(&row, col).expect_err("non-string must fail");
+            let str_msg = str_err.to_string();
+            assert!(
+                !str_msg.contains(forbidden),
+                "row_string error leaked raw value ({forbidden}): {str_msg}"
+            );
+        }
+    }
+
+    struct CountingChunkStore {
+        polled: Arc<AtomicUsize>,
+        chunks: Vec<Bytes>,
+        hint: Option<u64>,
+    }
+
+    #[async_trait]
+    impl BlobStore for CountingChunkStore {
+        fn backend(&self) -> StorageBackend {
+            StorageBackend::Local
+        }
+        async fn get_blob(&self, key: &str) -> Result<BlobBody, StorageError> {
+            let polled = Arc::clone(&self.polled);
+            let chunks = self.chunks.clone();
+            let stream = futures::stream::unfold(0_usize, move |i| {
+                let polled = Arc::clone(&polled);
+                let chunks = chunks.clone();
+                async move {
+                    let chunk = chunks.get(i)?.clone();
+                    polled.fetch_add(1, Ordering::SeqCst);
+                    Some((Ok(chunk), i + 1))
+                }
+            });
+            let body = match self.hint {
+                Some(hint) => StorageByteStream::with_size_hint(Box::pin(stream), hint),
+                None => StorageByteStream::new(Box::pin(stream)),
+            };
+            Ok(BlobBody {
+                key: key.to_string(),
+                metadata: None,
+                body,
+            })
+        }
+        async fn put_blob(
+            &self,
+            _: &str,
+            _: StorageByteStream,
+            _: BlobPutOptions,
+        ) -> Result<BlobWriteOutcome, StorageError> {
+            panic!("read-only fixture")
+        }
+        async fn blob_exists(&self, _: &str) -> Result<bool, StorageError> {
+            panic!("read-only fixture")
+        }
+        async fn head_blob(&self, _: &str) -> Result<Option<BlobMetadata>, StorageError> {
+            panic!("read-only fixture")
+        }
+        async fn list_blobs_page(
+            &self,
+            _: &str,
+            _: Option<String>,
+            _: usize,
+        ) -> Result<BlobListPage, StorageError> {
+            panic!("read-only fixture")
+        }
+        async fn delete_blob(&self, _: &str) -> Result<(), StorageError> {
+            panic!("read-only fixture")
+        }
+    }
+
+    #[tokio::test]
+    async fn object_metadata_backfill_stops_at_object_limit_without_draining() {
+        let many_chunks = vec![Bytes::from_static(b"0123456789"); 100];
+
+        // Case 1: unhinted stream stops as soon as observed bytes cross object_bytes.
+        let polled = Arc::new(AtomicUsize::new(0));
+        let store = CountingChunkStore {
+            polled: Arc::clone(&polled),
+            chunks: many_chunks.clone(),
+            hint: None,
+        };
+        let err = object_metadata_from_store(
+            &store,
+            "objects/oversized.bin",
+            None,
+            None,
+            BackupByteLimit::Bytes(16),
+        )
+        .await
+        .expect_err("oversized live-store backfill must fail");
+        assert!(
+            matches!(
+                err,
+                BackupError::BackupCapacityExceeded {
+                    limit: BackupCapacityLimitKind::Object,
+                    limit_bytes: 16,
+                    observed_bytes: 20,
+                    ..
+                }
+            ),
+            "expected BackupCapacityExceeded(Object, 16, 20), got {err:?}"
+        );
+        assert!(
+            polled.load(Ordering::SeqCst) <= 2,
+            "backfill must stop at limit without draining all 100 chunks, polled={}",
+            polled.load(Ordering::SeqCst)
+        );
+
+        // Case 2: declared size_hint over the limit fails before polling any chunks.
+        let polled_hint = Arc::new(AtomicUsize::new(0));
+        let hinted_store = CountingChunkStore {
+            polled: Arc::clone(&polled_hint),
+            chunks: many_chunks,
+            hint: Some(1_000),
+        };
+        let err = object_metadata_from_store(
+            &hinted_store,
+            "objects/hinted.bin",
+            None,
+            None,
+            BackupByteLimit::Bytes(16),
+        )
+        .await
+        .expect_err("oversized size_hint must fail before reading chunks");
+        assert!(
+            matches!(
+                err,
+                BackupError::BackupCapacityExceeded {
+                    limit: BackupCapacityLimitKind::Object,
+                    limit_bytes: 16,
+                    observed_bytes: 1_000,
+                    ..
+                }
+            ),
+            "expected BackupCapacityExceeded(Object, 16, 1000), got {err:?}"
+        );
+        assert_eq!(
+            polled_hint.load(Ordering::SeqCst),
+            0,
+            "oversized size_hint must not poll stream chunks"
+        );
+
+        // Case 3: stream at the exact boundary succeeds.
+        let polled_exact = Arc::new(AtomicUsize::new(0));
+        let exact_store = CountingChunkStore {
+            polled: Arc::clone(&polled_exact),
+            chunks: vec![
+                Bytes::from_static(b"0123456789"),
+                Bytes::from_static(b"abcdef"),
+            ],
+            hint: Some(16),
+        };
+        let (digest, size) = object_metadata_from_store(
+            &exact_store,
+            "objects/exact.bin",
+            None,
+            None,
+            BackupByteLimit::Bytes(16),
+        )
+        .await
+        .expect("exact-boundary backfill must succeed");
+        assert_eq!(size, 16);
+        assert_eq!(digest, crate::bytes_sha256_hex(b"0123456789abcdef"));
+        assert_eq!(polled_exact.load(Ordering::SeqCst), 2);
+    }
+
+    #[cfg(feature = "orm-sqlite")]
+    #[tokio::test]
+    async fn orm_object_index_capacity_limits_bound_live_metadata_backfill() {
+        let pool = graphql_orm::sqlx::SqlitePool::connect("sqlite::memory:")
+            .await
+            .expect("owned in-memory DB");
+        let polled = Arc::new(AtomicUsize::new(0));
+        let store = Arc::new(CountingChunkStore {
+            polled: Arc::clone(&polled),
+            chunks: vec![Bytes::from_static(b"0123456789"); 100],
+            hint: None,
+        });
+        let index = OrmBackupObjectIndex::new(
+            Arc::new(Database::new(pool)),
+            Vec::new(),
+            OrmObjectIndexColumns {
+                table_name: "objects".to_string(),
+                object_id_column: "id".to_string(),
+                storage_key_column: "key".to_string(),
+                sha256_hex_column: "hash".to_string(),
+                size_bytes_column: "size".to_string(),
+                mime_type_column: None,
+            },
+            store,
+        )
+        .with_capacity_limits(BackupCapacityLimits {
+            object_bytes: BackupByteLimit::Bytes(16),
+            ..BackupCapacityLimits::default()
+        });
+        let row = OrmBackupRow {
+            table_name: "objects".to_string(),
+            primary_key: "1".to_string(),
+            row_hash: String::new(),
+            values: BTreeMap::from([
+                ("id".to_string(), BackupValue::Uuid(Uuid::nil())),
+                (
+                    "key".to_string(),
+                    BackupValue::String("objects/oversized.bin".to_string()),
+                ),
+                ("hash".to_string(), BackupValue::Null),
+                ("size".to_string(), BackupValue::Null),
+            ]),
+        };
+
+        let err = index
+            .object_ref_from_row(&row)
+            .await
+            .expect_err("row backfill exceeding capacity limit must fail");
+        assert!(
+            matches!(
+                err,
+                BackupError::BackupCapacityExceeded {
+                    limit: BackupCapacityLimitKind::Object,
+                    limit_bytes: 16,
+                    observed_bytes: 20,
+                    ..
+                }
+            ),
+            "expected BackupCapacityExceeded(Object, 16, 20), got {err:?}"
+        );
+        assert!(
+            polled.load(Ordering::SeqCst) <= 2,
+            "OrmBackupObjectIndex backfill must stop at limit without draining all chunks, polled={}",
+            polled.load(Ordering::SeqCst)
         );
     }
 }

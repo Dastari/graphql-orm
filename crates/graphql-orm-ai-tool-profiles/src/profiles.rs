@@ -1049,6 +1049,7 @@ impl AiGraphqlToolManifestBuilder {
             profile.field_name.clone(),
             projected_shape,
         )]));
+        profile.disclosure_schema.validate()?;
         validate_disclosure_shape(&profile.disclosure_schema.root, &response_shape)?;
         if let Some(media) = &profile.result_media {
             media.validate_disclosure(&profile.disclosure_schema.root)?;
@@ -1161,6 +1162,9 @@ impl AiGraphqlToolManifestBuilder {
 struct FinishedSchema {
     roots: BTreeMap<AiGraphqlRootType, String>,
     types: BTreeMap<String, SchemaType>,
+    /// Input-object type names from which any `@transientInput` field is
+    /// reachable through input-object fields (computed once in linear time).
+    transient_input_types: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -1189,6 +1193,54 @@ struct SchemaInput {
 
 /// The schema directive marking a transient mutation argument.
 const TRANSIENT_INPUT_DIRECTIVE: &str = "transientInput";
+
+/// Computes the set of `InputObject` type names that can reach any
+/// `@transientInput` field through an iterative reverse-graph traversal.
+fn compute_transient_input_types(types: &BTreeMap<String, SchemaType>) -> BTreeSet<String> {
+    let mut transient_refs: BTreeSet<&str> = BTreeSet::new();
+    let mut worklist: Vec<&str> = Vec::new();
+    for (type_name, schema_type) in types {
+        if let SchemaType::InputObject(fields) = schema_type
+            && fields.values().any(|field| field.transient)
+            && transient_refs.insert(type_name.as_str())
+        {
+            worklist.push(type_name.as_str());
+        }
+    }
+    if worklist.is_empty() {
+        return BTreeSet::new();
+    }
+
+    let mut reverse_edges: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (type_name, schema_type) in types {
+        let SchemaType::InputObject(fields) = schema_type else {
+            continue;
+        };
+        for field in fields.values() {
+            let inner = field
+                .ty
+                .trim_matches(|c: char| matches!(c, '[' | ']' | '!') || c.is_whitespace());
+            if !inner.is_empty() && matches!(types.get(inner), Some(SchemaType::InputObject(_))) {
+                reverse_edges
+                    .entry(inner)
+                    .or_default()
+                    .push(type_name.as_str());
+            }
+        }
+    }
+
+    while let Some(target) = worklist.pop() {
+        if let Some(parents) = reverse_edges.get(target) {
+            for &parent in parents {
+                if transient_refs.insert(parent) {
+                    worklist.push(parent);
+                }
+            }
+        }
+    }
+
+    transient_refs.into_iter().map(str::to_owned).collect()
+}
 
 impl FinishedSchema {
     fn parse(sdl: &str) -> Result<Self, AiError> {
@@ -1275,7 +1327,9 @@ impl FinishedSchema {
                                 SchemaInput {
                                     ty: field.node.ty.node.to_string(),
                                     has_default: field.node.default_value.is_some(),
-                                    transient: false,
+                                    transient: field.node.directives.iter().any(|directive| {
+                                        directive.node.name.node == TRANSIENT_INPUT_DIRECTIVE
+                                    }),
                                 },
                             )
                         })
@@ -1297,7 +1351,12 @@ impl FinishedSchema {
         if !roots.contains_key(&AiGraphqlRootType::Query) {
             return Err(configuration_error("finished schema has no query root"));
         }
-        Ok(Self { roots, types })
+        let transient_input_types = compute_transient_input_types(&types);
+        Ok(Self {
+            roots,
+            types,
+            transient_input_types,
+        })
     }
 
     /// Refuse an executable document that passes any argument the schema
@@ -1321,15 +1380,25 @@ impl FinishedSchema {
                             continue;
                         }
                         let schema_field = schema.object_field(parent, name)?;
-                        for (argument, _) in &field.node.arguments {
-                            if schema_field
-                                .arguments
-                                .get(argument.node.as_str())
-                                .is_some_and(|input| input.transient)
+                        for (argument, value) in &field.node.arguments {
+                            if let Some(schema_input) =
+                                schema_field.arguments.get(argument.node.as_str())
                             {
-                                return Err(configuration_error(
-                                    "GraphQL tool document maps a transient mutation argument",
-                                ));
+                                if schema_input.transient {
+                                    return Err(configuration_error(
+                                        "GraphQL tool document maps a transient mutation argument",
+                                    ));
+                                }
+                                let Ok(const_value) = value.node.clone().into_const_with(|_| {
+                                    Ok::<_, std::convert::Infallible>(async_graphql::Value::Enum(
+                                        async_graphql::Name::new("__transient_variable"),
+                                    ))
+                                });
+                                schema.refuse_transient_const_value(
+                                    &schema_input.ty,
+                                    &const_value,
+                                    0,
+                                )?;
                             }
                         }
                         if !field.node.selection_set.node.items.is_empty() {
@@ -1376,6 +1445,14 @@ impl FinishedSchema {
                     "GraphQL tool document does not execute on its entry's root type",
                 ));
             }
+            for variable in &operation.node.variable_definitions {
+                let variable_type = variable.node.var_type.node.to_string();
+                if self.input_type_contains_transient(&variable_type) {
+                    return Err(configuration_error(
+                        "GraphQL tool document maps a transient mutation argument",
+                    ));
+                }
+            }
             walk(
                 self,
                 self.root_name(root),
@@ -1383,6 +1460,63 @@ impl FinishedSchema {
             )?;
         }
         Ok(())
+    }
+
+    fn input_type_contains_transient(&self, graphql_type: &str) -> bool {
+        let inner =
+            graphql_type.trim_matches(|c: char| matches!(c, '[' | ']' | '!') || c.is_whitespace());
+        !inner.is_empty() && self.transient_input_types.contains(inner)
+    }
+
+    fn refuse_transient_const_value(
+        &self,
+        graphql_type: &str,
+        value: &async_graphql::Value,
+        depth: usize,
+    ) -> Result<(), AiError> {
+        if depth > MAXIMUM_PROJECTION_DEPTH {
+            return Err(configuration_error("argument adapter nesting is too deep"));
+        }
+        match value {
+            async_graphql::Value::Enum(_) => {
+                if self.input_type_contains_transient(graphql_type) {
+                    return Err(configuration_error(
+                        "GraphQL tool document maps a transient mutation argument",
+                    ));
+                }
+                Ok(())
+            }
+            async_graphql::Value::List(items) => {
+                if let Some(item_type) = list_item_type(graphql_type) {
+                    for item in items {
+                        self.refuse_transient_const_value(item_type, item, depth + 1)?;
+                    }
+                }
+                Ok(())
+            }
+            async_graphql::Value::Object(map) => {
+                let inner = graphql_type
+                    .trim_matches(|c: char| matches!(c, '[' | ']' | '!') || c.is_whitespace());
+                if let Some(SchemaType::InputObject(fields)) = self.types.get(inner) {
+                    for (name, field_value) in map {
+                        if let Some(schema_field) = fields.get(name.as_str()) {
+                            if schema_field.transient {
+                                return Err(configuration_error(
+                                    "GraphQL tool document maps a transient mutation argument",
+                                ));
+                            }
+                            self.refuse_transient_const_value(
+                                &schema_field.ty,
+                                field_value,
+                                depth + 1,
+                            )?;
+                        }
+                    }
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
     }
 
     fn root_name(&self, kind: AiGraphqlRootType) -> &str {
@@ -1780,6 +1914,7 @@ fn validate_profile_shape(profile: &AiGraphqlToolProfile) -> Result<(), AiError>
 }
 
 fn validate_compiled_descriptor(entry: &AiGraphqlToolManifestEntry) -> Result<(), AiError> {
+    entry.disclosure_schema.validate()?;
     let descriptor = &entry.descriptor;
     if let Some(media) = &descriptor.result_media {
         media.validate_disclosure(&entry.disclosure_schema.root)?;
@@ -2379,5 +2514,366 @@ mod transient_admission_tests {
             )
             .contains("transient")
         );
+    }
+
+    #[test]
+    fn manifest_validation_refuses_tampered_disclosure_schema() {
+        let sdl = r#"
+            type Query {
+                record(id: ID!): Record
+            }
+            type Record {
+                id: ID!
+                secret: String!
+            }
+        "#;
+        let exportable = AiDisclosureRule::exportable(DataClassification::Internal);
+        let disclosure = AiDisclosureSchema::new(
+            "record-v1",
+            AiDisclosureShape::object(
+                exportable,
+                [(
+                    "record".to_owned(),
+                    AiDisclosureShape::object(
+                        exportable,
+                        [("id".to_owned(), AiDisclosureShape::scalar(exportable))],
+                    ),
+                )],
+            ),
+        )
+        .expect("valid disclosure");
+        let profile = AiGraphqlToolProfile::read_only(
+            "read-record",
+            "record",
+            "Read one record identifier",
+            vec![AiGraphqlSelection::scalar("id")],
+            disclosure,
+            4096,
+            1,
+        )
+        .with_inputs([AiGraphqlProfileInput::string(
+            "Id",
+            "Record ID",
+            true,
+            1,
+            64,
+        )])
+        .with_arguments([AiGraphqlArgumentPlan::new(
+            "id",
+            AiGraphqlArgumentValue::input("Id"),
+        )]);
+        let target = GraphqlExecutionTargetId::parse("application-graph").unwrap();
+        let mut builder =
+            AiGraphqlToolManifestBuilder::new("records-service", target, sdl).unwrap();
+        builder.add_custom_profile(profile).unwrap();
+        let mut manifest = builder.build().unwrap();
+
+        // Tamper the entry's disclosure root while preserving its fingerprint
+        // string and resealing the outer manifest fingerprint.
+        if let AiDisclosureShape::Object { fields, .. } =
+            &mut manifest.entries[0].disclosure_schema.root
+        {
+            fields.insert(
+                "__typename".to_owned(),
+                AiDisclosureShape::scalar(exportable),
+            );
+        }
+        manifest.fingerprint = manifest.compute_fingerprint();
+
+        assert!(
+            manifest.validate_entries().is_err(),
+            "validate_entries must reject tampered disclosure schema"
+        );
+        assert!(
+            manifest.validate_against_finished_schema(sdl).is_err(),
+            "validate_against_finished_schema must reject tampered disclosure schema"
+        );
+        assert!(
+            manifest.extension_payload().is_err(),
+            "extension_payload must reject tampered disclosure schema"
+        );
+    }
+
+    #[test]
+    fn input_object_transient_input_directive_is_refused() {
+        const INPUT_OBJECT_SDL: &str = r#"
+            directive @transientInput on ARGUMENT_DEFINITION | INPUT_FIELD_DEFINITION
+            type Query { ping: Boolean! }
+            input ChangeInput {
+                value: String! @transientInput
+                note: String
+            }
+            type Mutation {
+                changeRecord(input: ChangeInput!): Record!
+            }
+            type Record { id: ID! }
+        "#;
+        let unmarked_sdl =
+            INPUT_OBJECT_SDL.replace("value: String! @transientInput", "value: String!");
+        let exportable = AiDisclosureRule::exportable(DataClassification::Internal);
+        let disclosure = AiDisclosureSchema::new(
+            "record-v1",
+            AiDisclosureShape::object(
+                exportable,
+                [(
+                    "changeRecord".to_owned(),
+                    AiDisclosureShape::object(
+                        exportable,
+                        [("id".to_owned(), AiDisclosureShape::scalar(exportable))],
+                    ),
+                )],
+            ),
+        )
+        .unwrap();
+        let profile = AiGraphqlToolProfile::supervised_mutation(
+            "reviewed-change",
+            "changeRecord",
+            "Perform one reviewed record change",
+            vec![AiGraphqlSelection::scalar("id")],
+            disclosure,
+            4096,
+            1,
+            AiToolRisk::NonIdempotentWrite,
+            false,
+        )
+        .unwrap()
+        .with_inputs([AiGraphqlProfileInput::string(
+            "Value",
+            "Reviewed value",
+            true,
+            1,
+            128,
+        )])
+        .with_arguments([AiGraphqlArgumentPlan::new(
+            "input",
+            AiGraphqlArgumentValue::object([(
+                "value".to_owned(),
+                AiGraphqlArgumentValue::input("Value"),
+            )]),
+        )]);
+
+        let target = || GraphqlExecutionTargetId::parse("application-graph").unwrap();
+        let mut marked_builder =
+            AiGraphqlToolManifestBuilder::new("records-service", target(), INPUT_OBJECT_SDL)
+                .unwrap();
+        assert!(
+            matches!(
+                marked_builder.add_custom_profile(profile.clone()),
+                Err(AiError::InvalidConfiguration(message)) if message.contains("transient")
+            ),
+            "compiling a profile that maps an @transientInput input-object field must be refused"
+        );
+
+        // Compile against unmarked SDL, then validate against marked SDL.
+        let mut unmarked_builder =
+            AiGraphqlToolManifestBuilder::new("records-service", target(), &unmarked_sdl).unwrap();
+        unmarked_builder.add_custom_profile(profile).unwrap();
+        let mut manifest = unmarked_builder.build().unwrap();
+        let marked_fp = finished_schema_fingerprint(INPUT_OBJECT_SDL);
+        manifest.finished_schema_fingerprint = marked_fp.clone();
+        for entry in &mut manifest.entries {
+            let mut contract = entry
+                .descriptor
+                .graphql_contract
+                .take()
+                .expect("compiled contract");
+            contract.schema_fingerprint = marked_fp.clone();
+            entry.descriptor = entry.descriptor.clone().with_graphql_contract(contract);
+        }
+        manifest.fingerprint = manifest.compute_fingerprint();
+        assert!(
+            matches!(
+                manifest.validate_against_finished_schema(INPUT_OBJECT_SDL),
+                Err(AiError::InvalidConfiguration(message)) if message.contains("transient")
+            ),
+            "manifest validation must refuse documents passing an @transientInput input-object field"
+        );
+    }
+
+    fn transient_input_test_profile(
+        field: &str,
+        argument: &str,
+        value: AiGraphqlArgumentValue,
+    ) -> AiGraphqlToolProfile {
+        let exportable = AiDisclosureRule::exportable(DataClassification::Internal);
+        let disclosure = AiDisclosureSchema::new(
+            "record-v1",
+            AiDisclosureShape::object(
+                exportable,
+                [(
+                    field.to_owned(),
+                    AiDisclosureShape::object(
+                        exportable,
+                        [("id".to_owned(), AiDisclosureShape::scalar(exportable))],
+                    ),
+                )],
+            ),
+        )
+        .unwrap();
+        AiGraphqlToolProfile::supervised_mutation(
+            "reviewed-change",
+            field,
+            "Perform one reviewed record change",
+            vec![AiGraphqlSelection::scalar("id")],
+            disclosure,
+            4096,
+            1,
+            AiToolRisk::NonIdempotentWrite,
+            false,
+        )
+        .unwrap()
+        .with_inputs([AiGraphqlProfileInput::string(
+            "Value",
+            "Reviewed value",
+            true,
+            1,
+            128,
+        )])
+        .with_arguments([AiGraphqlArgumentPlan::new(argument, value)])
+    }
+
+    #[test]
+    fn list_recursive_and_fixed_transient_input_objects_are_refused() {
+        const SDL: &str = r#"
+            directive @transientInput on ARGUMENT_DEFINITION | INPUT_FIELD_DEFINITION
+            type Query { ping: Boolean! }
+            input ChangeInput {
+                value: String @transientInput
+                note: String
+                child: ChangeInput
+                children: [ChangeInput!]
+            }
+            type Mutation {
+                changeMany(inputs: [ChangeInput!]!): Record!
+                changeNested(input: ChangeInput!): Record!
+            }
+            type Record { id: ID! }
+        "#;
+        let target = || GraphqlExecutionTargetId::parse("application-graph").unwrap();
+        let cases = [
+            (
+                "list literal -> transient",
+                transient_input_test_profile(
+                    "changeMany",
+                    "inputs",
+                    AiGraphqlArgumentValue::List(vec![AiGraphqlArgumentValue::object([(
+                        "value".to_owned(),
+                        AiGraphqlArgumentValue::input("Value"),
+                    )])]),
+                ),
+                true,
+            ),
+            (
+                "recursive child -> transient",
+                transient_input_test_profile(
+                    "changeNested",
+                    "input",
+                    AiGraphqlArgumentValue::object([(
+                        "child".to_owned(),
+                        AiGraphqlArgumentValue::object([(
+                            "child".to_owned(),
+                            AiGraphqlArgumentValue::object([(
+                                "value".to_owned(),
+                                AiGraphqlArgumentValue::input("Value"),
+                            )]),
+                        )]),
+                    )]),
+                ),
+                true,
+            ),
+            (
+                "nested list -> transient",
+                transient_input_test_profile(
+                    "changeNested",
+                    "input",
+                    AiGraphqlArgumentValue::object([(
+                        "children".to_owned(),
+                        AiGraphqlArgumentValue::List(vec![AiGraphqlArgumentValue::object([(
+                            "value".to_owned(),
+                            AiGraphqlArgumentValue::input("Value"),
+                        )])]),
+                    )]),
+                ),
+                true,
+            ),
+            (
+                "fixed transient value",
+                transient_input_test_profile(
+                    "changeNested",
+                    "input",
+                    AiGraphqlArgumentValue::object([
+                        ("note".to_owned(), AiGraphqlArgumentValue::input("Value")),
+                        ("value".to_owned(), AiGraphqlArgumentValue::fixed("server")),
+                    ]),
+                ),
+                true,
+            ),
+            (
+                "non-transient sibling only",
+                transient_input_test_profile(
+                    "changeNested",
+                    "input",
+                    AiGraphqlArgumentValue::object([(
+                        "note".to_owned(),
+                        AiGraphqlArgumentValue::input("Value"),
+                    )]),
+                ),
+                false,
+            ),
+        ];
+        for (label, profile, expect_refused) in cases {
+            let mut builder =
+                AiGraphqlToolManifestBuilder::new("records-service", target(), SDL).unwrap();
+            let result = builder.add_custom_profile(profile);
+            assert_eq!(result.is_err(), expect_refused, "{label}");
+        }
+    }
+
+    #[test]
+    fn deep_non_transient_input_chain_variable_is_accepted_and_transient_leaf_refused() {
+        let build_chain = |depth: usize, transient_leaf: bool| {
+            let mut sdl = String::from(
+                "directive @transientInput on ARGUMENT_DEFINITION | INPUT_FIELD_DEFINITION\n\
+                 type Query { ping: Boolean! }\n\
+                 type Record { id: ID! }\n",
+            );
+            for i in 0..depth {
+                sdl.push_str(&format!(
+                    "input Chain{i} {{ leaf: String next: Chain{} }}\n",
+                    i + 1
+                ));
+            }
+            let leaf_field = if transient_leaf {
+                "leaf: String @transientInput"
+            } else {
+                "leaf: String"
+            };
+            sdl.push_str(&format!("input Chain{depth} {{ {leaf_field} }}\n"));
+            sdl.push_str("type Mutation { change(input: Chain0!): Record! }\n");
+            sdl
+        };
+
+        let document = "mutation Change($input: Chain0!) { change(input: $input) { id } }";
+        for depth in [12usize, 70usize] {
+            let clean_schema = FinishedSchema::parse(&build_chain(depth, false)).unwrap();
+            assert!(
+                clean_schema
+                    .refuse_transient_argument_uses(AiGraphqlRootType::Mutation, document)
+                    .is_ok(),
+                "deep non-transient input chain of depth {} must be accepted",
+                depth + 1
+            );
+
+            let marked_schema = FinishedSchema::parse(&build_chain(depth, true)).unwrap();
+            assert!(
+                matches!(
+                    marked_schema
+                        .refuse_transient_argument_uses(AiGraphqlRootType::Mutation, document),
+                    Err(AiError::InvalidConfiguration(message)) if message.contains("transient")
+                ),
+                "deep input chain of depth {} ending in @transientInput must be refused as transient",
+                depth + 1
+            );
+        }
     }
 }
