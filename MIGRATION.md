@@ -61,12 +61,13 @@ can opt in with `#[graphql_orm(derived_scalar(...))]`.
   instead of raising a cast error, and validating `DateText` literals at
   compile time. Stored shapes accepted by the write path outside this grammar —
   leap seconds (`:60`), Unicode minus signs, offsets beyond `±14:00` or with
-  non-zero seconds, more than 9 fractional digits, non-ASCII suffixes, and UTC
-  instants outside years `0001`–`9999` — are treated as unknown on every
-  backend. Queries containing derived-scalar filter or order terms (root
-  list, keyset, relation, and aggregate queries) cap total SQL Server statement
-  parameters at 2,000 and return `INVALID_INPUT`; non-derived queries are
-  unchanged.
+  non-zero seconds, more than 9 fractional digits, and UTC instants outside
+  years `0001`–`9999` — are treated as unknown on every backend. Any non-ASCII
+  character anywhere in the stored value, or surrounding whitespace other than
+  space, tab, CR, or LF, also makes the derived comparison unknown. Queries
+  containing derived-scalar filter or order terms (root list, keyset, relation,
+  and aggregate queries) cap total SQL Server statement parameters at 2,000 and
+  return `INVALID_INPUT`; non-derived queries are unchanged.
 
 See [Server-derived scalars](docs/reference/graphql-orm/macros-and-attributes.md#server-derived-scalars)
 and [context-bound authorized pages](docs/reference/graphql-orm/pagination-migration.md#context-bound-authorized-pages-for-handwritten-resolvers-01620).

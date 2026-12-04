@@ -31,11 +31,20 @@ for historical context.
   classification and export policy, and refuse incompatible clock or derived
   statement parameter bounds. Stored temporal shapes accepted by the write path
   outside the portable grammar (leap seconds `:60`, Unicode minus signs, offsets
-  beyond `±14:00` or with non-zero seconds, more than 9 fractional digits,
-  non-ASCII suffixes, and UTC instants outside years `0001`–`9999`) are treated
-  as unknown on every backend. Derived scalars are excluded from write inputs,
-  bulk-write filters, `Changed` subscriptions, migrations, and backup.
+  beyond `±14:00` or with non-zero seconds, more than 9 fractional digits, and
+  UTC instants outside years `0001`–`9999`) are treated as unknown on every
+  backend. Any non-ASCII character anywhere in the stored value, or surrounding
+  whitespace other than space, tab, CR, or LF, also makes the derived comparison
+  unknown. Derived scalars are excluded from write inputs, bulk-write filters,
+  `Changed` subscriptions, migrations, and backup.
   [Migration](MIGRATION.md#02650-server-derived-scalar-filters-and-keyset-ordering)
+
+- **No action** (refs #1026). Generated `WhereInput` types with relation filters
+  gain a hidden internal field, `__gom_related_clock`, which keeps the
+  clock-rebindable renderers for prepared relation predicates so that related-row
+  filters can be re-evaluated at the verified pinned clock. It is marked
+  `#[doc(hidden)]` and `#[graphql(skip)]` and is not part of the public GraphQL
+  schema.
 
 ## Unreleased - ORM/macros 0.264.0
 
