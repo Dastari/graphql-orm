@@ -1508,3 +1508,119 @@ async fn default_order_holds_for_every_role_key_shape_and_authority()
     }
     fixture.finish()
 }
+
+#[cfg(feature = "mssql")]
+mod temporal_keys {
+    use super::*;
+
+    #[derive(
+        GraphQLEntity,
+        GraphQLOperations,
+        GraphQLRelations,
+        SimpleObject,
+        Clone,
+        Debug,
+        serde::Serialize,
+        serde::Deserialize,
+    )]
+    #[graphql_entity(
+        backend = "mssql",
+        table = "temporal_parents",
+        plural = "TemporalParents",
+        auth = "none",
+        schema_policy = "external_writable",
+        default_sort = "id ASC"
+    )]
+    #[graphql(complex)]
+    struct TemporalParent {
+        #[primary_key]
+        #[graphql_orm(auto_generated = false)]
+        #[sortable]
+        #[filterable(type = "string")]
+        id: String,
+        #[graphql(skip)]
+        #[relation(
+            target = "TemporalChild",
+            from = "id",
+            to = "parent_id",
+            multiple,
+            emit_fk = false
+        )]
+        children: Vec<TemporalChild>,
+    }
+
+    #[derive(
+        GraphQLEntity,
+        GraphQLOperations,
+        GraphQLRelations,
+        SimpleObject,
+        Clone,
+        Debug,
+        serde::Serialize,
+        serde::Deserialize,
+    )]
+    #[graphql_entity(
+        backend = "mssql",
+        table = "temporal_children",
+        plural = "TemporalChildren",
+        auth = "none",
+        schema_policy = "external_writable"
+    )]
+    #[graphql(complex)]
+    struct TemporalChild {
+        #[primary_key]
+        #[graphql_orm(auto_generated = false)]
+        #[sortable]
+        id: String,
+        parent_id: String,
+        #[graphql(skip)]
+        #[relation(
+            target = "TemporalParent",
+            from = "parent_id",
+            to = "id",
+            emit_fk = false
+        )]
+        parent: Option<TemporalParent>,
+    }
+
+    schema_roots! { auth: "none", query_custom_ops: [], entities: [TemporalParent, TemporalChild], }
+
+    #[tokio::test]
+    #[ignore = "requires owned disposable SQL Server"]
+    async fn native_temporal_keys_match_in_batched_rows_and_counts()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = Fixture::start("temporal-relation-keys").await?;
+        for statement in [
+            "CREATE TABLE temporal_parents (id DATETIME2(7) PRIMARY KEY)",
+            "CREATE TABLE temporal_children (id VARCHAR(40) PRIMARY KEY, parent_id DATETIME2(7) NOT NULL REFERENCES temporal_parents(id))",
+            "INSERT INTO temporal_parents VALUES ('2026-04-09T00:00:00.124'), ('2026-04-09T00:00:00.125')",
+            "INSERT INTO temporal_children VALUES ('a', '2026-04-09T00:00:00.124'), ('b', '2026-04-09T00:00:00.124')",
+        ] {
+            sql(&fixture.db, statement).await?;
+        }
+        let direct = async_graphql::Schema::build(
+            QueryRoot::default(),
+            MutationRoot::default(),
+            SubscriptionRoot::default(),
+        )
+        .extension(graphql_orm::graphql::input_validation::GeneratedInputValidation)
+        .data(fixture.db.clone())
+        .finish();
+        let batched = schema_builder(fixture.db.clone()).finish();
+        let query = "{ temporalParents { edges { node { id children(page: {limit: 1}) {
+            edges { node { id } } pageInfo { totalCount hasNextPage }
+        } } } } }";
+        let expected = direct.execute(query).await;
+        assert!(expected.errors.is_empty(), "{expected:?}");
+        let expected_json = expected.data.clone().into_json()?;
+        let parents = expected_json["temporalParents"]["edges"]
+            .as_array()
+            .unwrap();
+        assert_eq!(parents[0]["node"]["children"]["pageInfo"]["totalCount"], 2);
+        assert_eq!(parents[1]["node"]["children"]["pageInfo"]["totalCount"], 0);
+        let actual = batched.execute(query).await;
+        assert!(actual.errors.is_empty(), "{actual:?}");
+        assert_eq!(actual.data, expected.data);
+        fixture.finish()
+    }
+}

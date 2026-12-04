@@ -1536,6 +1536,93 @@ struct CommitOnlyEventKeys(
 struct HoldEventsUntilCommit;
 
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+pub(super) enum WriteTransaction<'tx, B: WriteBackend> {
+    Borrowed(B::Transaction<'tx>),
+    Owned(B::Transaction<'static>),
+}
+
+/// Whether an owned commit's driver has left its caller, and the bound its
+/// deferred actions then share with the database's other detached writes.
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+struct DetachGate {
+    detached: std::sync::atomic::AtomicBool,
+    writes: std::sync::Arc<crate::db::DetachedWrites>,
+}
+
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+impl DetachGate {
+    fn is_detached(&self) -> bool {
+        self.detached.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// Drive an owned commit on the caller's task while it is waiting. If the
+/// caller drops an in-flight commit, keep polling the same driver future and
+/// its dispatch work on the runtime that was polling it, counted by the
+/// database's detached writes. Outside a Tokio runtime nothing can take the
+/// work over, so it is driven inline and ends with its caller.
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+async fn finish_on_cancellation<F>(gate: std::sync::Arc<DetachGate>, future: F) -> crate::Result<()>
+where
+    F: std::future::Future<Output = crate::Result<()>> + Send + 'static,
+{
+    struct InFlight<F: std::future::Future<Output = crate::Result<()>> + Send + 'static> {
+        future: Option<std::pin::Pin<Box<F>>>,
+        runtime: tokio::runtime::Handle,
+        gate: std::sync::Arc<DetachGate>,
+    }
+
+    impl<F: std::future::Future<Output = crate::Result<()>> + Send + 'static> Drop for InFlight<F> {
+        fn drop(&mut self) {
+            if let Some(future) = self.future.take() {
+                use tracing::Instrument as _;
+                self.gate
+                    .detached
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                let tracked = self.gate.writes.track();
+                let task = async move {
+                    let _tracked = tracked;
+                    // Only the commit itself returns an error here: dispatch
+                    // failures are reported as they happen. Nobody is left to
+                    // receive it, so record it.
+                    if let Err(error) = future.await {
+                        tracing::error!(
+                            target: "graphql_orm::post_commit",
+                            error = %error,
+                            "graphql-orm detached write did not commit; its queued events and deferred actions were not dispatched"
+                        );
+                    }
+                };
+                drop(self.runtime.spawn(task.in_current_span()));
+            }
+        }
+    }
+
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        return future.await;
+    };
+    let mut in_flight = InFlight {
+        future: Some(Box::pin(future)),
+        runtime,
+        gate,
+    };
+    std::future::poll_fn(|cx| {
+        // Leave the guard empty during poll so an unwinding callback is
+        // never restarted on another task. Restore it only when pending.
+        let mut future = in_flight
+            .future
+            .take()
+            .expect("commit polled after completion");
+        let result = future.as_mut().poll(cx);
+        if result.is_pending() {
+            in_flight.future = Some(future);
+        }
+        result
+    })
+    .await
+}
+
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
 pub struct MutationContext<'tx, B: WriteBackend = DefaultWriteBackend> {
     /// Identifies this transaction; never reused.
     identity: u64,
@@ -1543,7 +1630,7 @@ pub struct MutationContext<'tx, B: WriteBackend = DefaultWriteBackend> {
     /// transaction, if one did.
     write_invocation: Option<std::sync::Arc<super::write_pipeline::Invocation>>,
     db: &'tx crate::db::Database<B>,
-    pub(crate) tx: B::Transaction<'tx>,
+    pub(super) tx: WriteTransaction<'tx, B>,
     mode: TransactionMode,
     pub(crate) runtime_state: std::sync::Arc<super::runtime_transaction::RuntimeTransactionState>,
     deferred_events: Vec<Box<dyn DeferredEventEmitter<B>>>,
@@ -1830,11 +1917,32 @@ where
     T: Entity + FromSqlRow<B> + Clone + Send + Sync + 'static,
 {
     hook_ctx: &'ctx mut MutationContext<'tx, B>,
+    scope: ReadScope<'ctx>,
     query: EntityQuery<T, B>,
     limit: Option<i64>,
     offset: i64,
     max_limit: Option<i64>,
     max_scanned_rows: Option<i64>,
+}
+
+/// The request a transaction-bound read is decided for. Ordinary
+/// [`MutationQuery`] reads use the repository surface with no request; a
+/// [`PostImageReader`] read uses the request and surface of the write it checks.
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[derive(Clone, Copy)]
+struct ReadScope<'a> {
+    ctx: Option<&'a async_graphql::Context<'a>>,
+    surface: EntityAccessSurface,
+}
+
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+impl ReadScope<'_> {
+    fn repository() -> Self {
+        Self {
+            ctx: None,
+            surface: EntityAccessSurface::Repository,
+        }
+    }
 }
 
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
@@ -1844,8 +1952,13 @@ where
     T: Entity + FromSqlRow<B> + Clone + Send + Sync + 'static,
 {
     fn new(hook_ctx: &'ctx mut MutationContext<'tx, B>) -> Self {
+        Self::with_scope(hook_ctx, ReadScope::repository())
+    }
+
+    fn with_scope(hook_ctx: &'ctx mut MutationContext<'tx, B>, scope: ReadScope<'ctx>) -> Self {
         Self {
             hook_ctx,
+            scope,
             query: EntityQuery::new(),
             limit: None,
             offset: 0,
@@ -1965,16 +2078,19 @@ where
         self
     }
 
-    async fn ensure_read_access(view: PolicyView<'_, B>) -> crate::Result<()> {
+    async fn ensure_read_access(
+        view: PolicyView<'_, B>,
+        scope: ReadScope<'_>,
+    ) -> crate::Result<()> {
         let metadata = T::metadata();
         view.db
             .ensure_entity_access_as(
                 view.authority,
-                None,
+                scope.ctx,
                 metadata.entity_name,
                 metadata.read_policy,
                 EntityAccessKind::Read,
-                EntityAccessSurface::Repository,
+                scope.surface,
             )
             .await
             // Keep a refusal's public code (#617).
@@ -2039,8 +2155,8 @@ where
         let mut visible = Vec::with_capacity(rows.len());
         let mut refused = false;
         for row in rows {
-            if repository_row_readable::<T, B>(database.view(), &row).await? {
-                ensure_repository_row_fields::<T, B>(database, &row).await?;
+            if repository_row_readable::<T, B>(database.view(), self.scope, &row).await? {
+                ensure_repository_row_fields::<T, B>(database, self.scope, &row).await?;
                 visible.push(row);
             } else {
                 refused = true;
@@ -2060,8 +2176,13 @@ where
         // Resolve the read decision once. Its predicate narrows the base query,
         // so the initial SQL window and the scan both carry it.
         let policy = self.hook_ctx.__policy();
-        let mode = super::query::repository_read_plan::<T, B>(policy.view(), Some(&mut self.query))
-            .await?;
+        let mode = super::query::repository_read_plan_as::<T, B>(
+            policy.view(),
+            self.scope.ctx,
+            self.scope.surface,
+            Some(&mut self.query),
+        )
+        .await?;
         // An empty page needs no read. Authorization, the read decision and
         // the limit are already checked, so a refused read is still refused.
         if take == Some(0) {
@@ -2131,10 +2252,10 @@ where
                 }
                 examined += 1;
                 scan.count_candidate(matches)?;
-                let readable =
-                    matches && repository_row_readable::<T, B>(database.view(), &row).await?;
+                let readable = matches
+                    && repository_row_readable::<T, B>(database.view(), self.scope, &row).await?;
                 if scan.record(readable) {
-                    ensure_repository_row_fields::<T, B>(database, &row).await?;
+                    ensure_repository_row_fields::<T, B>(database, self.scope, &row).await?;
                     visible.push(row);
                 }
             }
@@ -2152,7 +2273,7 @@ where
     /// row scan budget runs out before the page is complete, plus the usual
     /// safe authorization and backend errors.
     pub async fn fetch_all(self) -> crate::Result<Vec<T>> {
-        Self::ensure_read_access(self.hook_ctx.__policy().view()).await?;
+        Self::ensure_read_access(self.hook_ctx.__policy().view(), self.scope).await?;
         let bound = self
             .hook_ctx
             .database()
@@ -2188,7 +2309,7 @@ where
 
         let policy = self.hook_ctx.__policy();
         let database = &policy;
-        Self::ensure_read_access(database.view()).await?;
+        Self::ensure_read_access(database.view(), self.scope).await?;
         let bound = database
             .pagination_config()
             .with_read_maximum(self.max_limit)
@@ -2209,7 +2330,7 @@ where
 
     /// Fetch the first visible row after [`Self::offset`].
     pub async fn fetch_one(self) -> crate::Result<Option<T>> {
-        Self::ensure_read_access(self.hook_ctx.__policy().view()).await?;
+        Self::ensure_read_access(self.hook_ctx.__policy().view(), self.scope).await?;
         let bound = self
             .hook_ctx
             .database()
@@ -2233,18 +2354,18 @@ where
         self.hook_ctx
             .__policy()
             .ensure_entity_access(
-                None,
+                self.scope.ctx,
                 metadata.entity_name,
                 metadata.read_policy,
                 EntityAccessKind::Read,
-                EntityAccessSurface::Repository,
+                self.scope.surface,
             )
             .await
             .map_err(crate::graphql::errors::sqlx_error_from_graphql)?;
         let policy = self.hook_ctx.__policy();
         let database = &policy;
         let visibility = database
-            .read_visibility::<T>(None, EntityAccessSurface::Repository)
+            .read_visibility::<T>(self.scope.ctx, self.scope.surface)
             .await
             .map_err(crate::graphql::errors::sqlx_error_from_graphql)?;
         if visibility.requires_residual_checks()
@@ -2614,6 +2735,14 @@ where
         tx: B::Transaction<'tx>,
         mode: TransactionMode,
     ) -> Self {
+        Self::with_write_transaction(db, WriteTransaction::Borrowed(tx), mode)
+    }
+
+    fn with_write_transaction(
+        db: &'tx crate::db::Database<B>,
+        tx: WriteTransaction<'tx, B>,
+        mode: TransactionMode,
+    ) -> Self {
         Self {
             identity: crate::db::fresh_identity(),
             write_invocation: None,
@@ -2637,10 +2766,7 @@ where
         db: &'tx crate::db::Database<B>,
         mode: TransactionMode,
     ) -> crate::Result<Self> {
-        super::ensure_sql_write_allowed()?;
-        let mut tx = B::begin_write_transaction(db.pool(), mode).await?;
-        super::begin_change_journal_transaction(db, &mut tx).await?;
-        Ok(Self::new_with_mode(db, tx, mode))
+        Self::begin_inner(db, mode, None, false).await
     }
 
     /// Begin a driver-neutral transaction and install its database-visible
@@ -2651,11 +2777,38 @@ where
         mode: TransactionMode,
         auth: Option<&DbAuthContext>,
     ) -> crate::Result<Self> {
+        Self::begin_inner(db, mode, auth, true).await
+    }
+
+    async fn begin_inner(
+        db: &'tx crate::db::Database<B>,
+        mode: TransactionMode,
+        auth: Option<&DbAuthContext>,
+        apply_auth: bool,
+    ) -> crate::Result<Self> {
+        async fn prepare<B: WriteBackend>(
+            db: &crate::db::Database<B>,
+            tx: &mut B::Transaction<'_>,
+            auth: Option<&DbAuthContext>,
+            apply_auth: bool,
+        ) -> crate::Result<()> {
+            if apply_auth {
+                B::apply_auth_context_to_write_transaction(tx, auth).await?;
+            }
+            super::begin_change_journal_transaction(db, tx).await
+        }
+
         super::ensure_sql_write_allowed()?;
-        let mut tx = B::begin_write_transaction(db.pool(), mode).await?;
-        B::apply_auth_context_to_write_transaction(&mut tx, auth).await?;
-        super::begin_change_journal_transaction(db, &mut tx).await?;
-        Ok(Self::new_with_mode(db, tx, mode))
+        let tx = if let Some(begin) = B::begin_owned_write_transaction(db.pool(), mode) {
+            let mut tx = begin.await?;
+            prepare::<B>(db, &mut tx, auth, apply_auth).await?;
+            WriteTransaction::Owned(tx)
+        } else {
+            let mut tx = B::begin_write_transaction(db.pool(), mode).await?;
+            prepare::<B>(db, &mut tx, auth, apply_auth).await?;
+            WriteTransaction::Borrowed(tx)
+        };
+        Ok(Self::with_write_transaction(db, tx, mode))
     }
 
     /// Return the isolation intent used to create this pinned transaction.
@@ -3001,7 +3154,10 @@ where
         sql: &str,
         values: &[SqlValue],
     ) -> crate::Result<Vec<B::Row>> {
-        B::fetch_rows_in_transaction(&mut self.tx, sql, values).await
+        match &mut self.tx {
+            WriteTransaction::Borrowed(tx) => B::fetch_rows_in_transaction(tx, sql, values).await,
+            WriteTransaction::Owned(tx) => B::fetch_rows_in_transaction(tx, sql, values).await,
+        }
     }
 
     /// Execute a bound statement on this context's pinned transaction.
@@ -3012,7 +3168,10 @@ where
         values: &[SqlValue],
     ) -> crate::Result<B::WriteResult> {
         super::ensure_sql_write_allowed()?;
-        let result = B::execute_in_transaction(&mut self.tx, sql, values).await?;
+        let result = match &mut self.tx {
+            WriteTransaction::Borrowed(tx) => B::execute_in_transaction(tx, sql, values).await?,
+            WriteTransaction::Owned(tx) => B::execute_in_transaction(tx, sql, values).await?,
+        };
         if statement_changed_rows(sql, B::rows_affected(&result)) {
             self.runtime_state.note_write();
         }
@@ -3212,19 +3371,54 @@ where
         surface: EntityAccessSurface,
         row: &(dyn std::any::Any + Send + Sync),
     ) -> async_graphql::Result<()> {
-        // The written row is checked under the same authority as the rest of
-        // the write: inside a `with_system_access` scope, the scope's access;
-        // in a mutation hook, the transaction's originating request.
-        let result = self
-            .__policy()
-            .ensure_writable_row(ctx, entity_name, write_policy, surface, row)
-            .await;
+        // The written row and its reader use the transaction's current authority.
+        let policy_handle = self.__policy();
+        let view = policy_handle.view();
+        let result = if let Some(policy) = view
+            .db
+            .row_policy()
+            .filter(|_| view.db.schema_policy().allows_entity_writes())
+        {
+            let reader = PostImageReader {
+                transaction: self,
+                scope: ReadScope { ctx, surface },
+            };
+            match policy
+                .can_write_post_image(
+                    view.authority,
+                    ctx,
+                    view.db,
+                    entity_name,
+                    write_policy,
+                    surface,
+                    row,
+                    reader,
+                )
+                .await
+            {
+                Ok(true) => Ok(()),
+                Ok(false) => {
+                    Err(crate::graphql::errors::OrmPublicError::forbidden().into_graphql_error())
+                }
+                Err(error) => Err(error),
+            }
+        } else {
+            policy_handle
+                .ensure_writable_row(ctx, entity_name, write_policy, surface, row)
+                .await
+        };
         if result.is_err() {
             self.runtime_state.refuse_write();
         }
         result
     }
 
+    /// Commit, emit queued events, and await deferred actions.
+    ///
+    /// A standalone generated write on a built-in backend keeps running
+    /// this work once commit starts, even if the caller drops its future.
+    /// That detached work is bounded and counted; see
+    /// [`Database::drain_detached_writes`](crate::db::Database::drain_detached_writes).
     pub async fn commit_and_emit(self) -> crate::Result<()> {
         self.commit_and_emit_tracked(None).await
     }
@@ -3270,17 +3464,65 @@ where
         // Transaction extensions end before the commit: nothing that runs
         // afterwards, including a deferred action, can observe one.
         drop(extensions);
+        match tx {
+            WriteTransaction::Borrowed(tx) => {
+                Self::finish_commit(db, tx, outcome, deferred_events, deferred_actions, None).await
+            }
+            WriteTransaction::Owned(tx) => {
+                let db = db.clone();
+                let outcome = outcome.cloned();
+                let gate = std::sync::Arc::new(DetachGate {
+                    detached: std::sync::atomic::AtomicBool::new(false),
+                    writes: db.detached_writes().clone(),
+                });
+                let driver_gate = gate.clone();
+                finish_on_cancellation(gate, async move {
+                    Self::finish_commit(
+                        &db,
+                        tx,
+                        outcome.as_ref(),
+                        deferred_events,
+                        deferred_actions,
+                        Some(&driver_gate),
+                    )
+                    .await
+                })
+                .await
+            }
+        }
+    }
+
+    async fn finish_commit(
+        db: &crate::db::Database<B>,
+        tx: B::Transaction<'_>,
+        outcome: Option<&crate::graphql::errors::MutationOutcomeTracker>,
+        events: Vec<Box<dyn DeferredEventEmitter<B>>>,
+        actions: Vec<Box<dyn PostCommitActionRunner<B>>>,
+        gate: Option<&DetachGate>,
+    ) -> crate::Result<()> {
         if let Some(outcome) = outcome {
             outcome.commit_started();
         }
+        tracing::trace!(
+            target: "graphql_orm::write",
+            "graphql-orm write transaction commit started"
+        );
         B::commit_write_transaction(tx).await?;
         if let Some(outcome) = outcome {
             outcome.committed();
         }
-        for event in deferred_events {
+        for event in events {
             event.emit(db);
         }
-        for action in deferred_actions {
+        // Once its caller is gone, a write takes one of the database's
+        // detached turns before its next action and keeps it to the end.
+        let mut turn = None;
+        for action in actions {
+            if turn.is_none()
+                && let Some(gate) = gate.filter(|gate| gate.is_detached())
+            {
+                turn = Some(gate.writes.permit().await);
+            }
             if let Err(error) = action.run(db.clone()).await {
                 db.report_post_commit_error(error).await;
             }
@@ -3293,7 +3535,10 @@ where
     pub async fn rollback(mut self) -> crate::Result<()> {
         // Transaction extensions end with the transaction.
         self.extensions = TransactionExtensions::default();
-        B::rollback_write_transaction(self.tx).await
+        match self.tx {
+            WriteTransaction::Borrowed(tx) => B::rollback_write_transaction(tx).await,
+            WriteTransaction::Owned(tx) => B::rollback_write_transaction(tx).await,
+        }
     }
 
     /// Run the installed mutation hook for `event`.
@@ -3794,7 +4039,27 @@ where
     pub fn executor(
         &mut self,
     ) -> &mut <<B as super::SqlxBackend>::Database as sqlx::Database>::Connection {
-        &mut self.tx
+        fn connection<'a, 'tx, B>(
+            tx: &'a mut WriteTransaction<'tx, B>,
+            borrowed: impl FnOnce(
+                &'a mut B::Transaction<'tx>,
+            ) -> &'a mut <B::Database as sqlx::Database>::Connection,
+        ) -> &'a mut <B::Database as sqlx::Database>::Connection
+        where
+            B: super::SqlxBackend + WriteBackend,
+        {
+            match tx {
+                WriteTransaction::Borrowed(tx) => borrowed(tx),
+                // The bound for Transaction<'tx> cannot express the separate
+                // 'static instantiation without restricting the method.
+                WriteTransaction::Owned(tx) => (tx as &mut dyn Any)
+                    .downcast_mut::<sqlx::Transaction<'static, B::Database>>()
+                    .expect("an owned SQLx write transaction must use the SQLx driver type")
+                    .as_mut(),
+            }
+        }
+
+        connection::<B>(&mut self.tx, sqlx::Transaction::as_mut)
     }
 }
 
@@ -3810,6 +4075,13 @@ where
         }
     }
 
+    async fn clear_context(&mut self) -> crate::Result<()> {
+        match &mut self.mutation.tx {
+            WriteTransaction::Borrowed(tx) => B::clear_retention_context(tx).await,
+            WriteTransaction::Owned(tx) => B::clear_retention_context(tx).await,
+        }
+    }
+
     pub(crate) async fn commit_and_emit(mut self) -> crate::Result<()> {
         if self.poisoned {
             return Err(sqlx::Error::Protocol(
@@ -3817,7 +4089,7 @@ where
                     .to_string(),
             ));
         }
-        B::clear_retention_context(&mut self.mutation.tx).await?;
+        self.clear_context().await?;
         self.mutation.commit_and_emit().await
     }
 
@@ -3973,12 +4245,15 @@ where
             states.push(state);
         }
 
-        B::set_retention_context(&mut self.mutation.tx, T::TABLE_NAME).await?;
+        match &mut self.mutation.tx {
+            WriteTransaction::Borrowed(tx) => B::set_retention_context(tx, T::TABLE_NAME).await?,
+            WriteTransaction::Owned(tx) => B::set_retention_context(tx, T::TABLE_NAME).await?,
+        }
         let (sql, values) = EntityQuery::<T, B>::new()
             .filter(&filter)
             .try_build_delete_sql()?;
         let execution = self.mutation.execute(&sql, &values).await;
-        let cleared = B::clear_retention_context(&mut self.mutation.tx).await;
+        let cleared = self.clear_context().await;
         let result = execution?;
         cleared?;
         let affected = B::rows_affected(&result);
@@ -4031,17 +4306,21 @@ where
     T: Entity,
     B: WriteBackend,
 {
-    if !repository_row_readable::<T, B>(view, row).await? {
+    if !repository_row_readable::<T, B>(view, ReadScope::repository(), row).await? {
         return Ok(false);
     }
-    ensure_repository_row_fields::<T, B>(view.db, row).await?;
+    ensure_repository_row_fields::<T, B>(view.db, ReadScope::repository(), row).await?;
     Ok(true)
 }
 
 /// The row half of [`authorize_repository_row`]: whether the row policy lets
-/// the repository surface read `row`.
+/// `scope` read `row`.
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
-async fn repository_row_readable<T, B>(view: PolicyView<'_, B>, row: &T) -> crate::Result<bool>
+async fn repository_row_readable<T, B>(
+    view: PolicyView<'_, B>,
+    scope: ReadScope<'_>,
+    row: &T,
+) -> crate::Result<bool>
 where
     T: Entity,
     B: WriteBackend,
@@ -4063,10 +4342,10 @@ where
         if !db
             .can_read_row_as(
                 view.authority,
-                None,
+                scope.ctx,
                 metadata.entity_name,
                 metadata.read_policy,
-                EntityAccessSurface::Repository,
+                scope.surface,
                 record,
             )
             .await
@@ -4079,9 +4358,12 @@ where
 }
 
 /// The field half of [`authorize_repository_row`], for a row already readable.
+/// A read made for a GraphQL request asks the field policy's GraphQL read
+/// decision with that request; otherwise the repository field decision.
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
 async fn ensure_repository_row_fields<T, B>(
     db: &crate::db::Database<B>,
+    scope: ReadScope<'_>,
     row: &T,
 ) -> crate::Result<()>
 where
@@ -4090,6 +4372,20 @@ where
 {
     let metadata = T::metadata();
     let record = row.repository_policy_record();
+    if let Some(ctx) = scope.ctx {
+        for field in T::repository_field_policies() {
+            db.ensure_readable_field(
+                ctx,
+                metadata.entity_name,
+                field.api_name,
+                field.read_policy,
+                record,
+            )
+            .await
+            .map_err(crate::graphql::errors::sqlx_error_from_graphql)?;
+        }
+        return Ok(());
+    }
     for field in T::repository_field_policies() {
         db.ensure_repository_readable_field(
             None,
@@ -4744,6 +5040,32 @@ pub trait FieldPolicy<B: OrmBackend = DefaultBackend>: Send + Sync {
     }
 }
 
+/// Reads issued on the connection that wrote the post-image.
+///
+/// The reader borrows that transaction and decides every read for the write
+/// being checked: entity, row and field policies receive the same request
+/// context, surface and authority as [`RowPolicy::can_write_post_image`]. A
+/// generated GraphQL write's reads are decided for its GraphQL caller (field
+/// decisions use [`FieldPolicy::can_read_field`]); a repository write's reads
+/// use the repository surface under the transaction's own authority.
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+pub struct PostImageReader<'a, 'tx, B: WriteBackend = DefaultWriteBackend> {
+    transaction: &'a mut MutationContext<'tx, B>,
+    scope: ReadScope<'a>,
+}
+
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+impl<'tx, B: WriteBackend> PostImageReader<'_, 'tx, B> {
+    /// Start a policy-aware query on the active write transaction, decided
+    /// for the write's caller.
+    pub fn query<T>(&mut self) -> MutationQuery<'_, 'tx, T, B>
+    where
+        T: Entity + FromSqlRow<B> + Clone + Send + Sync + 'static,
+    {
+        MutationQuery::with_scope(self.transaction, self.scope)
+    }
+}
+
 pub trait RowPolicy<B: OrmBackend = DefaultBackend>: Send + Sync {
     /// Declare what `read_visibility` can return for this entity and policy key.
     ///
@@ -4873,8 +5195,8 @@ pub trait RowPolicy<B: OrmBackend = DefaultBackend>: Send + Sync {
     }
 
     /// [`Self::can_write_row`] with the explicit authority the call is made
-    /// under. The ORM always calls this method; the default ignores
-    /// `authority` and calls [`Self::can_write_row`].
+    /// under. The default ignores `authority` and calls [`Self::can_write_row`].
+    /// The default post-image check also calls this method.
     ///
     /// [`Self::can_read_deleted_preimage`] and
     /// [`Self::write_target_prefilter`] have no such form: they are asked
@@ -4892,6 +5214,31 @@ pub trait RowPolicy<B: OrmBackend = DefaultBackend>: Send + Sync {
     ) -> futures::future::BoxFuture<'a, async_graphql::Result<bool>> {
         let _ = authority;
         self.can_write_row(ctx, db, entity_name, policy_key, surface, row)
+    }
+
+    /// Authorize a persisted row before commit, using `reader` for any reads
+    /// that need the write transaction's state. The default delegates to
+    /// [`Self::can_write_row_with_authority`], preserving existing policies.
+    ///
+    /// A read through `db.pool()` uses a separate connection. It can see stale
+    /// data, miss the uncommitted row, or wait on the write's own locks.
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[allow(clippy::too_many_arguments)]
+    fn can_write_post_image<'a>(
+        &'a self,
+        authority: crate::graphql::auth::PolicyAuthority<'a>,
+        ctx: Option<&'a async_graphql::Context<'_>>,
+        db: &'a crate::db::Database<B>,
+        entity_name: &'static str,
+        policy_key: Option<&'static str>,
+        surface: EntityAccessSurface,
+        row: &'a (dyn std::any::Any + Send + Sync),
+        _reader: PostImageReader<'a, '_, B>,
+    ) -> futures::future::BoxFuture<'a, async_graphql::Result<bool>>
+    where
+        B: WriteBackend,
+    {
+        self.can_write_row_with_authority(authority, ctx, db, entity_name, policy_key, surface, row)
     }
 
     /// Optionally narrow, in SQL, the rows a generated GraphQL write selects

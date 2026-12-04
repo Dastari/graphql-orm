@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.273.0 aligns generated writes and relations with ORM 0.273.0.
+[Migration](../../MIGRATION.md#02730-generated-write-dispatch-and-transaction-bound-policies).
+
 Version 0.272.0 aligns with
 [ORM 0.272.0](../../MIGRATION.md#02720-bind-authorized-scan-cursors-to-the-caller-and-add-expiry).
 

@@ -10,6 +10,11 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.273.0 preserves queued dispatch during cancelled generated writes,
+corrects batched SQL Server temporal relations, and gives post-image row policies
+a reader on the active write transaction.
+[Migration](../../MIGRATION.md#02730-generated-write-dispatch-and-transaction-bound-policies).
+
 Version 0.272.0 binds authorized scan cursors (`goms2`) in AEAD associated data
 to ORM identity and grant types (`AuthSubject` id/user/tenant/organization/actor/roles/scopes,
 `DbAuthContext` identity/roles/scopes/policy_version, `SystemAccess`

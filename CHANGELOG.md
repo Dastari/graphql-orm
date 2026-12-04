@@ -14,7 +14,7 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
-## Unreleased - ORM/macros 0.272.0
+## Unreleased - ORM/macros 0.273.0
 
 - **Action needed.** Bind authorized scan cursors to the caller, grants, and
   optional host context, and add cursor expiry. `AuthorizedScanConfig` now seals
@@ -43,12 +43,26 @@ for historical context.
   error without a `reason` extension, and cursors remain positions rather than
   credentials.
   [Migration](MIGRATION.md#02720-bind-authorized-scan-cursors-to-the-caller-and-add-expiry)
-
-## Unreleased - ORM/macros 0.270.0
-
 - **No action** (refs #1071). Runtime Create initializes managed node versions
   to `1` even when the version field has no schema default.
   [Migration](MIGRATION.md#02700-runtime-create-without-a-version-default)
+- Preserve queued change events, generated subscription delivery, and deferred
+  actions after request cancellation once a standalone generated write starts
+  committing (#1021). Detached writes run their deferred actions under a
+  per-database concurrency bound (`DatabaseBuilder::detached_write_concurrency`,
+  default 64), are counted for graceful shutdown
+  (`Database::drain_detached_writes`), and log a failed commit at error level
+  under `graphql_orm::post_commit`. Outside a Tokio runtime the commit stays on
+  the caller's future.
+- Associate batched SQL Server relation rows and counts by database equality
+  when a string-shaped key can represent a native temporal value (#1049).
+- Add `RowPolicy::can_write_post_image` with a transaction-bound reader for
+  policy decisions that depend on uncommitted writes (#1050). Its reads are
+  decided for the write's caller: a generated GraphQL write's request context
+  and surface reach entity, row and field policies, and a repository write's
+  reads keep the transaction's authority.
+
+[Migration](MIGRATION.md#02730-generated-write-dispatch-and-transaction-bound-policies)
 
 ## Unreleased - ORM/macros 0.269.0
 
