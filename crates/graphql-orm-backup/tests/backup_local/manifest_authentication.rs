@@ -1003,8 +1003,11 @@ async fn payload_swapped_after_verification_is_never_applied_or_compacted() {
     let table_key = manifest.database.tables[0].content_key.clone();
     let forged = serialize_rows(&[row("users", "99", "forged")]);
 
-    // Genuine bytes on the first read (verification), forged bytes after.
+    // Genuine bytes on the first read (explicit verification), forged bytes on restore.
     let swapping = SwappingRepository::new(inner.clone(), &table_key, forged.clone());
+    verify_manifest_and_objects(&swapping, &manifest)
+        .await
+        .expect("verification passes on genuine first read");
     let target = MockDatabase::default();
     let error = restore_snapshot(
         &swapping,
@@ -1024,9 +1027,16 @@ async fn payload_swapped_after_verification_is_never_applied_or_compacted() {
         BackupError::ChecksumMismatch { ref key, .. } if *key == table_key
     ));
     assert!(target.restored().is_empty(), "forged rows never applied");
-    assert!(swapping.reads() >= 2, "verification and use both read");
+    assert_eq!(
+        swapping.reads(),
+        2,
+        "explicit verification read once and restore read once"
+    );
 
     let swapping = SwappingRepository::new(inner.clone(), &table_key, forged);
+    verify_manifest_and_objects(&swapping, &manifest)
+        .await
+        .expect("verification passes on genuine first read");
     let request = compact_request(manifest.snapshot_id);
     let new_id = request.snapshot_id;
     let error = compact_chain(&swapping, request)
@@ -1036,6 +1046,11 @@ async fn payload_swapped_after_verification_is_never_applied_or_compacted() {
         error,
         BackupError::ChecksumMismatch { ref key, .. } if *key == table_key
     ));
+    assert_eq!(
+        swapping.reads(),
+        2,
+        "explicit verification read once and compaction read once"
+    );
     assert!(
         !inner
             .blob_exists(&snapshot_manifest_key(new_id))
@@ -1107,8 +1122,11 @@ async fn change_payload_swapped_after_verification_is_never_applied_or_compacted
     forged.push(b'\n');
     let forged = Bytes::from(compress_payload(&forged).expect("compress"));
 
-    // Genuine bytes on the first read (verification), forged bytes after.
+    // Genuine bytes on the first read (explicit verification), forged bytes on restore.
     let swapping = SwappingRepository::new(inner.clone(), &change_key, forged.clone());
+    verify_manifest_and_objects(&swapping, &incremental)
+        .await
+        .expect("verification passes on genuine first read");
     let target = MockDatabase::default();
     let error = restore_snapshot(
         &swapping,
@@ -1135,9 +1153,16 @@ async fn change_payload_swapped_after_verification_is_never_applied_or_compacted
         target.restored_changes().is_empty(),
         "forged change never applied"
     );
-    assert!(swapping.reads() >= 2, "verification and use both read");
+    assert_eq!(
+        swapping.reads(),
+        2,
+        "explicit verification read once and restore read once"
+    );
 
     let swapping = SwappingRepository::new(inner.clone(), &change_key, forged);
+    verify_manifest_and_objects(&swapping, &incremental)
+        .await
+        .expect("verification passes on genuine first read");
     let request = compact_request(incremental.snapshot_id);
     let new_id = request.snapshot_id;
     let error = compact_chain(&swapping, request)
@@ -1147,6 +1172,11 @@ async fn change_payload_swapped_after_verification_is_never_applied_or_compacted
         error,
         BackupError::ChecksumMismatch { ref key, .. } if *key == change_key
     ));
+    assert_eq!(
+        swapping.reads(),
+        2,
+        "explicit verification read once and compaction read once"
+    );
     assert!(
         !inner
             .blob_exists(&snapshot_manifest_key(new_id))
@@ -1178,7 +1208,7 @@ impl graphql_orm_backup::RestoreObjectSink for EarlyStopSink {
         object: BackupObjectRef,
         stream: StorageByteStream,
     ) -> Result<(), BackupError> {
-        use futures::StreamExt;
+        use futures_util::StreamExt;
         let mut stream = stream.into_inner();
         for _ in 0..self.chunks {
             if stream.next().await.is_none() {

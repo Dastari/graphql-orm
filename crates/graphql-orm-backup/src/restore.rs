@@ -1,18 +1,27 @@
-use std::{fmt, sync::Arc};
+use std::{
+    fmt,
+    pin::Pin,
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
+    task::{Context, Poll},
+};
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use futures::StreamExt;
-use graphql_orm_storage::{BlobPutOptions, BlobStore, StorageByteStream, validate_blob_key};
-use serde::de::DeserializeOwned;
+use futures_util::{Stream, StreamExt, TryStreamExt, stream};
+use graphql_orm_storage::{
+    BlobPutOptions, BlobStore, StorageByteStream, StorageError, validate_blob_key,
+};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::{
-    BackupByteLimit, BackupChangeExport, BackupCompression, BackupError, BackupObjectRef,
-    BackupRepository, BackupSnapshotManifest, BackupTableExport, GraphqlOrmBackupAdapter,
-    ObjectBackupEntry, RepositoryLock, RepositoryLockOptions, TableBackupEntry,
-    collect_backup_stream, load_manifest_chain, manifest::required_authenticator,
+    BackupByteLimit, BackupChangeExport, BackupError, BackupObjectRef, BackupRepository,
+    BackupSnapshotManifest, BackupTableExport, DEFAULT_OBJECT_CONCURRENCY, GraphqlOrmBackupAdapter,
+    ObjectBackupEntry, RepositoryLock, RepositoryLockOptions, collect_backup_stream,
+    load_manifest_chain, manifest::required_authenticator, payload::load_jsonl_entries,
     verify_manifest_authenticity,
 };
 
@@ -256,52 +265,63 @@ impl BlobStoreRestoreObjectSink {
     ) -> Result<(), BackupError> {
         self.check_restore_target(object)?;
         let key = &object.storage_key;
-        if self.store.blob_exists(key).await? {
-            let existing = self.store.get_blob(key).await?;
-            let expected_size = object.size_bytes;
-            if existing
-                .metadata
-                .as_ref()
-                .and_then(|metadata| metadata.size_bytes)
-                .is_some_and(|actual| actual != expected_size)
+        let options = BlobPutOptions {
+            content_type: object.mime_type.clone(),
+        };
+        let (wrapped_body, remaining_slot, eof) = recoverable_stream(body);
+        if self
+            .store
+            .put_blob_if_not_exists(key, wrapped_body, options)
+            .await?
+            .is_some()
+        {
+            return Ok(());
+        }
+        // Key already existed; verify the existing live-store blob matches
+        // expected size and SHA-256 so repeated restores stay idempotent and
+        // conflicting content fails closed.
+        let existing = self.store.get_blob(key).await?;
+        let expected_size = object.size_bytes;
+        if existing
+            .metadata
+            .as_ref()
+            .and_then(|metadata| metadata.size_bytes)
+            .is_some_and(|actual| actual != expected_size)
+        {
+            return Err(BackupError::RestoreObjectConflict {
+                storage_key: key.clone(),
+            });
+        }
+        let existing_matches = match hash_stream_bounded(existing.body, expected_size).await? {
+            Some((digest, actual_size)) => {
+                actual_size == expected_size && digest == object.sha256_hex
+            }
+            None => false,
+        };
+        if !existing_matches {
+            return Err(BackupError::RestoreObjectConflict {
+                storage_key: key.clone(),
+            });
+        }
+        // If the store returned `None` without draining the backup stream to
+        // EOF, drain the remainder (bounded by the verified object size) so
+        // the caller's digest check still observes EOF.
+        if !eof.load(Ordering::SeqCst) {
+            let remainder = remaining_slot
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            if let Some(remainder) = remainder
+                && hash_stream_bounded(StorageByteStream::new(remainder), expected_size)
+                    .await?
+                    .is_none()
             {
-                return Err(BackupError::RestoreObjectConflict {
-                    storage_key: key.clone(),
-                });
-            }
-            let existing_matches = match hash_stream_bounded(existing.body, expected_size).await? {
-                Some((digest, actual_size)) => {
-                    actual_size == expected_size && digest == object.sha256_hex
-                }
-                None => false,
-            };
-            if !existing_matches {
-                return Err(BackupError::RestoreObjectConflict {
-                    storage_key: key.clone(),
-                });
-            }
-            // Consume the backup stream (bounded by the verified object size)
-            // so the caller's digest check still observes EOF.
-            if hash_stream_bounded(body, expected_size).await?.is_none() {
                 return Err(BackupError::CapacityExceeded {
                     limit_bytes: expected_size,
                 });
             }
-            return Ok(());
         }
-        let options = BlobPutOptions {
-            content_type: object.mime_type.clone(),
-        };
-        match self
-            .store
-            .put_blob_if_not_exists(key, body, options)
-            .await?
-        {
-            Some(_) => Ok(()),
-            None => Err(BackupError::RestoreObjectConflict {
-                storage_key: key.clone(),
-            }),
-        }
+        Ok(())
     }
 }
 
@@ -343,6 +363,53 @@ impl RestoreObjectSink for BlobStoreRestoreObjectSink {
     ) -> Result<(), BackupError> {
         self.create_only(&object, body).await
     }
+}
+
+type BoxedStorageStream = Pin<Box<dyn Stream<Item = Result<Bytes, StorageError>> + Send>>;
+
+struct RecoverableStream {
+    slot: Arc<Mutex<Option<BoxedStorageStream>>>,
+    eof: Arc<AtomicBool>,
+}
+
+impl Stream for RecoverableStream {
+    type Item = Result<Bytes, StorageError>;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let mut guard = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(inner) = guard.as_mut() else {
+            return Poll::Ready(None);
+        };
+        match inner.as_mut().poll_next(cx) {
+            Poll::Ready(None) => {
+                self.eof.store(true, Ordering::SeqCst);
+                *guard = None;
+                Poll::Ready(None)
+            }
+            other => other,
+        }
+    }
+}
+
+fn recoverable_stream(
+    body: StorageByteStream,
+) -> (
+    StorageByteStream,
+    Arc<Mutex<Option<BoxedStorageStream>>>,
+    Arc<AtomicBool>,
+) {
+    let hint = body.size_hint();
+    let slot = Arc::new(Mutex::new(Some(body.into_inner())));
+    let eof = Arc::new(AtomicBool::new(false));
+    let wrapper = RecoverableStream {
+        slot: Arc::clone(&slot),
+        eof: Arc::clone(&eof),
+    };
+    let wrapped = match hint {
+        Some(size) => StorageByteStream::with_size_hint(Box::pin(wrapper), size),
+        None => StorageByteStream::new(Box::pin(wrapper)),
+    };
+    (wrapped, slot, eof)
 }
 
 /// Hashes `body` up to at most `max_bytes`.
@@ -562,11 +629,12 @@ async fn restore_snapshot_locked(
             .check()
             .map_err(|source| restore_stage_error(snapshot_id, manifest, phase, completed, source))
     };
-    let verification = crate::VerificationOptions {
-        cancellation: options.cancellation.clone(),
-        ..crate::VerificationOptions::default()
-    };
     cancelled(None, RestoreFailurePhase::Validation, &[])?;
+    // `load_manifest_chain` authenticates every manifest in the chain, checks
+    // repository binding once, validates every entry namespace, and checks
+    // chain consistency. Each database payload is then read and SHA-256
+    // verified once during preparation; object blobs are restored and verified
+    // separately by `restore_objects`.
     let chain = load_manifest_chain(repository, snapshot_id)
         .await
         .map_err(|source| {
@@ -578,19 +646,6 @@ async fn restore_snapshot_locked(
                 source,
             )
         })?;
-    for manifest in &chain {
-        crate::verify::verify_manifest_and_objects_unlocked(repository, manifest, &verification)
-            .await
-            .map_err(|source| {
-                restore_stage_error(
-                    snapshot_id,
-                    Some(manifest.snapshot_id),
-                    RestoreFailurePhase::Validation,
-                    &[],
-                    source,
-                )
-            })?;
-    }
 
     let full_manifest = chain.first().ok_or_else(|| {
         restore_stage_error(
@@ -824,66 +879,131 @@ async fn restore_objects_locked(
     options: &RestoreOptions,
     enforce_object_sizes: bool,
 ) -> Result<(), BackupError> {
+    options.cancellation.check()?;
     let object_limit = repository.capacity_limits().object_bytes;
-    for object in &manifest.objects {
-        options.cancellation.check()?;
-        let bounds = crate::verify::ObjectReadBounds::new(
-            object_limit,
-            enforce_object_sizes.then_some(object.size_bytes),
-        )?;
-        // Verify and count without collection before calling the sink. Historical
-        // size metadata can differ from the actual number of bytes.
-        let observed_size = bounds
-            .verify_checksum(
-                repository,
-                object.content_key.clone(),
-                object.sha256_hex.clone(),
-            )
-            .await?;
-        let mut reference = object_ref_from_entry(object);
-        reference.size_bytes = observed_size;
-        let source = bounds.open(repository, &object.content_key).await?;
-        // The repository may serve different bytes on this second read. The
-        // stream fails at its end on a digest mismatch, so a conditional create
-        // aborts before committing and no forged object reaches the sink's store.
-        // It is also capped at the object limit, so oversized bytes never
-        // reach the sink.
-        let (stream, outcome) = digest_checked_stream(
-            source,
-            object.content_key.clone(),
-            object.sha256_hex.clone(),
-            bounds.limit,
-        );
-        let restored = sink.restore_object_stream(reference, stream).await;
-        let outcome = match outcome.lock() {
-            Ok(outcome) => outcome.clone(),
-            Err(poisoned) => poisoned.into_inner().clone(),
-        };
-        match (outcome, restored) {
-            (DigestOutcome::TooLarge(limit_bytes), _) => {
-                return Err(BackupError::CapacityExceeded { limit_bytes });
+    let cancellation = &options.cancellation;
+
+    // Deduplicate preflight checksum/size verification across identical
+    // content keys in the manifest with bounded concurrency.
+    let preflight_checks = crate::verify::deduplicate_object_checks(
+        manifest
+            .objects
+            .iter()
+            .map(|object| (object, enforce_object_sizes)),
+        object_limit,
+    )?;
+    let observed_sizes = stream::iter(preflight_checks)
+        .map(|(content_key, sha256, bounds)| async move {
+            cancellation.check()?;
+            let size = bounds
+                .verify_checksum(repository, content_key.clone(), sha256)
+                .await?;
+            Ok::<_, BackupError>((content_key, size))
+        })
+        .buffer_unordered(DEFAULT_OBJECT_CONCURRENCY)
+        .try_collect::<std::collections::HashMap<String, u64>>()
+        .await?;
+
+    let observed_sizes = Arc::new(observed_sizes);
+    let owned_objects = manifest.objects.clone();
+    let cancellation = options.cancellation.clone();
+    let stop = Arc::new(AtomicBool::new(false));
+    let outcomes = stream::iter(owned_objects)
+        .map(|object| {
+            let observed_sizes = Arc::clone(&observed_sizes);
+            let cancellation = cancellation.clone();
+            let stop = Arc::clone(&stop);
+            async move {
+                if cancellation.is_cancelled() || stop.load(Ordering::SeqCst) {
+                    return None;
+                }
+                let outcome = restore_single_object(
+                    repository,
+                    sink,
+                    object,
+                    object_limit,
+                    enforce_object_sizes,
+                    &observed_sizes,
+                )
+                .await;
+                if outcome.is_err() {
+                    stop.store(true, Ordering::SeqCst);
+                }
+                Some(outcome)
             }
-            (DigestOutcome::Mismatch(actual), _) => {
-                return Err(BackupError::ChecksumMismatch {
-                    key: object.content_key.clone(),
-                    expected: object.sha256_hex.clone(),
-                    actual,
-                });
-            }
-            (_, Err(error)) => return Err(error),
-            (DigestOutcome::Verified, Ok(())) => {}
-            (DigestOutcome::Pending, Ok(())) => {
-                // A sink that stops reading early never saw the digest check.
-                return Err(BackupError::ChecksumMismatch {
-                    key: object.content_key.clone(),
-                    expected: object.sha256_hex.clone(),
-                    actual: "unverified: the sink did not read the whole object".to_string(),
-                });
-            }
+        })
+        .buffer_unordered(DEFAULT_OBJECT_CONCURRENCY)
+        .collect::<Vec<_>>()
+        .await;
+
+    let mut skipped = false;
+    for outcome in outcomes {
+        match outcome {
+            Some(Ok(())) => {}
+            Some(Err(error)) => return Err(error),
+            None => skipped = true,
         }
+    }
+    if skipped {
+        return Err(BackupError::Cancelled);
     }
 
     Ok(())
+}
+
+async fn restore_single_object(
+    repository: &dyn BackupRepository,
+    sink: &dyn RestoreObjectSink,
+    object: ObjectBackupEntry,
+    object_limit: BackupByteLimit,
+    enforce_object_sizes: bool,
+    observed_sizes: &std::collections::HashMap<String, u64>,
+) -> Result<(), BackupError> {
+    let bounds = crate::verify::ObjectReadBounds::new(
+        object_limit,
+        enforce_object_sizes.then_some(object.size_bytes),
+    )?;
+    let mut reference = object_ref_from_entry(&object);
+    if let Some(&observed_size) = observed_sizes.get(&object.content_key) {
+        reference.size_bytes = observed_size;
+    }
+    let source = bounds.open(repository, &object.content_key).await?;
+    // The repository may serve different bytes on this second read. The
+    // stream fails at its end on a digest mismatch, so a conditional create
+    // aborts before committing and no forged object reaches the sink's store.
+    // It is also capped at the object limit, so oversized bytes never
+    // reach the sink.
+    let (stream, outcome) = digest_checked_stream(
+        source,
+        object.content_key.clone(),
+        object.sha256_hex.clone(),
+        bounds.limit,
+    );
+    let restored = sink.restore_object_stream(reference, stream).await;
+    let outcome = match outcome.lock() {
+        Ok(outcome) => outcome.clone(),
+        Err(poisoned) => poisoned.into_inner().clone(),
+    };
+    match (outcome, restored) {
+        (DigestOutcome::TooLarge(limit_bytes), _) => {
+            Err(BackupError::CapacityExceeded { limit_bytes })
+        }
+        (DigestOutcome::Mismatch(actual), _) => Err(BackupError::ChecksumMismatch {
+            key: object.content_key,
+            expected: object.sha256_hex,
+            actual,
+        }),
+        (_, Err(error)) => Err(error),
+        (DigestOutcome::Verified, Ok(())) => Ok(()),
+        (DigestOutcome::Pending, Ok(())) => {
+            // A sink that stops reading early never saw the digest check.
+            Err(BackupError::ChecksumMismatch {
+                key: object.content_key,
+                expected: object.sha256_hex,
+                actual: "unverified: the sink did not read the whole object".to_string(),
+            })
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -909,7 +1029,7 @@ fn digest_checked_stream(
 ) -> (StorageByteStream, Arc<std::sync::Mutex<DigestOutcome>>) {
     let outcome = Arc::new(std::sync::Mutex::new(DigestOutcome::Pending));
     let shared = Arc::clone(&outcome);
-    let stream = futures::stream::unfold(
+    let stream = futures_util::stream::unfold(
         Some((source.into_inner(), Sha256::new(), 0_u64)),
         move |state| {
             let shared = Arc::clone(&shared);
@@ -996,92 +1116,6 @@ pub(crate) async fn load_change_exports(
         changes.extend(load_jsonl_entries(repository, manifest, table, &mut stage_bytes).await?);
     }
     Ok(changes)
-}
-
-async fn load_jsonl_entries<T>(
-    repository: &dyn BackupRepository,
-    manifest: &BackupSnapshotManifest,
-    entry: &TableBackupEntry,
-    stage_bytes: &mut u64,
-) -> Result<Vec<T>, BackupError>
-where
-    T: DeserializeOwned,
-{
-    if manifest.database.export_format != crate::DATABASE_EXPORT_FORMAT {
-        return Err(BackupError::UnsupportedOperation {
-            operation: format!("database export format {}", manifest.database.export_format),
-        });
-    }
-
-    let limits = repository.capacity_limits();
-    let stored = collect_backup_stream(
-        repository.get_blob_stream(&entry.content_key).await?,
-        limits.buffered_bytes,
-    )
-    .await?;
-    // Verification read this payload earlier; the repository may serve other
-    // bytes now. Check the bytes actually decoded, before decoding them.
-    let actual = crate::manifest::sha256_hex(&stored);
-    if actual != entry.sha256_hex {
-        return Err(BackupError::ChecksumMismatch {
-            key: entry.content_key.clone(),
-            expected: entry.sha256_hex.clone(),
-            actual,
-        });
-    }
-    let remaining_stage = limits.stage_bytes.remaining(*stage_bytes)?;
-    let decode_limit = limits.decompressed_bytes.min(remaining_stage);
-    let payload = decode_payload(&stored, &manifest.database.compression, decode_limit)?;
-    *stage_bytes =
-        stage_bytes
-            .checked_add(payload.len() as u64)
-            .ok_or(BackupError::CapacityExceeded {
-                limit_bytes: u64::MAX,
-            })?;
-    limits.stage_bytes.check(*stage_bytes)?;
-    let entries: Vec<T> = parse_jsonl(&payload)?;
-    // The sealed manifest states how many rows or changes this payload
-    // holds; a payload with another count is not the one it describes.
-    if entries.len() as u64 != entry.row_count {
-        return Err(BackupError::InvalidManifestEntry {
-            snapshot_id: manifest.snapshot_id,
-            reason: format!(
-                "payload for table {} holds {} entries, not the {} its entry states",
-                entry.table_name,
-                entries.len(),
-                entry.row_count
-            ),
-        });
-    }
-    Ok(entries)
-}
-
-fn decode_payload(
-    bytes: &[u8],
-    compression: &BackupCompression,
-    limit: BackupByteLimit,
-) -> Result<Vec<u8>, BackupError> {
-    match compression {
-        BackupCompression::None => {
-            limit.check(bytes.len() as u64)?;
-            Ok(bytes.to_vec())
-        }
-        BackupCompression::Zstd => crate::manifest::decompress_payload_with_limit(bytes, limit),
-    }
-}
-
-fn parse_jsonl<T>(payload: &[u8]) -> Result<Vec<T>, BackupError>
-where
-    T: DeserializeOwned,
-{
-    let mut entries = Vec::new();
-    for line in payload.split(|byte| *byte == b'\n') {
-        if line.is_empty() {
-            continue;
-        }
-        entries.push(serde_json::from_slice(line)?);
-    }
-    Ok(entries)
 }
 
 fn object_ref_from_entry(entry: &ObjectBackupEntry) -> BackupObjectRef {

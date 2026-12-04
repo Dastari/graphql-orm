@@ -10,6 +10,36 @@ supersedes: []
 
 # Migration Guide
 
+## 0.37.0 to 0.38.0: streaming payload codecs, deduplicated reads, and dependency cleanup
+
+**No action** for hosts using the public API. Manifest formats, repository
+layout, authentication seals, object-size bounds, and public signatures are
+unchanged.
+
+- **Reduced repository and source I/O (No action).** Full/incremental backups
+  batch-deduplicate object `content_key`s and check `blob_exists` before
+  uploading; `restore_snapshot` reads each database payload once and does not
+  download object blobs (use `verify_manifest_and_objects` or `restore_objects`
+  to verify/restore objects); `compact_chain` verifies each unique object and
+  database payload once; `prune` reuses loaded manifests and snapshot listings
+  and deletes blobs with bounded concurrency; and `BlobStoreRestoreObjectSink`
+  issues `put_blob_if_not_exists` directly without a preceding `blob_exists`
+  call.
+- **Off-worker streaming JSONL + zstd codecs (No action).** Table and change
+  encoding now runs in a single streaming pass and restore decoding parses
+  JSONL line-by-line from a bounded `zstd` decoder, both offloaded off Tokio
+  async worker threads via `tokio::runtime::Handle::spawn_blocking` (or a
+  dedicated OS thread when driven outside Tokio).
+- **Compaction and ORM validation tightening (No action for valid data).**
+  `compact_chain` now rejects `Create` or `Update` change entries whose `row`
+  is `None` with `BackupError::InvalidManifestEntry` instead of silently
+  skipping them, and `OrmBackupAdapter::restore_target_is_empty` short-circuits
+  with `SELECT 1 FROM <table> LIMIT 1`.
+- **Dependency cleanup (No action).** `graphql-orm-backup` now depends on
+  `futures-util` instead of the `futures` umbrella crate and no longer enables
+  `secrecy` through its `smb` feature (hosts constructing `SmbStorageConfig`
+  depend on `secrecy` directly or via `graphql-orm-storage/smb`).
+
 ## 0.36.0 to 0.37.0 authenticated object read ceilings and index limits
 
 **No action** for existing manifests. Format-3 manifests written by

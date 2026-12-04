@@ -601,7 +601,7 @@ impl BackupRepository for VersionedObjectRepository {
             self.restore_chunks.clone()
         };
         let chunks_read = Arc::clone(&self.chunks_read);
-        let stream = futures::stream::iter(chunks.into_iter().map(move |chunk| {
+        let stream = futures_util::stream::iter(chunks.into_iter().map(move |chunk| {
             chunks_read.fetch_add(1, Ordering::SeqCst);
             Ok(chunk)
         }));

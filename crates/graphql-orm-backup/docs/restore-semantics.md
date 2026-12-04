@@ -174,20 +174,23 @@ object records. This is accepted behaviour.
 
 ### Repository reads
 
-A full restore reads each object blob from the repository three times and
-each table or change payload twice. `restore_snapshot` first verifies the
-whole snapshot, reading every payload and object to check its size and
-digest. Then it reads each payload again to decode it. `restore_objects`
-reads each object once to check its size and digest before calling the sink,
-and once more as the digest-checked stream the sink consumes.
+A full restore reads each table or change payload from the repository once and
+each unique object blob twice (plus one additional read per duplicate object
+entry during sink streaming). `restore_snapshot` authenticates the manifest
+chain, checks schema and target compatibility, and reads each database payload
+once — verifying its SHA-256 digest before streaming decompression and JSONL
+parsing — without downloading object blobs. `restore_objects` deduplicates its
+preflight size/digest verification across unique `content_key`s in the
+manifest, then opens a digest-checked stream per object entry for the sink with
+bounded concurrency.
 
 This is accepted and intended. A repository can serve different bytes on a
-later read than it served to verification, so every read whose bytes are
-used is checked again, and an object's size is known before the sink sees
-any of it. Plan restore time and repository egress for about three times the
-object bytes and twice the payload bytes. A single verified streaming pass
-would need a sink that can stage and roll back unverified bytes, which the
-`RestoreObjectSink` contract does not require.
+later read than it served to preflight verification, so every read whose bytes
+are used is checked again, and an object's verified size is known before the
+sink sees any of it. Plan restore time and repository egress for about twice
+the unique object bytes and once the database payload bytes. A single verified
+streaming pass for objects would need a sink that can stage and roll back
+unverified bytes, which the `RestoreObjectSink` contract does not require.
 
 A successful database restore does not imply that external objects,
 credentials, provider continuations, application reconciliation, or runtime

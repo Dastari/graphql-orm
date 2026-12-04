@@ -10,6 +10,46 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.38.0
+
+- **Deduplicated backup object I/O:** Batch-deduplicate object references by
+  `content_key`, check `repository.blob_exists` before uploading, and reuse the
+  streamed source SHA-256 when a conditional upload races and reaches EOF,
+  eliminating redundant uploads and duplicate source reads while preserving
+  independent source and bounded repository verification.
+- **Single-pass streaming JSONL + zstd codecs off async workers:** Encode table
+  and change payloads in a single streaming pass (eliminating the pre-sizing
+  serialization pass), decode restore payloads line-by-line from
+  `BufReader<zstd::Decoder<_>>` without buffering whole decompressed payloads,
+  and offload compression/decompression off Tokio async worker threads.
+- **Eliminate redundant verify, restore, compaction, and prune reads:**
+  - `restore_snapshot` authenticates the chain and reads/verifies each database
+    payload once without downloading object blobs.
+  - `load_manifest_chain`, `prune`, `delete_snapshot`, backup, and compaction
+    verify `repository-id` once per operation instead of once per manifest.
+  - `prune` resolves retained chains from already-loaded manifests, reuses its
+    post-delete snapshot listing for orphan cleanup, and executes blob deletions
+    with bounded concurrency.
+  - `verify_object_checksums`, `verify_manifest_and_objects`, `compact_chain`,
+    and `restore_objects` deduplicate `content_key` verification reads, and
+    `compact_chain` reuses verified object sizes instead of verifying twice.
+  - `restore_objects` runs with bounded concurrency (`DEFAULT_OBJECT_CONCURRENCY`)
+    and `BlobStoreRestoreObjectSink` uses direct `put_blob_if_not_exists`
+    without a preceding `blob_exists` round trip.
+- **ORM adapter & correctness fixes:**
+  - `OrmBackupAdapter::restore_target_is_empty` uses `SELECT 1 FROM <table> LIMIT 1`
+    instead of `SELECT COUNT(*)`.
+  - `compact_chain` returns `BackupError::InvalidManifestEntry` for
+    `BackupChangeAction::Create | Update` changes missing `row` instead of
+    silently ignoring them.
+  - `OrmBackupObjectIndex` aligns recorded SHA-256 validation with canonical
+    lowercase hex (`manifest::validate_sha256_hex`).
+- **Dependency & structure cleanup:** Replace umbrella `futures` with
+  `futures-util` (`default-features = false, features = ["std"]`), move unused
+  `secrecy` out of the `smb` feature into `[dev-dependencies]`, and extract
+  `compact` and `payload` internal modules from `backup`.
+  [Migration](MIGRATION.md#0370-to-0380-streaming-payload-codecs-deduplicated-reads-and-dependency-cleanup).
+
 ## Unreleased - 0.37.0
 
 - Add opt-in object read ceilings for authenticated, repository-bound manifests

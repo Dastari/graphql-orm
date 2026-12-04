@@ -9,7 +9,7 @@ use std::sync::{
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use futures::StreamExt;
+use futures_util::StreamExt;
 use graphql_orm_backup::{
     BackupByteLimit, BackupCancellation, BackupCapacityLimitKind, BackupCapacityLimits,
     BackupChangeAction, BackupChangeExport, BackupError, BackupExecutionOptions, BackupObjectIndex,
@@ -527,7 +527,9 @@ async fn duplicate_content_objects_written_concurrently_share_one_verified_blob(
     let objects = Objects::with_object(b"the same bytes in three live objects")
         .and_duplicate("media/copy-1")
         .and_duplicate("media/copy-2");
-    repository.race_content_creates(3);
+    // Batch deduplication uploads each unique content_key once instead of
+    // racing duplicate uploads against each other.
+    repository.race_content_creates(1);
 
     let result = create_full_backup_with_options(
         &repository,
@@ -540,9 +542,9 @@ async fn duplicate_content_objects_written_concurrently_share_one_verified_blob(
         },
     )
     .await
-    .expect("concurrent writers of the same content all succeed");
+    .expect("duplicate references to the same content all succeed");
 
-    assert_eq!(repository.content_creates_started.load(Ordering::SeqCst), 3);
+    assert_eq!(repository.content_creates_started.load(Ordering::SeqCst), 1);
     assert_eq!(
         repository.content_creates_won.load(Ordering::SeqCst),
         1,
@@ -1341,12 +1343,25 @@ async fn failed_release_after_cancellation_is_reported_with_the_run() {
 async fn object_restore_cancelled_partway_keeps_earlier_objects_and_unlocks() {
     let temp = TempDir::new().expect("temp dir");
     let repository = repository(&temp);
+    // Include more objects than DEFAULT_OBJECT_CONCURRENCY so cancelling
+    // after the first object completes leaves later objects unstarted while
+    // in-flight restores finish cleanly.
+    let objects = Objects::with_object(b"restored object 0")
+        .and_object(b"restored object 1")
+        .and_object(b"restored object 2")
+        .and_object(b"restored object 3")
+        .and_object(b"restored object 4")
+        .and_object(b"restored object 5")
+        .and_object(b"restored object 6")
+        .and_object(b"restored object 7")
+        .and_object(b"restored object 8")
+        .and_object(b"restored object 9")
+        .and_object(b"restored object 10")
+        .and_object(b"restored object 11");
     create_full_backup(
         &repository,
         &Database::with_rows("users", 1),
-        &Objects::with_object(b"first restored object")
-            .and_object(b"second restored object")
-            .and_object(b"third restored object"),
+        &objects,
         full_request(id(1), 1),
     )
     .await
@@ -1371,10 +1386,15 @@ async fn object_restore_cancelled_partway_keeps_earlier_objects_and_unlocks() {
     .expect_err("cancelled after the first object");
 
     assert!(matches!(error, BackupError::Cancelled), "{error:?}");
-    assert_eq!(
-        sink.restored.lock().expect("sink").as_slice(),
-        &[object_ref(&manifest.objects[0])],
-        "only the object restored before cancellation reached the sink"
+    let restored = sink.restored.lock().expect("sink").clone();
+    let expected: Vec<_> = manifest.objects.iter().map(object_ref).collect();
+    assert!(
+        !restored.is_empty()
+            && restored.len() < expected.len()
+            && restored.iter().all(|item| expected.contains(item)),
+        "cancellation stopped remaining objects after in-flight work: restored {} of {}",
+        restored.len(),
+        expected.len()
     );
     assert_unlocked(&repository).await;
 }
@@ -2069,7 +2089,7 @@ impl BackupObjectIndex for Objects {
             .chunks(2)
             .map(Bytes::copy_from_slice)
             .collect::<Vec<_>>();
-        let stream = futures::stream::iter(chunks).then(move |chunk| async move {
+        let stream = futures_util::stream::iter(chunks).then(move |chunk| async move {
             for _ in 0..yields {
                 tokio::task::yield_now().await;
             }
@@ -2256,7 +2276,7 @@ impl BackupRepository for Hooked {
         {
             let bytes = bytes.clone();
             let chunks_read = Arc::clone(chunks_read);
-            let stream = futures::stream::iter(0..bytes.len()).map(move |offset| {
+            let stream = futures_util::stream::iter(0..bytes.len()).map(move |offset| {
                 chunks_read.fetch_add(1, Ordering::SeqCst);
                 Ok(bytes.slice(offset..offset + 1))
             });

@@ -86,6 +86,7 @@
 mod authentication;
 mod backup;
 mod capacity;
+mod compact;
 mod database;
 mod error;
 #[cfg(feature = "local")]
@@ -101,6 +102,7 @@ compile_error!("select only one graphql-orm-backup adapter feature: orm-sqlite o
     not(all(feature = "orm-sqlite", feature = "orm-postgres"))
 ))]
 mod orm;
+mod payload;
 mod planner;
 mod prune;
 mod repository;
@@ -111,15 +113,17 @@ pub use authentication::{
     LegacyManifestPolicy, MIN_MANIFEST_KEY_BYTES, ManifestAuthenticator, ManifestKey,
 };
 pub use backup::{
-    BackupCancellation, BackupExecutionOptions, CompactChainRequest, CompactChainResult,
-    DATABASE_EXPORT_FORMAT, DEFAULT_OBJECT_CONCURRENCY, FullBackupRequest, FullBackupResult,
-    IncrementalBackupRequest, IncrementalBackupResult, bytes_sha256_hex, compact_chain,
-    compact_chain_with_options, create_full_backup, create_full_backup_with_options,
+    BackupCancellation, BackupExecutionOptions, DATABASE_EXPORT_FORMAT, DEFAULT_OBJECT_CONCURRENCY,
+    FullBackupRequest, FullBackupResult, IncrementalBackupRequest, IncrementalBackupResult,
+    bytes_sha256_hex, create_full_backup, create_full_backup_with_options,
     create_incremental_backup, create_incremental_backup_with_options, database_changes_key,
     database_table_key, object_content_key, snapshot_manifest_key, write_manifest,
 };
 pub use capacity::{
     BackupByteLimit, BackupCapacityLimitKind, BackupCapacityLimits, collect_backup_stream,
+};
+pub use compact::{
+    CompactChainRequest, CompactChainResult, compact_chain, compact_chain_with_options,
 };
 pub use database::{
     BackupChangeAction, BackupChangeExport, BackupRow, BackupTableExport, GraphqlOrmBackupAdapter,

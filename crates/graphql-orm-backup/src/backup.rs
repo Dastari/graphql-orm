@@ -1,11 +1,7 @@
-use std::{
-    collections::{BTreeMap, HashMap, HashSet},
-    io::Write,
-};
+use std::collections::{HashMap, HashSet};
 
 use bytes::Bytes;
-use futures::{StreamExt, stream};
-use serde::Serialize;
+use futures_util::{StreamExt, stream};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -14,10 +10,14 @@ use graphql_orm_storage::StorageByteStream;
 use crate::{
     BACKUP_FORMAT_VERSION, BackupByteLimit, BackupCapacityLimitKind, BackupCapacityLimits,
     BackupChangeAction, BackupChangeExport, BackupError, BackupKind, BackupObjectIndex,
-    BackupRepository, BackupRow, BackupSnapshotManifest, BackupTombstone, DatabaseBackupManifest,
+    BackupRepository, BackupSnapshotManifest, BackupTombstone, DatabaseBackupManifest,
     GraphqlOrmBackupAdapter, GraphqlOrmBackupSchema, ObjectBackupEntry, RepositoryLock,
-    RepositoryLockOptions, TableBackupEntry, authenticate_manifest, load_manifest_chain,
-    manifest::{required_authenticator, sha256_hex, validate_sha256_hex, validate_table_name},
+    RepositoryLockOptions, TableBackupEntry, authenticate_manifest,
+    manifest::{
+        load_manifest_chain_with_identity, required_authenticator, sha256_hex, validate_sha256_hex,
+        validate_table_name,
+    },
+    payload::{check_backup_limit, encode_jsonl_entries},
     plan_full_backup,
 };
 
@@ -149,28 +149,6 @@ pub struct IncrementalBackupResult {
     pub manifest: BackupSnapshotManifest,
 }
 
-/// Request metadata for synthetic-full compaction.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct CompactChainRequest {
-    /// Synthetic-full snapshot id to write.
-    pub snapshot_id: Uuid,
-    /// Source snapshot id whose chain should be compacted.
-    pub source_snapshot_id: Uuid,
-    /// Snapshot creation time as UTC Unix seconds.
-    pub created_at: i64,
-    /// Stable application identifier.
-    pub app_id: String,
-    /// Application version that produced the synthetic full.
-    pub app_version: String,
-}
-
-/// Result returned after synthetic-full compaction.
-#[derive(Clone, Debug, PartialEq)]
-pub struct CompactChainResult {
-    /// Manifest written for the synthetic-full snapshot.
-    pub manifest: BackupSnapshotManifest,
-}
-
 /// Returns the manifest key for a snapshot id.
 #[must_use]
 pub fn snapshot_manifest_key(snapshot_id: Uuid) -> String {
@@ -201,7 +179,7 @@ pub fn object_content_key(sha256_hex: &str) -> String {
 ///
 /// Under the repository lock it refuses a snapshot id that already has a
 /// manifest or payloads, and checks every payload against the repository
-/// handle's [`crate::BackupCapacityLimits`] before writing it, so the snapshot
+/// handle's [`crate::BackupCapacityLimits`] while encoding it, so the snapshot
 /// can be restored with the same limits. A run that fails or is cancelled
 /// before its manifest write removes the snapshot payloads it wrote; object
 /// blobs it added stay content-addressed and unreferenced until [`crate::prune`].
@@ -268,7 +246,7 @@ async fn create_full_backup_inner(
     write: &mut SnapshotWrite,
 ) -> Result<FullBackupResult, BackupError> {
     // Under the lock, refuse a foreign durable identity before exports or payload writes.
-    crate::manifest::repository_identity(repository, true).await?;
+    let verified_identity = crate::manifest::repository_identity(repository, true).await?;
     claim_snapshot_id(repository, request.snapshot_id, write).await?;
     options.cancellation.check()?;
     let limits = repository.capacity_limits();
@@ -287,38 +265,32 @@ async fn create_full_backup_inner(
     }
     validate_object_refs(request.snapshot_id, &plan.objects)?;
     check_declared_object_sizes(limits, &plan.objects)?;
-    let mut stage = Vec::with_capacity(plan.tables.len());
-    for table in &plan.tables {
-        stage.push((
-            database_table_key(request.snapshot_id, &table.table_name),
-            decoded_jsonl_len(&table.rows)?,
-        ));
-    }
-    let decode_limits = check_database_stage(limits, request.snapshot_id, &stage)?;
 
+    let stage_name = format!("snapshots/{}/database", request.snapshot_id);
     let mut table_entries = Vec::with_capacity(plan.tables.len());
     let mut row_count = 0_u64;
-    for (table, decode_limit) in plan.tables.iter().zip(decode_limits) {
+    let mut stage_decoded = 0_u64;
+    for table in plan.tables {
         options.cancellation.check()?;
-        let content_key = database_table_key(request.snapshot_id, &table.table_name);
-        let bytes = serialize_jsonl_entries(
-            &table.rows,
-            &content_key,
-            limits.buffered_bytes,
-            decode_limit,
-        )?;
-        let sha256_hex = sha256_hex(&bytes);
-        repository
-            .put_blob(&content_key, Bytes::from(bytes))
-            .await?;
-
         let table_row_count = table.rows.len() as u64;
+        let content_key = database_table_key(request.snapshot_id, &table.table_name);
+        let encoded = encode_jsonl_entries(
+            table.rows,
+            content_key.clone(),
+            stage_name.clone(),
+            limits,
+            stage_decoded,
+        )
+        .await?;
+        stage_decoded = stage_decoded.saturating_add(encoded.decoded_bytes);
+        repository.put_blob(&content_key, encoded.bytes).await?;
+
         row_count += table_row_count;
         table_entries.push(TableBackupEntry {
-            table_name: table.table_name.clone(),
+            table_name: table.table_name,
             row_count: table_row_count,
             content_key,
-            sha256_hex,
+            sha256_hex: encoded.sha256_hex,
         });
     }
 
@@ -350,7 +322,8 @@ async fn create_full_backup_inner(
         authentication: None,
     };
 
-    write_manifest_tracked(repository, &mut manifest, write).await?;
+    write_manifest_tracked_with_identity(repository, &mut manifest, write, Some(verified_identity))
+        .await?;
 
     Ok(FullBackupResult { manifest })
 }
@@ -423,7 +396,7 @@ async fn create_incremental_backup_inner(
     write: &mut SnapshotWrite,
 ) -> Result<IncrementalBackupResult, BackupError> {
     // Under the lock, refuse a foreign durable identity before exports or payload writes.
-    crate::manifest::repository_identity(repository, true).await?;
+    let verified_identity = crate::manifest::repository_identity(repository, true).await?;
     claim_snapshot_id(repository, request.snapshot_id, write).await?;
     if request.parent_snapshot_id == request.snapshot_id {
         return Err(BackupError::InvalidManifestEntry {
@@ -435,7 +408,13 @@ async fn create_incremental_backup_inner(
     let limits = repository.capacity_limits();
     // Restore rejects a chain whose members disagree, so refuse to extend a
     // parent the new snapshot could not be restored on top of.
-    let parent_chain = load_manifest_chain(repository, request.parent_snapshot_id).await?;
+    let mut cached_identity = Some(verified_identity);
+    let parent_chain = load_manifest_chain_with_identity(
+        repository,
+        request.parent_snapshot_id,
+        &mut cached_identity,
+    )
+    .await?;
     let schema = database.schema_snapshot().await?;
     ensure_extends_parent(&parent_chain, &request, &schema)?;
     let changes = database
@@ -456,35 +435,29 @@ async fn create_incremental_backup_inner(
     let mut change_count = 0_u64;
     let tombstones = changes_to_tombstones(&changes);
     let groups = group_changes_by_table(changes);
-    let mut stage = Vec::with_capacity(groups.len());
-    for group in &groups {
-        stage.push((
-            database_changes_key(request.snapshot_id, &group.table_name),
-            decoded_jsonl_len(&group.changes)?,
-        ));
-    }
-    let decode_limits = check_database_stage(limits, request.snapshot_id, &stage)?;
-    for (group, decode_limit) in groups.into_iter().zip(decode_limits) {
+    let stage_name = format!("snapshots/{}/database", request.snapshot_id);
+    let mut stage_decoded = 0_u64;
+    for group in groups {
         options.cancellation.check()?;
-        let content_key = database_changes_key(request.snapshot_id, &group.table_name);
-        let bytes = serialize_jsonl_entries(
-            &group.changes,
-            &content_key,
-            limits.buffered_bytes,
-            decode_limit,
-        )?;
-        let sha256_hex = sha256_hex(&bytes);
-        repository
-            .put_blob(&content_key, Bytes::from(bytes))
-            .await?;
-
         let table_change_count = group.changes.len() as u64;
+        let content_key = database_changes_key(request.snapshot_id, &group.table_name);
+        let encoded = encode_jsonl_entries(
+            group.changes,
+            content_key.clone(),
+            stage_name.clone(),
+            limits,
+            stage_decoded,
+        )
+        .await?;
+        stage_decoded = stage_decoded.saturating_add(encoded.decoded_bytes);
+        repository.put_blob(&content_key, encoded.bytes).await?;
+
         change_count += table_change_count;
         change_entries.push(TableBackupEntry {
             table_name: group.table_name,
             row_count: table_change_count,
             content_key,
-            sha256_hex,
+            sha256_hex: encoded.sha256_hex,
         });
     }
 
@@ -516,234 +489,10 @@ async fn create_incremental_backup_inner(
         authentication: None,
     };
 
-    write_manifest_tracked(repository, &mut manifest, write).await?;
+    write_manifest_tracked_with_identity(repository, &mut manifest, write, Some(verified_identity))
+        .await?;
 
     Ok(IncrementalBackupResult { manifest })
-}
-
-/// Compacts a full-plus-incremental chain into a synthetic full snapshot.
-///
-/// Like [`create_full_backup`], it refuses a snapshot id already in use, checks
-/// the merged synthetic full against the repository's capacity limits before
-/// writing it, and removes its payloads if it fails or is cancelled before the
-/// manifest write.
-/// Every format-2 input requires its own host-held checksum in
-/// [`crate::LegacyManifestPolicy::TrustPinned`]. A valid unbound seal alone
-/// cannot establish the repository provenance of the synthetic full.
-///
-/// # Errors
-///
-/// Returns [`BackupError`] if the source chain cannot be loaded or verified,
-/// payloads cannot be parsed, or synthetic table/manifest blobs cannot be
-/// written.
-pub async fn compact_chain(
-    repository: &dyn BackupRepository,
-    request: CompactChainRequest,
-) -> Result<CompactChainResult, BackupError> {
-    compact_chain_with_options(repository, request, &BackupExecutionOptions::default()).await
-}
-
-/// Compacts a chain with explicit execution options.
-///
-/// # Errors
-///
-/// Returns [`BackupError`] if the source chain cannot be loaded or verified,
-/// locking fails, payloads cannot be parsed, or synthetic table/manifest blobs
-/// cannot be written.
-pub async fn compact_chain_with_options(
-    repository: &dyn BackupRepository,
-    request: CompactChainRequest,
-    options: &BackupExecutionOptions,
-) -> Result<CompactChainResult, BackupError> {
-    required_authenticator(repository)?.require_repository_identity()?;
-    let lock = RepositoryLock::acquire_for(repository, &options.lock, "compaction").await?;
-    let snapshot_id = request.snapshot_id;
-    let mut write = SnapshotWrite::default();
-    let result = compact_chain_inner(repository, request, options, &mut write).await;
-    let result = remove_failed_snapshot(repository, snapshot_id, &write, result).await;
-    lock.finish(result, |result| Some(result.manifest.snapshot_id))
-        .await
-}
-
-async fn compact_chain_inner(
-    repository: &dyn BackupRepository,
-    request: CompactChainRequest,
-    options: &BackupExecutionOptions,
-    write: &mut SnapshotWrite,
-) -> Result<CompactChainResult, BackupError> {
-    // Checked under the repository lock, before any payload is written.
-    // Under the lock, refuse a foreign durable identity before exports or payload writes.
-    crate::manifest::repository_identity(repository, true).await?;
-    claim_snapshot_id(repository, request.snapshot_id, write).await?;
-    options.cancellation.check()?;
-    let limits = repository.capacity_limits();
-    let chain = load_manifest_chain(repository, request.source_snapshot_id).await?;
-    if !cfg!(feature = "canonical-journal-keys")
-        && chain.iter().any(|manifest| {
-            manifest
-                .graphql_orm_schema_hash
-                .starts_with(crate::database::CANONICAL_KEY_SCHEMA_PREFIX)
-        })
-    {
-        return Err(BackupError::UnsupportedOperation {
-            operation: "compacting a canonical PostgreSQL chain requires the canonical-journal-keys feature for exact float decoding".into(),
-        });
-    }
-    let legacy_pins = match required_authenticator(repository)?.legacy_manifest_policy() {
-        crate::LegacyManifestPolicy::TrustPinned(pins) => Some(pins),
-        _ => None,
-    };
-    for manifest in &chain {
-        if manifest.format_version == 2
-            && legacy_pins.and_then(|pins| pins.get(&manifest.snapshot_id))
-                != Some(&manifest.checksum)
-        {
-            // A format-2 seal authenticates content, not its repository. Only
-            // independent host records may authorize binding it to this one.
-            return Err(BackupError::LegacyManifestRefused {
-                snapshot_id: manifest.snapshot_id,
-            });
-        }
-        crate::verify::verify_manifest_and_objects_unlocked(
-            repository,
-            manifest,
-            &crate::VerificationOptions::default(),
-        )
-        .await?;
-    }
-
-    let mut table_rows = BTreeMap::<String, BTreeMap<String, BackupRow>>::new();
-    let full_manifest = chain
-        .first()
-        .ok_or_else(|| BackupError::InvalidManifestChain {
-            reason: "manifest chain is empty".to_string(),
-        })?;
-    for table in crate::restore::load_table_exports(repository, full_manifest).await? {
-        let rows = table_rows.entry(table.table_name).or_default();
-        for row in table.rows {
-            rows.insert(row.primary_key.clone(), row);
-        }
-    }
-
-    // A composite-key table's rows are identified by a canonical JSON array of key parts. The
-    // change journal cannot name such rows, so a chain that changes one would resurrect or
-    // duplicate rows. Refuse it instead. Manifests carry no key descriptors, so a table counts as
-    // composite when every base row's identity is such an array; a single-key table whose every
-    // key happens to look like one is refused too, which fails closed. The journal already refuses
-    // composite-key events, so this guards chains written by other producers.
-    let composite = table_rows
-        .iter()
-        .filter(|(_, rows)| {
-            !rows.is_empty()
-                && rows.keys().all(|key| {
-                    serde_json::from_str::<Vec<String>>(key).is_ok_and(|parts| parts.len() >= 2)
-                })
-        })
-        .map(|(table, _)| table.clone())
-        .collect::<std::collections::BTreeSet<_>>();
-    for manifest in chain.iter().skip(1) {
-        for change in crate::restore::load_change_exports(repository, manifest).await? {
-            if composite.contains(&change.table_name) {
-                return Err(BackupError::InvalidManifestChain {
-                    reason: format!(
-                        "incremental changes to composite-key table {} cannot be compacted",
-                        change.table_name
-                    ),
-                });
-            }
-            let rows = table_rows.entry(change.table_name.clone()).or_default();
-            match change.action {
-                BackupChangeAction::Create | BackupChangeAction::Update => {
-                    if let Some(row) = change.row {
-                        rows.insert(change.primary_key, row);
-                    }
-                }
-                BackupChangeAction::Delete => {
-                    rows.remove(&change.primary_key);
-                }
-            }
-        }
-    }
-
-    let table_rows = table_rows
-        .into_iter()
-        .map(|(table_name, rows)| (table_name, rows.into_values().collect::<Vec<_>>()))
-        .collect::<Vec<_>>();
-    let mut stage = Vec::with_capacity(table_rows.len());
-    for (table_name, rows) in &table_rows {
-        stage.push((
-            database_table_key(request.snapshot_id, table_name),
-            decoded_jsonl_len(rows)?,
-        ));
-    }
-    let decode_limits = check_database_stage(limits, request.snapshot_id, &stage)?;
-
-    let mut table_entries = Vec::with_capacity(table_rows.len());
-    let mut row_count = 0_u64;
-    for ((table_name, rows), decode_limit) in table_rows.into_iter().zip(decode_limits) {
-        options.cancellation.check()?;
-        let content_key = database_table_key(request.snapshot_id, &table_name);
-        let bytes =
-            serialize_jsonl_entries(&rows, &content_key, limits.buffered_bytes, decode_limit)?;
-        let sha256_hex = sha256_hex(&bytes);
-        repository
-            .put_blob(&content_key, Bytes::from(bytes))
-            .await?;
-
-        let table_row_count = rows.len() as u64;
-        row_count += table_row_count;
-        table_entries.push(TableBackupEntry {
-            table_name,
-            row_count: table_row_count,
-            content_key,
-            sha256_hex,
-        });
-    }
-
-    let mut object_entries = compact_object_entries(&chain);
-    for object in &mut object_entries {
-        object.size_bytes = crate::verify::verify_blob_checksum(
-            repository,
-            object.content_key.clone(),
-            object.sha256_hex.clone(),
-            limits.object_bytes,
-        )
-        .await?;
-    }
-    options.cancellation.check()?;
-    let latest = chain
-        .last()
-        .ok_or_else(|| BackupError::InvalidManifestChain {
-            reason: "manifest chain is empty".to_string(),
-        })?;
-    let mut manifest = BackupSnapshotManifest {
-        format_version: BACKUP_FORMAT_VERSION,
-        snapshot_id: request.snapshot_id,
-        parent_snapshot_id: None,
-        created_at: request.created_at,
-        app_id: request.app_id,
-        app_version: request.app_version,
-        graphql_orm_schema_version: latest.graphql_orm_schema_version.clone(),
-        graphql_orm_schema_hash: latest.graphql_orm_schema_hash.clone(),
-        database_backend: latest.database_backend.clone(),
-        backup_kind: BackupKind::SyntheticFull,
-        database: DatabaseBackupManifest {
-            export_format: DATABASE_EXPORT_FORMAT.to_string(),
-            compression: crate::BackupCompression::Zstd,
-            row_count,
-            table_count: table_entries.len() as u64,
-            tables: table_entries,
-            changes: Vec::new(),
-        },
-        objects: object_entries,
-        tombstones: Vec::new(),
-        checksum: String::new(),
-        authentication: None,
-    };
-
-    write_manifest_tracked(repository, &mut manifest, write).await?;
-
-    Ok(CompactChainResult { manifest })
 }
 
 /// Seals a manifest with the repository's host key and writes it as the final
@@ -770,16 +519,20 @@ pub async fn write_manifest(
     repository: &dyn BackupRepository,
     manifest: &mut BackupSnapshotManifest,
 ) -> Result<(), BackupError> {
-    write_manifest_tracked(repository, manifest, &mut SnapshotWrite::default()).await
+    write_manifest_tracked_with_identity(repository, manifest, &mut SnapshotWrite::default(), None)
+        .await
 }
 
-async fn write_manifest_tracked(
+pub(crate) async fn write_manifest_tracked_with_identity(
     repository: &dyn BackupRepository,
     manifest: &mut BackupSnapshotManifest,
     write: &mut SnapshotWrite,
+    verified_identity: Option<Uuid>,
 ) -> Result<(), BackupError> {
     required_authenticator(repository)?.require_repository_identity()?;
-    crate::manifest::repository_identity(repository, true).await?;
+    if verified_identity.is_none() {
+        crate::manifest::repository_identity(repository, true).await?;
+    }
     authenticate_manifest(required_authenticator(repository)?, manifest)?;
     let body = serde_json::to_vec_pretty(manifest)?;
     let key = snapshot_manifest_key(manifest.snapshot_id);
@@ -807,11 +560,11 @@ async fn write_manifest_tracked(
 /// What a snapshot writer has done, so a failed run removes only its own
 /// payloads.
 #[derive(Default)]
-struct SnapshotWrite {
+pub(crate) struct SnapshotWrite {
     /// The id was verified unused under the lock: payloads below it are ours.
-    claimed: bool,
+    pub(crate) claimed: bool,
     /// The manifest write was attempted, so the outcome may be committed.
-    manifest_attempted: bool,
+    pub(crate) manifest_attempted: bool,
 }
 
 fn snapshot_prefix(snapshot_id: Uuid) -> String {
@@ -832,7 +585,7 @@ pub(crate) async fn snapshot_blob_keys(
 }
 
 /// Refuses a snapshot id that has a manifest or any payload, before any write.
-async fn claim_snapshot_id(
+pub(crate) async fn claim_snapshot_id(
     repository: &dyn BackupRepository,
     snapshot_id: Uuid,
     write: &mut SnapshotWrite,
@@ -855,7 +608,7 @@ async fn claim_snapshot_id(
 /// Nothing is removed once the manifest write was attempted: its outcome is
 /// unknown, and if it landed the payloads belong to a committed snapshot.
 /// Removal is best effort; [`crate::prune`] removes whatever remains.
-async fn remove_failed_snapshot<T>(
+pub(crate) async fn remove_failed_snapshot<T>(
     repository: &dyn BackupRepository,
     snapshot_id: Uuid,
     write: &SnapshotWrite,
@@ -914,75 +667,6 @@ fn ensure_extends_parent(
     }
 }
 
-fn check_backup_limit(
-    limit: BackupByteLimit,
-    observed_bytes: u64,
-    payload: &str,
-    kind: BackupCapacityLimitKind,
-) -> Result<(), BackupError> {
-    match limit {
-        BackupByteLimit::Bytes(limit_bytes) if observed_bytes > limit_bytes => {
-            Err(BackupError::BackupCapacityExceeded {
-                payload: payload.to_string(),
-                limit: kind,
-                limit_bytes,
-                observed_bytes,
-            })
-        }
-        _ => Ok(()),
-    }
-}
-
-/// Applies restore's decoded per-payload and per-stage limits to a stage, in
-/// restore order, before any of it is written.
-///
-/// Returns the decode limit restore applies to each payload: the per-payload
-/// limit, or the stage budget remaining when it reaches that payload if lower.
-fn check_database_stage(
-    limits: BackupCapacityLimits,
-    snapshot_id: Uuid,
-    payloads: &[(String, u64)],
-) -> Result<Vec<BackupByteLimit>, BackupError> {
-    let mut total = 0_u64;
-    let mut decode_limits = Vec::with_capacity(payloads.len());
-    for (content_key, decoded) in payloads {
-        check_backup_limit(
-            limits.decompressed_bytes,
-            *decoded,
-            content_key,
-            BackupCapacityLimitKind::DecodedPayload,
-        )?;
-        let remaining = match limits.stage_bytes {
-            BackupByteLimit::Bytes(stage) => BackupByteLimit::Bytes(stage.saturating_sub(total)),
-            BackupByteLimit::Unbounded => BackupByteLimit::Unbounded,
-        };
-        decode_limits.push(limits.decompressed_bytes.min(remaining));
-        total = total.saturating_add(*decoded);
-    }
-    check_backup_limit(
-        limits.stage_bytes,
-        total,
-        &format!("snapshots/{snapshot_id}/database"),
-        BackupCapacityLimitKind::Stage,
-    )?;
-    Ok(decode_limits)
-}
-
-/// zstd window log of the default compression level for large inputs.
-const DEFAULT_ZSTD_WINDOW_LOG: u32 = 21;
-
-/// Window log no larger than [`crate::decompress_payload_with_limit`] accepts
-/// for `decode_limit`, or `None` to keep the level default.
-fn compatible_window_log(decode_limit: BackupByteLimit) -> Option<u32> {
-    match decode_limit {
-        BackupByteLimit::Bytes(limit) => {
-            let accepted = crate::manifest::decode_window_log(limit);
-            (accepted < DEFAULT_ZSTD_WINDOW_LOG).then_some(accepted)
-        }
-        BackupByteLimit::Unbounded => None,
-    }
-}
-
 /// Refuses objects whose declared size is over the object limit, before any
 /// write. Streamed sizes are checked again while writing.
 fn check_declared_object_sizes(
@@ -1030,98 +714,31 @@ fn validate_object_refs(
     Ok(())
 }
 
-/// Exact size of the JSON Lines payload that restore decodes for `entries`.
-fn decoded_jsonl_len<T>(entries: &[T]) -> Result<u64, BackupError>
-where
-    T: Serialize,
-{
-    struct Counter(u64);
-    impl Write for Counter {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0 = self
-                .0
-                .saturating_add(u64::try_from(buf.len()).unwrap_or(u64::MAX));
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut counter = Counter(0);
-    for entry in entries {
-        serde_json::to_writer(&mut counter, entry)?;
-        counter.write_all(b"\n").map_err(BackupError::compression)?;
-    }
-    Ok(counter.0)
+struct ObjectContentGroup {
+    content_key: String,
+    members: Vec<(usize, crate::BackupObjectRef)>,
 }
 
-/// Compressed output that stops growing at the stored-payload limit.
-struct LimitedBuffer<'a> {
-    bytes: Vec<u8>,
-    limit: BackupByteLimit,
-    exceeded: &'a std::cell::Cell<Option<u64>>,
-}
-
-impl Write for LimitedBuffer<'_> {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let next = u64::try_from(self.bytes.len().saturating_add(buf.len())).unwrap_or(u64::MAX);
-        if let BackupByteLimit::Bytes(limit) = self.limit
-            && next > limit
-        {
-            self.exceeded.set(Some(next));
-            return Err(std::io::Error::other("stored payload limit exceeded"));
+/// Groups object references by `content_key` in first-seen order so each unique
+/// content-addressed repository blob is checked, uploaded, or verified at most
+/// once per backup.
+fn group_objects_by_content_key(object_refs: &[crate::BackupObjectRef]) -> Vec<ObjectContentGroup> {
+    let mut groups = Vec::<ObjectContentGroup>::new();
+    let mut index_by_key = HashMap::<String, usize>::new();
+    for (index, object) in object_refs.iter().cloned().enumerate() {
+        let content_key = object_content_key(&object.sha256_hex);
+        match index_by_key.get(&content_key) {
+            Some(&position) => groups[position].members.push((index, object)),
+            None => {
+                index_by_key.insert(content_key.clone(), groups.len());
+                groups.push(ObjectContentGroup {
+                    content_key,
+                    members: vec![(index, object)],
+                });
+            }
         }
-        self.bytes.extend_from_slice(buf);
-        Ok(buf.len())
     }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-/// Serializes and compresses entries, failing as soon as the compressed
-/// payload would exceed `limit`, so it is never buffered beyond it.
-///
-/// The zstd window is kept within what restore's decoder accepts for
-/// `decode_limit`, which bounds the window by the decoded-size limit.
-fn serialize_jsonl_entries<T>(
-    entries: &[T],
-    content_key: &str,
-    limit: BackupByteLimit,
-    decode_limit: BackupByteLimit,
-) -> Result<Vec<u8>, BackupError>
-where
-    T: Serialize,
-{
-    let exceeded = std::cell::Cell::new(None);
-    let output = LimitedBuffer {
-        bytes: Vec::new(),
-        limit,
-        exceeded: &exceeded,
-    };
-    let encoded = (move || {
-        let mut encoder =
-            zstd::stream::Encoder::new(output, 0).map_err(BackupError::compression)?;
-        if let Some(window_log) = compatible_window_log(decode_limit) {
-            encoder
-                .window_log(window_log)
-                .map_err(BackupError::compression)?;
-        }
-        for entry in entries {
-            serde_json::to_writer(&mut encoder, entry)?;
-            encoder.write_all(b"\n").map_err(BackupError::compression)?;
-        }
-        encoder.finish().map_err(BackupError::compression)
-    })();
-    if let Some(observed) = exceeded.get() {
-        check_backup_limit(
-            limit,
-            observed,
-            content_key,
-            BackupCapacityLimitKind::StoredPayload,
-        )?;
-    }
-    Ok(encoded?.bytes)
+    groups
 }
 
 async fn write_object_entries(
@@ -1132,38 +749,43 @@ async fn write_object_entries(
 ) -> Result<Vec<ObjectBackupEntry>, BackupError> {
     let concurrency = options.object_concurrency.max(1);
     let limit = repository.capacity_limits().object_bytes;
-    // Owned refs keep the stream free of higher-ranked borrows, which
-    // otherwise break `Send` future inference in async resolvers that await
-    // backup creation.
-    let owned_refs = object_refs.to_vec();
+    let groups = group_objects_by_content_key(object_refs);
     let cancellation = options.cancellation.clone();
     // Set by the first failure. Uploads already in flight are awaited rather
     // than dropped mid-request, so none can land after the lock is released.
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let outcomes = stream::iter(owned_refs.into_iter().enumerate())
-        .map(|(index, object)| {
+    let outcomes = stream::iter(groups)
+        .map(|group| {
             let cancellation = cancellation.clone();
             let stop = std::sync::Arc::clone(&stop);
             async move {
-                // A safe point: an object that has not started is never begun.
+                // A safe point: a group that has not started is never begun.
                 if cancellation.is_cancelled() || stop.load(std::sync::atomic::Ordering::SeqCst) {
                     return None;
                 }
-                let outcome = write_object_entry(repository, objects, index, object, limit).await;
-                if outcome.is_err() {
+                let outcome = write_object_content_group(
+                    repository,
+                    objects,
+                    group,
+                    limit,
+                    &cancellation,
+                    &stop,
+                )
+                .await;
+                if matches!(outcome, Some(Err(_))) {
                     stop.store(true, std::sync::atomic::Ordering::SeqCst);
                 }
-                Some(outcome)
+                outcome
             }
         })
         .buffer_unordered(concurrency)
         .collect::<Vec<_>>()
         .await;
-    let mut object_entries = Vec::with_capacity(outcomes.len());
+    let mut object_entries = Vec::with_capacity(object_refs.len());
     let mut skipped = false;
     for outcome in outcomes {
         match outcome {
-            Some(Ok(entry)) => object_entries.push(entry),
+            Some(Ok(group_entries)) => object_entries.extend(group_entries),
             Some(Err(error)) => return Err(error),
             None => skipped = true,
         }
@@ -1176,128 +798,263 @@ async fn write_object_entries(
     Ok(object_entries)
 }
 
-/// Streamed hash, byte count and whether the object limit stopped the stream.
-type ObjectStreamState = (Sha256, u64, bool);
+/// Streamed hash, byte count, limit-hit flag, and EOF marker.
+#[derive(Clone)]
+struct ObjectStreamState {
+    hasher: Sha256,
+    streamed: u64,
+    limit_hit: bool,
+    eof: bool,
+}
 
-async fn write_object_entry(
+async fn write_object_content_group(
     repository: &dyn BackupRepository,
     objects: &dyn BackupObjectIndex,
-    index: usize,
-    object: crate::BackupObjectRef,
+    group: ObjectContentGroup,
     limit: BackupByteLimit,
-) -> Result<(usize, ObjectBackupEntry), BackupError> {
-    let content_key = object_content_key(&object.sha256_hex);
-    let source = objects.load_object_stream(&object).await?;
-    let initial: ObjectStreamState = (Sha256::new(), 0_u64, false);
+    cancellation: &BackupCancellation,
+    stop: &std::sync::atomic::AtomicBool,
+) -> Option<Result<Vec<(usize, ObjectBackupEntry)>, BackupError>> {
+    let mut members = group.members.into_iter();
+    let (primary_index, primary) = members.next()?;
+    let content_key = group.content_key;
+
+    let observed_size =
+        match ensure_content_blob(repository, objects, &content_key, &primary, limit).await {
+            Ok(size) => size,
+            Err(error) => return Some(Err(error)),
+        };
+
+    let mut entries = Vec::with_capacity(1 + members.len());
+    let mut verified_storage_keys = HashSet::new();
+    verified_storage_keys.insert(primary.storage_key.clone());
+    entries.push((
+        primary_index,
+        ObjectBackupEntry {
+            object_id: primary.object_id,
+            storage_key: primary.storage_key,
+            content_key: content_key.clone(),
+            sha256_hex: primary.sha256_hex,
+            size_bytes: observed_size,
+            mime_type: primary.mime_type,
+        },
+    ));
+
+    for (index, duplicate) in members {
+        if cancellation.is_cancelled() || stop.load(std::sync::atomic::Ordering::SeqCst) {
+            return None;
+        }
+        // Each distinct live storage key must still be verified against its
+        // recorded digest, without re-uploading or re-verifying the already
+        // verified repository blob.
+        if verified_storage_keys.insert(duplicate.storage_key.clone()) {
+            let source = match objects.load_object_stream(&duplicate).await {
+                Ok(source) => source,
+                Err(error) => return Some(Err(error)),
+            };
+            let (source_checksum, source_size) =
+                match hash_object_source(source, limit, &duplicate.storage_key).await {
+                    Ok(result) => result,
+                    Err(error) => return Some(Err(error)),
+                };
+            if source_checksum != duplicate.sha256_hex {
+                return Some(Err(BackupError::ChecksumMismatch {
+                    key: content_key,
+                    expected: duplicate.sha256_hex,
+                    actual: source_checksum,
+                }));
+            }
+            if let Err(error) = check_backup_limit(
+                limit,
+                source_size,
+                &duplicate.storage_key,
+                BackupCapacityLimitKind::Object,
+            ) {
+                return Some(Err(error));
+            }
+        }
+        entries.push((
+            index,
+            ObjectBackupEntry {
+                object_id: duplicate.object_id,
+                storage_key: duplicate.storage_key,
+                content_key: content_key.clone(),
+                sha256_hex: duplicate.sha256_hex,
+                size_bytes: observed_size,
+                mime_type: duplicate.mime_type,
+            },
+        ));
+    }
+
+    Some(Ok(entries))
+}
+
+async fn ensure_content_blob(
+    repository: &dyn BackupRepository,
+    objects: &dyn BackupObjectIndex,
+    content_key: &str,
+    object: &crate::BackupObjectRef,
+    limit: BackupByteLimit,
+) -> Result<u64, BackupError> {
+    // Check existence before uploading so already-deduplicated blobs never
+    // stream an entire wasted upload only to be discarded on publish.
+    if repository.blob_exists(content_key).await? {
+        return verify_deduplicated_content(repository, objects, content_key, object, limit, None)
+            .await;
+    }
+
+    let source = objects.load_object_stream(object).await?;
+    if let Some(hint) = source.size_hint() {
+        check_backup_limit(
+            limit,
+            hint,
+            &object.storage_key,
+            BackupCapacityLimitKind::Object,
+        )?;
+    }
+    let initial = ObjectStreamState {
+        hasher: Sha256::new(),
+        streamed: 0,
+        limit_hit: false,
+        eof: false,
+    };
     let hash_state = std::sync::Arc::new(std::sync::Mutex::new(initial));
     let stream_state = std::sync::Arc::clone(&hash_state);
-    let stream = source.into_inner().map(move |chunk| {
-        let chunk = chunk?;
-        let mut state = match stream_state.lock() {
-            Ok(state) => state,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        state.1 = state.1.checked_add(chunk.len() as u64).ok_or_else(|| {
-            graphql_orm_storage::StorageError::PreconditionFailed {
-                key: "object stream".to_string(),
-                condition: "byte count overflow".to_string(),
+    let stream = stream::unfold(Some(source.into_inner()), move |state| {
+        let stream_state = std::sync::Arc::clone(&stream_state);
+        async move {
+            let mut inner = state?;
+            match inner.next().await {
+                Some(Ok(chunk)) => {
+                    let mut guard = match stream_state.lock() {
+                        Ok(guard) => guard,
+                        Err(poisoned) => poisoned.into_inner(),
+                    };
+                    let Some(next) = guard.streamed.checked_add(chunk.len() as u64) else {
+                        return Some((
+                            Err(graphql_orm_storage::StorageError::PreconditionFailed {
+                                key: "object stream".to_string(),
+                                condition: "byte count overflow".to_string(),
+                            }),
+                            None,
+                        ));
+                    };
+                    guard.streamed = next;
+                    if let BackupByteLimit::Bytes(limit_bytes) = limit
+                        && guard.streamed > limit_bytes
+                    {
+                        // Failing the body before its end aborts the conditional create.
+                        guard.limit_hit = true;
+                        return Some((
+                            Err(graphql_orm_storage::StorageError::PreconditionFailed {
+                                key: "object stream".to_string(),
+                                condition: "object exceeds the configured object limit".to_string(),
+                            }),
+                            None,
+                        ));
+                    }
+                    guard.hasher.update(&chunk);
+                    Some((Ok(chunk), Some(inner)))
+                }
+                Some(Err(error)) => Some((Err(error), None)),
+                None => {
+                    let mut guard = match stream_state.lock() {
+                        Ok(guard) => guard,
+                        Err(poisoned) => poisoned.into_inner(),
+                    };
+                    guard.eof = true;
+                    None
+                }
             }
-        })?;
-        if let BackupByteLimit::Bytes(limit_bytes) = limit
-            && state.1 > limit_bytes
-        {
-            // Failing the body before its end aborts the conditional create.
-            state.2 = true;
-            return Err(graphql_orm_storage::StorageError::PreconditionFailed {
-                key: "object stream".to_string(),
-                condition: "object exceeds the configured object limit".to_string(),
-            });
         }
-        state.0.update(&chunk);
-        Ok(chunk)
     });
     let written = repository
-        .put_blob_stream_if_absent(&content_key, StorageByteStream::new(Box::pin(stream)))
+        .put_blob_stream_if_absent(content_key, StorageByteStream::new(Box::pin(stream)))
         .await;
-    let (limit_hit, streamed) = {
-        let state = match hash_state.lock() {
-            Ok(state) => state,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        (state.2, state.1)
+    let snapshot = match hash_state.lock() {
+        Ok(state) => state.clone(),
+        Err(poisoned) => poisoned.into_inner().clone(),
     };
-    if limit_hit {
+    if snapshot.limit_hit {
         if matches!(written, Ok(true)) {
-            repository.delete_blob(&content_key).await?;
+            repository.delete_blob(content_key).await?;
         }
         check_backup_limit(
             limit,
-            streamed,
+            snapshot.streamed,
             &object.storage_key,
             BackupCapacityLimitKind::Object,
         )?;
     }
     let written = written?;
-    let (actual, observed_size) = if written {
-        let hasher = match hash_state.lock() {
-            Ok(hasher) => hasher.clone(),
-            Err(poisoned) => poisoned.into_inner().clone(),
-        };
-        (format!("{:x}", hasher.0.finalize()), hasher.1)
-    } else {
-        // A matching stored blob does not establish that current source
-        // bytes still match the index checksum. Preserve independent
-        // source validation before reusing verified repository content.
-        let (source_checksum, source_size) = hash_object_source(
-            objects.load_object_stream(&object).await?,
-            limit,
-            &object.storage_key,
-        )
-        .await?;
-        if source_checksum != object.sha256_hex {
+    if written {
+        let actual = format!("{:x}", snapshot.hasher.finalize());
+        if actual != object.sha256_hex {
+            repository.delete_blob(content_key).await?;
             return Err(BackupError::ChecksumMismatch {
-                key: content_key,
+                key: content_key.to_string(),
                 expected: object.sha256_hex.clone(),
-                actual: source_checksum,
+                actual,
             });
         }
-        check_backup_limit(
-            limit,
-            source_size,
-            &object.storage_key,
-            BackupCapacityLimitKind::Object,
-        )?;
-        let size = crate::verify::verify_blob_checksum(
-            repository,
-            content_key.clone(),
-            object.sha256_hex.clone(),
-            BackupByteLimit::Bytes(source_size),
-        )
-        .await?;
-        (object.sha256_hex.clone(), size)
-    };
-    if actual != object.sha256_hex {
-        if written {
-            repository.delete_blob(&content_key).await?;
+        Ok(snapshot.streamed)
+    } else {
+        // Rare race where the blob appeared between `blob_exists` and
+        // `put_blob_stream_if_absent`. Reuse the already-computed source hash
+        // when the upload stream reached EOF instead of re-reading the source.
+        let computed = snapshot.eof.then(|| {
+            (
+                format!("{:x}", snapshot.hasher.finalize()),
+                snapshot.streamed,
+            )
+        });
+        verify_deduplicated_content(repository, objects, content_key, object, limit, computed).await
+    }
+}
+
+async fn verify_deduplicated_content(
+    repository: &dyn BackupRepository,
+    objects: &dyn BackupObjectIndex,
+    content_key: &str,
+    object: &crate::BackupObjectRef,
+    limit: BackupByteLimit,
+    already_hashed: Option<(String, u64)>,
+) -> Result<u64, BackupError> {
+    // A matching stored blob does not establish that current source bytes still
+    // match the index checksum. Preserve independent source validation before
+    // reusing verified repository content.
+    let (source_checksum, source_size) = match already_hashed {
+        Some(result) => result,
+        None => {
+            hash_object_source(
+                objects.load_object_stream(object).await?,
+                limit,
+                &object.storage_key,
+            )
+            .await?
         }
+    };
+    if source_checksum != object.sha256_hex {
         return Err(BackupError::ChecksumMismatch {
-            key: content_key,
+            key: content_key.to_string(),
             expected: object.sha256_hex.clone(),
-            actual,
+            actual: source_checksum,
         });
     }
-
-    Ok((
-        index,
-        ObjectBackupEntry {
-            object_id: object.object_id,
-            storage_key: object.storage_key.clone(),
-            content_key,
-            sha256_hex: object.sha256_hex.clone(),
-            size_bytes: observed_size,
-            mime_type: object.mime_type.clone(),
-        },
-    ))
+    check_backup_limit(
+        limit,
+        source_size,
+        &object.storage_key,
+        BackupCapacityLimitKind::Object,
+    )?;
+    // Bound the existing repository comparison read by the confirmed source size.
+    crate::verify::verify_blob_checksum(
+        repository,
+        content_key.to_string(),
+        object.sha256_hex.clone(),
+        BackupByteLimit::Bytes(source_size),
+    )
+    .await
 }
 
 pub(crate) async fn hash_object_source(
@@ -1360,27 +1117,6 @@ fn changes_to_tombstones(changes: &[BackupChangeExport]) -> Vec<BackupTombstone>
             deleted_at: change.changed_at,
         })
         .collect()
-}
-
-fn compact_object_entries(chain: &[BackupSnapshotManifest]) -> Vec<ObjectBackupEntry> {
-    let tombstoned_objects = chain
-        .iter()
-        .flat_map(|manifest| &manifest.tombstones)
-        .filter_map(|tombstone| tombstone.object_id)
-        .collect::<std::collections::HashSet<_>>();
-    let mut objects_by_id = HashMap::<Uuid, ObjectBackupEntry>::new();
-
-    for manifest in chain {
-        for object in &manifest.objects {
-            if !tombstoned_objects.contains(&object.object_id) {
-                objects_by_id.insert(object.object_id, object.clone());
-            }
-        }
-    }
-
-    let mut objects = objects_by_id.into_values().collect::<Vec<_>>();
-    objects.sort_by_key(|object| object.object_id);
-    objects
 }
 
 #[cfg(test)]
