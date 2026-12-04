@@ -14,7 +14,7 @@ supersedes: []
 
 ### Validate AI tools against finished SDL (#912)
 
-**Action needed** in AI 0.184.0 and tool profiles 0.46.0. Supply the finished
+**Action needed** in AI 0.185.0 and tool profiles 0.47.0. Supply the finished
 SDL when loading or registering GraphQL tools, recompile persisted capability
 indexes for index format version 4, and keep GraphQL tool documents within the
 128-level syntactic delimiter nesting limit. No AI schema-module or database

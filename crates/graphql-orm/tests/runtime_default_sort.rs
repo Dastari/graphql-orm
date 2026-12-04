@@ -37,7 +37,7 @@ struct SortRecord {
 fn runtime_default_order_resolves_qualified_and_delimited_columns() {
     let entity = SortRecord::metadata();
     let schema = RuntimeSchema::from_static_entities(&[entity]).unwrap();
-    let table = entity.table_name;
+    let table = schema.collections[0].id.to_string();
     let collection = &schema.collections[0];
     let expected = [
         ("id", RuntimeOrderDirection::Desc),
@@ -68,7 +68,7 @@ struct CompositeSortRecord {
 fn runtime_default_order_uses_declared_primary_key_names() {
     let entity = CompositeSortRecord::metadata();
     let schema = RuntimeSchema::from_static_entities(&[entity]).unwrap();
-    let table = entity.table_name;
+    let table = schema.collections[0].id.to_string();
     let terms = &schema.collections[0].default_order;
     assert_eq!(
         terms,
