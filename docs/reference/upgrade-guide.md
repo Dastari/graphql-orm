@@ -70,7 +70,46 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): `graphql-orm` 0.261.0; `graphql-orm-macros` 0.261.0; `graphql-orm-operation-catalog` 0.19.0; `graphql-orm-storage` 0.21.0; `graphql-orm-backup` 0.34.0; `graphql-orm-ai-tool-profiles` 0.33.0; `graphql-orm-ai` 0.179.0; `graphql-orm-router-protocol` 0.4.0; `graphql-orm-router` 0.23.0.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.265.0**; **`graphql-orm-macros` 0.265.0**; `graphql-orm-operation-catalog` 0.20.0; **`graphql-orm-storage` 0.24.0**; **`graphql-orm-backup` 0.37.0**; `graphql-orm-ai-tool-profiles` 0.34.0; `graphql-orm-ai` 0.181.0; **`graphql-orm-router-protocol` 0.5.0**; **`graphql-orm-router` 0.25.0**.
+
+- **Action needed** for keys that depend on Windows filename aliases. Storage 0.24.0 refuses them and skips nonportable entries during local listing and multipart cleanup. [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0230-to-0240-portable-windows-local-keys)
+- **No action** for existing manifests. Backup 0.37.0 adds opt-in read ceilings for authenticated format-3 manifests. Hosts can designate their current key for library-written manifests with measured sizes. [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0360-to-0370-authenticated-object-read-ceilings-and-index-limits)
+- **No action** for deduplication. Backup 0.37.0 bounds dedupe comparison reads by the confirmed source size. [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0360-to-0370-authenticated-object-read-ceilings-and-index-limits)
+- **Action needed** to share a repository object limit with the separate ORM index. Backup 0.37.0 documents how to configure that backfill limit. [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0360-to-0370-authenticated-object-read-ceilings-and-index-limits)
+- **Action needed** — Router 0.25.0 extends the shared request-header deny-list
+  for `RouterConfig::forward_header` (`forwardedHeaders`) and byte-route
+  `forward_request_header` (`forwardRequestHeaders`) with additional proxy-set
+  identity, client-certificate/mTLS, and forwarding headers (including
+  `x-arr-clientcert`, `x-ssl-cert`, `x-client-certificate`,
+  `teleport-jwt-assertion`, `x-serverless-authorization`,
+  `x-endpoint-api-userinfo`, `x-apigateway-api-userinfo`, `x-userinfo`,
+  `x-id-token`, `x-access-token`, `gap-auth`, `tailscale-*`, `impersonate-*`,
+  `x-vouch-*`, `shib-*`, and `cf-client-cert-*`); shuts down the underlying
+  WebSocket transport after a 1 s close-handshake grace period following any
+  server-initiated `Close` frame; pins subgraph `execution_targets` inside each
+  immutable `ActiveRouterGraph`; bounds retained dynamic registration
+  `admission_attempts` status history to 256 entries (evicting the oldest
+  `Rejected` status rows first when more than 256 trusted subgraphs are
+  configured); and decouples JWKS key refreshes from role-scope catalogue
+  refreshes under `auth-agql` (#1044, #1034).
+  [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0240-to-0250-websocket-transport-close-header-deny-list-and-reliability-fixes)
+- **No action** — Router protocol 0.5.0 enforces a 124-level JSON nesting depth
+  cap (`serde_json`'s 127-level document limit minus the 3 wrapping container
+  levels of `SubgraphDescriptor`'s `extensions[].payload`) and a
+  zero-allocation streaming 1 MiB byte-size check during `DescriptorExtension`
+  validation, and canonicalizes extension JSON values iteratively without
+  call-stack recursion (#1034).
+  [Router protocol migration](../../crates/graphql-orm-router-protocol/MIGRATION.md#040-to-050-bounded-extension-validation-and-iterative-canonicalization)
+- **No action** — ORM/macros 0.265.0 adds opt-in `#[graphql_orm(derived_scalar(...))]`
+  read-only server-derived scalars with generated `where` filters, `orderBy`,
+  keyset cursor clock binding, and `gomp2` clock-pinned authorized pages (#1026).
+  [Migration](../../MIGRATION.md#02650-server-derived-scalar-filters-and-keyset-ordering)
+
+### workspace-2026.12.04.1
+
+Commit `4844f8a93b02` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.04.1)
+
+Packages (changed in bold): **`graphql-orm` 0.264.0**; **`graphql-orm-macros` 0.264.0**; **`graphql-orm-operation-catalog` 0.20.0**; **`graphql-orm-storage` 0.23.0**; **`graphql-orm-backup` 0.36.0**; **`graphql-orm-ai-tool-profiles` 0.34.0**; **`graphql-orm-ai` 0.181.0**; `graphql-orm-router-protocol` 0.4.0; **`graphql-orm-router` 0.24.0**.
 
 - **Action needed** — Storage 0.23.0 hardens local multipart receipts, upload locks, `abort_multipart` key binding, and `sweep_temp_files` root opens; makes normal SMB `BlobStore` operations refuse reparse points and skip them in listings; percent-encodes S3 `copy_blob` `x-amz-copy-source` segments, configures default S3 timeouts, zeroizes the backend's retained secret key on drop, and refuses plaintext `http://` S3 endpoints without explicit `S3StorageBackend::with_allow_insecure_http(true)` opt-in. [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0220-to-0230-local-multipart-smb-reparse-point-and-s3-hardening)
 - **Action needed** — Backup 0.36.0 bounds table and change-log payload verification with `BackupCapacityLimits::buffered_bytes`, enforces per-chunk object-size limits when hashing deduplicated backup sources and ORM metadata backfills, bounds existing live-store reads in `BlobStoreRestoreObjectSink`, and reports only `BackupValue` variant type names in ORM object-index errors. [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0350-to-0360-bounded-verification-and-restore-reads)
@@ -95,7 +134,6 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   indexes `validate_against` semantic lookups with first-match preservation,
   and reduces fingerprint buffer allocations (#1031).
   [Operation catalog migration](../../MIGRATION.md#operation-catalog-0200-canonical-hashing-and-type-parsing)
-
 - **Action needed** — Router 0.24.0 rejects duplicate `Authorization` headers
   across GraphQL, admin, byte-route, and WebSocket upgrade endpoints; applies
   the identity, internal-router, transport, and underscore header deny-list to

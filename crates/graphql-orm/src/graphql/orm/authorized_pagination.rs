@@ -152,6 +152,15 @@ pub trait ReadVisibilityFilter: DatabaseFilter {
     fn __gom_row_bound_filter(&self) -> Option<RowBoundFilter> {
         None
     }
+
+    /// Macro-only. Variant of [`Self::__gom_row_bound_filter`] that evaluates
+    /// clock-dependent derived scalars at an explicit verified [`PolicyClock`]
+    /// so cursor-pinned authorized pages rebind nested relation filters to the
+    /// pinned clock.
+    #[doc(hidden)]
+    fn __gom_row_bound_filter_at_clock(&self, _clock: PolicyClock) -> Option<RowBoundFilter> {
+        self.__gom_row_bound_filter()
+    }
 }
 
 /// The qualifier a hand-written [`ReadVisibilityFilter`] writes for "the row
@@ -1144,6 +1153,19 @@ fn filter_policy<F: ReadVisibilityFilter>(
         .map(|expression| handwritten_policy(backend, &expression, &mut bound))
         .transpose()?;
     Ok((policy, bound))
+}
+
+fn filter_policy_at_clock<F: ReadVisibilityFilter>(
+    backend: DatabaseBackend,
+    filter: &F,
+    clock: PolicyClock,
+) -> async_graphql::Result<(Option<Policy>, bool)> {
+    if let Some(generated) = filter.__gom_row_bound_filter_at_clock(clock) {
+        let (conditions, values) = generated.conditions(READ_PREDICATE_ROW);
+        ensure_bind_count(backend, &conditions, values.len())?;
+        return Ok((generated.policy(backend), true));
+    }
+    filter_policy(backend, filter)
 }
 
 /// The name the governed row has at the root of a statement over `table`.
@@ -3681,6 +3703,98 @@ impl RelationFilterBudget {
     }
 }
 
+type ClockRelationRenderer =
+    std::sync::Arc<dyn Fn(PolicyClock) -> (Vec<RowBoundSql>, Vec<SqlValue>) + Send + Sync>;
+
+/// Clock-rebindable renderer paired with a prepared relation filter entry in
+/// `__gom_related`, stored separately so `__gom_related` keeps its original
+/// `(Vec<RowBoundSql>, Vec<SqlValue>)` map type.
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct PreparedRelationClock {
+    render_at_clock: ClockRelationRenderer,
+}
+
+impl std::fmt::Debug for PreparedRelationClock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreparedRelationClock")
+            .finish_non_exhaustive()
+    }
+}
+
+impl PreparedRelationClock {
+    /// Render the prepared relation clauses and bind values at `clock`.
+    pub fn render(&self, clock: PolicyClock) -> (Vec<RowBoundSql>, Vec<SqlValue>) {
+        (self.render_at_clock)(clock)
+    }
+}
+
+/// Request-authorized nested relation predicate stored on a generated
+/// `WhereInput`. When any nested alternative references a clock-dependent
+/// derived scalar, carries a clock-rebindable renderer so cursor-pinned
+/// authorized pages evaluate the nested `EXISTS` subquery at the verified
+/// pinned clock instead of the current request clock.
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct PreparedRelationFilter {
+    default: (Vec<RowBoundSql>, Vec<SqlValue>),
+    render_at_clock: Option<ClockRelationRenderer>,
+}
+
+impl std::fmt::Debug for PreparedRelationFilter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreparedRelationFilter")
+            .field("default", &self.default)
+            .field("clock_rebindable", &self.render_at_clock.is_some())
+            .finish()
+    }
+}
+
+impl PreparedRelationFilter {
+    /// Whether every clause is stable for recursive read-predicate closures.
+    pub fn is_stable_for_closure(&self) -> bool {
+        !self.default.0.is_empty()
+            && self
+                .default
+                .0
+                .iter()
+                .all(RowBoundSql::is_stable_relation_clause)
+    }
+
+    /// Render the prepared relation clauses and bind values, re-evaluating any
+    /// clock-dependent nested filters at `clock` when supplied.
+    pub fn render(&self, clock: Option<PolicyClock>) -> (Vec<RowBoundSql>, Vec<SqlValue>) {
+        if let (Some(clock), Some(render)) = (clock, &self.render_at_clock) {
+            return render(clock);
+        }
+        self.default.clone()
+    }
+
+    /// Split into the default `(Vec<RowBoundSql>, Vec<SqlValue>)` tuple and
+    /// optional clock-rebindable renderer.
+    pub fn into_parts(
+        self,
+    ) -> (
+        (Vec<RowBoundSql>, Vec<SqlValue>),
+        Option<PreparedRelationClock>,
+    ) {
+        (
+            self.default,
+            self.render_at_clock
+                .map(|render_at_clock| PreparedRelationClock { render_at_clock }),
+        )
+    }
+}
+
+impl From<(Vec<RowBoundSql>, Vec<SqlValue>)> for PreparedRelationFilter {
+    fn from(default: (Vec<RowBoundSql>, Vec<SqlValue>)) -> Self {
+        Self {
+            default,
+            render_at_clock: None,
+        }
+    }
+}
+
 /// Internal authorization bridge for generated static collection filters.
 /// Only complete SQL visibility is accepted; callback policies fail closed.
 ///
@@ -3693,12 +3807,12 @@ pub async fn prepare_static_relation_filter<B, S, T, F>(
     keys: &[(&str, &str)],
     alternatives: &[F],
     budget: &mut RelationFilterBudget,
-) -> async_graphql::Result<(Vec<RowBoundSql>, Vec<SqlValue>)>
+) -> async_graphql::Result<PreparedRelationFilter>
 where
     B: OrmBackend,
     S: Entity + 'static,
     T: Entity + super::RelationTraversalAuthorization + 'static,
-    F: ReadVisibilityFilter,
+    F: ReadVisibilityFilter + Clone + Send + Sync + 'static,
 {
     if F::entity_type_id() != TypeId::of::<T>() || F::backend() != B::DIALECT {
         return Err(invalid());
@@ -3726,11 +3840,13 @@ where
     }
     let mut policies = Vec::new();
     let mut stable = true;
+    let mut requires_clock = false;
     for filter in alternatives {
         filter.validate().map_err(query_error)?;
         if filter.requires_in_memory_filtering(B::DIALECT) {
             return Err(input_error());
         }
+        requires_clock |= filter.requires_policy_clock();
         super::authorize_read_fields::<T, B>(db, ctx, filter.referenced_fields()).await?;
         let (policy, bound) = filter_policy(B::DIALECT, filter)?;
         if !bound {
@@ -3781,7 +3897,63 @@ where
         return Err(input_error());
     }
     budget.charge::<B>(&clause.bind(&B::DIALECT.render_table_identifier_path(S::TABLE_NAME)))?;
-    Ok((vec![clause], values))
+    let render_at_clock = if requires_clock {
+        let owned_keys: Vec<(String, String)> = keys
+            .iter()
+            .map(|(src, dst)| ((*src).to_owned(), (*dst).to_owned()))
+            .collect();
+        let owned_alternatives = alternatives.to_vec();
+        let target_policy = visibility
+            .row_predicate()
+            .map(|target| target.policy.clone());
+        Some(std::sync::Arc::new(move |clock: PolicyClock| {
+            let mut rendered_policies = Vec::with_capacity(owned_alternatives.len());
+            for filter in &owned_alternatives {
+                match filter_policy_at_clock(B::DIALECT, filter, clock) {
+                    Ok((policy, true)) => {
+                        rendered_policies.push(policy.unwrap_or_else(|| Policy::sql("1 = 1")));
+                    }
+                    _ => return (vec![RowBoundSql::sql("1 = 0")], Vec::new()),
+                }
+            }
+            let mut combined = if rendered_policies.is_empty() {
+                Policy::sql("1 = 0")
+            } else {
+                Policy::Or(rendered_policies)
+            };
+            if let Some(target_policy) = &target_policy {
+                combined = Policy::And(vec![combined, target_policy.clone()]);
+            }
+            let key_refs: Vec<(&str, &str)> = owned_keys
+                .iter()
+                .map(|(src, dst)| (src.as_str(), dst.as_str()))
+                .collect();
+            let Ok(measured) = ReadPredicate::measured(
+                TypeId::of::<T>(),
+                B::DIALECT,
+                Some(T::TABLE_NAME),
+                combined,
+                Some(closures),
+            ) else {
+                return (vec![RowBoundSql::sql("1 = 0")], Vec::new());
+            };
+            let Ok(related) = ReadPredicate::related::<B, S, T>(&key_refs, measured) else {
+                return (vec![RowBoundSql::sql("1 = 0")], Vec::new());
+            };
+            let (mut rendered_clause, rendered_values) = related.policy.flatten();
+            rendered_clause.stable_relation_clause = stable;
+            if rendered_values.len() > 512 {
+                return (vec![RowBoundSql::sql("1 = 0")], Vec::new());
+            }
+            (vec![rendered_clause], rendered_values)
+        }) as ClockRelationRenderer)
+    } else {
+        None
+    };
+    Ok(PreparedRelationFilter {
+        default: (vec![clause], values),
+        render_at_clock,
+    })
 }
 
 /// Internal authorization bridge for generated `order_aggregate` count terms.
@@ -4220,6 +4392,45 @@ pub trait AuthorizedKeysetEntity: Entity {
             .position(|part| part.column == column)
             .and_then(|index| self.keyset_values().get(index).cloned())
     }
+
+    /// Whether a configured or runtime keyset ordering column depends on the
+    /// server-supplied [`PolicyClock`].
+    fn keyset_column_uses_clock(_column: &str) -> bool {
+        false
+    }
+
+    /// Additional source field API names whose read policies must be authorized
+    /// whenever `column` participates in keyset ordering or cursor issuance.
+    fn keyset_column_source_fields(_column: &str) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Render a derived keyset column as `(sql_expression, binds, nullable)` at
+    /// `clock`. Returns `None` for ordinary physical columns.
+    fn render_derived_keyset_column(
+        _backend: DatabaseBackend,
+        _column: &str,
+        _clock: Option<PolicyClock>,
+    ) -> async_graphql::Result<Option<(String, Vec<SqlValue>, bool)>> {
+        Ok(None)
+    }
+
+    /// Extract the cursor value for `column` evaluated at `clock`.
+    fn keyset_value_for_column_at(
+        &self,
+        column: &str,
+        _clock: Option<PolicyClock>,
+    ) -> async_graphql::Result<Option<KeysetValue>> {
+        Ok(self.keyset_value_for_column(column))
+    }
+
+    /// Extract all configured `KEYSET_ORDER` values evaluated at `clock`.
+    fn keyset_values_at(
+        &self,
+        _clock: Option<PolicyClock>,
+    ) -> async_graphql::Result<Vec<KeysetValue>> {
+        Ok(self.keyset_values())
+    }
 }
 
 /// A generated, identifier-quoted scalar column and its policy identity.
@@ -4257,6 +4468,17 @@ pub fn bind_keyset_fingerprint(
     fingerprint: &str,
     filter_identities: &[String],
 ) -> String {
+    bind_keyset_fingerprint_with_clock(entity, fingerprint, filter_identities, None)
+}
+
+/// Bind a keyset fingerprint to entity, filter, and optional server clock.
+#[doc(hidden)]
+pub fn bind_keyset_fingerprint_with_clock(
+    entity: Option<&str>,
+    fingerprint: &str,
+    filter_identities: &[String],
+    clock: Option<PolicyClock>,
+) -> String {
     use sha2::{Digest, Sha256};
     let mut bound = match entity {
         Some(entity) => format!("entity-v1:{entity}:{fingerprint}"),
@@ -4267,6 +4489,9 @@ pub fn bind_keyset_fingerprint(
             "{bound}:filter-v1:{:x}",
             Sha256::digest(format!("{filter_identities:?}").as_bytes())
         );
+    }
+    if let Some(clock) = clock {
+        bound = format!("{bound}:clock-v1:{}", clock.fingerprint_component());
     }
     bound
 }
@@ -4355,14 +4580,16 @@ impl AuthorizedScanConfig {
         &self,
         values: Vec<KeysetValue>,
         filter_identities: &[String],
+        clock: Option<PolicyClock>,
     ) -> async_graphql::Result<String> {
         let cipher = XChaCha20Poly1305::new((&self.key).into());
         let nonce = XChaCha20Poly1305::generate_nonce(&mut OsRng);
         let plaintext = encode_keyset_cursor(
-            &bind_keyset_fingerprint(
+            &bind_keyset_fingerprint_with_clock(
                 None,
                 &format!("scan:{}:{}", T::entity_name(), T::KEYSET_FINGERPRINT),
                 filter_identities,
+                clock,
             ),
             values,
         );
@@ -4379,6 +4606,7 @@ impl AuthorizedScanConfig {
         &self,
         cursor: &str,
         filter_identities: &[String],
+        clock: Option<PolicyClock>,
     ) -> async_graphql::Result<Vec<KeysetValue>> {
         let error = || OrmPublicError::new(OrmErrorCode::CursorInvalid).into_graphql_error();
         let text = cursor.strip_prefix("goms1.").ok_or_else(error)?;
@@ -4402,10 +4630,11 @@ impl AuthorizedScanConfig {
         let plaintext = std::str::from_utf8(&plaintext).map_err(|_| error())?;
         decode_keyset_cursor(
             plaintext,
-            &bind_keyset_fingerprint(
+            &bind_keyset_fingerprint_with_clock(
                 None,
                 &format!("scan:{}:{}", T::entity_name(), T::KEYSET_FINGERPRINT),
                 filter_identities,
+                clock,
             ),
             T::KEYSET_ORDER.len(),
         )
@@ -4417,15 +4646,23 @@ impl AuthorizedScanConfig {
 enum ScanCursors<'a> {
     /// `fetch_authorized_scan`: the `goms1` codec of [`AuthorizedScanConfig`].
     Scan(&'a AuthorizedScanConfig),
-    /// `fetch_authorized_page`: the context-bound codec.
+    /// `fetch_authorized_page`: the context-bound `gomp1` codec.
     Page(&'a AuthorizedPageConfig, &'a AuthorizedPageBinding),
+    /// `fetch_authorized_page` with a cursor-bound server clock (`gomp2` codec).
+    PageWithClock(
+        &'a AuthorizedPageConfig,
+        &'a AuthorizedPageBinding,
+        AuthorizedPageClock,
+    ),
 }
 impl ScanCursors<'_> {
     /// `(batch_size, max_scanned_rows)`, both non-zero.
     fn bounds(&self) -> (u32, u32) {
         match self {
             Self::Scan(config) => (config.batch_size, config.max_scanned_rows),
-            Self::Page(config, _) => (config.batch_size(), config.max_scanned_rows()),
+            Self::Page(config, _) | Self::PageWithClock(config, _, _) => {
+                (config.batch_size(), config.max_scanned_rows())
+            }
         }
     }
     fn page_fingerprint<T: AuthorizedKeysetEntity>(filter_identities: &[String]) -> String {
@@ -4439,31 +4676,61 @@ impl ScanCursors<'_> {
         &self,
         cursor: &str,
         filter_identities: &[String],
-    ) -> async_graphql::Result<Vec<KeysetValue>> {
+        scan_clock: Option<PolicyClock>,
+    ) -> async_graphql::Result<(Vec<KeysetValue>, Option<PolicyClock>)> {
         match self {
-            Self::Scan(config) => config.decode::<T>(cursor, filter_identities),
-            Self::Page(config, binding) => config.open(
-                binding,
-                T::entity_name(),
-                &Self::page_fingerprint::<T>(filter_identities),
-                T::KEYSET_ORDER.len(),
-                cursor,
-            ),
+            Self::Scan(config) => Ok((
+                config.decode::<T>(cursor, filter_identities, scan_clock)?,
+                scan_clock,
+            )),
+            Self::Page(config, binding) => Ok((
+                config.open(
+                    binding,
+                    T::entity_name(),
+                    &Self::page_fingerprint::<T>(filter_identities),
+                    T::KEYSET_ORDER.len(),
+                    cursor,
+                )?,
+                None,
+            )),
+            Self::PageWithClock(config, binding, clock_mode) => {
+                let (values, pinned) = config.open_with_clock(
+                    binding,
+                    T::entity_name(),
+                    &Self::page_fingerprint::<T>(filter_identities),
+                    T::KEYSET_ORDER.len(),
+                    cursor,
+                    *clock_mode,
+                )?;
+                Ok((values, Some(pinned)))
+            }
         }
     }
     fn encode<T: AuthorizedKeysetEntity>(
         &self,
         values: Vec<KeysetValue>,
         filter_identities: &[String],
+        effective_clock: Option<PolicyClock>,
     ) -> async_graphql::Result<String> {
         match self {
-            Self::Scan(config) => config.encode::<T>(values, filter_identities),
+            Self::Scan(config) => config.encode::<T>(values, filter_identities, effective_clock),
             Self::Page(config, binding) => config.seal(
                 binding,
                 T::entity_name(),
                 &Self::page_fingerprint::<T>(filter_identities),
                 values,
             ),
+            Self::PageWithClock(config, binding, clock_mode) => {
+                let pinned = effective_clock.unwrap_or_else(|| clock_mode.now());
+                config.seal_with_clock(
+                    binding,
+                    T::entity_name(),
+                    &Self::page_fingerprint::<T>(filter_identities),
+                    values,
+                    pinned,
+                    clock_mode.now(),
+                )
+            }
         }
     }
 }
@@ -4500,6 +4767,33 @@ pub struct ScanPageInfo {
 pub struct AuthorizedScanPage<T> {
     pub nodes: Vec<T>,
     pub page_info: ScanPageInfo,
+}
+
+/// Result of [`EntityQuery::fetch_authorized_page_with_clock`], carrying the
+/// verified server [`PolicyClock`] under which this page was evaluated and
+/// sealed.
+#[derive(Clone, Debug)]
+pub struct AuthorizedClockPage<T> {
+    /// Authorized rows returned for this page.
+    pub nodes: Vec<T>,
+    /// Page status and signed `gomp2` continuation cursor, if any.
+    pub page_info: ScanPageInfo,
+    /// Verified server [`PolicyClock`] under which this page was evaluated and sealed.
+    pub policy_clock: PolicyClock,
+}
+
+impl<T> AuthorizedClockPage<T> {
+    /// Wrap every returned node in [`super::PinnedClockNode`] bound to
+    /// [`Self::policy_clock`], so GraphQL derived scalar getters and child
+    /// relation fields evaluate at the page's pinned clock rather than the
+    /// current request clock.
+    pub fn pinned_nodes(self) -> Vec<super::PinnedClockNode<T>> {
+        let clock = self.policy_clock;
+        self.nodes
+            .into_iter()
+            .map(|node| super::PinnedClockNode::new(node, clock))
+            .collect()
+    }
 }
 
 impl<T, B> EntityQuery<T, B>
@@ -4617,8 +4911,77 @@ where
                 .await
                 .map_err(|error| error.into_graphql_error())?;
             }
+            for source_api_name in T::keyset_column_source_fields(part.column) {
+                let source = T::repository_field_policies()
+                    .iter()
+                    .find(|field| field.api_name == *source_api_name)
+                    .ok_or_else(invalid)?;
+                if let Some(ctx) = ctx {
+                    db.ensure_readable_field(
+                        ctx,
+                        T::entity_name(),
+                        source.api_name,
+                        source.read_policy,
+                        record,
+                    )
+                    .await
+                    .map_err(crate::graphql::errors::graphql_error_from_callback)?;
+                } else {
+                    db.ensure_repository_readable_field(
+                        None,
+                        T::entity_name(),
+                        source.api_name,
+                        source.read_policy,
+                        record,
+                    )
+                    .await
+                    .map_err(|error| error.into_graphql_error())?;
+                }
+            }
         }
         Ok(())
+    }
+
+    fn resolve_keyset_terms(
+        order: &[KeysetOrderColumn],
+        clock: Option<PolicyClock>,
+    ) -> async_graphql::Result<Vec<super::query::ResolvedKeysetTerm>> {
+        order
+            .iter()
+            .map(|part| {
+                if let Some((expr, binds, nullable)) =
+                    T::render_derived_keyset_column(B::DIALECT, part.column, clock)?
+                {
+                    Ok(super::query::ResolvedKeysetTerm {
+                        expr,
+                        binds,
+                        nullable,
+                        direction: part.direction,
+                        nulls: part.nulls,
+                    })
+                } else {
+                    Ok(super::query::ResolvedKeysetTerm::physical(*part))
+                }
+            })
+            .collect()
+    }
+
+    fn apply_keyset_order_terms(
+        query: &mut Self,
+        terms: &[super::query::ResolvedKeysetTerm],
+        backward: bool,
+    ) {
+        query.order_clauses.clear();
+        query.order_values.clear();
+        for term in terms {
+            let sort = if backward {
+                term.reversed().to_sort_expression()
+            } else {
+                term.to_sort_expression()
+            };
+            query.order_clauses.push(sort.clause);
+            query.order_values.push(sort.values);
+        }
     }
 
     fn keyset_bound(
@@ -4642,6 +5005,7 @@ where
         if order.len() != values.len() {
             return Err(invalid_cursor());
         }
+        let terms = Self::resolve_keyset_terms(order, self.policy_clock)?;
         let cursor = order
             .iter()
             .zip(values)
@@ -4677,9 +5041,9 @@ where
                 Ok(Some(value))
             })
             .collect::<async_graphql::Result<Vec<_>>>()?;
-        let (mut clause, mut binds) = super::query::render_keyset_bound(
+        let (mut clause, mut binds) = super::query::render_keyset_bound_terms(
             B::DIALECT,
-            order,
+            &terms,
             &cursor,
             self.values.len() + 1,
             before,
@@ -4687,16 +5051,21 @@ where
         .map_err(|e| e.into_graphql_error())?;
         if inclusive {
             let mut equal = Vec::new();
-            for (column, value) in order.iter().zip(cursor) {
-                if let Some(value) = value {
-                    equal.push(format!(
-                        "{} = {}",
-                        column.column,
-                        B::DIALECT.placeholder(self.values.len() + binds.len() + 1)
-                    ));
-                    binds.push(value);
+            for (term, value) in terms.iter().zip(cursor) {
+                let expr = if term.binds.is_empty() {
+                    term.expr.clone()
                 } else {
-                    equal.push(format!("{} IS NULL", column.column));
+                    let rendered =
+                        B::DIALECT.normalize_sql(&term.expr, self.values.len() + binds.len() + 1);
+                    binds.extend(term.binds.iter().cloned());
+                    rendered
+                };
+                if let Some(value) = value {
+                    let placeholder = B::DIALECT.placeholder(self.values.len() + binds.len() + 1);
+                    binds.push(value);
+                    equal.push(format!("{expr} = {placeholder}"));
+                } else {
+                    equal.push(format!("{expr} IS NULL"));
                 }
             }
             clause = format!("({clause}) OR ({})", equal.join(" AND "));
@@ -4821,14 +5190,28 @@ where
             .as_ref()
             .map(|(order, fingerprint)| (order.as_slice(), fingerprint.as_str()))
             .unwrap_or((T::KEYSET_ORDER, T::KEYSET_FINGERPRINT));
+        if self.has_clock_conflict() {
+            return Err(invalid());
+        }
+        let uses_clock = self.requires_policy_clock()
+            || order.iter().any(|c| T::keyset_column_uses_clock(c.column));
+        let ctx_clock = ctx.and_then(super::policy_clock_from_context);
+        let effective_clock = match (self.policy_clock, ctx_clock) {
+            (Some(a), Some(b)) if a != b => return Err(invalid()),
+            (Some(c), _) | (_, Some(c)) => Some(c),
+            (None, None) => None,
+        };
+        if uses_clock && effective_clock.is_none() {
+            return Err(invalid());
+        }
         let values_for = |node: &T| -> async_graphql::Result<Vec<KeysetValue>> {
             if runtime.is_none() {
-                return Ok(node.keyset_values());
+                return node.keyset_values_at(effective_clock);
             }
             order
                 .iter()
                 .map(|part| {
-                    node.keyset_value_for_column(part.column)
+                    node.keyset_value_for_column_at(part.column, effective_clock)?
                         .ok_or_else(input_error)
                 })
                 .collect()
@@ -4855,9 +5238,12 @@ where
             return Err(input_error());
         }
         let mut base = self.with_read_visibility(&visibility)?;
+        if let Some(clock) = effective_clock {
+            base.record_policy_clock(clock);
+        }
+        let resolved_terms = Self::resolve_keyset_terms(order, effective_clock)?;
         base.page = None;
-        base.order_clauses = order.iter().map(|c| c.order_sql()).collect();
-        base.order_values.clear();
+        Self::apply_keyset_order_terms(&mut base, &resolved_terms, false);
         // A per-read maximum set with `with_max_limit` replaces the
         // database's for this page, as it does for `fetch_all`.
         let page_config = db
@@ -4887,10 +5273,11 @@ where
             .limit
             .unwrap_or(PaginationConfig::DEFAULT_LIMIT)
             .max(1);
-        let fingerprint = bind_keyset_fingerprint(
+        let fingerprint = bind_keyset_fingerprint_with_clock(
             runtime.is_none().then(T::entity_name),
             fingerprint,
             &base.keyset_filter_identities,
+            uses_clock.then(|| effective_clock.expect("validated clock above")),
         );
         let fingerprint = fingerprint.as_str();
         let after = page
@@ -4913,8 +5300,7 @@ where
             None
         };
         if backward {
-            query.order_clauses = order.iter().map(|c| c.reversed().order_sql()).collect();
-            query.order_values.clear();
+            Self::apply_keyset_order_terms(&mut query, &resolved_terms, true);
         }
         let mut nodes = query
             .bounded_rows(db, auth, limit.saturating_add(1))
@@ -5011,17 +5397,19 @@ where
             .limit
             .unwrap_or(PaginationConfig::DEFAULT_LIMIT)
             .max(1) as usize;
-        self.scan_authorized_candidates(
-            db,
-            ctx,
-            auth,
-            &visibility,
-            ScanCursors::Scan(config),
-            page.after.as_deref(),
-            limit,
-            page.include_total_count,
-        )
-        .await
+        let (page, _) = self
+            .scan_authorized_candidates(
+                db,
+                ctx,
+                auth,
+                &visibility,
+                ScanCursors::Scan(config),
+                page.after.as_deref(),
+                limit,
+                page.include_total_count,
+            )
+            .await?;
+        Ok(page)
     }
 
     /// Fetch one context-bound authorized page for a handwritten resolver or
@@ -5056,17 +5444,64 @@ where
             return Err(input_error());
         }
         let limit = config.resolve_limit(request.limit)?;
-        self.scan_authorized_candidates(
-            db,
-            ctx,
-            auth,
-            &visibility,
-            ScanCursors::Page(config, &request.binding),
-            request.after.as_deref(),
-            limit,
-            false,
-        )
-        .await
+        let cursors = match request.clock {
+            Some(clock_mode) => ScanCursors::PageWithClock(config, &request.binding, clock_mode),
+            None => ScanCursors::Page(config, &request.binding),
+        };
+        let (page, _) = self
+            .scan_authorized_candidates(
+                db,
+                ctx,
+                auth,
+                &visibility,
+                cursors,
+                request.after.as_deref(),
+                limit,
+                false,
+            )
+            .await?;
+        Ok(page)
+    }
+
+    /// Fetch one context-bound authorized page carrying a server-pinned
+    /// [`PolicyClock`] (`gomp2` cursor), returning both the page and the
+    /// verified `PolicyClock` under which it was evaluated.
+    ///
+    /// Requires [`AuthorizedPageRequest::with_pinned_clock`] or
+    /// [`AuthorizedPageRequest::with_exact_clock`]; otherwise fails closed with
+    /// `AUTHORIZATION_MISCONFIGURED`.
+    pub async fn fetch_authorized_page_with_clock(
+        self,
+        db: &Database<B>,
+        ctx: Option<&async_graphql::Context<'_>>,
+        auth: Option<&DbAuthContext>,
+        request: AuthorizedPageRequest,
+    ) -> async_graphql::Result<AuthorizedClockPage<T>> {
+        let visibility = self.authorize_pagination(db, ctx).await?;
+        Self::authorize_keyset_order_fields(db, ctx, T::KEYSET_ORDER, false, None).await?;
+        let config = db.authorized_page_config().ok_or_else(invalid)?;
+        let clock_mode = request.clock.ok_or_else(invalid)?;
+        if self.requires_in_memory_filtering() {
+            return Err(input_error());
+        }
+        let limit = config.resolve_limit(request.limit)?;
+        let (page, effective_clock) = self
+            .scan_authorized_candidates(
+                db,
+                ctx,
+                auth,
+                &visibility,
+                ScanCursors::PageWithClock(config, &request.binding, clock_mode),
+                request.after.as_deref(),
+                limit,
+                false,
+            )
+            .await?;
+        Ok(AuthorizedClockPage {
+            nodes: page.nodes,
+            page_info: page.page_info,
+            policy_clock: effective_clock.ok_or_else(invalid)?,
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -5080,16 +5515,61 @@ where
         after: Option<&str>,
         limit: usize,
         include_total_count: bool,
-    ) -> async_graphql::Result<AuthorizedScanPage<T>> {
+    ) -> async_graphql::Result<(AuthorizedScanPage<T>, Option<PolicyClock>)> {
         let (batch_size, max_scanned_rows) = cursors.bounds();
+        let uses_clock = self.requires_policy_clock()
+            || T::KEYSET_ORDER
+                .iter()
+                .any(|c| T::keyset_column_uses_clock(c.column));
         let mut base = self.with_read_visibility(visibility)?;
         base.page = None;
-        base.order_clauses = T::KEYSET_ORDER.iter().map(|c| c.order_sql()).collect();
-        base.order_values.clear();
+        let scan_clock = match cursors {
+            ScanCursors::PageWithClock(_, _, clock_mode) => {
+                if base.has_clock_conflict() {
+                    return Err(invalid());
+                }
+                if let Some(existing) = base.policy_clock
+                    && existing != clock_mode.now()
+                {
+                    return Err(invalid());
+                }
+                Some(clock_mode.now())
+            }
+            ScanCursors::Scan(_) => {
+                if base.has_clock_conflict() {
+                    return Err(invalid());
+                }
+                let ctx_clock = ctx.and_then(super::policy_clock_from_context);
+                let resolved = match (base.policy_clock, ctx_clock) {
+                    (Some(a), Some(b)) if a != b => return Err(invalid()),
+                    (Some(c), _) | (_, Some(c)) => Some(c),
+                    (None, None) => None,
+                };
+                if uses_clock && resolved.is_none() {
+                    return Err(invalid());
+                }
+                uses_clock.then(|| resolved.expect("validated clock above"))
+            }
+            ScanCursors::Page(_, _) => {
+                if uses_clock || base.has_clock_conflict() {
+                    return Err(invalid());
+                }
+                None
+            }
+        };
         // The continuation is authenticated before any count or row is read.
-        let mut position = after
-            .map(|c| cursors.decode::<T>(c, &base.keyset_filter_identities))
+        let decoded = after
+            .map(|c| cursors.decode::<T>(c, &base.keyset_filter_identities, scan_clock))
             .transpose()?;
+        let (mut position, effective_clock) = match decoded {
+            Some((pos, pinned_clock)) => (Some(pos), pinned_clock.or(scan_clock)),
+            None => (None, scan_clock),
+        };
+        if let Some(clock) = effective_clock {
+            base.apply_verified_policy_clock(clock)?;
+        }
+        let resolved_terms = Self::resolve_keyset_terms(T::KEYSET_ORDER, effective_clock)?;
+        Self::apply_keyset_order_terms(&mut base, &resolved_terms, false);
         let total_count = if include_total_count {
             Some(base.count_with_auth(db, auth).await.map_err(query_error)?)
         } else {
@@ -5109,7 +5589,7 @@ where
             let rows = query.bounded_rows(db, auth, i64::from(batch_size)).await?;
             let short = rows.len() < batch_size as usize;
             for row in rows {
-                position = Some(row.keyset_values());
+                position = Some(row.keyset_values_at(effective_clock)?);
                 scanned += 1;
                 if !visibility.requires_residual_checks()
                     || db
@@ -5152,16 +5632,20 @@ where
             Some(cursors.encode::<T>(
                 position.ok_or_else(invalid)?,
                 &base.keyset_filter_identities,
+                effective_clock,
             )?)
         };
-        Ok(AuthorizedScanPage {
-            nodes,
-            page_info: ScanPageInfo {
-                status,
-                continuation,
-                total_count,
+        Ok((
+            AuthorizedScanPage {
+                nodes,
+                page_info: ScanPageInfo {
+                    status,
+                    continuation,
+                    total_count,
+                },
             },
-        })
+            effective_clock,
+        ))
     }
 }
 

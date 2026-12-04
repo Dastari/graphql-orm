@@ -1271,7 +1271,7 @@ async fn write_object_entry(
             repository,
             content_key.clone(),
             object.sha256_hex.clone(),
-            limit,
+            BackupByteLimit::Bytes(source_size),
         )
         .await?;
         (object.sha256_hex.clone(), size)

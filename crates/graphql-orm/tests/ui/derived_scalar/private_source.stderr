@@ -1,0 +1,5 @@
+error: derived_scalar expression cannot read private or non-readable column `cancelled_at` (would expose it as a filter/order oracle)
+  --> tests/ui/derived_scalar/private_source.rs:14:18
+   |
+14 |     expression = "CASE WHEN cancelled_at IS NOT NULL THEN Cancelled ELSE Open END",
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
