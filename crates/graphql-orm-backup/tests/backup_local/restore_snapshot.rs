@@ -600,9 +600,8 @@ async fn object_sizes_are_observed_for_new_deduplicated_and_historical_restores(
         1
     );
 
-    // Explicit repository object_bytes limit overrides upward/downward as configured:
-    // a smaller object_bytes limit takes precedence over manifest size_bytes, while
-    // raising it lets opted-out manifests up to the new ceiling succeed.
+    // Explicit repository object_bytes limit takes precedence when smaller than
+    // manifest size_bytes, and still bounds opted-out keys when finite.
     let tighter = LocalBackupRepository::new(temp.path())
         .with_manifest_authenticator(test_manifest_authenticator())
         .with_capacity_limits(graphql_orm_backup::BackupCapacityLimits {
@@ -670,7 +669,7 @@ impl BackupRepository for VersionedObjectRepository {
             self.restore_chunks.clone()
         };
         let chunks_read = Arc::clone(&self.chunks_read);
-        let stream = futures::stream::iter(chunks.into_iter().map(move |chunk| {
+        let stream = futures_util::stream::iter(chunks.into_iter().map(move |chunk| {
             chunks_read.fetch_add(1, Ordering::SeqCst);
             Ok(chunk)
         }));
@@ -778,7 +777,7 @@ async fn changed_content_after_size_preflight_never_reaches_the_sink() {
     let repository = VersionedObjectRepository {
         key: manifest.objects[0].content_key.clone(),
         preflight_chunks: vec![original.clone()],
-        restore_chunks: vec![longer_replacement],
+        restore_chunks: vec![longer_replacement.clone()],
         reads: AtomicUsize::new(0),
         chunks_read: Arc::default(),
         authenticator: test_manifest_authenticator(),
@@ -789,6 +788,37 @@ async fn changed_content_after_size_preflight_never_reaches_the_sink() {
     let error = restore_objects(&repository, &manifest, &sink)
         .await
         .expect_err("oversized second read must be refused by manifest ceiling");
+    assert!(matches!(
+        error,
+        BackupError::CapacityExceeded { limit_bytes: 8 }
+    ));
+    assert_eq!(repository.reads.load(Ordering::SeqCst), 2);
+    assert!(sink.restored().is_empty());
+
+    // Even when a key opts out of manifest size bounds (advisory size), read 2
+    // is still capped at the preflight observed_size so growth never reaches the sink.
+    let key = graphql_orm_backup::ManifestKey::from_bytes(&[7; 32]).expect("key");
+    let opted_out = test_manifest_authenticator()
+        .without_object_size_limits_for_key(&key)
+        .expect("opt out signing key");
+    let mut advisory_manifest = manifest.clone();
+    advisory_manifest.objects[0].size_bytes = 100;
+    graphql_orm_backup::authenticate_manifest(&opted_out, &mut advisory_manifest)
+        .expect("seal advisory manifest");
+    let repository = VersionedObjectRepository {
+        key: advisory_manifest.objects[0].content_key.clone(),
+        preflight_chunks: vec![original.clone()],
+        restore_chunks: vec![longer_replacement],
+        reads: AtomicUsize::new(0),
+        chunks_read: Arc::default(),
+        authenticator: opted_out,
+        size_hint: None,
+        lock: std::sync::Mutex::default(),
+    };
+    let sink = RecordingObjectSink::default();
+    let error = restore_objects(&repository, &advisory_manifest, &sink)
+        .await
+        .expect_err("second read growth must be capped by observed_size");
     assert!(matches!(
         error,
         BackupError::CapacityExceeded { limit_bytes: 8 }
@@ -840,7 +870,7 @@ fn test_manifest_authenticator() -> graphql_orm_backup::ManifestAuthenticator {
 }
 
 #[tokio::test]
-async fn default_manifest_object_cap_stops_verify_and_restore_at_recorded_size() {
+async fn default_manifest_object_cap_rejects_trailing_bytes_across_verify_and_restore() {
     use graphql_orm_backup::{verify_manifest_and_objects, verify_object_checksums};
 
     let temp = TempDir::new().expect("owned repository");
@@ -851,35 +881,68 @@ async fn default_manifest_object_cap_stops_verify_and_restore_at_recorded_size()
         original.clone(),
     )
     .await;
-    // Default authenticator (no opt-in) enforces format-3 manifest object sizes.
+    // Default authenticator (no opt-in) enforces format-3 manifest object sizes
+    // and rejects trailing chunks past the recorded boundary.
     let mut repository = VersionedObjectRepository {
         key: manifest.objects[0].content_key.clone(),
         preflight_chunks: vec![
             original.slice(..4),
             original.slice(4..),
             Bytes::from_static(b"tail"),
+            Bytes::from_static(b"unread"),
         ],
-        restore_chunks: vec![original.clone(), Bytes::from_static(b"tail")],
+        restore_chunks: vec![
+            original.clone(),
+            Bytes::from_static(b"tail"),
+            Bytes::from_static(b"unread"),
+        ],
         reads: AtomicUsize::new(0),
         chunks_read: Arc::default(),
         authenticator,
         size_hint: None,
         lock: Mutex::default(),
     };
-    let result = verify_manifest_and_objects(&repository, &manifest).await;
-    assert_eq!(repository.chunks_read.load(Ordering::SeqCst), 2);
-    result.expect("the authenticated payload verifies");
+    assert!(matches!(
+        verify_manifest_and_objects(&repository, &manifest).await,
+        Err(BackupError::CapacityExceeded { limit_bytes: 8 })
+    ));
+    assert_eq!(
+        repository.chunks_read.load(Ordering::SeqCst),
+        3,
+        "reads 2 valid chunks plus 1 trailing chunk, rejects before polling unread"
+    );
 
+    // Clean preflight followed by a chunk-aligned trailing chunk on read 2 is
+    // rejected before forwarding any oversize chunk to the sink.
+    repository.preflight_chunks = vec![original.slice(..4), original.slice(4..)];
     repository.reads.store(0, Ordering::SeqCst);
     repository.chunks_read.store(0, Ordering::SeqCst);
     let sink = RecordingObjectSink::default();
-    let result = restore_objects(&repository, &manifest, &sink).await;
-    assert_eq!(repository.chunks_read.load(Ordering::SeqCst), 3);
-    result.expect("only authenticated bytes are restored");
+    assert!(matches!(
+        restore_objects(&repository, &manifest, &sink).await,
+        Err(BackupError::CapacityExceeded { limit_bytes: 8 })
+    ));
+    assert_eq!(repository.reads.load(Ordering::SeqCst), 2);
+    assert_eq!(repository.chunks_read.load(Ordering::SeqCst), 4);
+    assert!(sink.restored().is_empty());
+
+    // Exact-size clean streams verify and restore cleanly.
+    repository.restore_chunks = vec![original.clone()];
+    repository.reads.store(0, Ordering::SeqCst);
+    repository.chunks_read.store(0, Ordering::SeqCst);
+    let sink = RecordingObjectSink::default();
+    restore_objects(&repository, &manifest, &sink)
+        .await
+        .expect("exact-size stream restores cleanly");
     assert_eq!(repository.reads.load(Ordering::SeqCst), 2);
     assert_eq!(sink.restored()[0].1, original);
 
     // Unauthenticated verify_object_checksums does not trust unverified manifest sizes.
+    repository.preflight_chunks = vec![
+        original.slice(..4),
+        original.slice(4..),
+        Bytes::from_static(b"tail"),
+    ];
     repository.reads.store(0, Ordering::SeqCst);
     repository.chunks_read.store(0, Ordering::SeqCst);
     assert!(matches!(
@@ -889,6 +952,7 @@ async fn default_manifest_object_cap_stops_verify_and_restore_at_recorded_size()
     assert_eq!(repository.chunks_read.load(Ordering::SeqCst), 3);
 
     // A chunk that straddles the boundary is rejected before it reaches the sink.
+    repository.preflight_chunks = vec![original.slice(..4), original.slice(4..)];
     repository.restore_chunks = vec![
         Bytes::from_static(b"original-tail"),
         Bytes::from_static(b"unread"),
@@ -911,4 +975,245 @@ async fn default_manifest_object_cap_stops_verify_and_restore_at_recorded_size()
         Err(BackupError::CapacityExceeded { limit_bytes: 8 })
     ));
     assert_eq!(repository.chunks_read.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn trailing_bytes_fail_verify_restore_and_compaction_at_chunk_multiple_and_non_multiple_sizes()
+ {
+    use graphql_orm_backup::{
+        CompactChainRequest, ManifestAuthenticator, compact_chain, verify_manifest_and_objects,
+    };
+    use graphql_orm_storage::StorageByteStream;
+
+    struct UnhintedChunkedRepo {
+        inner: LocalBackupRepository,
+        target_key: String,
+        chunk_size: usize,
+        reads: Mutex<Vec<Bytes>>,
+    }
+
+    #[async_trait]
+    impl BackupRepository for UnhintedChunkedRepo {
+        fn manifest_authenticator(&self) -> Option<&ManifestAuthenticator> {
+            self.inner.manifest_authenticator()
+        }
+        async fn put_blob(&self, key: &str, body: Bytes) -> Result<(), BackupError> {
+            self.inner.put_blob(key, body).await
+        }
+        async fn put_blob_stream(
+            &self,
+            key: &str,
+            body: StorageByteStream,
+        ) -> Result<(), BackupError> {
+            self.inner.put_blob_stream(key, body).await
+        }
+        async fn put_blob_if_absent(&self, key: &str, body: Bytes) -> Result<bool, BackupError> {
+            self.inner.put_blob_if_absent(key, body).await
+        }
+        async fn put_blob_stream_if_absent(
+            &self,
+            key: &str,
+            body: StorageByteStream,
+        ) -> Result<bool, BackupError> {
+            self.inner.put_blob_stream_if_absent(key, body).await
+        }
+        async fn get_blob(&self, key: &str) -> Result<Bytes, BackupError> {
+            self.inner.get_blob(key).await
+        }
+        async fn get_blob_stream(&self, key: &str) -> Result<StorageByteStream, BackupError> {
+            if key == self.target_key {
+                let mut reads = self.reads.lock().expect("reads lock");
+                if !reads.is_empty() {
+                    let payload = reads.remove(0);
+                    let chunk_size = self.chunk_size;
+                    let chunks: Vec<Bytes> = (0..payload.len())
+                        .step_by(chunk_size)
+                        .map(|start| payload.slice(start..(start + chunk_size).min(payload.len())))
+                        .collect();
+                    let stream = futures_util::stream::iter(chunks.into_iter().map(Ok));
+                    return Ok(StorageByteStream::new(Box::pin(stream)));
+                }
+            }
+            self.inner.get_blob_stream(key).await
+        }
+        async fn blob_exists(&self, key: &str) -> Result<bool, BackupError> {
+            self.inner.blob_exists(key).await
+        }
+        async fn list_blobs(&self, prefix: &str) -> Result<Vec<String>, BackupError> {
+            self.inner.list_blobs(prefix).await
+        }
+        async fn delete_blob(&self, key: &str) -> Result<(), BackupError> {
+            self.inner.delete_blob(key).await
+        }
+        async fn delete_blob_once(&self, key: &str) -> Result<(), BackupError> {
+            self.inner.delete_blob_once(key).await
+        }
+    }
+
+    // Exercise chunk-multiple (8 KiB = 2 x 4 KiB, 64 KiB = local read buffer) and
+    // non-multiple (8000 B) payloads across verify, restore, and compaction.
+    for size in [8192_usize, 8000_usize, 65536_usize] {
+        let temp = TempDir::new().expect("owned repository");
+        let repository = LocalBackupRepository::new(temp.path())
+            .with_manifest_authenticator(test_manifest_authenticator());
+        let original = Bytes::from(vec![b'a'; size]);
+        let mut with_trailing = Vec::with_capacity(size + 16);
+        with_trailing.extend_from_slice(&original);
+        with_trailing.extend_from_slice(b"TRAILING-GARBAGE");
+        let tampered = Bytes::from(with_trailing);
+
+        let source = MockDatabase::with_tables(vec![BackupTableExport {
+            table_name: "users".to_string(),
+            rows: Vec::new(),
+        }]);
+        let objects = MockObjectIndex {
+            objects: vec![BackupObjectRef {
+                object_id: object_id(),
+                storage_key: format!("objects/blob-{size}"),
+                sha256_hex: bytes_sha256_hex(&original),
+                size_bytes: size as u64,
+                mime_type: None,
+            }],
+            bytes: vec![original.clone()],
+        };
+        let created = create_full_backup(&repository, &source, &objects, backup_request())
+            .await
+            .expect("create format-3 backup");
+        let manifest = created.manifest;
+        let content_key = manifest.objects[0].content_key.clone();
+        assert_eq!(manifest.objects[0].size_bytes, size as u64);
+
+        // Clean objects verify, restore, and compact with their true size.
+        verify_manifest_and_objects(&repository, &manifest)
+            .await
+            .expect("clean object verifies");
+        let clean_sink = RecordingObjectSink::default();
+        restore_objects(&repository, &manifest, &clean_sink)
+            .await
+            .expect("clean object restores");
+        assert_eq!(clean_sink.restored()[0].1.len(), size);
+        let clean_compacted = compact_chain(
+            &repository,
+            CompactChainRequest {
+                snapshot_id: Uuid::new_v4(),
+                source_snapshot_id: manifest.snapshot_id,
+                created_at: 1_775_174_501,
+                app_id: "example-app".to_string(),
+                app_version: "0.1.0".to_string(),
+            },
+        )
+        .await
+        .expect("clean object compacts");
+        assert_eq!(clean_compacted.manifest.objects[0].size_bytes, size as u64);
+
+        // 1. Unhinted 4 KiB chunked stream with trailing bytes appended after `size`.
+        let unhinted_verify = UnhintedChunkedRepo {
+            inner: repository.clone(),
+            target_key: content_key.clone(),
+            chunk_size: 4096,
+            reads: Mutex::new(vec![tampered.clone()]),
+        };
+        let verify_err = verify_manifest_and_objects(&unhinted_verify, &manifest)
+            .await
+            .expect_err("unhinted verify must reject trailing bytes");
+        assert!(
+            matches!(verify_err, BackupError::CapacityExceeded { limit_bytes } if limit_bytes == size as u64),
+            "size={size}: expected CapacityExceeded({size}) on unhinted verify, got {verify_err:?}"
+        );
+
+        let unhinted_restore_preflight = UnhintedChunkedRepo {
+            inner: repository.clone(),
+            target_key: content_key.clone(),
+            chunk_size: 4096,
+            reads: Mutex::new(vec![tampered.clone()]),
+        };
+        let sink = RecordingObjectSink::default();
+        let restore_preflight_err = restore_objects(&unhinted_restore_preflight, &manifest, &sink)
+            .await
+            .expect_err("unhinted restore preflight must reject trailing bytes");
+        assert!(
+            matches!(restore_preflight_err, BackupError::CapacityExceeded { limit_bytes } if limit_bytes == size as u64),
+            "size={size}: expected CapacityExceeded({size}) on unhinted restore preflight, got {restore_preflight_err:?}"
+        );
+        assert!(sink.restored().is_empty());
+
+        // Preflight clean, read 2 appends trailing bytes right on the chunk boundary.
+        let unhinted_restore_read2 = UnhintedChunkedRepo {
+            inner: repository.clone(),
+            target_key: content_key.clone(),
+            chunk_size: 4096,
+            reads: Mutex::new(vec![original.clone(), tampered.clone()]),
+        };
+        let sink = RecordingObjectSink::default();
+        let restore_read2_err = restore_objects(&unhinted_restore_read2, &manifest, &sink)
+            .await
+            .expect_err("unhinted restore read 2 must reject trailing bytes");
+        assert!(
+            matches!(restore_read2_err, BackupError::CapacityExceeded { limit_bytes } if limit_bytes == size as u64),
+            "size={size}: expected CapacityExceeded({size}) on unhinted restore read 2, got {restore_read2_err:?}"
+        );
+        assert!(sink.restored().is_empty());
+
+        let unhinted_compact = UnhintedChunkedRepo {
+            inner: repository.clone(),
+            target_key: content_key.clone(),
+            chunk_size: 4096,
+            reads: Mutex::new(vec![tampered.clone()]),
+        };
+        let compact_err = compact_chain(
+            &unhinted_compact,
+            CompactChainRequest {
+                snapshot_id: Uuid::new_v4(),
+                source_snapshot_id: manifest.snapshot_id,
+                created_at: 1_775_174_502,
+                app_id: "example-app".to_string(),
+                app_version: "0.1.0".to_string(),
+            },
+        )
+        .await
+        .expect_err("unhinted compaction must reject trailing bytes");
+        assert!(
+            matches!(compact_err, BackupError::CapacityExceeded { limit_bytes } if limit_bytes == size as u64),
+            "size={size}: expected CapacityExceeded({size}) on unhinted compact, got {compact_err:?}"
+        );
+
+        // 2. Real local repository file on disk with trailing bytes appended.
+        let blob_path = temp.path().join(&content_key);
+        std::fs::write(&blob_path, &tampered).expect("append trailing bytes to local blob");
+
+        let local_verify_err = verify_manifest_and_objects(&repository, &manifest)
+            .await
+            .expect_err("local verify must reject trailing bytes");
+        assert!(
+            matches!(local_verify_err, BackupError::CapacityExceeded { limit_bytes } if limit_bytes == size as u64),
+            "size={size}: expected CapacityExceeded({size}) on local verify, got {local_verify_err:?}"
+        );
+
+        let sink = RecordingObjectSink::default();
+        let local_restore_err = restore_objects(&repository, &manifest, &sink)
+            .await
+            .expect_err("local restore must reject trailing bytes");
+        assert!(
+            matches!(local_restore_err, BackupError::CapacityExceeded { limit_bytes } if limit_bytes == size as u64),
+            "size={size}: expected CapacityExceeded({size}) on local restore, got {local_restore_err:?}"
+        );
+        assert!(sink.restored().is_empty());
+
+        let local_compact_err = compact_chain(
+            &repository,
+            CompactChainRequest {
+                snapshot_id: Uuid::new_v4(),
+                source_snapshot_id: manifest.snapshot_id,
+                created_at: 1_775_174_503,
+                app_id: "example-app".to_string(),
+                app_version: "0.1.0".to_string(),
+            },
+        )
+        .await
+        .expect_err("local compaction must reject trailing bytes");
+        assert!(
+            matches!(local_compact_err, BackupError::CapacityExceeded { limit_bytes } if limit_bytes == size as u64),
+            "size={size}: expected CapacityExceeded({size}) on local compact, got {local_compact_err:?}"
+        );
+    }
 }

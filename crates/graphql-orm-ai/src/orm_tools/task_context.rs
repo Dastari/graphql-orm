@@ -25,7 +25,7 @@ impl OrmAiApplicationToolCallService {
                 .map_err(|_| AiError::PersistenceFailed)?
                 .ok_or(AiError::Conflict)?;
         validate_session_binding(&session, lease, scope)?;
-        let text = self.current_user_text(lease, scope).await?;
+        let text = crate::orm_support::heap_future(|| self.current_user_text(lease, scope)).await?;
         let message = AiMessageRecord::find_by_id(
             self.run_service.custody_database(),
             &lease.input_message_id(),
@@ -126,8 +126,7 @@ impl OrmAiApplicationToolCallService {
         if bytes > 128 * 1024 {
             return Err(AiError::Conflict);
         }
-        self.run_service
-            .validate_tool_disclosure_fence(lease)
+        crate::orm_support::heap_future(|| self.run_service.validate_tool_disclosure_fence(lease))
             .await?;
         Ok(crate::AiPreparedTaskContinuationContext {
             session_id: lease.session_id(),

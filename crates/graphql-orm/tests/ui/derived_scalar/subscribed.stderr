@@ -1,0 +1,5 @@
+error: derived_scalar fields cannot subscribe as persisted scalars; use a host ComputedFieldTopic for invalidation
+  --> tests/ui/derived_scalar/subscribed.rs:14:5
+   |
+14 |     subscribe = true,
+   |     ^^^^^^^^^

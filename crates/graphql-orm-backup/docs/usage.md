@@ -315,22 +315,25 @@ resource budget. See the migration guide before restoring large existing data.
 Format-3 manifests written by `graphql-orm-backup` 0.17.0 or later always
 record measured object sizes. Authenticated verification
 (`verify_manifest_and_objects*`), both reads of object restore
-(`restore_objects*`), and compaction (`compact_chain*`, including compaction
-object re-reads) enforce each entry's authenticated `size_bytes` as a read
-ceiling by default without opt-in. A smaller configured
-`BackupCapacityLimits::object_bytes` takes precedence.
+(`restore_objects*`), snapshot restore preflight (`restore_snapshot*`), and
+compaction (`compact_chain*`) enforce each entry's authenticated `size_bytes`
+as a read ceiling by default without opt-in. A smaller configured
+`BackupCapacityLimits::object_bytes` takes precedence. When multiple enforcing
+manifests in a chain reference the same `content_key`, verification and
+compaction apply the smallest recorded authenticated size.
 
 An oversized stream size hint fails with `BackupError::CapacityExceeded` before
-polling the body. A chunk that crosses the ceiling fails with
-`BackupError::CapacityExceeded` before hashing or forwarding to a sink.
-Unhinted streams whose chunks reach the authenticated boundary exactly are
-verified up to that byte count and are left unpolled after it. Provider
-prefetch and buffering can still happen before a chunk reaches the backup
-reader. Deduplication comparison reads during backup creation are bounded by
-the confirmed source size.
+polling the body. Any trailing data past the recorded ceiling (whether inside a
+straddling chunk or in a subsequent chunk after a chunk-aligned boundary) fails
+with `BackupError::CapacityExceeded` before hashing or forwarding the oversize
+chunk to a sink, so tampered or corrupted objects are always rejected and
+compacted manifests record true measured sizes. Provider prefetch and buffering
+can still happen before a chunk reaches the backup reader. Deduplication
+comparison reads during backup creation are bounded by the confirmed source
+size.
 
 Historical format-1 and format-2 manifests continue to use
-`BackupCapacityLimits::object_bytes`, and compaction retains per-entry manifest
+`BackupCapacityLimits::object_bytes`, and compaction retains per-manifest
 provenance across mixed chains. Unauthenticated `verify_object_checksums*`
 does not trust unverified manifest sizes and uses `object_bytes`.
 
@@ -354,6 +357,29 @@ fn authenticator_with_host_sealed_key(
 }
 ```
 
+The authenticator accepts only its signing key and keys already registered with
+`with_previous_key` for this opt-out. `ManifestAuthenticator::with_object_size_limits_for_key`
+is deprecated and is now a validated no-op because object-size ceilings are on
+by default.
+
+### ORM object-index backfill
+
+`OrmBackupObjectIndex` reads from the live object store and is built separately
+from the backup repository. Pass the repository's configured limits to the
+index to apply them to metadata backfill and buffered reads.
+
+```rust
+use graphql_orm_backup::{BackupRepository, OrmBackupObjectIndex};
+
+fn configure_index(
+    repository: &dyn BackupRepository,
+    index: OrmBackupObjectIndex,
+) -> OrmBackupObjectIndex {
+    index.with_capacity_limits(repository.capacity_limits())
+}
+```
+
+Use `with_object_byte_limit` to set the metadata backfill limit independently.
 ## Restore failures and recovery
 
 `restore_snapshot` reports `BackupError::RestoreStageFailed` with typed
@@ -378,8 +404,13 @@ create a whole-chain transaction. Cancellation or dropping the restore future
 does not return progress or roll back an active adapter call. Treat cancellation
 during apply as an unknown outcome and use the same staging-target recovery.
 
-Object restore is a separate boundary: earlier objects and a custom sink's
-partially written failing object can remain, including after checksum failure.
+Object restore is a separate boundary: `restore_objects` calls
+`RestoreObjectSink::restore_object_stream` concurrently across up to 8 objects
+by default (lowerable to `1` via `RestoreObjectsConfig::with_object_concurrency`
+or `RestoreObjectSink::max_concurrency`). After a failure no new object writes
+are scheduled, while writes already in flight finish before the lock is
+released, so earlier or sibling in-flight objects and a custom sink's partially
+written failing object can remain, including after checksum failure.
 Use an isolated staging object namespace and publish only after all required
 restore, verification and application consistency checks succeed. The library
 does not roll back database/object stores together.

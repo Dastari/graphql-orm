@@ -795,7 +795,7 @@ impl AiSupervisedAgentCoordinator {
         &self,
         claimed: &AiRunLease,
     ) -> Result<AiSupervisedAgentRunOutcome, AiError> {
-        let result = Box::pin(self.execute_claimed_inner(claimed)).await;
+        let result = crate::orm_support::heap_future(|| self.execute_claimed_inner(claimed)).await;
         self.close_provider_run(claimed, &result).await;
         result
     }
@@ -883,7 +883,8 @@ impl AiSupervisedAgentCoordinator {
         &self,
         claim: &crate::AiApprovedRunClaim,
     ) -> Result<AiSupervisedAgentRunOutcome, AiError> {
-        let result = Box::pin(self.execute_approved_claim_inner(claim)).await;
+        let result =
+            crate::orm_support::heap_future(|| self.execute_approved_claim_inner(claim)).await;
         self.close_provider_run(claim.lease(), &result).await;
         result
     }
@@ -1154,16 +1155,18 @@ impl AiSupervisedAgentCoordinator {
     ) -> std::pin::Pin<
         Box<dyn std::future::Future<Output = Result<SupervisedTurnStep, AiError>> + Send + 'a>,
     > {
-        Box::pin(self.execute_turn_step(
-            lease,
-            guard,
-            plan,
-            rule_usage,
-            adopted,
-            adopted_automatic,
-            adopted_subscription,
-            allow_unstarted_retry,
-        ))
+        crate::orm_support::heap_future(|| {
+            self.execute_turn_step(
+                lease,
+                guard,
+                plan,
+                rule_usage,
+                adopted,
+                adopted_automatic,
+                adopted_subscription,
+                allow_unstarted_retry,
+            )
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1179,9 +1182,10 @@ impl AiSupervisedAgentCoordinator {
         allow_unstarted_retry: bool,
     ) -> Result<SupervisedTurnStep, AiError> {
         if !guard.can_begin_provider_turn() {
-            return (self
-                .finish_failed(&lease, &guard, "supervised_provider_turn_limit_reached")
-                .await)
+            return (crate::orm_support::heap_future(|| {
+                self.finish_failed(&lease, &guard, "supervised_provider_turn_limit_reached")
+            })
+            .await)
                 .map(SupervisedTurnStep::Finished);
         }
         let native_mode = plan.native;
@@ -1195,23 +1199,29 @@ impl AiSupervisedAgentCoordinator {
             uses_byok,
             capability_delivery,
         ) = plan.into_parts();
-        let resolution = match self.rule_resolver.resolve_rules(&lease, &scope).await {
+        let resolution = match crate::orm_support::heap_future(|| {
+            self.rule_resolver.resolve_rules(&lease, &scope)
+        })
+        .await
+        {
             Ok(resolution) if resolution.rules().fingerprint() == planned_rules.fingerprint() => {
                 resolution
             }
             _ => {
-                return (self
-                    .finish_failed(&lease, &guard, "supervised_rule_plan_stale")
-                    .await)
+                return (crate::orm_support::heap_future(|| {
+                    self.finish_failed(&lease, &guard, "supervised_rule_plan_stale")
+                })
+                .await)
                     .map(SupervisedTurnStep::Finished);
             }
         };
         let started_usage = match rule_usage.validate(&resolution) {
             Ok(usage) => usage,
             Err(_) => {
-                return (self
-                    .finish_failed(&lease, &guard, "supervised_rule_duration_exceeded")
-                    .await)
+                return (crate::orm_support::heap_future(|| {
+                    self.finish_failed(&lease, &guard, "supervised_rule_duration_exceeded")
+                })
+                .await)
                     .map(SupervisedTurnStep::Finished);
             }
         };
@@ -1222,29 +1232,39 @@ impl AiSupervisedAgentCoordinator {
         })
         .is_err()
         {
-            return (self
-                .finish_failed(&lease, &guard, "supervised_rule_plan_denied")
-                .await)
+            return (crate::orm_support::heap_future(|| {
+                self.finish_failed(&lease, &guard, "supervised_rule_plan_denied")
+            })
+            .await)
                 .map(SupervisedTurnStep::Finished);
         }
         rule_usage = started_usage;
         if let Some(adopted) = adopted {
-            lease = match self.checkpoint_control.consume(&lease, adopted).await {
+            lease = match crate::orm_support::heap_future(|| {
+                self.checkpoint_control.consume(&lease, adopted)
+            })
+            .await
+            {
                 Ok(renewed) => renewed,
                 Err(_) => {
-                    return (self
-                        .finish_recovery(
+                    return (crate::orm_support::heap_future(|| {
+                        self.finish_recovery(
                             &lease,
                             &guard,
                             AiAgentRecoveryPhase::ApplicationTool,
                             "supervised_checkpoint_consumption_failed",
                             None,
                         )
-                        .await)
+                    })
+                    .await)
                         .map(SupervisedTurnStep::Finished);
                 }
             };
-            let final_rules = match self.rule_resolver.resolve_rules(&lease, &scope).await {
+            let final_rules = match crate::orm_support::heap_future(|| {
+                self.rule_resolver.resolve_rules(&lease, &scope)
+            })
+            .await
+            {
                 Ok(current)
                     if current.rules().fingerprint() == planned_rules.fingerprint()
                         && rule_usage.validate(&current).is_ok() =>
@@ -1252,9 +1272,10 @@ impl AiSupervisedAgentCoordinator {
                     current
                 }
                 _ => {
-                    return (self
-                        .finish_failed(&lease, &guard, "supervised_rule_changed_after_consume")
-                        .await)
+                    return (crate::orm_support::heap_future(|| {
+                        self.finish_failed(&lease, &guard, "supervised_rule_changed_after_consume")
+                    })
+                    .await)
                         .map(SupervisedTurnStep::Finished);
                 }
             };
@@ -1265,32 +1286,38 @@ impl AiSupervisedAgentCoordinator {
             })
             .is_err()
             {
-                return (self
-                    .finish_failed(&lease, &guard, "supervised_rule_denied_after_consume")
-                    .await)
+                return (crate::orm_support::heap_future(|| {
+                    self.finish_failed(&lease, &guard, "supervised_rule_denied_after_consume")
+                })
+                .await)
                     .map(SupervisedTurnStep::Finished);
             }
         } else if let Some(adopted) = adopted_automatic {
-            lease = match self
-                .checkpoint_control
-                .consume_automatic(&lease, adopted)
-                .await
+            lease = match crate::orm_support::heap_future(|| {
+                self.checkpoint_control.consume_automatic(&lease, adopted)
+            })
+            .await
             {
                 Ok(renewed) => renewed,
                 Err(_) => {
-                    return (self
-                        .finish_recovery(
+                    return (crate::orm_support::heap_future(|| {
+                        self.finish_recovery(
                             &lease,
                             &guard,
                             AiAgentRecoveryPhase::ApplicationTool,
                             "automatic_checkpoint_consumption_failed",
                             None,
                         )
-                        .await)
+                    })
+                    .await)
                         .map(SupervisedTurnStep::Finished);
                 }
             };
-            let final_rules = match self.rule_resolver.resolve_rules(&lease, &scope).await {
+            let final_rules = match crate::orm_support::heap_future(|| {
+                self.rule_resolver.resolve_rules(&lease, &scope)
+            })
+            .await
+            {
                 Ok(current)
                     if current.rules().fingerprint() == planned_rules.fingerprint()
                         && rule_usage.validate(&current).is_ok() =>
@@ -1298,9 +1325,10 @@ impl AiSupervisedAgentCoordinator {
                     current
                 }
                 _ => {
-                    return (self
-                        .finish_failed(&lease, &guard, "automatic_rule_changed_after_consume")
-                        .await)
+                    return (crate::orm_support::heap_future(|| {
+                        self.finish_failed(&lease, &guard, "automatic_rule_changed_after_consume")
+                    })
+                    .await)
                         .map(SupervisedTurnStep::Finished);
                 }
             };
@@ -1311,21 +1339,23 @@ impl AiSupervisedAgentCoordinator {
             })
             .is_err()
             {
-                return (self
-                    .finish_failed(&lease, &guard, "automatic_rule_denied_after_consume")
-                    .await)
+                return (crate::orm_support::heap_future(|| {
+                    self.finish_failed(&lease, &guard, "automatic_rule_denied_after_consume")
+                })
+                .await)
                     .map(SupervisedTurnStep::Finished);
             }
         } else if let Some(adopted) = adopted_subscription {
-            let consumed = self
-                .checkpoint_control
-                .consume_subscription(&lease, adopted)
-                .await;
+            let consumed = crate::orm_support::heap_future(|| {
+                self.checkpoint_control
+                    .consume_subscription(&lease, adopted)
+            })
+            .await;
             lease = match consumed {
                 Ok(renewed) => renewed,
                 Err(_) => {
-                    return (self
-                        .finish_recovery(
+                    return (crate::orm_support::heap_future(|| {
+                        self.finish_recovery(
                             &lease,
                             &guard,
                             AiAgentRecoveryPhase::ApplicationTool,
@@ -1335,11 +1365,16 @@ impl AiSupervisedAgentCoordinator {
                             ),
                             None,
                         )
-                        .await)
+                    })
+                    .await)
                         .map(SupervisedTurnStep::Finished);
                 }
             };
-            let final_rules = match self.rule_resolver.resolve_rules(&lease, &scope).await {
+            let final_rules = match crate::orm_support::heap_future(|| {
+                self.rule_resolver.resolve_rules(&lease, &scope)
+            })
+            .await
+            {
                 Ok(current)
                     if current.rules().fingerprint() == planned_rules.fingerprint()
                         && rule_usage.validate(&current).is_ok() =>
@@ -1347,9 +1382,14 @@ impl AiSupervisedAgentCoordinator {
                     current
                 }
                 _ => {
-                    return (self
-                        .finish_failed(&lease, &guard, "subscription_rule_changed_after_consume")
-                        .await)
+                    return (crate::orm_support::heap_future(|| {
+                        self.finish_failed(
+                            &lease,
+                            &guard,
+                            "subscription_rule_changed_after_consume",
+                        )
+                    })
+                    .await)
                         .map(SupervisedTurnStep::Finished);
                 }
             };
@@ -1360,9 +1400,10 @@ impl AiSupervisedAgentCoordinator {
             })
             .is_err()
             {
-                return (self
-                    .finish_failed(&lease, &guard, "subscription_rule_denied_after_consume")
-                    .await)
+                return (crate::orm_support::heap_future(|| {
+                    self.finish_failed(&lease, &guard, "subscription_rule_denied_after_consume")
+                })
+                .await)
                     .map(SupervisedTurnStep::Finished);
             }
         }
@@ -1385,29 +1426,31 @@ impl AiSupervisedAgentCoordinator {
             adopted.is_some() || adopted_automatic.is_some() || adopted_subscription.is_some();
         let reclaimed = if resumed_checkpoint && provider_session.is_some() {
             let Some(service) = &self.provider_session_service else {
-                return (self
-                    .finish_recovery(
+                return (crate::orm_support::heap_future(|| {
+                    self.finish_recovery(
                         &lease,
                         &guard,
                         AiAgentRecoveryPhase::ProviderTurn,
                         "provider_session_reclaim_service_unavailable",
                         None,
                     )
-                    .await)
+                })
+                .await)
                     .map(SupervisedTurnStep::Finished);
             };
             match service.reclaim_after_wait(&lease).await {
                 Ok(claim) => Some((service.clone(), claim)),
                 Err(_) => {
-                    return (self
-                        .finish_recovery(
+                    return (crate::orm_support::heap_future(|| {
+                        self.finish_recovery(
                             &lease,
                             &guard,
                             AiAgentRecoveryPhase::ProviderTurn,
                             "provider_session_wait_reclaim_failed",
                             None,
                         )
-                        .await)
+                    })
+                    .await)
                         .map(SupervisedTurnStep::Finished);
                 }
             }
@@ -1463,23 +1506,24 @@ impl AiSupervisedAgentCoordinator {
         } else {
             None
         };
-        let provider_result =
-            if let Some(session_plan) = provider_session {
-                let Some(service) = &self.provider_session_service else {
-                    return (self
-                        .finish_recovery(
-                            &lease,
-                            &guard,
-                            AiAgentRecoveryPhase::ProviderTurn,
-                            "provider_session_service_unavailable",
-                            None,
-                        )
-                        .await)
-                        .map(SupervisedTurnStep::Finished);
-                };
-                // Provider execution nests reset, cleanup and generated fenced writes.
-                // Heap-pin its state so those frames do not accumulate with this step.
-                Box::pin(self.execute_retained_provider_with_heartbeats(
+        let provider_result = if let Some(session_plan) = provider_session {
+            let Some(service) = &self.provider_session_service else {
+                return (crate::orm_support::heap_future(|| {
+                    self.finish_recovery(
+                        &lease,
+                        &guard,
+                        AiAgentRecoveryPhase::ProviderTurn,
+                        "provider_session_service_unavailable",
+                        None,
+                    )
+                })
+                .await)
+                    .map(SupervisedTurnStep::Finished);
+            };
+            // Provider execution nests reset, cleanup and generated fenced writes.
+            // Heap-pin its state so those frames do not accumulate with this step.
+            crate::orm_support::heap_future(|| {
+                self.execute_retained_provider_with_heartbeats(
                     &mut lease,
                     provider_plan,
                     session_plan,
@@ -1487,18 +1531,24 @@ impl AiSupervisedAgentCoordinator {
                     native_execution.clone().map(|execution| {
                         execution as Arc<dyn crate::AiProviderDynamicToolExecution>
                     }),
-                ))
-                .await
-            } else {
-                Box::pin(self.execute_provider_with_heartbeats(&mut lease, provider_plan)).await
-            };
+                )
+            })
+            .await
+        } else {
+            crate::orm_support::heap_future(|| {
+                self.execute_provider_with_heartbeats(&mut lease, provider_plan)
+            })
+            .await
+        };
         let result = match provider_result {
             Ok(result) => {
                 // Before any later check can fail the turn: the provider
                 // already holds the response.
-                self.run_control
-                    .record_retained_provider_response(&lease, &result)
-                    .await?;
+                crate::orm_support::heap_future(|| {
+                    self.run_control
+                        .record_retained_provider_response(&lease, &result)
+                })
+                .await?;
                 result
             }
             Err(SupervisedProviderTurnFailure::Provider) => {
@@ -1507,7 +1557,10 @@ impl AiSupervisedAgentCoordinator {
                         .require_cleanup(claim, "provider_session_reclaimed_handoff_failed")
                         .await;
                 }
-                if self.run_control.cancellation(&lease).await?.is_some() {
+                if crate::orm_support::heap_future(|| self.run_control.cancellation(&lease))
+                    .await?
+                    .is_some()
+                {
                     return Ok(SupervisedTurnStep::Finished(
                         AiSupervisedAgentRunOutcome::Cancelled {
                             provider_turns: guard.provider_turns(),
@@ -1515,15 +1568,16 @@ impl AiSupervisedAgentCoordinator {
                         },
                     ));
                 }
-                return (self
-                    .finish_recovery(
+                return (crate::orm_support::heap_future(|| {
+                    self.finish_recovery(
                         &lease,
                         &guard,
                         AiAgentRecoveryPhase::ProviderTurn,
                         "supervised_provider_turn_uncertain",
                         None,
                     )
-                    .await)
+                })
+                .await)
                     .map(SupervisedTurnStep::Finished);
             }
             Err(SupervisedProviderTurnFailure::BudgetDenied) => {
@@ -1533,18 +1587,22 @@ impl AiSupervisedAgentCoordinator {
                     drop(classified_bindings);
                     drop(native_execution);
                     if context.ready_for_callback().is_err() {
-                        return (self
-                            .finish_recovery(
+                        return (crate::orm_support::heap_future(|| {
+                            self.finish_recovery(
                                 &lease,
                                 &guard,
                                 AiAgentRecoveryPhase::ProviderTurn,
                                 "unstarted_static_offering_plan_still_frozen",
                                 None,
                             )
-                            .await)
+                        })
+                        .await)
                             .map(SupervisedTurnStep::Finished);
                     }
-                    if self.run_control.cancellation(&lease).await?.is_some() {
+                    if crate::orm_support::heap_future(|| self.run_control.cancellation(&lease))
+                        .await?
+                        .is_some()
+                    {
                         return Ok(SupervisedTurnStep::Finished(
                             AiSupervisedAgentRunOutcome::Cancelled {
                                 provider_turns: guard.provider_turns(),
@@ -1561,24 +1619,30 @@ impl AiSupervisedAgentCoordinator {
                         false
                     };
                     if !cleanup_is_current {
-                        return (self
-                            .finish_recovery(
+                        return (crate::orm_support::heap_future(|| {
+                            self.finish_recovery(
                                 &lease,
                                 &guard,
                                 AiAgentRecoveryPhase::ProviderTurn,
                                 "unstarted_static_offering_cleanup_not_proved",
                                 None,
                             )
-                            .await)
+                        })
+                        .await)
                             .map(SupervisedTurnStep::Finished);
                     }
-                    let replacement = Box::pin(self.replan_unstarted_static_offering_bounded(
-                        &lease,
-                        guard.provider_turns(),
-                        &context,
-                    ))
+                    let replacement = crate::orm_support::heap_future(|| {
+                        self.replan_unstarted_static_offering_bounded(
+                            &lease,
+                            guard.provider_turns(),
+                            &context,
+                        )
+                    })
                     .await;
-                    if self.run_control.cancellation(&lease).await?.is_some() {
+                    if crate::orm_support::heap_future(|| self.run_control.cancellation(&lease))
+                        .await?
+                        .is_some()
+                    {
                         return Ok(SupervisedTurnStep::Finished(
                             AiSupervisedAgentRunOutcome::Cancelled {
                                 provider_turns: guard.provider_turns(),
@@ -1589,13 +1653,14 @@ impl AiSupervisedAgentCoordinator {
                     let replacement = match replacement {
                         Ok(replacement) => replacement,
                         Err(_) => {
-                            return (self
-                                .finish_failed(
+                            return (crate::orm_support::heap_future(|| {
+                                self.finish_failed(
                                     &lease,
                                     &guard,
                                     "unstarted_static_offering_replan_refused",
                                 )
-                                .await)
+                            })
+                            .await)
                                 .map(SupervisedTurnStep::Finished);
                         }
                     };
@@ -1618,13 +1683,14 @@ impl AiSupervisedAgentCoordinator {
                                         .is_err()
                                 })
                         {
-                            return (self
-                                .finish_failed(
+                            return (crate::orm_support::heap_future(|| {
+                                self.finish_failed(
                                     &lease,
                                     &guard,
                                     "unstarted_static_offering_replan_invalid",
                                 )
-                                .await)
+                            })
+                            .await)
                                 .map(SupervisedTurnStep::Finished);
                         }
                         // The original checkpoint was already consumed; the replacement pass only
@@ -1644,9 +1710,10 @@ impl AiSupervisedAgentCoordinator {
                 }
                 // A pre-transport reservation denial is certain and local: it
                 // consumed no provider turn and left no reservation held.
-                return (self
-                    .finish_failed(&lease, &guard, "provider_budget_denied")
-                    .await)
+                return (crate::orm_support::heap_future(|| {
+                    self.finish_failed(&lease, &guard, "provider_budget_denied")
+                })
+                .await)
                     .map(SupervisedTurnStep::Finished);
             }
             Err(SupervisedProviderTurnFailure::PreTransportProvider) => {
@@ -1659,9 +1726,10 @@ impl AiSupervisedAgentCoordinator {
                 // provider boundary. The reservation has already been
                 // released and retained-session cleanup, when applicable,
                 // has been durably fenced by the call executor.
-                return (self
-                    .finish_failed(&lease, &guard, "provider_pre_transport_failed")
-                    .await)
+                return (crate::orm_support::heap_future(|| {
+                    self.finish_failed(&lease, &guard, "provider_pre_transport_failed")
+                })
+                .await)
                     .map(SupervisedTurnStep::Finished);
             }
             Err(SupervisedProviderTurnFailure::StatelessNativeItemRejected) => {
@@ -1670,18 +1738,24 @@ impl AiSupervisedAgentCoordinator {
                         .require_cleanup(claim, "provider_session_reclaimed_handoff_failed")
                         .await;
                 }
-                return (self
-                    .finish_failed(&lease, &guard, "provider_native_item_rejected")
-                    .await)
+                return (crate::orm_support::heap_future(|| {
+                    self.finish_failed(&lease, &guard, "provider_native_item_rejected")
+                })
+                .await)
                     .map(SupervisedTurnStep::Finished);
             }
             Err(SupervisedProviderTurnFailure::LeaseLost(error)) => return Err(error),
         };
-        if self.run_control.cancellation(&lease).await?.is_some() {
-            self.invalidate_result_provider_session(
-                &result,
-                "provider_session_cancelled_after_turn",
-            )
+        if crate::orm_support::heap_future(|| self.run_control.cancellation(&lease))
+            .await?
+            .is_some()
+        {
+            crate::orm_support::heap_future(|| {
+                self.invalidate_result_provider_session(
+                    &result,
+                    "provider_session_cancelled_after_turn",
+                )
+            })
             .await;
             return Ok(SupervisedTurnStep::Finished(
                 AiSupervisedAgentRunOutcome::Cancelled {
@@ -1693,40 +1767,50 @@ impl AiSupervisedAgentCoordinator {
         let observed = match guard.observe_provider_turn(&result) {
             Ok(observed) => observed,
             Err(_) => {
-                self.invalidate_result_provider_session(
-                    &result,
-                    "provider_session_turn_binding_failed",
-                )
+                crate::orm_support::heap_future(|| {
+                    self.invalidate_result_provider_session(
+                        &result,
+                        "provider_session_turn_binding_failed",
+                    )
+                })
                 .await;
-                return (self
-                    .finish_recovery(
+                return (crate::orm_support::heap_future(|| {
+                    self.finish_recovery(
                         &lease,
                         &guard,
                         AiAgentRecoveryPhase::ProviderTurn,
                         "supervised_provider_turn_binding_failed",
                         result.provider_response_id(),
                     )
-                    .await)
+                })
+                .await)
                     .map(SupervisedTurnStep::Finished);
             }
         };
-        let current_rules = match self.rule_resolver.resolve_rules(&lease, &scope).await {
+        let current_rules = match crate::orm_support::heap_future(|| {
+            self.rule_resolver.resolve_rules(&lease, &scope)
+        })
+        .await
+        {
             Ok(current) if current.rules().fingerprint() == planned_rules.fingerprint() => current,
             _ => {
-                self.invalidate_result_provider_session(
-                    &result,
-                    "provider_session_rule_changed_after_provider",
-                )
+                crate::orm_support::heap_future(|| {
+                    self.invalidate_result_provider_session(
+                        &result,
+                        "provider_session_rule_changed_after_provider",
+                    )
+                })
                 .await;
-                return (self
-                    .finish_recovery(
+                return (crate::orm_support::heap_future(|| {
+                    self.finish_recovery(
                         &lease,
                         &guard,
                         AiAgentRecoveryPhase::ProviderTurn,
                         "supervised_rule_changed_after_provider",
                         result.provider_response_id(),
                     )
-                    .await)
+                })
+                .await)
                     .map(SupervisedTurnStep::Finished);
             }
         };
@@ -1740,20 +1824,23 @@ impl AiSupervisedAgentCoordinator {
         ) {
             Ok(usage) => usage,
             Err(_) => {
-                self.invalidate_result_provider_session(
-                    &result,
-                    "provider_session_rule_budget_exceeded",
-                )
+                crate::orm_support::heap_future(|| {
+                    self.invalidate_result_provider_session(
+                        &result,
+                        "provider_session_rule_budget_exceeded",
+                    )
+                })
                 .await;
-                return (self
-                    .finish_recovery(
+                return (crate::orm_support::heap_future(|| {
+                    self.finish_recovery(
                         &lease,
                         &guard,
                         AiAgentRecoveryPhase::ProviderTurn,
                         "supervised_rule_budget_exceeded",
                         result.provider_response_id(),
                     )
-                    .await)
+                })
+                .await)
                     .map(SupervisedTurnStep::Finished);
             }
         };
@@ -1807,27 +1894,30 @@ impl AiSupervisedAgentCoordinator {
                         })
                     }
                     _ => {
-                        self.invalidate_result_provider_session(
-                            &result,
-                            "native_approval_finalization_uncertain",
-                        )
+                        crate::orm_support::heap_future(|| {
+                            self.invalidate_result_provider_session(
+                                &result,
+                                "native_approval_finalization_uncertain",
+                            )
+                        })
                         .await;
-                        self.finish_recovery(
-                            &lease,
-                            &guard,
-                            AiAgentRecoveryPhase::ApplicationTool,
-                            "native_approval_finalization_uncertain",
-                            result.provider_response_id(),
-                        )
+                        crate::orm_support::heap_future(|| {
+                            self.finish_recovery(
+                                &lease,
+                                &guard,
+                                AiAgentRecoveryPhase::ApplicationTool,
+                                "native_approval_finalization_uncertain",
+                                result.provider_response_id(),
+                            )
+                        })
                         .await
                     }
                 })
                 .map(SupervisedTurnStep::Finished);
             }
         }
-        lease = match self
-            .checkpoint_writer
-            .persist_provider_turn(
+        lease = match crate::orm_support::heap_future(|| {
+            self.checkpoint_writer.persist_provider_turn(
                 &lease,
                 &result,
                 &scope,
@@ -1838,30 +1928,38 @@ impl AiSupervisedAgentCoordinator {
                 guard.provider_turns(),
                 guard.total_tool_calls(),
             )
-            .await
+        })
+        .await
         {
             Ok(renewed) => renewed,
             Err(_) => {
-                self.invalidate_result_provider_session(
-                    &result,
-                    "provider_session_checkpoint_uncertain",
-                )
+                crate::orm_support::heap_future(|| {
+                    self.invalidate_result_provider_session(
+                        &result,
+                        "provider_session_checkpoint_uncertain",
+                    )
+                })
                 .await;
-                return (self
-                    .finish_recovery(
+                return (crate::orm_support::heap_future(|| {
+                    self.finish_recovery(
                         &lease,
                         &guard,
                         AiAgentRecoveryPhase::ProviderTurn,
                         "supervised_provider_checkpoint_uncertain",
                         result.provider_response_id(),
                     )
-                    .await)
+                })
+                .await)
                     .map(SupervisedTurnStep::Finished);
             }
         };
         let outcome = match observed {
             AiAgentLoopTurn::Completed => {
-                let persisted = match self.output_writer.persist_output(&lease, &result).await {
+                let persisted = match crate::orm_support::heap_future(|| {
+                    self.output_writer.persist_output(&lease, &result)
+                })
+                .await
+                {
                     Ok(persisted) => persisted,
                     Err(_) => {
                         if let (Some(service), Some(claim)) = (
@@ -1872,25 +1970,31 @@ impl AiSupervisedAgentCoordinator {
                                 .require_cleanup(claim, "provider_session_output_uncertain")
                                 .await;
                         }
-                        return (self
-                            .finish_recovery(
+                        return (crate::orm_support::heap_future(|| {
+                            self.finish_recovery(
                                 &lease,
                                 &guard,
                                 AiAgentRecoveryPhase::ProviderOutput,
                                 "supervised_output_uncertain",
                                 result.provider_response_id(),
                             )
-                            .await)
+                        })
+                        .await)
                             .map(SupervisedTurnStep::Finished);
                     }
                 };
                 let message_id = persisted.message_id();
                 lease = persisted.into_lease();
-                if self.run_control.cancellation(&lease).await?.is_some() {
-                    self.invalidate_result_provider_session(
-                        &result,
-                        "provider_session_cancelled_after_output",
-                    )
+                if crate::orm_support::heap_future(|| self.run_control.cancellation(&lease))
+                    .await?
+                    .is_some()
+                {
+                    crate::orm_support::heap_future(|| {
+                        self.invalidate_result_provider_session(
+                            &result,
+                            "provider_session_cancelled_after_output",
+                        )
+                    })
                     .await;
                     return Ok(SupervisedTurnStep::Finished(
                         AiSupervisedAgentRunOutcome::Cancelled {
@@ -1902,20 +2006,23 @@ impl AiSupervisedAgentCoordinator {
                 let provider_session_commit = match result.provider_session_commit(message_id) {
                     Ok(Some(commit)) => {
                         let Some(service) = &self.provider_session_service else {
-                            self.invalidate_result_provider_session(
-                                &result,
-                                "provider_session_commit_service_unavailable",
-                            )
+                            crate::orm_support::heap_future(|| {
+                                self.invalidate_result_provider_session(
+                                    &result,
+                                    "provider_session_commit_service_unavailable",
+                                )
+                            })
                             .await;
-                            return (self
-                                .finish_recovery(
+                            return (crate::orm_support::heap_future(|| {
+                                self.finish_recovery(
                                     &lease,
                                     &guard,
                                     AiAgentRecoveryPhase::ProviderOutput,
                                     "provider_session_commit_service_unavailable",
                                     result.provider_response_id(),
                                 )
-                                .await)
+                            })
+                            .await)
                                 .map(SupervisedTurnStep::Finished);
                         };
                         let claim = result.provider_session_claim().ok_or(AiError::Conflict)?;
@@ -1931,15 +2038,16 @@ impl AiSupervisedAgentCoordinator {
                                 .require_cleanup(claim, "provider_session_commit_proof_invalid")
                                 .await;
                         }
-                        return (self
-                            .finish_recovery(
+                        return (crate::orm_support::heap_future(|| {
+                            self.finish_recovery(
                                 &lease,
                                 &guard,
                                 AiAgentRecoveryPhase::ProviderOutput,
                                 "provider_session_commit_proof_invalid",
                                 result.provider_response_id(),
                             )
-                            .await)
+                        })
+                        .await)
                             .map(SupervisedTurnStep::Finished);
                     }
                 };
@@ -1949,7 +2057,10 @@ impl AiSupervisedAgentCoordinator {
                     None,
                     result.provider_response_id().map(str::to_owned),
                 )?;
-                if let Err(error) = self.run_control.finish(&lease, completion).await {
+                if let Err(error) =
+                    crate::orm_support::heap_future(|| self.run_control.finish(&lease, completion))
+                        .await
+                {
                     if let Some((service, claim, _)) = &provider_session_commit {
                         let _ = service
                             .require_cleanup(claim, "provider_session_terminal_write_uncertain")
@@ -1981,42 +2092,59 @@ impl AiSupervisedAgentCoordinator {
                 call_count,
             } => {
                 if call_count != 1 || result.provider_response_id().is_none() {
-                    self.invalidate_result_provider_session(
-                        &result,
-                        "provider_session_tool_batch_unsupported",
-                    )
+                    crate::orm_support::heap_future(|| {
+                        self.invalidate_result_provider_session(
+                            &result,
+                            "provider_session_tool_batch_unsupported",
+                        )
+                    })
                     .await;
-                    return (self
-                        .finish_failed(&lease, &guard, "supervised_tool_batch_unsupported")
-                        .await)
+                    return (crate::orm_support::heap_future(|| {
+                        self.finish_failed(&lease, &guard, "supervised_tool_batch_unsupported")
+                    })
+                    .await)
                         .map(SupervisedTurnStep::Finished);
                 }
                 if !guard.has_provider_turn_capacity() {
-                    self.invalidate_result_provider_session(
-                        &result,
-                        "provider_session_continuation_limit_reached",
-                    )
+                    crate::orm_support::heap_future(|| {
+                        self.invalidate_result_provider_session(
+                            &result,
+                            "provider_session_continuation_limit_reached",
+                        )
+                    })
                     .await;
-                    return (self
-                        .finish_failed(&lease, &guard, "supervised_continuation_limit_reached")
-                        .await)
+                    return (crate::orm_support::heap_future(|| {
+                        self.finish_failed(&lease, &guard, "supervised_continuation_limit_reached")
+                    })
+                    .await)
                         .map(SupervisedTurnStep::Finished);
                 }
                 let binding = match plan_binding(&classified_bindings, &result) {
                     Some(binding) => binding,
                     None => {
-                        self.invalidate_result_provider_session(
-                            &result,
-                            "provider_session_classified_binding_missing",
-                        )
+                        crate::orm_support::heap_future(|| {
+                            self.invalidate_result_provider_session(
+                                &result,
+                                "provider_session_classified_binding_missing",
+                            )
+                        })
                         .await;
-                        return (self
-                            .finish_failed(&lease, &guard, "classified_mutation_binding_missing")
-                            .await)
+                        return (crate::orm_support::heap_future(|| {
+                            self.finish_failed(
+                                &lease,
+                                &guard,
+                                "classified_mutation_binding_missing",
+                            )
+                        })
+                        .await)
                             .map(SupervisedTurnStep::Finished);
                     }
                 };
-                let rules = match self.rule_resolver.resolve_rules(&lease, &scope).await {
+                let rules = match crate::orm_support::heap_future(|| {
+                    self.rule_resolver.resolve_rules(&lease, &scope)
+                })
+                .await
+                {
                     Ok(current)
                         if current.rules().fingerprint() == planned_rules.fingerprint()
                             && current.rules().constrain_tool(
@@ -2028,28 +2156,34 @@ impl AiSupervisedAgentCoordinator {
                         current
                     }
                     _ => {
-                        self.invalidate_result_provider_session(
-                            &result,
-                            "provider_session_tool_rule_denied",
-                        )
+                        crate::orm_support::heap_future(|| {
+                            self.invalidate_result_provider_session(
+                                &result,
+                                "provider_session_tool_rule_denied",
+                            )
+                        })
                         .await;
-                        return (self
-                            .finish_failed(&lease, &guard, "supervised_tool_rule_denied")
-                            .await)
+                        return (crate::orm_support::heap_future(|| {
+                            self.finish_failed(&lease, &guard, "supervised_tool_rule_denied")
+                        })
+                        .await)
                             .map(SupervisedTurnStep::Finished);
                     }
                 };
                 let completed_rule_usage = match rule_usage.accept_tool_calls(1, &rules) {
                     Ok(usage) => usage,
                     Err(_) => {
-                        self.invalidate_result_provider_session(
-                            &result,
-                            "provider_session_rule_steps_exceeded",
-                        )
+                        crate::orm_support::heap_future(|| {
+                            self.invalidate_result_provider_session(
+                                &result,
+                                "provider_session_rule_steps_exceeded",
+                            )
+                        })
                         .await;
-                        return (self
-                            .finish_failed(&lease, &guard, "supervised_rule_steps_exceeded")
-                            .await)
+                        return (crate::orm_support::heap_future(|| {
+                            self.finish_failed(&lease, &guard, "supervised_rule_steps_exceeded")
+                        })
+                        .await)
                             .map(SupervisedTurnStep::Finished);
                     }
                 };
@@ -2066,35 +2200,41 @@ impl AiSupervisedAgentCoordinator {
                         crate::AiApprovalRule::None,
                     )
                 {
-                    let outcome = match self
-                        .automatic_executor
-                        .execute(&lease, &result, context, route.clone())
-                        .await
+                    let outcome = match crate::orm_support::heap_future(|| {
+                        self.automatic_executor
+                            .execute(&lease, &result, context, route.clone())
+                    })
+                    .await
                     {
                         Ok(outcome) => outcome,
                         Err(_) => {
-                            self.invalidate_result_provider_session(
-                                &result,
-                                "provider_session_automatic_mutation_uncertain",
-                            )
+                            crate::orm_support::heap_future(|| {
+                                self.invalidate_result_provider_session(
+                                    &result,
+                                    "provider_session_automatic_mutation_uncertain",
+                                )
+                            })
                             .await;
-                            return (self
-                                .finish_recovery(
+                            return (crate::orm_support::heap_future(|| {
+                                self.finish_recovery(
                                     &lease,
                                     &guard,
                                     AiAgentRecoveryPhase::ApplicationTool,
                                     "automatic_mutation_uncertain",
                                     result.provider_response_id(),
                                 )
-                                .await)
+                            })
+                            .await)
                                 .map(SupervisedTurnStep::Finished);
                         }
                     };
                     let Some(persisted) = outcome.persisted() else {
-                        self.invalidate_result_provider_session(
-                            &result,
-                            "provider_session_automatic_mutation_recovery",
-                        )
+                        crate::orm_support::heap_future(|| {
+                            self.invalidate_result_provider_session(
+                                &result,
+                                "provider_session_automatic_mutation_recovery",
+                            )
+                        })
                         .await;
                         return Ok(SupervisedTurnStep::Finished(
                             AiSupervisedAgentRunOutcome::RecoveryRequired {
@@ -2105,67 +2245,75 @@ impl AiSupervisedAgentCoordinator {
                         ));
                     };
                     if guard.observe_tool_result(persisted).is_err() {
-                        self.invalidate_result_provider_session(
-                            &result,
-                            "provider_session_automatic_result_invalid",
-                        )
+                        crate::orm_support::heap_future(|| {
+                            self.invalidate_result_provider_session(
+                                &result,
+                                "provider_session_automatic_result_invalid",
+                            )
+                        })
                         .await;
-                        return (self
-                            .finish_recovery(
+                        return (crate::orm_support::heap_future(|| {
+                            self.finish_recovery(
                                 persisted.lease(),
                                 &guard,
                                 AiAgentRecoveryPhase::ApplicationTool,
                                 "automatic_mutation_result_invalid",
                                 result.provider_response_id(),
                             )
-                            .await)
+                        })
+                        .await)
                             .map(SupervisedTurnStep::Finished);
                     }
-                    if self
-                        .run_control
-                        .cancellation(persisted.lease())
-                        .await?
-                        .is_some()
+                    if crate::orm_support::heap_future(|| {
+                        self.run_control.cancellation(persisted.lease())
+                    })
+                    .await?
+                    .is_some()
                     {
-                        self.invalidate_result_provider_session(
-                            &result,
-                            "provider_session_automatic_cancelled_after_effect",
-                        )
+                        crate::orm_support::heap_future(|| {
+                            self.invalidate_result_provider_session(
+                                &result,
+                                "provider_session_automatic_cancelled_after_effect",
+                            )
+                        })
                         .await;
-                        return (self
-                            .finish_recovery(
+                        return (crate::orm_support::heap_future(|| {
+                            self.finish_recovery(
                                 persisted.lease(),
                                 &guard,
                                 AiAgentRecoveryPhase::ApplicationTool,
                                 "automatic_mutation_cancelled_after_effect",
                                 result.provider_response_id(),
                             )
-                            .await)
+                        })
+                        .await)
                             .map(SupervisedTurnStep::Finished);
                     }
                     let continuation = match guard.continuation() {
                         Ok(continuation) => continuation,
                         Err(_) => {
-                            self.invalidate_result_provider_session(
-                                &result,
-                                "provider_session_automatic_continuation_invalid",
-                            )
+                            crate::orm_support::heap_future(|| {
+                                self.invalidate_result_provider_session(
+                                    &result,
+                                    "provider_session_automatic_continuation_invalid",
+                                )
+                            })
                             .await;
-                            return (self
-                                .finish_recovery(
+                            return (crate::orm_support::heap_future(|| {
+                                self.finish_recovery(
                                     persisted.lease(),
                                     &guard,
                                     AiAgentRecoveryPhase::ApplicationTool,
                                     "automatic_mutation_continuation_invalid",
                                     result.provider_response_id(),
                                 )
-                                .await)
+                            })
+                            .await)
                                 .map(SupervisedTurnStep::Finished);
                         }
                     };
-                    lease = match self
-                        .checkpoint_writer
-                        .persist_automatic_mutation_batch(
+                    lease = match crate::orm_support::heap_future(|| {
+                        self.checkpoint_writer.persist_automatic_mutation_batch(
                             persisted.lease(),
                             &result,
                             persisted,
@@ -2178,48 +2326,62 @@ impl AiSupervisedAgentCoordinator {
                             guard.provider_turns(),
                             guard.total_tool_calls(),
                         )
-                        .await
+                    })
+                    .await
                     {
                         Ok(renewed) => renewed,
                         Err(_) => {
-                            self.invalidate_result_provider_session(
-                                &result,
-                                "provider_session_automatic_checkpoint_uncertain",
-                            )
+                            crate::orm_support::heap_future(|| {
+                                self.invalidate_result_provider_session(
+                                    &result,
+                                    "provider_session_automatic_checkpoint_uncertain",
+                                )
+                            })
                             .await;
-                            return (self
-                                .finish_recovery(
+                            return (crate::orm_support::heap_future(|| {
+                                self.finish_recovery(
                                     persisted.lease(),
                                     &guard,
                                     AiAgentRecoveryPhase::ApplicationTool,
                                     "automatic_mutation_checkpoint_uncertain",
                                     result.provider_response_id(),
                                 )
-                                .await)
+                            })
+                            .await)
                                 .map(SupervisedTurnStep::Finished);
                         }
                     };
-                    let adopted = match self.checkpoint_control.adopt_automatic(&lease).await {
+                    let adopted = match crate::orm_support::heap_future(|| {
+                        self.checkpoint_control.adopt_automatic(&lease)
+                    })
+                    .await
+                    {
                         Ok(Some(adopted)) => adopted,
                         Ok(None) | Err(_) => {
-                            self.invalidate_result_provider_session(
-                                &result,
-                                "provider_session_automatic_adoption_failed",
-                            )
+                            crate::orm_support::heap_future(|| {
+                                self.invalidate_result_provider_session(
+                                    &result,
+                                    "provider_session_automatic_adoption_failed",
+                                )
+                            })
                             .await;
-                            return (self
-                                .finish_recovery(
+                            return (crate::orm_support::heap_future(|| {
+                                self.finish_recovery(
                                     &lease,
                                     &guard,
                                     AiAgentRecoveryPhase::ApplicationTool,
                                     "automatic_mutation_checkpoint_adoption_failed",
                                     result.provider_response_id(),
                                 )
-                                .await)
+                            })
+                            .await)
                                 .map(SupervisedTurnStep::Finished);
                         }
                     };
-                    return (Box::pin(self.continue_from_automatic(lease, adopted)).await)
+                    return (crate::orm_support::heap_future(|| {
+                        self.continue_from_automatic(lease, adopted)
+                    })
+                    .await)
                         .map(SupervisedTurnStep::Finished);
                 }
                 let expires_at = self
@@ -2227,28 +2389,29 @@ impl AiSupervisedAgentCoordinator {
                     .now()
                     .checked_add(self.limits.approval_ttl)
                     .ok_or(AiError::PersistenceFailed)?;
-                let wait = match self
-                    .approval_stager
-                    .stage(
+                let wait = match crate::orm_support::heap_future(|| {
+                    self.approval_stager.stage(
                         &lease,
                         &result,
                         context,
                         expires_at,
                         self.limits.recent_mfa_required,
                     )
-                    .await
+                })
+                .await
                 {
                     Ok(wait) => wait,
                     Err(_) => {
-                        return (self
-                            .finish_recovery(
+                        return (crate::orm_support::heap_future(|| {
+                            self.finish_recovery(
                                 &lease,
                                 &guard,
                                 AiAgentRecoveryPhase::ApplicationTool,
                                 "supervised_approval_staging_uncertain",
                                 result.provider_response_id(),
                             )
-                            .await)
+                        })
+                        .await)
                             .map(SupervisedTurnStep::Finished);
                     }
                 };

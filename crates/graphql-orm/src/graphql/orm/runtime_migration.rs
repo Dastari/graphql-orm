@@ -1121,7 +1121,7 @@ impl OwnedPlannedMigration {
             &self.target.borrowed(),
             self.equivalence,
         );
-        if !remaining.is_empty() {
+        if !remaining.is_ok_and(|steps| steps.is_empty()) {
             return Err(rejection(RuntimeMigrationDiagnosticCode::InvalidPhysicalContract).into());
         }
         Ok(())
@@ -1584,7 +1584,8 @@ impl<'db, B: RuntimeMigrationBackend> SchemaManager<'db, B> {
             &scoped.borrowed(),
             &target.borrowed(),
             DefaultEquivalence::TypedLiteralsV1,
-        );
+        )
+        .map_err(|_| rejection(RuntimeMigrationDiagnosticCode::InvalidPhysicalContract))?;
         let sqlite_text_key_table = if let Some(table) = sqlite_text_key_table {
             if !ownership.contains(table) {
                 return Err(rejection(RuntimeMigrationDiagnosticCode::OwnershipMismatch).into());
@@ -1860,16 +1861,16 @@ impl<'db, B: RuntimeMigrationBackend> SchemaManager<'db, B> {
             None,
         )?;
         let scoped = scoped_current(&current, ownership, PlanOptions::strict(), target);
-        let typed = DefaultEquivalence::TypedLiteralsV1;
-        if !build_migration_plan_views_with(
-            B::DIALECT,
-            &scoped.borrowed(),
-            &target.borrowed(),
-            typed,
-        )
-        .steps
-        .is_empty()
-        {
+        let matches = |current: &OwnedSchemaModel, target: &OwnedSchemaModel| {
+            build_migration_plan_views_with(
+                B::DIALECT,
+                &current.borrowed(),
+                &target.borrowed(),
+                DefaultEquivalence::TypedLiteralsV1,
+            )
+            .is_ok_and(|plan| plan.steps.is_empty())
+        };
+        if !matches(&scoped, target) {
             return Err(rejection(RuntimeMigrationDiagnosticCode::BaselineMismatch).into());
         }
         let runtime = schema.physical_schema::<B>(RuntimeMigrationLimits::default())?;
@@ -1889,22 +1890,8 @@ impl<'db, B: RuntimeMigrationBackend> SchemaManager<'db, B> {
                 .collect(),
         };
         if relevant.tables.len() != runtime.tables.len()
-            || !build_migration_plan_views_with(
-                B::DIALECT,
-                &runtime.borrowed(),
-                &relevant.borrowed(),
-                typed,
-            )
-            .steps
-            .is_empty()
-            || !build_migration_plan_views_with(
-                B::DIALECT,
-                &relevant.borrowed(),
-                &runtime.borrowed(),
-                typed,
-            )
-            .steps
-            .is_empty()
+            || !matches(&runtime, &relevant)
+            || !matches(&relevant, &runtime)
         {
             return Err(rejection(RuntimeMigrationDiagnosticCode::InvalidPhysicalContract).into());
         }

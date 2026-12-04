@@ -31,6 +31,7 @@ use crate::{
 /// [`LocalStorageBackend`] refuses any other name that resolves to it.
 pub(crate) const INTERNAL_STORAGE_DIR: &str = crate::blob::INTERNAL_NAMESPACE;
 const OBJECT_METADATA_DIR: &str = "object-metadata";
+const READ_BUFFER_SIZE: usize = 64 * 1024;
 /// Most directories a backend remembers as durable before it forgets them all.
 const MAX_DURABLE_DIRS: usize = 4_096;
 
@@ -218,7 +219,7 @@ impl LocalStorageBackend {
         .await
     }
 
-    /// The root-relative path of a caller's key.
+    /// The root-relative path of a caller's key. Call on the blocking pool.
     pub(crate) fn rel_for(&self, key: &str) -> Result<String, StorageError> {
         validate_blob_key(key)?;
         self.check_root_name(key)?;
@@ -250,6 +251,7 @@ impl LocalStorageBackend {
     /// filesystem resolves to the internal directory can never claim it first:
     /// it resolves to the existing directory and [`Self::check_root_name`]
     /// refuses it. Best effort; a write that cannot create it fails on its own.
+    /// Call on the blocking pool.
     pub(crate) fn ensure_internal_dir(&self) {
         if let Err(error) = std::fs::create_dir_all(&self.root) {
             tracing::warn!(kind = ?error.kind(), "local storage root setup failed");
@@ -281,7 +283,8 @@ impl LocalStorageBackend {
     /// Local checks for a caller's root-relative key, listing prefix or bucket,
     /// after the shared lexical validation: on Windows no component contains
     /// `:`, which names an alternate data stream there, and the first
-    /// component does not resolve to the internal directory.
+    /// component does not resolve to the internal directory. Call on the
+    /// blocking pool.
     pub(crate) fn check_root_name(&self, name: &str) -> Result<(), StorageError> {
         refuse_colon(name)?;
         let first = name.split('/').next().unwrap_or_default();
@@ -460,30 +463,46 @@ impl LocalStorageBackend {
         Ok(located)
     }
 
-    /// [`Self::prepare_blocking`] on the blocking pool.
-    pub(crate) async fn prepare(&self, rel: String, key: &str) -> Result<Located, StorageError> {
+    /// Sets up the internal namespace, validates the caller's write key,
+    /// and creates its parent on the blocking pool.
+    async fn prepare_blob_write(&self, key: &str) -> Result<Located, StorageError> {
         let key = key.to_string();
-        self.blocking(move |backend| backend.prepare_blocking(&rel, &key))
-            .await
+        self.blocking(move |backend| {
+            backend.ensure_internal_dir();
+            backend.check_write_key(&key)?;
+            let rel = backend.rel_for(&key)?;
+            check_leaf(&rel, &key)?;
+            backend.prepare_blocking(&rel, &key)
+        })
+        .await
     }
 
-    /// Opens a caller's key for reading, or `None` when nothing is stored
-    /// there.
+    /// Opens a caller's key for reading without following a link.
+    fn open_key_blocking(
+        &self,
+        rel: &str,
+        key: &str,
+    ) -> Result<Option<(std::fs::File, std::fs::Metadata, PathBuf)>, StorageError> {
+        let Some(located) = self.locate_blocking(rel, key)? else {
+            return Ok(None);
+        };
+        let path = located.path();
+        Ok(located
+            .open_read(key)?
+            .map(|(file, metadata)| (file, metadata, path)))
+    }
+
+    /// Resolves and opens the caller's key on the blocking pool.
     async fn open_key(
         &self,
-        rel: String,
         key: &str,
+        resolve: impl FnOnce(&Self, &str) -> Result<String, StorageError> + Send + 'static,
     ) -> Result<Option<(tokio::fs::File, std::fs::Metadata, PathBuf)>, StorageError> {
         let key = key.to_string();
         let opened = self
             .blocking(move |backend| {
-                let Some(located) = backend.locate_blocking(&rel, &key)? else {
-                    return Ok(None);
-                };
-                let path = located.path();
-                Ok(located
-                    .open_read(&key)?
-                    .map(|(file, metadata)| (file, metadata, path)))
+                let rel = resolve(&backend, &key)?;
+                backend.open_key_blocking(&rel, &key)
             })
             .await?;
         Ok(opened.map(|(file, metadata, path)| (tokio::fs::File::from_std(file), metadata, path)))
@@ -492,13 +511,10 @@ impl LocalStorageBackend {
     /// What is stored at a caller's key, inspected without following it, or
     /// `None` when nothing is. A link is refused, and so is a file with more
     /// than one hard link.
-    async fn key_info(
-        &self,
-        rel: String,
-        key: &str,
-    ) -> Result<Option<local_fs::Info>, StorageError> {
+    async fn key_info(&self, key: &str) -> Result<Option<local_fs::Info>, StorageError> {
         let key = key.to_string();
         self.blocking(move |backend| {
+            let rel = backend.rel_for(&key)?;
             let Some(located) = backend.locate_blocking(&rel, &key)? else {
                 return Ok(None);
             };
@@ -538,9 +554,9 @@ impl BlobStore for LocalStorageBackend {
         // A refused key changes nothing, so it is not a single-attempt
         // failure. One filesystem removal, with no retry or background path
         // replay.
-        let rel = self.rel_for(key)?;
         let key = key.to_string();
         self.blocking(move |backend| {
+            let rel = backend.rel_for(&key)?;
             backend
                 .delete_blocking(&rel, &key)
                 .map_err(|error| match error {
@@ -565,11 +581,7 @@ impl BlobStore for LocalStorageBackend {
         body: StorageByteStream,
         _options: BlobPutOptions,
     ) -> Result<BlobWriteOutcome, StorageError> {
-        self.ensure_internal_dir();
-        self.check_write_key(key)?;
-        let rel = self.rel_for(key)?;
-        check_leaf(&rel, key)?;
-        let located = self.prepare(rel, key).await?;
+        let located = self.prepare_blob_write(key).await?;
         let temp = TempFile::new(Arc::clone(&located.dir));
         let outcome = write_stream_to_temp(&temp, body).await?;
         let key = key.to_string();
@@ -605,11 +617,7 @@ impl BlobStore for LocalStorageBackend {
         body: StorageByteStream,
         _options: BlobPutOptions,
     ) -> Result<Option<BlobWriteOutcome>, StorageError> {
-        self.ensure_internal_dir();
-        self.check_write_key(key)?;
-        let rel = self.rel_for(key)?;
-        check_leaf(&rel, key)?;
-        let located = self.prepare(rel, key).await?;
+        let located = self.prepare_blob_write(key).await?;
         let temp = TempFile::new(Arc::clone(&located.dir));
         let outcome = write_stream_to_temp(&temp, body).await?;
         let key = key.to_string();
@@ -655,20 +663,20 @@ impl BlobStore for LocalStorageBackend {
     }
 
     async fn get_blob(&self, key: &str) -> Result<BlobBody, StorageError> {
-        let rel = self.rel_for(key)?;
-        let Some((file, metadata, path)) = self.open_key(rel, key).await? else {
+        let Some((file, metadata, path)) = self.open_key(key, Self::rel_for).await? else {
             return Err(StorageError::MissingBlob {
                 key: key.to_string(),
             });
         };
+        let length = metadata.len();
         let metadata = Some(blob_metadata(key, &metadata));
-        let stream = ReaderStream::new(file)
+        let stream = ReaderStream::with_capacity(file, READ_BUFFER_SIZE)
             .map(move |chunk| chunk.map_err(|source| StorageError::io(&path, source)));
 
         Ok(BlobBody {
             key: key.to_string(),
             metadata,
-            body: StorageByteStream::new(Box::pin(stream)),
+            body: StorageByteStream::with_size_hint(Box::pin(stream), length),
         })
     }
 
@@ -684,8 +692,7 @@ impl BlobStore for LocalStorageBackend {
             });
         }
 
-        let rel = self.rel_for(key)?;
-        let Some((mut file, metadata, path)) = self.open_key(rel, key).await? else {
+        let Some((mut file, metadata, path)) = self.open_key(key, Self::rel_for).await? else {
             return Err(StorageError::MissingBlob {
                 key: key.to_string(),
             });
@@ -693,9 +700,10 @@ impl BlobStore for LocalStorageBackend {
         file.seek(SeekFrom::Start(range.start))
             .await
             .map_err(|source| StorageError::io(&path, source))?;
-        let length = range.end - range.start;
-        let stream = ReaderStream::new(file.take(length))
-            .map(move |chunk| chunk.map_err(|source| StorageError::io(&path, source)));
+        let length = range.end.min(metadata.len()).saturating_sub(range.start);
+        let stream =
+            ReaderStream::with_capacity(file.take(range.end - range.start), READ_BUFFER_SIZE)
+                .map(move |chunk| chunk.map_err(|source| StorageError::io(&path, source)));
 
         Ok(BlobBody {
             key: key.to_string(),
@@ -705,16 +713,14 @@ impl BlobStore for LocalStorageBackend {
     }
 
     async fn blob_exists(&self, key: &str) -> Result<bool, StorageError> {
-        let rel = self.rel_for(key)?;
         Ok(self
-            .key_info(rel, key)
+            .key_info(key)
             .await?
             .is_some_and(|info| info.kind == Kind::File))
     }
 
     async fn head_blob(&self, key: &str) -> Result<Option<BlobMetadata>, StorageError> {
-        let rel = self.rel_for(key)?;
-        Ok(self.key_info(rel, key).await?.map(|info| BlobMetadata {
+        Ok(self.key_info(key).await?.map(|info| BlobMetadata {
             key: key.to_string(),
             size_bytes: Some(info.len),
             sha256_hex: None,
@@ -740,20 +746,23 @@ impl BlobStore for LocalStorageBackend {
     }
 
     async fn copy_blob(&self, from: &str, to: &str) -> Result<(), StorageError> {
-        self.ensure_internal_dir();
-        self.check_write_key(to)?;
-        let from_rel = self.rel_for(from)?;
-        let to_rel = self.rel_for(to)?;
-        check_leaf(&to_rel, to)?;
-        // The source is opened without following a link before anything is
-        // created, so a refused or missing source leaves nothing behind.
-        let Some((source, _, source_path)) = self.open_key(from_rel, from).await? else {
-            return Err(StorageError::MissingBlob {
-                key: from.to_string(),
-            });
-        };
-        let mut source = source.into_std().await;
-        let located = self.prepare(to_rel, to).await?;
+        let from = from.to_string();
+        let to_key = to.to_string();
+        let (mut source, source_path, located) = self
+            .blocking(move |backend| {
+                backend.ensure_internal_dir();
+                backend.check_write_key(&to_key)?;
+                let from_rel = backend.rel_for(&from)?;
+                let to_rel = backend.rel_for(&to_key)?;
+                check_leaf(&to_rel, &to_key)?;
+                // Refuse a bad source before preparing the destination.
+                let (source, _, path) = backend
+                    .open_key_blocking(&from_rel, &from)?
+                    .ok_or(StorageError::MissingBlob { key: from })?;
+                let located = backend.prepare_blocking(&to_rel, &to_key)?;
+                Ok((source, path, located))
+            })
+            .await?;
         let temp = TempFile::new(Arc::clone(&located.dir));
         temp.run_blocking(move |dir, name| {
             let mut output = dir.create_new(name)?;
@@ -784,10 +793,12 @@ impl BlobStore for LocalStorageBackend {
     }
 
     async fn delete_blob(&self, key: &str) -> Result<(), StorageError> {
-        let rel = self.rel_for(key)?;
         let key = key.to_string();
-        self.blocking(move |backend| backend.delete_blocking(&rel, &key))
-            .await
+        self.blocking(move |backend| {
+            let rel = backend.rel_for(&key)?;
+            backend.delete_blocking(&rel, &key)
+        })
+        .await
     }
 }
 
@@ -875,13 +886,21 @@ impl StreamingObjectStore for LocalStorageBackend {
         content_type: Option<String>,
         metadata: ObjectMetadata,
     ) -> Result<BoxedMultipartWriter, StorageError> {
-        self.ensure_internal_dir();
-        let object_rel = self.object_rel_for(bucket, key)?;
-        let metadata_rel = self.object_metadata_rel_for(bucket, key)?;
-        self.check_write_key(&object_rel)?;
-        check_leaf(&object_rel, key)?;
-        let object = self.prepare(object_rel, key).await?;
-        let metadata_location = self.prepare(metadata_rel, key).await?;
+        let bucket_name = bucket.to_string();
+        let object_key = key.to_string();
+        let (object, metadata_location) = self
+            .blocking(move |backend| {
+                backend.ensure_internal_dir();
+                let object_rel = backend.object_rel_for(&bucket_name, &object_key)?;
+                let metadata_rel = backend.object_metadata_rel_for(&bucket_name, &object_key)?;
+                backend.check_write_key(&object_rel)?;
+                check_leaf(&object_rel, &object_key)?;
+                Ok((
+                    backend.prepare_blocking(&object_rel, &object_key)?,
+                    backend.prepare_blocking(&metadata_rel, &object_key)?,
+                ))
+            })
+            .await?;
         let temp = TempFile::new(Arc::clone(&object.dir));
         let metadata_temp = TempFile::new(Arc::clone(&metadata_location.dir));
         let file = temp.create().await?;
@@ -917,8 +936,13 @@ impl StreamingObjectStore for LocalStorageBackend {
 
         // The object file is opened, without following links, before its
         // metadata is read, so a key through a link is refused either way.
-        let object_rel = self.object_rel_for(bucket, key)?;
-        let Some((mut file, _, object_path)) = self.open_key(object_rel, key).await? else {
+        let bucket_name = bucket.to_string();
+        let Some((mut file, _, object_path)) = self
+            .open_key(key, move |backend, key| {
+                backend.object_rel_for(&bucket_name, key)
+            })
+            .await?
+        else {
             return Err(StorageError::MissingBlob {
                 key: format!("{bucket}/{key}"),
             });
@@ -935,7 +959,7 @@ impl StreamingObjectStore for LocalStorageBackend {
         file.seek(SeekFrom::Start(range.start))
             .await
             .map_err(|source| StorageError::io(&object_path, source))?;
-        let stream = ReaderStream::new(file.take(length))
+        let stream = ReaderStream::with_capacity(file.take(length), READ_BUFFER_SIZE)
             .map(move |chunk| chunk.map_err(|source| StorageError::io(&object_path, source)));
 
         let total_size = object.size_bytes;
@@ -956,8 +980,13 @@ impl StreamingObjectStore for LocalStorageBackend {
         bucket: &str,
         key: &str,
     ) -> Result<ObjectInfo, StorageError> {
-        let metadata_rel = self.object_metadata_rel_for(bucket, key)?;
-        let Some((mut file, _, metadata_path)) = self.open_key(metadata_rel, key).await? else {
+        let bucket_name = bucket.to_string();
+        let Some((mut file, _, metadata_path)) = self
+            .open_key(key, move |backend, key| {
+                backend.object_metadata_rel_for(&bucket_name, key)
+            })
+            .await?
+        else {
             return Err(StorageError::MissingBlob {
                 key: format!("{bucket}/{key}"),
             });
@@ -980,8 +1009,6 @@ impl StreamingObjectStore for LocalStorageBackend {
     ) -> Result<Vec<ObjectInfo>, StorageError> {
         validate_object_bucket(bucket)?;
         crate::blob::validate_blob_prefix(prefix)?;
-        self.check_root_name(bucket)?;
-        refuse_colon(prefix)?;
         let start_key = listing_start_key(prefix).to_string();
         let mut start: Vec<String> = vec![bucket.to_string()];
         start.extend(
@@ -993,6 +1020,8 @@ impl StreamingObjectStore for LocalStorageBackend {
         let prefix_owned = prefix.to_string();
         let keys = self
             .blocking(move |backend| {
+                backend.check_root_name(&start[0])?;
+                refuse_colon(&prefix_owned)?;
                 let components: Vec<&str> = start.iter().map(String::as_str).collect();
                 let Some(start_dir) = backend.open_dir_blocking(&components, &prefix_owned)? else {
                     return Ok(Vec::new());
@@ -1009,7 +1038,7 @@ impl StreamingObjectStore for LocalStorageBackend {
                         let Some(name) = entry.name.to_str() else {
                             continue;
                         };
-                        if cfg!(windows) && name.contains(':') {
+                        if cfg!(windows) && !crate::blob::is_portable_component(name) {
                             continue;
                         }
                         let key = if dir_key.is_empty() {
@@ -1056,10 +1085,11 @@ impl StreamingObjectStore for LocalStorageBackend {
     }
 
     async fn delete_object(&self, bucket: &str, key: &str) -> Result<(), StorageError> {
-        let object_rel = self.object_rel_for(bucket, key)?;
-        let metadata_rel = self.object_metadata_rel_for(bucket, key)?;
+        let bucket = bucket.to_string();
         let key = key.to_string();
         self.blocking(move |backend| {
+            let object_rel = backend.object_rel_for(&bucket, &key)?;
+            let metadata_rel = backend.object_metadata_rel_for(&bucket, &key)?;
             // Both are checked before either is removed.
             if let Some(located) = backend.locate_blocking(&object_rel, &key)? {
                 located.refuse_link_leaf(&key)?;
@@ -1210,421 +1240,6 @@ fn publish_renamed(
         .map_err(|source| StorageError::io(&target, source))?;
     trace_published(Some(from_path), &target);
     Ok(())
-}
-
-impl LocalStorageBackend {
-    /// One listing page; see [`ListingWalk`].
-    async fn collect_blob_page(
-        &self,
-        prefix: &str,
-        continuation: Option<String>,
-        limit: usize,
-    ) -> Result<BlobListPage, StorageError> {
-        crate::blob::validate_blob_prefix(prefix)?;
-        self.check_root_name(prefix)?;
-        let prefix = prefix.to_string();
-        let (page, work) = self
-            .blocking(move |backend| {
-                let start_key = listing_start_key(&prefix).to_string();
-                let components: Vec<&str> = start_key
-                    .split('/')
-                    .filter(|name| !name.is_empty())
-                    .collect();
-                let Some(start) = backend.open_dir_blocking(&components, &prefix)? else {
-                    return Ok((BlobListPage::default(), ListingWork::default()));
-                };
-                let internal = match backend.open_root()? {
-                    Some(root) => match root
-                        .info(INTERNAL_STORAGE_DIR)
-                        .map_err(|source| StorageError::io(root.path(), source))?
-                    {
-                        Some(info) if info.kind == Kind::Dir => Some(info.identity),
-                        _ => None,
-                    },
-                    None => None,
-                };
-                ListingWalk {
-                    internal,
-                    prefix: &prefix,
-                    resume: Resume::parse(continuation.as_deref()),
-                    limit,
-                    work: ListingWork::default(),
-                }
-                .run(start, start_key.clone())
-            })
-            .await?;
-        #[cfg(test)]
-        listing_log::record(&self.root, work);
-        #[cfg(not(test))]
-        let _ = work;
-        Ok(page)
-    }
-}
-
-/// Directories a listing page may read beyond twice its page size before it
-/// returns the keys it has, with a continuation.
-const LISTING_SPARE_DIRECTORY_READS: usize = 64;
-/// Fewest entries a listing keeps from one directory read.
-const LISTING_MIN_BATCH: usize = 32;
-
-/// The work one listing page did.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) struct ListingWork {
-    /// Directories read, counting each read of the same directory.
-    pub(crate) directory_reads: usize,
-    /// Directory entries read across those reads.
-    pub(crate) entries_read: usize,
-    /// Most entries the walk held at once.
-    pub(crate) peak_retained: usize,
-}
-
-/// Where a listing continues: after the continuation token of the previous
-/// page.
-///
-/// A token is either the last key a page returned, or, when a page stopped
-/// at its work bound after finishing a directory, that directory's key
-/// followed by `/`. No key ends in `/`, so the two never collide.
-#[derive(Clone, Copy, Debug)]
-enum Resume<'a> {
-    Start,
-    /// Every key up to and including this one was listed.
-    AfterKey(&'a str),
-    /// Every key before this directory, `name/`, and every key below it was
-    /// listed.
-    AfterDirectory(&'a str),
-}
-
-impl<'a> Resume<'a> {
-    fn parse(token: Option<&'a str>) -> Self {
-        match token {
-            None => Self::Start,
-            Some(token) if token.ends_with('/') => Self::AfterDirectory(token),
-            Some(token) => Self::AfterKey(token),
-        }
-    }
-
-    /// Whether an earlier page covered `key`.
-    fn passed_key(self, key: &str) -> bool {
-        match self {
-            Self::Start => false,
-            Self::AfterKey(token) => key <= token,
-            Self::AfterDirectory(token) => key < token || key.starts_with(token),
-        }
-    }
-
-    /// Whether an earlier page covered every key below `directory`, a
-    /// directory key followed by `/`. Every such key starts with it, so the
-    /// subtree was covered when it sorts before the position and does not
-    /// contain it, or is the finished directory or below it.
-    fn passed_directory(self, directory: &str) -> bool {
-        let before = |token: &str| directory < token && !token.starts_with(directory);
-        match self {
-            Self::Start => false,
-            Self::AfterKey(token) => before(token),
-            Self::AfterDirectory(token) => before(token) || directory.starts_with(token),
-        }
-    }
-}
-
-/// A directory entry a listing may still visit.
-struct ListedChild {
-    /// The entry's name, followed by `/` for a directory: the order in which
-    /// a walk visits siblings so that keys come out in byte order. Every key
-    /// below a directory `name` starts with `name/`, so `a-b` (whose bytes
-    /// sort below `/`) comes before the keys below `a`.
-    order: Vec<u8>,
-    name: String,
-    key: String,
-    is_dir: bool,
-}
-
-impl PartialEq for ListedChild {
-    fn eq(&self, other: &Self) -> bool {
-        self.order == other.order
-    }
-}
-
-impl Eq for ListedChild {}
-
-impl PartialOrd for ListedChild {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for ListedChild {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        self.order.cmp(&other.order)
-    }
-}
-
-/// A directory on the listing's current path.
-struct ListingFrame {
-    dir: Dir,
-    /// The directory's key; empty for the root.
-    key: String,
-    /// The smallest children not yet visited, largest first.
-    batch: Vec<ListedChild>,
-    /// Whether the directory was read at least once.
-    scanned: bool,
-    /// Whether `batch` holds every child left to visit.
-    complete: bool,
-    /// The order of the last child visited; a re-read keeps only later ones.
-    floor: Option<Vec<u8>>,
-}
-
-impl ListingFrame {
-    fn new(dir: Dir, key: String) -> Self {
-        Self {
-            dir,
-            key,
-            batch: Vec::new(),
-            scanned: false,
-            complete: false,
-            floor: None,
-        }
-    }
-}
-
-/// One page of a local listing.
-///
-/// A depth-first walk from the prefix's directory that visits each
-/// directory's children in key order, so keys come out in byte order. Every
-/// directory is opened relative to its parent's held handle without
-/// following links, and links are neither listed nor entered. It resumes at
-/// the continuation without revisiting what earlier pages covered: a
-/// subtree that sorts entirely before the position is skipped from its
-/// parent's entry, without being read, and only the directories on the path
-/// to the position are read again.
-///
-/// Memory is bounded by the page; work is bounded by the page and by the
-/// size of the directories it reads:
-///
-/// - A directory read keeps only the smallest children still to visit, at
-///   least the rest of the page plus one and at least [`LISTING_MIN_BATCH`],
-///   and reads the directory again for later ones if the page needs them.
-///   The walk holds at most that many entries per directory on its path,
-///   however large a directory is.
-/// - Each read still reads every entry of the directory, since the file
-///   system returns entries in no particular order. A page's work therefore
-///   grows with the size of the largest directory it reads: a directory with
-///   `n` entries costs `n` entries per page that passes through it.
-/// - Entry types come from the directory read; no entry is inspected
-///   separately except on a file system that does not report types.
-/// - After `2 * limit +` [`LISTING_SPARE_DIRECTORY_READS`] directory reads,
-///   as when many directories hold no keys, the page ends with the keys it
-///   found, possibly none, and a continuation. Every page makes progress.
-struct ListingWalk<'a> {
-    /// The identity of the internal directory, which is never entered under
-    /// any name.
-    internal: Option<(u64, u64)>,
-    prefix: &'a str,
-    resume: Resume<'a>,
-    limit: usize,
-    work: ListingWork,
-}
-
-impl ListingWalk<'_> {
-    fn run(
-        mut self,
-        start: Dir,
-        start_key: String,
-    ) -> Result<(BlobListPage, ListingWork), StorageError> {
-        let budget = self
-            .limit
-            .saturating_mul(2)
-            .saturating_add(LISTING_SPARE_DIRECTORY_READS);
-        let mut keys: Vec<String> = Vec::new();
-        // How far this page got: the last key it listed, or a directory it
-        // finished, followed by `/`.
-        let mut reached: Option<String> = None;
-        let mut next_continuation = None;
-        let mut stack = vec![ListingFrame::new(start, start_key)];
-
-        while let Some(frame) = stack.last_mut() {
-            if let Some(child) = frame.batch.pop() {
-                frame.floor = Some(child.order);
-                if child.is_dir {
-                    match frame.dir.child_dir(&child.name) {
-                        Ok(Some(dir)) => stack.push(ListingFrame::new(dir, child.key)),
-                        // Removed, or replaced by a link, since it was read.
-                        Ok(None) => {}
-                        Err(err) if local_fs::is_refusal(&err) => {}
-                        Err(source) => {
-                            return Err(StorageError::io(
-                                frame.dir.child_path(&child.name),
-                                source,
-                            ));
-                        }
-                    }
-                } else if keys.len() == self.limit {
-                    // Another key exists after a full page.
-                    next_continuation = keys.last().cloned();
-                    break;
-                } else {
-                    reached = Some(child.key.clone());
-                    keys.push(child.key);
-                }
-                continue;
-            }
-            if frame.scanned && frame.complete {
-                let finished = stack.pop().expect("a frame");
-                reached = Some(format!("{}/", finished.key));
-                continue;
-            }
-            if self.work.directory_reads >= budget && reached.is_some() {
-                next_continuation = reached;
-                break;
-            }
-            let keep = (self.limit + 1)
-                .saturating_sub(keys.len())
-                .max(LISTING_MIN_BATCH);
-            self.scan(frame, keep)?;
-            let retained = stack.iter().map(|frame| frame.batch.len()).sum();
-            self.work.peak_retained = self.work.peak_retained.max(retained);
-        }
-
-        Ok((
-            BlobListPage {
-                keys,
-                next_continuation,
-            },
-            self.work,
-        ))
-    }
-
-    /// Reads `frame`'s directory, keeping its `keep` smallest children still
-    /// to visit.
-    fn scan(&mut self, frame: &mut ListingFrame, keep: usize) -> Result<(), StorageError> {
-        frame.scanned = true;
-        frame.complete = true;
-        self.work.directory_reads += 1;
-        let mut smallest = std::collections::BinaryHeap::with_capacity(keep.saturating_add(1));
-        let mut overflowed = false;
-        let mut failure = None;
-        let walk = &mut *self;
-        let result = frame.dir.for_each_entry(|entry| {
-            walk.work.entries_read += 1;
-            match walk.child(frame, &entry) {
-                Ok(Some(child)) => {
-                    smallest.push(child);
-                    if smallest.len() > keep {
-                        smallest.pop();
-                        overflowed = true;
-                    }
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    failure = Some(error);
-                    return Err(std::io::Error::other("listing stopped"));
-                }
-            }
-            Ok(())
-        });
-        if let Some(error) = failure {
-            return Err(error);
-        }
-        match result {
-            Ok(()) => {}
-            // Removed since its parent was read: nothing below it is listed.
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(source) => return Err(StorageError::io(frame.dir.path(), source)),
-        }
-        frame.complete = !overflowed;
-        let mut batch = smallest.into_sorted_vec();
-        batch.reverse();
-        frame.batch = batch;
-        Ok(())
-    }
-
-    /// The child `entry` of `frame` when the listing may still visit it.
-    ///
-    /// Skips links, entries that are neither files nor directories, names
-    /// that are not valid keys (with everything below them, since every key
-    /// there would contain the same component), temporary upload files, the
-    /// internal directory under any name, entries outside the prefix, and
-    /// entries an earlier page or read covered.
-    fn child(
-        &self,
-        frame: &ListingFrame,
-        entry: &local_fs::Entry,
-    ) -> Result<Option<ListedChild>, StorageError> {
-        let Some(name) = entry.name.to_str() else {
-            return Ok(None);
-        };
-        if cfg!(windows) && name.contains(':') {
-            return Ok(None);
-        }
-        let is_dir = match entry.kind {
-            Kind::Dir => true,
-            Kind::File => false,
-            Kind::Link | Kind::Other => return Ok(None),
-        };
-        let mut order = name.as_bytes().to_vec();
-        if is_dir {
-            order.push(b'/');
-        }
-        if frame.floor.as_ref().is_some_and(|floor| order <= *floor) {
-            return Ok(None);
-        }
-        let key = if frame.key.is_empty() {
-            name.to_string()
-        } else {
-            format!("{}/{name}", frame.key)
-        };
-        if validate_blob_key(&key).is_err() {
-            return Ok(None);
-        }
-        if is_dir {
-            if !directory_may_match(&key, self.prefix)
-                || self.resume.passed_directory(&format!("{key}/"))
-            {
-                return Ok(None);
-            }
-            // A root entry that resolves to the internal directory under
-            // another name is never entered.
-            if frame.key.is_empty()
-                && let Some(internal) = self.internal
-                && frame
-                    .dir
-                    .info(name)
-                    .map_err(|source| StorageError::io(frame.dir.path(), source))?
-                    .is_some_and(|info| info.identity == internal)
-            {
-                return Ok(None);
-            }
-        } else if is_temp_file_name(name)
-            || !key.starts_with(self.prefix)
-            || self.resume.passed_key(&key)
-        {
-            return Ok(None);
-        }
-        Ok(Some(ListedChild {
-            order,
-            name: name.to_string(),
-            key,
-            is_dir,
-        }))
-    }
-}
-
-/// The key of the directory a listing for `prefix` starts from: the prefix
-/// up to its last `/`. Every key the prefix matches lies below it.
-fn listing_start_key(prefix: &str) -> &str {
-    match prefix.rfind('/') {
-        Some(index) => &prefix[..index],
-        None => "",
-    }
-}
-
-/// Whether keys below the directory `key` may start with `prefix`.
-fn directory_may_match(key: &str, prefix: &str) -> bool {
-    if key.is_empty() {
-        return true;
-    }
-    let directory = format!("{key}/");
-    directory.starts_with(prefix) || prefix.starts_with(&directory)
 }
 
 impl LocalStorageBackend {
@@ -2095,500 +1710,7 @@ mod durability_log {
 }
 
 #[cfg(all(test, unix))]
-mod durability_tests {
-    use std::path::{Path, PathBuf};
-
-    use bytes::Bytes;
-    use tempfile::TempDir;
-
-    use super::{
-        DurabilityStep, KNOWN_DIRECTORY_SYNC_ERRNOS, LocalStorageBackend,
-        directory_sync_unsupported, durability_log, is_uploading_temp_file,
-    };
-    use crate::{
-        BlobPutOptions, BlobStore, MultipartBlobStore, MultipartStartOptions, ObjectMetadata,
-        StorageByteStream, StorageError, StreamingObjectStore,
-    };
-
-    type Steps = Vec<(DurabilityStep, PathBuf)>;
-
-    fn body() -> StorageByteStream {
-        StorageByteStream::from_bytes(Bytes::from_static(b"payload"))
-    }
-
-    fn position(
-        steps: &[(DurabilityStep, PathBuf)],
-        step: DurabilityStep,
-        path: &Path,
-    ) -> Option<usize> {
-        steps
-            .iter()
-            .position(|(recorded, recorded_path)| *recorded == step && recorded_path == path)
-    }
-
-    /// `target` was published from a temporary file beside it, that same
-    /// file was synced first, and the directory entry was synced afterwards.
-    fn assert_durably_published(steps: &Steps, target: &Path) {
-        let published = position(steps, DurabilityStep::Published, target)
-            .unwrap_or_else(|| panic!("{target:?} was never published: {steps:?}"));
-        let parent = target.parent().expect("parent");
-        let source = match published.checked_sub(1).map(|index| &steps[index]) {
-            Some((DurabilityStep::PublishedFrom, source)) => source,
-            _ => panic!("{target:?} was not published from a file: {steps:?}"),
-        };
-        assert!(
-            source.parent() == Some(parent) && is_uploading_temp_file(source),
-            "{target:?} was published from {source:?}, not a temporary file beside it"
-        );
-        assert!(
-            position(&steps[..published - 1], DurabilityStep::FileSynced, source).is_some(),
-            "{target:?} was published before {source:?} was synced: {steps:?}"
-        );
-        assert!(
-            steps[published + 1..]
-                .iter()
-                .any(|(step, path)| *step == DurabilityStep::DirSynced && path == parent),
-            "{target:?}'s directory was not synced after publication: {steps:?}"
-        );
-    }
-
-    /// Every directory created for `target` below `root` has a durable entry
-    /// before `target` is published.
-    fn assert_new_directories_durable(steps: &Steps, root: &Path, target: &Path) {
-        let published = position(steps, DurabilityStep::Published, target).expect("published");
-        let mut directory = target.parent().expect("parent");
-        while directory != root {
-            let parent = directory.parent().expect("parent");
-            assert!(
-                position(&steps[..published], DurabilityStep::DirSynced, parent).is_some(),
-                "entry for new directory {directory:?} was not synced: {steps:?}"
-            );
-            directory = parent;
-        }
-    }
-
-    #[tokio::test]
-    async fn put_blob_syncs_data_before_rename_and_directories_after() {
-        let temp = TempDir::new().expect("temp dir");
-        let backend = LocalStorageBackend::new(temp.path());
-        let target = temp.path().join("snapshots/a/manifest.json");
-
-        backend
-            .put_blob(
-                "snapshots/a/manifest.json",
-                body(),
-                BlobPutOptions::default(),
-            )
-            .await
-            .expect("put blob");
-
-        let steps = durability_log::take_under(temp.path());
-        assert_durably_published(&steps, &target);
-        assert_new_directories_durable(&steps, temp.path(), &target);
-    }
-
-    #[tokio::test]
-    async fn put_blob_if_not_exists_syncs_data_before_link_and_directory_after() {
-        let temp = TempDir::new().expect("temp dir");
-        let backend = LocalStorageBackend::new(temp.path());
-        let target = temp.path().join("locks/repository");
-
-        let created = backend
-            .put_blob_if_not_exists("locks/repository", body(), BlobPutOptions::default())
-            .await
-            .expect("conditional put");
-        assert!(created.is_some());
-
-        let steps = durability_log::take_under(temp.path());
-        assert_durably_published(&steps, &target);
-        assert_new_directories_durable(&steps, temp.path(), &target);
-    }
-
-    #[tokio::test]
-    async fn copy_blob_syncs_the_copy_before_rename_and_directory_after() {
-        let temp = TempDir::new().expect("temp dir");
-        let backend = LocalStorageBackend::new(temp.path());
-        backend
-            .put_blob("staging/object", body(), BlobPutOptions::default())
-            .await
-            .expect("put blob");
-        let _ = durability_log::take_under(temp.path());
-        let target = temp.path().join("objects/object");
-
-        backend
-            .copy_blob("staging/object", "objects/object")
-            .await
-            .expect("copy blob");
-
-        let steps = durability_log::take_under(temp.path());
-        assert_durably_published(&steps, &target);
-        assert_new_directories_durable(&steps, temp.path(), &target);
-    }
-
-    #[tokio::test]
-    async fn delete_blob_syncs_the_directory_after_removal() {
-        let temp = TempDir::new().expect("temp dir");
-        let backend = LocalStorageBackend::new(temp.path());
-        backend
-            .put_blob("objects/object", body(), BlobPutOptions::default())
-            .await
-            .expect("put blob");
-        let _ = durability_log::take_under(temp.path());
-        let target = temp.path().join("objects/object");
-
-        backend.delete_blob("objects/object").await.expect("delete");
-        let steps = durability_log::take_under(temp.path());
-        let removed = position(&steps, DurabilityStep::Published, &target).expect("removed");
-        assert!(
-            position(
-                &steps[removed + 1..],
-                DurabilityStep::DirSynced,
-                target.parent().expect("parent")
-            )
-            .is_some(),
-            "directory not synced after removal: {steps:?}"
-        );
-
-        // Deleting the now-missing key, or one in a missing directory, succeeds.
-        backend
-            .delete_blob("objects/object")
-            .await
-            .expect("delete missing");
-        backend
-            .delete_blob_once("missing/object")
-            .await
-            .expect("delete in missing directory");
-    }
-
-    #[tokio::test]
-    async fn streamed_objects_and_their_metadata_are_durable() {
-        let temp = TempDir::new().expect("temp dir");
-        let backend = LocalStorageBackend::new(temp.path());
-        let object = backend
-            .put_object_stream(
-                "bucket",
-                "recordings/one",
-                None,
-                ObjectMetadata::default(),
-                body(),
-            )
-            .await
-            .expect("put object stream");
-        let object_path = temp.path().join(
-            backend
-                .object_rel_for(&object.bucket, &object.key)
-                .expect("object path"),
-        );
-        let metadata_path = temp.path().join(
-            backend
-                .object_metadata_rel_for(&object.bucket, &object.key)
-                .expect("metadata path"),
-        );
-
-        let steps = durability_log::take_under(temp.path());
-        assert_durably_published(&steps, &object_path);
-        assert_durably_published(&steps, &metadata_path);
-        assert_new_directories_durable(&steps, temp.path(), &object_path);
-        assert_new_directories_durable(&steps, temp.path(), &metadata_path);
-
-        backend
-            .delete_object("bucket", "recordings/one")
-            .await
-            .expect("delete object");
-        let steps = durability_log::take_under(temp.path());
-        for path in [&object_path, &metadata_path] {
-            let removed = position(&steps, DurabilityStep::Published, path).expect("removed");
-            assert!(
-                steps[removed + 1..].iter().any(|(step, synced)| {
-                    *step == DurabilityStep::DirSynced && Some(synced.as_path()) == path.parent()
-                }),
-                "directory of {path:?} not synced after removal: {steps:?}"
-            );
-        }
-    }
-
-    /// Whether `target` is certainly present after a crash at the end of
-    /// `done`: it was published from a file synced beforehand, and its
-    /// directory was synced afterwards.
-    fn durably_present(done: &[(DurabilityStep, PathBuf)], target: &Path) -> bool {
-        let Some(published) = position(done, DurabilityStep::Published, target) else {
-            return false;
-        };
-        let parent = target.parent().expect("parent");
-        let source_synced = match published.checked_sub(1).map(|index| &done[index]) {
-            Some((DurabilityStep::PublishedFrom, source)) => {
-                position(&done[..published], DurabilityStep::FileSynced, source).is_some()
-            }
-            _ => false,
-        };
-        source_synced
-            && done[published + 1..]
-                .iter()
-                .any(|(step, path)| *step == DurabilityStep::DirSynced && path == parent)
-    }
-
-    /// A crash or power loss at any step of a streamed object's completion
-    /// never leaves the object present without its metadata, which listings
-    /// would silently omit (#540). A rename may or may not survive a crash
-    /// until its directory is synced, so the object may be present as soon
-    /// as it is renamed, and its metadata counts only once durable.
-    #[tokio::test]
-    async fn object_completion_never_exposes_an_object_without_durable_metadata() {
-        let temp = TempDir::new().expect("temp dir");
-        let backend = LocalStorageBackend::new(temp.path());
-        let mut writer = backend
-            .create_multipart_object(
-                "recordings",
-                "sessions/alpha/video.webm",
-                None,
-                ObjectMetadata::new(),
-            )
-            .await
-            .expect("create writer");
-        writer
-            .write_chunk(Bytes::from_static(b"payload"))
-            .await
-            .expect("write");
-        let _ = durability_log::take_under(temp.path());
-        writer.complete().await.expect("complete");
-
-        let steps = durability_log::take_under(temp.path());
-        let object = temp.path().join("recordings/sessions/alpha/video.webm");
-        let metadata = temp.path().join(
-            ".graphql-orm-storage/object-metadata/recordings/sessions/alpha/video.webm.metadata.json",
-        );
-        for crash in 0..=steps.len() {
-            let done = &steps[..crash];
-            let object_may_be_present =
-                position(done, DurabilityStep::Published, &object).is_some();
-            assert!(
-                !object_may_be_present || durably_present(done, &metadata),
-                "a crash after step {crash} can keep the object without its metadata: {done:?}"
-            );
-        }
-        assert!(durably_present(&steps, &object), "{steps:?}");
-        assert!(durably_present(&steps, &metadata), "{steps:?}");
-    }
-
-    #[tokio::test]
-    async fn multipart_completion_makes_new_directories_durable() {
-        let temp = TempDir::new().expect("temp dir");
-        let backend = LocalStorageBackend::new(temp.path());
-        let handle = backend
-            .start_multipart("archives/2026/object.bin", MultipartStartOptions::default())
-            .await
-            .expect("start");
-        let steps = durability_log::take_under(temp.path());
-        // Staging creates `.graphql-orm-storage/multipart`: both entries are synced.
-        let internal = temp.path().join(super::INTERNAL_STORAGE_DIR);
-        for directory in [temp.path(), internal.as_path()] {
-            assert!(
-                position(&steps, DurabilityStep::DirSynced, directory).is_some(),
-                "staging directory entry in {directory:?} not synced: {steps:?}"
-            );
-        }
-
-        let receipt = backend
-            .upload_part(&handle, 1, body())
-            .await
-            .expect("upload part");
-        let _ = durability_log::take_under(temp.path());
-        backend
-            .complete_multipart(&handle, &[receipt])
-            .await
-            .expect("complete");
-
-        let target = temp.path().join("archives/2026/object.bin");
-        let steps = durability_log::take_under(temp.path());
-        assert_durably_published(&steps, &target);
-        assert_new_directories_durable(&steps, temp.path(), &target);
-    }
-
-    #[tokio::test]
-    async fn a_directory_created_by_another_writer_is_made_durable() {
-        let temp = TempDir::new().expect("temp dir");
-        // Another writer created `shared` and has not synced the root yet.
-        std::fs::create_dir(temp.path().join("shared")).expect("create directory");
-        let backend = LocalStorageBackend::new(temp.path());
-
-        backend
-            .put_blob("shared/one", body(), BlobPutOptions::default())
-            .await
-            .expect("put blob");
-        let steps = durability_log::take_under(temp.path());
-        let target = temp.path().join("shared/one");
-        let published = position(&steps, DurabilityStep::Published, &target).expect("published");
-        assert!(
-            position(&steps[..published], DurabilityStep::DirSynced, temp.path()).is_some(),
-            "entry for the existing directory was not synced: {steps:?}"
-        );
-
-        // A known-durable directory is not synced again, by this backend or a
-        // clone of it.
-        backend
-            .clone()
-            .put_blob("shared/two", body(), BlobPutOptions::default())
-            .await
-            .expect("put blob");
-        let steps = durability_log::take_under(temp.path());
-        assert!(
-            position(&steps, DurabilityStep::DirSynced, temp.path()).is_none(),
-            "known-durable directory synced again: {steps:?}"
-        );
-
-        // A separate backend does not know the directory is durable.
-        LocalStorageBackend::new(temp.path())
-            .put_blob("shared/three", body(), BlobPutOptions::default())
-            .await
-            .expect("put blob");
-        let steps = durability_log::take_under(temp.path());
-        assert!(position(&steps, DurabilityStep::DirSynced, temp.path()).is_some());
-
-        // A remembered directory that was removed and recreated is synced again.
-        std::fs::remove_dir_all(temp.path().join("shared")).expect("remove directory");
-        backend
-            .put_blob("shared/four", body(), BlobPutOptions::default())
-            .await
-            .expect("put blob");
-        let steps = durability_log::take_under(temp.path());
-        assert!(
-            position(&steps, DurabilityStep::DirSynced, temp.path()).is_some(),
-            "recreated directory was not synced: {steps:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn conditional_put_syncs_an_existing_entry_and_never_invites_a_retry() {
-        let temp = TempDir::new().expect("temp dir");
-        let backend = LocalStorageBackend::new(temp.path());
-        backend
-            .put_blob_if_not_exists("locks/one", body(), BlobPutOptions::default())
-            .await
-            .expect("create");
-        let _ = durability_log::take_under(temp.path());
-
-        let existing = backend
-            .put_blob_if_not_exists("locks/one", body(), BlobPutOptions::default())
-            .await
-            .expect("existing");
-        assert!(existing.is_none());
-        let steps = durability_log::take_under(temp.path());
-        assert!(
-            position(
-                &steps,
-                DurabilityStep::DirSynced,
-                &temp.path().join("locks")
-            )
-            .is_some(),
-            "observed entry was not synced: {steps:?}"
-        );
-
-        // A failed sync after the link reports a non-retryable error whose
-        // outcome is unknown: the key exists, so a retry would find it taken.
-        durability_log::fail_next_dir_sync(&temp.path().join("locks"));
-        let error = backend
-            .put_blob_if_not_exists("locks/two", body(), BlobPutOptions::default())
-            .await
-            .expect_err("sync failure");
-        assert!(matches!(error, StorageError::SingleAttemptFailed { .. }));
-        assert!(!error.is_retryable());
-        assert!(
-            backend
-                .put_blob_if_not_exists("locks/two", body(), BlobPutOptions::default())
-                .await
-                .expect("retry")
-                .is_none()
-        );
-    }
-
-    #[tokio::test]
-    async fn a_remembered_directory_is_forgotten_before_it_is_recreated() {
-        let temp = TempDir::new().expect("temp dir");
-        let backend = LocalStorageBackend::new(temp.path());
-        backend
-            .put_blob("a/b/one", body(), BlobPutOptions::default())
-            .await
-            .expect("put blob");
-        std::fs::remove_dir_all(temp.path().join("a/b")).expect("remove directory");
-        let _ = durability_log::take_under(temp.path());
-
-        // Writer X finds the remembered `a/b` missing and recreates it, but
-        // has not made its entry durable yet when writer Y arrives. The
-        // injected failure stops X at that point.
-        durability_log::fail_next_dir_sync(&temp.path().join("a"));
-        backend
-            .put_blob("a/b/two", body(), BlobPutOptions::default())
-            .await
-            .expect_err("writer X stops before syncing the entry");
-        assert!(temp.path().join("a/b").is_dir());
-        let _ = durability_log::take_under(temp.path());
-
-        // Writer Y finds `a/b` present and must not trust it.
-        backend
-            .put_blob("a/b/three", body(), BlobPutOptions::default())
-            .await
-            .expect("writer Y");
-        let steps = durability_log::take_under(temp.path());
-        let target = temp.path().join("a/b/three");
-        let published = position(&steps, DurabilityStep::Published, &target).expect("published");
-        assert!(
-            position(
-                &steps[..published],
-                DurabilityStep::DirSynced,
-                &temp.path().join("a")
-            )
-            .is_some(),
-            "writer Y trusted the recreated directory: {steps:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_failed_directory_sync_is_retried_by_the_next_write() {
-        let temp = TempDir::new().expect("temp dir");
-        let backend = LocalStorageBackend::new(temp.path());
-        durability_log::fail_next_dir_sync(temp.path());
-        let error = backend
-            .put_blob("fresh/one", body(), BlobPutOptions::default())
-            .await
-            .expect_err("sync failure");
-        assert!(matches!(error, StorageError::Io { .. }));
-        let _ = durability_log::take_under(temp.path());
-
-        // `fresh` now exists, but its entry was never synced.
-        backend
-            .put_blob("fresh/one", body(), BlobPutOptions::default())
-            .await
-            .expect("retry");
-        let steps = durability_log::take_under(temp.path());
-        assert!(
-            position(&steps, DurabilityStep::DirSynced, temp.path()).is_some(),
-            "entry left unsynced by the failed write was not synced: {steps:?}"
-        );
-    }
-
-    #[test]
-    fn only_unsupported_directory_sync_errors_are_tolerated() {
-        // Tolerated only where the errno values are confirmed.
-        for code in [9, 22] {
-            assert_eq!(
-                directory_sync_unsupported(&std::io::Error::from_raw_os_error(code)),
-                KNOWN_DIRECTORY_SYNC_ERRNOS
-            );
-        }
-        if KNOWN_DIRECTORY_SYNC_ERRNOS {
-            assert_eq!(
-                std::io::Error::from_raw_os_error(22).kind(),
-                std::io::ErrorKind::InvalidInput,
-                "EINVAL has the expected value"
-            );
-        }
-        for code in [1, 5, 13, 28, 30] {
-            assert!(!directory_sync_unsupported(
-                &std::io::Error::from_raw_os_error(code)
-            ));
-        }
-    }
-}
+mod durability_tests;
 
 /// Test-only record of the work each local listing page does, by root.
 #[cfg(test)]
@@ -2598,7 +1720,7 @@ pub(crate) mod listing_log {
         sync::Mutex,
     };
 
-    pub(crate) use super::ListingWork as PageWork;
+    pub(crate) use super::listing::ListingWork as PageWork;
 
     static PAGES: Mutex<Vec<(PathBuf, PageWork)>> = Mutex::new(Vec::new());
 
@@ -2661,354 +1783,22 @@ pub(crate) mod race_hook {
 /// resolved it never redirects the operation: it keeps using the directory
 /// handle it holds.
 #[cfg(all(test, unix))]
-mod race_tests {
-    use std::path::{Path, PathBuf};
-
-    use bytes::Bytes;
-    use tempfile::TempDir;
-
-    use super::{LocalStorageBackend, race_hook};
-    use crate::{BlobPutOptions, BlobStore, StorageByteStream, collect_storage_stream};
-
-    struct Fixture {
-        _owned: TempDir,
-        root: PathBuf,
-        outside: PathBuf,
-        backend: LocalStorageBackend,
-    }
-
-    async fn fixture() -> Fixture {
-        let owned = TempDir::new().expect("temp dir");
-        let root = owned.path().join("root");
-        let outside = owned.path().join("outside");
-        std::fs::create_dir_all(&outside).expect("outside");
-        std::fs::write(outside.join("x"), b"outside").expect("outside file");
-        let backend = LocalStorageBackend::new(&root);
-        backend
-            .put_blob(
-                "dir/x",
-                StorageByteStream::from_bytes(Bytes::from_static(b"inside")),
-                BlobPutOptions::default(),
-            )
-            .await
-            .expect("seed");
-        Fixture {
-            _owned: owned,
-            root,
-            outside,
-            backend,
-        }
-    }
-
-    /// Once the operation has resolved `dir`, moves it to `moved` and puts a
-    /// link to the outside directory in its place.
-    fn swap_after_resolution(root: &Path, outside: &Path) {
-        let (root, outside) = (root.to_path_buf(), outside.to_path_buf());
-        race_hook::set(&root.clone(), move || {
-            std::fs::rename(root.join("dir"), root.join("moved")).expect("move directory");
-            std::os::unix::fs::symlink(&outside, root.join("dir")).expect("link");
-        });
-    }
-
-    fn outside_untouched(fixture: &Fixture) {
-        let names: Vec<_> = std::fs::read_dir(&fixture.outside)
-            .expect("outside")
-            .map(|entry| entry.expect("entry").file_name())
-            .collect();
-        assert_eq!(names, ["x"], "nothing created outside the root");
-        assert_eq!(
-            std::fs::read(fixture.outside.join("x")).expect("outside file"),
-            b"outside"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_write_keeps_the_directory_it_resolved() {
-        let fixture = fixture().await;
-        swap_after_resolution(&fixture.root, &fixture.outside);
-        fixture
-            .backend
-            .put_blob(
-                "dir/new",
-                StorageByteStream::from_bytes(Bytes::from_static(b"written")),
-                BlobPutOptions::default(),
-            )
-            .await
-            .expect("the write completes in the directory it resolved");
-        outside_untouched(&fixture);
-        assert_eq!(
-            std::fs::read(fixture.root.join("moved/new")).expect("written"),
-            b"written"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_read_keeps_the_directory_it_resolved() {
-        let fixture = fixture().await;
-        swap_after_resolution(&fixture.root, &fixture.outside);
-        let read = fixture.backend.get_blob("dir/x").await.expect("read");
-        assert_eq!(
-            collect_storage_stream(read.body).await.expect("body"),
-            Bytes::from_static(b"inside"),
-            "the read never reaches the outside file"
-        );
-        // A new operation resolves the link and is refused.
-        let again = fixture.backend.get_blob("dir/x").await.map(|_| ());
-        assert!(
-            matches!(again, Err(crate::StorageError::InvalidStorageKey { .. })),
-            "{again:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_delete_keeps_the_directory_it_resolved() {
-        let fixture = fixture().await;
-        swap_after_resolution(&fixture.root, &fixture.outside);
-        fixture.backend.delete_blob("dir/x").await.expect("delete");
-        outside_untouched(&fixture);
-        assert!(!fixture.root.join("moved/x").exists());
-    }
-}
+mod race_tests;
 
 #[cfg(test)]
-mod resume_tests {
-    use super::Resume;
-
-    #[test]
-    fn a_key_token_resumes_after_that_key() {
-        let resume = Resume::parse(Some("a/b"));
-        for key in ["a", "a-b", "a/a", "a/b"] {
-            assert!(resume.passed_key(key), "{key}");
-        }
-        for key in ["a/b-c", "a/b0", "a/c", "b"] {
-            assert!(!resume.passed_key(key), "{key}");
-        }
-        // `a/` holds the position; `a-x/` sorts before it; `a/b/` and later
-        // directories follow it.
-        assert!(resume.passed_directory("a-x/"));
-        for directory in ["a/", "a/b/", "a/c/", "b/"] {
-            assert!(!resume.passed_directory(directory), "{directory}");
-        }
-    }
-
-    #[test]
-    fn a_directory_token_resumes_after_that_directory() {
-        let resume = Resume::parse(Some("a/b/"));
-        // Keys before the directory, and every key below it.
-        for key in ["a/a", "a/b-c", "a/b.c", "a/b/x", "a/b/x/y"] {
-            assert!(resume.passed_key(key), "{key}");
-        }
-        // `a/b` itself cannot name a file beside the directory `a/b`, and
-        // `a/b0` sorts after every key below `a/b/`.
-        for key in ["a/b0", "a/c", "b"] {
-            assert!(!resume.passed_key(key), "{key}");
-        }
-        for directory in ["a/a/", "a/b-c/", "a/b/", "a/b/x/"] {
-            assert!(resume.passed_directory(directory), "{directory}");
-        }
-        for directory in ["a/", "a/b0/", "a/c/", "b/"] {
-            assert!(!resume.passed_directory(directory), "{directory}");
-        }
-        assert!(!Resume::parse(None).passed_key("a"));
-        assert!(!Resume::parse(None).passed_directory("a/"));
-    }
-}
-
-#[cfg(all(test, unix))]
-#[test]
-fn listing_propagates_directory_identity_errors() {
-    let root = tempfile::tempdir().expect("storage root");
-    let dir = Dir::open_root(root.path())
-        .expect("open root")
-        .expect("root");
-    let frame = ListingFrame::new(dir, String::new());
-    let walk = ListingWalk {
-        internal: Some((0, 0)),
-        prefix: "",
-        resume: Resume::parse(None),
-        limit: 1,
-        work: ListingWork::default(),
-    };
-    // Supply a synthetic entry whose name the filesystem cannot stat.
-    let entry = local_fs::Entry {
-        name: "x".repeat(4096).into(),
-        kind: Kind::Dir,
-    };
-    assert!(matches!(
-        walk.child(&frame, &entry),
-        Err(StorageError::Io { .. })
-    ));
-}
+mod resume_tests;
 
 // These build backends with `LocalStorageBackend::new`, absent on Windows.
 #[cfg(all(test, not(windows)))]
-mod listing_work_tests {
-    use bytes::Bytes;
-    use tempfile::TempDir;
-
-    use super::{LocalStorageBackend, listing_log};
-    use crate::{BlobPutOptions, BlobStore, StorageByteStream};
-
-    const LIMIT: usize = 10;
-    /// Deepest directory nesting in the fixture, root included.
-    const DEPTH: usize = 3;
-
-    async fn put(backend: &LocalStorageBackend, key: &str) {
-        backend
-            .put_blob(
-                key,
-                StorageByteStream::from_bytes(Bytes::from_static(b"x")),
-                BlobPutOptions::default(),
-            )
-            .await
-            .expect("put");
-    }
-
-    /// Pages through the whole store, checking each page's work.
-    async fn page_through(backend: &LocalStorageBackend, root: &std::path::Path) -> Vec<String> {
-        listing_log::take(root);
-        let mut keys = Vec::new();
-        let mut continuation = None;
-        let mut pages = 0;
-        loop {
-            let page = backend
-                .list_blobs_page("", continuation, LIMIT)
-                .await
-                .expect("page");
-            assert!(page.keys.len() <= LIMIT);
-            keys.extend(page.keys);
-            pages += 1;
-            assert!(pages < 1_000, "the listing makes progress");
-            continuation = page.next_continuation;
-            let work = listing_log::take(root);
-            assert_eq!(work.len(), 1, "one recorded walk per page");
-            let work = work[0];
-            // Reads are bounded by the page, not by the size of the tree:
-            // the resume path, and at most twice the page size plus a fixed
-            // allowance of directories that hold no keys.
-            assert!(
-                work.directory_reads <= 2 * LIMIT + 64 + DEPTH,
-                "page {pages} read {} directories",
-                work.directory_reads
-            );
-            // Memory is bounded by the page size and depth, not by the size
-            // of any directory.
-            assert!(
-                work.peak_retained <= DEPTH * (LIMIT + 1).max(32),
-                "page {pages} held {} entries",
-                work.peak_retained
-            );
-            if continuation.is_none() {
-                break;
-            }
-        }
-        keys
-    }
-
-    #[tokio::test]
-    async fn each_listing_page_does_bounded_work() {
-        let temp = TempDir::new().expect("temp dir");
-        let root = temp.path().to_path_buf();
-        let backend = LocalStorageBackend::new(&root);
-        let mut expected = Vec::new();
-        // Many directories that hold no keys, before any key.
-        for index in 0..200 {
-            std::fs::create_dir_all(root.join(format!("a-empty/e{index:03}"))).expect("dir");
-        }
-        // A large flat directory.
-        for index in 0..300 {
-            let key = format!("b-flat/f{index:03}");
-            put(&backend, &key).await;
-            expected.push(key);
-        }
-        // A sharded tree.
-        for shard in 0..20 {
-            for index in 0..10 {
-                let key = format!("c-tree/d{shard:02}/k{index:02}");
-                put(&backend, &key).await;
-                expected.push(key);
-            }
-        }
-        expected.sort();
-
-        let keys = page_through(&backend, &root).await;
-        assert_eq!(keys, expected, "every key once, in byte order");
-    }
-
-    /// A resumed page reads only the directories on the path to its
-    /// position, never the subtrees earlier pages covered.
-    #[tokio::test]
-    async fn resumed_pages_read_only_the_path_to_their_position() {
-        let temp = TempDir::new().expect("temp dir");
-        let root = temp.path().to_path_buf();
-        let backend = LocalStorageBackend::new(&root);
-        for shard in 0..50 {
-            for index in 0..LIMIT {
-                put(&backend, &format!("tree/d{shard:02}/k{index:02}")).await;
-            }
-        }
-        listing_log::take(&root);
-        let mut continuation = None;
-        let mut pages = 0;
-        loop {
-            let page = backend
-                .list_blobs_page("tree/", continuation, LIMIT)
-                .await
-                .expect("page");
-            pages += 1;
-            assert_eq!(page.keys.len(), LIMIT);
-            let work = listing_log::take(&root)[0];
-            // The prefix directory, the shard holding the position, the
-            // shard the page lists, and the next one for the look-ahead.
-            assert!(
-                work.directory_reads <= 4,
-                "page {pages} read {} directories",
-                work.directory_reads
-            );
-            assert!(work.entries_read <= 50 + 3 * LIMIT, "{work:?}");
-            continuation = page.next_continuation;
-            if continuation.is_none() {
-                break;
-            }
-        }
-        assert_eq!(pages, 50);
-    }
-}
+mod listing_work_tests;
 
 #[cfg(all(test, windows))]
-mod windows_construction_tests {
-    use super::LocalStorageBackend;
-
-    /// `LocalStorageBackend::new` does not exist on Windows; the trusted-root
-    /// constructor is the only one and touches nothing.
-    #[test]
-    fn trusted_construction_does_not_touch_the_root() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().join("not-created");
-        let _trusted = LocalStorageBackend::new_trusted_windows_root(&root);
-        assert!(!root.exists());
-    }
-}
+mod windows_construction_tests;
 
 #[cfg(test)]
-mod publish_error_tests {
-    use std::{io, path::Path};
+mod publish_error_tests;
 
-    use super::{local_fs, publish_error};
-    use crate::StorageError;
-
-    #[test]
-    fn an_unknown_publication_outcome_is_not_retryable() {
-        let unknown = local_fs::outcome_unknown("rollback failed".to_string());
-        let error = publish_error(Path::new("/root/key"), unknown);
-        assert!(matches!(error, StorageError::SingleAttemptFailed { .. }));
-        assert!(!error.is_retryable());
-    }
-
-    #[test]
-    fn an_ordinary_publication_failure_keeps_its_retry_classification() {
-        let error = publish_error(Path::new("/root/key"), io::Error::other("transient"));
-        assert!(matches!(error, StorageError::Io { .. }));
-        assert!(error.is_retryable());
-    }
-}
+mod listing;
+#[cfg(test)]
+use listing::Resume;
+use listing::{directory_may_match, listing_start_key};

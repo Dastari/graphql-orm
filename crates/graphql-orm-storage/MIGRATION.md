@@ -32,6 +32,42 @@ input such as config text, environment variable values, and intermediate
 Store exportable settings in a separate host configuration type and supply
 the credential at runtime.
 
+## 0.24.0 to 0.25.0 provider I/O and paging
+
+Existing keys, upload handles, and SMB listing continuations remain valid.
+Refresh the consumer lockfile with storage 0.25.0.
+
+- SMB continuations still use the last returned key. Resuming reads the
+  relevant ancestor directories and skips subtrees that sort before the
+  cursor.
+- Local multipart completion can return `StorageError::SingleAttemptFailed`
+  if the object's directory fails to sync after publication. The key may
+  already exist. Inspect the outcome before attempting recovery.
+- An empty S3 range returns `StorageError::MissingBlob` when the key is absent.
+- **Action needed** for SSE-KMS hosts whose credentials lack the provider's
+  KMS permissions for checksum access. S3 retries that recognise completed
+  uploads now request SHA-256 via checksum-enabled `HeadObject`. Grant the
+  required permissions, including `kms:Decrypt` where required by the provider.
+- **Action needed** for memory-constrained S3 hosts. Budget for 32 MiB of
+  queued and assembling parts per concurrent automatic multipart upload,
+  with up to 64 MiB when a larger part runs alone. Caller stream frames and
+  HTTP client overhead are extra. Use
+  `S3StorageBackend::with_multipart_buffer_budget` to reduce overlap. A
+  budget of zero serializes parts, and each part still needs its own buffer.
+- A newly generated key omits the extension if it exceeds 218 UTF-8 bytes
+  or contains invalid filename characters.
+
+
+## 0.23.0 to 0.24.0 portable Windows local keys
+
+**Action needed** if you send Windows local storage keys containing device names
+such as `CON.txt` or `COM1`, or components ending in dots or spaces. Supply
+keys accepted by `validate_portable_blob_key`, and update references to keys
+that depended on a Windows filename alias. Windows local listings skip entries
+with nonportable names. Multipart cleanup skips those entries and removes
+addressable siblings. Directories that still contain skipped entries are left
+in place for operator cleanup.
+
 ## 0.22.0 to 0.23.0: local multipart, SMB reparse-point, and S3 hardening
 
 **Action needed** for hosts using plaintext `http://` S3 endpoints or SMB

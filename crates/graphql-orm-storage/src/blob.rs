@@ -553,14 +553,14 @@ pub fn validate_canonical_blob_key(key: &str) -> Result<(), StorageError> {
 
 /// Whether one complete key component is portable (see
 /// [`validate_portable_blob_key`]).
-fn is_portable_component(component: &str) -> bool {
+pub(crate) fn is_portable_component(component: &str) -> bool {
     has_portable_characters(component)
         && !component.ends_with(['.', ' '])
         && !is_reserved_device_name(component)
 }
 
 /// Whether `text` avoids every character Windows refuses in a name.
-fn has_portable_characters(text: &str) -> bool {
+pub(crate) fn has_portable_characters(text: &str) -> bool {
     !text.chars().any(|character| {
         matches!(character, ':' | '<' | '>' | '"' | '|' | '?' | '*')
             || ('\u{1}'..='\u{1f}').contains(&character)

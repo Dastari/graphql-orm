@@ -11,14 +11,39 @@ supersedes: []
 # graphql-orm-backup
 
 Version 0.40.0 enforces authenticated format-3 manifest object-size bounds by
-default across verification, restore, and compaction reads (with per-entry
-manifest provenance), bounds deduplication comparison reads by the confirmed
-source size, and adds `ManifestAuthenticator::without_object_size_limits_for_key`
-for host-sealed manifests with advisory sizes (#1074).
+default across verification, restore, and deduplicated compaction reads
+(rejecting trailing bytes past the recorded size with
+`BackupError::CapacityExceeded`), deprecates `with_object_size_limits_for_key`
+as a validated no-op, and adds
+`ManifestAuthenticator::without_object_size_limits_for_key` for host-sealed
+manifests with advisory sizes (#1074).
 See the [migration guide](MIGRATION.md#0390-to-0400-default-on-manifest-object-size-bounds-and-compaction-reads).
 
 Version 0.39.0 uses `graphql-orm-storage` 0.26 for its `BlobStore` adapters.
 See the [migration guide](MIGRATION.md#0390-storage-026-compatibility).
+
+Version 0.38.0 eliminates redundant repository I/O and blocking codec work:
+object backups batch-deduplicate content keys and check existence before
+uploading; table and change JSONL+zstd encoding and line-by-line decoding run
+in a single pass off Tokio async worker threads (checking stage limits before
+any payload write); verification, compaction, restore, and pruning eliminate
+duplicate object, manifest, listing, and repository-identity reads while
+preserving pre-write chain validation by default (with an explicit
+`RestoreObjectVerification::SkipObjects` opt-in via
+`restore_snapshot_with_config`); object restore runs with configurable bounded
+concurrency (default 8; lowerable to 1 via `RestoreObjectsConfig` or
+`RestoreObjectSink::max_concurrency`) and direct conditional puts;
+`OrmBackupAdapter::restore_target_is_empty` uses `SELECT 1 ... LIMIT 1`; and
+`futures` is replaced by `futures-util` with `secrecy` moved to
+dev-dependencies.
+[Migration](MIGRATION.md#0370-to-0380-streaming-payload-codecs-deduplicated-reads-and-dependency-cleanup).
+
+Version 0.37.0 adds opt-in object read ceilings from authenticated format-3
+manifests. Hosts can designate the current signing key for library-written
+manifests. Hosts that seal manifests themselves must confirm the sizes first.
+This version also bounds dedupe comparison reads by the confirmed source size
+and documents ORM object-index backfill limits.
+[Migration](MIGRATION.md#0360-to-0370-authenticated-object-read-ceilings-and-index-limits).
 
 Version 0.36.0 bounds table and change-log payload verification with
 `BackupCapacityLimits::buffered_bytes`, checks declared stream size hints

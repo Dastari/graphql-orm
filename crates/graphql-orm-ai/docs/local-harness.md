@@ -3,8 +3,8 @@ title: "Installed Local Harness Boundary"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-08-11
-review_by: 2027-02-01
+last_reviewed: 2026-12-04
+review_by: 2027-06-04
 supersedes: []
 ---
 
@@ -14,7 +14,9 @@ The optional `local-harness` feature supports installed model or agent programs
 without turning them into a shell tool. It is separate from Ollama and other
 local HTTP providers: those use fixed endpoint adapters, while an installed
 program uses an immutable deployment registration and a trusted process-tree
-launcher.
+launcher. For the provider-neutral harness discovery, account/auth flow
+(`statusMessage` contract), quota pooling, and secret-variable tracing rules,
+see the [AI harness control plane reference](harness-control-plane.md).
 
 The implemented foundation is suitable for a narrow text/structured-output
 harness and may opt into exact stateless application tools. It deliberately

@@ -60,8 +60,7 @@ impl ToolSourceDelivery {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         let operation = async {
             let lease = self.lease.lock().await;
-            self.service
-                .validate_delivery_fence(&lease)
+            crate::orm_support::heap_future(|| self.service.validate_delivery_fence(&lease))
                 .await
                 .map_err(|_| ProviderError::Cancelled)?;
             if let Some(context) = &self.task_context {
@@ -70,10 +69,15 @@ impl ToolSourceDelivery {
                     .iter()
                     .find(|manifest| manifest.capability == AiEgressCapability::ModelInference)
                     .ok_or(ProviderError::Rejected)?;
-                self.service
-                    .validate_task_continuation_context(&lease, &inference.scope, context)
-                    .await
-                    .map_err(|_| ProviderError::ToolSourceUnavailable)?;
+                crate::orm_support::heap_future(|| {
+                    self.service.validate_task_continuation_context(
+                        &lease,
+                        &inference.scope,
+                        context,
+                    )
+                })
+                .await
+                .map_err(|_| ProviderError::ToolSourceUnavailable)?;
             }
             let mut seen = BTreeSet::new();
             let mut count = 0_u64;
@@ -89,15 +93,15 @@ impl ToolSourceDelivery {
                     }
                     let id = crate::tool_media::source_call_hint(&source.reference)
                         .ok_or(ProviderError::ToolSourceUnavailable)?;
-                    let context = self
-                        .service
-                        .reopen_tool_result_source(
+                    let context = crate::orm_support::heap_future(|| {
+                        self.service.reopen_tool_result_source(
                             &lease,
                             crate::AiToolCallId(id),
                             crate::AiToolResultDisclosurePurpose::History,
                         )
-                        .await
-                        .map_err(|_| ProviderError::ToolSourceUnavailable)?;
+                    })
+                    .await
+                    .map_err(|_| ProviderError::ToolSourceUnavailable)?;
                     if context.data_source() != *source {
                         return Err(ProviderError::ToolSourceUnavailable);
                     }
@@ -105,20 +109,23 @@ impl ToolSourceDelivery {
                 }
                 let ordinary = crate::tool_media::ordinary_source_component(manifest, &contexts)
                     .map_err(|_| ProviderError::EgressDenied)?;
-                self.service
-                    .runtime()
-                    .authorize_egress(lease.principal_reference(), &ordinary)
-                    .await
-                    .map_err(|_| ProviderError::EgressDenied)?
-                    .authorize(&ordinary)
-                    .map_err(|_| ProviderError::EgressDenied)?;
+                crate::orm_support::heap_future(|| {
+                    self.service
+                        .runtime()
+                        .authorize_egress(lease.principal_reference(), &ordinary)
+                })
+                .await
+                .map_err(|_| ProviderError::EgressDenied)?
+                .authorize(&ordinary)
+                .map_err(|_| ProviderError::EgressDenied)?;
                 for context in &contexts {
                     if seen.insert(context.source_reference()) && !context.images().is_empty() {
-                        let images = self
-                            .service
-                            .authorize_retained_image_analysis(&lease, context, manifest)
-                            .await
-                            .map_err(|_| ProviderError::ToolSourceUnavailable)?;
+                        let images = crate::orm_support::heap_future(|| {
+                            self.service
+                                .authorize_retained_image_analysis(&lease, context, manifest)
+                        })
+                        .await
+                        .map_err(|_| ProviderError::ToolSourceUnavailable)?;
                         count = count
                             .checked_add(images.len() as u64)
                             .ok_or(ProviderError::BudgetDenied)?;
@@ -144,35 +151,41 @@ impl ToolSourceDelivery {
                         }
                     }
                 }
-                let decision = self
-                    .service
-                    .runtime()
-                    .authorize_tool_source_egress(lease.principal_reference(), manifest, &contexts)
-                    .await
-                    .map_err(|_| ProviderError::ToolSourceUnavailable)?;
-                self.service
-                    .record_current_source_decision(manifest, &decision)
-                    .await
-                    .map_err(|_| ProviderError::ToolSourceUnavailable)?;
+                let decision = crate::orm_support::heap_future(|| {
+                    self.service.runtime().authorize_tool_source_egress(
+                        lease.principal_reference(),
+                        manifest,
+                        &contexts,
+                    )
+                })
+                .await
+                .map_err(|_| ProviderError::ToolSourceUnavailable)?;
+                crate::orm_support::heap_future(|| {
+                    self.service
+                        .record_current_source_decision(manifest, &decision)
+                })
+                .await
+                .map_err(|_| ProviderError::ToolSourceUnavailable)?;
                 if decision.authorize(manifest).is_err() {
                     let ordinary =
                         crate::tool_media::ordinary_source_component(manifest, &contexts)
                             .map_err(|_| ProviderError::EgressDenied)?;
-                    self.service
-                        .runtime()
-                        .authorize_egress(lease.principal_reference(), &ordinary)
-                        .await
-                        .map_err(|_| ProviderError::EgressDenied)?
-                        .authorize(&ordinary)
-                        .map_err(|_| ProviderError::EgressDenied)?;
+                    crate::orm_support::heap_future(|| {
+                        self.service
+                            .runtime()
+                            .authorize_egress(lease.principal_reference(), &ordinary)
+                    })
+                    .await
+                    .map_err(|_| ProviderError::EgressDenied)?
+                    .authorize(&ordinary)
+                    .map_err(|_| ProviderError::EgressDenied)?;
                     return Err(ProviderError::ToolSourceUnavailable);
                 }
                 if std::time::Instant::now() >= deadline {
                     return Err(ProviderError::ToolSourceUnavailable);
                 }
             }
-            self.service
-                .validate_delivery_fence(&lease)
+            crate::orm_support::heap_future(|| self.service.validate_delivery_fence(&lease))
                 .await
                 .map_err(|_| ProviderError::Cancelled)?;
             Ok(())

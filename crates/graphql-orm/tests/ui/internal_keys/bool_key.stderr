@@ -1,0 +1,5 @@
+error: internal_key relations require exactly comparable key members; `flag` is boolean, use an integer, string or UUID key
+  --> tests/ui/internal_keys/bool_key.rs:25:9
+   |
+25 |         internal_key(from = "flag", to = "flag", side = "source"),
+   |         ^^^^^^^^^^^^

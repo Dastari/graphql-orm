@@ -3,9 +3,9 @@ use crate::backend::{backend_marker_tokens, backend_render_identifier_path, reso
 use crate::entity::{
     RelationConditionMetadata, RelationConditionValue, collect_parsed_fields,
     graphql_relation_target_checks, has_graphql_complex, parse_entity_metadata,
-    relation_change_propagation_tokens, relation_delete_policy_tokens,
-    relation_server_only_columns, relation_server_only_key_mask, relation_target_ident,
-    resolver_auth_mode_tokens, validate_graphql_relation_keys,
+    relation_certified_columns, relation_change_propagation_tokens, relation_delete_policy_tokens,
+    relation_key_disclosure_mask, relation_target_ident, resolver_auth_mode_tokens,
+    validate_graphql_relation_keys,
 };
 use crate::naming::graphql_field_name;
 use crate::relationship_contract::GeneratedRelationshipArgumentContract;
@@ -334,8 +334,8 @@ pub(crate) fn generate_graphql_relations(
             ));
         }
 
-        let server_only_keys =
-            relation_server_only_key_mask(meta, &parsed_fields, &from_cols, &to_cols)?;
+        let key_disclosures =
+            relation_key_disclosure_mask(meta, &parsed_fields, &from_cols, &to_cols)?;
         validate_graphql_relation_keys(
             backend,
             struct_name,
@@ -344,9 +344,9 @@ pub(crate) fn generate_graphql_relations(
             &parsed_fields,
             &from_cols,
             &to_cols,
-            &server_only_keys,
+            &key_disclosures,
             // A relation object is always a SimpleObject the host derives.
-            &relation_server_only_columns(
+            &relation_certified_columns(
                 backend,
                 entity_meta.table_name.as_deref().unwrap_or("unknown"),
                 &parsed_fields,
@@ -359,7 +359,7 @@ pub(crate) fn generate_graphql_relations(
             field,
             meta,
             &to_cols,
-            &server_only_keys,
+            &key_disclosures,
         )?);
         let mut source_field_idents = Vec::with_capacity(from_cols.len());
         let mut source_kinds = Vec::with_capacity(from_cols.len());
@@ -485,7 +485,7 @@ pub(crate) fn generate_graphql_relations(
             propagate_change,
             source_condition,
             target_condition: meta.relation_target_condition.clone(),
-            associate_by_match: server_only_keys.iter().any(|server_only| *server_only),
+            associate_by_match: key_disclosures.iter().any(|kind| kind.is_non_public()),
         });
     }
 
@@ -754,6 +754,11 @@ pub(crate) fn generate_graphql_relations(
                 } else {
                     ::core::option::Option::None
                 };
+            let __gom_relation_sort = order_by
+                .as_ref()
+                .map(|order| order.to_sort_expression_with_context(ctx))
+                .transpose()?
+                .flatten();
             ::graphql_orm::graphql::loaders::CompositeRelationQueryKey::__generated(
                 #relation_loader_identity,
                 relation_loader_key.clone(),
@@ -763,9 +768,9 @@ pub(crate) fn generate_graphql_relations(
                 where_input
                     .as_ref()
                     .and_then(|filter| filter.to_filter_expression().map(|expr| format!("{expr:?}"))),
-                order_by
+                __gom_relation_sort
                     .as_ref()
-                    .and_then(|order| order.to_sort_expression().map(|expr| expr.clause)),
+                    .map(|expr| format!("{expr:?}")),
                 __gom_relation_pagination
                     .as_ref()
                     .map(|page| format!("limit={:?};offset={}", page.limit, page.offset)),
@@ -781,11 +786,7 @@ pub(crate) fn generate_graphql_relations(
                         (::core::option::Option::None, supplied) => supplied,
                     }
                 },
-                order_by
-                    .as_ref()
-                    .and_then(|order| order.to_sort_expression())
-                    .into_iter()
-                    .collect(),
+                __gom_relation_sort.into_iter().collect(),
                 __gom_relation_pagination,
                 auth_context.clone(),
             )
@@ -869,7 +870,9 @@ pub(crate) fn generate_graphql_relations(
                         ::core::option::Option::Some(ctx), ::graphql_orm::graphql::orm::EntityAccessSurface::GraphqlRelation,
                     ).await.map_err(::graphql_orm::graphql::loaders::relation_authorization_error)?;
 
-                    if let ::core::option::Option::Some(filter) = &where_input {
+                    let mut where_input = where_input;
+                    if let ::core::option::Option::Some(filter) = where_input.as_mut() {
+                        filter.__gom_prepare_policy_clock(ctx)?;
                         filter
                             .validate()
                             .map_err(::graphql_orm::graphql::errors::graphql_error_from_sqlx)?;

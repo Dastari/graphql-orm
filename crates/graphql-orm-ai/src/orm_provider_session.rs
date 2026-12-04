@@ -455,8 +455,10 @@ mod service {
             ),
             AiError,
         > {
-            self.prepare_static_offering_reset_inner(lease, claim, request)
-                .await
+            crate::orm_support::heap_future(|| {
+                self.prepare_static_offering_reset_inner(lease, claim, request)
+            })
+            .await
         }
 
         async fn authorize_static_offering_rebind(
@@ -465,16 +467,20 @@ mod service {
             cleanup: &AiProviderSessionCleanupClaim,
             request: &crate::AiProviderStaticOfferingResetRequest,
         ) -> Result<AiProviderSessionRebindAuthorization, AiError> {
-            self.authorize_static_offering_rebind_inner(lease, cleanup, request)
-                .await
+            crate::orm_support::heap_future(|| {
+                self.authorize_static_offering_rebind_inner(lease, cleanup, request)
+            })
+            .await
         }
         async fn authorize_static_offering_budget_rebind(
             &self,
             lease: &AiRunLease,
             request: &crate::AiProviderStaticOfferingResetRequest,
         ) -> Result<(AiProviderSessionRebindAuthorization, String), AiError> {
-            self.authorize_static_offering_budget_rebind_inner(lease, request)
-                .await
+            crate::orm_support::heap_future(|| {
+                self.authorize_static_offering_budget_rebind_inner(lease, request)
+            })
+            .await
         }
         async fn inspect_for_run(
             &self,

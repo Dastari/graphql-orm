@@ -3,8 +3,8 @@ title: "graphql-orm-ai"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-11-16
-review_by: 2027-02-01
+last_reviewed: 2026-12-04
+review_by: 2027-06-04
 supersedes: []
 ---
 
@@ -79,6 +79,42 @@ host registers as durable waits classified by the resolved subscription;
 the wait answers the provider's broker call.
 [Generated subscriptions through the broker](docs/capability-discovery-and-execution.md#generated-subscriptions-through-the-fixed-broker) ·
 [migration](MIGRATION.md#generated-subscriptions-through-the-capability-broker-551)
+
+AI 0.185.0 enforces per-instance `AiHarnessControlPlaneAccessPolicy` filtering
+on `aiHarnesses`, `aiHarnessQuotas`, and `aiHarnessPooledQuota` (after the
+scope-level `instance_id == None` check), adds deterministic
+`AiHarnessAuthFlowState::validate_status_message_contract` guarding
+`statusMessage` against URLs and active sign-in material, and documents the
+`async_graphql::extensions::OpenTelemetry` raw-variable warning for
+credential-bearing roots. No schema or data migration is needed.
+See the [AI harness control plane reference](docs/harness-control-plane.md) and
+[migration guide](MIGRATION.md#01820-to-01850-ai-harness-list-policy-filtering-and-secret-channel-docs).
+
+AI 0.184.0 verifies the legacy approval index upgrade under ORM catalog
+conflict checks. The plain legacy lookup index remains eligible for live
+admission. [Migration](MIGRATION.md#01840-legacy-approval-lookup-index-planning).
+
+AI 0.183.0 adds the opt-in `AiProviderDnsResolver` hook (`with_dns_resolver`)
+across all built-in HTTP provider adapters and OpenAI HTTP deletion services so
+hosts can validate and pin resolved socket addresses at connect time, adds a
+static client-level `connect_timeout` (`min(timeout, 60s)`) to shared HTTP
+provider clients while keeping connection pooling, and verifies Anthropic
+credential pre-checks without opening a socket.
+See the [migration guide](MIGRATION.md#01820-to-01830-http-provider-dns-pinning-and-connect-timeout).
+
+AI 0.182.0 adds Phase 1 of the provider-neutral AI harness control plane
+(ADR-0016, #1054): validated `AiHarnessDriverKind`/`AiHarnessInstanceId`
+identities and `AiHarnessUsageAccess` consent state, opt-in host traits for
+informational harness discovery, typed model/option catalogs
+(`AiProviderOptionDescriptor`), verified-origin maintenance advisories and
+reviewed updates (`AiHarnessUpdateArgvPlan`), redacted account/auth flows with
+strictly external credential custody and `#[graphql(secret)]` inputs,
+lightweight quota snapshots with sparse merge/transient-failure
+retention/multi-instance pooling, and composable
+`AiHarnessQueryRoot`/`AiHarnessMutationRoot` roots that enforce
+`AiHarnessControlPlaneAccessPolicy` fail-closed in the library. No schema or
+data migration is needed.
+See the [migration guide](MIGRATION.md#01810-to-01820-ai-harness-control-plane-phase-1).
 
 AI 0.181.0 validates `AiDisclosureSchema` integrity at tool registration and
 execution, marks Anthropic `x-api-key` headers sensitive and rejects empty or

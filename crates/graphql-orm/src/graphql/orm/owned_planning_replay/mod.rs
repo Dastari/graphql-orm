@@ -484,7 +484,13 @@ fn compute_after_target(
     if backend != DatabaseBackend::Postgres {
         wanted.extensions = &empty;
     }
-    let steps = super::super::migrations::diff_schema_views(backend, &scoped.borrowed(), &wanted);
+    let steps = super::super::migrations::diff_schema_views_with(
+        backend,
+        &scoped.borrowed(),
+        &wanted,
+        super::super::migrations::DefaultEquivalence::Pinned8e1,
+    )
+    .map_err(|_| E::ReplayMismatch)?;
     // A decoded expected plan is untrusted. Before expansion, require the
     // actual typed diff to match it exactly. Length-first closed comparisons
     // visit at most the expected structure/payload, even on a mismatch. This

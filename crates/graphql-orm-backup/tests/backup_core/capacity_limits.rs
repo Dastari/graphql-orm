@@ -15,7 +15,7 @@ fn stream(chunks: &[&'static [u8]]) -> StorageByteStream {
         .iter()
         .map(|chunk| Ok(Bytes::from_static(chunk)))
         .collect();
-    StorageByteStream::new(Box::pin(futures::stream::iter(values)))
+    StorageByteStream::new(Box::pin(futures_util::stream::iter(values)))
 }
 
 #[tokio::test]
@@ -27,7 +27,7 @@ async fn collector_checks_actual_chunks_and_aggregate_without_trusting_size_hint
         ));
     }
     let lying = StorageByteStream::with_size_hint(
-        Box::pin(futures::stream::once(async {
+        Box::pin(futures_util::stream::once(async {
             Ok(Bytes::from_static(b"too large"))
         })),
         1,
@@ -204,7 +204,7 @@ async fn verify_rejects_oversized_table_and_change_payloads_before_draining() {
             }
             let polled = Arc::clone(&self.polled);
             // 100 chunks of 10 bytes each = 1000 bytes, far above the 16-byte limit.
-            let stream = futures::stream::unfold(0_usize, move |i| {
+            let stream = futures_util::stream::unfold(0_usize, move |i| {
                 let polled = Arc::clone(&polled);
                 async move {
                     if i >= 100 {
@@ -391,7 +391,7 @@ async fn deduplicated_backup_object_source_stops_at_object_limit_without_drainin
             _: &BackupObjectRef,
         ) -> Result<StorageByteStream, BackupError> {
             let polled = Arc::clone(&self.polled);
-            let stream = futures::stream::unfold(0_usize, move |i| {
+            let stream = futures_util::stream::unfold(0_usize, move |i| {
                 let polled = Arc::clone(&polled);
                 async move {
                     if i >= 100 {
@@ -606,11 +606,12 @@ async fn restore_object_sink_bounds_existing_blob_read_on_conflict() {
             _: StorageByteStream,
             _: BlobPutOptions,
         ) -> Result<Option<BlobWriteOutcome>, StorageError> {
-            unreachable!()
+            // Simulate an already-existing live-store blob so conflict checks run.
+            Ok(None)
         }
         async fn get_blob(&self, key: &str) -> Result<BlobBody, StorageError> {
             let polled = Arc::clone(&self.polled);
-            let stream = futures::stream::unfold(0_usize, move |i| {
+            let stream = futures_util::stream::unfold(0_usize, move |i| {
                 let polled = Arc::clone(&polled);
                 async move {
                     if i >= 100 {

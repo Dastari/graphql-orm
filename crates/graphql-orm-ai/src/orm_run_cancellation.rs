@@ -225,12 +225,13 @@ impl AiRunCancellationService for OrmAiRunCancellationService {
             self.principal_projection.as_deref(),
             principal,
         )?;
-        let current = self.resolve_current(&requested_reference).await?;
+        let current =
+            crate::orm_support::heap_future(|| self.resolve_current(&requested_reference)).await?;
         let session = AiSessionRecord::find_by_id(&self.database, &input.session_id)
             .await
             .map_err(|error| map_orm(OrmPublicError::from(error)))?
             .ok_or(AiError::NotFound)?;
-        self.authorize(&current, &session).await?;
+        crate::orm_support::heap_future(|| self.authorize(&current, &session)).await?;
         let run = AiRunRecord::find_by_id(&self.database, &input.run_id)
             .await
             .map_err(|error| map_orm(OrmPublicError::from(error)))?
@@ -243,13 +244,14 @@ impl AiRunCancellationService for OrmAiRunCancellationService {
             return Err(AiError::Conflict);
         }
 
-        let current = self.resolve_current(&requested_reference).await?;
-        self.authorize(&current, &session).await?;
+        let current =
+            crate::orm_support::heap_future(|| self.resolve_current(&requested_reference)).await?;
+        crate::orm_support::heap_future(|| self.authorize(&current, &session)).await?;
         let scope = record_scope(&session);
-        let policy = self
-            .protection_policy
-            .resolve(current.principal(), &scope)
-            .await?;
+        let policy = crate::orm_support::heap_future(|| {
+            self.protection_policy.resolve(current.principal(), &scope)
+        })
+        .await?;
         if !policy.ready || policy.scope != scope {
             return Err(AiError::RuntimeNotReady);
         }
@@ -262,42 +264,46 @@ impl AiRunCancellationService for OrmAiRunCancellationService {
             "runId": input.run_id,
             "clientRequestId": input.client_request_id,
         });
-        let request_payload = self
-            .protect(
+        let request_payload = crate::orm_support::heap_future(|| {
+            self.protect(
                 &policy,
                 "graphql_orm_ai_session_events",
                 request_event_id,
                 &scope,
                 json!({"cancellation": identifiers, "state": "requested"}),
             )
-            .await?;
-        let final_payload = self
-            .protect(
+        })
+        .await?;
+        let final_payload = crate::orm_support::heap_future(|| {
+            self.protect(
                 &policy,
                 "graphql_orm_ai_session_events",
                 final_event_id,
                 &scope,
                 json!({"cancellation": identifiers, "state": "cancelled"}),
             )
-            .await?;
-        let request_inbox_payload = self
-            .protect(
+        })
+        .await?;
+        let request_inbox_payload = crate::orm_support::heap_future(|| {
+            self.protect(
                 &policy,
                 "graphql_orm_ai_inbox_events",
                 request_inbox_event_id,
                 &scope,
                 json!({"sessionId": input.session_id, "runId": input.run_id, "state": "requested"}),
             )
-            .await?;
-        let final_inbox_payload = self
-            .protect(
+        })
+        .await?;
+        let final_inbox_payload = crate::orm_support::heap_future(|| {
+            self.protect(
                 &policy,
                 "graphql_orm_ai_inbox_events",
                 final_inbox_event_id,
                 &scope,
                 json!({"sessionId": input.session_id, "runId": input.run_id, "state": "cancelled"}),
             )
-            .await?;
+        })
+        .await?;
         let (principal_kind, principal_subject) = principal_identity(current.principal());
         let principal_subject = principal_subject.to_owned();
         let now = self
@@ -321,10 +327,11 @@ impl AiRunCancellationService for OrmAiRunCancellationService {
             self.database
                 .transaction(TransactionMode::StateMachine, move |tx| {
                     Box::pin(async move {
-                        if let Some(existing) = tx
-                            .find_by_id::<AiRunCancellationRequestRecord>(&client_request_id)
-                            .await
-                            .map_err(OrmPublicError::from)?
+                        if let Some(existing) = crate::orm_support::heap_future(|| {
+                            tx.find_by_id::<AiRunCancellationRequestRecord>(&client_request_id)
+                        })
+                        .await
+                        .map_err(OrmPublicError::from)?
                         {
                             if existing.session_id != session_id
                                 || existing.run_id != run_id
@@ -334,11 +341,12 @@ impl AiRunCancellationService for OrmAiRunCancellationService {
                             {
                                 return Err(OrmPublicError::new(OrmErrorCode::Conflict));
                             }
-                            let run = tx
-                                .find_by_id::<AiRunRecord>(&run_id)
-                                .await
-                                .map_err(OrmPublicError::from)?
-                                .ok_or_else(OrmPublicError::not_found)?;
+                            let run = crate::orm_support::heap_future(|| {
+                                tx.find_by_id::<AiRunRecord>(&run_id)
+                            })
+                            .await
+                            .map_err(OrmPublicError::from)?
+                            .ok_or_else(OrmPublicError::not_found)?;
                             if run.session_id != session_id
                                 || run.state != AiRunState::Cancelled.as_str()
                                 || run.cancellation_request_id != Some(client_request_id)
@@ -355,11 +363,12 @@ impl AiRunCancellationService for OrmAiRunCancellationService {
                             });
                         }
 
-                        let session = tx
-                            .find_by_id::<AiSessionRecord>(&session_id)
-                            .await
-                            .map_err(OrmPublicError::from)?
-                            .ok_or_else(OrmPublicError::not_found)?;
+                        let session = crate::orm_support::heap_future(|| {
+                            tx.find_by_id::<AiSessionRecord>(&session_id)
+                        })
+                        .await
+                        .map_err(OrmPublicError::from)?
+                        .ok_or_else(OrmPublicError::not_found)?;
                         if session.owner_principal_kind != principal_kind
                             || session.owner_subject != principal_subject
                             || session.deleted_at.is_some()
@@ -367,11 +376,12 @@ impl AiRunCancellationService for OrmAiRunCancellationService {
                         {
                             return Err(OrmPublicError::not_found());
                         }
-                        let run = tx
-                            .find_by_id::<AiRunRecord>(&run_id)
-                            .await
-                            .map_err(OrmPublicError::from)?
-                            .ok_or_else(OrmPublicError::not_found)?;
+                        let run = crate::orm_support::heap_future(|| {
+                            tx.find_by_id::<AiRunRecord>(&run_id)
+                        })
+                        .await
+                        .map_err(OrmPublicError::from)?
+                        .ok_or_else(OrmPublicError::not_found)?;
                         let state = AiRunState::from_persisted(&run.state)
                             .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
                         if run.session_id != session_id
@@ -382,20 +392,21 @@ impl AiRunCancellationService for OrmAiRunCancellationService {
                             return Err(OrmPublicError::new(OrmErrorCode::Conflict));
                         }
                         if let Some(checkpoint_id) = run.latest_checkpoint_id {
-                            let checkpoint = tx
-                                .query::<AiRunCheckpointRecord>()
-                                .filter(AiRunCheckpointRecordWhereInput {
-                                    id: Some(UuidFilter {
-                                        eq: Some(checkpoint_id),
+                            let checkpoint = crate::orm_support::heap_future(|| {
+                                tx.query::<AiRunCheckpointRecord>()
+                                    .filter(AiRunCheckpointRecordWhereInput {
+                                        id: Some(UuidFilter {
+                                            eq: Some(checkpoint_id),
+                                            ..Default::default()
+                                        }),
                                         ..Default::default()
-                                    }),
-                                    ..Default::default()
-                                })
-                                .internal_limit(1)
-                                .fetch_one()
-                                .await
-                                .map_err(OrmPublicError::from)?
-                                .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
+                                    })
+                                    .internal_limit(1)
+                                    .fetch_one()
+                            })
+                            .await
+                            .map_err(OrmPublicError::from)?
+                            .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
                             if checkpoint.run_id != run.id
                                 || checkpoint.checkpoint_kind == "assistant_output_persisted"
                             {
@@ -403,8 +414,10 @@ impl AiRunCancellationService for OrmAiRunCancellationService {
                             }
                         }
 
-                        cancel_active_tool_calls(tx, &run, maximum_active_tool_calls, now_unix)
-                            .await?;
+                        crate::orm_support::heap_future(|| {
+                            cancel_active_tool_calls(tx, &run, maximum_active_tool_calls, now_unix)
+                        })
+                        .await?;
                         cancel_background_submission(tx, &run, now_unix).await?;
                         cancel_subscription_wait(tx, &run).await?;
 
@@ -416,16 +429,17 @@ impl AiRunCancellationService for OrmAiRunCancellationService {
                             .checked_add(1)
                             .ok_or_else(|| OrmPublicError::new(OrmErrorCode::Conflict))?;
                         if !matches!(
-                            tx.compare_and_swap::<AiSessionRecord>(
-                                &session.id,
-                                session.row_version,
-                                AiSessionRecordWhereInput::default(),
-                                UpdateAiSessionRecordInput {
-                                    stream_head: Some(final_sequence),
-                                    last_activity_at: Some(now_unix),
-                                    ..Default::default()
-                                },
-                            )
+                            crate::orm_support::heap_future(|| tx
+                                .compare_and_swap::<AiSessionRecord>(
+                                    &session.id,
+                                    session.row_version,
+                                    AiSessionRecordWhereInput::default(),
+                                    UpdateAiSessionRecordInput {
+                                        stream_head: Some(final_sequence),
+                                        last_activity_at: Some(now_unix),
+                                        ..Default::default()
+                                    },
+                                ))
                             .await
                             .map_err(OrmPublicError::from)?,
                             ConditionalUpdateOutcome::Updated(_)
@@ -433,7 +447,7 @@ impl AiRunCancellationService for OrmAiRunCancellationService {
                             return Err(OrmPublicError::new(OrmErrorCode::Conflict));
                         }
                         if !matches!(
-                            tx.compare_and_swap::<AiRunRecord>(
+                            crate::orm_support::heap_future(|| tx.compare_and_swap::<AiRunRecord>(
                                 &run.id,
                                 run.row_version,
                                 AiRunRecordWhereInput {
@@ -454,7 +468,7 @@ impl AiRunCancellationService for OrmAiRunCancellationService {
                                     cancellation_requested_at: Some(Some(now_unix)),
                                     ..Default::default()
                                 },
-                            )
+                            ))
                             .await
                             .map_err(OrmPublicError::from)?,
                             ConditionalUpdateOutcome::Updated(_)
@@ -463,40 +477,46 @@ impl AiRunCancellationService for OrmAiRunCancellationService {
                         }
 
                         append_cancelled_attempt_outcome(tx, &run, now_unix).await?;
-                        tx.insert::<AiRunCancellationRequestRecord>(
-                            CreateAiRunCancellationRequestRecordInput {
-                                id: client_request_id,
-                                session_id,
-                                run_id,
-                                principal_kind: principal_kind.clone(),
-                                principal_subject: principal_subject.clone(),
-                                outcome_state: AiRunState::Cancelled.as_str().to_owned(),
-                                requested_at: now_unix,
-                            },
-                        )
-                        .await
-                        .map_err(OrmPublicError::from)?;
-                        tx.insert::<AiSessionEventRecord>(CreateAiSessionEventRecordInput {
-                            id: request_event_id,
-                            session_id,
-                            sequence: request_sequence,
-                            event_type: "run_cancellation_requested".to_owned(),
-                            run_id: Some(run_id),
-                            causation_id: Some(client_request_id.to_string()),
-                            correlation_id: client_request_id.to_string(),
-                            protected_payload: request_payload,
+                        crate::orm_support::heap_future(|| {
+                            tx.insert::<AiRunCancellationRequestRecord>(
+                                CreateAiRunCancellationRequestRecordInput {
+                                    id: client_request_id,
+                                    session_id,
+                                    run_id,
+                                    principal_kind: principal_kind.clone(),
+                                    principal_subject: principal_subject.clone(),
+                                    outcome_state: AiRunState::Cancelled.as_str().to_owned(),
+                                    requested_at: now_unix,
+                                },
+                            )
                         })
                         .await
                         .map_err(OrmPublicError::from)?;
-                        tx.insert::<AiSessionEventRecord>(CreateAiSessionEventRecordInput {
-                            id: final_event_id,
-                            session_id,
-                            sequence: final_sequence,
-                            event_type: AiRunTerminalEvent::Cancelled.event_type().to_owned(),
-                            run_id: Some(run_id),
-                            causation_id: Some(request_event_id.to_string()),
-                            correlation_id: client_request_id.to_string(),
-                            protected_payload: final_payload,
+                        crate::orm_support::heap_future(|| {
+                            tx.insert::<AiSessionEventRecord>(CreateAiSessionEventRecordInput {
+                                id: request_event_id,
+                                session_id,
+                                sequence: request_sequence,
+                                event_type: "run_cancellation_requested".to_owned(),
+                                run_id: Some(run_id),
+                                causation_id: Some(client_request_id.to_string()),
+                                correlation_id: client_request_id.to_string(),
+                                protected_payload: request_payload,
+                            })
+                        })
+                        .await
+                        .map_err(OrmPublicError::from)?;
+                        crate::orm_support::heap_future(|| {
+                            tx.insert::<AiSessionEventRecord>(CreateAiSessionEventRecordInput {
+                                id: final_event_id,
+                                session_id,
+                                sequence: final_sequence,
+                                event_type: AiRunTerminalEvent::Cancelled.event_type().to_owned(),
+                                run_id: Some(run_id),
+                                causation_id: Some(request_event_id.to_string()),
+                                correlation_id: client_request_id.to_string(),
+                                protected_payload: final_payload,
+                            })
                         })
                         .await
                         .map_err(OrmPublicError::from)?;
@@ -536,17 +556,19 @@ impl AiRunCancellationService for OrmAiRunCancellationService {
                             },
                         )
                         .await?;
-                        tx.insert::<AiAuditEventRecord>(CreateAiAuditEventRecordInput {
-                            actor_principal_kind: principal_kind,
-                            actor_subject: principal_subject,
-                            action: "ai.run.cancel".to_owned(),
-                            resource_kind: "ai_run".to_owned(),
-                            resource_reference: run_id.to_string(),
-                            outcome: "cancelled".to_owned(),
-                            reason_code: "owner_cancelled".to_owned(),
-                            correlation_id: client_request_id.to_string(),
-                            causation_id: None,
-                            policy_version: None,
+                        crate::orm_support::heap_future(|| {
+                            tx.insert::<AiAuditEventRecord>(CreateAiAuditEventRecordInput {
+                                actor_principal_kind: principal_kind,
+                                actor_subject: principal_subject,
+                                action: "ai.run.cancel".to_owned(),
+                                resource_kind: "ai_run".to_owned(),
+                                resource_reference: run_id.to_string(),
+                                outcome: "cancelled".to_owned(),
+                                reason_code: "owner_cancelled".to_owned(),
+                                correlation_id: client_request_id.to_string(),
+                                causation_id: None,
+                                policy_version: None,
+                            })
                         })
                         .await
                         .map_err(OrmPublicError::from)?;
@@ -605,16 +627,16 @@ async fn cancel_active_tool_calls(
     }
     for call in calls {
         if let Some(approval_id) = call.approval_id {
-            let approval = tx
-                .find_by_id::<AiApprovalRecord>(&approval_id)
-                .await
-                .map_err(OrmPublicError::from)?
-                .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
+            let approval =
+                crate::orm_support::heap_future(|| tx.find_by_id::<AiApprovalRecord>(&approval_id))
+                    .await
+                    .map_err(OrmPublicError::from)?
+                    .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
             if matches!(
                 approval.state.as_str(),
                 "pending" | "approved" | "resume_claimed"
             ) && !matches!(
-                tx.compare_and_swap::<AiApprovalRecord>(
+                crate::orm_support::heap_future(|| tx.compare_and_swap::<AiApprovalRecord>(
                     &approval.id,
                     approval.row_version,
                     AiApprovalRecordWhereInput::default(),
@@ -623,7 +645,7 @@ async fn cancel_active_tool_calls(
                         decided_at: Some(Some(now)),
                         ..Default::default()
                     },
-                )
+                ))
                 .await
                 .map_err(OrmPublicError::from)?,
                 ConditionalUpdateOutcome::Updated(_)
@@ -631,8 +653,7 @@ async fn cancel_active_tool_calls(
                 return Err(OrmPublicError::new(OrmErrorCode::Conflict));
             }
         }
-        let step = tx
-            .find_by_id::<AiRunStepRecord>(&call.id)
+        let step = crate::orm_support::heap_future(|| tx.find_by_id::<AiRunStepRecord>(&call.id))
             .await
             .map_err(OrmPublicError::from)?
             .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
@@ -640,7 +661,7 @@ async fn cancel_active_tool_calls(
             return Err(OrmPublicError::new(OrmErrorCode::InternalError));
         }
         if !matches!(
-            tx.compare_and_swap::<AiToolCallRecord>(
+            crate::orm_support::heap_future(|| tx.compare_and_swap::<AiToolCallRecord>(
                 &call.id,
                 call.row_version,
                 AiToolCallRecordWhereInput::default(),
@@ -650,12 +671,12 @@ async fn cancel_active_tool_calls(
                     completed_at: Some(Some(now)),
                     ..Default::default()
                 },
-            )
+            ))
             .await
             .map_err(OrmPublicError::from)?,
             ConditionalUpdateOutcome::Updated(_)
         ) || !matches!(
-            tx.compare_and_swap::<AiRunStepRecord>(
+            crate::orm_support::heap_future(|| tx.compare_and_swap::<AiRunStepRecord>(
                 &step.id,
                 step.row_version,
                 AiRunStepRecordWhereInput::default(),
@@ -665,7 +686,7 @@ async fn cancel_active_tool_calls(
                     error_code: Some(Some("run_cancelled".to_owned())),
                     ..Default::default()
                 },
-            )
+            ))
             .await
             .map_err(OrmPublicError::from)?,
             ConditionalUpdateOutcome::Updated(_)
@@ -675,7 +696,7 @@ async fn cancel_active_tool_calls(
     }
     // Approvals of calls in any other state close too: no exit from a wait
     // may leave an approval that a later decision or claim would act on.
-    crate::orm_runs::close_run_dependents(tx, run).await?;
+    crate::orm_support::heap_future(|| crate::orm_runs::close_run_dependents(tx, run)).await?;
     Ok(())
 }
 

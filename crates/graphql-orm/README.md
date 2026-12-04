@@ -19,6 +19,47 @@ The breaking release (0.265.0) binds generated SQL Server writes to declared
 physical temporal columns natively by default.
 [Field migration](../../MIGRATION.md#declare-sql-server-temporal-storage-521).
 
+Version 0.273.0 preserves queued dispatch during cancelled generated writes,
+corrects batched SQL Server temporal relations, and gives post-image row policies
+a reader on the active write transaction.
+[Migration](../../MIGRATION.md#02730-generated-write-dispatch-and-transaction-bound-policies).
+
+Version 0.272.0 binds authorized scan cursors (`goms2`) in AEAD associated data
+to ORM identity and grant types (`AuthSubject` id/user/tenant/organization/actor/roles/scopes,
+`DbAuthContext` identity/roles/scopes/policy_version, `SystemAccess`
+name/capabilities), optional host-authored bindings (`ScanCursorBinding` /
+`AuthorizedScanConfig::with_binding_fn` on GraphQL and repository surfaces),
+query surface, entity, order, filter, and optional `PolicyClock`. GraphQL scans
+without an ORM identity or host binding fail closed with
+`AUTHORIZATION_MISCONFIGURED`. Scan cursors enforce a configurable TTL (1-hour
+default) and 8 KiB default cap (`with_max_cursor_bytes` up to 64 KiB), support
+key-ID rotation (`AuthorizedScanConfig::with_keys`), invalidate pre-upgrade
+`goms1` cursors, and remain positions rather than credentials.
+[Migration](../../MIGRATION.md#02720-bind-authorized-scan-cursors-to-the-caller-and-add-expiry) ·
+[Pagination reference](../../docs/reference/graphql-orm/pagination-migration.md#opt-in-bounded-scans)
+
+Version 0.270.0 allows runtime Create to initialize a managed node version
+without a schema default.
+[Migration](../../MIGRATION.md#02700-runtime-create-without-a-version-default)
+
+Version 0.269.0 preserves covering indexes and opaque filters in schema
+diffs, and converts quoted portable PostgreSQL names to runtime schema IR.
+[Migration](../../MIGRATION.md#02690-opaque-catalog-indexes).
+
+Version 0.268.0 adds the opt-in `internal_key(from, to, side)` relation option
+for asymmetric server-side join keys where one side stays off public
+projections and relation coordinates while the other side or target repository
+writes retain their existing surface.
+See [asymmetric internal relation keys](../../docs/reference/graphql-orm/entities-and-relations.md#asymmetric-internal-relation-keys) ·
+[Migration](../../MIGRATION.md#02680-asymmetric-internal-relation-keys).
+
+Version 0.265.0 adds opt-in `#[graphql_orm(derived_scalar(...))]` server-derived
+read scalars with generated `where` filters, `orderBy`, keyset cursor clock
+binding, and `gomp2` clock-pinned authorized pages (`PolicyClock`,
+`AuthorizedPageClock`, `EntityQuery::fetch_authorized_page_with_clock`).
+[Migration](../../MIGRATION.md#02650-server-derived-scalar-filters-and-keyset-ordering) ·
+[Macros reference](../../docs/reference/graphql-orm/macros-and-attributes.md#server-derived-scalars)
+
 Version 0.264.0 runs standalone generated single-row GraphQL creates through a
 shared runtime pipeline for authorization, insert, readback, and commit.
 [Migration](../../MIGRATION.md#02640-standalone-graphql-creates).

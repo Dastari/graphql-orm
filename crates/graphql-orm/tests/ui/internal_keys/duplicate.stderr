@@ -1,0 +1,5 @@
+error: duplicate internal_key
+  --> tests/ui/internal_keys/duplicate.rs:26:9
+   |
+26 |         internal_key(from = "binding", to = "binding", side = "source"),
+   |         ^^^^^^^^^^^^

@@ -17,16 +17,20 @@ supersedes: []
 values, or for hosts upgrading from `0.37.0`/`0.38.0` that called
 `ManifestAuthenticator::with_object_size_limits_for_key`:
 
-1. **Default-on format-3 object-size bounds.** Format-3 manifests written by
-   `graphql-orm-backup` 0.17.0 or later always record measured object sizes.
-   `verify_manifest_and_objects*`, `restore_objects*` (both preflight and
-   streaming reads), and `compact_chain*` (preflight and final compaction
-   object re-reads) now enforce each authenticated format-3 entry's `size_bytes`
-   as a read ceiling by default without opt-in. A smaller configured
+1. **Default-on format-3 object-size bounds and trailing-byte rejection.**
+   Format-3 manifests written by `graphql-orm-backup` 0.17.0 or later always
+   record measured object sizes. `verify_manifest_and_objects*`,
+   `restore_objects*` (both preflight and streaming reads), `restore_snapshot*`
+   preflight, and `compact_chain*` (deduplicated chain verification keeping the
+   smallest recorded size per `content_key` across enforcing manifests) now
+   enforce each authenticated format-3 entry's `size_bytes` as a read ceiling by
+   default without opt-in. A smaller configured
    `BackupCapacityLimits::object_bytes` still takes precedence. Oversized stream
-   size hints are rejected before polling, and chunks that cross the ceiling are
-   rejected with `BackupError::CapacityExceeded { limit_bytes }` before hashing
-   or forwarding to a sink. Unhinted streams stop at the authenticated boundary.
+   size hints are rejected before polling, and any trailing bytes past the
+   recorded size (including after a chunk-aligned boundary) are rejected with
+   `BackupError::CapacityExceeded { limit_bytes }` before hashing or forwarding
+   to a sink, ensuring tampered or corrupted objects fail and compacted
+   manifests record true sizes.
 2. **Per-key opt-out for host-sealed advisory sizes.** If your host seals
    format-3 manifests directly with `authenticate_manifest` and stores advisory
    or unmeasured `size_bytes`, opt that key out explicitly on the
@@ -42,16 +46,17 @@ values, or for hosts upgrading from `0.37.0`/`0.38.0` that called
 
    Opted-out keys fall back to `BackupCapacityLimits::object_bytes` (which can
    be configured explicitly upward or left `BackupByteLimit::Unbounded`).
-   Callers upgrading from `0.37.0`/`0.38.0` can remove calls to
-   `with_object_size_limits_for_key`, which is superseded by the default-on
-   policy.
+   `ManifestAuthenticator::with_object_size_limits_for_key` (introduced in
+   `0.37.0`/`0.38.0`) is now `#[deprecated]` and acts as a validated no-op
+   because the bound is already enforced by default; callers can remove calls to
+   it.
 3. **Historical format-1/2 and mixed-provenance compaction (No action).**
    Format-1 and format-2 manifests continue to use
    `BackupCapacityLimits::object_bytes` across verification, restore, and
-   compaction. Compaction retains per-entry manifest provenance, so legacy or
-   opted-out entries measure their real size into the compacted format-3
-   synthetic full while library-written format-3 entries in the same chain stay
-   bounded at their recorded sizes.
+   compaction. Compaction retains per-manifest provenance across mixed chains,
+   so legacy or opted-out entries measure their real size into the compacted
+   format-3 synthetic full while library-written format-3 entries in the same
+   chain stay bounded at their recorded sizes.
 4. **Deduplication comparison bound (No action).** Deduplicating an existing
    repository object during `create_full_backup*` or
    `create_incremental_backup*` bounds the repository comparison read by the
@@ -71,6 +76,77 @@ or workspace revision as backup so that the host and adapters share a single
 their keys in `secrecy::SecretString`. See the
 [storage migration](../graphql-orm-storage/MIGRATION.md#0260-zeroizing-s3-secret-access-keys).
 Existing backup snapshots require no data migration.
+
+## 0.37.0 to 0.38.0: streaming payload codecs, deduplicated reads, and dependency cleanup
+
+**Action needed** if you implement a custom non-reentrant `RestoreObjectSink`
+(or rely on the buffered default of `RestoreObjectSink::restore_object_stream`
+with a single-object memory budget). **No action** for all other hosts:
+manifest formats, repository layout, authentication seals, object-size bounds,
+pre-write chain validation, and existing public signatures are unchanged.
+
+- **Concurrent `restore_objects` sink calls (Action needed for non-reentrant or
+  single-buffer custom sinks).** `restore_objects` now runs preflight
+  verification and `RestoreObjectSink::restore_object_stream` calls
+  concurrently across up to `DEFAULT_OBJECT_CONCURRENCY` (8) objects at a time
+  (stopping new writes after a failure while awaiting in-flight writes before
+  releasing the lock). A custom sink that relies on the buffered default may
+  hold up to `8 × buffered_byte_limit()` bytes in memory at once (512 MiB at
+  defaults). If your sink is not reentrant or needs a single-object memory
+  ceiling, override `RestoreObjectSink::max_concurrency` to return `1`, call
+  `BlobStoreRestoreObjectSink::with_max_concurrency(1)`, or pass
+  `RestoreObjectsConfig::default().with_object_concurrency(1)` to
+  `restore_objects_with_config`.
+- **Reduced repository and source I/O (No action).** Full/incremental backups
+  batch-deduplicate object `content_key`s and check `blob_exists` before
+  uploading while continuing to check decoded, stage, and stored limits before
+  any database payload write; `restore_snapshot` keeps pre-write validation of
+  every chain database payload (streaming SHA-256 + `buffered_bytes`, without
+  full decode) and deduplicated verification of unique chain object blobs
+  (with `repository-id` checked once per chain), and adds an explicit opt-in
+  (`restore_snapshot_with_config` with `RestoreObjectVerification::SkipObjects`)
+  for hosts that verify or restore objects separately before publishing the
+  staging database; `compact_chain` verifies each unique object and database
+  payload once (continuing to ignore row-less `Create`/`Update` changes for
+  compatibility); `prune` and `delete_snapshot` reuse loaded manifests and
+  snapshot listings and execute blob deletions with bounded concurrency while
+  awaiting every in-flight delete before releasing the lock on error; and
+  `BlobStoreRestoreObjectSink` issues `put_blob_if_not_exists` directly without
+  a preceding `blob_exists` call.
+- **Off-worker streaming JSONL + zstd codecs (No action).** Table and change
+  encoding now runs in a single streaming pass and restore decoding parses
+  JSONL line-by-line from a bounded `zstd` decoder, both offloaded off Tokio
+  async worker threads via `tokio::runtime::Handle::spawn_blocking` (or a
+  dedicated OS thread when driven outside Tokio).
+- **ORM adapter checks (No action).** `OrmBackupAdapter::restore_target_is_empty`
+  short-circuits with `SELECT 1 FROM <table> LIMIT 1`, and
+  `OrmBackupObjectIndex` aligns recorded SHA-256 validation with canonical
+  lowercase hex.
+- **Dependency cleanup (No action).** `graphql-orm-backup` now depends on
+  `futures-util` instead of the `futures` umbrella crate and no longer enables
+  `secrecy` through its `smb` feature (hosts constructing `SmbStorageConfig`
+  depend on `secrecy` directly or via `graphql-orm-storage/smb`).
+
+## 0.36.0 to 0.37.0 authenticated object read ceilings and index limits
+
+**No action** for existing manifests. Format-3 manifests written by
+graphql-orm-backup 0.17.0 or later record measured sizes. You can opt in with
+your current signing key through
+`ManifestAuthenticator::with_object_size_limits_for_key`. If you seal
+manifests yourself with `authenticate_manifest`, designate a key only if every
+format-3 manifest sealed with it records measured sizes. See the
+[usage guide](docs/usage.md#object-verification-restore-and-compaction-ceilings).
+
+**No action** for deduplication. Backup bounds dedupe comparison reads by the
+confirmed source size and rejects repository blobs that exceed it with
+`BackupError::CapacityExceeded`.
+
+**Action needed** if you configured a repository object limit and want that
+same limit to cover live ORM metadata backfill. The repository and
+`OrmBackupObjectIndex` are constructed separately. Apply
+`index.with_capacity_limits(repository.capacity_limits())` when constructing
+the index, or set its backfill limit independently with
+`index.with_object_byte_limit(limit)`.
 
 ## 0.35.0 to 0.36.0: bounded verification and restore reads
 

@@ -1,0 +1,5 @@
+error: non-portable SQL construct `NOW` is not allowed in derived_scalar expressions; use portable CASE comparisons over the entity's own columns and :now
+  --> tests/ui/derived_scalar/non_portable.rs:14:18
+   |
+14 |     expression = "CASE WHEN expires_at <= NOW() THEN Expired ELSE Open END",
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

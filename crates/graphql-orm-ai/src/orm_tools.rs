@@ -14,7 +14,7 @@ pub(crate) use native_preflight::{
     NativePreflightRefusal, NativeToolClassification, native_preflight_failure_code,
 };
 
-use crate::orm_support::map_orm;
+use crate::orm_support::{heap_future, map_orm};
 use crate::persisted_state::ToolCallState;
 use crate::sha256::valid_sha256;
 use std::sync::Arc;
@@ -3189,9 +3189,10 @@ impl OrmAiConsequentialToolCallService {
             return Err(AiError::RuntimeNotReady);
         }
         let id = AiToolCallId::new();
-        let prepared = self
-            .prepare_consequential_request(lease, provider_result, context, id, brokered)
-            .await?;
+        let prepared = heap_future(|| {
+            self.prepare_consequential_request(lease, provider_result, context, id, brokered)
+        })
+        .await?;
         let preparation = NativeApprovalPreparation {
             context: prepared.context.clone(),
             binding: prepared.binding,
@@ -3200,9 +3201,10 @@ impl OrmAiConsequentialToolCallService {
         };
         let binding_hash = preparation.binding.stable_hash();
         let preview_hash = preparation.binding.preview_hash.clone();
-        let protected_preparation = self
-            .application_tools
-            .protect(
+        let preparation_value =
+            serde_json::to_value(preparation).map_err(|_| AiError::PersistenceFailed)?;
+        let protected_preparation = heap_future(|| {
+            self.application_tools.protect(
                 &prepared.policy,
                 protection_context(
                     "graphql_orm_ai_native_approval_candidates",
@@ -3210,16 +3212,16 @@ impl OrmAiConsequentialToolCallService {
                     "protected_preparation",
                     &prepared.context.scope,
                 ),
-                serde_json::to_value(preparation).map_err(|_| AiError::PersistenceFailed)?,
+                preparation_value,
             )
-            .await?;
+        })
+        .await?;
         let event_id = Uuid::new_v4();
         let inbox_event_id = Uuid::new_v4();
         let payload =
             json!({"toolCallId": id.0, "runId": lease.run_id().0, "state": "approval_prepared"});
-        let protected_event = self
-            .application_tools
-            .protect(
+        let protected_event = heap_future(|| {
+            self.application_tools.protect(
                 &prepared.policy,
                 protection_context(
                     "graphql_orm_ai_session_events",
@@ -3229,10 +3231,10 @@ impl OrmAiConsequentialToolCallService {
                 ),
                 payload.clone(),
             )
-            .await?;
-        let protected_inbox_event = self
-            .application_tools
-            .protect(
+        })
+        .await?;
+        let protected_inbox_event = heap_future(|| {
+            self.application_tools.protect(
                 &prepared.policy,
                 protection_context(
                     "graphql_orm_ai_inbox_events",
@@ -3242,10 +3244,10 @@ impl OrmAiConsequentialToolCallService {
                 ),
                 payload,
             )
-            .await?;
-        self.application_tools
-            .run_service
-            .prepare_native_approval(
+        })
+        .await?;
+        heap_future(|| {
+            self.application_tools.run_service.prepare_native_approval(
                 lease,
                 prepared.call,
                 crate::orm_native_approvals::PreparedNativeApprovalCandidate {
@@ -3260,7 +3262,8 @@ impl OrmAiConsequentialToolCallService {
                     },
                 },
             )
-            .await
+        })
+        .await
     }
 
     /// Finalizes a native candidate only after its actual provider turn settled
@@ -3287,11 +3290,12 @@ impl OrmAiConsequentialToolCallService {
         {
             return Err(AiError::Conflict);
         }
-        let retained = self
-            .application_tools
-            .run_service
-            .load_prepared_native_approval(lease, candidate.tool_call_id())
-            .await?;
+        let retained = crate::orm_support::heap_future(|| {
+            self.application_tools
+                .run_service
+                .load_prepared_native_approval(lease, candidate.tool_call_id())
+        })
+        .await?;
         let session = AiSessionRecord::find_by_id(
             self.application_tools.run_service.custody_database(),
             &lease.session_id().0,
@@ -3305,13 +3309,17 @@ impl OrmAiConsequentialToolCallService {
             tenant_id: session.tenant_id.clone(),
         };
         validate_session_binding(&session, lease, &scope)?;
-        let principal = self.application_tools.current_access(lease, &scope).await?;
-        let policy = self
-            .application_tools
-            .runtime
-            .content_protection_policy_resolver()
-            .resolve(principal.principal(), &scope)
-            .await?;
+        let principal = crate::orm_support::heap_future(|| {
+            self.application_tools.current_access(lease, &scope)
+        })
+        .await?;
+        let policy = crate::orm_support::heap_future(|| {
+            self.application_tools
+                .runtime
+                .content_protection_policy_resolver()
+                .resolve(principal.principal(), &scope)
+        })
+        .await?;
         if !policy.ready || policy.scope != scope {
             return Err(AiError::RuntimeNotReady);
         }
@@ -3375,31 +3383,34 @@ impl OrmAiConsequentialToolCallService {
         } else {
             None
         };
-        let current = self
-            .prepare_consequential_request(
+        let current = crate::orm_support::heap_future(|| {
+            self.prepare_consequential_request(
                 lease,
                 provider_result,
                 original.context,
                 candidate.tool_call_id(),
                 brokered,
             )
-            .await?;
+        })
+        .await?;
         if current.binding != original.binding
             || current.preview != original.preview
             || current.tool_maturity != original.tool_maturity
         {
             return Err(AiError::Conflict);
         }
-        self.request_prepared_approval_inner(
-            lease,
-            provider_result,
-            candidate.tool_call_id(),
-            current.binding,
-            current.preview,
-            expires_at,
-            recent_mfa_required,
-            true,
-        )
+        crate::orm_support::heap_future(|| {
+            self.request_prepared_approval_inner(
+                lease,
+                provider_result,
+                candidate.tool_call_id(),
+                current.binding,
+                current.preview,
+                expires_at,
+                recent_mfa_required,
+                true,
+            )
+        })
         .await
     }
 
@@ -3604,16 +3615,17 @@ impl OrmAiConsequentialToolCallService {
         .map_err(|error| map_orm(OrmPublicError::from(error)))?
         .ok_or(AiError::NotFound)?;
         validate_session_binding(&session, lease, &context.scope)?;
-        let current = self
-            .application_tools
-            .current_access(lease, &context.scope)
-            .await?;
-        let policy = self
-            .application_tools
-            .runtime
-            .content_protection_policy_resolver()
-            .resolve(current.principal(), &context.scope)
-            .await?;
+        let current = crate::orm_support::heap_future(|| {
+            self.application_tools.current_access(lease, &context.scope)
+        })
+        .await?;
+        let policy = crate::orm_support::heap_future(|| {
+            self.application_tools
+                .runtime
+                .content_protection_policy_resolver()
+                .resolve(current.principal(), &context.scope)
+        })
+        .await?;
         if !policy.ready || policy.scope != context.scope {
             return Err(AiError::RuntimeNotReady);
         }
@@ -3650,11 +3662,14 @@ impl OrmAiConsequentialToolCallService {
                 &context,
                 None,
             )?;
-            let preauthorization = self
-                .application_tools
-                .runtime
-                .preauthorize_tool(lease.principal_reference(), &descriptor.id, &request)
-                .await?;
+            let preauthorization = crate::orm_support::heap_future(|| {
+                self.application_tools.runtime.preauthorize_tool(
+                    lease.principal_reference(),
+                    &descriptor.id,
+                    &request,
+                )
+            })
+            .await?;
             let fingerprint = descriptor.fingerprint.clone();
             (descriptor, request, preauthorization, fingerprint)
         } else {
@@ -3669,11 +3684,12 @@ impl OrmAiConsequentialToolCallService {
             {
                 return Err(AiError::Forbidden);
             }
-            let preauthorization = self
-                .application_tools
-                .runtime
-                .preauthorize_prepared_mutation(lease.principal_reference(), &prepared)
-                .await?;
+            let preauthorization = crate::orm_support::heap_future(|| {
+                self.application_tools
+                    .runtime
+                    .preauthorize_prepared_mutation(lease.principal_reference(), &prepared)
+            })
+            .await?;
             let descriptor = prepared.descriptor().clone();
             let request = prepared.request().clone();
             (
@@ -3686,10 +3702,11 @@ impl OrmAiConsequentialToolCallService {
         if preauthorization.approval_requirement() != AiApprovalRule::OneShot {
             return Err(AiError::Forbidden);
         }
-        let preview = self
-            .preview_builder
-            .build_preview(preauthorization.principal(), &descriptor, &request)
-            .await?;
+        let preview = crate::orm_support::heap_future(|| {
+            self.preview_builder
+                .build_preview(preauthorization.principal(), &descriptor, &request)
+        })
+        .await?;
         let binding = build_approval_binding(
             lease,
             id,
@@ -3702,9 +3719,9 @@ impl OrmAiConsequentialToolCallService {
             &preview,
             resolved.approval_broker_origin(),
         )?;
-        let protected_arguments = self
-            .application_tools
-            .protect(
+        let protected_payload = resolved.protected_arguments()?;
+        let protected_arguments = crate::orm_support::heap_future(|| {
+            self.application_tools.protect(
                 &policy,
                 protection_context(
                     "graphql_orm_ai_tool_calls",
@@ -3712,9 +3729,10 @@ impl OrmAiConsequentialToolCallService {
                     "protected_arguments",
                     &context.scope,
                 ),
-                resolved.protected_arguments()?,
+                protected_payload,
             )
-            .await?;
+        })
+        .await?;
         let provenance = if !resolved.is_brokered()
             && self
                 .application_tools
@@ -3741,10 +3759,11 @@ impl OrmAiConsequentialToolCallService {
         } else {
             None
         };
-        let provenance = self
-            .application_tools
-            .bind_original_provider_cursor(lease, provenance)
-            .await?;
+        let provenance = crate::orm_support::heap_future(|| {
+            self.application_tools
+                .bind_original_provider_cursor(lease, provenance)
+        })
+        .await?;
         self.application_tools
             .runtime
             .preflight_tool_result_media(&descriptor, provider_result.provider_kind())?;
@@ -3837,8 +3856,8 @@ impl OrmAiConsequentialToolCallService {
             match request {
                 Ok(request) => Some(request),
                 Err(error) => {
-                    return self
-                        .converge_approval_staging_failure(
+                    return crate::orm_support::heap_future(|| {
+                        self.converge_approval_staging_failure(
                             active_lease,
                             id,
                             provider_result,
@@ -3847,7 +3866,8 @@ impl OrmAiConsequentialToolCallService {
                             "provider_session_approval_request_invalid",
                             error,
                         )
-                        .await;
+                    })
+                    .await;
                 }
             }
         } else {
@@ -3859,8 +3879,8 @@ impl OrmAiConsequentialToolCallService {
             match service.park_for_wait(active_lease, request.clone()).await {
                 Ok(parked) => Some(parked),
                 Err(error) => {
-                    return self
-                        .converge_approval_staging_failure(
+                    return crate::orm_support::heap_future(|| {
+                        self.converge_approval_staging_failure(
                             active_lease,
                             id,
                             provider_result,
@@ -3869,22 +3889,24 @@ impl OrmAiConsequentialToolCallService {
                             "provider_session_approval_park_ambiguous",
                             error,
                         )
-                        .await;
+                    })
+                    .await;
                 }
             }
         } else {
             None
         };
-        let cancelled = match self
-            .application_tools
-            .run_service
-            .cancellation(active_lease)
-            .await
+        let cancelled = match crate::orm_support::heap_future(|| {
+            self.application_tools
+                .run_service
+                .cancellation(active_lease)
+        })
+        .await
         {
             Ok(cancelled) => cancelled.is_some(),
             Err(error) => {
-                return self
-                    .converge_approval_staging_failure(
+                return crate::orm_support::heap_future(|| {
+                    self.converge_approval_staging_failure(
                         active_lease,
                         id,
                         provider_result,
@@ -3893,7 +3915,8 @@ impl OrmAiConsequentialToolCallService {
                         "provider_session_approval_cancellation_unknown",
                         error,
                     )
-                    .await;
+                })
+                .await;
             }
         };
         if cancelled {
@@ -3901,32 +3924,36 @@ impl OrmAiConsequentialToolCallService {
             // active tool call, session stream and inbox stream. No resolver
             // side effect has occurred; only the retained provider cursor
             // needs exact quarantine before returning the stale-fence result.
-            self.cleanup_approval_handoff(
-                provider_result,
-                park_request.as_ref(),
-                parked.as_ref(),
-                "provider_session_approval_wait_cancelled",
-            )
+            crate::orm_support::heap_future(|| {
+                self.cleanup_approval_handoff(
+                    provider_result,
+                    park_request.as_ref(),
+                    parked.as_ref(),
+                    "provider_session_approval_wait_cancelled",
+                )
+            })
             .await;
             return Err(AiError::Conflict);
         }
         let requested = if native {
             let parked = parked.as_ref().ok_or(AiError::Conflict)?;
-            self.approval_service
-                .request_prepared_native_approval_with_id(
-                    active_lease,
-                    approval_id,
-                    binding,
-                    preview,
-                    expires_at,
-                    recent_mfa_required,
-                    parked,
-                    id,
-                )
-                .await
+            crate::orm_support::heap_future(|| {
+                self.approval_service
+                    .request_prepared_native_approval_with_id(
+                        active_lease,
+                        approval_id,
+                        binding,
+                        preview,
+                        expires_at,
+                        recent_mfa_required,
+                        parked,
+                        id,
+                    )
+            })
+            .await
         } else if let Some(parked) = parked.as_ref() {
-            self.approval_service
-                .request_parked_approval_with_id(
+            crate::orm_support::heap_future(|| {
+                self.approval_service.request_parked_approval_with_id(
                     active_lease,
                     approval_id,
                     binding,
@@ -3935,10 +3962,11 @@ impl OrmAiConsequentialToolCallService {
                     recent_mfa_required,
                     parked,
                 )
-                .await
+            })
+            .await
         } else {
-            self.approval_service
-                .request_approval_with_id(
+            crate::orm_support::heap_future(|| {
+                self.approval_service.request_approval_with_id(
                     active_lease,
                     approval_id,
                     binding,
@@ -3946,13 +3974,14 @@ impl OrmAiConsequentialToolCallService {
                     expires_at,
                     recent_mfa_required,
                 )
-                .await
+            })
+            .await
         };
         let requested = match requested {
             Ok(requested) => requested,
             Err(error) => {
-                return self
-                    .converge_approval_staging_failure(
+                return crate::orm_support::heap_future(|| {
+                    self.converge_approval_staging_failure(
                         active_lease,
                         id,
                         provider_result,
@@ -3961,7 +3990,8 @@ impl OrmAiConsequentialToolCallService {
                         "provider_session_approval_staging_failed",
                         error,
                     )
-                    .await;
+                })
+                .await;
             }
         };
         if let (Some(service), Some(parked)) = (&self.provider_session_service, parked.as_ref()) {
@@ -4052,11 +4082,14 @@ impl OrmAiConsequentialToolCallService {
         tool_call_id: AiToolCallId,
         route: AiToolResultEgressRoute,
     ) -> Result<AiConsequentialToolCallOutcome, AiError> {
-        let prepared = self
-            .prepare_approved_execution(lease, approval_id, tool_call_id, route)
-            .await?;
-        self.execute_prepared_approval(lease, approval_id, tool_call_id, prepared)
-            .await
+        let prepared = crate::orm_support::heap_future(|| {
+            self.prepare_approved_execution(lease, approval_id, tool_call_id, route)
+        })
+        .await?;
+        crate::orm_support::heap_future(|| {
+            self.execute_prepared_approval(lease, approval_id, tool_call_id, prepared)
+        })
+        .await
     }
 
     // Construct each phase inside a factory returning a boxed future. Its
@@ -4385,27 +4418,30 @@ impl OrmAiConsequentialToolCallService {
                 expected_owner_subject,
                 brokered,
             } = execution;
-            let consumed = self
-                .approval_service
-                .consume_approval(lease, approval_id, &binding, &preview)
-                .await?;
+            let consumed = crate::orm_support::heap_future(|| {
+                self.approval_service
+                    .consume_approval(lease, approval_id, &binding, &preview)
+            })
+            .await?;
             let (approval, running_lease) = consumed.into_parts();
             // Cancellation can win between consumption and dispatch. Re-check it
             // so a cancelled run never starts the resolver it was approved for.
             if !matches!(
-                self.application_tools
+                crate::orm_support::heap_future(|| self
+                    .application_tools
                     .run_service
-                    .cancellation(&running_lease)
-                    .await,
+                    .cancellation(&running_lease))
+                .await,
                 Ok(None)
             ) {
-                return self
-                    .mark_consequential_recovery(
+                return crate::orm_support::heap_future(|| {
+                    self.mark_consequential_recovery(
                         &running_lease,
                         tool_call_id,
                         call.provider_response_id,
                     )
-                    .await;
+                })
+                .await;
             }
             let provenance = provenance
                 .map(|origin| origin.with_effect_execution(&running_lease))
@@ -4509,49 +4545,53 @@ impl OrmAiConsequentialToolCallService {
                     }
                 }
                 Ok(Err(_)) | Err(_) => {
-                    return self
-                        .mark_consequential_recovery(
+                    return crate::orm_support::heap_future(|| {
+                        self.mark_consequential_recovery(
                             &running_lease,
                             tool_call_id,
                             call.provider_response_id,
                         )
-                        .await;
+                    })
+                    .await;
                 }
             };
             let provider_response_id = call.provider_response_id.clone();
             let output_bytes = match serde_json::to_vec(&model_output) {
                 Ok(output) => output,
                 Err(_) => {
-                    return self
-                        .mark_consequential_recovery(
+                    return crate::orm_support::heap_future(|| {
+                        self.mark_consequential_recovery(
                             &running_lease,
                             tool_call_id,
                             provider_response_id,
                         )
-                        .await;
+                    })
+                    .await;
                 }
             };
             if output_bytes.len() > self.application_tools.limits.maximum_model_output_bytes {
-                return self
-                    .mark_consequential_recovery(
+                return crate::orm_support::heap_future(|| {
+                    self.mark_consequential_recovery(
                         &running_lease,
                         tool_call_id,
                         provider_response_id.clone(),
                     )
-                    .await;
+                })
+                .await;
             }
             let retained = if failure_code.is_none()
                 && (descriptor.result_media.is_some()
                     || classification >= DataClassification::Restricted)
             {
                 let Some(origin) = retained_origin.as_ref() else {
-                    return self
-                        .mark_consequential_recovery(
+                    return crate::orm_support::heap_future(|| {
+                        self.mark_consequential_recovery(
                             &running_lease,
                             tool_call_id,
                             provider_response_id,
                         )
-                        .await;
+                    })
+                    .await;
                 };
                 let retained = Box::pin(self.application_tools.retain_disclosure_source(
                     &running_lease,
@@ -4568,51 +4608,55 @@ impl OrmAiConsequentialToolCallService {
                 match retained {
                     Ok(retained) => Some(retained),
                     Err(_) => {
-                        return self
-                            .mark_consequential_recovery(
+                        return crate::orm_support::heap_future(|| {
+                            self.mark_consequential_recovery(
                                 &running_lease,
                                 tool_call_id,
                                 provider_response_id,
                             )
-                            .await;
+                        })
+                        .await;
                     }
                 }
             } else {
                 None
             };
-            if self
-                .application_tools
-                .current_access(&running_lease, &scope)
-                .await
-                .is_err()
+            if crate::orm_support::heap_future(|| {
+                self.application_tools
+                    .current_access(&running_lease, &scope)
+            })
+            .await
+            .is_err()
             {
-                return self
-                    .mark_consequential_recovery(
+                return crate::orm_support::heap_future(|| {
+                    self.mark_consequential_recovery(
                         &running_lease,
                         tool_call_id,
                         provider_response_id.clone(),
                     )
-                    .await;
+                })
+                .await;
             }
             let retained_context = if retained.is_some() {
-                let reopened = self
-                    .application_tools
-                    .reopen_tool_result_source(
+                let reopened = crate::orm_support::heap_future(|| {
+                    self.application_tools.reopen_tool_result_source(
                         &running_lease,
                         tool_call_id,
                         crate::AiToolResultDisclosurePurpose::ToolResult,
                     )
-                    .await;
+                })
+                .await;
                 match reopened {
                     Ok(context) => Some(context),
                     Err(_) => {
-                        return self
-                            .mark_consequential_recovery(
+                        return crate::orm_support::heap_future(|| {
+                            self.mark_consequential_recovery(
                                 &running_lease,
                                 tool_call_id,
                                 provider_response_id,
                             )
-                            .await;
+                        })
+                        .await;
                     }
                 }
             } else {
@@ -4623,20 +4667,26 @@ impl OrmAiConsequentialToolCallService {
                 .checked_add(call.provider_call_id.len())
                 .and_then(|bytes| bytes.checked_add(call.provider_facing_tool_id().len()))
             else {
-                return self
-                    .mark_consequential_recovery(&running_lease, tool_call_id, provider_response_id)
-                    .await;
+                return crate::orm_support::heap_future(|| {
+                    self.mark_consequential_recovery(
+                        &running_lease,
+                        tool_call_id,
+                        provider_response_id,
+                    )
+                })
+                .await;
             };
             let estimated_bytes = match u64::try_from(outbound_bytes) {
                 Ok(bytes) => bytes,
                 Err(_) => {
-                    return self
-                        .mark_consequential_recovery(
+                    return crate::orm_support::heap_future(|| {
+                        self.mark_consequential_recovery(
                             &running_lease,
                             tool_call_id,
                             provider_response_id,
                         )
-                        .await;
+                    })
+                    .await;
                 }
             };
             let manifest = AiEgressManifest {
@@ -4670,37 +4720,41 @@ impl OrmAiConsequentialToolCallService {
                 consent_reference: route.consent_reference,
             };
             let decision_result = if let Some(source) = &retained_context {
-                self.application_tools
-                    .runtime
-                    .authorize_tool_source_egress(
+                crate::orm_support::heap_future(|| {
+                    self.application_tools.runtime.authorize_tool_source_egress(
                         running_lease.principal_reference(),
                         &manifest,
                         std::slice::from_ref(source),
                     )
-                    .await
+                })
+                .await
             } else {
-                self.application_tools
-                    .runtime
-                    .authorize_egress(running_lease.principal_reference(), &manifest)
-                    .await
+                crate::orm_support::heap_future(|| {
+                    self.application_tools
+                        .runtime
+                        .authorize_egress(running_lease.principal_reference(), &manifest)
+                })
+                .await
             };
             let decision = match decision_result {
                 Ok(decision) => decision,
                 Err(_) => {
-                    return self
-                        .mark_consequential_recovery(
+                    return crate::orm_support::heap_future(|| {
+                        self.mark_consequential_recovery(
                             &running_lease,
                             tool_call_id,
                             provider_response_id,
                         )
-                        .await;
+                    })
+                    .await;
                 }
             };
-            let audit_result = self
-                .application_tools
-                .egress_audit
-                .record(&manifest, &decision)
-                .await;
+            let audit_result = crate::orm_support::heap_future(|| {
+                self.application_tools
+                    .egress_audit
+                    .record(&manifest, &decision)
+            })
+            .await;
             let (state, model_input, decision_id, manifest_hash, authorization_code) =
                 if audit_result.is_err() {
                     (
@@ -4741,9 +4795,8 @@ impl OrmAiConsequentialToolCallService {
             let protected_result = if let Some(source) = &retained {
                 source.protected_result.clone()
             } else {
-                match self
-                    .application_tools
-                    .protect(
+                match crate::orm_support::heap_future(|| {
+                    self.application_tools.protect(
                         &policy,
                         protection_context(
                             "graphql_orm_ai_tool_calls",
@@ -4753,25 +4806,26 @@ impl OrmAiConsequentialToolCallService {
                         ),
                         model_output,
                     )
-                    .await
+                })
+                .await
                 {
                     Ok(result) => result,
                     Err(_) => {
-                        return self
-                            .mark_consequential_recovery(
+                        return crate::orm_support::heap_future(|| {
+                            self.mark_consequential_recovery(
                                 &running_lease,
                                 tool_call_id,
                                 provider_response_id.clone(),
                             )
-                            .await;
+                        })
+                        .await;
                     }
                 }
             };
             let event_id = Uuid::new_v4();
             let inbox_event_id = Uuid::new_v4();
-            let protected_event = match self
-                .application_tools
-                .protect(
+            let protected_event = match crate::orm_support::heap_future(|| {
+                self.application_tools.protect(
                     &policy,
                     protection_context(
                         "graphql_orm_ai_session_events",
@@ -4787,22 +4841,23 @@ impl OrmAiConsequentialToolCallService {
                         "approvalId": approval_id.0,
                     }),
                 )
-                .await
+            })
+            .await
             {
                 Ok(event) => event,
                 Err(_) => {
-                    return self
-                        .mark_consequential_recovery(
+                    return crate::orm_support::heap_future(|| {
+                        self.mark_consequential_recovery(
                             &running_lease,
                             tool_call_id,
                             provider_response_id.clone(),
                         )
-                        .await;
+                    })
+                    .await;
                 }
             };
-            let protected_inbox_event = match self
-                .application_tools
-                .protect(
+            let protected_inbox_event = match crate::orm_support::heap_future(|| {
+                self.application_tools.protect(
                     &policy,
                     protection_context(
                         "graphql_orm_ai_inbox_events",
@@ -4818,66 +4873,72 @@ impl OrmAiConsequentialToolCallService {
                         "approvalId": approval_id.0,
                     }),
                 )
-                .await
+            })
+            .await
             {
                 Ok(event) => event,
                 Err(_) => {
-                    return self
-                        .mark_consequential_recovery(
+                    return crate::orm_support::heap_future(|| {
+                        self.mark_consequential_recovery(
                             &running_lease,
                             tool_call_id,
                             provider_response_id.clone(),
                         )
-                        .await;
+                    })
+                    .await;
                 }
             };
-            let renewed = match self
-                .application_tools
-                .run_service
-                .finish_tool_call_with_source(
-                    &running_lease,
-                    PreparedToolCallFinish {
-                        id: tool_call_id.0,
-                        state: state.as_str().to_owned(),
-                        protected_result,
-                        authorization_code,
-                        authorization_policy_version: policy_version,
-                        authorization_state_digest: authorization_digest,
-                        disclosure_schema_fingerprint: if failure_code.is_some() {
-                            safe_failure_disclosure_fingerprint()
-                        } else {
-                            disclosure_schema_fingerprint
+            let expected_provider_call_key = call.provider_call_key;
+            let expected_tool_fingerprint = call.tool_fingerprint;
+            let renewed = match crate::orm_support::heap_future(|| {
+                self.application_tools
+                    .run_service
+                    .finish_tool_call_with_source(
+                        &running_lease,
+                        PreparedToolCallFinish {
+                            id: tool_call_id.0,
+                            state: state.as_str().to_owned(),
+                            protected_result,
+                            authorization_code,
+                            authorization_policy_version: policy_version,
+                            authorization_state_digest: authorization_digest,
+                            disclosure_schema_fingerprint: if failure_code.is_some() {
+                                safe_failure_disclosure_fingerprint()
+                            } else {
+                                disclosure_schema_fingerprint
+                            },
+                            result_classification: classification_value(classification).to_owned(),
+                            result_egress_decision_id: decision_id,
+                            result_egress_manifest_hash: manifest_hash,
+                            application_audit_ref: audit_ref,
+                            event_id,
+                            inbox_event_id,
+                            protected_event,
+                            protected_inbox_event,
+                            correlation_id,
+                            expected_provider_call_key,
+                            expected_tool_fingerprint,
+                            expected_owner_principal_kind,
+                            expected_owner_subject,
+                            expected_scope_kind: scope.kind,
+                            expected_scope_id: scope.id,
+                            expected_tenant_id: scope.tenant_id,
                         },
-                        result_classification: classification_value(classification).to_owned(),
-                        result_egress_decision_id: decision_id,
-                        result_egress_manifest_hash: manifest_hash,
-                        application_audit_ref: audit_ref,
-                        event_id,
-                        inbox_event_id,
-                        protected_event,
-                        protected_inbox_event,
-                        correlation_id,
-                        expected_provider_call_key: call.provider_call_key,
-                        expected_tool_fingerprint: call.tool_fingerprint,
-                        expected_owner_principal_kind,
-                        expected_owner_subject,
-                        expected_scope_kind: scope.kind,
-                        expected_scope_id: scope.id,
-                        expected_tenant_id: scope.tenant_id,
-                    },
-                    retained.map(|source| source.protected_source),
-                )
-                .await
+                        retained.map(|source| source.protected_source),
+                    )
+            })
+            .await
             {
                 Ok(lease) => lease,
                 Err(error) => {
-                    return match self
-                        .mark_consequential_recovery(
+                    return match crate::orm_support::heap_future(|| {
+                        self.mark_consequential_recovery(
                             &running_lease,
                             tool_call_id,
                             provider_response_id,
                         )
-                        .await
+                    })
+                    .await
                     {
                         Ok(outcome) => Ok(outcome),
                         Err(_) => Err(error),

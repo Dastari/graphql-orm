@@ -40,6 +40,8 @@ key and an independently retained repository identity:
   Authenticated format-3 object sizes cap verification, restore, and compaction
   reads by default after repository binding is checked, unless the sealing key
   opted out with `ManifestAuthenticator::without_object_size_limits_for_key`.
+  Trailing bytes past the recorded size fail verification, restore, and
+  compaction with `BackupError::CapacityExceeded`.
 - A repository may serve different bytes on each read, so a digest is checked
   against the bytes that are actually used, not only during verification.
   Restore and compaction hash each table and change payload as it is buffered

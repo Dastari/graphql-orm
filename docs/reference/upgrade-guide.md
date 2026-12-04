@@ -4,7 +4,7 @@ kind: reference
 status: active
 owner: workspace-maintainers
 last_reviewed: 2026-12-04
-review_by: 2027-02-15
+review_by: 2027-06-04
 supersedes: []
 ---
 
@@ -70,10 +70,11 @@ changelog to decide.
 
 - **Action needed** (Backup 0.40.0, #1074). Authenticated format-3 manifests now
   enforce recorded `ObjectBackupEntry::size_bytes` read ceilings by default
-  across verification, restore, and compaction reads (retaining per-entry
-  manifest provenance), and deduplication comparison reads are bounded by the
-  confirmed source size. Opt out keys used to seal format-3 manifests with
-  advisory sizes via
+  across verification, restore, and deduplicated compaction reads (rejecting
+  trailing bytes past the recorded size with `BackupError::CapacityExceeded`).
+  Callers can remove calls to the deprecated no-op
+  `ManifestAuthenticator::with_object_size_limits_for_key`, and hosts that seal
+  format-3 manifests with advisory sizes must opt each affected key out via
   `ManifestAuthenticator::without_object_size_limits_for_key`.
   [Migration](../../MIGRATION.md#enforce-format-3-manifest-object-size-bounds-by-default-1074) · [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0390-to-0400-default-on-manifest-object-size-bounds-and-compaction-reads)
 
@@ -163,7 +164,107 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): `graphql-orm` 0.261.0; `graphql-orm-macros` 0.261.0; `graphql-orm-operation-catalog` 0.19.0; `graphql-orm-storage` 0.21.0; `graphql-orm-backup` 0.34.0; `graphql-orm-ai-tool-profiles` 0.33.0; `graphql-orm-ai` 0.179.0; `graphql-orm-router-protocol` 0.4.0; `graphql-orm-router` 0.23.0.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.265.0**; **`graphql-orm-macros` 0.265.0**; `graphql-orm-operation-catalog` 0.20.0; **`graphql-orm-storage` 0.24.0**; **`graphql-orm-backup` 0.37.0**; `graphql-orm-ai-tool-profiles` 0.34.0; `graphql-orm-ai` 0.181.0; **`graphql-orm-router-protocol` 0.5.0**; **`graphql-orm-router` 0.25.0**.
+
+- **Action needed** for custom non-reentrant `RestoreObjectSink`
+  implementations (or buffered-default sinks needing a single-object memory
+  ceiling). Backup 0.38.0 runs `restore_objects` sink calls concurrently
+  (default 8); override `RestoreObjectSink::max_concurrency` to `1` or pass
+  `RestoreObjectsConfig::default().with_object_concurrency(1)` to
+  `restore_objects_with_config` for sequential writes (#1033).
+  [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0370-to-0380-streaming-payload-codecs-deduplicated-reads-and-dependency-cleanup)
+- **No action** for all other hosts — Backup 0.38.0 eliminates redundant object
+  dedup, verify, restore, compaction, and prune repository I/O while keeping
+  pre-write chain and unique-object validation by default (adding opt-in
+  `RestoreObjectVerification::SkipObjects` via `restore_snapshot_with_config`);
+  streams single-pass JSONL + zstd encode/decode off Tokio async worker threads
+  while checking stage limits before writing; runs prune deletions with bounded
+  concurrency and lock-safe draining; switches
+  `OrmBackupAdapter::restore_target_is_empty` to `SELECT 1 ... LIMIT 1`; and
+  trims `futures`/`secrecy` dependencies (#1033).
+  [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0370-to-0380-streaming-payload-codecs-deduplicated-reads-and-dependency-cleanup)
+- **Action needed** for post-image policies that read uncommitted state, and
+  for graceful shutdown. ORM and macros 0.273.0 add a caller-scoped,
+  transaction-bound reader for those checks. They preserve queued write
+  dispatch across request cancellation, with bounded detached work that
+  `Database::drain_detached_writes` waits for. They also correct batched SQL
+  Server temporal relations. [Migration](../../MIGRATION.md#02730-generated-write-dispatch-and-transaction-bound-policies)
+- **Action needed** for hosts serving authorized scans. ORM/macros 0.272.0 binds authorized scan cursors (`goms2`) in AEAD associated data to ORM identity and grant types (`AuthSubject`, `DbAuthContext`, `SystemAccess`), optional host bindings (`ScanCursorBinding` / `AuthorizedScanConfig::with_binding_fn`), and query context; fails closed (`AUTHORIZATION_MISCONFIGURED`) on GraphQL scans with no ORM identity or host binding; enforces a 1-hour default cursor TTL and 8 KiB default cursor cap (`with_max_cursor_bytes`); adds key-ID rotation (`AuthorizedScanConfig::with_keys`); and invalidates pre-upgrade `goms1` cursors (`CURSOR_INVALID`, including both directions during rolling deploys). [ORM migration](../../MIGRATION.md#02720-bind-authorized-scan-cursors-to-the-caller-and-add-expiry)
+- **No action** for existing data and SMB cursors. Storage 0.25.0 reduces SMB write requests and resumes paged listing from the last key. It also improves local and S3 streaming. [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0240-to-0250-provider-io-and-paging)
+- **Action needed** for SSE-KMS hosts whose credentials lack KMS permissions for checksum-enabled `HeadObject`. Grant the provider's required permissions before retrying completed multipart uploads. [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0240-to-0250-provider-io-and-paging)
+- **Action needed** for memory-constrained S3 hosts. Automatic multipart writes budget 32 MiB per upload for queued and assembling parts. Larger parts run alone and can reach 64 MiB, plus caller stream frames and HTTP client overhead. Adjust overlap with `S3StorageBackend::with_multipart_buffer_budget`. [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0240-to-0250-provider-io-and-paging)
+- **Action needed** — AI 0.185.0 enforces per-instance
+  `AiHarnessControlPlaneAccessPolicy` filtering on `aiHarnesses`,
+  `aiHarnessQuotas`, and `aiHarnessPooledQuota` (pooling only over permitted
+  instances), adds deterministic `statusMessage` sign-in-material validation,
+  and warns hosts not to enable `async_graphql::extensions::OpenTelemetry`
+  without scrubbing `graphql.variables` and `graphql.source` on
+  credential-bearing schemas.
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01820-to-01850-ai-harness-list-policy-filtering-and-secret-channel-docs)
+- **No action** — ORM/macros 0.270.0 initializes runtime node versions on
+  Create without a schema default (#1071).
+  [Migration](../../MIGRATION.md#02700-runtime-create-without-a-version-default)
+- **Action needed** — ORM/macros 0.269.0 preserves opaque index metadata
+  during schema diffing and reports conflicting declarations during
+  migration planning (#880). [Migration](../../MIGRATION.md#02690-opaque-catalog-indexes)
+- **No action** — ORM/macros 0.269.0 accepts quoted portable PostgreSQL
+  identifiers in static runtime schema conversion (#1038).
+  [Migration](../../MIGRATION.md#02690-quoted-postgresql-identifiers)
+- **Action needed** — AI 0.184.0 reports conflicts during ORM planning if a
+  host covering or opaque filtered index shares the legacy approval lookup
+  index name. The plain legacy index uses the existing upgrade flow.
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01840-legacy-approval-lookup-index-planning)
+- **No action** — ORM/macros 0.268.0 adds the opt-in
+  `internal_key(from, to, side = "source" | "target" | "both")` relation option
+  for asymmetric server-side join pairs where one side stays off public
+  projections and client relation coordinates while the other side or target
+  repository writes keep their existing admitted surface (#1018).
+  [Migration](../../MIGRATION.md#02680-asymmetric-internal-relation-keys)
+- **No action** — AI 0.183.0 adds the opt-in `AiProviderDnsResolver` hook
+  (`with_dns_resolver`) across all built-in HTTP provider adapters and OpenAI
+  HTTP deletion services so hosts can validate and pin resolved socket
+  addresses at connect time (#1072), and sets a static client-level
+  `connect_timeout` of `min(timeout, 60s)` on shared HTTP provider clients
+  while keeping connection pooling (Refs #1064).
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01820-to-01830-http-provider-dns-pinning-and-connect-timeout)
+- **Action needed** for keys that depend on Windows filename aliases. Storage 0.24.0 refuses them and skips nonportable entries during local listing and multipart cleanup. [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0230-to-0240-portable-windows-local-keys)
+- **No action** for existing manifests. Backup 0.37.0 adds opt-in read ceilings for authenticated format-3 manifests. Hosts can designate their current key for library-written manifests with measured sizes. [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0360-to-0370-authenticated-object-read-ceilings-and-index-limits)
+- **No action** for deduplication. Backup 0.37.0 bounds dedupe comparison reads by the confirmed source size. [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0360-to-0370-authenticated-object-read-ceilings-and-index-limits)
+- **Action needed** to share a repository object limit with the separate ORM index. Backup 0.37.0 documents how to configure that backfill limit. [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0360-to-0370-authenticated-object-read-ceilings-and-index-limits)
+- **Action needed** — Router 0.25.0 extends the shared request-header deny-list
+  for `RouterConfig::forward_header` (`forwardedHeaders`) and byte-route
+  `forward_request_header` (`forwardRequestHeaders`) with additional proxy-set
+  identity, client-certificate/mTLS, and forwarding headers (including
+  `x-arr-clientcert`, `x-ssl-cert`, `x-client-certificate`,
+  `teleport-jwt-assertion`, `x-serverless-authorization`,
+  `x-endpoint-api-userinfo`, `x-apigateway-api-userinfo`, `x-userinfo`,
+  `x-id-token`, `x-access-token`, `gap-auth`, `tailscale-*`, `impersonate-*`,
+  `x-vouch-*`, `shib-*`, and `cf-client-cert-*`); shuts down the underlying
+  WebSocket transport after a 1 s close-handshake grace period following any
+  server-initiated `Close` frame; pins subgraph `execution_targets` inside each
+  immutable `ActiveRouterGraph`; bounds retained dynamic registration
+  `admission_attempts` status history to 256 entries (evicting the oldest
+  `Rejected` status rows first when more than 256 trusted subgraphs are
+  configured); and decouples JWKS key refreshes from role-scope catalogue
+  refreshes under `auth-agql` (#1044, #1034).
+  [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0240-to-0250-websocket-transport-close-header-deny-list-and-reliability-fixes)
+- **No action** — Router protocol 0.5.0 enforces a 124-level JSON nesting depth
+  cap (`serde_json`'s 127-level document limit minus the 3 wrapping container
+  levels of `SubgraphDescriptor`'s `extensions[].payload`) and a
+  zero-allocation streaming 1 MiB byte-size check during `DescriptorExtension`
+  validation, and canonicalizes extension JSON values iteratively without
+  call-stack recursion (#1034).
+  [Router protocol migration](../../crates/graphql-orm-router-protocol/MIGRATION.md#040-to-050-bounded-extension-validation-and-iterative-canonicalization)
+- **No action** — ORM/macros 0.265.0 adds opt-in `#[graphql_orm(derived_scalar(...))]`
+  read-only server-derived scalars with generated `where` filters, `orderBy`,
+  keyset cursor clock binding, and `gomp2` clock-pinned authorized pages (#1026).
+  [Migration](../../MIGRATION.md#02650-server-derived-scalar-filters-and-keyset-ordering)
+
+### workspace-2026.12.04.1
+
+Commit `4844f8a93b02` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.04.1)
+
+Packages (changed in bold): **`graphql-orm` 0.264.0**; **`graphql-orm-macros` 0.264.0**; **`graphql-orm-operation-catalog` 0.20.0**; **`graphql-orm-storage` 0.23.0**; **`graphql-orm-backup` 0.36.0**; **`graphql-orm-ai-tool-profiles` 0.34.0**; **`graphql-orm-ai` 0.181.0**; `graphql-orm-router-protocol` 0.4.0; **`graphql-orm-router` 0.24.0**.
 
 - **Action needed** — Storage 0.23.0 hardens local multipart receipts, upload locks, `abort_multipart` key binding, and `sweep_temp_files` root opens; makes normal SMB `BlobStore` operations refuse reparse points and skip them in listings; percent-encodes S3 `copy_blob` `x-amz-copy-source` segments, configures default S3 timeouts, zeroizes the backend's retained secret key on drop, and refuses plaintext `http://` S3 endpoints without explicit `S3StorageBackend::with_allow_insecure_http(true)` opt-in. [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0220-to-0230-local-multipart-smb-reparse-point-and-s3-hardening)
 - **Action needed** — Backup 0.36.0 bounds table and change-log payload verification with `BackupCapacityLimits::buffered_bytes`, enforces per-chunk object-size limits when hashing deduplicated backup sources and ORM metadata backfills, bounds existing live-store reads in `BlobStoreRestoreObjectSink`, and reports only `BackupValue` variant type names in ORM object-index errors. [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0350-to-0360-bounded-verification-and-restore-reads)
@@ -188,7 +289,6 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   indexes `validate_against` semantic lookups with first-match preservation,
   and reduces fingerprint buffer allocations (#1031).
   [Operation catalog migration](../../MIGRATION.md#operation-catalog-0200-canonical-hashing-and-type-parsing)
-
 - **Action needed** — Router 0.24.0 rejects duplicate `Authorization` headers
   across GraphQL, admin, byte-route, and WebSocket upgrade endpoints; applies
   the identity, internal-router, transport, and underscore header deny-list to

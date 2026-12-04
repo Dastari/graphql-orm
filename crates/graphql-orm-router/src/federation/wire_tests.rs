@@ -4086,6 +4086,168 @@ fn websocket_idle_watchdog_pings_and_closes_unresponsive_connections() {
 }
 
 #[test]
+fn server_initiated_websocket_close_shuts_down_transport_after_grace_period() {
+    let products = LoopbackSubgraph::start(SubgraphKind::Products);
+    let reviews = LoopbackSubgraph::start(SubgraphKind::Reviews);
+    let products_sdl = LoopbackSdl::start(PRODUCTS_V1);
+    let reviews_sdl = LoopbackSdl::start(REVIEWS);
+    let products_protocol = LoopbackProtocol::start(protocol_descriptor(
+        "products",
+        products.endpoint(),
+        products_sdl.endpoint(),
+        authenticated_product_operations(false),
+    ));
+    let reviews_protocol = LoopbackProtocol::start(protocol_descriptor(
+        "reviews",
+        reviews.endpoint(),
+        reviews_sdl.endpoint(),
+        Vec::new(),
+    ));
+    let child = Command::new(env::current_exe().expect("test executable path"))
+        .args([
+            "--exact",
+            "federation::wire_tests::router_child_entrypoint",
+            "--nocapture",
+        ])
+        .env(CHILD_ENV, "auth-subscriptions")
+        .env(WS_IDLE_TIMEOUT_MS_ENV, "250")
+        .env(PRODUCTS_ENDPOINT_ENV, products.endpoint())
+        .env(REVIEWS_ENDPOINT_ENV, reviews.endpoint())
+        .env(PRODUCTS_SDL_ENDPOINT_ENV, products_sdl.endpoint())
+        .env(REVIEWS_SDL_ENDPOINT_ENV, reviews_sdl.endpoint())
+        .env(PRODUCTS_PROTOCOL_ENDPOINT_ENV, products_protocol.endpoint())
+        .env(REVIEWS_PROTOCOL_ENDPOINT_ENV, reviews_protocol.endpoint())
+        .env("RUST_TEST_THREADS", "1")
+        .env("RUST_LOG", "error")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .expect("subscription router child should start");
+    let mut router = TestRouter::from_child(child, false).0;
+    router.wait_until_ready();
+
+    // Helper: assert the server shuts down the TCP transport after the grace
+    // period even though the client never echoes a Close frame or closes TCP.
+    let assert_transport_closed = |label: &str, stream: &mut TcpStream| {
+        stream
+            .set_read_timeout(Some(Duration::from_secs(4)))
+            .expect("set read timeout");
+        let mut buf = [0_u8; 64];
+        loop {
+            match stream.read(&mut buf) {
+                Ok(0) => return,
+                Ok(_) => continue,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::ConnectionReset
+                            | io::ErrorKind::BrokenPipe
+                            | io::ErrorKind::UnexpectedEof
+                    ) =>
+                {
+                    return;
+                }
+                Err(error) => {
+                    panic!(
+                        "{label}: server must shut down TCP transport after close grace period, got {error}"
+                    );
+                }
+            }
+        }
+    };
+
+    // Case 1: connection_init timeout (4408) without client Close reply.
+    let mut init_timeout_ws = TestWebSocket::connect_at(router.address, "/api/graphql");
+    let init_close = init_timeout_ws.wait_for_close_before(Instant::now() + Duration::from_secs(3));
+    assert_eq!(init_close, 4408);
+    assert_transport_closed("connection_init timeout", &mut init_timeout_ws.stream);
+
+    // Case 2: idle timeout (4408) fills max_connections (2); clients ignore
+    // the Close handshake and hold TCP open. Their connection slots must be
+    // released AND their transports shut down after the grace period.
+    let mut idle_a = TestWebSocket::connect_at(router.address, "/api/graphql");
+    idle_a.connection_init_bearer("product-events");
+    let mut idle_b = TestWebSocket::connect_at(router.address, "/api/graphql");
+    idle_b.connection_init_bearer("product-events");
+
+    let wait_for_silent_close = |stream: &mut TcpStream, deadline: Instant| -> u16 {
+        loop {
+            let (opcode, payload) = read_websocket_frame_before(stream, deadline)
+                .expect("silent socket should receive server Close frame");
+            if opcode == 0x8 && payload.len() >= 2 {
+                return u16::from_be_bytes([payload[0], payload[1]]);
+            }
+            // Deliberately ignore server Ping frames without replying Pong.
+        }
+    };
+
+    assert_eq!(
+        wait_for_silent_close(&mut idle_a.stream, Instant::now() + Duration::from_secs(3)),
+        4408
+    );
+    assert_eq!(
+        wait_for_silent_close(&mut idle_b.stream, Instant::now() + Duration::from_secs(3)),
+        4408
+    );
+
+    // Neither idle socket holds a connection slot anymore: a fresh client
+    // connects and runs while both silent client TCP sockets are still alive.
+    let mut fresh = TestWebSocket::connect_at(router.address, "/api/graphql");
+    fresh.connection_init_bearer("product-events");
+    fresh.subscribe("slot-check", r#"query { product(id: "p1") { id } }"#);
+    let reply = fresh.wait_for_operation_message("slot-check", "next");
+    assert_eq!(reply["payload"]["data"]["product"]["id"], "p1");
+
+    // Both silent sockets must have their underlying TCP transport closed by
+    // the server after the close grace period.
+    assert_transport_closed("idle socket a", &mut idle_a.stream);
+    assert_transport_closed("idle socket b", &mut idle_b.stream);
+    fresh.close();
+
+    // Case 3: server-initiated close returned directly from frame handling
+    // (invalid bearer credential 4401) without a client Close reply also
+    // shuts down the TCP transport after the grace period.
+    let mut invalid_auth = TestWebSocket::connect_at(router.address, "/api/graphql");
+    invalid_auth.send_json(&json!({
+        "type": "connection_init",
+        "payload": {"authorization": "Bearer invalid-token"}
+    }));
+    assert_eq!(
+        wait_for_silent_close(
+            &mut invalid_auth.stream,
+            Instant::now() + Duration::from_secs(3),
+        ),
+        4401
+    );
+    assert_transport_closed("invalid auth close", &mut invalid_auth.stream);
+
+    // Case 4: max_connections refusal (1013) on a pending socket that
+    // upgraded before capacity filled and then authenticates once the
+    // authenticated budget (2) is full.
+    let mut hold_a = TestWebSocket::connect_at(router.address, "/api/graphql");
+    hold_a.connection_init_bearer("product-events");
+    let mut hold_b = TestWebSocket::connect_at(router.address, "/api/graphql");
+    let mut over_limit = TestWebSocket::connect_at(router.address, "/api/graphql");
+    hold_b.connection_init_bearer("product-events");
+    over_limit.send_json(&json!({
+        "type": "connection_init",
+        "payload": {"authorization": "Bearer product-events"}
+    }));
+    assert_eq!(
+        wait_for_silent_close(
+            &mut over_limit.stream,
+            Instant::now() + Duration::from_secs(3),
+        ),
+        1013
+    );
+    assert_transport_closed("max_connections 1013 close", &mut over_limit.stream);
+    hold_a.close();
+    hold_b.close();
+
+    router.stop();
+}
+
+#[test]
 fn websocket_oversized_frame_header_is_rejected_before_payload_arrives() {
     let products = LoopbackSubgraph::start(SubgraphKind::Products);
     let reviews = LoopbackSubgraph::start(SubgraphKind::Reviews);

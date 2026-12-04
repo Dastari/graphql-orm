@@ -192,6 +192,7 @@ mod backend;
 mod catalog_arguments;
 mod composed_identity;
 mod custom_operations;
+mod derived_scalar;
 mod entity;
 mod federation;
 mod mutation_result;

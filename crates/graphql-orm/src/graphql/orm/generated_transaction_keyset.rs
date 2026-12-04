@@ -4,9 +4,9 @@ use futures::future::BoxFuture;
 
 use super::{
     AuthorizedKeysetEntity, DatabaseFilter, EntityQuery, FromSqlRow, MutationContext, PageInput,
-    PaginationConfig, WriteBackend, bind_keyset_fingerprint,
+    PaginationConfig, WriteBackend, bind_keyset_fingerprint_with_clock,
 };
-use crate::graphql::errors::OrmPublicError;
+use crate::graphql::errors::{OrmErrorCode, OrmPublicError};
 use crate::graphql::pagination::{
     Connection, Edge, KeysetConnectionInput, KeysetPageInput, KeysetWindowDirection, PageInfo,
     decode_keyset_cursor, encode_keyset_cursor,
@@ -88,13 +88,22 @@ where
 {
     Box::pin(async move {
         let order = T::KEYSET_ORDER;
-        let fingerprint = bind_keyset_fingerprint(
+        let uses_clock = filter.requires_policy_clock()
+            || order.iter().any(|c| T::keyset_column_uses_clock(c.column));
+        let clock = filter.policy_clock();
+        if uses_clock && clock.is_none() {
+            return Err(OrmPublicError::new(
+                OrmErrorCode::AuthorizationMisconfigured,
+            ));
+        }
+        let fingerprint = bind_keyset_fingerprint_with_clock(
             Some(T::entity_name()),
             T::KEYSET_FINGERPRINT,
             &filter
                 .keyset_filter_identity()
                 .into_iter()
                 .collect::<Vec<_>>(),
+            uses_clock.then(|| clock.expect("validated clock above")),
         );
         let window = request.resolve(hook_ctx.__keyset_pagination_config())?;
         let values = window
@@ -111,6 +120,7 @@ where
             EntityQuery::<T, B>::__fetch_keyset_window_in_transaction(
                 hook_ctx,
                 &filter,
+                clock,
                 values.as_deref(),
                 direction,
                 window.limit.saturating_add(1),
@@ -126,11 +136,16 @@ where
         }
         let edges = entities
             .into_iter()
-            .map(|entity| Edge {
-                cursor: encode_keyset_cursor(&fingerprint, entity.keyset_values()),
-                node: entity,
+            .map(|entity| {
+                let values = entity
+                    .keyset_values_at(clock)
+                    .map_err(|_| OrmPublicError::new(OrmErrorCode::AuthorizationMisconfigured))?;
+                Ok(Edge {
+                    cursor: encode_keyset_cursor(&fingerprint, values),
+                    node: entity,
+                })
             })
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>, OrmPublicError>>()?;
         let had_cursor = window.cursor.is_some();
         Ok(Connection {
             page_info: PageInfo {

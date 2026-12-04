@@ -465,15 +465,16 @@ A listing enters only the directories that can hold keys with its prefix:
 for the prefix `a/b`, it enumerates the root, `a`, and every directory whose
 path starts with `a/b`, such as `a/b/` and `a/bc/`, but no other subtree. The
 limits above apply to what it enumerates. `list_blobs` lists those
-directories once and filters the names by prefix. `list_blobs_page` must list
-them again for every page, because SMB has no ordered, resumable
-enumeration, so prefer `list_blobs`. Its continuation tokens are
-opaque, begin with `smb1:`, and carry the page and key counts of their chain:
-a chain fails after 1,024 pages or after returning more than
-`max_listing_entries` keys in total, so a server that adds names between
-pages cannot keep a paged listing going forever. A token this backend did not
-issue is rejected with `PreconditionFailed`. A malformed token, or one whose
-chain has used its 1,024 pages, is refused before the tree is listed.
+directories once and filters the names by prefix. `list_blobs_page` reads
+only the directories needed for a page and its lookahead key. A continuation
+records the last returned key, so resuming skips every subtree that sorts
+entirely before it. Each visited directory still has to be enumerated and
+sorted because SMB does not report entries in key order. A flat directory is
+therefore re-read for each of its pages.
+
+Tokens are opaque and begin with `smb1:`. A chain fails after 1,024 pages or
+after returning more than `max_listing_entries` keys. The backend rejects a
+malformed token or an exhausted chain before listing the share.
 
 The worker accepts a response only for a message ID this client sent and that
 has not been answered. A response to any other ID, including one sent before
@@ -520,14 +521,15 @@ separate connections over 25 keys and checks that exactly one wins each key
 with its complete content, and checks readers during a conditional write.
 
 Deleting a name removes only that name, on Samba and on NTFS, so removing
-the temporary name after the link leaves the object at the key. The handle
-that sends the link never has delete-on-close set, and the write handle
-clears it before it closes, so no handle can delete the linked object.
+the temporary name after the link leaves the object at the key. The write
+handle clears delete-on-close before it sends the link, so closing it
+preserves the published object.
 
 Uploads consume `StorageByteStream` incrementally and hash while writing.
-An input item may be arbitrarily large: the backend splits it without collecting
-the body. SMB2 `MaxWriteSize` is the WRITE payload limit and excludes protocol,
-signing, and encryption framing, so no framing bytes are subtracted. For
+The backend splits large input items and coalesces small items up to a request
+limit. It flushes a partially filled batch at end of stream or after waiting
+up to 5 ms for more input. SMB2 `MaxWriteSize` is the WRITE payload limit and
+excludes protocol, signing, and encryption framing. For
 interoperability, the backend additionally caps each request at 1 MiB and rounds
 larger limits down to a 64 KiB SMB2 credit boundary. It handles partial
 acknowledgements by advancing both the slice and file offset, and rejects a
@@ -545,8 +547,9 @@ later objects under a known parent issue no directory CREATE requests. A
 successful reconnect or path-not-found response clears cached directory facts
 before safe reconstruction.
 
-Downloads use fixed chunks. `max_transfer_concurrency` bounds the READ and
-WRITE requests in flight: each request takes a transfer permit and releases
+Downloads read up to the negotiated maximum READ size, capped at 1 MiB per
+request. `max_transfer_concurrency` bounds the READ and WRITE requests in
+flight: each request takes a transfer permit and releases
 it when the response arrives, so a download whose consumer stops reading, or
 an upload whose body stops yielding, holds an open handle but no permit and
 never blocks other transfers. Connection and
