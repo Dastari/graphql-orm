@@ -633,6 +633,20 @@ fn selected_node_lookup(
         .map(|selected| (*selected).clone())
 }
 
+/// The admitted subgraph execution targets of the graph this request is pinned to.
+#[derive(Clone)]
+struct SelectedExecutionTargets(Arc<crate::lifecycle::ExecutionTargets>);
+
+// Clone the targets handle out of the context so no shard read lock is held
+// while DNS/network policy validation awaits.
+fn selected_execution_targets(
+    context: &hive_router::plugins::plugin_context::PluginContext,
+) -> Option<SelectedExecutionTargets> {
+    context
+        .get_ref::<SelectedExecutionTargets>()
+        .map(|selected| (*selected).clone())
+}
+
 #[derive(Clone, Copy)]
 struct TrustedInternalSubscription;
 
@@ -919,6 +933,9 @@ impl RouterPlugin for StaticGraphPlugin {
             payload
                 .context
                 .insert(SelectedNodeLookup(selected.graph.node_lookup.clone()));
+            payload
+                .context
+                .insert(SelectedExecutionTargets(selected.execution_targets.clone()));
             if let Some(internal) = &self.runtime.internal_subscription {
                 let is_internal_subscription = payload.router_http_request.path() == internal.path;
                 let mut internal_headers = payload
@@ -1358,13 +1375,15 @@ impl RouterPlugin for StaticGraphPlugin {
         let metrics = self.runtime.lifecycle.metrics();
         metrics.subgraph_request();
         let started = Instant::now();
-        if self
-            .runtime
-            .lifecycle
-            .validate_execution_target(payload.subgraph_name, &payload.endpoint.to_string())
-            .await
-            .is_err()
-        {
+        let target_valid = match selected_execution_targets(payload.context) {
+            Some(targets) => targets
+                .0
+                .validate(payload.subgraph_name, &payload.endpoint.to_string())
+                .await
+                .is_ok(),
+            None => false,
+        };
+        if !target_valid {
             return payload.end_with_graphql_error(
                 GraphQLError::from_message_and_code(
                     "dynamic subgraph destination failed network policy",
@@ -1922,6 +1941,25 @@ mod tests {
         drop(selected);
         renewal.join().unwrap();
         result.expect("node lookup snapshot must not retain a context shard read lock");
+    }
+
+    #[test]
+    fn selected_execution_targets_snapshot_releases_the_context_shard_before_renewal() {
+        let context = Arc::new(hive_router::plugins::plugin_context::PluginContext::default());
+        let targets = Arc::new(crate::lifecycle::ExecutionTargets::default());
+        context.insert(SelectedExecutionTargets(targets.clone()));
+        let selected =
+            selected_execution_targets(&context).expect("selected execution targets snapshot");
+        let (sent, received) = std::sync::mpsc::channel();
+        let writer = context.clone();
+        let renewal = std::thread::spawn(move || {
+            writer.insert(SelectedExecutionTargets(targets));
+            sent.send(()).unwrap();
+        });
+        let result = received.recv_timeout(std::time::Duration::from_secs(5));
+        drop(selected);
+        renewal.join().unwrap();
+        result.expect("execution targets snapshot must not retain a context shard read lock");
     }
 
     #[test]

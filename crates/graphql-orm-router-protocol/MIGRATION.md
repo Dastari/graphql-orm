@@ -3,12 +3,24 @@ title: graphql-orm-router-protocol migration guide
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-08-11
+last_reviewed: 2026-12-04
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # graphql-orm-router-protocol migration guide
+
+## 0.4.0 to 0.5.0: bounded extension validation and iterative canonicalization
+
+**No action.** Protocol wire major 1, canonical JSON output, fingerprints, and
+public API signatures are unchanged. `DescriptorExtension` validation now
+rejects extension payloads nested deeper than 124 JSON containers
+(`serde_json`'s 127-level document limit minus the 3 wrapping container levels
+of `SubgraphDescriptor`'s `extensions[].payload`, ensuring every accepted
+payload decodes over the wire) with `ProtocolErrorKind::InvalidDescriptor`,
+enforces the 1 MiB payload size limit through a bounded streaming counter
+without allocating a serialization buffer, and canonicalizes JSON payloads
+iteratively without call-stack recursion.
 
 ## 0.3.1 to 0.4.0
 
