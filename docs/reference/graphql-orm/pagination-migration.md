@@ -842,22 +842,51 @@ legacy exact list if an exact callback-based total is essential.
 
 Scan cursors use the `goms2.<key_id>.<sealed>` XChaCha20-Poly1305 codec so
 denied sort values are not disclosed. They authenticate the active key
-identifier, the caller's principal and tenant identity (`AuthSubject`,
-`DbAuthContext`, `SystemAccess`, and `graphql` vs `repository` surface), the
-entity name, keyset order, filter identities, and optional `PolicyClock` as
-AEAD associated data, and carry an expiry timestamp enforced against
-`AuthorizedScanConfig::cursor_ttl` (default 1 hour, configurable from 1 ms to
-30 days via `with_cursor_ttl`). Share the key ring securely across instances
-that accept the same cursors; do not put keys in client configuration. Rotate
-keys without invalidating in-flight cursors by adding the new key with
+identifier, query surface (`graphql` vs `repository`), entity name, keyset
+order, filter identities, optional `PolicyClock`, ORM identity and grant fields
+(`AuthSubject` `id`, `user_id`, `tenant_id`, `organization_id`, `actor_id`,
+`roles`, `scopes`; `DbAuthContext` `subject`, `user_id`, `tenant_id`,
+`organization_id`, `actor_id`, `roles`, `scopes`, `policy_version`; and
+`SystemAccess` `name` and `capabilities` from request context or
+`Database::system_access()`), plus any host-contributed `ScanCursorBinding` or
+`AuthorizedScanConfig::with_binding_fn` bytes as AEAD associated data, and carry
+an expiry timestamp enforced against `AuthorizedScanConfig::cursor_ttl` (default
+1 hour, configurable from 1 ms to 30 days via `with_cursor_ttl`). Per-token and
+per-request identifiers (`token_id`, `session_id`, `correlation_id`) are
+deliberately excluded so cursors survive token refresh; `claims` / `claims_json`,
+`assurance`, and custom host context types are not inspected automatically.
+
+On the GraphQL surface, scans fail closed with `AUTHORIZATION_MISCONFIGURED`
+before reading rows when neither an ORM identity (`AuthSubject`,
+`DbAuthContext`, or `SystemAccess`) nor a host binding (`ScanCursorBinding` in
+`Request::data` or `AuthorizedScanConfig::with_binding_fn`) is present (matching
+`AuthorizedPageConfig`, which refuses empty bindings). Hosts that identify
+callers through custom context types, depend on custom claims or assurance, or
+serve deliberately public/anonymous GraphQL scans must contribute a
+server-authored binding via `Request::data(ScanCursorBinding::new(binding))` or
+`AuthorizedScanConfig::with_binding_fn` (or use
+`EntityQuery::fetch_authorized_page` with an explicit `AuthorizedPageBinding`).
+On the repository surface, hosts can likewise attach a `ScanCursorBinding` via
+`EntityQuery::with_scan_cursor_binding` or `Database::with_scan_cursor_binding`
+(for scoped handles, never a globally shared GraphQL schema `Database`), or
+configure `AuthorizedScanConfig::with_binding_fn`.
+
+Keyset positions whose sealed `goms2` cursor exceeds
+`AuthorizedScanConfig::max_cursor_bytes` (default 8 KiB,
+`AUTHORIZED_SCAN_DEFAULT_MAX_CURSOR_BYTES`) fail at issue with
+`AUTHORIZATION_MISCONFIGURED`; raise the bound up to 64 KiB with
+`AuthorizedScanConfig::with_max_cursor_bytes` when paging over long keyset
+columns. Share the key ring securely across instances that accept the same
+cursors; do not put keys in client configuration. Rotate keys without
+invalidating in-flight cursors by adding the new key with
 `AuthorizedPageKeys::accepting`, promoting it to active while keeping the
 previous key accepted for at least the cursor TTL, and then removing the old
-key. Any cursor that fails caller or query binding, expires, names an unknown
-or removed key, is tampered or truncated, or uses the retired pre-0.272.0
-`goms1` prefix is refused before any row is read with the same `CURSOR_INVALID`
-error (`"invalid cursor"`, no `reason` extension). Cursors remain positions,
-never credentials: every page still re-evaluates entity, row, and field
-authorization for the caller.
+key. Any cursor that fails caller, grant, host, or query binding, expires, names
+an unknown or removed key, is tampered or truncated, or uses the retired
+pre-0.272.0 `goms1` prefix is refused before any row is read with the same
+`CURSOR_INVALID` error (`"invalid cursor"`, no `reason` extension). Cursors and
+their bindings remain positions, never credentials: every page still
+re-evaluates entity, row, and field authorization for the caller.
 
 The budget bounds fetched/decoded candidates and callback invocations per
 request, not callback latency or total database execution work. Sparse

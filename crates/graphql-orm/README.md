@@ -10,12 +10,17 @@ supersedes: []
 
 # `graphql-orm`
 
-Version 0.272.0 binds authorized scan cursors (`goms2`) to the authenticated
-principal, tenant, and query context in AEAD associated data, enforces a
-configurable cursor TTL (1-hour default), and adds key-ID rotation on
-`AuthorizedScanConfig` (`with_keys`, `with_cursor_ttl`,
-`with_max_cursor_bytes`). Outstanding pre-upgrade `goms1` scan cursors are
-invalidated.
+Version 0.272.0 binds authorized scan cursors (`goms2`) in AEAD associated data
+to ORM identity and grant types (`AuthSubject` id/user/tenant/organization/actor/roles/scopes,
+`DbAuthContext` identity/roles/scopes/policy_version, `SystemAccess`
+name/capabilities), optional host-authored bindings (`ScanCursorBinding` /
+`AuthorizedScanConfig::with_binding_fn` on GraphQL and repository surfaces),
+query surface, entity, order, filter, and optional `PolicyClock`. GraphQL scans
+without an ORM identity or host binding fail closed with
+`AUTHORIZATION_MISCONFIGURED`. Scan cursors enforce a configurable TTL (1-hour
+default) and 8 KiB default cap (`with_max_cursor_bytes` up to 64 KiB), support
+key-ID rotation (`AuthorizedScanConfig::with_keys`), invalidate pre-upgrade
+`goms1` cursors, and remain positions rather than credentials.
 [Migration](../../MIGRATION.md#02720-bind-authorized-scan-cursors-to-the-caller-and-add-expiry) ·
 [Pagination reference](../../docs/reference/graphql-orm/pagination-migration.md#opt-in-bounded-scans)
 

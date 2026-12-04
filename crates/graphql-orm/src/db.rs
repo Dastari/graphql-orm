@@ -188,6 +188,8 @@ pub struct Database<B: OrmBackend = DefaultBackend> {
     subscription_authority_recheck_interval: std::time::Duration,
     /// The named system access this handle presents to policies, if any.
     system_access: Option<Arc<crate::graphql::auth::SystemAccess>>,
+    /// Optional server-authored host binding for `goms2` scan cursors on this handle.
+    scan_cursor_binding: Option<Arc<crate::graphql::orm::ScanCursorBinding>>,
     /// Opt-in: a generated GraphQL mutation presents its request's authority
     /// to policies for the nested operations of its mutation hook.
     propagate_request_authority_to_hooks: bool,
@@ -226,6 +228,7 @@ impl<B: OrmBackend> Clone for Database<B> {
             subscription_key_limit: self.subscription_key_limit,
             subscription_authority_recheck_interval: self.subscription_authority_recheck_interval,
             system_access: self.system_access.clone(),
+            scan_cursor_binding: self.scan_cursor_binding.clone(),
             propagate_request_authority_to_hooks: self.propagate_request_authority_to_hooks,
             _backend: PhantomData,
         }
@@ -314,6 +317,7 @@ impl<B: OrmBackend> Database<B> {
             subscription_authority_recheck_interval:
                 DEFAULT_SUBSCRIPTION_AUTHORITY_RECHECK_INTERVAL,
             system_access: None,
+            scan_cursor_binding: None,
             propagate_request_authority_to_hooks: false,
             identity: HandleIdentity::fresh(),
             _backend: PhantomData,
@@ -358,6 +362,7 @@ impl<B: OrmBackend> Database<B> {
             subscription_authority_recheck_interval:
                 DEFAULT_SUBSCRIPTION_AUTHORITY_RECHECK_INTERVAL,
             system_access: None,
+            scan_cursor_binding: None,
             propagate_request_authority_to_hooks: false,
             identity: HandleIdentity::fresh(),
             _backend: PhantomData,
@@ -399,6 +404,7 @@ impl<B: OrmBackend> Database<B> {
             subscription_authority_recheck_interval:
                 DEFAULT_SUBSCRIPTION_AUTHORITY_RECHECK_INTERVAL,
             system_access: None,
+            scan_cursor_binding: None,
             propagate_request_authority_to_hooks: false,
             identity: HandleIdentity::fresh(),
             _backend: PhantomData,
@@ -440,6 +446,7 @@ impl<B: OrmBackend> Database<B> {
             subscription_authority_recheck_interval:
                 DEFAULT_SUBSCRIPTION_AUTHORITY_RECHECK_INTERVAL,
             system_access: None,
+            scan_cursor_binding: None,
             propagate_request_authority_to_hooks: false,
             identity: HandleIdentity::fresh(),
             _backend: PhantomData,
@@ -481,6 +488,7 @@ impl<B: OrmBackend> Database<B> {
             subscription_authority_recheck_interval:
                 DEFAULT_SUBSCRIPTION_AUTHORITY_RECHECK_INTERVAL,
             system_access: None,
+            scan_cursor_binding: None,
             propagate_request_authority_to_hooks: false,
             identity: HandleIdentity::fresh(),
             _backend: PhantomData,
@@ -525,6 +533,7 @@ impl<B: OrmBackend> Database<B> {
             subscription_authority_recheck_interval:
                 DEFAULT_SUBSCRIPTION_AUTHORITY_RECHECK_INTERVAL,
             system_access: None,
+            scan_cursor_binding: None,
             propagate_request_authority_to_hooks: false,
             identity: HandleIdentity::fresh(),
             _backend: PhantomData,
@@ -576,6 +585,7 @@ impl<B: OrmBackend> Database<B> {
             subscription_authority_recheck_interval:
                 DEFAULT_SUBSCRIPTION_AUTHORITY_RECHECK_INTERVAL,
             system_access: None,
+            scan_cursor_binding: None,
             propagate_request_authority_to_hooks: false,
             identity: HandleIdentity::fresh(),
             _backend: PhantomData,
@@ -1579,6 +1589,31 @@ impl<B: OrmBackend> Database<B> {
     /// Return the bounded authorized scan configuration, if enabled.
     pub fn authorized_scan_config(&self) -> Option<&crate::graphql::orm::AuthorizedScanConfig> {
         self.scan_config.as_ref()
+    }
+
+    /// Return the host [`ScanCursorBinding`](crate::graphql::orm::ScanCursorBinding)
+    /// attached to this database handle, if any.
+    pub fn scan_cursor_binding(&self) -> Option<&crate::graphql::orm::ScanCursorBinding> {
+        self.scan_cursor_binding.as_deref()
+    }
+
+    /// Return a copy of this handle that contributes `binding` to every `goms2`
+    /// authorized scan cursor opened or issued on it, including generated
+    /// repository `Entity::authorized_scan` calls.
+    ///
+    /// Use this on scoped repository handles (for example per-tenant or
+    /// per-worker handles, like [`Self::with_system_access`]). Do not install a
+    /// single caller's binding on a globally shared GraphQL schema `Database`;
+    /// on the GraphQL surface, attach per-request
+    /// [`ScanCursorBinding`](crate::graphql::orm::ScanCursorBinding) in
+    /// `async_graphql::Request::data` or configure
+    /// [`AuthorizedScanConfig::with_binding_fn`](crate::graphql::orm::AuthorizedScanConfig::with_binding_fn).
+    pub fn with_scan_cursor_binding(
+        mut self,
+        binding: impl Into<crate::graphql::orm::ScanCursorBinding>,
+    ) -> Self {
+        self.scan_cursor_binding = Some(Arc::new(binding.into()));
+        self
     }
 
     /// Enable context-bound authorized pages
