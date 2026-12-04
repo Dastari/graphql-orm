@@ -21,7 +21,8 @@ and lifecycle contracts and are never enabled by discovery.
 `AiCapabilityIndex::compile` runs only after the public GraphQL schema and
 `GraphqlSemanticCatalog` are finished. It consumes the exact target ID and
 schema fingerprint, generated query/mutation/subscription catalogues, reviewed
-static descriptors and exact target-policy fingerprint. Compilation is
+static descriptors and exact target-policy fingerprint. Every capability in
+those catalogues must name that same logical target. Compilation is
 deterministic and all-or-nothing under independent maximum entry count,
 per-entry bytes and total bytes.
 
@@ -34,8 +35,11 @@ semantic, capability, entry and index fingerprints.
 
 ### Entity capabilities
 
-Index version 3 (`AI_CAPABILITY_INDEX_VERSION`) holds one entry per entity,
-not one per root. Every generated query root of one entity becomes a member of
+Index version 4 (`AI_CAPABILITY_INDEX_VERSION`) holds one entry per entity,
+not one per root, requires every compiled capability catalogue to match the
+index's declared logical target, and rejects pre-version-4 persisted indexes on
+deserialization and index-set admission so hosts recompile them. Every
+generated query root of one entity becomes a member of
 one `AiCapabilityKind::GeneratedEntity` entry (shape `Entity`), listed in its
 `operations`. The entity entry carries the entity's scalar, relationship and
 aggregate summaries once; its capability fingerprint covers every member
@@ -762,8 +766,24 @@ for complete inline plan schemas. The same candidate reference remains
 available for ordinary describe.
 
 Direct broker hosts use `dispatch_discover_with_catalog` with their current
-tool catalog and output bound. The ORM coordinator applies the opt-in when
-dispatching discovery. Discovery keeps its default response and the same
+tool catalog and output bound. Bind active logical-target schema pins on the
+broker with `AiCapabilityDiscoveryBroker::with_active_targets` and, for
+defence-in-depth entry-to-target checks on every broker operation,
+`AiCapabilityDiscoveryBroker::with_active_tool_catalog`
+(`dispatch_discover_with_catalog` also checks the supplied catalog automatically
+when active targets are bound), or verify pins directly with
+`GraphqlExecutionTargetRegistry::matches_schema`. Bind the complete catalog.
+When bound, an index whose target is missing or pinned to a different finished
+SDL fails closed, as does an index with an entry or grouped operation whose
+capability ID is present in the bound catalog under another logical target.
+The catalog guard does not check IDs absent from the catalog, and those
+entries cannot execute. Discover, browse and describe refuse with
+`AI_CAPABILITY_STALE` (`capability_stale`). `describe_type` and execute, which
+start from a loaded reference, refuse with `AI_CAPABILITY_SELECTION_STALE`
+(`selection_stale`). `AiRuntime::bind_capability_broker` always binds both the
+active target registry and the runtime's full tool catalog. The ORM
+coordinator applies the opt-in when dispatching discovery. Discovery keeps its
+default response and the same
 tool definitions and session identity. Attached metadata uses the
 `capability-broker-discover-inline/v1` disclosure contract.
 

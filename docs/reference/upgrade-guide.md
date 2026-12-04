@@ -68,6 +68,15 @@ changelog to decide.
 
 ### Unreleased
 
+- **Action needed** — AI 0.184.0 and tool profiles 0.46.0 require the owning
+  subgraph SDL for GraphQL tool registration and manifest decoding, bump
+  `AI_CAPABILITY_INDEX_VERSION` to `4` (recompile persisted capability
+  indexes), enforce a 128-level pre-parse delimiter nesting limit on GraphQL
+  tool documents (sized for a thread stack of at least 1 MiB in debug
+  builds), and expose `with_active_targets` / `with_active_tool_catalog`
+  / `matches_schema` for direct broker hosts (#912).
+  [Migration](../../MIGRATION.md#validate-ai-tools-against-finished-sdl-912)
+
 - **Action needed** (ORM/macros 0.262.0, #521). Declare the deployed type on
   writable SQL Server date-annotated String fields.
   [Migration](../../MIGRATION.md#declare-sql-server-temporal-storage-521)

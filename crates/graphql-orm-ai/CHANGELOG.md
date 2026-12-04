@@ -10,6 +10,29 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.184.0 (breaking release)
+
+- **Breaking (#912).** Static GraphQL tool registration requires the exact
+  finished SDL and refuses mapped transient inputs before catalog admission.
+  Document admission, control-plane checks, and remote-execution document
+  checks enforce the pre-parse syntactic delimiter nesting limit
+  (`AI_GRAPHQL_TOOL_DOCUMENT_MAXIMUM_NESTING_DEPTH = 128`, sized for a thread
+  stack of at least 1 MiB in debug builds). Internal
+  descriptors reject GraphQL documents and contracts. Runtime construction
+  checks static and typed registrations against the active target schema pin.
+  `AI_CAPABILITY_INDEX_VERSION` is bumped to `4`, refusing pre-version-4
+  persisted indexes until recompiled. Provider offers, broker metadata, and
+  broker execution enforce the active target schema pin. Index entries whose
+  capability IDs are present in the bound tool catalog must belong to the
+  index's target. This guard does not check entries absent from that catalog,
+  and they cannot execute. `AiRuntime::bind_capability_broker` always binds
+  the runtime's full catalog. Direct broker hosts can opt into the same guard
+  via `AiCapabilityDiscoveryBroker::with_active_targets`,
+  `AiCapabilityDiscoveryBroker::with_active_tool_catalog`, and
+  `GraphqlExecutionTargetRegistry::matches_schema`, and should bind their
+  complete catalog with `with_active_tool_catalog`.
+  [Migration](MIGRATION.md#validate-ai-tools-against-finished-sdl-912)
+
 ## Unreleased - 0.183.0
 
 - Carry main's explicit test and benchmark backend selection into the

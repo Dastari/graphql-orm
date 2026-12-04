@@ -570,6 +570,9 @@ fn document_selects_exact_generated_root(
     expected_kind: GraphqlOperationKind,
     expected_field: &str,
 ) -> bool {
+    if crate::profiles::validate_graphql_document_nesting_depth(document).is_err() {
+        return false;
+    }
     let Ok(document) = parse_query(document) else {
         return false;
     };

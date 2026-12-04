@@ -10,6 +10,14 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.184.0 validates manifest and standalone GraphQL tools against the exact
+finished SDL during registration. Source it from the mounted owning schema
+or verify it against an independently provisioned active target pin.
+Compile typed capability catalogs and their broker indexes from that same
+SDL and logical target. The runtime rejects mismatched registrations and
+refuses broker metadata and execution from stale indexes.
+[Migration guide](MIGRATION.md#validate-ai-tools-against-finished-sdl-912)
+
 AI 0.183.0 carries main's explicit test backend selection into the breaking
 branch. See the
 [migration guide](MIGRATION.md#01820-to-01830-breaking-branch-test-backends).

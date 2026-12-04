@@ -1040,6 +1040,11 @@ fn request_matches_operation(request: &ToolGraphqlRequest, kind: AiToolOperation
     {
         return false;
     }
+    if graphql_orm_ai_tool_profiles::validate_graphql_document_nesting_depth(&request.document)
+        .is_err()
+    {
+        return false;
+    }
     let Ok(document) = async_graphql_parser::parse_query(&request.document) else {
         return false;
     };

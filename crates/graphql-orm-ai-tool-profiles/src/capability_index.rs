@@ -30,10 +30,14 @@ use crate::{
 
 /// Current compact capability-index contract version.
 ///
-/// Version 3 groups every generated query root of one entity into a single
+/// Version 3 grouped every generated query root of one entity into a single
 /// [`AiCapabilityKind::GeneratedEntity`] entry, so the index holds one entry
 /// per entity instead of one per root.
-pub const AI_CAPABILITY_INDEX_VERSION: u16 = 3;
+///
+/// Version 4 requires every compiled capability catalogue to match the index's
+/// declared logical target and rejects pre-version-4 persisted indexes on
+/// deserialization and set admission so hosts recompile them.
+pub const AI_CAPABILITY_INDEX_VERSION: u16 = 4;
 
 /// Version of the entity-capability identity and fingerprint.
 pub const AI_CAPABILITY_ENTITY_VERSION: u16 = 1;
@@ -320,7 +324,7 @@ pub struct AiCapabilityOperationMember {
 
 /// Complete deterministic compact index.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "SerializedAiCapabilityIndex")]
 pub struct AiCapabilityIndex {
     version: u16,
     target_id: GraphqlExecutionTargetId,
@@ -354,14 +358,58 @@ pub struct AiCapabilityIndex {
     compiled_subscriptions: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SerializedAiCapabilityIndex {
+    version: u16,
+    target_id: GraphqlExecutionTargetId,
+    schema_fingerprint: String,
+    semantic_catalogue_fingerprint: String,
+    target_policy_fingerprint: String,
+    entries: BTreeMap<AiToolId, AiCapabilityIndexEntry>,
+    fingerprint: String,
+    limits: AiCapabilityIndexLimits,
+}
+
+impl TryFrom<SerializedAiCapabilityIndex> for AiCapabilityIndex {
+    type Error = String;
+
+    fn try_from(raw: SerializedAiCapabilityIndex) -> Result<Self, Self::Error> {
+        if raw.version != AI_CAPABILITY_INDEX_VERSION {
+            return Err(format!(
+                "unsupported capability index version {} (expected {}); recompile the capability index from current catalogues",
+                raw.version, AI_CAPABILITY_INDEX_VERSION
+            ));
+        }
+        Ok(Self {
+            version: raw.version,
+            target_id: raw.target_id,
+            schema_fingerprint: raw.schema_fingerprint,
+            semantic_catalogue_fingerprint: raw.semantic_catalogue_fingerprint,
+            target_policy_fingerprint: raw.target_policy_fingerprint,
+            entries: raw.entries,
+            fingerprint: raw.fingerprint,
+            limits: raw.limits,
+            search_terms: SearchTermCache::default(),
+            operation_entries: OperationEntryCache::default(),
+            root_search: RootSearchCache::default(),
+            membership: MembershipCache::default(),
+            compiled_mutations: false,
+            compiled_subscriptions: false,
+        })
+    }
+}
+
 impl AiCapabilityIndex {
     /// Compiles one exact compact index from reviewed static descriptors and
     /// generated capability catalogues already compiled from the finished SDL.
     ///
     /// # Errors
     ///
-    /// Returns an error for source drift, duplicates, unsafe public metadata,
-    /// invalid fingerprints, or any count/entry/total serialization overflow.
+    /// Returns an error for source drift, a query, mutation, or subscription
+    /// catalogue whose capabilities name a different logical target, duplicates,
+    /// unsafe public metadata, invalid fingerprints, or any count/entry/total
+    /// serialization overflow.
     #[allow(clippy::too_many_arguments)]
     pub fn compile(
         target_id: GraphqlExecutionTargetId,
@@ -440,13 +488,14 @@ impl AiCapabilityIndex {
         if let Some(catalogue) = query_catalogue {
             // Roots of one entity become one entity entry; a root without
             // an entity stays a standalone entry.
+            require_catalogue_target(
+                &target_id,
+                catalogue
+                    .capabilities()
+                    .map(|capability| capability.target_id()),
+            )?;
             let mut by_entity = BTreeMap::<String, Vec<AiCapabilityIndexEntry>>::new();
             for capability in catalogue.capabilities() {
-                if catalogue.is_resolver_pinned() && capability.target_id() != &target_id {
-                    return Err(configuration_error(
-                        "pinned resolver catalogue target differs",
-                    ));
-                }
                 let operation = exact_operation(
                     &operations,
                     GraphqlOperationKind::Query,
@@ -481,6 +530,12 @@ impl AiCapabilityIndex {
             }
         }
         if let Some(catalogue) = mutation_catalogue {
+            require_catalogue_target(
+                &target_id,
+                catalogue
+                    .capabilities()
+                    .map(|capability| capability.target_id()),
+            )?;
             for capability in catalogue.capabilities() {
                 let operation = exact_operation(
                     &operations,
@@ -505,6 +560,12 @@ impl AiCapabilityIndex {
             }
         }
         if let Some(catalogue) = subscription_catalogue {
+            require_catalogue_target(
+                &target_id,
+                catalogue
+                    .capabilities()
+                    .map(|capability| capability.target_id()),
+            )?;
             for capability in catalogue.capabilities() {
                 let operation = exact_operation(
                     &operations,
@@ -666,6 +727,11 @@ impl AiCapabilityIndex {
     fn admitted_entry_bytes(&self) -> Result<u64, AiError> {
         if let Some(bytes) = self.membership.0.get() {
             return Ok(*bytes);
+        }
+        if self.version != AI_CAPABILITY_INDEX_VERSION {
+            return Err(configuration_error(
+                "capability index version is unsupported; recompile the capability index",
+            ));
         }
         self.limits.validate()?;
         if self.entries.len() > usize::from(self.limits.maximum_entries) {
@@ -2711,6 +2777,19 @@ fn exact_operation<'a>(
     Ok(operation)
 }
 
+fn require_catalogue_target<'a>(
+    target_id: &GraphqlExecutionTargetId,
+    capability_targets: impl IntoIterator<Item = &'a GraphqlExecutionTargetId>,
+) -> Result<(), AiError> {
+    if capability_targets
+        .into_iter()
+        .any(|capability_target| capability_target != target_id)
+    {
+        return Err(configuration_error("capability catalogue target differs"));
+    }
+    Ok(())
+}
+
 fn validate_catalogue_binding(
     binding: Option<(&str, &str)>,
     schema_fingerprint: &str,
@@ -4393,10 +4472,11 @@ mod tests {
             let root = decoded.entry(&member.capability_id).expect("grouped root");
             wire_digest.update(serde_json::to_vec(root).expect("wire root"));
         }
-        // Serialized index and reconstructed roots from the Vec-backed baseline.
+        // Serialized index and reconstructed roots from the Vec-backed layout,
+        // at index version 4.
         assert_eq!(
             hex::encode(wire_digest.finalize()),
-            "a2df7dd0b33e89e9eb76af90a71c0e22323d135412992802ab30243bc0aa8bd1"
+            "02329d280b0dc8dcbb153283c22e86052cfb062fe2fd08d902b95ce7fbd62afc"
         );
         for member in &entity.operations {
             let root = decoded.entry(&member.capability_id).expect("grouped root");
@@ -4811,5 +4891,299 @@ mod tests {
                 .collect::<Vec<_>>();
             assert_eq!(actual, reference_ranking(&[&roots], &query), "{text:?}");
         }
+    }
+
+    #[test]
+    fn index_refuses_a_catalogue_compiled_for_another_logical_target() {
+        use graphql_orm_operation_catalog::{
+            AiMutationExecutionPolicy, GraphqlEntitySemanticMetadata,
+            GraphqlSemanticArgumentDescriptor, GraphqlSubscriptionConditionField,
+            GraphqlSubscriptionConditionOperator, GraphqlSubscriptionObservationDescriptor,
+            GraphqlSubscriptionReplayMode,
+        };
+
+        let served = GraphqlExecutionTargetId::parse("served-application").expect("served target");
+        let other = GraphqlExecutionTargetId::parse("other-application").expect("other target");
+        let scalar = |field_name: &str, scalar_name: &str| GraphqlSemanticFieldMetadata {
+            field_name: field_name.to_owned(),
+            description: format!("Reviewed public {field_name}."),
+            type_ref: GraphqlSemanticTypeRef::named(
+                scalar_name,
+                GraphqlSemanticTypeKind::Scalar,
+                false,
+            ),
+            selectable: true,
+            filter_operators: Vec::new(),
+            filter_input: None,
+            sortable: false,
+            groupable: false,
+            aggregate_operators: Vec::new(),
+            aggregate_value_kind: None,
+            relationship: None,
+            classification: GraphqlSemanticClassification::Internal,
+            export: GraphqlSemanticExport::Exportable,
+            has_field_policy: false,
+        };
+        let entity = GraphqlEntitySemanticMetadata {
+            generated_input_members: Vec::new(),
+            entity_name: "Record".to_owned(),
+            description: "A reviewed application record.".to_owned(),
+            default_classification: GraphqlSemanticClassification::Internal,
+            fields: vec![scalar("recordId", "ID"), scalar("subject", "String")].into_boxed_slice(),
+            label_fields: Vec::new(),
+            record_version: None,
+        };
+        let argument = GraphqlSemanticArgumentDescriptor {
+            graphql_name: "recordId".to_owned(),
+            description: "Reviewed record identifier.".to_owned(),
+            type_ref: GraphqlSemanticTypeRef::named("ID", GraphqlSemanticTypeKind::Scalar, false),
+        };
+        let operation = |kind, field_name: &str| {
+            let operation = GraphqlSemanticOperationDescriptor::custom(
+                kind,
+                field_name,
+                "Operate on one reviewed application record.",
+                vec![argument.clone()],
+                GraphqlSemanticTypeRef::named("Record", GraphqlSemanticTypeKind::Object, false),
+                true,
+            )
+            .expect("operation semantics");
+            if kind == GraphqlOperationKind::Mutation {
+                operation
+                    .with_ai_mutation_execution(AiMutationExecutionPolicy::Automatic)
+                    .expect("mutation policy")
+            } else {
+                operation
+            }
+        };
+        let query_sdl = "schema { query: Query } type Query { GeneratedRecord(recordId: ID!): Record! } type Record { recordId: ID!, subject: String! }";
+        let query_semantics = GraphqlSemanticCatalog::compose_with_custom(
+            [entity.clone()],
+            &GraphqlOperationCatalog::compose(std::iter::empty()),
+            [operation(GraphqlOperationKind::Query, "GeneratedRecord")],
+        )
+        .expect("query semantics");
+        let queries = AiGraphqlQueryCapabilityCatalog::compile(
+            "records",
+            served.clone(),
+            query_sdl,
+            &query_semantics,
+            crate::AiGraphqlQueryCapabilityLimits::default(),
+        )
+        .expect("query catalogue");
+        let compile_queries = |target: &GraphqlExecutionTargetId| {
+            AiCapabilityIndex::compile(
+                target.clone(),
+                queries.finished_schema_fingerprint(),
+                &query_semantics,
+                Some(&queries),
+                None,
+                None,
+                [],
+                "target-policy-v1",
+                AiCapabilityIndexLimits::default(),
+            )
+        };
+        assert!(compile_queries(&served).is_ok());
+        let query_refusal = compile_queries(&other).expect_err("query target must match");
+        assert!(
+            query_refusal.to_string().contains("target differs"),
+            "{query_refusal}"
+        );
+
+        let mutation_sdl = "schema { query: Query, mutation: Mutation } type Query { health: Boolean! } type Mutation { UpdateRecord(recordId: ID!): Record! } type Record { recordId: ID!, subject: String! }";
+        let mutation_semantics = GraphqlSemanticCatalog::compose_with_custom(
+            [entity.clone()],
+            &GraphqlOperationCatalog::compose(std::iter::empty()),
+            [operation(GraphqlOperationKind::Mutation, "UpdateRecord")],
+        )
+        .expect("mutation semantics");
+        let mutations = crate::AiGraphqlMutationCapabilityCatalog::compile(
+            "records",
+            served.clone(),
+            mutation_sdl,
+            &mutation_semantics,
+            crate::AiGraphqlQueryCapabilityLimits::default(),
+        )
+        .expect("mutation catalogue");
+        assert!(mutations.capabilities().next().is_some());
+        let mutation_refusal = AiCapabilityIndex::compile(
+            other.clone(),
+            mutations.finished_schema_fingerprint(),
+            &mutation_semantics,
+            None,
+            Some(&mutations),
+            None,
+            [],
+            "target-policy-v1",
+            AiCapabilityIndexLimits::default(),
+        )
+        .expect_err("mutation target must match");
+        assert!(
+            mutation_refusal.to_string().contains("target differs"),
+            "{mutation_refusal}"
+        );
+
+        let subscription_sdl = "schema { query: Query, subscription: Subscription } type Query { health: Boolean! } type Subscription { RecordChanged(recordId: ID!): Record! } type Record { recordId: ID!, subject: String! }";
+        let subscription = GraphqlSemanticOperationDescriptor::custom(
+            GraphqlOperationKind::Subscription,
+            "RecordChanged",
+            "Observe reviewed record changes.",
+            vec![argument],
+            GraphqlSemanticTypeRef::named("Record", GraphqlSemanticTypeKind::Object, false),
+            true,
+        )
+        .expect("subscription semantics")
+        .with_subscription_observation(GraphqlSubscriptionObservationDescriptor {
+            replay_mode: GraphqlSubscriptionReplayMode::ReplayThenLive,
+            maximum_duration_seconds: Some(120),
+            maximum_events: Some(20),
+            condition_fields: vec![GraphqlSubscriptionConditionField {
+                field_name: "recordId".to_owned(),
+                operators: vec![GraphqlSubscriptionConditionOperator::Equal],
+            }],
+        })
+        .expect("subscription observation");
+        let subscription_semantics = GraphqlSemanticCatalog::compose_with_custom(
+            [entity],
+            &GraphqlOperationCatalog::compose(std::iter::empty()),
+            [subscription],
+        )
+        .expect("subscription semantics");
+        let subscriptions = crate::AiGraphqlSubscriptionCapabilityCatalog::compile(
+            "records",
+            served,
+            subscription_sdl,
+            &subscription_semantics,
+            crate::AiGraphqlSubscriptionCapabilityLimits::default(),
+        )
+        .expect("subscription catalogue");
+        assert!(subscriptions.capabilities().next().is_some());
+        let subscription_refusal = AiCapabilityIndex::compile(
+            other,
+            subscriptions.finished_schema_fingerprint(),
+            &subscription_semantics,
+            None,
+            None,
+            Some(&subscriptions),
+            [],
+            "target-policy-v1",
+            AiCapabilityIndexLimits::default(),
+        )
+        .expect_err("subscription target must match");
+        assert!(
+            subscription_refusal.to_string().contains("target differs"),
+            "{subscription_refusal}"
+        );
+    }
+
+    #[test]
+    fn persisted_v3_index_from_wrong_target_is_refused_with_recompile_error() {
+        // Exact v3 index JSON produced before the target-match check existed:
+        // header target_id is `other-application`, while the grouped operation
+        // belongs to a query catalogue compiled for `served-application` with
+        // the same finished SDL.
+        let prefix_v3_json = r#"{
+  "version": 3,
+  "target_id": "other-application",
+  "schema_fingerprint": "18985d60d5b8f5bff1c02028e8098bad159de962feed50b1cea471677db10fc9",
+  "semantic_catalogue_fingerprint": "fc67ccdf4b7548a10f2d3b2b561ad3edbfb8eaea0842958fc8fa854fa0054133",
+  "target_policy_fingerprint": "target-policy-v1",
+  "entries": {
+    "records.entity.record.grouped-fa5182b2827c3b3f": {
+      "id": "records.entity.record.grouped-fa5182b2827c3b3f",
+      "kind": "generated_entity",
+      "name": "Record records",
+      "description": "A reviewed application record.",
+      "namespace": "records",
+      "entity_name": "Record",
+      "operation_name": "Record",
+      "operation_shape": "entity",
+      "scalar_fields": [
+        {
+          "name": "recordId",
+          "description": "Reviewed public recordId.",
+          "filterable": false,
+          "sortable": false,
+          "groupable": false,
+          "aggregates": []
+        },
+        {
+          "name": "subject",
+          "description": "Reviewed public subject.",
+          "filterable": false,
+          "sortable": false,
+          "groupable": false,
+          "aggregates": []
+        }
+      ],
+      "relationships": [],
+      "aggregate_features": {
+        "count": false,
+        "sum_fields": [],
+        "group_by_fields": []
+      },
+      "result_classification": "internal",
+      "result_description": "Bounded Record reads (use); choose one operation per call.",
+      "result_record_cost": {
+        "maximumRootRecords": 1,
+        "maximumTotalRecords": 100,
+        "rootBoundRequired": false
+      },
+      "risk": "read_only",
+      "approval": "none",
+      "capability_fingerprint": "a12e77661d1bfc3dac7974edde0a386fb9304c1b6b25df4ac32a833df8f6aa0a",
+      "contract_fingerprint": "285a7ab2f0b4aa0e943d11318cd4b48f2b1ff384512a02d39adc8214d1d2201c",
+      "catalogue_fingerprint": "ec69edfed4e04b2610ad716ed63a35b593bb23bfe146e9d7d07a3d59d41d0360",
+      "schema_fingerprint": "18985d60d5b8f5bff1c02028e8098bad159de962feed50b1cea471677db10fc9",
+      "target_policy_fingerprint": "target-policy-v1",
+      "operations": [
+        {
+          "capability_id": "records.query.generatedrecord.auto-61f84ce4338574e4",
+          "operation_name": "GeneratedRecord",
+          "operation_shape": "custom",
+          "description": "Operate on one reviewed application record.",
+          "result_description": "Bounded use result for GeneratedRecord.",
+          "result_record_cost": {
+            "maximumRootRecords": 1,
+            "maximumTotalRecords": 100,
+            "rootBoundRequired": false
+          },
+          "risk": "read_only",
+          "approval": "none",
+          "capability_fingerprint": "665cad7bf0f472bbcf017694f34bacb29808d9bc8c915e608c7612b91e23ce9e",
+          "contract_fingerprint": "5ade1e483f4bcbea80c84bdff2de11299d2af32edefbfec307ec4658cbd8b1d2",
+          "catalogue_fingerprint": "ec69edfed4e04b2610ad716ed63a35b593bb23bfe146e9d7d07a3d59d41d0360"
+        }
+      ],
+      "fingerprint": "e01527f7c2f51979ff786f6142520c3beff80b36d56e99e524297c80c91d83a1"
+    }
+  },
+  "fingerprint": "beb9cbea0d4ad58d491e1bdf6687e2008e54458605c1ec9dd408a188fb287b82",
+  "limits": {
+    "maximum_entries": 2048,
+    "maximum_entry_bytes": 32768,
+    "maximum_total_bytes": 2097152,
+    "maximum_search_results": 32
+  }
+}"#;
+        let error = serde_json::from_str::<AiCapabilityIndex>(prefix_v3_json)
+            .expect_err("pre-fix v3 persisted index must be refused on deserialize");
+        let message = error.to_string();
+        assert!(
+            message.contains("recompile") && message.contains("version"),
+            "expected clear recompile error, got: {message}"
+        );
+
+        // Defence in depth: even an in-memory index constructed with an older
+        // version is refused during set admission.
+        let mut stale = synthetic_entity_index(1);
+        stale.version = 3;
+        let set_error = AiCapabilityIndexSet::compile([Arc::new(stale)])
+            .expect_err("index set must refuse an older index version");
+        assert!(
+            set_error.to_string().contains("recompile"),
+            "expected recompile message on set admission, got: {set_error}"
+        );
     }
 }

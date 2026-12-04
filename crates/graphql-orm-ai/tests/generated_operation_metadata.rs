@@ -156,6 +156,10 @@ fn custom_contract_wire_shape_remains_backward_compatible() {
 fn generated_registration_binds_exposure_document_and_host_classification() {
     let catalog = application_surface::graphql_orm_operation_catalog();
     let operation = list_operation(catalog);
+    let sdl = format!(
+        "type Query {{ {}: Connection! }} type Connection {{ edges: [Edge!]! }} type Edge {{ node: Record! }} type Record {{ id: ID! }}",
+        operation.field_name()
+    );
     let document = format!(
         "query ReviewedGeneratedRecords {{ {} {{ edges {{ node {{ id }} }} }} }}",
         operation.field_name()
@@ -163,7 +167,7 @@ fn generated_registration_binds_exposure_document_and_host_classification() {
     let disclosure = disclosure_schema(operation.field_name());
     let contract = GraphqlOperationContract::new(
         GraphqlExecutionTargetId::parse("local-application").expect("target ID"),
-        "complete-host-schema-v1",
+        finished_schema_fingerprint(&sdl),
         "ReviewedGeneratedRecords",
         &document,
         "generated-records-projection-v1",
@@ -189,6 +193,7 @@ fn generated_registration_binds_exposure_document_and_host_classification() {
     let mut tool_catalog = AiToolCatalog::new();
     tool_catalog
         .register_generated_with_disclosure(
+            &sdl,
             tool.clone(),
             disclosure.clone(),
             catalog,
@@ -199,7 +204,7 @@ fn generated_registration_binds_exposure_document_and_host_classification() {
 
     let mut legacy_catalog = AiToolCatalog::new();
     assert!(matches!(
-        legacy_catalog.register_with_disclosure(tool, disclosure),
+        legacy_catalog.register_with_disclosure(&sdl, tool, disclosure),
         Err(AiError::InvalidConfiguration(_))
     ));
 }
@@ -208,6 +213,10 @@ fn generated_registration_binds_exposure_document_and_host_classification() {
 fn generated_registration_rejects_policy_fingerprint_and_document_drift() {
     let catalog = application_surface::graphql_orm_operation_catalog();
     let operation = list_operation(catalog);
+    let sdl = format!(
+        "type Query {{ {}: Connection! }} type Connection {{ edges: [Edge!]! }} type Edge {{ node: Record! }} type Record {{ id: ID! }}",
+        operation.field_name()
+    );
     let document = format!(
         "query ReviewedGeneratedRecords {{ {} {{ edges {{ node {{ id }} }} }} }}",
         operation.field_name()
@@ -215,7 +224,7 @@ fn generated_registration_rejects_policy_fingerprint_and_document_drift() {
     let disclosure = disclosure_schema(operation.field_name());
     let contract = GraphqlOperationContract::new(
         GraphqlExecutionTargetId::parse("local-application").expect("target ID"),
-        "complete-host-schema-v1",
+        finished_schema_fingerprint(&sdl),
         "ReviewedGeneratedRecords",
         &document,
         "generated-records-projection-v1",
@@ -233,6 +242,7 @@ fn generated_registration_rejects_policy_fingerprint_and_document_drift() {
     let mut denied_catalog = AiToolCatalog::new();
     assert!(matches!(
         denied_catalog.register_generated_with_disclosure(
+            &sdl,
             descriptor(&document, contract.clone()),
             disclosure.clone(),
             catalog,
@@ -249,6 +259,7 @@ fn generated_registration_rejects_policy_fingerprint_and_document_drift() {
     let mut stale_catalog = AiToolCatalog::new();
     assert!(matches!(
         stale_catalog.register_generated_with_disclosure(
+            &sdl,
             descriptor(&document, stale),
             disclosure,
             catalog,
@@ -263,7 +274,7 @@ fn generated_registration_rejects_policy_fingerprint_and_document_drift() {
     );
     let extra_contract = GraphqlOperationContract::new(
         GraphqlExecutionTargetId::parse("local-application").expect("target ID"),
-        "complete-host-schema-v1",
+        finished_schema_fingerprint(&sdl),
         "ReviewedGeneratedRecords",
         &extra_root,
         "generated-records-projection-v1",
@@ -475,7 +486,9 @@ async fn pinned_target_uses_mounted_generated_and_registered_handwritten_resolve
     ])
     .unwrap();
 
-    let database = Database::connect_sqlite("sqlite::memory:").await.unwrap();
+    let database = Database::<SqliteBackend>::connect_sqlite("sqlite::memory:")
+        .await
+        .unwrap();
     let schema = resolver_surface::schema_builder(database).finish();
     let queries = AiGraphqlQueryCapabilityCatalog::compile_with_resolver_catalog(
         "reviewed",

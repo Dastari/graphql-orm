@@ -677,7 +677,7 @@ impl OrmAiSubscriptionWaitService {
         mut self,
         broker: Arc<crate::AiCapabilityDiscoveryBroker>,
     ) -> Self {
-        self.capability_broker = Some(broker);
+        self.capability_broker = Some(Arc::new(self.runtime.bind_capability_broker(&broker)));
         self
     }
 
@@ -3602,7 +3602,8 @@ impl OrmAiSubscriptionWaitService {
             provider_result.provider_kind().clone(),
             delivery.session_binding(),
         );
-        let execution = Box::pin(delivery.broker().authorize_broker_execution(
+        let delivery_broker = self.runtime.bind_capability_broker(delivery.broker());
+        let execution = Box::pin(delivery_broker.authorize_broker_execution(
             lease.principal_reference(),
             &run,
             session,

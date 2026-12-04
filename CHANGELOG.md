@@ -14,6 +14,26 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - AI 0.184.0, tool profiles 0.46.0 (breaking release)
+
+- **Breaking (#912).** AI 0.184.0 and tool profiles 0.46.0 require the
+  owning subgraph SDL for GraphQL tool manifest decoding and registration,
+  enforce a pre-parse GraphQL document delimiter nesting-depth limit
+  (`AI_GRAPHQL_TOOL_DOCUMENT_MAXIMUM_NESTING_DEPTH = 128`, sized for a thread
+  stack of at least 1 MiB in debug builds), and bump
+  `AI_CAPABILITY_INDEX_VERSION` to `4` so pre-version-4 persisted capability
+  indexes are refused until recompiled. AI checks the active target pin
+  before offering or brokering GraphQL tools. Index entries whose capability
+  IDs are present in the bound tool catalog must belong to the index's target.
+  This guard does not check entries absent from that catalog, and they cannot
+  execute. `AiRuntime::bind_capability_broker` always binds the runtime's full
+  catalog. AI exposes `AiCapabilityDiscoveryBroker::with_active_targets`,
+  `AiCapabilityDiscoveryBroker::with_active_tool_catalog`, and
+  `GraphqlExecutionTargetRegistry::matches_schema` for direct broker hosts,
+  who should bind their complete catalog with `with_active_tool_catalog`.
+  The compilers refuse mapped transient arguments and nested input fields.
+  [Migration](MIGRATION.md#validate-ai-tools-against-finished-sdl-912)
+
 ## Unreleased - ORM/macros 0.262.0 (breaking release)
 
 - **Breaking (#521).** Generated SQL Server insert, update and upsert bind

@@ -8961,6 +8961,7 @@ pub(crate) mod tests {
         let mut catalog = crate::AiToolCatalog::new();
         manifest
             .register_into(
+                &sdl,
                 &mut catalog,
                 operation_catalog,
                 &AdmitCanonicalGeneratedTool,

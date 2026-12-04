@@ -10,6 +10,27 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.46.0 (breaking release)
+
+- **Breaking (#912).** Manifest decoding and direct registration require the
+  owning subgraph SDL. Manifest catalog callbacks take schema-validated entries.
+  Admission applies an iterative pre-parse syntactic delimiter nesting limit
+  (`AI_GRAPHQL_TOOL_DOCUMENT_MAXIMUM_NESTING_DEPTH = 128`, counting `[`, `{`,
+  and `(` outside strings, block strings, and comments; exposed via
+  `validate_graphql_document_nesting_depth`; sized for a thread stack of at
+  least 1 MiB in debug builds) before calling the GraphQL parser,
+  and after parsing walks selections, named fragments, and inline input values
+  iteratively in first-error-wins order. Admission walks nested input fields
+  and reachable fragments, supports standalone interface and union selections,
+  and reports only the schema coordinate for transient-input refusals. Typed
+  capabilities check relationship arguments and reachable input-object fields.
+  `AI_CAPABILITY_INDEX_VERSION` is bumped to `4` (changing index serialization
+  and fingerprints): index compilation refuses a query, mutation, or
+  subscription catalogue compiled for a different logical target, and
+  pre-version-4 persisted indexes are refused on deserialization and index-set
+  admission so hosts recompile them.
+  [Migration](MIGRATION.md#validate-ai-tools-against-finished-sdl-912)
+
 ## Unreleased - 0.45.0 (breaking release)
 
 - **Breaking (#1004).** Compile public Changed predicates into one closed

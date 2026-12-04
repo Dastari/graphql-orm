@@ -194,7 +194,11 @@ mod filtered_changed {
         pub status: String,
     }
 
-    schema_roots! { backend: "sqlite", entities: [BrokerChangedRecord], }
+    schema_roots! {
+        backend: "sqlite",
+        schema_policy: "managed",
+        entities: [BrokerChangedRecord],
+    }
 }
 
 #[tokio::test]

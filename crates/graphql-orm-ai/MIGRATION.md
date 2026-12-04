@@ -12,6 +12,105 @@ supersedes: []
 
 ## Breaking release (unreleased)
 
+### Validate AI tools against finished SDL (#912)
+
+**Action needed** in AI 0.184.0. Supply the owning SDL before a manifest entry
+or standalone GraphQL descriptor enters the catalog, recompile persisted
+capability indexes for index format version 4, and keep GraphQL tool documents
+within the 128-level syntactic delimiter nesting limit. No AI schema-module or
+database migration is needed.
+
+Before
+
+```rust
+let manifest = AiGraphqlToolManifest::from_extension_payload(payload)?;
+manifest.register_into(&mut tools, operation_catalog, operation_policy)?;
+```
+
+After
+
+```rust
+let manifest = AiGraphqlToolManifest::from_extension_payload(payload, finished_sdl)?;
+manifest.register_into(finished_sdl, &mut tools, operation_catalog, operation_policy)?;
+```
+
+Source the exact finished SDL from the mounted owning schema, or verify its
+fingerprint against an independently provisioned active owner and target pin.
+Never load the SDL and manifest together from the same unverified bundle.
+Matching hashes establish consistency with the supplied bytes. The deployment
+establishes that those bytes describe the active schema.
+
+`register_into_with_finished_schema` accepts the same arguments as before.
+Federated hosts continue to pass active subgraph SDL to
+`AiGraphqlToolManifestSet::aggregate` before registering the set.
+
+Standalone GraphQL tools can still select interface fields and use fragments
+on interfaces or unions when another operation declares transient inputs.
+Registration checks the fields and fragments the tool uses. A variable that
+can carry a marked input-object member is refused, including through lists and
+non-null wrappers. Typed capabilities also refuse marked relationship
+arguments and reachable input-object members. GraphQL tool document checks
+enforce an iterative pre-parse delimiter nesting limit of
+`AI_GRAPHQL_TOOL_DOCUMENT_MAXIMUM_NESTING_DEPTH` (128, counting `[`, `{`, and
+`(` outside strings, block strings, and comments) before parsing, and walk
+selections, named fragments, and inline input values iteratively after parsing.
+The limit is sized for a thread stack of at least 1 MiB in debug builds.
+
+Install the independently verified fingerprint in
+`GraphqlExecutionTargetRegistry`. Runtime construction refuses static
+GraphQL descriptors and typed query, mutation, or subscription capabilities
+whose target is missing or pinned to a different SDL. Rebuild typed catalogs
+and recompile persisted broker indexes against the SDL actually served by each
+target: `AI_CAPABILITY_INDEX_VERSION` is now `4`, index compilation refuses a
+query, mutation, or subscription catalogue whose capabilities name a different
+logical target than the index, and pre-version-4 persisted indexes are refused
+on load and set admission with a recompile error. Provider dispatch checks
+offered definitions against the runtime catalog and active pin. The runtime
+also checks each current broker index against its target pin before returning
+metadata or admitting execution. Entries and grouped operations whose
+capability IDs are present in the bound tool catalog must belong to the index's
+logical target. This guard does not check entries absent from that catalog, and
+they cannot execute. `AiRuntime::bind_capability_broker` always binds the
+runtime's full catalog. Direct broker hosts can enable the same consistency
+checks with `AiCapabilityDiscoveryBroker::with_active_targets`,
+`AiCapabilityDiscoveryBroker::with_active_tool_catalog`, and
+`GraphqlExecutionTargetRegistry::matches_schema`, and should bind their
+complete catalog with `with_active_tool_catalog`. Use schema-aware
+registration for any descriptor carrying a GraphQL document or contract.
+
+For direct descriptor registration, bind the operation contract's schema
+fingerprint with `finished_schema_fingerprint(finished_sdl)` and pass the
+owning SDL to the catalog. Both methods refuse documents that map arguments
+marked `@transientInput`.
+
+```rust
+// Before
+tools.register_with_disclosure(descriptor, disclosure)?;
+tools.register_generated_with_disclosure(descriptor, disclosure, operations, policy)?;
+
+// After
+tools.register_with_disclosure(finished_sdl, descriptor, disclosure)?;
+tools.register_generated_with_disclosure(finished_sdl, descriptor, disclosure, operations, policy)?;
+```
+
+In custom implementations of `AiGraphqlToolManifestCatalog`, update the
+three callbacks to accept the validation token instead of separate descriptor
+and disclosure arguments.
+
+```rust
+// Before, callback calls used a descriptor and disclosure.
+catalog.register_custom_manifest_entry(descriptor, disclosure)?;
+catalog.register_generated_manifest_entry(descriptor, disclosure, operations, policy)?;
+catalog.register_aggregated_manifest_entry(descriptor, disclosure)?;
+
+// After, callbacks receive the entry supplied by the manifest or manifest set.
+catalog.register_custom_manifest_entry(validated)?;
+catalog.register_generated_manifest_entry(validated, operations, policy)?;
+catalog.register_aggregated_manifest_entry(validated)?;
+```
+
+See the [catalog callback migration](../graphql-orm-ai-tool-profiles/MIGRATION.md#validate-ai-tools-against-finished-sdl-912).
+
 ### Refresh subscriptions with Changed filters (#1004)
 
 **Action needed.** See the [workspace migration](../../MIGRATION.md#refresh-changed-subscription-schema-pins-1004)

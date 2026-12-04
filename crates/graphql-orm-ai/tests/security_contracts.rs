@@ -65,10 +65,15 @@ fn disclosure_schema() -> AiDisclosureSchema {
     .expect("disclosure schema should validate")
 }
 
+const STATIC_TOOL_SDL: &str = r#"
+type Query { records: [Record!]! }
+type Record { id: ID! }
+"#;
+
 fn contract(document: &str, disclosure: &AiDisclosureSchema) -> GraphqlOperationContract {
     GraphqlOperationContract::new(
         GraphqlExecutionTargetId::parse("application").expect("target ID"),
-        "schema-v1",
+        finished_schema_fingerprint(STATIC_TOOL_SDL),
         "Search",
         document,
         "records-projection-v1",
@@ -155,7 +160,7 @@ fn tool_catalog_is_discovery_not_enablement() {
     .with_graphql_contract(contract(document, &disclosure));
     let mut catalog = AiToolCatalog::new();
     catalog
-        .register_with_disclosure(descriptor.clone(), disclosure)
+        .register_with_disclosure(STATIC_TOOL_SDL, descriptor.clone(), disclosure)
         .expect("registration should succeed");
 
     let mut policy = AiToolPolicySet::new(ToolMaturity::ReadOnly);
@@ -235,7 +240,7 @@ fn tool_catalog_rejects_ai_control_plane_and_introspection() {
         .with_graphql_contract(contract(document, &disclosure));
         let mut catalog = AiToolCatalog::new();
         assert!(matches!(
-            catalog.register_with_disclosure(descriptor, disclosure.clone()),
+            catalog.register_with_disclosure(STATIC_TOOL_SDL, descriptor, disclosure.clone()),
             Err(AiError::InvalidConfiguration(_))
         ));
     }

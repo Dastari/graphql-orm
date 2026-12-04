@@ -1043,10 +1043,11 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-ai-tool-profiles"
-version = "0.45.0"
+version = "0.46.0"
 dependencies = [
  "async-graphql",
  "async-graphql-parser",
+ "async-graphql-value",
  "graphql-orm-operation-catalog",
  "hex",
  "jsonschema",

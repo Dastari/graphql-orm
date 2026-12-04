@@ -12,6 +12,101 @@ supersedes: []
 
 ## Breaking release (unreleased)
 
+### Validate AI tools against finished SDL (#912)
+
+**Action needed** in tool profiles 0.46.0. Manifest decoding and registration
+require the owning schema, persisted capability indexes must be recompiled for
+index format version 4, and GraphQL tool documents must stay within the
+128-level pre-parse delimiter nesting limit. No database migration is needed.
+
+Before
+
+```rust
+let manifest = AiGraphqlToolManifest::from_extension_payload(payload)?;
+manifest.register_into(&mut tools, operation_catalog, operation_policy)?;
+```
+
+After
+
+```rust
+let manifest = AiGraphqlToolManifest::from_extension_payload(payload, finished_sdl)?;
+manifest.register_into(finished_sdl, &mut tools, operation_catalog, operation_policy)?;
+```
+
+Source the exact finished SDL from the mounted owning schema, or verify its
+fingerprint against an independently provisioned active owner and target pin.
+Never load the SDL and manifest together from the same unverified bundle.
+Matching hashes establish consistency with the supplied bytes. The deployment
+establishes that those bytes describe the active schema.
+
+`register_into_with_finished_schema` accepts the same arguments as before.
+Federated hosts continue to pass active subgraph SDL to
+`AiGraphqlToolManifestSet::aggregate` before registering the set.
+
+Standalone GraphQL tools can still select interface fields and use fragments
+on interfaces or unions when another operation declares transient inputs.
+Registration checks the fields and fragments the tool uses. A variable that
+can carry a marked input-object member is refused, including through lists and
+non-null wrappers. Typed capabilities also refuse marked relationship
+arguments and reachable input-object members. Before invoking the recursive
+GraphQL parser, document checks enforce an iterative syntactic delimiter
+nesting limit of `AI_GRAPHQL_TOOL_DOCUMENT_MAXIMUM_NESTING_DEPTH` (128,
+counting `[`, `{`, and `(` outside strings, block strings, and comments;
+exposed as `validate_graphql_document_nesting_depth`), returning a validation
+error on deeply nested inline list, object, or argument structures. After
+parsing, selection, named-fragment, and inline input walks are iterative and
+preserve first-error-wins ordering, so long acyclic fragment chains are checked
+instead of overflowing the stack. The nesting limit is sized for a thread stack
+of at least 1 MiB in debug builds.
+
+`AI_CAPABILITY_INDEX_VERSION` is bumped to `4` (updating index serialization
+and fingerprints). `AiCapabilityIndex::compile` refuses a query, mutation, or
+subscription catalogue whose capabilities name a different logical target than
+the index, and deserialization plus `AiCapabilityIndexSet::compile` refuse
+pre-version-4 persisted indexes with a recompile error. Recompile persisted
+capability indexes against the target each catalogue was compiled for.
+
+Implementations of `AiGraphqlToolManifestCatalog` now receive a borrowed
+`AiValidatedGraphqlToolManifestEntry`. Use `validated.entry()` to read the
+descriptor and disclosure schema.
+
+```rust
+// Before
+fn register_generated_manifest_entry(
+    &mut self,
+    descriptor: AiToolDescriptor,
+    disclosure: AiDisclosureSchema,
+    operations: &GraphqlOperationCatalog,
+    policy: &dyn AiGeneratedGraphqlOperationPolicy,
+) -> Result<(), AiError>;
+fn register_custom_manifest_entry(
+    &mut self,
+    descriptor: AiToolDescriptor,
+    disclosure: AiDisclosureSchema,
+) -> Result<(), AiError>;
+fn register_aggregated_manifest_entry(
+    &mut self,
+    descriptor: AiToolDescriptor,
+    disclosure: AiDisclosureSchema,
+) -> Result<(), AiError>;
+
+// After
+fn register_generated_manifest_entry(
+    &mut self,
+    validated: AiValidatedGraphqlToolManifestEntry<'_>,
+    operations: &GraphqlOperationCatalog,
+    policy: &dyn AiGeneratedGraphqlOperationPolicy,
+) -> Result<(), AiError>;
+fn register_custom_manifest_entry(
+    &mut self,
+    validated: AiValidatedGraphqlToolManifestEntry<'_>,
+) -> Result<(), AiError>;
+fn register_aggregated_manifest_entry(
+    &mut self,
+    validated: AiValidatedGraphqlToolManifestEntry<'_>,
+) -> Result<(), AiError>;
+```
+
 ### 0.45.0 Changed predicate projection
 
 **Action needed** for catalogues compiled from subgraphs with opted-in

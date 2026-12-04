@@ -80,7 +80,7 @@ fn automatic_profile_roundtrips_exact_closed_mutation_contract() {
     let document = &descriptor.document;
     assert!(document.contains("changeRecord(value: $Value)"));
     let decoded =
-        AiGraphqlToolManifest::from_extension_payload(manifest.extension_payload().unwrap())
+        AiGraphqlToolManifest::from_extension_payload(manifest.extension_payload().unwrap(), SDL)
             .unwrap();
     decoded.validate_against_finished_schema(SDL).unwrap();
     assert_eq!(decoded, manifest);

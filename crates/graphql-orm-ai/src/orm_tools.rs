@@ -1459,10 +1459,10 @@ impl OrmAiApplicationToolCallService {
             provider_kind.clone(),
             delivery.session_binding(),
         );
+        let broker = self.runtime.bind_capability_broker(delivery.broker());
         let mut definitions = Vec::new();
         for binding in delivery.session().loaded_bindings() {
-            delivery
-                .broker()
+            broker
                 .authorize_execution(lease.principal_reference(), &run, &binding)
                 .await?;
             let definition = self
@@ -1863,10 +1863,11 @@ impl OrmAiApplicationToolCallService {
             provider_result.provider_kind().clone(),
             delivery.session_binding(),
         );
+        let broker = self.runtime.bind_capability_broker(delivery.broker());
         if operation != crate::AiCapabilityBrokerOperation::Execute {
             return Box::pin(
                 BrokerMetadataRequest {
-                    broker: delivery.broker(),
+                    broker: &broker,
                     principal: lease.principal_reference(),
                     run: &run,
                     session: delivery.session(),
@@ -1877,7 +1878,6 @@ impl OrmAiApplicationToolCallService {
             )
             .await;
         }
-        let broker = delivery.broker();
         let session = delivery.session();
         let execution = Box::pin(broker.authorize_broker_execution(
             lease.principal_reference(),
@@ -1934,7 +1934,7 @@ impl OrmAiApplicationToolCallService {
             .tool_calls()
             .get(context.tool_call_index)
             .ok_or(AiError::Conflict)?;
-        let broker = delivery.broker();
+        let broker = self.runtime.bind_capability_broker(delivery.broker());
         let session = delivery.session();
         let definition = self
             .runtime
@@ -5373,11 +5373,19 @@ impl BrokerMetadataRequest<'_> {
 
         let maximum_bytes = broker_metadata_maximum_bytes(self.session, self.maximum_output_bytes);
         let limit = maximum_bytes as usize;
+        let bound_broker;
+        let broker =
+            if self.broker.has_active_targets() && !self.broker.has_active_capability_targets() {
+                bound_broker = self.broker.clone().with_active_tool_catalog(self.catalog);
+                &bound_broker
+            } else {
+                self.broker
+            };
         match operation {
             Discover => {
                 let deferred = mode == crate::AiCapabilityDeliveryMode::ClientDeferred;
                 let output = if deferred {
-                    self.broker
+                    broker
                         .dispatch_client_deferred_discover(
                             self.principal, self.run, self.session, arguments, limit,
                         )
@@ -5393,7 +5401,7 @@ impl BrokerMetadataRequest<'_> {
                             }
                         })?
                 } else {
-                    Box::pin(self.broker.dispatch_discover_with_catalog(
+                    Box::pin(broker.dispatch_discover_with_catalog(
                         self.principal,
                         self.run,
                         self.session,
@@ -5415,7 +5423,7 @@ impl BrokerMetadataRequest<'_> {
                 Ok(BrokerCallOutput::metadata(output, fingerprint)?)
             }
             Browse => {
-                let output = Box::pin(self.broker.dispatch_bounded_browse(
+                let output = Box::pin(broker.dispatch_bounded_browse(
                     self.principal,
                     self.run,
                     self.session,
@@ -5428,8 +5436,7 @@ impl BrokerMetadataRequest<'_> {
                     broker_disclosure_fingerprint(operation),
                 )?)
             }
-            Describe => Ok(self
-                .broker
+            Describe => Ok(broker
                 .dispatch_rendered_describe(
                     self.principal,
                     self.run,
@@ -5507,8 +5514,7 @@ impl BrokerMetadataRequest<'_> {
                     },
                 )
                 .await?),
-            DescribeType => Ok(self
-                .broker
+            DescribeType => Ok(broker
                 .dispatch_rendered_describe_type(
                     self.principal,
                     self.run,

@@ -99,6 +99,15 @@ impl GraphqlExecutionTargetRegistry {
         self.targets.get(id)
     }
 
+    /// Returns `true` when `id` is registered and pinned to `fingerprint`.
+    ///
+    /// This checks only the registered finished-SDL pin; it grants no
+    /// execution authority.
+    pub fn matches_schema(&self, id: &GraphqlExecutionTargetId, fingerprint: &str) -> bool {
+        self.target(id)
+            .is_some_and(|target| target.schema_fingerprint == fingerprint)
+    }
+
     fn validate_contract(
         &self,
         contract: &GraphqlOperationContract,
@@ -849,7 +858,7 @@ pub struct AuthenticatedToolBridge {
     authorization_policy: Arc<dyn AiToolAuthorizationPolicy>,
     context_factory: Arc<dyn GraphqlRequestContextFactory>,
     executor: Arc<dyn AuthenticatedGraphqlExecutor>,
-    targets: GraphqlExecutionTargetRegistry,
+    targets: Arc<GraphqlExecutionTargetRegistry>,
 }
 
 impl AuthenticatedToolBridge {
@@ -866,8 +875,12 @@ impl AuthenticatedToolBridge {
             authorization_policy,
             context_factory,
             executor,
-            targets,
+            targets: Arc::new(targets),
         }
+    }
+
+    pub(crate) fn targets(&self) -> &Arc<GraphqlExecutionTargetRegistry> {
+        &self.targets
     }
 
     /// Rehydrates the principal, builds the canonical request envelope, and

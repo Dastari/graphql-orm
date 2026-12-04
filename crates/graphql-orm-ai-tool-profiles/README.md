@@ -226,9 +226,8 @@ extension payload. The canonical source is:
 
 It is executed by `cargo test -p graphql-orm-ai-tool-profiles --example custom_profile`.
 
-The manifest is a transportable static contract, not an execution permit.
-Before registering or executing it, validate it against the exact active
-finished SDL using `validate_against_finished_schema`.
+Use the exact active finished SDL to register a manifest. You can check it
+without registering by calling `validate_against_finished_schema`.
 
 ## Generated resolver admission
 
@@ -245,7 +244,9 @@ operations. Resolver discovery alone never admits a tool.
 `AiGraphqlQueryCapabilityCatalog::compile` consumes the complete finished SDL
 and its canonical `GraphqlSemanticCatalog`. Compilation is all-or-nothing: each
 public `Query` root becomes one stable finite capability, and an undeclared,
-stale, ambiguous, unsupported, or excessive root makes readiness fail.
+stale, ambiguous, unsupported, or excessive root makes readiness fail. An
+index built from that catalogue, or from a mutation or subscription catalogue,
+must use the same logical target.
 Pass the finished public application SDL (for example, ordinary `schema.sdl()`),
 not a Federation transport export containing `_service` or `_entities`. Install
 that same public-SDL fingerprint on the exact `GraphqlExecutionTargetRegistry`
@@ -414,13 +415,22 @@ actual returned shape again before disclosure.
 
 ## Registration and serialization
 
+**SDL provenance is required.** Source the exact finished SDL from the mounted owning schema, or verify its
+fingerprint against an independently provisioned active owner and target pin.
+Never load the SDL and manifest together from the same unverified bundle.
+Matching hashes establish consistency with the supplied bytes. The deployment
+establishes that those bytes describe the active schema.
+
 Use `extension_payload` only after a successful build; it verifies manifest
 version, fingerprint, and entry consistency before returning JSON. On the
-consumer side use `AiGraphqlToolManifest::from_extension_payload`, aggregate
-active manifests with `AiGraphqlToolManifestSet::aggregate`, and register them
-through an `AiGraphqlToolManifestCatalog` implementation that remains
-default-deny. `register_into` never bypasses current-principal,
-owner/scope/tool/row/field, approval, egress, or output-bound checks.
+consumer side, call `AiGraphqlToolManifest::from_extension_payload(payload,
+finished_sdl)` with the exact owning subgraph SDL. To register one manifest,
+pass that SDL as the first argument to `manifest.register_into`. To register
+multiple subgraphs, pass their active SDL map to
+`AiGraphqlToolManifestSet::aggregate` and register the validated set.
+These paths refuse documents that map `@transientInput` arguments or
+input-object fields before passing entries to the default-deny catalog. Current-principal,
+owner/scope/tool/row/field, approval, egress, and output-bound checks apply.
 
 ## Errors, security, and migration
 

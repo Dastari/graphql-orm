@@ -7274,6 +7274,12 @@ mod tests {
     }
 
     fn generated_query_catalog() -> (GraphqlSemanticCatalog, AiGraphqlQueryCapabilityCatalog) {
+        generated_query_catalog_for_sdl(GENERATED_QUERY_SDL)
+    }
+
+    fn generated_query_catalog_for_sdl(
+        finished_sdl: &str,
+    ) -> (GraphqlSemanticCatalog, AiGraphqlQueryCapabilityCatalog) {
         let scalar = |field_name: &str, scalar_name: &str| GraphqlSemanticFieldMetadata {
             field_name: field_name.to_owned(),
             description: format!("Reviewed public {field_name}."),
@@ -7330,7 +7336,7 @@ mod tests {
             "generated-read",
             GraphqlExecutionTargetId::parse("generated-read-application")
                 .expect("generated read target should validate"),
-            GENERATED_QUERY_SDL,
+            finished_sdl,
             &semantics,
             AiGraphqlQueryCapabilityLimits::default(),
         )
@@ -7581,6 +7587,12 @@ mod tests {
         .await
     }
 
+    const STATIC_TOOL_SDL: &str = r#"
+type Query { record(id: ID!): Record }
+type Mutation { updateRecord(id: ID!): Record! }
+type Record { recordId: ID!, subject: String! }
+"#;
+
     async fn fixture_with_tools_and_egress(
         mock: MockProvider,
         access_policy: Arc<dyn AiAccessPolicy>,
@@ -7787,7 +7799,7 @@ mod tests {
         .expect("tool disclosure should validate");
         let contract = GraphqlOperationContract::new(
             GraphqlExecutionTargetId::parse("local-application").expect("target ID should parse"),
-            "schema-v1",
+            crate::finished_schema_fingerprint(STATIC_TOOL_SDL),
             "Record",
             document,
             "record-projection-v1",
@@ -7817,7 +7829,7 @@ mod tests {
         let mut tool_catalog = AiToolCatalog::new();
         if include_static_tools {
             tool_catalog
-                .register_with_disclosure(descriptor, disclosure)
+                .register_with_disclosure(STATIC_TOOL_SDL, descriptor, disclosure)
                 .expect("tool should register");
         }
         let write_document = "mutation UpdateRecord($recordId: ID!) { updateRecord(id: $recordId) { recordId subject } }";
@@ -7850,7 +7862,7 @@ mod tests {
         .expect("write disclosure should validate");
         let write_contract = GraphqlOperationContract::new(
             GraphqlExecutionTargetId::parse("local-application").expect("target ID should parse"),
-            "schema-v1",
+            crate::finished_schema_fingerprint(STATIC_TOOL_SDL),
             "UpdateRecord",
             write_document,
             "record-update-projection-v1",
@@ -7882,12 +7894,12 @@ mod tests {
                 .with_maturity(ToolMaturity::AutonomousWrite)
                 .with_risk(AiToolRisk::NonIdempotentWrite, AiApprovalRule::None);
             tool_catalog
-                .register_with_disclosure(automatic, write_disclosure.clone())
+                .register_with_disclosure(STATIC_TOOL_SDL, automatic, write_disclosure.clone())
                 .unwrap();
         }
         if include_static_tools {
             tool_catalog
-                .register_with_disclosure(write_descriptor, write_disclosure)
+                .register_with_disclosure(STATIC_TOOL_SDL, write_descriptor, write_disclosure)
                 .expect("supervised write should register");
         }
         let mut generated_target_policy = AiGeneratedGraphqlTargetPolicySet::new();
@@ -7961,7 +7973,7 @@ mod tests {
                 audience: None,
                 resource_type: None,
                 resource_id: None,
-                schema_fingerprint: "schema-v1".to_owned(),
+                schema_fingerprint: crate::finished_schema_fingerprint(STATIC_TOOL_SDL),
             })
             .expect("target should register");
         if let Some(schema_fingerprint) = automatic_schema_fingerprint {
@@ -8007,6 +8019,42 @@ mod tests {
         });
         let (tool_catalog, egress_policy) =
             custom_tools_and_egress.unwrap_or_else(|| (tool_catalog, Arc::new(AllowEgress)));
+        // A replacement catalog may name a logical target the static fixture
+        // did not register. Pin each one to the SDL its capabilities compiled.
+        for (target_id, schema_fingerprint) in tool_catalog
+            .query_capabilities()
+            .map(|capability| {
+                (
+                    capability.target_id(),
+                    capability.finished_schema_fingerprint(),
+                )
+            })
+            .chain(tool_catalog.mutation_capabilities().map(|capability| {
+                (
+                    capability.target_id(),
+                    capability.finished_schema_fingerprint(),
+                )
+            }))
+            .chain(tool_catalog.subscription_capabilities().map(|capability| {
+                (
+                    capability.target_id(),
+                    capability.finished_schema_fingerprint(),
+                )
+            }))
+        {
+            if targets.target(target_id).is_none() {
+                targets
+                    .register(GraphqlExecutionTarget {
+                        id: target_id.clone(),
+                        class: GraphqlExecutionTargetClass::Local,
+                        audience: None,
+                        resource_type: None,
+                        resource_id: None,
+                        schema_fingerprint: schema_fingerprint.to_owned(),
+                    })
+                    .expect("custom capability target should register");
+            }
+        }
         let runtime = AiRuntime::builder()
             .principal_resolver(Arc::new(CountingResolver {
                 principal: principal.clone(),
@@ -8505,6 +8553,128 @@ mod tests {
                 .is_err()
         );
         assert_eq!(fixture.completed_executions.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn refused_transient_manifest_never_creates_a_run_tool_call_record() {
+        // A previously compiled profile treats the update argument as a
+        // normal tool input. The current owning SDL declares it transient.
+        let marked_sdl = STATIC_TOOL_SDL.replace(
+            "updateRecord(id: ID!)",
+            "updateRecord(id: ID! @transientInput)",
+        );
+        let rule = crate::AiDisclosureRule::exportable(DataClassification::Internal);
+        let disclosure = AiDisclosureSchema::new(
+            "record-update-v1",
+            AiDisclosureShape::object(
+                rule,
+                [(
+                    "updateRecord".to_owned(),
+                    AiDisclosureShape::object(
+                        rule,
+                        [("recordId".to_owned(), AiDisclosureShape::scalar(rule))],
+                    ),
+                )],
+            ),
+        )
+        .unwrap();
+        let profile = crate::AiGraphqlToolProfile::automatic_mutation(
+            "reviewed-update",
+            "updateRecord",
+            "Update one reviewed record",
+            vec![crate::AiGraphqlSelection::scalar("recordId")],
+            disclosure,
+            4_096,
+            1,
+            AiToolRisk::NonIdempotentWrite,
+            false,
+        )
+        .unwrap()
+        .with_inputs([crate::AiGraphqlProfileInput::string(
+            "RecordId",
+            "Record identifier",
+            true,
+            1,
+            64,
+        )])
+        .with_arguments([crate::AiGraphqlArgumentPlan::new(
+            "id",
+            crate::AiGraphqlArgumentValue::input("RecordId"),
+        )]);
+        let mut builder = crate::AiGraphqlToolManifestBuilder::new(
+            "records",
+            GraphqlExecutionTargetId::parse("local-application").unwrap(),
+            STATIC_TOOL_SDL,
+        )
+        .unwrap();
+        builder.add_custom_profile(profile).unwrap();
+        let mut manifest = builder.build().unwrap();
+        manifest.finished_schema_fingerprint = crate::finished_schema_fingerprint(&marked_sdl);
+        let entry = &mut manifest.entries[0];
+        let mut contract = entry.descriptor.graphql_contract.clone().unwrap();
+        contract.schema_fingerprint = manifest.finished_schema_fingerprint.clone();
+        entry.descriptor = entry.descriptor.clone().with_graphql_contract(contract);
+        let id = entry.descriptor.id.clone();
+        let fingerprint = entry.descriptor.fingerprint.clone();
+        manifest.fingerprint = crate::canonical_json_hash(&json!({
+            "format": "graphql-orm-ai-graphql-tool-manifest-v1",
+            "version": manifest.version,
+            "subgraph_id": manifest.subgraph_id,
+            "finished_schema_fingerprint": manifest.finished_schema_fingerprint,
+            "entries": manifest.entries,
+        }));
+
+        let mut tools = AiToolCatalog::new();
+        assert!(matches!(
+            manifest.register_into(
+                &marked_sdl,
+                &mut tools,
+                &GraphqlOperationCatalog::compose(std::iter::empty()),
+                &crate::DenyAllAiGeneratedGraphqlOperationPolicy,
+            ),
+            Err(AiError::InvalidConfiguration(message))
+                if message == "GraphQL tool document maps a transient argument at Mutation.updateRecord"
+        ));
+        let fixture = fixture_with_tools_and_egress(
+            MockProvider::new(Vec::new()),
+            Arc::new(AllowAccess),
+            None,
+            None,
+            false,
+            true,
+            Some((tools, Arc::new(AllowEgress))),
+        )
+        .await;
+        let mut result = AiProviderCallResult::test_result(
+            &fixture.lease,
+            None,
+            "transient-response",
+            vec![(
+                "transient-call",
+                id.as_str(),
+                json!({"RecordId": "request-only-value"}),
+            )],
+        );
+        result.tool_calls[0].tool_fingerprint = fingerprint;
+        let service = automatic_mutation_service(&fixture, fixture.audit.clone());
+        let outcome = service
+            .execute_automatic_mutation(
+                &fixture.lease,
+                &result,
+                automatic_mutation_context(&fixture),
+                automatic_mutation_route(),
+            )
+            .await;
+        assert!(matches!(outcome, Err(AiError::Forbidden)), "{outcome:?}");
+        assert_eq!(fixture.completed_executions.load(Ordering::SeqCst), 0);
+        assert!(
+            AiToolCallRecord::query(fixture.database.pool())
+                .limit(10)
+                .fetch_all()
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[tokio::test]
@@ -12119,7 +12289,7 @@ mod tests {
         );
         let mut colliding_catalog = AiToolCatalog::new();
         colliding_catalog
-            .register_with_disclosure(colliding, disclosure)
+            .register_with_disclosure(STATIC_TOOL_SDL, colliding, disclosure)
             .expect("first colliding kind should register");
         assert!(matches!(
             colliding_catalog.register_query_capability_catalog(&query_catalog),
@@ -14236,8 +14406,19 @@ mod tests {
 
     #[tokio::test]
     async fn fixed_broker_round_trip_is_durable_and_executes_through_the_ordinary_resolver() {
+        fixed_broker_round_trip(GENERATED_QUERY_SDL).await;
+    }
+
+    #[tokio::test]
+    async fn fixed_broker_refuses_to_send_discovery_from_a_stale_typed_index() {
+        let stale_sdl =
+            GENERATED_QUERY_SDL.replace("subject: String!", "subject: String!, version: Int");
+        fixed_broker_round_trip(&stale_sdl).await;
+    }
+
+    async fn fixed_broker_round_trip(index_sdl: &str) {
         let fixture = fixture(Vec::new()).await;
-        let (semantics, query_catalog) = generated_query_catalog();
+        let (semantics, query_catalog) = generated_query_catalog_for_sdl(index_sdl);
         let capability_index = Arc::new(
             AiCapabilityIndex::compile(
                 GraphqlExecutionTargetId::parse("generated-read-application")
@@ -14387,6 +14568,80 @@ mod tests {
         let (discover_call, lease) = broker_turns
             .persist_and_execute(&mut guard, &fixture.lease, &discover, &[&discover])
             .await;
+        if index_sdl != GENERATED_QUERY_SDL {
+            let output = broker_output(&discover_call);
+            assert_eq!(output["code"], "capability_stale");
+            assert!(output.get("candidates").is_none());
+            assert!(output.get("signature").is_none());
+            assert!(output.get("signatures").is_none());
+            // Seed a genuine run-bound loaded reference into the delivery
+            // session via the unbound broker so the execute step exercises
+            // the runtime-bound broker guard rather than unknown-reference
+            // rejection.
+            let stale_run = crate::AiCapabilityRunBinding::from_lease(
+                &lease,
+                discover.provider_kind().clone(),
+                delivery.session_binding(),
+            );
+            let unbound_discover = delivery
+                .broker()
+                .dispatch_discover(
+                    lease.principal_reference(),
+                    &stale_run,
+                    delivery.session(),
+                    &json!({
+                        "text": "reviewed generated record",
+                        "namespace": "generated-read",
+                        "kind": "generated_query",
+                        "entityOrClass": null,
+                        "maximumResults": 1
+                    }),
+                )
+                .await
+                .expect("unbound broker issues candidate from stale index");
+            let candidate = &unbound_discover["candidates"][0];
+            let unbound_describe = delivery
+                .broker()
+                .dispatch_describe(
+                    lease.principal_reference(),
+                    &stale_run,
+                    delivery.session(),
+                    &json!({
+                        "capabilityId": candidate["capabilityId"],
+                        "candidateReference": candidate["candidateReference"]
+                    }),
+                )
+                .await
+                .expect("unbound broker issues a genuine loaded reference");
+            let real_loaded_reference = unbound_describe.loaded_reference().to_owned();
+            let execute = commit_broker_provider_budget(
+                &fixture,
+                broker_provider_result(
+                    &lease,
+                    Some("broker-response-1".to_owned()),
+                    "broker-response-2",
+                    "broker-execute-call",
+                    execute_definition,
+                    json!({
+                        "loadedReference": real_loaded_reference,
+                        "arguments": [{"name": "recordId", "value": "record-42"}],
+                        "selections": ["recordId", "subject"],
+                        "relationshipArguments": [],
+                        "relationshipMaximumItems": [],
+                        "maximumItems": null
+                    }),
+                ),
+            )
+            .await;
+            let (execute_call, _lease) = broker_turns
+                .persist_and_execute(&mut guard, &lease, &execute, &[&discover, &execute])
+                .await;
+            let execute_output = broker_output(&execute_call);
+            assert!(execute_output.get("data").is_none());
+            assert_eq!(execute_output["code"], "selection_stale");
+            assert_eq!(fixture.completed_executions.load(Ordering::SeqCst), 0);
+            return;
+        }
         let candidate = &broker_output(&discover_call)["candidates"][0];
         // Broker version 2 discovers the entity; its one operation is the
         // registered generated root, which execute resolves without naming.
@@ -14557,7 +14812,7 @@ mod tests {
             AiCapabilityIndex::compile(
                 GraphqlExecutionTargetId::parse("local-application")
                     .expect("static target should validate"),
-                "schema-v1",
+                crate::finished_schema_fingerprint(STATIC_TOOL_SDL),
                 &semantics,
                 None,
                 None,
