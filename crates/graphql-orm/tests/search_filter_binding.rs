@@ -310,7 +310,9 @@ mod mssql_collation_search {
                 (1, N'abc', N'collationbatch exact'), \
                 (2, N'ABC', N'collationbatch upper'), \
                 (3, N'abc   ', N'collationbatch padded'), \
-                (4, N'other', N'collationbatch allowed');\
+                (4, N'other', N'collationbatch allowed'), \
+                (5, N'ａｂｃ', N'collationbatch fullwidth'), \
+                (6, N'abc' + NCHAR(0), N'collationbatch nul');\
              INSERT INTO mssql_collation_labels (id, lookup_key, label) VALUES \
                 (10, N'abc', N'restricted'), \
                 (20, N'other', N'public');",
@@ -343,7 +345,7 @@ mod mssql_collation_search {
         assert_eq!(
             result["edges"],
             graphql_orm::serde_json::json!([{"node": {"id": 4, "lookupKey": "other"}}]),
-            "default SQL Server collation must deny case-variant and trailing-space-variant hits"
+            "default SQL Server collation must deny case, trailing-space, full-width, and NUL-variant hits"
         );
         assert_eq!(result["pageInfo"]["totalCount"], 1);
 

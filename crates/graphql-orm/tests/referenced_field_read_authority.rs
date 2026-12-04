@@ -2087,3 +2087,218 @@ async fn search_relation_batch_denies_case_and_trailing_space_collation_variants
         );
     }
 }
+
+#[tokio::test]
+async fn search_relation_batch_denies_custom_collation_accent_width_nul_and_numeric_variants() {
+    use catalog::{RefCatalog, RefLabel};
+    use graphql_orm::sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+
+    struct DenySpecificLabel(&'static str);
+    impl FieldPolicy for DenySpecificLabel {
+        fn can_read_field<'a>(
+            &'a self,
+            _: &'a async_graphql::Context<'_>,
+            _: &'a Database,
+            entity: &'static str,
+            field: &'static str,
+            _: Option<&'static str>,
+            record: Option<&'a (dyn Any + Send + Sync)>,
+        ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+            Box::pin(async move {
+                if entity == "RefLabel"
+                    && field == "label"
+                    && let Some(label) = record.and_then(|r| r.downcast_ref::<RefLabel>())
+                {
+                    return Ok(label.id != self.0);
+                }
+                Ok(true)
+            })
+        }
+
+        fn can_write_field<'a>(
+            &'a self,
+            _: &'a async_graphql::Context<'_>,
+            _: &'a Database,
+            _: &'static str,
+            _: &'static str,
+            _: Option<&'static str>,
+            _: Option<&'a (dyn Any + Send + Sync)>,
+            _: Option<&'a (dyn Any + Send + Sync)>,
+        ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+            Box::pin(async { Ok(true) })
+        }
+    }
+
+    fn fold_for_test_collation(input: &str) -> String {
+        let mut normalized = String::with_capacity(input.len());
+        for ch in input.chars() {
+            let mapped = match ch {
+                '\0' => continue,
+                '\u{3000}' => ' ',
+                '\u{FF01}'..='\u{FF5E}' => char::from_u32(ch as u32 - 0xFEE0).unwrap_or(ch),
+                'é' | 'É' => 'e',
+                other => other,
+            };
+            normalized.push(mapped.to_ascii_lowercase());
+        }
+        // Strip leading zeros from digit runs before dropping punctuation so
+        // punctuation-ignoring and numeric-collation variants both equate.
+        let mut numeric_stripped = String::with_capacity(normalized.len());
+        let bytes = normalized.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i].is_ascii_digit() {
+                let start = i;
+                while i < bytes.len() && bytes[i].is_ascii_digit() {
+                    i += 1;
+                }
+                let trimmed = normalized[start..i].trim_start_matches('0');
+                if trimmed.is_empty() {
+                    numeric_stripped.push('0');
+                } else {
+                    numeric_stripped.push_str(trimmed);
+                }
+            } else {
+                numeric_stripped.push(bytes[i] as char);
+                i += 1;
+            }
+        }
+        numeric_stripped
+            .chars()
+            .filter(|ch| ch.is_ascii_alphanumeric())
+            .collect()
+    }
+
+    let cases: &[(&str, &str, &str, bool)] = &[
+        // (case_name, denied_target_key, variant_hit_key, expect_other_visible)
+        ("accent_stable_target", "cafe", "café", true),
+        ("accent_unstable_target", "café", "cafe", false),
+        ("fullwidth_stable_target", "ABC", "ＡＢＣ", true),
+        ("fullwidth_unstable_target", "ＡＢＣ", "ABC", false),
+        ("nul_stable_target", "nul", "nul\0", true),
+        ("nul_unstable_target", "nul\0", "nul", false),
+        ("punctuation_and_leading_zero", "item-007", "ITEM_7", true),
+        ("numeric_date_leading_zero", "2026-01-05", "2026-1-5", true),
+    ];
+
+    for &(case_name, target_key, variant_key, expect_other_visible) in cases {
+        let options = SqliteConnectOptions::new()
+            .in_memory(true)
+            .collation("FOLD", |left, right| {
+                fold_for_test_collation(left).cmp(&fold_for_test_collation(right))
+            });
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .unwrap();
+        let mut db = Database::builder(pool).build();
+        let target = SchemaModel::from_entities(&[RefCatalog::metadata(), RefLabel::metadata()]);
+        let plan = build_migration_plan(
+            DatabaseBackend::Sqlite,
+            &SchemaModel {
+                extensions: Vec::new(),
+                tables: Vec::new(),
+            },
+            &target,
+        );
+        for statement in &plan.statements {
+            let statement =
+                if statement.contains("CREATE TABLE") && statement.contains("ref_labels") {
+                    assert!(
+                        statement.contains("catalog_id TEXT NOT NULL"),
+                        "unexpected ref_labels DDL: {statement}"
+                    );
+                    statement.replace(
+                        "catalog_id TEXT NOT NULL",
+                        "catalog_id TEXT NOT NULL COLLATE FOLD",
+                    )
+                } else {
+                    statement.clone()
+                };
+            graphql_orm::sqlx::query(&statement)
+                .execute(db.pool())
+                .await
+                .unwrap();
+        }
+        for (id, title) in [
+            (target_key, "collationbatch first"),
+            (variant_key, "collationbatch second"),
+            ("other", "collationbatch third"),
+        ] {
+            graphql_orm::sqlx::query("INSERT INTO ref_catalogs (id, title) VALUES (?1, ?2)")
+                .bind(id)
+                .bind(title)
+                .execute(db.pool())
+                .await
+                .unwrap();
+        }
+        for (id, catalog_id, label) in [
+            ("l_denied", target_key, "restricted"),
+            ("l_ok", "other", "public"),
+        ] {
+            graphql_orm::sqlx::query(
+                "INSERT INTO ref_labels (id, catalog_id, label) VALUES (?1, ?2, ?3)",
+            )
+            .bind(id)
+            .bind(catalog_id)
+            .bind(label)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        }
+        // Sanity check that SQLite's custom collation equates the variant key
+        // with the denied target row.
+        let matched_count: i64 = graphql_orm::sqlx::query_scalar(
+            "SELECT COUNT(*) FROM ref_labels WHERE catalog_id = ?1",
+        )
+        .bind(variant_key)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(
+            matched_count, 1,
+            "{case_name}: sanity check expected FOLD collation to equate {variant_key:?} with {target_key:?}"
+        );
+
+        RefCatalog::rebuild_search_index(&db).await.unwrap();
+        db.set_field_policy(DenySpecificLabel("l_denied"));
+
+        let schema = catalog::schema_builder(db).finish();
+        let response = schema
+            .execute(
+                Request::new(
+                    "{ refCatalogsSearch(search: {query: \"collationbatch\"}) { edges { node { id } } pageInfo { totalCount } } }",
+                )
+                .data(scoped(&["labels.list"])),
+            )
+            .await;
+        assert!(
+            response.errors.is_empty(),
+            "{case_name}: {:?}",
+            response.errors
+        );
+        let data = response.data.into_json().unwrap();
+        if expect_other_visible {
+            assert_eq!(
+                data["refCatalogsSearch"]["edges"],
+                serde_json::json!([{"node": {"id": "other"}}]),
+                "{case_name}: denied target row for {target_key:?} must also deny collation-equivalent hit {variant_key:?} while keeping unrelated stable hit visible"
+            );
+            assert_eq!(
+                data["refCatalogsSearch"]["pageInfo"]["totalCount"], 1,
+                "{case_name}: denied collation-equivalent hit must be excluded from totalCount"
+            );
+        } else {
+            assert_eq!(
+                data["refCatalogsSearch"]["edges"],
+                serde_json::json!([]),
+                "{case_name}: unstable denied target key {target_key:?} must deny the whole chunk fail-closed"
+            );
+            assert_eq!(
+                data["refCatalogsSearch"]["pageInfo"]["totalCount"], 0,
+                "{case_name}: whole-chunk denial must report totalCount 0"
+            );
+        }
+    }
+}
