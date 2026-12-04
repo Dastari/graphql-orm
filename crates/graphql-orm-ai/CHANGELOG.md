@@ -22,11 +22,18 @@ supersedes: []
   terminal code `subscription_egress_denied` (and both read-only and supervised
   coordinators report `Failed` instead of entering `RecoveryRequired`), while
   audit-sink or pre-decision failures never close as
-  `subscription_egress_denied`. Advances `AI_SCHEMA_MODULE_VERSION` from
-  `0.86.0` to `0.87.0` for the new persisted `"failed"` adoption state (no
-  table/column change or row backfill needed; older `0.86.0` backups restore
-  cleanly under `0.87.0`, and older builds refuse `0.87.0` backups by module
-  version). Removes the default implementation of
+  `subscription_egress_denied`. Advances `AI_SCHEMA_MODULE_VERSION` to `0.87.0`
+  (upgrading from released `0.85.0` combines `#551`'s two additive nullable
+  tool-call columns with `#1043`'s new persisted `"failed"` adoption state, with
+  no row backfill and zero additional DDL steps from the unreleased `0.86.0`
+  integration module; restoring an older backup onto `0.87.0` passes the
+  verified backup manifest's authentic module fingerprint to
+  `reconcile_restore`, reviews the expected
+  `AI_RESTORE_SCHEMA_FINGERPRINT_MISMATCH` fatal issue with clean checkpoint
+  audits, and opens a live `0.87.0` epoch via `acknowledge_reviewed_restore`;
+  older builds report fatal issues at reconcile and acknowledgement accepts
+  them by design, so operators must never acknowledge a newer-backup mismatch
+  or roll back in place). Removes the default implementation of
   `subscription_adoption_egress_denied_closed` on `AiAgentCheckpointAdopter`
   and `AiAgentSupervisedCheckpointControl` so custom wrappers must forward it
   explicitly. Broker wait registration compiles through one shared

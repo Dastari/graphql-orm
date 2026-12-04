@@ -20,24 +20,47 @@ implementations and wrappers, and callers that match `AiError::EgressDenied` on
 `OrmAiSubscriptionWaitService::register_wait` or inspect durable wait terminal
 codes.
 
-- **AI schema module `0.87.0` (upgrade, downgrade boundary, and `0.86.0` backup
-  restore).** `AI_SCHEMA_MODULE_VERSION` advances from `0.86.0` to `0.87.0`
-  because adoption-time egress denials now persist `state = "failed"` on
-  `graphql_orm_ai_subscription_wait_adoptions`. No table, column, index, or row
-  backfill migration is needed (`plan_migration_to_entities` emits zero DDL
-  steps from `0.86.0`). Let in-flight runs finish before upgrading so the new
-  live `0.87.0` successor epoch recorded by `readiness_proof()` does not
-  invalidate active leases. Because `0.87.0` changes the module fingerprint,
-  older `0.86.0` builds refuse `0.87.0` backups with fatal
-  `AI_RESTORE_SCHEMA_FINGERPRINT_MISMATCH` rather than misclassifying `"failed"`
-  adoptions as invalid coordinator checkpoints; do not downgrade a store or
-  restore a `0.87.0` backup onto `0.86.0` software. To restore an older `0.86.0`
-  backup onto `0.87.0`, restore the `0.86.0` database tables, verify zero DDL
-  steps against `AiSchemaModule`, and run `reconcile_restore` and
-  `acknowledge_reviewed_restore` under the `0.87.0` module fingerprint; every
-  previously valid `0.86.0` adoption state (`consumed`, `cancelled`,
-  `recovery_required`, and pending states reconciled by closure) remains valid
-  under `0.87.0`.
+- **AI schema module `0.87.0` (upgrade from released `0.85.0`, downgrade
+  boundary, and older backup restore).** This breaking release advances
+  `AI_SCHEMA_MODULE_VERSION` from the last released module `0.85.0` (on `main`
+  / `graphql-orm-ai-v0.181.0`) to `0.87.0`, combining `#551`'s two additive
+  nullable columns on `graphql_orm_ai_tool_calls` (`provider_tool_id` and
+  `provider_tool_fingerprint`, no row backfill) with `#1043`'s new persisted
+  `"failed"` adoption state on `graphql_orm_ai_subscription_wait_adoptions`.
+  Upgrading from the unreleased `0.86.0` integration module adds zero DDL steps
+  (`plan_migration_to_entities` emits an empty plan). Let in-flight runs finish
+  before upgrading so the new live `0.87.0` successor epoch recorded by
+  `readiness_proof()` does not invalidate active leases.
+  - **Downgrade boundary:** Because `0.87.0` changes the module fingerprint,
+    older builds (`0.85.0` or unreleased `0.86.0`) report fatal
+    `AI_RESTORE_SCHEMA_FINGERPRINT_MISMATCH` during `reconcile_restore` when
+    passed the verified backup manifest fingerprint (and
+    `AI_RESTORE_COORDINATOR_CHECKPOINT_INVALID` for `"failed"` adoption rows if
+    the fingerprint comparison were bypassed). Because
+    `acknowledge_reviewed_restore` accepts unresolved fatal issues by design,
+    operators must **never** acknowledge a module fingerprint mismatch from a
+    newer backup on an older build, and must **not** roll back a live `0.87.0`
+    store in place (older `readiness_proof()` treats any live fingerprint change
+    as a module upgrade).
+  - **Restoring an older backup onto `0.87.0`:** Restore the tables from the
+    older (`0.85.0`, or unreleased `0.86.0`) backup, apply the `AiSchemaModule`
+    `0.87.0` migration plan (two additive nullable columns from `0.85.0`, or
+    verify zero DDL steps from unreleased `0.86.0`), run `reconcile_restore`
+    passing the **authentic module fingerprint from the verified backup
+    manifest** (never substitute the destination `0.87.0` fingerprint), confirm
+    that no coordinator-checkpoint errors are reported
+    (`invalid_coordinator_checkpoint_count == 0`, no
+    `AI_RESTORE_COORDINATOR_CHECKPOINT_INVALID`) and that
+    `AI_RESTORE_SCHEMA_FINGERPRINT_MISMATCH` is the single expected fatal issue
+    (alongside any `AI_RESTORE_AUDIT_INCOMPLETE` items for unimplemented
+    audits), and then call
+    `acknowledge_reviewed_restore` to open a live `0.87.0` epoch. Previously
+    valid settled states (`adopted` with `consumed` adoption, `cancelled`, and
+    `recovery_required`) remain valid under `0.87.0` alongside `"failed"`.
+    Pending waiters (`waiting`, `claimed`, and `adopted` without a `consumed`
+    adoption) are **not** rewritten by closure: `OrmAiRestoreFactCollector`
+    still counts them as `AI_RESTORE_COORDINATOR_CHECKPOINT_INVALID` while
+    closure moves unfinished runs to `RecoveryRequired`.
 - **Required checkpoint-trait method for custom adapters and wrappers.**
   `AiAgentCheckpointAdopter` and `AiAgentSupervisedCheckpointControl` add a
   required `subscription_adoption_egress_denied_closed(&self, lease: &AiRunLease)
@@ -612,12 +635,14 @@ transaction. No data backfill is required.
 **Action needed** for every host of the ORM services, and for fixed-broker
 hosts.
 
-1. **Apply AI schema module 0.86.0.** It adds two nullable columns to
+1. **Apply AI schema module 0.87.0 (superseding unreleased 0.86.0).** Upgrading
+   from released module `0.85.0` adds two nullable columns to
    `graphql_orm_ai_tool_calls`: `provider_tool_id` and
-   `provider_tool_fingerprint`. The upgrade is two additive column steps with
-   no backfill. Existing rows keep both columns null and stay direct calls.
-   SQL Server deployments with the external schema policy apply the reviewed
-   DDL as for any column addition.
+   `provider_tool_fingerprint`, alongside the `#1043` persisted `"failed"`
+   adoption state. The DDL change is two additive column steps with no
+   backfill. Existing rows keep both columns null and stay direct calls. SQL
+   Server deployments with the external schema policy apply the reviewed DDL as
+   for any column addition.
 2. **Reading tool-call rows.** For a call routed through the fixed broker,
    `tool_id` and `tool_fingerprint` are the resolved generated mutation, and
    `provider_tool_id` and `provider_tool_fingerprint` are the broker execute

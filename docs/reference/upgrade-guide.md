@@ -69,8 +69,13 @@ changelog to decide.
 ### Unreleased
 
 - **Action needed** (AI 0.188.0 and tool profiles 0.48.0, #1043). Advance AI
-  schema module to `0.87.0` (no DDL/backfill; older `0.86.0` builds reject
-  `0.87.0` backups by fingerprint), implement/forward the required
+  schema module from released `0.85.0` to `0.87.0` (combining `#551`'s two
+  additive nullable tool-call columns with `"failed"` adoptions; zero extra DDL
+  from unreleased `0.86.0`; restore older backups by passing the verified
+  manifest fingerprint to `reconcile_restore`, reviewing the single expected
+  fingerprint mismatch, and acknowledging; older builds report fatal issues at
+  reconcile and operators must never acknowledge a newer-backup mismatch or
+  roll back in place), implement/forward the required
   `subscription_adoption_egress_denied_closed` method on custom checkpoint
   adapters/wrappers, clamp the fixed broker's Changed predicate ceiling to the
   runtime's deployment egress boundary (and never above `Restricted`), validate
@@ -79,6 +84,12 @@ changelog to decide.
   egress-denied durable waits at queueing or adoption as `Failed` with terminal
   code `subscription_egress_denied` (without mapping audit-sink errors).
   [Migration](../../MIGRATION.md#clamp-broker-changed-predicate-ceiling-and-unify-registration-errors-1043)
+
+- **Action needed** — Operation catalog 0.23.0 (ORM/macros 0.266.0) refuses to
+  parse, decode or serialize semantic type references with more than 16 nested
+  lists, and `GraphqlSemanticTypeRef` fields can no longer be moved out by
+  value.
+  [Migration](../../MIGRATION.md#limit-semantic-type-reference-nesting-1047)
 
 - **Action needed** — AI 0.184.0 and tool profiles 0.46.0 require the owning
   subgraph SDL for GraphQL tool registration and manifest decoding, bump
@@ -147,7 +158,7 @@ changelog to decide.
 - **Action needed** — next breaking ORM/macros release (#793). Check existing dotted columns and delimit each literal name explicitly. [Migration](../../MIGRATION.md#3-declare-dotted-database-columns-explicitly-793)
 - **Action needed** — AI 0.170.0 (#828). Codex app-server process hosts must adopt the consuming turn dispatch and shared writer. [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#breaking-release-unreleased)
 - **Action needed** — AI 0.170.0 and AI tool profiles 0.35.0 (#551). Capability broker version 3 adds hierarchical browsing and keyset continuation handles; fixed-broker sessions rebind once and rules that list broker fingerprints must admit the five new ones. [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#capability-broker-version-3-551)
-- **Action needed** — AI 0.170.0 and AI tool profiles 0.35.0 (#551). Apply AI schema module 0.86.0; fixed-broker sessions can opt in to generated mutations under the classified native coordinator (brokered approvals need `OrmAiConsequentialToolCallService::with_rule_resolver`). The broker index must be built in process from the compiled mutation catalogue, which refuses `@transientInput`, approved generated mutations now execute, `AiApprovalBinding` gains `broker_origin`, and `AiCapabilitySearchCandidate` gains `approval`. [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#generated-mutations-through-the-capability-broker-551)
+- **Action needed** — AI 0.170.0 and AI tool profiles 0.35.0 (#551). Apply AI schema module 0.87.0 (superseding unreleased 0.86.0); fixed-broker sessions can opt in to generated mutations under the classified native coordinator (brokered approvals need `OrmAiConsequentialToolCallService::with_rule_resolver`). The broker index must be built in process from the compiled mutation catalogue, which refuses `@transientInput`, approved generated mutations now execute, `AiApprovalBinding` gains `broker_origin`, and `AiCapabilitySearchCandidate` gains `approval`. [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#generated-mutations-through-the-capability-broker-551)
 
 Changes merged to main after the latest workspace release.
 

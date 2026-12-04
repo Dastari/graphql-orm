@@ -76,7 +76,7 @@ retained entities keep their grouped roots.
 
 Under the classified native supervised coordinator, a fixed-broker session
 can also reach generated mutations, which are classified, rule-checked and
-approved as the resolved mutation. Apply AI schema module 0.86.0.
+approved as the resolved mutation. Apply AI schema module 0.87.0 (superseding unreleased 0.86.0).
 [Generated mutations through the broker](docs/capability-discovery-and-execution.md#generated-mutations-through-the-fixed-broker) ·
 [migration](MIGRATION.md#generated-mutations-through-the-capability-broker-551)
 

@@ -3676,7 +3676,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sqlite_failed_adoption_backup_advertises_0_87_0_and_older_0_86_0_backup_restores_cleanly()
+    async fn sqlite_failed_adoption_backup_advertises_0_87_0_and_older_0_86_0_backup_restores_with_reviewed_mismatch()
      {
         use graphql_orm::graphql::orm::{
             EntityMetadata, SchemaModuleCatalog, SchemaModuleDescriptor, SchemaModuleRestoreHook,
@@ -3711,8 +3711,8 @@ mod tests {
         assert_ne!(current_module.fingerprint, legacy_module.fingerprint);
 
         // 1. A 0.87.0 store holding a `failed` adoption advertises 0.87.0,
-        //    validates cleanly under 0.87.0 restore, and is rejected by a
-        //    0.86.0 reconciler via module fingerprint mismatch.
+        //    validates cleanly under 0.87.0 restore, and causes a 0.86.0
+        //    reconciler to report a fatal module fingerprint mismatch.
         let new_db = database().await;
         seed_waiter_and_adoption(&new_db, "failed", "failed").await;
         let collector = OrmAiRestoreFactCollector::new(new_db.clone());
@@ -3739,12 +3739,11 @@ mod tests {
             .plan_collected(&collected)
             .expect("0.86.0 reconciler plans mismatch");
         assert!(
-            legacy_plan
-                .plan()
-                .issues
-                .iter()
-                .any(|issue| issue.code == "AI_RESTORE_SCHEMA_FINGERPRINT_MISMATCH"),
-            "0.86.0 restore must reject 0.87.0 backup by fingerprint: {:?}",
+            legacy_plan.plan().issues.iter().any(|issue| {
+                issue.code == "AI_RESTORE_SCHEMA_FINGERPRINT_MISMATCH"
+                    && issue.severity == crate::AiRestoreIssueSeverity::Fatal
+            }),
+            "0.86.0 restore must report fatal fingerprint mismatch on 0.87.0 backup: {:?}",
             legacy_plan.plan().issues
         );
 
@@ -3784,9 +3783,12 @@ mod tests {
         assert_eq!(epoch_row.module_fingerprint, current_module.fingerprint);
 
         // 2. An older 0.86.0 backup (with 0.86.0 epoch row and all previously
-        //    valid adoption states) needs zero DDL steps to upgrade to 0.87.0,
-        //    is refused if presented with an un-upgraded 0.86.0 fingerprint,
-        //    and restores cleanly under 0.87.0 once upgraded.
+        //    valid settled adoption states) needs zero DDL steps to upgrade to
+        //    0.87.0. Per the collector contract, reconcile_restore receives the
+        //    authentic 0.86.0 module fingerprint from the verified backup
+        //    manifest; the coordinator-checkpoint audit stays clean, the only
+        //    non-incomplete fatal issue is the expected fingerprint mismatch,
+        //    and operator acknowledgement then opens a live 0.87.0 epoch.
         let legacy_db = database().await;
         crate::persistence::AiRuntimeRecoveryRecord::insert(
             &legacy_db,
@@ -3832,48 +3834,55 @@ mod tests {
             .await
             .expect("0.86.0 snapshot collects");
         assert_eq!(unupgraded.facts().invalid_coordinator_checkpoint_count, 0);
-        let mismatch = crate::AiRestoreReconciler::new(current_module.fingerprint.clone())
-            .plan_collected(&unupgraded)
-            .expect("fingerprint mismatch plans");
         assert!(
-            mismatch
-                .plan()
-                .issues
-                .iter()
-                .any(|issue| issue.code == "AI_RESTORE_SCHEMA_FINGERPRINT_MISMATCH")
+            !matches!(
+                unupgraded
+                    .audit_statuses()
+                    .get(&AiRestoreAuditKind::CoordinatorCheckpoints),
+                Some(AiRestoreAuditStatus::Invalid { .. })
+            ),
+            "0.86.0 adoption states must not trigger invalid coordinator checkpoints: {:?}",
+            unupgraded
+                .audit_statuses()
+                .get(&AiRestoreAuditKind::CoordinatorCheckpoints)
         );
 
         let legacy_recovery = crate::OrmAiRuntimeRecoveryService::new(legacy_db.clone(), clock);
-        // After schema verification (zero DDL steps), reconciling under the
-        // 0.87.0 module contract succeeds with zero coordinator/schema issues
-        // and opens under 0.87.0.
+        // Pass the authentic 0.86.0 module fingerprint from the verified backup
+        // manifest rather than substituting the destination 0.87.0 fingerprint.
         let restored = legacy_recovery
             .reconcile_restore(
                 &legacy_collector,
-                current_module.fingerprint.clone(),
+                legacy_module.fingerprint.clone(),
                 Some("restore-operator".to_owned()),
             )
             .await
-            .expect("0.86.0 backup reconciles under 0.87.0");
-        assert!(
-            !restored.plan().plan().issues.iter().any(|issue| {
-                matches!(
-                    issue.code.as_str(),
-                    "AI_RESTORE_COORDINATOR_CHECKPOINT_INVALID"
-                        | "AI_RESTORE_SCHEMA_FINGERPRINT_MISMATCH"
-                )
-            }),
-            "0.86.0 adoption states must remain valid under 0.87.0: {:?}",
+            .expect("0.86.0 backup reconciles under 0.87.0 with authentic manifest fingerprint");
+        let non_incomplete_fatal_codes = restored
+            .plan()
+            .plan()
+            .issues
+            .iter()
+            .filter(|issue| {
+                issue.severity == crate::AiRestoreIssueSeverity::Fatal
+                    && issue.code != "AI_RESTORE_AUDIT_INCOMPLETE"
+            })
+            .map(|issue| issue.code.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            non_incomplete_fatal_codes,
+            vec!["AI_RESTORE_SCHEMA_FINGERPRINT_MISMATCH"],
+            "0.86.0 adoption states must stay valid and only the expected schema fingerprint mismatch may be fatal: {:?}",
             restored.plan().plan().issues
         );
         let reopened = legacy_recovery
             .acknowledge_reviewed_restore(
                 restored.epoch_id(),
                 "restore-operator",
-                "upgraded restored 0.86.0 backup to 0.87.0",
+                "reviewed expected 0.86.0->0.87.0 fingerprint mismatch after verifying zero DDL steps",
             )
             .await
-            .expect("restored 0.86.0 store reopens under 0.87.0");
+            .expect("reviewed acknowledgement opens live 0.87.0 epoch");
         let reopened_row = crate::persistence::AiRuntimeRecoveryRecord::find_by_id(
             &legacy_db,
             &reopened.epoch_id(),
@@ -3883,6 +3892,8 @@ mod tests {
         .expect("reopened epoch");
         assert_eq!(reopened_row.module_version, "0.87.0");
         assert_eq!(reopened_row.module_fingerprint, current_module.fingerprint);
+        assert_eq!(reopened_row.state, "live");
+        assert!(reopened_row.start_gate_open);
         let proof = legacy_recovery
             .readiness_proof()
             .await

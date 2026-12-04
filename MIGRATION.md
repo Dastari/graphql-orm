@@ -20,15 +20,28 @@ supersedes: []
 that match `AiError::EgressDenied` on brokered Changed subscription registration
 or `check_changed_where_ceiling`, or inspect durable wait terminal codes.
 
-- **AI schema module `0.87.0`.** `AI_SCHEMA_MODULE_VERSION` advances from
-  `0.86.0` to `0.87.0` for the persisted `"failed"` adoption state on
-  `graphql_orm_ai_subscription_wait_adoptions`. No DDL changes or row backfill
-  are needed; `readiness_proof()` records a live `0.87.0` successor epoch on
-  in-place upgrade. Older `0.86.0` builds reject `0.87.0` backups by module
-  fingerprint (`AI_RESTORE_SCHEMA_FINGERPRINT_MISMATCH`); to restore a `0.86.0`
-  backup onto `0.87.0`, restore the tables, verify zero DDL steps under
-  `AiSchemaModule`, and run `reconcile_restore` + `acknowledge_reviewed_restore`
-  under `0.87.0`.
+- **AI schema module `0.87.0`.** This breaking release advances
+  `AI_SCHEMA_MODULE_VERSION` from released `0.85.0` (on `main` / AI `0.181.0`)
+  to `0.87.0`, combining `#551`'s two additive nullable tool-call columns
+  (`provider_tool_id`, `provider_tool_fingerprint`, no backfill) with `#1043`'s
+  new persisted `"failed"` adoption state on
+  `graphql_orm_ai_subscription_wait_adoptions` (zero additional DDL steps from
+  the unreleased `0.86.0` integration module). On in-place upgrade, apply
+  `AiSchemaModule` `0.87.0` and let in-flight runs finish before
+  `readiness_proof()` records the live `0.87.0` successor epoch. Older builds
+  report fatal `AI_RESTORE_SCHEMA_FINGERPRINT_MISMATCH` at `reconcile_restore`
+  on `0.87.0` backups (and `AI_RESTORE_COORDINATOR_CHECKPOINT_INVALID` for
+  `"failed"` adoptions if the fingerprint check were bypassed); because
+  `acknowledge_reviewed_restore` accepts fatal issues by design, operators must
+  never acknowledge a newer-backup mismatch or roll back in place. To restore
+  an older (`0.85.0` or unreleased `0.86.0`) backup onto `0.87.0`, restore the
+  tables, apply the `AiSchemaModule` `0.87.0` migration plan (zero DDL from
+  `0.86.0`), run `reconcile_restore` with the **authentic module fingerprint
+  from the verified backup manifest**, review the single expected fingerprint
+  mismatch (with clean coordinator-checkpoint audits; waiting/claimed waiters
+  and adopted waiters without a `consumed` adoption are still flagged as
+  invalid and are not rewritten by closure), and call
+  `acknowledge_reviewed_restore` to open a live `0.87.0` epoch.
 - **Required checkpoint-trait method.** `AiAgentCheckpointAdopter` and
   `AiAgentSupervisedCheckpointControl` require
   `subscription_adoption_egress_denied_closed` with no default implementation;
@@ -59,6 +72,37 @@ See the
 [AI migration](crates/graphql-orm-ai/MIGRATION.md#clamp-broker-changed-predicate-ceiling-and-unify-registration-errors-1043)
 and
 [tool-profiles migration](crates/graphql-orm-ai-tool-profiles/MIGRATION.md#uniform-changed-predicate-ceiling-refusal-1043).
+
+### Limit semantic type reference nesting (#1047)
+
+**Action needed** in operation catalog 0.23.0, which ORM 0.266.0 re-exports, for
+code that moves a field out of a `GraphqlSemanticTypeRef` by value, or that
+parses, decodes or serializes standalone types with more than 16 nested lists.
+Upgrade ORM and macros together. Valid catalogues already meet the limit and
+retain their wire format and fingerprints.
+
+- `GraphqlSemanticTypeRef` implements `Drop`, so a pattern that binds `item` or
+  `name` by value no longer compiles (E0509). Match by reference, and clone the
+  part you need to keep:
+
+  ```rust
+  // Before: `while let GraphqlSemanticTypeRef::List { item, .. } = current { current = *item }`
+  let mut current = &type_ref;
+  while let GraphqlSemanticTypeRef::List { item, .. } = current {
+      current = item;
+  }
+  ```
+
+- Keep at most 16 list wrappers around the named type. Decoding a deeper value
+  fails, and serializing one built in code now returns an error. Regenerate
+  stored values that are deeper.
+- `parse_graphql_type` refuses a signature with more than 16 nested lists with
+  `semantic type nesting is invalid`, and catalogue composition returns that
+  error for such an argument or result signature. Earlier releases returned a
+  parsed value from the parser. Generated field, argument and input metadata
+  over the limit never passed catalogue validation, and now panics as soon as
+  it is built. Reduce the list nesting of the declared type.
+- `Debug` output stops at the same limit and marks the omitted item with `..`.
 
 ### Validate AI tools against finished SDL (#912)
 
@@ -366,8 +410,10 @@ No data migration is needed.
 ### 8. Apply AI schema module 0.86.0 for brokered generated mutations (#551)
 
 **Action needed** for hosts of the graphql-orm-ai ORM services. Apply AI
-schema module 0.86.0: two nullable tool-call columns record the
-provider-facing identity of a call routed through the fixed broker. There is
+schema module 0.87.0 (superseding the unreleased 0.86.0 module in this breaking
+release): upgrading from released 0.85.0 adds two nullable tool-call columns to
+record the provider-facing identity of a call routed through the fixed broker
+alongside `#1043`'s persisted `"failed"` adoption state. There is
 no backfill and existing rows stay direct calls. A fixed-broker session can
 now opt in to generated mutations with
 `AiCapabilityBrokerSession::with_brokered_mutations` under the classified
