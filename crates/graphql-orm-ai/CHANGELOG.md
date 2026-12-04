@@ -16,9 +16,12 @@ supersedes: []
   method on `OpenAiCompatibleProvider`, `AnthropicProvider`, `OpenAiProvider`,
   `OpenAiFileDeletionService`, `OpenAiStoredResponseDeletionService`,
   `XAiProvider`, `ChatCompletionsProvider`, and `OllamaProvider` so hosts can
-  validate and pin outbound socket addresses at connect time without a second
-  system DNS lookup (#1072). Default DNS resolution and `localhost` loopback
-  pinning are unchanged unless a resolver is installed.
+  validate and pin outbound socket addresses per new connection without a
+  second system DNS lookup, with a 60-second `pool_idle_timeout` cap when a
+  resolver is installed and connect-timeout-bounded, non-leaking IP-literal
+  validation before entity-reference freshness finalization (#1072). Default
+  DNS resolution and `localhost` loopback pinning are unchanged unless a
+  resolver is installed.
 - **Hardening:** set a static client-level `connect_timeout` of
   `min(timeout, AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE)` (60 seconds ceiling)
   on shared HTTP provider clients to bound DNS resolution, TCP connect, and TLS

@@ -253,7 +253,10 @@ impl OpenAiCompatibleProvider {
     /// (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`).
     ///
     /// By default provider clients ignore it. A loopback endpoint never uses a
-    /// proxy.
+    /// proxy. When a proxy applies alongside [`Self::with_dns_resolver`], the
+    /// resolver checks only the proxy hostname (and is not consulted at all if
+    /// the proxy address is an IP literal), while the proxy resolves the
+    /// target host.
     ///
     /// # Errors
     ///
@@ -267,10 +270,15 @@ impl OpenAiCompatibleProvider {
     /// Installs a host-owned DNS resolver and outbound socket-address policy
     /// for this provider's HTTP client.
     ///
-    /// The HTTP connector dials only the socket addresses returned by
-    /// `resolver`, without a second system DNS lookup. Redirects stay disabled
-    /// and proxies stay ignored unless [`Self::with_environment_proxy`] is
-    /// also called.
+    /// The HTTP connector consults `resolver` per new connection and dials
+    /// only the returned socket addresses, without a second system DNS lookup.
+    /// Idle pooled connections are capped at 60 seconds and may still be
+    /// reused after an address is revoked; IP-literal endpoints are checked
+    /// before every request. Redirects stay disabled and proxies stay ignored
+    /// unless [`Self::with_environment_proxy`] is also called; when an
+    /// environment proxy applies, `resolver` checks only the proxy hostname
+    /// (and is not consulted at all if the proxy is an IP literal), while the
+    /// proxy resolves the target host.
     ///
     /// # Errors
     ///
@@ -1105,9 +1113,7 @@ mod tests {
         )
         .expect("compatible provider should build")
         .with_dns_resolver(Arc::clone(&resolver) as Arc<dyn AiProviderDnsResolver>)
-        .expect("dns resolver should attach")
-        .with_environment_proxy()
-        .expect("environment proxy opt-in must preserve dns resolver");
+        .expect("dns resolver should attach");
 
         let model_request = request();
         for _ in 0..2 {
@@ -1247,5 +1253,51 @@ mod tests {
                 .is_err(),
             "refused IP-literal endpoint must never open a socket"
         );
+    }
+
+    #[test]
+    fn with_dns_resolver_and_with_environment_proxy_preserve_each_other_in_both_orders() {
+        let endpoint = "https://compatible.example/v1/responses".to_owned();
+        let reference = SecretRef::parse("compatible/order-test").expect("reference should parse");
+        let resolver: Arc<dyn AiProviderDnsResolver> = Arc::new(ToggleDnsResolver::new(
+            std::net::SocketAddr::from(([127, 0, 0, 1], 443)),
+            false,
+        ));
+
+        let resolver_then_proxy = OpenAiCompatibleProvider::new(
+            OpenAiCompatibleProviderConfig::new(
+                "compatible-profile",
+                endpoint.clone(),
+                reference.clone(),
+                "deployment-reviewed",
+            ),
+            Arc::new(TestEndpointPolicy(endpoint.clone(), true)),
+            Arc::new(TestSecrets(reference.clone())),
+        )
+        .expect("provider builds")
+        .with_dns_resolver(Arc::clone(&resolver))
+        .expect("resolver attaches")
+        .with_environment_proxy()
+        .expect("proxy attaches");
+        assert!(resolver_then_proxy.inner.has_dns_resolver_for_test());
+        assert!(resolver_then_proxy.inner.uses_environment_proxy_for_test());
+
+        let proxy_then_resolver = OpenAiCompatibleProvider::new(
+            OpenAiCompatibleProviderConfig::new(
+                "compatible-profile",
+                endpoint.clone(),
+                reference.clone(),
+                "deployment-reviewed",
+            ),
+            Arc::new(TestEndpointPolicy(endpoint, true)),
+            Arc::new(TestSecrets(reference)),
+        )
+        .expect("provider builds")
+        .with_environment_proxy()
+        .expect("proxy attaches")
+        .with_dns_resolver(resolver)
+        .expect("resolver attaches");
+        assert!(proxy_then_resolver.inner.has_dns_resolver_for_test());
+        assert!(proxy_then_resolver.inner.uses_environment_proxy_for_test());
     }
 }

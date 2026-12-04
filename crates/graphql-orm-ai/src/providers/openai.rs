@@ -260,7 +260,10 @@ impl OpenAiFileDeletionService {
     /// Lets this service's client use the process proxy environment
     /// (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`).
     ///
-    /// By default provider clients ignore it.
+    /// By default provider clients ignore it. When a proxy applies alongside
+    /// [`Self::with_dns_resolver`], the resolver checks only the proxy
+    /// hostname (and is not consulted at all if the proxy address is an IP
+    /// literal), while the proxy resolves the target host.
     ///
     /// # Errors
     ///
@@ -280,10 +283,15 @@ impl OpenAiFileDeletionService {
     /// Installs a host-owned DNS resolver and outbound socket-address policy
     /// for this service's HTTP client.
     ///
-    /// The HTTP connector dials only the socket addresses returned by
-    /// `resolver`, without a second system DNS lookup. Redirects stay disabled
-    /// and proxies stay ignored unless [`Self::with_environment_proxy`] is
-    /// also called.
+    /// The HTTP connector consults `resolver` per new connection and dials
+    /// only the returned socket addresses, without a second system DNS lookup.
+    /// Idle pooled connections are capped at 60 seconds and may still be
+    /// reused after an address is revoked; IP-literal endpoints are checked
+    /// before every request. Redirects stay disabled and proxies stay ignored
+    /// unless [`Self::with_environment_proxy`] is also called; when an
+    /// environment proxy applies, `resolver` checks only the proxy hostname
+    /// (and is not consulted at all if the proxy is an IP literal), while the
+    /// proxy resolves the target host.
     ///
     /// # Errors
     ///
@@ -342,6 +350,13 @@ impl OpenAiFileDeletionService {
         method: reqwest::Method,
         endpoint: &str,
     ) -> Result<reqwest::Response, AiError> {
+        super::http::validate_literal_endpoint_str(
+            self.dns_resolver.as_ref(),
+            endpoint,
+            self.config.timeout,
+        )
+        .await
+        .map_err(|_| AiError::ProviderFailed)?;
         let secret = self
             .secrets
             .resolve(&self.config.credential)
@@ -349,9 +364,6 @@ impl OpenAiFileDeletionService {
             .map_err(|_| AiError::ProviderFailed)?;
         let authorization = super::http::sensitive_bearer_secret(&secret)
             .map_err(|error| AiError::InvalidConfiguration(error.to_string()))?;
-        super::http::validate_literal_endpoint_str(self.dns_resolver.as_ref(), endpoint)
-            .await
-            .map_err(|_| AiError::ProviderFailed)?;
         self.client
             .request(method, endpoint)
             .headers(self.request_headers()?)
@@ -470,6 +482,11 @@ impl OpenAiStoredResponseDeletionService {
 
     /// Lets this service's client use the process proxy environment.
     ///
+    /// By default provider clients ignore it. When a proxy applies alongside
+    /// [`Self::with_dns_resolver`], the resolver checks only the proxy
+    /// hostname (and is not consulted at all if the proxy address is an IP
+    /// literal), while the proxy resolves the target host.
+    ///
     /// # Errors
     ///
     /// Returns [`ProviderError::InvalidConfiguration`] when the HTTP client
@@ -481,6 +498,13 @@ impl OpenAiStoredResponseDeletionService {
 
     /// Installs a host-owned DNS resolver and outbound socket-address policy
     /// for this service's HTTP client.
+    ///
+    /// The HTTP connector consults `resolver` per new connection and caps idle
+    /// pooled connections at 60 seconds; idle connections may still be reused
+    /// after an address is revoked. When [`Self::with_environment_proxy`] is
+    /// also enabled and a proxy applies, `resolver` checks only the proxy
+    /// hostname (and is not consulted at all if the proxy is an IP literal),
+    /// while the proxy resolves the target host.
     ///
     /// # Errors
     ///
@@ -820,7 +844,10 @@ impl OpenAiProvider {
     /// (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`).
     ///
     /// By default provider clients ignore it. A loopback endpoint never uses a
-    /// proxy.
+    /// proxy. When a proxy applies alongside [`Self::with_dns_resolver`], the
+    /// resolver checks only the proxy hostname (and is not consulted at all if
+    /// the proxy address is an IP literal), while the proxy resolves the
+    /// target host.
     ///
     /// # Errors
     ///
@@ -840,10 +867,15 @@ impl OpenAiProvider {
     /// Installs a host-owned DNS resolver and outbound socket-address policy
     /// for this provider's HTTP client.
     ///
-    /// The HTTP connector dials only the socket addresses returned by
-    /// `resolver`, without a second system DNS lookup. Redirects stay disabled
-    /// and proxies stay ignored unless [`Self::with_environment_proxy`] is
-    /// also called.
+    /// The HTTP connector consults `resolver` per new connection and dials
+    /// only the returned socket addresses, without a second system DNS lookup.
+    /// Idle pooled connections are capped at 60 seconds and may still be
+    /// reused after an address is revoked; IP-literal endpoints are checked
+    /// before every request. Redirects stay disabled and proxies stay ignored
+    /// unless [`Self::with_environment_proxy`] is also called; when an
+    /// environment proxy applies, `resolver` checks only the proxy hostname
+    /// (and is not consulted at all if the proxy is an IP literal), while the
+    /// proxy resolves the target host.
     ///
     /// # Errors
     ///
@@ -861,6 +893,16 @@ impl OpenAiProvider {
             self.dns_resolver.clone(),
         )?;
         Ok(self)
+    }
+
+    #[cfg(all(test, feature = "provider-openai-compatible-core"))]
+    pub(super) fn has_dns_resolver_for_test(&self) -> bool {
+        self.dns_resolver.is_some()
+    }
+
+    #[cfg(all(test, feature = "provider-openai-compatible-core"))]
+    pub(super) fn uses_environment_proxy_for_test(&self) -> bool {
+        self.proxy == super::http::ProviderProxy::Environment
     }
 
     /// Re-applies the deployment endpoint policy for a policy-checked
@@ -1306,9 +1348,13 @@ impl AiProvider for OpenAiProvider {
             .map_err(|_| ProviderError::CredentialUnavailable)?;
         let authorization = super::http::sensitive_bearer_secret(&secret)?;
         self.recheck_endpoint()?;
+        super::http::validate_literal_endpoint_str(
+            self.dns_resolver.as_ref(),
+            &self.endpoint,
+            self.config.timeout,
+        )
+        .await?;
         let body = prepared.finalize_before_send(&request, &build_background_body)?;
-        super::http::validate_literal_endpoint_str(self.dns_resolver.as_ref(), &self.endpoint)
-            .await?;
         let response = self
             .client
             .post(&self.endpoint)
@@ -1412,7 +1458,12 @@ impl AiProvider for OpenAiProvider {
         let authorization = super::http::sensitive_bearer_secret(&secret)?;
         self.recheck_endpoint()?;
         let endpoint = format!("{}/{}", self.endpoint, binding.response_id());
-        super::http::validate_literal_endpoint_str(self.dns_resolver.as_ref(), &endpoint).await?;
+        super::http::validate_literal_endpoint_str(
+            self.dns_resolver.as_ref(),
+            &endpoint,
+            self.config.timeout.min(binding.request_timeout()),
+        )
+        .await?;
         let response = self
             .client
             .get(endpoint)
@@ -1476,11 +1527,15 @@ impl AiProvider for OpenAiProvider {
             .map_err(|_| ProviderError::CredentialUnavailable)?;
         let authorization = super::http::sensitive_bearer_secret(&secret)?;
         self.recheck_endpoint()?;
+        super::http::validate_literal_endpoint_str(
+            self.dns_resolver.as_ref(),
+            &self.endpoint,
+            self.config.timeout,
+        )
+        .await?;
         let body = prepared.finalize_before_send(&request, |refs| {
             self.dispatch_body(&request, &context, refs)
         })?;
-        super::http::validate_literal_endpoint_str(self.dns_resolver.as_ref(), &self.endpoint)
-            .await?;
         let response = self
             .client
             .post(&self.endpoint)

@@ -122,40 +122,65 @@ pub trait AiProviderEndpointPolicy: Send + Sync {
 /// When a custom resolver is installed:
 /// - `localhost` is routed through the resolver instead of the default
 ///   loopback override.
+/// - For hostname endpoints, the resolver is consulted **per new connection**,
+///   not per request. Idle pooled connections may still be reused after a host
+///   revokes an address (up to the 60-second `pool_idle_timeout` cap installed
+///   alongside a custom resolver, or while active on HTTP/2). To drop pooled
+///   connections immediately upon revocation, withdraw the endpoint in
+///   [`AiProviderEndpointPolicy`] or rebuild the adapter.
 /// - For IP-literal endpoints (where the underlying HTTP connector skips DNS
 ///   resolution), the adapter validates the literal IP string through
-///   [`Self::resolve_host`] immediately before transport and refuses the
-///   request unless the returned list is non-empty and contains that exact IP.
+///   [`Self::resolve_host`] immediately before every request (bounded by the
+///   client connect timeout and before entity-reference freshness finalization)
+///   and refuses the request unless the returned list is non-empty and
+///   contains that exact IP.
 /// - Returning an empty address list or an error refuses the connection
-///   before any socket is opened.
-/// - Pooled keep-alive connections in the adapter's client are established
-///   only through this resolver, so connection reuse stays bound to a
-///   host-validated address.
-/// - Enabling `with_environment_proxy` routes non-loopback requests through
-///   the configured proxy host (resolved via this resolver), which delegates
-///   target-host resolution to the proxy.
+///   before any socket is opened. Resolver errors are mapped to
+///   [`crate::ProviderError::EgressDenied`], [`crate::ProviderError::Rejected`],
+///   or [`crate::ProviderError::Unavailable`] without forwarding free-form
+///   error text.
+/// - Enabling `with_environment_proxy` routes matching non-loopback requests
+///   through the configured proxy, delegating target-host resolution and
+///   address enforcement to the proxy: this resolver then checks **only the
+///   proxy hostname**, and is **not consulted at all** if the proxy address is
+///   an IP literal. Direct connections (loopback endpoints, `NO_PROXY` hosts,
+///   or adapters without `with_environment_proxy`) continue to use this
+///   resolver for the target host.
 ///
 /// This trait does not enforce any hard-coded IP or CIDR policy on its own;
 /// deployments define their own permitted network zones and SSRF rules.
+/// Implementers should normalize every [`std::net::IpAddr`] with
+/// [`std::net::IpAddr::to_canonical`] before classifying addresses (so
+/// IPv4-mapped IPv6 literals such as `::ffff:127.0.0.1` and mapped AAAA
+/// answers are classified as their canonical IPv4 addresses) and apply their
+/// own policy to NAT64/6to4 embeddings.
 #[async_trait]
 pub trait AiProviderDnsResolver: Send + Sync {
     /// Resolves and validates `host`, returning the exact socket addresses the
     /// HTTP client may connect to.
     ///
-    /// If the endpoint URL specifies an explicit port, the HTTP connector
-    /// overrides the port of each returned [`std::net::SocketAddr`] with the
-    /// URL's port. Otherwise, a port of `0` is replaced by the scheme's default
-    /// port (`443` for `https`, `80` for `http`).
+    /// Port handling:
+    /// - When the endpoint URL specifies an explicit port, the HTTP connector
+    ///   overrides the port of each returned [`std::net::SocketAddr`] with the
+    ///   URL's port.
+    /// - When the endpoint URL has no explicit port, a returned port of `0` is
+    ///   replaced by the scheme's default port (`443` for `https`, `80` for
+    ///   `http`), whereas a **non-zero** port returned by the resolver is kept.
+    ///   Resolvers that do not intend to override the port should return port
+    ///   `0`.
     ///
     /// Returning an empty vector or an error refuses the connection without
-    /// opening a socket.
+    /// opening a socket. Normalize addresses with
+    /// [`std::net::IpAddr::to_canonical`] before applying IP/CIDR policy.
     ///
     /// # Errors
     ///
     /// Return [`crate::ProviderError::EgressDenied`] when deployment policy
-    /// refuses `host` or its resolved addresses, or
+    /// refuses `host` or its resolved addresses,
+    /// [`crate::ProviderError::Rejected`] to signal rejection, or
     /// [`crate::ProviderError::Unavailable`] for a transient resolution
-    /// failure.
+    /// failure. Other error variants are mapped to
+    /// [`crate::ProviderError::Unavailable`] without retaining message text.
     async fn resolve_host(
         &self,
         host: &str,

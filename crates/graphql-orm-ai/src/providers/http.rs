@@ -181,9 +181,14 @@ pub(crate) fn classify_transport_error(error: &reqwest::Error) -> ProviderError 
 /// Validates an IP-literal endpoint through the host's DNS resolver before
 /// transport, because `hyper`'s HTTP connector skips DNS resolution for IP
 /// literals and dials them directly.
+///
+/// Bounded by [`provider_connect_timeout`] and maps resolver errors through
+/// [`DnsResolutionFailure`] so the IP-literal path matches the hostname path's
+/// timeout and non-leaking error classification.
 pub(crate) async fn validate_literal_endpoint_address(
     dns_resolver: Option<&Arc<dyn crate::AiProviderDnsResolver>>,
     endpoint: &url::Url,
+    timeout: std::time::Duration,
 ) -> Result<(), ProviderError> {
     let Some(dns) = dns_resolver else {
         return Ok(());
@@ -193,7 +198,12 @@ pub(crate) async fn validate_literal_endpoint_address(
         Some(url::Host::Ipv6(ip)) => std::net::IpAddr::V6(ip),
         Some(url::Host::Domain(_)) | None => return Ok(()),
     };
-    let addrs = dns.resolve_host(&literal_ip.to_string()).await?;
+    let connect_timeout = provider_connect_timeout(timeout);
+    let host = literal_ip.to_string();
+    let addrs = tokio::time::timeout(connect_timeout, dns.resolve_host(&host))
+        .await
+        .map_err(|_| ProviderError::Unavailable)?
+        .map_err(|error| DnsResolutionFailure::from_provider_error(error).to_provider_error())?;
     if addrs.is_empty() || !addrs.iter().any(|addr| addr.ip() == literal_ip) {
         return Err(ProviderError::EgressDenied);
     }
@@ -211,13 +221,14 @@ pub(crate) async fn validate_literal_endpoint_address(
 pub(crate) async fn validate_literal_endpoint_str(
     dns_resolver: Option<&Arc<dyn crate::AiProviderDnsResolver>>,
     endpoint: &str,
+    timeout: std::time::Duration,
 ) -> Result<(), ProviderError> {
     let Some(resolver) = dns_resolver else {
         return Ok(());
     };
     let url = url::Url::parse(endpoint)
         .map_err(|_| ProviderError::InvalidConfiguration("invalid provider endpoint".to_owned()))?;
-    validate_literal_endpoint_address(Some(resolver), &url).await
+    validate_literal_endpoint_address(Some(resolver), &url, timeout).await
 }
 
 /// Builds one provider client: redirects disabled, a static client-level
@@ -228,7 +239,8 @@ pub(crate) async fn validate_literal_endpoint_str(
 /// [`crate::AiProviderDnsResolver`] is installed, `localhost` is pinned to the
 /// loopback addresses rather than resolved through the system resolver; with a
 /// custom resolver installed, `localhost` is routed through that resolver so
-/// host policy cannot be bypassed.
+/// host policy cannot be bypassed, and `pool_idle_timeout` is capped at
+/// [`PROVIDER_CONNECT_TIMEOUT_CEILING`] (60 seconds).
 ///
 /// # Errors
 ///
@@ -253,7 +265,9 @@ pub(crate) fn provider_client(
         .connect_timeout(connect_timeout)
         .timeout(timeout);
     if let Some(resolver) = dns_resolver {
-        builder = builder.dns_resolver(Arc::new(HostDnsResolver(resolver)));
+        builder = builder
+            .pool_idle_timeout(Some(PROVIDER_CONNECT_TIMEOUT_CEILING))
+            .dns_resolver(Arc::new(HostDnsResolver(resolver)));
     } else if endpoint
         .and_then(url::Url::host_str)
         .is_some_and(|host| host.eq_ignore_ascii_case("localhost"))
@@ -1010,11 +1024,12 @@ mod connect_timeout_tests {
     #[tokio::test]
     async fn dns_resolver_validates_ip_literal_endpoints() {
         let literal_url = url::Url::parse("http://127.0.0.1:8080/v1/test").expect("url parses");
+        let timeout = Duration::from_secs(5);
 
         let allowed: Arc<dyn AiProviderDnsResolver> = Arc::new(DynamicTestResolver::allowing(
             SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
         ));
-        super::validate_literal_endpoint_address(Some(&allowed), &literal_url)
+        super::validate_literal_endpoint_address(Some(&allowed), &literal_url, timeout)
             .await
             .expect("matching literal IP must pass");
 
@@ -1022,15 +1037,63 @@ mod connect_timeout_tests {
             SocketAddr::new(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 1)), 0),
         ));
         assert!(matches!(
-            super::validate_literal_endpoint_address(Some(&mismatched), &literal_url).await,
+            super::validate_literal_endpoint_address(Some(&mismatched), &literal_url, timeout)
+                .await,
             Err(ProviderError::EgressDenied)
         ));
 
         let refused: Arc<dyn AiProviderDnsResolver> = Arc::new(DynamicTestResolver::refusing());
         assert!(matches!(
-            super::validate_literal_endpoint_address(Some(&refused), &literal_url).await,
+            super::validate_literal_endpoint_address(Some(&refused), &literal_url, timeout).await,
             Err(ProviderError::EgressDenied)
         ));
+
+        struct CustomErrorResolver(fn() -> ProviderError);
+
+        #[async_trait]
+        impl AiProviderDnsResolver for CustomErrorResolver {
+            async fn resolve_host(&self, _host: &str) -> Result<Vec<SocketAddr>, ProviderError> {
+                Err((self.0)())
+            }
+        }
+
+        let leaked_config: Arc<dyn AiProviderDnsResolver> = Arc::new(CustomErrorResolver(|| {
+            ProviderError::InvalidConfiguration("secret internal detail".to_owned())
+        }));
+        assert!(matches!(
+            super::validate_literal_endpoint_address(Some(&leaked_config), &literal_url, timeout)
+                .await,
+            Err(ProviderError::Unavailable)
+        ));
+
+        let cred_err: Arc<dyn AiProviderDnsResolver> =
+            Arc::new(CustomErrorResolver(|| ProviderError::CredentialUnavailable));
+        assert!(matches!(
+            super::validate_literal_endpoint_address(Some(&cred_err), &literal_url, timeout).await,
+            Err(ProviderError::Unavailable)
+        ));
+
+        let rejected: Arc<dyn AiProviderDnsResolver> =
+            Arc::new(CustomErrorResolver(|| ProviderError::Rejected));
+        assert!(matches!(
+            super::validate_literal_endpoint_address(Some(&rejected), &literal_url, timeout).await,
+            Err(ProviderError::Rejected)
+        ));
+
+        let stalling: Arc<dyn AiProviderDnsResolver> = Arc::new(StallingDnsResolver);
+        let started = Instant::now();
+        let timed_out = super::validate_literal_endpoint_address(
+            Some(&stalling),
+            &literal_url,
+            Duration::from_millis(150),
+        )
+        .await;
+        assert!(matches!(timed_out, Err(ProviderError::Unavailable)));
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "literal validation must time out within connect_timeout; elapsed={:?}",
+            started.elapsed()
+        );
     }
 
     #[tokio::test]

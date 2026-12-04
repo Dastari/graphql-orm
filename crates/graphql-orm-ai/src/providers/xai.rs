@@ -92,7 +92,10 @@ impl XAiProvider {
     /// Lets this provider's client use the process proxy environment
     /// (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`).
     ///
-    /// By default provider clients ignore it.
+    /// By default provider clients ignore it. When a proxy applies alongside
+    /// [`Self::with_dns_resolver`], the resolver checks only the proxy
+    /// hostname (and is not consulted at all if the proxy address is an IP
+    /// literal), while the proxy resolves the target host.
     ///
     /// # Errors
     ///
@@ -106,10 +109,15 @@ impl XAiProvider {
     /// Installs a host-owned DNS resolver and outbound socket-address policy
     /// for this provider's HTTP client.
     ///
-    /// The HTTP connector dials only the socket addresses returned by
-    /// `resolver`, without a second system DNS lookup. Redirects stay disabled
-    /// and proxies stay ignored unless [`Self::with_environment_proxy`] is
-    /// also called.
+    /// The HTTP connector consults `resolver` per new connection and dials
+    /// only the returned socket addresses, without a second system DNS lookup.
+    /// Idle pooled connections are capped at 60 seconds and may still be
+    /// reused after an address is revoked; IP-literal endpoints are checked
+    /// before every request. Redirects stay disabled and proxies stay ignored
+    /// unless [`Self::with_environment_proxy`] is also called; when an
+    /// environment proxy applies, `resolver` checks only the proxy hostname
+    /// (and is not consulted at all if the proxy is an IP literal), while the
+    /// proxy resolves the target host.
     ///
     /// # Errors
     ///
