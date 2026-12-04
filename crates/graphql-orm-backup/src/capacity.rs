@@ -1,7 +1,7 @@
 //! Limits for compatibility buffering and decoded database payloads.
 use crate::BackupError;
 use bytes::Bytes;
-use futures::StreamExt;
+use futures_util::StreamExt;
 use graphql_orm_storage::StorageByteStream;
 
 /// Maximum bytes accepted at a buffering boundary.

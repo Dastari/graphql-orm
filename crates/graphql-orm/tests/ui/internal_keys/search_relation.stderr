@@ -1,0 +1,5 @@
+error: internal_key relations cannot declare graphql_orm(search_relation(...)): search documents are maintained outside request authorization
+  --> tests/ui/internal_keys/search_relation.rs:28:9
+   |
+28 |         internal_key(from = "binding", to = "binding", side = "source"),
+   |         ^^^^^^^^^^^^

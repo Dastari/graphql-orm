@@ -2,7 +2,7 @@
 
 use crate::AiOrmBackend;
 use crate::orm_read_bounds::InternalReadBound as _;
-use crate::orm_support::map_transaction;
+use crate::orm_support::{heap_future, map_transaction};
 use crate::persisted_state::ToolCallState;
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -3123,14 +3123,15 @@ impl OrmAiRunService {
             prepared_event,
         } = candidate;
         call.started_event = Some(prepared_event);
-        let lease = self
-            .begin_tool_call_inner(
+        let lease = heap_future(|| {
+            self.begin_tool_call_inner(
                 lease,
                 call,
                 Some((binding_hash, preview_hash, protected_preparation)),
                 None,
             )
-            .await?;
+        })
+        .await?;
         Ok(AiPreparedNativeApproval {
             tool_call_id,
             provider_call_id,
@@ -3158,16 +3159,18 @@ impl OrmAiRunService {
             return Err(AiError::Conflict);
         }
         call.started_event = Some(blocked.event);
-        self.begin_tool_call_inner(
-            lease,
-            call,
-            None,
-            Some(NativeBlockedCall {
-                candidate_id: blocked.candidate_id,
-                receipt: blocked.receipt,
-                disclosure_schema_fingerprint: blocked.disclosure_schema_fingerprint,
-            }),
-        )
+        heap_future(|| {
+            self.begin_tool_call_inner(
+                lease,
+                call,
+                None,
+                Some(NativeBlockedCall {
+                    candidate_id: blocked.candidate_id,
+                    receipt: blocked.receipt,
+                    disclosure_schema_fingerprint: blocked.disclosure_schema_fingerprint,
+                }),
+            )
+        })
         .await
     }
 
@@ -3216,286 +3219,312 @@ impl OrmAiRunService {
         let now = canonical_second(self.clock.now());
         let lease_ttl = self.limits.lease_ttl;
         let lease = lease.clone();
-        retry_transaction(self.limits.maximum_transaction_retries, || {
-            let blocked = blocked.clone();
-            let call = call.clone();
-            let execution_provenance = execution_provenance.clone();
-            let lease = lease.clone();
-            let native = native.clone();
-            self.database
-                .transaction(TransactionMode::StateMachine, move |tx| {
-                    Box::pin(async move {
-                        let current = load_and_validate_active_lease(tx, &lease, now).await?;
-                        if persisted_state(&current)? != AiRunState::Running {
-                            return Err(OrmPublicError::new(OrmErrorCode::Conflict));
-                        }
-                        let session = tx
-                            .find_by_id::<AiSessionRecord>(&lease.session_id.0)
+        heap_future(|| {
+            retry_transaction(self.limits.maximum_transaction_retries, || {
+                let blocked = blocked.clone();
+                let call = call.clone();
+                let execution_provenance = execution_provenance.clone();
+                let lease = lease.clone();
+                let native = native.clone();
+                self.database
+                    .transaction(TransactionMode::StateMachine, move |tx| {
+                        Box::pin(async move {
+                            let current =
+                                heap_future(|| load_and_validate_active_lease(tx, &lease, now))
+                                    .await?;
+                            if persisted_state(&current)? != AiRunState::Running {
+                                return Err(OrmPublicError::new(OrmErrorCode::Conflict));
+                            }
+                            let session = heap_future(|| {
+                                tx.find_by_id::<AiSessionRecord>(&lease.session_id.0)
+                            })
                             .await
                             .map_err(OrmPublicError::from)?
                             .ok_or_else(OrmPublicError::not_found)?;
-                        if !session_matches_tool_start(&session, &call) {
-                            return Err(OrmPublicError::new(OrmErrorCode::Conflict));
-                        }
-                        if call.risk != "read_only" {
-                            let pending = tx
-                                .query::<AiNativeApprovalCandidateRecord>()
-                                .filter(AiNativeApprovalCandidateRecordWhereInput {
-                                    run_id: Some(UuidFilter {
-                                        eq: Some(lease.run_id.0),
-                                        ..Default::default()
-                                    }),
-                                    state: Some(StringFilter {
-                                        eq: Some("prepared".to_owned()),
-                                        ..Default::default()
-                                    }),
-                                    ..Default::default()
-                                })
-                                .internal_limit(2)
-                                .fetch_all()
-                                .await
-                                .map_err(OrmPublicError::from)?;
-                            if let Some(blocked) = &blocked {
-                                if pending.len() != 1 || pending[0].id != blocked.candidate_id.0 {
-                                    return Err(OrmPublicError::new(OrmErrorCode::Conflict));
-                                }
-                                let candidate =
-                                    load_native_candidate(tx, &lease, blocked.candidate_id).await?;
-                                if candidate.budget_reservation_id != call.budget_reservation_id
-                                    || candidate.protected_control_receipt.is_none()
-                                {
-                                    return Err(OrmPublicError::new(OrmErrorCode::Conflict));
-                                }
-                            } else if !pending.is_empty() {
+                            if !session_matches_tool_start(&session, &call) {
                                 return Err(OrmPublicError::new(OrmErrorCode::Conflict));
                             }
-                        }
-                        if native.is_some() || blocked.is_some() {
-                            let budget = tx
-                                .find_by_id::<AiBudgetReservationRecord>(
-                                    &call.budget_reservation_id,
-                                )
+                            if call.risk != "read_only" {
+                                let pending = heap_future(|| {
+                                    tx.query::<AiNativeApprovalCandidateRecord>()
+                                        .filter(AiNativeApprovalCandidateRecordWhereInput {
+                                            run_id: Some(UuidFilter {
+                                                eq: Some(lease.run_id.0),
+                                                ..Default::default()
+                                            }),
+                                            state: Some(StringFilter {
+                                                eq: Some("prepared".to_owned()),
+                                                ..Default::default()
+                                            }),
+                                            ..Default::default()
+                                        })
+                                        .internal_limit(2)
+                                        .fetch_all()
+                                })
+                                .await
+                                .map_err(OrmPublicError::from)?;
+                                if let Some(blocked) = &blocked {
+                                    if pending.len() != 1 || pending[0].id != blocked.candidate_id.0
+                                    {
+                                        return Err(OrmPublicError::new(OrmErrorCode::Conflict));
+                                    }
+                                    let candidate = heap_future(|| {
+                                        load_native_candidate(tx, &lease, blocked.candidate_id)
+                                    })
+                                    .await?;
+                                    if candidate.budget_reservation_id != call.budget_reservation_id
+                                        || candidate.protected_control_receipt.is_none()
+                                    {
+                                        return Err(OrmPublicError::new(OrmErrorCode::Conflict));
+                                    }
+                                } else if !pending.is_empty() {
+                                    return Err(OrmPublicError::new(OrmErrorCode::Conflict));
+                                }
+                            }
+                            if native.is_some() || blocked.is_some() {
+                                let budget = heap_future(|| {
+                                    tx.find_by_id::<AiBudgetReservationRecord>(
+                                        &call.budget_reservation_id,
+                                    )
+                                })
                                 .await
                                 .map_err(OrmPublicError::from)?
                                 .ok_or_else(OrmPublicError::not_found)?;
-                            if budget.state != "uncertain"
-                                || budget.run_id != current.id
-                                || budget.session_id != session.id
-                                || budget.attempt_id != lease.attempt_id
-                                || budget.lease_generation != lease.lease_generation
-                                || budget.principal_kind != session.owner_principal_kind
-                                || budget.principal_subject != lease.principal_reference.subject
-                                || budget.provider_kind != call.provider_kind
-                                || budget.provider_model != call.provider_model
-                                || budget.scope_kind != session.scope_kind
-                                || budget.scope_id != session.scope_id
-                                || budget.tenant_id != session.tenant_id
-                            {
-                                return Err(OrmPublicError::new(OrmErrorCode::Conflict));
-                            }
-                        }
-                        let lifecycle_kind = if blocked.is_some() {
-                            "native_tool_control"
-                        } else if native.is_some() {
-                            "native_approval_prepared"
-                        } else {
-                            "application_tool_started"
-                        };
-                        let call_state = if blocked.is_some() {
-                            "control_blocked"
-                        } else if native.is_some() {
-                            "approval_prepared"
-                        } else {
-                            "executing"
-                        };
-                        let step_state = if blocked.is_some() {
-                            "control_blocked"
-                        } else if native.is_some() {
-                            "approval_prepared"
-                        } else {
-                            "running"
-                        };
-                        let (updated_run, event_sequence) = if call.started_event.is_some() {
-                            let event_sequence = session
-                                .stream_head
-                                .checked_add(1)
-                                .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
-                            if !matches!(
-                                tx.compare_and_swap::<AiSessionRecord>(
-                                    &session.id,
-                                    session.row_version,
-                                    AiSessionRecordWhereInput::default(),
-                                    UpdateAiSessionRecordInput {
-                                        stream_head: Some(event_sequence),
-                                        last_activity_at: Some(now.unix_timestamp()),
-                                        ..Default::default()
-                                    },
-                                )
-                                .await
-                                .map_err(OrmPublicError::from)?,
-                                ConditionalUpdateOutcome::Updated(_)
-                            ) {
-                                return Err(OrmPublicError::new(OrmErrorCode::Conflict));
-                            }
-                            let expiry = now
-                                .checked_add(lease_ttl)
-                                .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
-                            let updated_run = match tx
-                                .compare_and_swap::<AiRunRecord>(
-                                    &current.id,
-                                    current.row_version,
-                                    exact_state(AiRunState::Running.as_str()),
-                                    UpdateAiRunRecordInput {
-                                        lease_expires_at: Some(Some(expiry.unix_timestamp())),
-                                        lease_heartbeat_at: Some(Some(now.unix_timestamp())),
-                                        ..Default::default()
-                                    },
-                                )
-                                .await
-                                .map_err(OrmPublicError::from)?
-                            {
-                                ConditionalUpdateOutcome::Updated(updated) => updated,
-                                ConditionalUpdateOutcome::NotFound
-                                | ConditionalUpdateOutcome::Conflict => {
+                                if budget.state != "uncertain"
+                                    || budget.run_id != current.id
+                                    || budget.session_id != session.id
+                                    || budget.attempt_id != lease.attempt_id
+                                    || budget.lease_generation != lease.lease_generation
+                                    || budget.principal_kind != session.owner_principal_kind
+                                    || budget.principal_subject != lease.principal_reference.subject
+                                    || budget.provider_kind != call.provider_kind
+                                    || budget.provider_model != call.provider_model
+                                    || budget.scope_kind != session.scope_kind
+                                    || budget.scope_id != session.scope_id
+                                    || budget.tenant_id != session.tenant_id
+                                {
                                     return Err(OrmPublicError::new(OrmErrorCode::Conflict));
                                 }
+                            }
+                            let lifecycle_kind = if blocked.is_some() {
+                                "native_tool_control"
+                            } else if native.is_some() {
+                                "native_approval_prepared"
+                            } else {
+                                "application_tool_started"
                             };
-                            (updated_run, Some(event_sequence))
-                        } else {
-                            (current, None)
-                        };
-                        tx.insert::<AiRunStepRecord>(CreateAiRunStepRecordInput {
-                            id: call.id,
-                            run_id: lease.run_id.0,
-                            step_index: call
+                            let call_state = if blocked.is_some() {
+                                "control_blocked"
+                            } else if native.is_some() {
+                                "approval_prepared"
+                            } else {
+                                "executing"
+                            };
+                            let step_state = if blocked.is_some() {
+                                "control_blocked"
+                            } else if native.is_some() {
+                                "approval_prepared"
+                            } else {
+                                "running"
+                            };
+                            let (updated_run, event_sequence) = if call.started_event.is_some() {
+                                let event_sequence =
+                                    session.stream_head.checked_add(1).ok_or_else(|| {
+                                        OrmPublicError::new(OrmErrorCode::InternalError)
+                                    })?;
+                                if !matches!(
+                                    heap_future(|| tx.compare_and_swap::<AiSessionRecord>(
+                                        &session.id,
+                                        session.row_version,
+                                        AiSessionRecordWhereInput::default(),
+                                        UpdateAiSessionRecordInput {
+                                            stream_head: Some(event_sequence),
+                                            last_activity_at: Some(now.unix_timestamp()),
+                                            ..Default::default()
+                                        },
+                                    ))
+                                    .await
+                                    .map_err(OrmPublicError::from)?,
+                                    ConditionalUpdateOutcome::Updated(_)
+                                ) {
+                                    return Err(OrmPublicError::new(OrmErrorCode::Conflict));
+                                }
+                                let expiry = now.checked_add(lease_ttl).ok_or_else(|| {
+                                    OrmPublicError::new(OrmErrorCode::InternalError)
+                                })?;
+                                let updated_run = match heap_future(|| {
+                                    tx.compare_and_swap::<AiRunRecord>(
+                                        &current.id,
+                                        current.row_version,
+                                        exact_state(AiRunState::Running.as_str()),
+                                        UpdateAiRunRecordInput {
+                                            lease_expires_at: Some(Some(expiry.unix_timestamp())),
+                                            lease_heartbeat_at: Some(Some(now.unix_timestamp())),
+                                            ..Default::default()
+                                        },
+                                    )
+                                })
+                                .await
+                                .map_err(OrmPublicError::from)?
+                                {
+                                    ConditionalUpdateOutcome::Updated(updated) => updated,
+                                    ConditionalUpdateOutcome::NotFound
+                                    | ConditionalUpdateOutcome::Conflict => {
+                                        return Err(OrmPublicError::new(OrmErrorCode::Conflict));
+                                    }
+                                };
+                                (updated_run, Some(event_sequence))
+                            } else {
+                                (current, None)
+                            };
+                            let step_index = call
                                 .provider_turn_index
                                 .checked_mul(64)
                                 .and_then(|value| value.checked_add(call.tool_call_index))
-                                .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InvalidInput))?,
-                            step_kind: "application_tool".to_owned(),
-                            state: step_state.to_owned(),
-                            lease_generation: lease.lease_generation,
-                            started_at: Some(now.unix_timestamp()),
-                            finished_at: blocked.as_ref().map(|_| now.unix_timestamp()),
-                            error_code: None,
-                        })
-                        .await
-                        .map_err(OrmPublicError::from)?;
-                        tx.insert::<AiToolCallRecord>(CreateAiToolCallRecordInput {
-                            id: call.id,
-                            run_id: lease.run_id.0,
-                            provider_call_key: call.provider_call_key,
-                            provider_call_id: call.provider_call_id,
-                            provider_kind: Some(call.provider_kind),
-                            provider_model: Some(call.provider_model),
-                            provider_response_id: call.provider_response_id,
-                            budget_reservation_id: Some(call.budget_reservation_id),
-                            provider_turn_index: call.provider_turn_index,
-                            tool_call_index: call.tool_call_index,
-                            tool_id: call.tool_id,
-                            tool_fingerprint: call.tool_fingerprint,
-                            execution_provenance,
-                            protected_arguments: Some(call.protected_arguments),
-                            argument_hash: call.argument_hash,
-                            protected_result: blocked
-                                .as_ref()
-                                .map(|blocked| blocked.receipt.protected_receipt.clone()),
-                            protected_result_source: None,
-                            payload_purged_at: None,
-                            risk: call.risk,
-                            authorization_code: blocked
-                                .as_ref()
-                                .map(|_| "native_consequential_paused".to_owned()),
-                            authorization_policy_version: None,
-                            authorization_state_digest: None,
-                            disclosure_schema_fingerprint: blocked
-                                .as_ref()
-                                .map(|blocked| blocked.disclosure_schema_fingerprint.clone()),
-                            result_classification: blocked.as_ref().map(|_| "internal".to_owned()),
-                            result_egress_decision_id: blocked
-                                .as_ref()
-                                .map(|blocked| blocked.receipt.egress_decision_id),
-                            result_egress_manifest_hash: blocked
-                                .as_ref()
-                                .map(|blocked| blocked.receipt.egress_manifest_hash.clone()),
-                            application_audit_ref: None,
-                            approval_id: None,
-                            idempotency_key: call.idempotency_key,
-                            correlation_id: Some(call.correlation_id.clone()),
-                            causation_id: Some(call.causation_id),
-                            delegation_reference: call.delegation_reference,
-                            lease_generation: lease.lease_generation,
-                            state: call_state.to_owned(),
-                            completed_at: blocked.as_ref().map(|_| now.unix_timestamp()),
-                        })
-                        .await
-                        .map_err(OrmPublicError::from)?;
-                        if let Some((binding_hash, preview_hash, protected_preparation)) = native {
-                            tx.insert::<AiNativeApprovalCandidateRecord>(
-                                CreateAiNativeApprovalCandidateRecordInput {
+                                .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InvalidInput))?;
+                            heap_future(|| {
+                                tx.insert::<AiRunStepRecord>(CreateAiRunStepRecordInput {
                                     id: call.id,
                                     run_id: lease.run_id.0,
-                                    attempt_id: lease.attempt_id,
+                                    step_index,
+                                    step_kind: "application_tool".to_owned(),
+                                    state: step_state.to_owned(),
                                     lease_generation: lease.lease_generation,
-                                    budget_reservation_id: call.budget_reservation_id,
-                                    binding_hash,
-                                    preview_hash,
-                                    protected_preparation: Some(protected_preparation),
-                                    protected_control_receipt: None,
-                                    control_receipt_hash: None,
-                                    control_egress_decision_id: None,
-                                    control_egress_manifest_hash: None,
-                                    state: "prepared".to_owned(),
-                                    final_approval_id: None,
-                                    settled_checkpoint_id: None,
-                                    payload_purged_at: None,
-                                    finalized_at: None,
-                                },
-                            )
-                            .await
-                            .map_err(OrmPublicError::from)?;
-                        }
-                        if let (Some(event), Some(event_sequence)) =
-                            (call.started_event, event_sequence)
-                        {
-                            tx.insert::<AiSessionEventRecord>(CreateAiSessionEventRecordInput {
-                                id: event.event_id,
-                                session_id: lease.session_id.0,
-                                sequence: event_sequence,
-                                event_type: lifecycle_kind.to_owned(),
-                                run_id: Some(lease.run_id.0),
-                                causation_id: Some(call.id.to_string()),
-                                correlation_id: call.correlation_id.clone(),
-                                protected_payload: event.protected_event,
+                                    started_at: Some(now.unix_timestamp()),
+                                    finished_at: blocked.as_ref().map(|_| now.unix_timestamp()),
+                                    error_code: None,
+                                })
                             })
                             .await
                             .map_err(OrmPublicError::from)?;
-                            append_inbox_event(
-                                tx,
-                                PreparedAiInboxEvent {
-                                    id: event.inbox_event_id,
-                                    principal_kind: call.expected_owner_principal_kind,
-                                    principal_subject: call.expected_owner_subject,
-                                    scope: AiScope {
-                                        kind: call.expected_scope_kind,
-                                        id: call.expected_scope_id,
-                                        tenant_id: call.expected_tenant_id,
+                            heap_future(|| {
+                                tx.insert::<AiToolCallRecord>(CreateAiToolCallRecordInput {
+                                    id: call.id,
+                                    run_id: lease.run_id.0,
+                                    provider_call_key: call.provider_call_key,
+                                    provider_call_id: call.provider_call_id,
+                                    provider_kind: Some(call.provider_kind),
+                                    provider_model: Some(call.provider_model),
+                                    provider_response_id: call.provider_response_id,
+                                    budget_reservation_id: Some(call.budget_reservation_id),
+                                    provider_turn_index: call.provider_turn_index,
+                                    tool_call_index: call.tool_call_index,
+                                    tool_id: call.tool_id,
+                                    tool_fingerprint: call.tool_fingerprint,
+                                    execution_provenance,
+                                    protected_arguments: Some(call.protected_arguments),
+                                    argument_hash: call.argument_hash,
+                                    protected_result: blocked
+                                        .as_ref()
+                                        .map(|blocked| blocked.receipt.protected_receipt.clone()),
+                                    protected_result_source: None,
+                                    payload_purged_at: None,
+                                    risk: call.risk,
+                                    authorization_code: blocked
+                                        .as_ref()
+                                        .map(|_| "native_consequential_paused".to_owned()),
+                                    authorization_policy_version: None,
+                                    authorization_state_digest: None,
+                                    disclosure_schema_fingerprint: blocked.as_ref().map(
+                                        |blocked| blocked.disclosure_schema_fingerprint.clone(),
+                                    ),
+                                    result_classification: blocked
+                                        .as_ref()
+                                        .map(|_| "internal".to_owned()),
+                                    result_egress_decision_id: blocked
+                                        .as_ref()
+                                        .map(|blocked| blocked.receipt.egress_decision_id),
+                                    result_egress_manifest_hash: blocked.as_ref().map(|blocked| {
+                                        blocked.receipt.egress_manifest_hash.clone()
+                                    }),
+                                    application_audit_ref: None,
+                                    approval_id: None,
+                                    idempotency_key: call.idempotency_key,
+                                    correlation_id: Some(call.correlation_id.clone()),
+                                    causation_id: Some(call.causation_id),
+                                    delegation_reference: call.delegation_reference,
+                                    lease_generation: lease.lease_generation,
+                                    state: call_state.to_owned(),
+                                    completed_at: blocked.as_ref().map(|_| now.unix_timestamp()),
+                                })
+                            })
+                            .await
+                            .map_err(OrmPublicError::from)?;
+                            if let Some((binding_hash, preview_hash, protected_preparation)) =
+                                native
+                            {
+                                heap_future(|| {
+                                    tx.insert::<AiNativeApprovalCandidateRecord>(
+                                        CreateAiNativeApprovalCandidateRecordInput {
+                                            id: call.id,
+                                            run_id: lease.run_id.0,
+                                            attempt_id: lease.attempt_id,
+                                            lease_generation: lease.lease_generation,
+                                            budget_reservation_id: call.budget_reservation_id,
+                                            binding_hash,
+                                            preview_hash,
+                                            protected_preparation: Some(protected_preparation),
+                                            protected_control_receipt: None,
+                                            control_receipt_hash: None,
+                                            control_egress_decision_id: None,
+                                            control_egress_manifest_hash: None,
+                                            state: "prepared".to_owned(),
+                                            final_approval_id: None,
+                                            settled_checkpoint_id: None,
+                                            payload_purged_at: None,
+                                            finalized_at: None,
+                                        },
+                                    )
+                                })
+                                .await
+                                .map_err(OrmPublicError::from)?;
+                            }
+                            if let (Some(event), Some(event_sequence)) =
+                                (call.started_event, event_sequence)
+                            {
+                                heap_future(|| {
+                                    tx.insert::<AiSessionEventRecord>(
+                                        CreateAiSessionEventRecordInput {
+                                            id: event.event_id,
+                                            session_id: lease.session_id.0,
+                                            sequence: event_sequence,
+                                            event_type: lifecycle_kind.to_owned(),
+                                            run_id: Some(lease.run_id.0),
+                                            causation_id: Some(call.id.to_string()),
+                                            correlation_id: call.correlation_id.clone(),
+                                            protected_payload: event.protected_event,
+                                        },
+                                    )
+                                })
+                                .await
+                                .map_err(OrmPublicError::from)?;
+                                append_inbox_event(
+                                    tx,
+                                    PreparedAiInboxEvent {
+                                        id: event.inbox_event_id,
+                                        principal_kind: call.expected_owner_principal_kind,
+                                        principal_subject: call.expected_owner_subject,
+                                        scope: AiScope {
+                                            kind: call.expected_scope_kind,
+                                            id: call.expected_scope_id,
+                                            tenant_id: call.expected_tenant_id,
+                                        },
+                                        session_id: lease.session_id.0,
+                                        event_type: lifecycle_kind.to_owned(),
+                                        protected_payload: event.protected_inbox_event,
+                                        created_at: now.unix_timestamp(),
                                     },
+                                )
+                                .await?;
+                                tx.queue_event(AiSessionWakeup {
                                     session_id: lease.session_id.0,
-                                    event_type: lifecycle_kind.to_owned(),
-                                    protected_payload: event.protected_inbox_event,
-                                    created_at: now.unix_timestamp(),
-                                },
-                            )
-                            .await?;
-                            tx.queue_event(AiSessionWakeup {
-                                session_id: lease.session_id.0,
-                                sequence: event_sequence,
-                            });
-                        }
-                        lease_from_record(&updated_run)
+                                    sequence: event_sequence,
+                                });
+                            }
+                            lease_from_record(&updated_run)
+                        })
                     })
-                })
+            })
         })
         .await
         .map_err(map_transaction)
@@ -3764,8 +3793,10 @@ impl OrmAiRunService {
         if approval.parked_provider_wait.is_none() {
             return Err(AiError::Conflict);
         }
-        self.request_approval_inner(lease, approval, Some(candidate_id))
-            .await
+        crate::orm_support::heap_future(|| {
+            self.request_approval_inner(lease, approval, Some(candidate_id))
+        })
+        .await
     }
 
     async fn request_approval_inner(
@@ -3789,11 +3820,12 @@ impl OrmAiRunService {
                         {
                             return Err(OrmPublicError::new(OrmErrorCode::Conflict));
                         }
-                        let session = tx
-                            .find_by_id::<AiSessionRecord>(&lease.session_id.0)
-                            .await
-                            .map_err(OrmPublicError::from)?
-                            .ok_or_else(OrmPublicError::not_found)?;
+                        let session = crate::orm_support::heap_future(|| {
+                            tx.find_by_id::<AiSessionRecord>(&lease.session_id.0)
+                        })
+                        .await
+                        .map_err(OrmPublicError::from)?
+                        .ok_or_else(OrmPublicError::not_found)?;
                         if session.state != "active"
                             || session.deleted_at.is_some()
                             || session.owner_principal_kind
@@ -3805,11 +3837,12 @@ impl OrmAiRunService {
                         {
                             return Err(OrmPublicError::new(OrmErrorCode::Conflict));
                         }
-                        let call = tx
-                            .find_by_id::<AiToolCallRecord>(&approval.tool_call_id)
-                            .await
-                            .map_err(OrmPublicError::from)?
-                            .ok_or_else(OrmPublicError::not_found)?;
+                        let call = crate::orm_support::heap_future(|| {
+                            tx.find_by_id::<AiToolCallRecord>(&approval.tool_call_id)
+                        })
+                        .await
+                        .map_err(OrmPublicError::from)?
+                        .ok_or_else(OrmPublicError::not_found)?;
                         if call.run_id != lease.run_id.0
                             || call.lease_generation != lease.lease_generation
                             || call.state
@@ -3833,27 +3866,29 @@ impl OrmAiRunService {
                             let checkpoint_id = current
                                 .latest_checkpoint_id
                                 .ok_or_else(|| OrmPublicError::new(OrmErrorCode::Conflict))?;
-                            let checkpoint = tx
-                                .query::<AiRunCheckpointRecord>()
-                                .filter(AiRunCheckpointRecordWhereInput {
-                                    id: Some(UuidFilter {
-                                        eq: Some(checkpoint_id),
+                            let checkpoint = crate::orm_support::heap_future(|| {
+                                tx.query::<AiRunCheckpointRecord>()
+                                    .filter(AiRunCheckpointRecordWhereInput {
+                                        id: Some(UuidFilter {
+                                            eq: Some(checkpoint_id),
+                                            ..Default::default()
+                                        }),
                                         ..Default::default()
-                                    }),
-                                    ..Default::default()
-                                })
-                                .internal_limit(1)
-                                .fetch_one()
-                                .await
-                                .map_err(OrmPublicError::from)?
-                                .ok_or_else(OrmPublicError::not_found)?;
-                            let budget = tx
-                                .find_by_id::<AiBudgetReservationRecord>(
+                                    })
+                                    .internal_limit(1)
+                                    .fetch_one()
+                            })
+                            .await
+                            .map_err(OrmPublicError::from)?
+                            .ok_or_else(OrmPublicError::not_found)?;
+                            let budget = crate::orm_support::heap_future(|| {
+                                tx.find_by_id::<AiBudgetReservationRecord>(
                                     &candidate.budget_reservation_id,
                                 )
-                                .await
-                                .map_err(OrmPublicError::from)?
-                                .ok_or_else(OrmPublicError::not_found)?;
+                            })
+                            .await
+                            .map_err(OrmPublicError::from)?
+                            .ok_or_else(OrmPublicError::not_found)?;
                             if candidate.binding_hash != approval.binding_hash
                                 || candidate.preview_hash != approval.action_preview_hash
                                 || candidate.protected_control_receipt.is_none()
@@ -3915,20 +3950,21 @@ impl OrmAiRunService {
                         let parked_provider_wait = if let Some(parked) =
                             approval.parked_provider_wait.clone()
                         {
-                            let source = tx
-                                .query::<AiRunCheckpointRecord>()
-                                .filter(AiRunCheckpointRecordWhereInput {
-                                    id: Some(UuidFilter {
-                                        eq: Some(parked.source_checkpoint_id),
+                            let source = crate::orm_support::heap_future(|| {
+                                tx.query::<AiRunCheckpointRecord>()
+                                    .filter(AiRunCheckpointRecordWhereInput {
+                                        id: Some(UuidFilter {
+                                            eq: Some(parked.source_checkpoint_id),
+                                            ..Default::default()
+                                        }),
                                         ..Default::default()
-                                    }),
-                                    ..Default::default()
-                                })
-                                .internal_limit(1)
-                                .fetch_one()
-                                .await
-                                .map_err(OrmPublicError::from)?
-                                .ok_or_else(OrmPublicError::not_found)?;
+                                    })
+                                    .internal_limit(1)
+                                    .fetch_one()
+                            })
+                            .await
+                            .map_err(OrmPublicError::from)?
+                            .ok_or_else(OrmPublicError::not_found)?;
                             let expected_hash = coordinator_checkpoint_hash(
                                 lease.run_id,
                                 lease.attempt_id,
@@ -3975,8 +4011,8 @@ impl OrmAiRunService {
                             .stream_head
                             .checked_add(1)
                             .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
-                        let session_update = tx
-                            .compare_and_swap::<AiSessionRecord>(
+                        let session_update = crate::orm_support::heap_future(|| {
+                            tx.compare_and_swap::<AiSessionRecord>(
                                 &session.id,
                                 session.row_version,
                                 AiSessionRecordWhereInput::default(),
@@ -3986,17 +4022,19 @@ impl OrmAiRunService {
                                     ..Default::default()
                                 },
                             )
-                            .await
-                            .map_err(OrmPublicError::from)?;
+                        })
+                        .await
+                        .map_err(OrmPublicError::from)?;
                         if !matches!(session_update, ConditionalUpdateOutcome::Updated(_)) {
                             return Err(OrmPublicError::new(OrmErrorCode::Conflict));
                         }
                         if let Some((candidate, checkpoint_id)) = native_candidate {
-                            let step = tx
-                                .find_by_id::<AiRunStepRecord>(&candidate.id)
-                                .await
-                                .map_err(OrmPublicError::from)?
-                                .ok_or_else(OrmPublicError::not_found)?;
+                            let step = crate::orm_support::heap_future(|| {
+                                tx.find_by_id::<AiRunStepRecord>(&candidate.id)
+                            })
+                            .await
+                            .map_err(OrmPublicError::from)?
+                            .ok_or_else(OrmPublicError::not_found)?;
                             if step.run_id != current.id
                                 || step.lease_generation != lease.lease_generation
                                 || step.state != "approval_prepared"
@@ -4005,15 +4043,16 @@ impl OrmAiRunService {
                                 return Err(OrmPublicError::new(OrmErrorCode::Conflict));
                             }
                             if !matches!(
-                                tx.compare_and_swap::<AiRunStepRecord>(
-                                    &step.id,
-                                    step.row_version,
-                                    AiRunStepRecordWhereInput::default(),
-                                    UpdateAiRunStepRecordInput {
-                                        state: Some("running".to_owned()),
-                                        ..Default::default()
-                                    }
-                                )
+                                crate::orm_support::heap_future(|| tx
+                                    .compare_and_swap::<AiRunStepRecord>(
+                                        &step.id,
+                                        step.row_version,
+                                        AiRunStepRecordWhereInput::default(),
+                                        UpdateAiRunStepRecordInput {
+                                            state: Some("running".to_owned()),
+                                            ..Default::default()
+                                        }
+                                    ))
                                 .await
                                 .map_err(OrmPublicError::from)?,
                                 ConditionalUpdateOutcome::Updated(_)
@@ -4021,7 +4060,8 @@ impl OrmAiRunService {
                                 return Err(OrmPublicError::new(OrmErrorCode::Conflict));
                             }
                             if !matches!(
-                                tx.compare_and_swap::<AiNativeApprovalCandidateRecord>(
+                                crate::orm_support::heap_future(|| tx
+                                    .compare_and_swap::<AiNativeApprovalCandidateRecord>(
                                     &candidate.id,
                                     candidate.row_version,
                                     AiNativeApprovalCandidateRecordWhereInput::default(),
@@ -4032,7 +4072,7 @@ impl OrmAiRunService {
                                         finalized_at: Some(Some(now.unix_timestamp())),
                                         ..Default::default()
                                     }
-                                )
+                                ))
                                 .await
                                 .map_err(OrmPublicError::from)?,
                                 ConditionalUpdateOutcome::Updated(_)
@@ -4040,8 +4080,8 @@ impl OrmAiRunService {
                                 return Err(OrmPublicError::new(OrmErrorCode::Conflict));
                             }
                         }
-                        let call_update = tx
-                            .compare_and_swap::<AiToolCallRecord>(
+                        let call_update = crate::orm_support::heap_future(|| {
+                            tx.compare_and_swap::<AiToolCallRecord>(
                                 &call.id,
                                 call.row_version,
                                 AiToolCallRecordWhereInput::default(),
@@ -4051,8 +4091,9 @@ impl OrmAiRunService {
                                     ..Default::default()
                                 },
                             )
-                            .await
-                            .map_err(OrmPublicError::from)?;
+                        })
+                        .await
+                        .map_err(OrmPublicError::from)?;
                         if !matches!(call_update, ConditionalUpdateOutcome::Updated(_)) {
                             return Err(OrmPublicError::new(OrmErrorCode::Conflict));
                         }
@@ -4085,15 +4126,16 @@ impl OrmAiRunService {
                                     ..Default::default()
                                 }
                             };
-                        let run_update = tx
-                            .compare_and_swap::<AiRunRecord>(
+                        let run_update = crate::orm_support::heap_future(|| {
+                            tx.compare_and_swap::<AiRunRecord>(
                                 &current.id,
                                 current.row_version,
                                 exact_state(AiRunState::Running.as_str()),
                                 run_update_input,
                             )
-                            .await
-                            .map_err(OrmPublicError::from)?;
+                        })
+                        .await
+                        .map_err(OrmPublicError::from)?;
                         let updated_run = match run_update {
                             ConditionalUpdateOutcome::Updated(updated) => updated,
                             ConditionalUpdateOutcome::NotFound
@@ -4101,53 +4143,67 @@ impl OrmAiRunService {
                                 return Err(OrmPublicError::new(OrmErrorCode::Conflict));
                             }
                         };
-                        tx.insert::<AiApprovalRecord>(CreateAiApprovalRecordInput {
-                            id: approval.id,
-                            tool_call_id: approval.tool_call_id,
-                            session_id: lease.session_id.0,
-                            principal_subject: approval.principal_subject,
-                            principal_reference_fingerprint: approval
-                                .principal_reference_fingerprint,
-                            delegated_actor_subject: approval.delegated_actor_subject,
-                            delegation_reference: approval.delegation_reference,
-                            argument_hash: approval.argument_hash,
-                            tool_fingerprint: approval.tool_fingerprint,
-                            binding_hash: approval.binding_hash,
-                            execution_target_id: approval.execution_target_id,
-                            target_schema_fingerprint: approval.target_schema_fingerprint,
-                            operation_name: approval.operation_name,
-                            operation_document_hash: approval.operation_document_hash,
-                            result_projection_fingerprint: approval.result_projection_fingerprint,
-                            disclosure_schema_fingerprint: approval.disclosure_schema_fingerprint,
-                            policy_version: approval.policy_version,
-                            authorization_state_digest: approval.authorization_state_digest,
-                            protected_resource_bindings: Some(approval.protected_resource_bindings),
-                            protected_action_preview: Some(approval.protected_action_preview),
-                            payload_purged_at: None,
-                            action_preview_hash: approval.action_preview_hash,
-                            state: "pending".to_owned(),
-                            recent_mfa_required: approval.recent_mfa_required,
-                            approver_subject: None,
-                            expires_at: approval.expires_at,
-                            decided_at: None,
-                            maximum_uses: 1,
-                            consumed_uses: 0,
-                            consumed_at: None,
+                        crate::orm_support::heap_future(|| {
+                            tx.insert::<AiApprovalRecord>(CreateAiApprovalRecordInput {
+                                id: approval.id,
+                                tool_call_id: approval.tool_call_id,
+                                session_id: lease.session_id.0,
+                                principal_subject: approval.principal_subject,
+                                principal_reference_fingerprint: approval
+                                    .principal_reference_fingerprint,
+                                delegated_actor_subject: approval.delegated_actor_subject,
+                                delegation_reference: approval.delegation_reference,
+                                argument_hash: approval.argument_hash,
+                                tool_fingerprint: approval.tool_fingerprint,
+                                binding_hash: approval.binding_hash,
+                                execution_target_id: approval.execution_target_id,
+                                target_schema_fingerprint: approval.target_schema_fingerprint,
+                                operation_name: approval.operation_name,
+                                operation_document_hash: approval.operation_document_hash,
+                                result_projection_fingerprint: approval
+                                    .result_projection_fingerprint,
+                                disclosure_schema_fingerprint: approval
+                                    .disclosure_schema_fingerprint,
+                                policy_version: approval.policy_version,
+                                authorization_state_digest: approval.authorization_state_digest,
+                                protected_resource_bindings: Some(
+                                    approval.protected_resource_bindings,
+                                ),
+                                protected_action_preview: Some(approval.protected_action_preview),
+                                payload_purged_at: None,
+                                action_preview_hash: approval.action_preview_hash,
+                                state: "pending".to_owned(),
+                                recent_mfa_required: approval.recent_mfa_required,
+                                approver_subject: None,
+                                expires_at: approval.expires_at,
+                                decided_at: None,
+                                maximum_uses: 1,
+                                consumed_uses: 0,
+                                consumed_at: None,
+                            })
                         })
                         .await
                         .map_err(OrmPublicError::from)?;
                         if let Some((parked, source)) = parked_provider_wait {
-                            tx.insert::<AiRunCheckpointRecord>(CreateAiRunCheckpointRecordInput {
-                                id: parked.parked_checkpoint_id,
-                                run_id: current.id,
-                                attempt_id: lease.attempt_id,
-                                lease_generation: lease.lease_generation,
-                                checkpoint_kind: "approval_wait_parked".to_owned(),
-                                provider_response_id: parked.provider_response_id.clone(),
-                                budget_reservation_id: Some(parked.budget_reservation_id),
-                                assistant_message_id: None,
-                                protected_state: Some(parked.protected_parked_checkpoint.clone()),
-                                checkpoint_hash: parked.parked_checkpoint_fingerprint.clone(),
+                            crate::orm_support::heap_future(|| {
+                                tx.insert::<AiRunCheckpointRecord>(
+                                    CreateAiRunCheckpointRecordInput {
+                                        id: parked.parked_checkpoint_id,
+                                        run_id: current.id,
+                                        attempt_id: lease.attempt_id,
+                                        lease_generation: lease.lease_generation,
+                                        checkpoint_kind: "approval_wait_parked".to_owned(),
+                                        provider_response_id: parked.provider_response_id.clone(),
+                                        budget_reservation_id: Some(parked.budget_reservation_id),
+                                        assistant_message_id: None,
+                                        protected_state: Some(
+                                            parked.protected_parked_checkpoint.clone(),
+                                        ),
+                                        checkpoint_hash: parked
+                                            .parked_checkpoint_fingerprint
+                                            .clone(),
+                                    },
+                                )
                             })
                             .await
                             .map_err(OrmPublicError::from)?;
@@ -4161,15 +4217,17 @@ impl OrmAiRunService {
                             )
                             .await?;
                         }
-                        tx.insert::<AiSessionEventRecord>(CreateAiSessionEventRecordInput {
-                            id: approval.event_id,
-                            session_id: session.id,
-                            sequence: event_sequence,
-                            event_type: "approval_requested".to_owned(),
-                            run_id: Some(lease.run_id.0),
-                            causation_id: Some(approval.tool_call_id.to_string()),
-                            correlation_id: approval.correlation_id,
-                            protected_payload: approval.protected_event,
+                        crate::orm_support::heap_future(|| {
+                            tx.insert::<AiSessionEventRecord>(CreateAiSessionEventRecordInput {
+                                id: approval.event_id,
+                                session_id: session.id,
+                                sequence: event_sequence,
+                                event_type: "approval_requested".to_owned(),
+                                run_id: Some(lease.run_id.0),
+                                causation_id: Some(approval.tool_call_id.to_string()),
+                                correlation_id: approval.correlation_id,
+                                protected_payload: approval.protected_event,
+                            })
                         })
                         .await
                         .map_err(OrmPublicError::from)?;
@@ -4210,11 +4268,12 @@ impl OrmAiRunService {
                         ) {
                             return Err(OrmPublicError::new(OrmErrorCode::Conflict));
                         }
-                        let session = tx
-                            .find_by_id::<AiSessionRecord>(&lease.session_id.0)
-                            .await
-                            .map_err(OrmPublicError::from)?
-                            .ok_or_else(OrmPublicError::not_found)?;
+                        let session = crate::orm_support::heap_future(|| {
+                            tx.find_by_id::<AiSessionRecord>(&lease.session_id.0)
+                        })
+                        .await
+                        .map_err(OrmPublicError::from)?
+                        .ok_or_else(OrmPublicError::not_found)?;
                         if session.state != "active"
                             || session.deleted_at.is_some()
                             || session.owner_principal_kind
@@ -4226,11 +4285,12 @@ impl OrmAiRunService {
                         {
                             return Err(OrmPublicError::new(OrmErrorCode::Conflict));
                         }
-                        let call = tx
-                            .find_by_id::<AiToolCallRecord>(&consumption.tool_call_id)
-                            .await
-                            .map_err(OrmPublicError::from)?
-                            .ok_or_else(OrmPublicError::not_found)?;
+                        let call = crate::orm_support::heap_future(|| {
+                            tx.find_by_id::<AiToolCallRecord>(&consumption.tool_call_id)
+                        })
+                        .await
+                        .map_err(OrmPublicError::from)?
+                        .ok_or_else(OrmPublicError::not_found)?;
                         if call.run_id != lease.run_id.0
                             || call.lease_generation != lease.lease_generation
                             || call.approval_id != Some(consumption.approval_id)
@@ -4238,11 +4298,12 @@ impl OrmAiRunService {
                         {
                             return Err(OrmPublicError::new(OrmErrorCode::Conflict));
                         }
-                        let approval = tx
-                            .find_by_id::<AiApprovalRecord>(&consumption.approval_id)
-                            .await
-                            .map_err(OrmPublicError::from)?
-                            .ok_or_else(OrmPublicError::not_found)?;
+                        let approval = crate::orm_support::heap_future(|| {
+                            tx.find_by_id::<AiApprovalRecord>(&consumption.approval_id)
+                        })
+                        .await
+                        .map_err(OrmPublicError::from)?
+                        .ok_or_else(OrmPublicError::not_found)?;
                         if approval.tool_call_id != call.id
                             || approval.session_id != session.id
                             || approval.row_version != consumption.expected_approval_version
@@ -4263,8 +4324,8 @@ impl OrmAiRunService {
                         let started_event_sequence = approval_event_sequence
                             .checked_add(1)
                             .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
-                        let session_update = tx
-                            .compare_and_swap::<AiSessionRecord>(
+                        let session_update = crate::orm_support::heap_future(|| {
+                            tx.compare_and_swap::<AiSessionRecord>(
                                 &session.id,
                                 session.row_version,
                                 AiSessionRecordWhereInput::default(),
@@ -4274,13 +4335,14 @@ impl OrmAiRunService {
                                     ..Default::default()
                                 },
                             )
-                            .await
-                            .map_err(OrmPublicError::from)?;
+                        })
+                        .await
+                        .map_err(OrmPublicError::from)?;
                         if !matches!(session_update, ConditionalUpdateOutcome::Updated(_)) {
                             return Err(OrmPublicError::new(OrmErrorCode::Conflict));
                         }
-                        let approval_update = tx
-                            .compare_and_swap::<AiApprovalRecord>(
+                        let approval_update = crate::orm_support::heap_future(|| {
+                            tx.compare_and_swap::<AiApprovalRecord>(
                                 &approval.id,
                                 approval.row_version,
                                 AiApprovalRecordWhereInput::default(),
@@ -4291,13 +4353,14 @@ impl OrmAiRunService {
                                     ..Default::default()
                                 },
                             )
-                            .await
-                            .map_err(OrmPublicError::from)?;
+                        })
+                        .await
+                        .map_err(OrmPublicError::from)?;
                         if !matches!(approval_update, ConditionalUpdateOutcome::Updated(_)) {
                             return Err(OrmPublicError::new(OrmErrorCode::Conflict));
                         }
-                        let call_update = tx
-                            .compare_and_swap::<AiToolCallRecord>(
+                        let call_update = crate::orm_support::heap_future(|| {
+                            tx.compare_and_swap::<AiToolCallRecord>(
                                 &call.id,
                                 call.row_version,
                                 AiToolCallRecordWhereInput::default(),
@@ -4306,16 +4369,17 @@ impl OrmAiRunService {
                                     ..Default::default()
                                 },
                             )
-                            .await
-                            .map_err(OrmPublicError::from)?;
+                        })
+                        .await
+                        .map_err(OrmPublicError::from)?;
                         if !matches!(call_update, ConditionalUpdateOutcome::Updated(_)) {
                             return Err(OrmPublicError::new(OrmErrorCode::Conflict));
                         }
                         let expiry = now
                             .checked_add(lease_ttl)
                             .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
-                        let run_update = tx
-                            .compare_and_swap::<AiRunRecord>(
+                        let run_update = crate::orm_support::heap_future(|| {
+                            tx.compare_and_swap::<AiRunRecord>(
                                 &current.id,
                                 current.row_version,
                                 exact_state(&current.state),
@@ -4329,8 +4393,9 @@ impl OrmAiRunService {
                                     ..Default::default()
                                 },
                             )
-                            .await
-                            .map_err(OrmPublicError::from)?;
+                        })
+                        .await
+                        .map_err(OrmPublicError::from)?;
                         let updated_run = match run_update {
                             ConditionalUpdateOutcome::Updated(updated) => updated,
                             ConditionalUpdateOutcome::NotFound
@@ -4338,27 +4403,31 @@ impl OrmAiRunService {
                                 return Err(OrmPublicError::new(OrmErrorCode::Conflict));
                             }
                         };
-                        tx.insert::<AiSessionEventRecord>(CreateAiSessionEventRecordInput {
-                            id: consumption.event_id,
-                            session_id: session.id,
-                            sequence: approval_event_sequence,
-                            event_type: "approval_consumed".to_owned(),
-                            run_id: Some(lease.run_id.0),
-                            causation_id: Some(consumption.approval_id.to_string()),
-                            correlation_id: consumption.correlation_id.clone(),
-                            protected_payload: consumption.protected_event,
+                        crate::orm_support::heap_future(|| {
+                            tx.insert::<AiSessionEventRecord>(CreateAiSessionEventRecordInput {
+                                id: consumption.event_id,
+                                session_id: session.id,
+                                sequence: approval_event_sequence,
+                                event_type: "approval_consumed".to_owned(),
+                                run_id: Some(lease.run_id.0),
+                                causation_id: Some(consumption.approval_id.to_string()),
+                                correlation_id: consumption.correlation_id.clone(),
+                                protected_payload: consumption.protected_event,
+                            })
                         })
                         .await
                         .map_err(OrmPublicError::from)?;
-                        tx.insert::<AiSessionEventRecord>(CreateAiSessionEventRecordInput {
-                            id: consumption.started_event.event_id,
-                            session_id: session.id,
-                            sequence: started_event_sequence,
-                            event_type: "application_tool_started".to_owned(),
-                            run_id: Some(lease.run_id.0),
-                            causation_id: Some(consumption.tool_call_id.to_string()),
-                            correlation_id: consumption.correlation_id.clone(),
-                            protected_payload: consumption.started_event.protected_event,
+                        crate::orm_support::heap_future(|| {
+                            tx.insert::<AiSessionEventRecord>(CreateAiSessionEventRecordInput {
+                                id: consumption.started_event.event_id,
+                                session_id: session.id,
+                                sequence: started_event_sequence,
+                                event_type: "application_tool_started".to_owned(),
+                                run_id: Some(lease.run_id.0),
+                                causation_id: Some(consumption.tool_call_id.to_string()),
+                                correlation_id: consumption.correlation_id.clone(),
+                                protected_payload: consumption.started_event.protected_event,
+                            })
                         })
                         .await
                         .map_err(OrmPublicError::from)?;
@@ -6830,7 +6899,7 @@ pub(crate) async fn close_run_dependents(
     run: &AiRunRecord,
 ) -> Result<(), OrmPublicError> {
     expire_open_approvals_of_run(tx, run.id).await?;
-    close_parked_provider_session_of_run(tx, run).await
+    crate::orm_support::heap_future(|| close_parked_provider_session_of_run(tx, run)).await
 }
 
 /// Moves a provider session parked on `run`'s wait to exact-reference cleanup
@@ -6845,29 +6914,30 @@ async fn close_parked_provider_session_of_run(
     run: &AiRunRecord,
 ) -> Result<(), OrmPublicError> {
     const REASON: &str = "provider_session_parked_wait_closed";
-    let bindings = tx
-        .query::<AiProviderSessionBindingRecord>()
-        .filter(
-            crate::orm_provider_session::AiProviderSessionBindingRecordWhereInput {
-                session_id: Some(UuidFilter {
-                    eq: Some(run.session_id),
+    let bindings = crate::orm_support::heap_future(|| {
+        tx.query::<AiProviderSessionBindingRecord>()
+            .filter(
+                crate::orm_provider_session::AiProviderSessionBindingRecordWhereInput {
+                    session_id: Some(UuidFilter {
+                        eq: Some(run.session_id),
+                        ..Default::default()
+                    }),
                     ..Default::default()
-                }),
-                ..Default::default()
-            },
-        )
-        .internal_limit(2)
-        .fetch_all()
-        .await
-        .map_err(OrmPublicError::from)?;
+                },
+            )
+            .internal_limit(2)
+            .fetch_all()
+    })
+    .await
+    .map_err(OrmPublicError::from)?;
     for binding in bindings {
         if binding.state != crate::AiProviderSessionState::ParkedWait.as_str()
             || binding.claimed_run_id != Some(run.id)
         {
             continue;
         }
-        let outcome = tx
-            .compare_and_swap::<AiProviderSessionBindingRecord>(
+        let outcome = crate::orm_support::heap_future(|| {
+            tx.compare_and_swap::<AiProviderSessionBindingRecord>(
                 &binding.id,
                 binding.row_version,
                 crate::orm_provider_session::AiProviderSessionBindingRecordWhereInput {
@@ -6900,22 +6970,25 @@ async fn close_parked_provider_session_of_run(
                     ..Default::default()
                 },
             )
-            .await
-            .map_err(OrmPublicError::from)?;
+        })
+        .await
+        .map_err(OrmPublicError::from)?;
         if !matches!(outcome, ConditionalUpdateOutcome::Updated(_)) {
             return Err(OrmPublicError::new(OrmErrorCode::Conflict));
         }
-        tx.insert::<AiAuditEventRecord>(CreateAiAuditEventRecordInput {
-            actor_principal_kind: "system".to_owned(),
-            actor_subject: "provider-session-lifecycle".to_owned(),
-            action: "ai.provider_session.cleanup_required".to_owned(),
-            resource_kind: "ai_provider_session".to_owned(),
-            resource_reference: binding.id.to_string(),
-            outcome: "allowed".to_owned(),
-            reason_code: REASON.to_owned(),
-            correlation_id: binding.id.to_string(),
-            causation_id: Some(run.id.to_string()),
-            policy_version: None,
+        crate::orm_support::heap_future(|| {
+            tx.insert::<AiAuditEventRecord>(CreateAiAuditEventRecordInput {
+                actor_principal_kind: "system".to_owned(),
+                actor_subject: "provider-session-lifecycle".to_owned(),
+                action: "ai.provider_session.cleanup_required".to_owned(),
+                resource_kind: "ai_provider_session".to_owned(),
+                resource_reference: binding.id.to_string(),
+                outcome: "allowed".to_owned(),
+                reason_code: REASON.to_owned(),
+                correlation_id: binding.id.to_string(),
+                causation_id: Some(run.id.to_string()),
+                policy_version: None,
+            })
         })
         .await
         .map_err(OrmPublicError::from)?;
@@ -7358,8 +7431,7 @@ pub(crate) async fn load_and_validate_active_lease(
     lease: &AiRunLease,
     now: OffsetDateTime,
 ) -> Result<AiRunRecord, OrmPublicError> {
-    let current = tx
-        .find_by_id::<AiRunRecord>(&lease.run_id.0)
+    let current = crate::orm_support::heap_future(|| tx.find_by_id::<AiRunRecord>(&lease.run_id.0))
         .await
         .map_err(OrmPublicError::from)?
         .ok_or_else(OrmPublicError::not_found)?;

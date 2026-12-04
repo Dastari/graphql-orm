@@ -24,6 +24,78 @@ struct EventSenders {
     capacity: std::sync::atomic::AtomicUsize,
 }
 
+/// How many detached generated writes may run deferred actions at once, by
+/// default. See [`DatabaseBuilder::detached_write_concurrency`].
+pub const DEFAULT_DETACHED_WRITE_CONCURRENCY: usize = 64;
+
+/// Generated writes that kept finishing after their caller dropped them.
+///
+/// Shared by every handle cloned or derived from one built `Database`.
+#[derive(Debug)]
+pub(crate) struct DetachedWrites {
+    limit: usize,
+    permits: Arc<tokio::sync::Semaphore>,
+    in_flight: std::sync::atomic::AtomicUsize,
+    idle: tokio::sync::Notify,
+}
+
+impl DetachedWrites {
+    fn new(limit: usize) -> Self {
+        let limit = limit.clamp(1, tokio::sync::Semaphore::MAX_PERMITS);
+        Self {
+            limit,
+            permits: Arc::new(tokio::sync::Semaphore::new(limit)),
+            in_flight: std::sync::atomic::AtomicUsize::new(0),
+            idle: tokio::sync::Notify::new(),
+        }
+    }
+
+    /// Count one detached write until the returned guard drops, including
+    /// when its task is dropped by a runtime shutdown.
+    pub(crate) fn track(self: &Arc<Self>) -> DetachedWriteGuard {
+        self.in_flight
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        DetachedWriteGuard(Arc::clone(self))
+    }
+
+    /// Wait for a turn to run deferred actions.
+    pub(crate) async fn permit(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        // The semaphore is never closed; a closed one would only skip the bound.
+        Arc::clone(&self.permits).acquire_owned().await.ok()
+    }
+
+    fn in_flight(&self) -> usize {
+        self.in_flight.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    async fn drain(&self) {
+        loop {
+            let mut idle = std::pin::pin!(self.idle.notified());
+            idle.as_mut().enable();
+            if self.in_flight() == 0 {
+                return;
+            }
+            idle.await;
+        }
+    }
+}
+
+/// Keeps one detached write counted; see [`DetachedWrites::track`].
+pub(crate) struct DetachedWriteGuard(Arc<DetachedWrites>);
+
+impl Drop for DetachedWriteGuard {
+    fn drop(&mut self) {
+        if self
+            .0
+            .in_flight
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst)
+            == 1
+        {
+            self.0.idle.notify_waiters();
+        }
+    }
+}
+
 /// Events a generated `Changed` subscriber may fall behind before its stream
 /// ends with `SUBSCRIPTION_CONTINUITY_LOST`. See
 /// [`Database::set_event_channel_capacity`].
@@ -181,6 +253,7 @@ pub struct Database<B: OrmBackend = DefaultBackend> {
     mssql_snapshot_bulk_write_targets: bool,
     authorization_mode: AuthorizationMode,
     event_senders: Arc<EventSenders>,
+    detached_writes: Arc<DetachedWrites>,
     scan_config: Option<crate::graphql::orm::AuthorizedScanConfig>,
     page_config: Option<Arc<crate::graphql::orm::AuthorizedPageConfig>>,
     read_observer: Option<Arc<dyn crate::graphql::orm::ReadQueryObserver>>,
@@ -188,6 +261,8 @@ pub struct Database<B: OrmBackend = DefaultBackend> {
     subscription_authority_recheck_interval: std::time::Duration,
     /// The named system access this handle presents to policies, if any.
     system_access: Option<Arc<crate::graphql::auth::SystemAccess>>,
+    /// Optional server-authored host binding for `goms2` scan cursors on this handle.
+    scan_cursor_binding: Option<Arc<crate::graphql::orm::ScanCursorBinding>>,
     /// Opt-in: a generated GraphQL mutation presents its request's authority
     /// to policies for the nested operations of its mutation hook.
     propagate_request_authority_to_hooks: bool,
@@ -220,12 +295,14 @@ impl<B: OrmBackend> Clone for Database<B> {
             max_page_offset: self.max_page_offset,
             authorization_mode: self.authorization_mode,
             event_senders: self.event_senders.clone(),
+            detached_writes: self.detached_writes.clone(),
             scan_config: self.scan_config.clone(),
             page_config: self.page_config.clone(),
             read_observer: self.read_observer.clone(),
             subscription_key_limit: self.subscription_key_limit,
             subscription_authority_recheck_interval: self.subscription_authority_recheck_interval,
             system_access: self.system_access.clone(),
+            scan_cursor_binding: self.scan_cursor_binding.clone(),
             propagate_request_authority_to_hooks: self.propagate_request_authority_to_hooks,
             _backend: PhantomData,
         }
@@ -307,6 +384,7 @@ impl<B: OrmBackend> Database<B> {
             max_page_offset: PaginationConfig::DEFAULT_MAX_OFFSET,
             authorization_mode: AuthorizationMode::default(),
             event_senders: Arc::new(EventSenders::default()),
+            detached_writes: Arc::new(DetachedWrites::new(DEFAULT_DETACHED_WRITE_CONCURRENCY)),
             scan_config: None,
             page_config: None,
             read_observer: None,
@@ -314,6 +392,7 @@ impl<B: OrmBackend> Database<B> {
             subscription_authority_recheck_interval:
                 DEFAULT_SUBSCRIPTION_AUTHORITY_RECHECK_INTERVAL,
             system_access: None,
+            scan_cursor_binding: None,
             propagate_request_authority_to_hooks: false,
             identity: HandleIdentity::fresh(),
             _backend: PhantomData,
@@ -351,6 +430,7 @@ impl<B: OrmBackend> Database<B> {
             max_page_offset: PaginationConfig::DEFAULT_MAX_OFFSET,
             authorization_mode: AuthorizationMode::default(),
             event_senders: Arc::new(EventSenders::default()),
+            detached_writes: Arc::new(DetachedWrites::new(DEFAULT_DETACHED_WRITE_CONCURRENCY)),
             scan_config: None,
             page_config: None,
             read_observer: None,
@@ -358,6 +438,7 @@ impl<B: OrmBackend> Database<B> {
             subscription_authority_recheck_interval:
                 DEFAULT_SUBSCRIPTION_AUTHORITY_RECHECK_INTERVAL,
             system_access: None,
+            scan_cursor_binding: None,
             propagate_request_authority_to_hooks: false,
             identity: HandleIdentity::fresh(),
             _backend: PhantomData,
@@ -392,6 +473,7 @@ impl<B: OrmBackend> Database<B> {
             max_page_offset: PaginationConfig::DEFAULT_MAX_OFFSET,
             authorization_mode: AuthorizationMode::default(),
             event_senders: Arc::new(EventSenders::default()),
+            detached_writes: Arc::new(DetachedWrites::new(DEFAULT_DETACHED_WRITE_CONCURRENCY)),
             scan_config: None,
             page_config: None,
             read_observer: None,
@@ -399,6 +481,7 @@ impl<B: OrmBackend> Database<B> {
             subscription_authority_recheck_interval:
                 DEFAULT_SUBSCRIPTION_AUTHORITY_RECHECK_INTERVAL,
             system_access: None,
+            scan_cursor_binding: None,
             propagate_request_authority_to_hooks: false,
             identity: HandleIdentity::fresh(),
             _backend: PhantomData,
@@ -433,6 +516,7 @@ impl<B: OrmBackend> Database<B> {
             max_page_offset: PaginationConfig::DEFAULT_MAX_OFFSET,
             authorization_mode: AuthorizationMode::default(),
             event_senders: Arc::new(EventSenders::default()),
+            detached_writes: Arc::new(DetachedWrites::new(DEFAULT_DETACHED_WRITE_CONCURRENCY)),
             scan_config: None,
             page_config: None,
             read_observer: None,
@@ -440,6 +524,7 @@ impl<B: OrmBackend> Database<B> {
             subscription_authority_recheck_interval:
                 DEFAULT_SUBSCRIPTION_AUTHORITY_RECHECK_INTERVAL,
             system_access: None,
+            scan_cursor_binding: None,
             propagate_request_authority_to_hooks: false,
             identity: HandleIdentity::fresh(),
             _backend: PhantomData,
@@ -474,6 +559,7 @@ impl<B: OrmBackend> Database<B> {
             max_page_offset: PaginationConfig::DEFAULT_MAX_OFFSET,
             authorization_mode: AuthorizationMode::default(),
             event_senders: Arc::new(EventSenders::default()),
+            detached_writes: Arc::new(DetachedWrites::new(DEFAULT_DETACHED_WRITE_CONCURRENCY)),
             scan_config: None,
             page_config: None,
             read_observer: None,
@@ -481,6 +567,7 @@ impl<B: OrmBackend> Database<B> {
             subscription_authority_recheck_interval:
                 DEFAULT_SUBSCRIPTION_AUTHORITY_RECHECK_INTERVAL,
             system_access: None,
+            scan_cursor_binding: None,
             propagate_request_authority_to_hooks: false,
             identity: HandleIdentity::fresh(),
             _backend: PhantomData,
@@ -518,6 +605,7 @@ impl<B: OrmBackend> Database<B> {
             max_page_offset: PaginationConfig::DEFAULT_MAX_OFFSET,
             authorization_mode: AuthorizationMode::default(),
             event_senders: Arc::new(EventSenders::default()),
+            detached_writes: Arc::new(DetachedWrites::new(DEFAULT_DETACHED_WRITE_CONCURRENCY)),
             scan_config: None,
             page_config: None,
             read_observer: None,
@@ -525,6 +613,7 @@ impl<B: OrmBackend> Database<B> {
             subscription_authority_recheck_interval:
                 DEFAULT_SUBSCRIPTION_AUTHORITY_RECHECK_INTERVAL,
             system_access: None,
+            scan_cursor_binding: None,
             propagate_request_authority_to_hooks: false,
             identity: HandleIdentity::fresh(),
             _backend: PhantomData,
@@ -569,6 +658,7 @@ impl<B: OrmBackend> Database<B> {
             max_page_offset: PaginationConfig::DEFAULT_MAX_OFFSET,
             authorization_mode: AuthorizationMode::default(),
             event_senders: Arc::new(EventSenders::default()),
+            detached_writes: Arc::new(DetachedWrites::new(DEFAULT_DETACHED_WRITE_CONCURRENCY)),
             scan_config: None,
             page_config: None,
             read_observer: None,
@@ -576,6 +666,7 @@ impl<B: OrmBackend> Database<B> {
             subscription_authority_recheck_interval:
                 DEFAULT_SUBSCRIPTION_AUTHORITY_RECHECK_INTERVAL,
             system_access: None,
+            scan_cursor_binding: None,
             propagate_request_authority_to_hooks: false,
             identity: HandleIdentity::fresh(),
             _backend: PhantomData,
@@ -806,6 +897,42 @@ impl<B: OrmBackend> Database<B> {
     /// This handle's identity.
     pub(crate) fn handle_identity(&self) -> HandleIdentity {
         self.identity
+    }
+
+    /// The detached generated writes tracked for this handle's database.
+    pub(crate) fn detached_writes(&self) -> &Arc<DetachedWrites> {
+        &self.detached_writes
+    }
+
+    /// [`DatabaseBuilder::detached_write_concurrency`].
+    pub fn detached_write_concurrency(&self) -> usize {
+        self.detached_writes.limit
+    }
+
+    /// How many generated writes are still finishing after their callers
+    /// dropped them; see [`Self::drain_detached_writes`].
+    pub fn detached_writes_in_flight(&self) -> usize {
+        self.detached_writes.in_flight()
+    }
+
+    /// Wait until no generated write is still finishing after its caller
+    /// dropped it.
+    ///
+    /// A standalone generated write on a built-in backend that is cancelled
+    /// once its commit has started keeps finishing the commit, its queued
+    /// events and its deferred actions on a Tokio task. That task belongs to
+    /// the runtime the write was polled on. Call this during graceful
+    /// shutdown, after the server stops accepting requests and before the
+    /// runtime is dropped: dropping a runtime ends unfinished detached work
+    /// at its next await point. Writes detached while this waits are waited
+    /// for too. Every handle cloned or derived from the same built database
+    /// shares the count.
+    ///
+    /// This waits for deferred actions to finish and has no deadline of its
+    /// own; wrap it in a shutdown timeout (for example
+    /// `tokio::time::timeout`) if an action might stall.
+    pub async fn drain_detached_writes(&self) {
+        self.detached_writes.drain().await;
     }
 
     /// [`DatabaseBuilder::propagate_request_authority_to_hooks`].
@@ -1594,6 +1721,31 @@ impl<B: OrmBackend> Database<B> {
     /// Return the bounded authorized scan configuration, if enabled.
     pub fn authorized_scan_config(&self) -> Option<&crate::graphql::orm::AuthorizedScanConfig> {
         self.scan_config.as_ref()
+    }
+
+    /// Return the host [`ScanCursorBinding`](crate::graphql::orm::ScanCursorBinding)
+    /// attached to this database handle, if any.
+    pub fn scan_cursor_binding(&self) -> Option<&crate::graphql::orm::ScanCursorBinding> {
+        self.scan_cursor_binding.as_deref()
+    }
+
+    /// Return a copy of this handle that contributes `binding` to every `goms2`
+    /// authorized scan cursor opened or issued on it, including generated
+    /// repository `Entity::authorized_scan` calls.
+    ///
+    /// Use this on scoped repository handles (for example per-tenant or
+    /// per-worker handles, like [`Self::with_system_access`]). Do not install a
+    /// single caller's binding on a globally shared GraphQL schema `Database`;
+    /// on the GraphQL surface, attach per-request
+    /// [`ScanCursorBinding`](crate::graphql::orm::ScanCursorBinding) in
+    /// `async_graphql::Request::data` or configure
+    /// [`AuthorizedScanConfig::with_binding_fn`](crate::graphql::orm::AuthorizedScanConfig::with_binding_fn).
+    pub fn with_scan_cursor_binding(
+        mut self,
+        binding: impl Into<crate::graphql::orm::ScanCursorBinding>,
+    ) -> Self {
+        self.scan_cursor_binding = Some(Arc::new(binding.into()));
+        self
     }
 
     /// Enable context-bound authorized pages
@@ -3140,6 +3292,24 @@ impl<B: OrmBackend> DatabaseBuilder<B> {
         self
     }
 
+    /// Bound how many detached generated writes may run deferred actions at
+    /// once. Defaults to [`DEFAULT_DETACHED_WRITE_CONCURRENCY`]; `0` is
+    /// treated as `1`, and values above the Tokio semaphore maximum are
+    /// clamped to it.
+    ///
+    /// A detached write is a standalone generated write whose caller dropped
+    /// it after its commit started; see [`Database::drain_detached_writes`].
+    /// Its commit is already bounded by the pool: the transaction holds its
+    /// connection. Once the commit returns that connection, a detached write
+    /// waits for one of these turns before its next deferred action and holds
+    /// it until its last action ends. Waiting writes hold no connection. An
+    /// action already running when its caller is dropped finishes first.
+    /// Writes whose callers are still waiting never take a turn.
+    pub fn detached_write_concurrency(mut self, limit: usize) -> Self {
+        self.database.detached_writes = Arc::new(DetachedWrites::new(limit));
+        self
+    }
+
     /// Build the configured [`Database`] handle.
     pub fn build(self) -> Database<B> {
         self.database
@@ -3233,6 +3403,36 @@ pub mod mssql_helpers {
     pub use super::row_helpers::{
         int_to_bool, json_from_str, json_to_vec, str_to_datetime, str_to_uuid, uuid_to_string,
     };
+}
+
+#[cfg(test)]
+mod detached_write_tests {
+    use super::DetachedWrites;
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn detached_turns_are_bounded_and_drain_waits_for_tracked_writes() {
+        assert_eq!(DetachedWrites::new(0).limit, 1);
+        let writes = Arc::new(DetachedWrites::new(1));
+        let first = writes.track();
+        let second = writes.track();
+        assert_eq!(writes.in_flight(), 2);
+
+        let turn = writes.permit().await;
+        let mut waiting = std::pin::pin!(writes.permit());
+        assert!(futures::poll!(waiting.as_mut()).is_pending());
+        drop(turn);
+        assert!(waiting.await.is_some());
+
+        let mut drained = std::pin::pin!(writes.drain());
+        assert!(futures::poll!(drained.as_mut()).is_pending());
+        drop(first);
+        assert!(futures::poll!(drained.as_mut()).is_pending());
+        drop(second);
+        drained.await;
+        assert_eq!(writes.in_flight(), 0);
+        writes.drain().await;
+    }
 }
 
 #[cfg(test)]

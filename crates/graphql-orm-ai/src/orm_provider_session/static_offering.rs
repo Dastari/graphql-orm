@@ -11,7 +11,7 @@ async fn validate_static_reset_graph(
     };
     let conflict = || OrmPublicError::new(OrmErrorCode::Conflict);
     let evidence = &request.evidence;
-    let run = load_and_validate_active_lease(tx, lease, now).await?;
+    let run = crate::orm_support::heap_future(|| load_and_validate_active_lease(tx, lease, now)).await?;
     if run.state != AiRunState::Running.as_str()
         || run.latest_checkpoint_id.is_some()
         || run.cancellation_request_id.is_some()
@@ -23,7 +23,7 @@ async fn validate_static_reset_graph(
     {
         return Err(conflict());
     }
-    let checkpoint = tx
+    let checkpoint = crate::orm_support::heap_future(|| tx
         .query::<AiRunCheckpointRecord>()
         .filter(crate::persistence::AiRunCheckpointRecordWhereInput {
             id: Some(UuidFilter {
@@ -33,22 +33,22 @@ async fn validate_static_reset_graph(
             ..Default::default()
         })
         .internal_limit(1)
-        .fetch_one()
+        .fetch_one())
         .await
         .map_err(OrmPublicError::from)?
         .ok_or_else(conflict)?;
-    let call = tx
-        .find_by_id::<AiToolCallRecord>(&evidence.tool_call_id)
+    let call = crate::orm_support::heap_future(|| tx
+        .find_by_id::<AiToolCallRecord>(&evidence.tool_call_id))
         .await
         .map_err(OrmPublicError::from)?
         .ok_or_else(conflict)?;
-    let step = tx
-        .find_by_id::<AiRunStepRecord>(&evidence.tool_call_id)
+    let step = crate::orm_support::heap_future(|| tx
+        .find_by_id::<AiRunStepRecord>(&evidence.tool_call_id))
         .await
         .map_err(OrmPublicError::from)?
         .ok_or_else(conflict)?;
-    let approval = tx
-        .find_by_id::<AiApprovalRecord>(&evidence.approval_id)
+    let approval = crate::orm_support::heap_future(|| tx
+        .find_by_id::<AiApprovalRecord>(&evidence.approval_id))
         .await
         .map_err(OrmPublicError::from)?
         .ok_or_else(conflict)?;
@@ -81,7 +81,7 @@ async fn validate_static_reset_graph(
     }
     // Query for any unsettled row directly: a default page cap must never turn a large
     // retained cohort into a falsely settled prefix.
-    let unsettled_budget = tx
+    let unsettled_budget = crate::orm_support::heap_future(|| tx
         .query::<AiBudgetReservationRecord>()
         .filter(AiBudgetReservationRecordWhereInput {
             run_id: Some(UuidFilter {
@@ -95,10 +95,10 @@ async fn validate_static_reset_graph(
             ..Default::default()
         })
         .internal_limit(1)
-        .fetch_one()
+        .fetch_one())
         .await
         .map_err(OrmPublicError::from)?;
-    let unsettled_call = tx
+    let unsettled_call = crate::orm_support::heap_future(|| tx
         .query::<AiToolCallRecord>()
         .filter(AiToolCallRecordWhereInput {
             run_id: Some(UuidFilter {
@@ -112,7 +112,7 @@ async fn validate_static_reset_graph(
             ..Default::default()
         })
         .internal_limit(1)
-        .fetch_one()
+        .fetch_one())
         .await
         .map_err(OrmPublicError::from)?;
     if unsettled_budget.is_some() || unsettled_call.is_some() {
@@ -134,8 +134,8 @@ impl OrmAiProviderSessionService {
         ),
         AiError,
     > {
-        let (current, session, scope) = self.load_owned_active_context(lease).await?;
-        let policy = self.protection_policy(current.principal(), &scope).await?;
+        let (current, session, scope) = crate::orm_support::heap_future(|| self.load_owned_active_context(lease)).await?;
+        let policy = crate::orm_support::heap_future(|| self.protection_policy(current.principal(), &scope)).await?;
         let now = canonical_second(self.clock.now());
         let expiry = now
             .checked_add(self.limits.cleanup_lease_ttl())
@@ -145,13 +145,13 @@ impl OrmAiProviderSessionService {
         let lease = lease.clone();
         let claim = claim.clone();
         let request = request.clone();
-        let record = self
+        let record = crate::orm_support::heap_future(|| self
             .database
             .transaction(TransactionMode::StateMachine, move |tx| {
                 Box::pin(async move {
                     validate_static_reset_graph(tx, &lease, &request, now).await?;
-                    let record = tx
-                        .find_by_id::<AiProviderSessionBindingRecord>(&claim.binding_id)
+                    let record = crate::orm_support::heap_future(|| tx
+                        .find_by_id::<AiProviderSessionBindingRecord>(&claim.binding_id))
                         .await
                         .map_err(OrmPublicError::from)?
                         .ok_or_else(OrmPublicError::not_found)?;
@@ -171,7 +171,7 @@ impl OrmAiProviderSessionService {
                         .cleanup_generation
                         .checked_add(1)
                         .ok_or_else(|| OrmPublicError::new(OrmErrorCode::Conflict))?;
-                    let outcome = tx
+                    let outcome = crate::orm_support::heap_future(|| tx
                         .compare_and_swap::<AiProviderSessionBindingRecord>(
                             &record.id,
                             record.row_version,
@@ -200,7 +200,7 @@ impl OrmAiProviderSessionService {
                                 cleanup_next_attempt_at: Some(None),
                                 ..Default::default()
                             },
-                        )
+                        ))
                         .await
                         .map_err(OrmPublicError::from)?;
                     let ConditionalUpdateOutcome::Updated(updated) = outcome else {
@@ -217,11 +217,11 @@ impl OrmAiProviderSessionService {
                     .await?;
                     Ok(updated)
                 })
-            })
+            }))
             .await
             .map_err(map_transaction)?;
         let cleanup = cleanup_claim_from_record(&record)?;
-        let deletion = self.open_for_cleanup(&cleanup, &policy).await?;
+        let deletion = crate::orm_support::heap_future(|| self.open_for_cleanup(&cleanup, &policy)).await?;
         Ok((cleanup, deletion))
     }
 
@@ -231,8 +231,8 @@ impl OrmAiProviderSessionService {
         cleanup: &AiProviderSessionCleanupClaim,
         request: &crate::AiProviderStaticOfferingResetRequest,
     ) -> Result<AiProviderSessionRebindAuthorization, AiError> {
-        let (current, session, scope) = self.load_owned_active_context(lease).await?;
-        self.protection_policy(current.principal(), &scope).await?;
+        let (current, session, scope) = crate::orm_support::heap_future(|| self.load_owned_active_context(lease)).await?;
+        crate::orm_support::heap_future(|| self.protection_policy(current.principal(), &scope)).await?;
         let now = canonical_second(self.clock.now());
         let expires_at = now
             .checked_add(MAXIMUM_PROVIDER_SESSION_REBIND_AUTHORIZATION_TTL)
@@ -242,12 +242,12 @@ impl OrmAiProviderSessionService {
         let lease = lease.clone();
         let cleanup = cleanup.clone();
         let request = request.clone();
-        self.database
+        crate::orm_support::heap_future(|| self.database
             .transaction(TransactionMode::StateMachine, move |tx| {
                 Box::pin(async move {
                     validate_static_reset_graph(tx, &lease, &request, now).await?;
-                    let record = tx
-                        .find_by_id::<AiProviderSessionBindingRecord>(&cleanup.binding_id)
+                    let record = crate::orm_support::heap_future(|| tx
+                        .find_by_id::<AiProviderSessionBindingRecord>(&cleanup.binding_id))
                         .await
                         .map_err(OrmPublicError::from)?
                         .ok_or_else(OrmPublicError::not_found)?;
@@ -295,7 +295,7 @@ impl OrmAiProviderSessionService {
                         static_offering_reset: Some(request),
                     })
                 })
-            })
+            }))
             .await
             .map_err(map_transaction)
     }
@@ -307,8 +307,8 @@ impl OrmAiProviderSessionService {
         if !request.definitely_unstarted_budget_denial {
             return Err(AiError::Conflict);
         }
-        let (_, session, _) = self.load_owned_active_context(lease).await?;
-        let records = AiProviderSessionBindingRecord::query(self.database.pool())
+        let (_, session, _) = crate::orm_support::heap_future(|| self.load_owned_active_context(lease)).await?;
+        let records = crate::orm_support::heap_future(|| AiProviderSessionBindingRecord::query(self.database.pool())
             .filter(AiProviderSessionBindingRecordWhereInput {
                 session_id: Some(UuidFilter {
                     eq: Some(session.id),
@@ -317,7 +317,7 @@ impl OrmAiProviderSessionService {
                 ..Default::default()
             })
             .limit(2)
-            .fetch_all()
+            .fetch_all())
             .await
             .map_err(|_| AiError::PersistenceFailed)?;
         let [record] = records.as_slice() else {
@@ -342,8 +342,8 @@ impl OrmAiProviderSessionService {
             cleanup_expires_at: lease.lease_expires_at(),
             row_version: record.row_version,
         };
-        let authorization = self
-            .authorize_static_offering_rebind_inner(lease, &cleanup, request)
+        let authorization = crate::orm_support::heap_future(|| self
+            .authorize_static_offering_rebind_inner(lease, &cleanup, request))
             .await?;
         Ok((authorization, record.cursor_fingerprint.clone()))
     }

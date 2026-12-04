@@ -1,0 +1,5 @@
+error: unsupported internal_key side; expected "source", "target" or "both"
+  --> tests/ui/internal_keys/invalid_side.rs:25:63
+   |
+25 |         internal_key(from = "binding", to = "binding", side = "other"),
+   |                                                               ^^^^^^^

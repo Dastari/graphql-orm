@@ -3,8 +3,8 @@ title: "graphql-orm-ai"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-11-16
-review_by: 2027-02-01
+last_reviewed: 2026-12-04
+review_by: 2027-06-04
 supersedes: []
 ---
 
@@ -13,7 +13,29 @@ supersedes: []
 AI 0.189.0 forwards `FieldPolicy::is_read_field_row_independent` through
 `CustodyFieldPolicy` so a host's row-independence declaration survives the
 custody database wrapper. No schema or data migration is needed.
-See the [migration guide](MIGRATION.md#01820-to-01890-custody-field-policy-row-independence-forwarding).
+See the [migration guide](MIGRATION.md#01850-to-01890-custody-field-policy-row-independence-forwarding).
+
+AI 0.185.0 enforces per-instance `AiHarnessControlPlaneAccessPolicy` filtering
+on `aiHarnesses`, `aiHarnessQuotas`, and `aiHarnessPooledQuota` (after the
+scope-level `instance_id == None` check), adds deterministic
+`AiHarnessAuthFlowState::validate_status_message_contract` guarding
+`statusMessage` against URLs and active sign-in material, and documents the
+`async_graphql::extensions::OpenTelemetry` raw-variable warning for
+credential-bearing roots. No schema or data migration is needed.
+See the [AI harness control plane reference](docs/harness-control-plane.md) and
+[migration guide](MIGRATION.md#01820-to-01850-ai-harness-list-policy-filtering-and-secret-channel-docs).
+
+AI 0.184.0 verifies the legacy approval index upgrade under ORM catalog
+conflict checks. The plain legacy lookup index remains eligible for live
+admission. [Migration](MIGRATION.md#01840-legacy-approval-lookup-index-planning).
+
+AI 0.183.0 adds the opt-in `AiProviderDnsResolver` hook (`with_dns_resolver`)
+across all built-in HTTP provider adapters and OpenAI HTTP deletion services so
+hosts can validate and pin resolved socket addresses at connect time, adds a
+static client-level `connect_timeout` (`min(timeout, 60s)`) to shared HTTP
+provider clients while keeping connection pooling, and verifies Anthropic
+credential pre-checks without opening a socket.
+See the [migration guide](MIGRATION.md#01820-to-01830-http-provider-dns-pinning-and-connect-timeout).
 
 AI 0.182.0 adds Phase 1 of the provider-neutral AI harness control plane
 (ADR-0016, #1054): validated `AiHarnessDriverKind`/`AiHarnessInstanceId`

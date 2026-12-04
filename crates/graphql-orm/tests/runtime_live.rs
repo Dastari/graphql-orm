@@ -304,16 +304,16 @@ impl Fixture {
         );
         let insert = match schema.schema().collections[0].fields[0].value_kind {
             RuntimeValueKind::Integer => {
-                "INSERT INTO runtime_live_records (id,title,tenant) VALUES (1,'initial','north'),(2,'other','north'),(3,'secret','south')"
+                "INSERT INTO runtime_live_records (id,title,tenant,rowversion) VALUES (1,'initial','north',1),(2,'other','north',1),(3,'secret','south',1)"
             }
             RuntimeValueKind::Uuid => {
-                "INSERT INTO runtime_live_records (id,title,tenant) VALUES ('11111111-1111-4111-8111-111111111111','initial','north'),('22222222-2222-4222-8222-222222222222','other','north'),('33333333-3333-4333-8333-333333333333','secret','south')"
+                "INSERT INTO runtime_live_records (id,title,tenant,rowversion) VALUES ('11111111-1111-4111-8111-111111111111','initial','north',1),('22222222-2222-4222-8222-222222222222','other','north',1),('33333333-3333-4333-8333-333333333333','secret','south',1)"
             }
             RuntimeValueKind::Boolean => {
-                "INSERT INTO runtime_live_records (id,title,tenant) VALUES (TRUE,'initial','north'),(FALSE,'secret','south')"
+                "INSERT INTO runtime_live_records (id,title,tenant,rowversion) VALUES (TRUE,'initial','north',1),(FALSE,'secret','south',1)"
             }
             _ => {
-                "INSERT INTO runtime_live_records (id,title,tenant) VALUES ('visible','initial','north'),('other','other','north'),('hidden','secret','south')"
+                "INSERT INTO runtime_live_records (id,title,tenant,rowversion) VALUES ('visible','initial','north',1),('other','other','north',1),('hidden','secret','south',1)"
             }
         };
         graphql_orm::sqlx::query(insert)
@@ -1494,7 +1494,33 @@ impl RuntimeMutationHook<Backend> for Producer {
 }
 #[tokio::test]
 async fn graphql_mutations_serve_identity_and_managed_versions_and_publish_after_commit() {
-    let f = Fixture::new().await;
+    let mut definition = definition();
+    definition.collections[0]
+        .fields
+        .iter_mut()
+        .find(|field| field.id == fid("rowVersion"))
+        .unwrap()
+        .default = None;
+    let f = Fixture::with_definition(definition).await;
+    let fields = [
+        (f.field("id"), RuntimeValue::String("created".into())),
+        (f.field("tenant"), RuntimeValue::String("north".into())),
+    ];
+    let create = |fields: &[_]| {
+        f.schema
+            .runtime_create_request(&f.collection(), fields, None, Default::default())
+    };
+    assert_eq!(
+        create(&fields).err().unwrap().code(),
+        RuntimeMutationErrorCode::MissingRequired
+    );
+    let mut fields = fields.to_vec();
+    fields.push((f.field("title"), RuntimeValue::String("fresh".into())));
+    fields.push((f.field("rowVersion"), RuntimeValue::Integer(42)));
+    assert_eq!(
+        create(&fields).err().unwrap().code(),
+        RuntimeMutationErrorCode::FieldDenied
+    );
     let match_profile = if Backend::DIALECT == DatabaseBackend::Sqlite {
         RuntimeMatchProfile::SqliteBinaryCanonical
     } else {
@@ -1563,8 +1589,17 @@ async fn graphql_mutations_serve_identity_and_managed_versions_and_publish_after
             )
     };
     let mut stream = f.stream("subscription { recordChanged(keys:[\"created\"]) { action id record { id title NodeId RecordVersion } } }").await;
-    let (response, event) = tokio::join!(api.execute(request("mutation($schema:String!){createRecord(expectedSchema:$schema,input:{id:\"created\",title:\"fresh\",tenant:\"north\"}){record{id tenant NodeId RecordVersion}}}")), next(&mut stream));
-    assert!(response.errors.is_empty(), "{response:?}");
+    let create_record = request(
+        "mutation($schema:String!){createRecord(expectedSchema:$schema,input:{id:\"created\",title:\"fresh\",tenant:\"north\"}){record{id tenant NodeId RecordVersion}}}",
+    );
+    let (response, event) = tokio::join!(
+        async {
+            let response = api.execute(create_record).await;
+            assert!(response.errors.is_empty(), "{response:?}");
+            response
+        },
+        next(&mut stream)
+    );
     let data = response.data.into_json().unwrap();
     assert_eq!(data["createRecord"]["record"]["RecordVersion"], 1);
     assert_eq!(

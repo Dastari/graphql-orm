@@ -10,13 +10,47 @@ supersedes: []
 
 # `graphql-orm`
 
-Version 0.271.0 adds periodic authority rechecks to idle runtime live streams,
+Version 0.278.0 adds periodic authority rechecks to idle runtime live streams,
 rechecks `where`-filter field policies on derived `Changed` authority ticks,
 binds PostgreSQL full-text search language as a `regconfig` parameter while
 escaping backslashes in PostgreSQL RLS, journal, and migration DDL string
 literals, enforces per-row field policies on local and `search_relation`
 full-text search hits, and adds `FieldPolicy::is_read_field_row_independent`.
-[Migration](../../MIGRATION.md#02710-live-subscription-rechecks-and-search-field-policies).
+[Migration](../../MIGRATION.md#02780-live-subscription-rechecks-and-search-field-policies).
+
+Version 0.273.0 preserves queued dispatch during cancelled generated writes,
+corrects batched SQL Server temporal relations, and gives post-image row policies
+a reader on the active write transaction.
+[Migration](../../MIGRATION.md#02730-generated-write-dispatch-and-transaction-bound-policies).
+
+Version 0.272.0 binds authorized scan cursors (`goms2`) in AEAD associated data
+to ORM identity and grant types (`AuthSubject` id/user/tenant/organization/actor/roles/scopes,
+`DbAuthContext` identity/roles/scopes/policy_version, `SystemAccess`
+name/capabilities), optional host-authored bindings (`ScanCursorBinding` /
+`AuthorizedScanConfig::with_binding_fn` on GraphQL and repository surfaces),
+query surface, entity, order, filter, and optional `PolicyClock`. GraphQL scans
+without an ORM identity or host binding fail closed with
+`AUTHORIZATION_MISCONFIGURED`. Scan cursors enforce a configurable TTL (1-hour
+default) and 8 KiB default cap (`with_max_cursor_bytes` up to 64 KiB), support
+key-ID rotation (`AuthorizedScanConfig::with_keys`), invalidate pre-upgrade
+`goms1` cursors, and remain positions rather than credentials.
+[Migration](../../MIGRATION.md#02720-bind-authorized-scan-cursors-to-the-caller-and-add-expiry) ·
+[Pagination reference](../../docs/reference/graphql-orm/pagination-migration.md#opt-in-bounded-scans)
+
+Version 0.270.0 allows runtime Create to initialize a managed node version
+without a schema default.
+[Migration](../../MIGRATION.md#02700-runtime-create-without-a-version-default)
+
+Version 0.269.0 preserves covering indexes and opaque filters in schema
+diffs, and converts quoted portable PostgreSQL names to runtime schema IR.
+[Migration](../../MIGRATION.md#02690-opaque-catalog-indexes).
+
+Version 0.268.0 adds the opt-in `internal_key(from, to, side)` relation option
+for asymmetric server-side join keys where one side stays off public
+projections and relation coordinates while the other side or target repository
+writes retain their existing surface.
+See [asymmetric internal relation keys](../../docs/reference/graphql-orm/entities-and-relations.md#asymmetric-internal-relation-keys) ·
+[Migration](../../MIGRATION.md#02680-asymmetric-internal-relation-keys).
 
 Version 0.265.0 adds opt-in `#[graphql_orm(derived_scalar(...))]` server-derived
 read scalars with generated `where` filters, `orderBy`, keyset cursor clock

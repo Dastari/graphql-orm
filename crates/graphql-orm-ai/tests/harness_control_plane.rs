@@ -92,8 +92,9 @@ impl AiHarnessControlPlaneAccessPolicy for RoleBasedPolicy {
     }
 }
 
-/// Captures `ExtensionContext::stringify_execute_doc`, the exact redaction
-/// hook used by async-graphql's Logger, Tracing, and OpenTelemetry extensions.
+/// Captures `ExtensionContext::stringify_execute_doc`, the redaction hook
+/// used by async-graphql's Logger and Tracing extensions (upstream
+/// OpenTelemetry separately records raw `graphql.variables` at span start).
 struct DocumentCapture(Arc<Mutex<Vec<String>>>);
 struct DocumentCaptureExt(Arc<Mutex<Vec<String>>>);
 
@@ -1975,4 +1976,381 @@ async fn graphql_control_plane_happy_paths_and_f5_failure_paths() {
             "missing service should fail closed: {op}"
         );
     }
+}
+
+/// Per-instance policy recording every `(action, instance_id)` check.
+#[derive(Default)]
+struct PerInstancePolicy {
+    seen: Mutex<Vec<(AiHarnessControlPlaneAction, Option<String>)>>,
+}
+
+impl PerInstancePolicy {
+    fn take_seen(&self) -> Vec<(AiHarnessControlPlaneAction, Option<String>)> {
+        std::mem::take(&mut *self.seen.lock().expect("seen lock"))
+    }
+}
+
+#[async_trait]
+impl AiHarnessControlPlaneAccessPolicy for PerInstancePolicy {
+    async fn can_access_harness(
+        &self,
+        principal: &AuthPrincipal,
+        _scope: &AiScope,
+        instance_id: Option<&AiHarnessInstanceId>,
+        action: AiHarnessControlPlaneAction,
+    ) -> bool {
+        self.seen
+            .lock()
+            .expect("seen lock")
+            .push((action, instance_id.map(|id| id.as_str().to_owned())));
+        let has_role = |role: &str| match principal {
+            AuthPrincipal::User(user) => user.roles.iter().any(|candidate| candidate == role),
+            _ => false,
+        };
+        if has_role("scope-denied") {
+            return false;
+        }
+        match (action, instance_id) {
+            (
+                AiHarnessControlPlaneAction::ReadDiscovery | AiHarnessControlPlaneAction::ReadQuota,
+                None,
+            ) => has_role("tenant-a-reader") || has_role("no-instance-reader"),
+            (AiHarnessControlPlaneAction::ReadDiscovery, Some(id)) => {
+                has_role("tenant-a-reader") && id.as_str() == "codex-primary"
+            }
+            (AiHarnessControlPlaneAction::ReadQuota, Some(id)) => {
+                has_role("tenant-a-reader") && id.as_str() == "acct-a"
+            }
+            _ => false,
+        }
+    }
+}
+
+#[tokio::test]
+async fn n1_list_and_pooled_queries_filter_per_instance_policy() {
+    let stub = Arc::new(StubHarnessControlPlane::new());
+    let policy = Arc::new(PerInstancePolicy::default());
+    let schema = schema_with(Some(policy.clone()), stub.clone());
+
+    let tenant_a = principal("tenant-a-user", &["tenant-a-reader"]);
+    let no_instances = principal("empty-user", &["no-instance-reader"]);
+    let scope_denied = principal("denied-user", &["scope-denied"]);
+
+    #[cfg(not(graphql_case_pascal))]
+    let (q_harnesses, q_quotas, q_pooled) = (
+        r#"{ aiHarnesses(scope: { kind: "project", id: "p1" }) { instanceId } }"#,
+        r#"{ aiHarnessQuotas(scope: { kind: "project", id: "p1" }, driverKind: "claude_code") { instanceId credentialFingerprint } }"#,
+        r#"{ aiHarnessPooledQuota(scope: { kind: "project", id: "p1" }, driverKind: "claude_code") {
+            driverKind
+            totalInstanceCount
+            contributingInstanceCount
+            needsUsageAccessCount
+            unavailableInstanceCount
+            windows {
+                windowId
+                instanceCount
+                pooledRemainingPercent
+                nextResetAt
+                instances { instanceId remainingPercent }
+            }
+        } }"#,
+    );
+    #[cfg(graphql_case_pascal)]
+    let (q_harnesses, q_quotas, q_pooled) = (
+        r#"{ AiHarnesses(Scope: { Kind: "project", Id: "p1" }) { InstanceId } }"#,
+        r#"{ AiHarnessQuotas(Scope: { Kind: "project", Id: "p1" }, DriverKind: "claude_code") { InstanceId CredentialFingerprint } }"#,
+        r#"{ AiHarnessPooledQuota(Scope: { Kind: "project", Id: "p1" }, DriverKind: "claude_code") {
+            DriverKind
+            TotalInstanceCount
+            ContributingInstanceCount
+            NeedsUsageAccessCount
+            UnavailableInstanceCount
+            Windows {
+                WindowId
+                InstanceCount
+                PooledRemainingPercent
+                NextResetAt
+                Instances { InstanceId RemainingPercent }
+            }
+        } }"#,
+    );
+
+    // 1. Scope-level denial blocks all three queries before invoking the service.
+    for q in [q_harnesses, q_quotas, q_pooled] {
+        let res = schema
+            .execute(Request::new(q).data(scope_denied.clone()))
+            .await;
+        assert_eq!(error_code(&res).as_deref(), Some("AI_FORBIDDEN"), "{q}");
+    }
+    assert_eq!(stub.call_count(), 0);
+    policy.take_seen();
+
+    // 2. Tenant A sees only codex-primary in aiHarnesses (codex-secondary dropped).
+    let res = schema
+        .execute(Request::new(q_harnesses).data(tenant_a.clone()))
+        .await;
+    assert!(res.errors.is_empty(), "{:?}", res.errors);
+    let data = res.data.into_json().unwrap();
+    #[cfg(not(graphql_case_pascal))]
+    let harnesses = data["aiHarnesses"].as_array().unwrap();
+    #[cfg(graphql_case_pascal)]
+    let harnesses = data["AiHarnesses"].as_array().unwrap();
+    assert_eq!(harnesses.len(), 1);
+    #[cfg(not(graphql_case_pascal))]
+    assert_eq!(harnesses[0]["instanceId"], "codex-primary");
+    #[cfg(graphql_case_pascal)]
+    assert_eq!(harnesses[0]["InstanceId"], "codex-primary");
+    assert_eq!(
+        policy.take_seen(),
+        vec![
+            (AiHarnessControlPlaneAction::ReadDiscovery, None),
+            (
+                AiHarnessControlPlaneAction::ReadDiscovery,
+                Some("codex-primary".to_owned()),
+            ),
+            (
+                AiHarnessControlPlaneAction::ReadDiscovery,
+                Some("codex-secondary".to_owned()),
+            ),
+        ]
+    );
+
+    // 3. Tenant A sees only acct-a in aiHarnessQuotas (acct-b dropped).
+    let res = schema
+        .execute(Request::new(q_quotas).data(tenant_a.clone()))
+        .await;
+    assert!(res.errors.is_empty(), "{:?}", res.errors);
+    let data = res.data.into_json().unwrap();
+    #[cfg(not(graphql_case_pascal))]
+    let quotas = data["aiHarnessQuotas"].as_array().unwrap();
+    #[cfg(graphql_case_pascal)]
+    let quotas = data["AiHarnessQuotas"].as_array().unwrap();
+    assert_eq!(quotas.len(), 1);
+    #[cfg(not(graphql_case_pascal))]
+    assert_eq!(quotas[0]["instanceId"], "acct-a");
+    #[cfg(graphql_case_pascal)]
+    assert_eq!(quotas[0]["InstanceId"], "acct-a");
+    assert_eq!(
+        policy.take_seen(),
+        vec![
+            (AiHarnessControlPlaneAction::ReadQuota, None),
+            (
+                AiHarnessControlPlaneAction::ReadQuota,
+                Some("acct-a".to_owned()),
+            ),
+            (
+                AiHarnessControlPlaneAction::ReadQuota,
+                Some("acct-b".to_owned()),
+            ),
+        ]
+    );
+
+    // 4. Tenant A's aiHarnessPooledQuota aggregates ONLY over acct-a (52% left, not 40%).
+    let res = schema
+        .execute(Request::new(q_pooled).data(tenant_a.clone()))
+        .await;
+    assert!(res.errors.is_empty(), "{:?}", res.errors);
+    let data = res.data.into_json().unwrap();
+    #[cfg(not(graphql_case_pascal))]
+    {
+        let pooled = &data["aiHarnessPooledQuota"];
+        assert_eq!(pooled["totalInstanceCount"], 1);
+        assert_eq!(pooled["contributingInstanceCount"], 1);
+        assert_eq!(pooled["needsUsageAccessCount"], 0);
+        assert_eq!(pooled["unavailableInstanceCount"], 0);
+        let windows = pooled["windows"].as_array().unwrap();
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0]["instanceCount"], 1);
+        assert!((windows[0]["pooledRemainingPercent"].as_f64().unwrap() - 52.0).abs() < 1e-9);
+        assert_eq!(windows[0]["nextResetAt"], 1_700_300_000);
+        let instances = windows[0]["instances"].as_array().unwrap();
+        assert_eq!(instances.len(), 1);
+        assert_eq!(instances[0]["instanceId"], "acct-a");
+    }
+    #[cfg(graphql_case_pascal)]
+    {
+        let pooled = &data["AiHarnessPooledQuota"];
+        assert_eq!(pooled["TotalInstanceCount"], 1);
+        assert_eq!(pooled["ContributingInstanceCount"], 1);
+        assert_eq!(pooled["NeedsUsageAccessCount"], 0);
+        assert_eq!(pooled["UnavailableInstanceCount"], 0);
+        let windows = pooled["Windows"].as_array().unwrap();
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0]["InstanceCount"], 1);
+        assert!((windows[0]["PooledRemainingPercent"].as_f64().unwrap() - 52.0).abs() < 1e-9);
+        assert_eq!(windows[0]["NextResetAt"], 1_700_300_000);
+        let instances = windows[0]["Instances"].as_array().unwrap();
+        assert_eq!(instances.len(), 1);
+        assert_eq!(instances[0]["InstanceId"], "acct-a");
+    }
+    assert_eq!(
+        policy.take_seen(),
+        vec![
+            (AiHarnessControlPlaneAction::ReadQuota, None),
+            (
+                AiHarnessControlPlaneAction::ReadQuota,
+                Some("acct-a".to_owned()),
+            ),
+            (
+                AiHarnessControlPlaneAction::ReadQuota,
+                Some("acct-b".to_owned()),
+            ),
+        ]
+    );
+
+    // 5. Denied rows are dropped before pooling, so a conflicting window on denied acct-b
+    //    cannot poison or act as an error oracle for tenant A.
+    stub.set_fault(FaultMode::MismatchedPooledWindowKind);
+    let res = schema
+        .execute(Request::new(q_pooled).data(tenant_a.clone()))
+        .await;
+    assert!(res.errors.is_empty(), "{:?}", res.errors);
+    stub.set_fault(FaultMode::None);
+    policy.take_seen();
+
+    // 6. Principal allowed to list at scope level but granted zero instances sees empty results.
+    for (q, field) in [
+        (
+            q_harnesses,
+            if cfg!(graphql_case_pascal) {
+                "AiHarnesses"
+            } else {
+                "aiHarnesses"
+            },
+        ),
+        (
+            q_quotas,
+            if cfg!(graphql_case_pascal) {
+                "AiHarnessQuotas"
+            } else {
+                "aiHarnessQuotas"
+            },
+        ),
+    ] {
+        let res = schema
+            .execute(Request::new(q).data(no_instances.clone()))
+            .await;
+        assert!(res.errors.is_empty(), "{:?}", res.errors);
+        let data = res.data.into_json().unwrap();
+        assert!(data[field].as_array().unwrap().is_empty());
+    }
+    let res = schema
+        .execute(Request::new(q_pooled).data(no_instances))
+        .await;
+    assert!(res.errors.is_empty(), "{:?}", res.errors);
+    let data = res.data.into_json().unwrap();
+    #[cfg(not(graphql_case_pascal))]
+    {
+        assert_eq!(data["aiHarnessPooledQuota"]["totalInstanceCount"], 0);
+        assert_eq!(data["aiHarnessPooledQuota"]["contributingInstanceCount"], 0);
+        assert!(
+            data["aiHarnessPooledQuota"]["windows"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+    }
+    #[cfg(graphql_case_pascal)]
+    {
+        assert_eq!(data["AiHarnessPooledQuota"]["TotalInstanceCount"], 0);
+        assert_eq!(data["AiHarnessPooledQuota"]["ContributingInstanceCount"], 0);
+        assert!(
+            data["AiHarnessPooledQuota"]["Windows"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn n2_status_message_contract_rejects_urls_and_active_signin_material() {
+    let base_device_state = AiHarnessAuthFlowState {
+        flow_id: Some("flow-n2".to_owned()),
+        instance_id: "codex-primary".to_owned(),
+        driver_kind: AiHarnessDriverKind::CODEX.to_owned(),
+        status: AiHarnessAuthFlowStatus::Waiting,
+        interaction: Some(AiHarnessAuthInteraction::DeviceCode {
+            url: AiHarnessHttpsUrl::parse("https://auth.example.com/device").unwrap(),
+            user_code: "WDJB-MJHT".to_owned(),
+        }),
+        status_message: Some("Waiting for device authorization".to_owned()),
+        updated_at: 1_700_000_000,
+    };
+    assert!(base_device_state.validate().is_ok());
+
+    // URL in status_message is rejected even with no active interaction.
+    let mut with_url_no_interaction = AiHarnessAuthFlowState {
+        flow_id: Some("flow-n2".to_owned()),
+        instance_id: "codex-primary".to_owned(),
+        driver_kind: AiHarnessDriverKind::CODEX.to_owned(),
+        status: AiHarnessAuthFlowStatus::Failed,
+        interaction: None,
+        status_message: Some("Open https://auth.example.com/device to sign in".to_owned()),
+        updated_at: 1_700_000_000,
+    };
+    assert!(with_url_no_interaction.validate().is_err());
+
+    with_url_no_interaction.status_message =
+        Some("Visit HTTP://127.0.0.1:1455/callback".to_owned());
+    assert!(with_url_no_interaction.validate().is_err());
+
+    // Echoing active DeviceCode user_code (even without a URL) is rejected.
+    let mut with_user_code = base_device_state.clone();
+    with_user_code.status_message = Some("Enter code WDJB-MJHT".to_owned());
+    assert!(with_user_code.validate_status_message_contract().is_err());
+    assert!(with_user_code.validate().is_err());
+
+    // Case-insensitive echo of active DeviceCode user_code is also rejected.
+    with_user_code.status_message = Some("Enter code wdjb-mjht".to_owned());
+    assert!(with_user_code.validate_status_message_contract().is_err());
+    assert!(with_user_code.validate().is_err());
+
+    // Echoing active Browser URL is rejected.
+    let browser_echo = AiHarnessAuthFlowState {
+        flow_id: Some("flow-n2".to_owned()),
+        instance_id: "codex-primary".to_owned(),
+        driver_kind: AiHarnessDriverKind::CODEX.to_owned(),
+        status: AiHarnessAuthFlowStatus::Waiting,
+        interaction: Some(AiHarnessAuthInteraction::Browser {
+            url: AiHarnessAuthUrl::parse("http://127.0.0.1:1455/oauth/start?state=nonce").unwrap(),
+            requires_consent: true,
+            accepts_callback: true,
+        }),
+        status_message: Some("Open http://127.0.0.1:1455/oauth/start?state=nonce".to_owned()),
+        updated_at: 1_700_000_000,
+    };
+    assert!(browser_echo.validate_status_message_contract().is_err());
+    assert!(browser_echo.validate().is_err());
+
+    // Echoing active Terminal output excerpt is rejected.
+    let terminal_echo = AiHarnessAuthFlowState {
+        flow_id: Some("flow-n2".to_owned()),
+        instance_id: "codex-primary".to_owned(),
+        driver_kind: AiHarnessDriverKind::CODEX.to_owned(),
+        status: AiHarnessAuthFlowStatus::Waiting,
+        interaction: Some(AiHarnessAuthInteraction::Terminal {
+            redacted_output_excerpt: "Waiting on interactive CLI login prompt".to_owned(),
+            truncated: false,
+        }),
+        status_message: Some("CLI said: Waiting on interactive CLI login prompt".to_owned()),
+        updated_at: 1_700_000_000,
+    };
+    assert!(terminal_echo.validate_status_message_contract().is_err());
+    assert!(terminal_echo.validate().is_err());
+
+    // Clean status message passes the contract helper directly.
+    assert!(base_device_state.validate_status_message_contract().is_ok());
+
+    // GraphQL SDL description on statusMessage documents the contract.
+    let sdl = Schema::build(AiHarnessQueryRoot, AiHarnessMutationRoot, EmptySubscription)
+        .finish()
+        .sdl();
+    let normalized_sdl = sdl.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        normalized_sdl.contains(
+            "Drivers must never put URLs, device user codes, credential prompts, or terminal output in this field"
+        ),
+        "expected N2 contract in GraphQL SDL description:\n{sdl}"
+    );
 }

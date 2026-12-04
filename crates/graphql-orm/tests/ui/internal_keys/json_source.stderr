@@ -1,0 +1,5 @@
+error: internal_key source `binding` must be a persisted scalar field read as stored, so the join binds the stored value: no skip_db, read transform, json, date, boolean-field, decimal or spatial mapping
+  --> tests/ui/internal_keys/json_source.rs:25:9
+   |
+25 |         internal_key(from = "binding", to = "binding", side = "source"),
+   |         ^^^^^^^^^^^^

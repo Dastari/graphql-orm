@@ -10,7 +10,7 @@ use std::{
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use futures::{StreamExt, stream};
+use futures_util::{StreamExt, stream};
 use graphql_orm_backup::{
     BackupChangeExport, BackupCompression, BackupError, BackupObjectIndex, BackupObjectRef,
     BackupRepository, BackupRow, BackupTableExport, DATABASE_EXPORT_FORMAT, FullBackupRequest,
