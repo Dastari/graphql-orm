@@ -2060,9 +2060,22 @@ async fn samba_range_reads_start_at_the_offset_and_report_metadata() {
     use time::OffsetDateTime;
 
     let root = format!("graphql-orm-storage-range/{}", Uuid::new_v4());
-    let store = SmbStorageBackend::connect(test_config(root))
-        .await
-        .expect("connect");
+    let mut config = test_config(root);
+    assert_eq!(config.server, "127.0.0.1");
+    assert!(
+        !config.require_encryption,
+        "this case counts SMB commands on the wire"
+    );
+    let owned_port = config.port;
+    let proxy = SwitchingProxy::start(owned_port).await;
+    config.port = proxy.port;
+    let store = SmbStorageBackend::connect(config).await.expect("connect");
+    let command_count = |since: usize, command: u16| {
+        proxy.commands_sent_to(owned_port)[since..]
+            .iter()
+            .filter(|&&sent| sent == command)
+            .count()
+    };
     let bytes: Vec<u8> = (0..(3 * 256 * 1024 + 17))
         .map(|index| u8::try_from(index % 251).expect("byte"))
         .collect();
@@ -2076,12 +2089,44 @@ async fn samba_range_reads_start_at_the_offset_and_report_metadata() {
         .await
         .expect("put");
 
+    // The existing parent is cached. The only CREATE needed to replace the
+    // blob is the temporary write handle; publication reuses that handle.
+    const SMB2_CREATE: u16 = 5;
+    const SMB2_QUERY_INFO: u16 = 16;
+    let before_overwrite = proxy.commands_sent_to(owned_port).len();
+    store
+        .put_blob(
+            "range/blob.bin",
+            StorageByteStream::from_bytes(Bytes::from(bytes.clone())),
+            BlobPutOptions::default(),
+        )
+        .await
+        .expect("overwrite");
+    assert_eq!(command_count(before_overwrite, SMB2_CREATE), 1);
+
+    let before_conditional = proxy.commands_sent_to(owned_port).len();
+    assert!(
+        store
+            .put_blob_if_not_exists(
+                "range/linked.bin",
+                StorageByteStream::from_bytes(Bytes::from_static(b"linked")),
+                BlobPutOptions::default(),
+            )
+            .await
+            .expect("conditional create")
+            .is_some()
+    );
+    // The second CREATE opens the temporary name for cleanup after linking.
+    assert_eq!(command_count(before_conditional, SMB2_CREATE), 2);
+
+    let before_head = proxy.commands_sent_to(owned_port).len();
     let head = store
         .head_blob("range/blob.bin")
         .await
         .expect("head")
         .expect("present");
     assert_eq!(head.size_bytes, Some(size));
+    assert_eq!(command_count(before_head, SMB2_QUERY_INFO), 1);
     let modified = head.last_modified.expect("a last-write time");
     let age = OffsetDateTime::now_utc() - modified;
     assert!(age.abs() < time::Duration::minutes(10), "{modified}");

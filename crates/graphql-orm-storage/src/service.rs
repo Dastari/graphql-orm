@@ -126,7 +126,7 @@ impl StorageService {
         let bytes = collect_storage_stream(object_stream.body).await?;
         Ok(StorageObjectBody {
             object: object_stream.object,
-            bytes: bytes.to_vec(),
+            bytes: Vec::from(bytes),
         })
     }
 

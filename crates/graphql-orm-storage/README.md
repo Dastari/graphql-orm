@@ -10,6 +10,11 @@ supersedes: []
 
 # graphql-orm-storage
 
+Version 0.25.0 batches SMB writes, resumes SMB listings from their
+continuation, and improves local and S3 streaming throughput. See the
+[migration guide](MIGRATION.md#0240-to-0250-provider-io-and-paging) for
+caller-visible changes.
+
 Version 0.24.0 applies portable blob-key component rules to Windows local
 storage.
 [Migration](MIGRATION.md#0230-to-0240-portable-windows-local-keys).
