@@ -1,7 +1,7 @@
 #![cfg(all(
     any(feature = "sqlite", feature = "postgres"),
     not(all(feature = "sqlite", feature = "postgres")),
-    not(feature = "mssql")
+    not(feature = "_mssql")
 ))]
 
 use graphql_orm::prelude::*;

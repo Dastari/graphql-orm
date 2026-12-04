@@ -5,8 +5,8 @@
 // This fixture selects one backend per build; coexistence has dedicated targets.
 #![cfg(not(any(
     all(feature = "sqlite", feature = "postgres"),
-    all(feature = "sqlite", feature = "mssql"),
-    all(feature = "postgres", feature = "mssql"),
+    all(feature = "sqlite", feature = "_mssql"),
+    all(feature = "postgres", feature = "_mssql"),
 )))]
 
 use graphql_orm::async_graphql::dataloader::{DataLoader, Loader};
@@ -25,7 +25,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[path = "support/owned_mssql.rs"]
 mod owned_mssql;
 #[cfg(feature = "postgres")]
@@ -67,7 +67,7 @@ mod owned_postgres;
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         table = "batch_steps",
@@ -129,7 +129,7 @@ struct Step {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         table = "batch_lists",
@@ -188,7 +188,7 @@ struct List {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         table = "batch_boards",
@@ -255,7 +255,7 @@ struct Board {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         table = "batch_cards",
@@ -318,7 +318,7 @@ struct Card {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         table = "batch_notes",
@@ -627,7 +627,7 @@ fn expected(parent: &str, hidden: bool, descending: bool) -> Vec<String> {
 struct Fixture {
     db: Database,
     mode: Arc<Mutex<Mode>>,
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     server: owned_mssql::OwnedSqlServer,
 }
 
@@ -638,9 +638,9 @@ impl Fixture {
         let mut db = Database::connect_sqlite("sqlite::memory:").await?;
         #[cfg(feature = "postgres")]
         let mut db = Database::new(owned_postgres::OwnedPostgres::pool(name, 2).await?);
-        #[cfg(feature = "mssql")]
+        #[cfg(feature = "_mssql")]
         let server = owned_mssql::OwnedSqlServer::start().await?;
-        #[cfg(feature = "mssql")]
+        #[cfg(feature = "_mssql")]
         let mut db = Database::<MssqlBackend>::builder(
             graphql_orm::db::mssql::MssqlPool::with_max_connections_external_writable(
                 graphql_orm::tiberius::Config::from_ado_string(&server.connection_string)?,
@@ -734,13 +734,13 @@ impl Fixture {
         Ok(Self {
             db,
             mode,
-            #[cfg(feature = "mssql")]
+            #[cfg(feature = "_mssql")]
             server,
         })
     }
 
     fn finish(self) -> Result<(), Box<dyn std::error::Error>> {
-        #[cfg(feature = "mssql")]
+        #[cfg(feature = "_mssql")]
         {
             let mut server = self.server;
             server.cleanup()?;
@@ -750,11 +750,11 @@ impl Fixture {
 }
 
 async fn sql(db: &Database, statement: &str) -> Result<(), Box<dyn std::error::Error>> {
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     graphql_orm::sqlx::query(statement)
         .execute(db.pool())
         .await?;
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     db.pool().fetch_rows(statement, &[]).await?;
     Ok(())
 }
@@ -782,7 +782,7 @@ fn steps_query(arguments: &str) -> String {
 
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "requires owned disposable database"
 )]
 async fn generated_relations_batch_only_with_a_registered_loader()
@@ -887,7 +887,7 @@ fn pages(
 
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "requires owned disposable database"
 )]
 async fn batched_relations_use_the_target_default_order() -> Result<(), Box<dyn std::error::Error>>
@@ -994,7 +994,7 @@ fn step_key(parent: &str, filter: Option<(&str, FilterExpression)>) -> Composite
 
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "requires owned disposable database"
 )]
 async fn a_failing_key_group_fails_only_its_own_keys() -> Result<(), Box<dyn std::error::Error>> {
@@ -1151,7 +1151,7 @@ async fn a_failing_key_group_fails_only_its_own_keys() -> Result<(), Box<dyn std
 
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "requires owned disposable database"
 )]
 async fn filter_lists_and_patterns_are_bounded() -> Result<(), Box<dyn std::error::Error>> {
@@ -1380,7 +1380,7 @@ fn expected_card_pages(
 /// without batching.
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "requires owned disposable database"
 )]
 async fn default_order_holds_for_every_role_key_shape_and_authority()

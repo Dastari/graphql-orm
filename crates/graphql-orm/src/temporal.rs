@@ -316,7 +316,7 @@ pub(crate) fn display_date(date: Date) -> String {
     }
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 pub(crate) fn clock_text(time: Time) -> String {
     let (hour, minute, second, nanos) = time.as_hms_nano();
     let mut text = format!("{hour:02}:{minute:02}:{second:02}");
@@ -333,7 +333,7 @@ pub(crate) fn clock_text(time: Time) -> String {
     text
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 pub(crate) fn mssql_rfc3339(value: OffsetDateTime) -> String {
     // SQL Server only stores offset minutes, and the established UTC spelling is Z.
     let offset = value.offset();

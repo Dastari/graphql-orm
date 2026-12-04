@@ -1097,6 +1097,11 @@ features. The macro compiler rejects a build with no backend and a consumer
 must select an explicit backend when Cargo feature unification enables more
 than one.
 
+The ORM crate's `mssql` and `mssql-rustls` features both select the macros'
+`mssql` backend. Use `backend = "mssql"` with either TLS selection.
+Consumers using `backend_selected_graphql_entity` can forward their own
+`mssql` feature to either ORM feature.
+
 Generated GraphQL naming is selected per build by the
 `GRAPHQL_ORM_RESOLVER_CASE`, `GRAPHQL_ORM_ARGUMENT_CASE` and
 `GRAPHQL_ORM_FIELD_CASE` environment variables, which replaced the

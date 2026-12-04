@@ -1,4 +1,4 @@
-#![cfg(all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql"))))]
+#![cfg(all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql"))))]
 //! `_entities` execution and batching against a disposable PostgreSQL.
 //!
 //! The SQLite lane proves the resolver's behaviour; this lane proves the same

@@ -46,6 +46,17 @@ def check():
         if len(versions) != 1 or not all(version.startswith(JWT_MAJOR) for version in versions):
             errors.append(f"ORM {backend} + auth-agql resolved jsonwebtoken {sorted(versions)}; expected only {JWT_MAJOR}x")
 
+    graph = packages(
+        "-p", "graphql-orm", "--no-default-features",
+        "--features", "mssql-rustls", "--target", "all",
+    )
+    forbidden = {"async-native-tls", "native-tls", "openssl-sys"} & graph.keys()
+    if "tiberius" not in graph or "rustls" not in graph or forbidden:
+        errors.append(
+            "ORM mssql-rustls must resolve Tiberius with rustls and without native TLS "
+            f"(found forbidden dependencies: {', '.join(sorted(forbidden)) or 'none'})"
+        )
+
     fixture = "crates/graphql-orm-macros/fixtures/full-stack/Cargo.toml"
     graph = packages("--manifest-path", fixture, "--no-default-features", "--features", "sqlite")
     unexpected = {"sqlx-postgres", "rustls", "native-tls"} & graph.keys()

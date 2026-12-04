@@ -1,4 +1,4 @@
-#![cfg(all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))))]
+#![cfg(all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))))]
 use crate::ui;
 
 #[test]

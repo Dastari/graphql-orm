@@ -8,7 +8,7 @@
 //! candidates: no unique index on the key alone, a key type the ORM's
 //! parameter cannot seek on, an index that does not allow row locks, or a
 //! view.
-#![cfg(feature = "mssql")]
+#![cfg(feature = "_mssql")]
 #![cfg(not(any(feature = "sqlite", feature = "postgres")))]
 
 #[allow(dead_code)]

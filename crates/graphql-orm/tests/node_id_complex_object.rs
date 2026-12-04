@@ -1,10 +1,10 @@
 // This fixture selects one backend per build; coexistence has dedicated targets.
 #![cfg(not(any(
     all(feature = "sqlite", feature = "postgres"),
-    all(feature = "sqlite", feature = "mssql"),
-    all(feature = "postgres", feature = "mssql"),
+    all(feature = "sqlite", feature = "_mssql"),
+    all(feature = "postgres", feature = "_mssql"),
 )))]
-#![cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#![cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 //! Complex `SimpleObject` entities with typed computed fields and no relations
 //! serve the generated `NodeId` and managed `RecordVersion`.
 //!
@@ -48,7 +48,7 @@ macro_rules! entity {
         #[derive(GraphQLEntity, GraphQLOperations, SimpleObject, Clone, Debug, serde::Serialize, serde::Deserialize, $($derives)*)]
         #[cfg_attr(feature = "sqlite", graphql_entity(backend = "sqlite", table = $table, plural = $plural, node_id, auth = "none"))]
         #[cfg_attr(feature = "postgres", graphql_entity(backend = "postgres", table = $table, plural = $plural, node_id, auth = "none"))]
-        #[cfg_attr(feature = "mssql", graphql_entity(backend = "mssql", schema_policy = "external_writable", table = $table, plural = $plural, node_id, auth = "none"))]
+        #[cfg_attr(feature = "_mssql", graphql_entity(backend = "mssql", schema_policy = "external_writable", table = $table, plural = $plural, node_id, auth = "none"))]
         #[graphql(complex)]
         #[graphql_orm(compose_complex_object)]
         pub struct $name {

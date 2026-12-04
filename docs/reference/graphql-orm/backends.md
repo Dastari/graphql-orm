@@ -49,8 +49,8 @@ Optional non-backend features:
   [generated dependency inventory](../workspace-packages.md) and
   [accepted-request workflow](agql-auth-bridge.md#accepted-request-and-current-authority).
 
-The `mssql` feature activates optional `tiberius`, `tokio-util`, and Tokio TCP support. Projects that
-do not select `mssql` do not build the SQL Server driver path.
+The `mssql` and `mssql-rustls` features each activate optional `tiberius`,
+`tokio-util`, and Tokio TCP support. See [SQL Server feature selection](mssql.md#feature-selection).
 
 Generated calendar-date filters use the selected database's date clock:
 PostgreSQL session `CURRENT_DATE`, SQL Server's server-local `GETDATE()`, and

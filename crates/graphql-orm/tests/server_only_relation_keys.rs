@@ -1,10 +1,10 @@
 // This fixture selects one backend per build; coexistence has dedicated targets.
 #![cfg(not(any(
     all(feature = "sqlite", feature = "postgres"),
-    all(feature = "sqlite", feature = "mssql"),
-    all(feature = "postgres", feature = "mssql"),
+    all(feature = "sqlite", feature = "_mssql"),
+    all(feature = "postgres", feature = "_mssql"),
 )))]
-#![cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#![cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 //! Generated relations that join on a complete tuple whose partition member is
 //! a server-only column (#898).
 //!
@@ -30,7 +30,7 @@ use serde_json::{Value, json};
 mod graphql_case;
 use graphql_case::{argument_name as a, field_name as f, resolver_name as r};
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[path = "support/owned_mssql.rs"]
 mod owned_mssql;
 #[cfg(feature = "postgres")]
@@ -72,7 +72,7 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -141,7 +141,7 @@ pub struct PartitionedDevice {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -212,7 +212,7 @@ pub struct PartitionedForward {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -273,7 +273,7 @@ pub struct KeyedTarget {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -458,7 +458,7 @@ schema_roots! {
     entities: [PartitionedDevice, PartitionedForward, KeyedTarget, KeyedSource],
     client_metadata: true,
 }
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 schema_roots! {
     backend: "mssql",
     schema_policy: "external_writable",
@@ -471,7 +471,7 @@ schema_roots! {
 type Backend = SqliteBackend;
 #[cfg(feature = "postgres")]
 type Backend = PostgresBackend;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 type Backend = MssqlBackend;
 
 const TENANT_A: &str = "tenant-a";
@@ -691,19 +691,19 @@ const FORWARDS: [(&str, &str, &str, Option<&str>, &str); 7] = [
 
 struct Fixture {
     db: Database<Backend>,
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     owner: owned_mssql::OwnedSqlServer,
 }
 
 impl Fixture {
     fn finish(self) -> TestResult {
-        #[cfg(feature = "mssql")]
+        #[cfg(feature = "_mssql")]
         {
             let Self { db, mut owner } = self;
             drop(db);
             owner.cleanup()?;
         }
-        #[cfg(not(feature = "mssql"))]
+        #[cfg(not(feature = "_mssql"))]
         drop(self);
         Ok(())
     }
@@ -756,7 +756,7 @@ async fn fixture() -> Result<Fixture, Box<dyn std::error::Error>> {
             .apply_migration(&plan, ApplyOptions::default())
             .await?;
     }
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let (db, owner) = {
         let owner = owned_mssql::OwnedSqlServer::start().await?;
         owned_mssql::execute_batch(
@@ -834,7 +834,7 @@ async fn fixture() -> Result<Fixture, Box<dyn std::error::Error>> {
     ] {
         sqlx::query(statement).execute(db.pool()).await?;
     }
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     owned_mssql::execute_batch(
         &owner.connection_string,
         &format!("{devices}; {forwards}; {keyed}; {keyed_sources};"),
@@ -842,7 +842,7 @@ async fn fixture() -> Result<Fixture, Box<dyn std::error::Error>> {
     .await?;
     Ok(Fixture {
         db,
-        #[cfg(feature = "mssql")]
+        #[cfg(feature = "_mssql")]
         owner,
     })
 }
@@ -1306,7 +1306,7 @@ async fn loader_agrees_with_database_equality(base: &Database<Backend>) -> TestR
     };
     // SQL Server's default collation ignores case and trailing spaces; the
     // other backends compare exactly.
-    let collated = cfg!(feature = "mssql");
+    let collated = cfg!(feature = "_mssql");
     let keyed = if collated {
         pairs(&[
             ("s-case", Some("t")),

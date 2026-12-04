@@ -29,9 +29,9 @@ pub use replay::{ChangedReplaySize, publish_changed_replay};
 #[doc(hidden)]
 pub const CHANGED_REPLAY_CURSOR_FORMAT: u32 = replay::CURSOR_FORMAT;
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 mod computed_field;
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub use computed_field::{
     ComputedFieldInvalidation, ComputedFieldInvalidationStream, ComputedFieldInvalidationTarget,
     ComputedFieldTopic, subscribe_computed_field,
@@ -739,7 +739,7 @@ where
 
 /// Read bounded propagation targets on the same pinned mutation transaction.
 /// This grants no release authority: every hop is revalidated for each subscriber.
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 #[doc(hidden)]
 pub async fn propagation_targets<T, B>(
     context: &mut crate::graphql::orm::MutationContext<'_, B>,

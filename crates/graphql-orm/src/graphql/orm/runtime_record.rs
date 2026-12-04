@@ -1314,7 +1314,7 @@ pub trait RuntimeRowDecoder: OrmBackend {
 
 impl RuntimeRowDecoder for NoDefaultBackend {}
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 impl RuntimeRowDecoder for super::MssqlBackend {}
 
 #[cfg(any(feature = "sqlite", feature = "postgres"))]

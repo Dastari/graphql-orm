@@ -1265,7 +1265,7 @@ pub trait RuntimeMigrationBackend: OrmBackend {
         Self::apply_owned(database.pool(), plan, options).await
     }
 }
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 impl RuntimeMigrationBackend for super::MssqlBackend {}
 impl RuntimeMigrationBackend for NoDefaultBackend {}
 

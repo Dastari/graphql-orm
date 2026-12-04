@@ -1,10 +1,10 @@
 // This fixture selects one backend per build; coexistence has dedicated targets.
 #![cfg(not(any(
     all(feature = "sqlite", feature = "postgres"),
-    all(feature = "sqlite", feature = "mssql"),
-    all(feature = "postgres", feature = "mssql"),
+    all(feature = "sqlite", feature = "_mssql"),
+    all(feature = "postgres", feature = "_mssql"),
 )))]
-#![cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#![cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 //! Generated `<Entity>Changed(Keys: [...])` observes a bounded set of complete keys.
 //!
 //! SQLite runs every scenario as its own test. PostgreSQL and SQL Server run
@@ -26,7 +26,7 @@ use tokio::time::{Duration, timeout};
 mod graphql_case;
 use graphql_case::{argument_name, field_name, resolver_name};
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[path = "support/owned_mssql.rs"]
 mod owned_mssql;
 #[cfg(feature = "postgres")]
@@ -49,7 +49,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
     graphql_entity(backend = "postgres", table = "keyed_parents", plural = "KeyedParents")
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -81,7 +81,7 @@ struct KeyedParent {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -138,7 +138,7 @@ struct KeyedChild {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -186,7 +186,7 @@ struct KeyedSlot {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -215,7 +215,7 @@ schema_roots! { backend: "sqlite", query_custom_ops: [], client_metadata: true, 
 schema_roots! { backend: "postgres", query_custom_ops: [], client_metadata: true, entities: [KeyedParent, KeyedChild, KeyedSlot, KeyedTicket], }
 // SQL Server generates no GraphQL mutations for composite keys; the test writes
 // slots through the repository on every backend.
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 schema_roots! {
     backend: "mssql",
     schema_policy: "external_writable",
@@ -297,13 +297,13 @@ const TABLES: [&str; 4] = [
 
 struct Fixture {
     db: Database,
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     owner: owned_mssql::OwnedSqlServer,
 }
 
 impl Fixture {
     fn finish(self) -> TestResult {
-        #[cfg(feature = "mssql")]
+        #[cfg(feature = "_mssql")]
         {
             let Self { db, mut owner } = self;
             drop(db);
@@ -338,7 +338,7 @@ async fn fixture() -> Result<Fixture, Box<dyn std::error::Error>> {
             .apply_migration(&plan, ApplyOptions::default())
             .await?;
     }
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let (mut db, owner) = {
         let owner = owned_mssql::OwnedSqlServer::start().await?;
         owned_mssql::execute_batch(
@@ -366,7 +366,7 @@ async fn fixture() -> Result<Fixture, Box<dyn std::error::Error>> {
     db.set_row_policy(OwnerRowPolicy);
     Ok(Fixture {
         db,
-        #[cfg(feature = "mssql")]
+        #[cfg(feature = "_mssql")]
         owner,
     })
 }

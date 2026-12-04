@@ -311,8 +311,11 @@ jobs:
         run: cargo test -p graphql-orm --locked --no-default-features --features postgres --test host_timestamps -- --ignored --test-threads=1
       - name: Execute the private PostgreSQL host timestamp consumer
         run: cargo test --manifest-path crates/graphql-orm/tests/fixtures/repository-aggregate-consumer/Cargo.toml --target-dir target/fixtures --locked --no-default-features --features postgres --test host_timestamps -- --ignored --test-threads=1
-      - name: Check standalone MSSQL production graph without dev-dependency unification
-        run: cargo check -p graphql-orm --locked --no-default-features --features mssql
+      - name: Check standalone MSSQL builds for both TLS selections
+        run: |
+          for backend in mssql mssql-rustls; do
+            cargo check -p graphql-orm --locked --no-default-features --features "$backend"
+          done
       - name: Execute MSSQL schema and query regressions without a database
         run: cargo test -p graphql-orm --locked --no-default-features --features mssql --test mssql_federation_contracts --test runtime_record_contracts --test runtime_schema_ir --test composite_primary_keys --test zero_public_write_inputs_backends --test mssql_owned_connections --test mssql_owned_queries --test mssql_owned_writes
 

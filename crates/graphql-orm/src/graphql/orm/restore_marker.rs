@@ -103,7 +103,7 @@ impl RestoreInProgress {
         }
     }
 
-    #[cfg_attr(not(feature = "mssql"), allow(dead_code))]
+    #[cfg_attr(not(feature = "_mssql"), allow(dead_code))]
     pub(crate) fn new(restore_id: String, started_at: i64) -> Self {
         Self {
             restore_id,
@@ -202,7 +202,7 @@ impl RestoreStateUnavailable {
         }
     }
 
-    #[cfg_attr(not(feature = "mssql"), allow(dead_code))]
+    #[cfg_attr(not(feature = "_mssql"), allow(dead_code))]
     pub(crate) fn new(
         reason: RestoreStateUnavailableReason,
         source: Option<Box<dyn std::error::Error + Send + Sync>>,
@@ -210,7 +210,7 @@ impl RestoreStateUnavailable {
         Self { reason, source }
     }
 
-    #[cfg_attr(not(feature = "mssql"), allow(dead_code))]
+    #[cfg_attr(not(feature = "_mssql"), allow(dead_code))]
     pub(crate) fn into_error(self) -> crate::Error {
         sqlx::Error::Decode(Box::new(self))
     }
@@ -221,7 +221,7 @@ impl RestoreStateUnavailable {
 async fn read_restore_marker<B: OrmBackend>(
     pool: &B::Pool,
 ) -> crate::Result<Option<RestoreInProgress>> {
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     if let Some(pool) = (pool as &dyn std::any::Any).downcast_ref::<crate::db::mssql::MssqlPool>() {
         // Read outside the restore gate: this must answer during a restore.
         return Ok(pool
@@ -285,7 +285,7 @@ impl<B: OrmBackend> crate::db::Database<B> {
     }
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 impl crate::db::Database<super::MssqlBackend> {
     /// Begin a host-run restore of this SQL Server database.
     ///

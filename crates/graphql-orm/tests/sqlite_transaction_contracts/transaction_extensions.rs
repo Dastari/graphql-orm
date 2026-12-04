@@ -1,6 +1,6 @@
 //! Typed transaction-scoped extensions visible to mutation hooks (#564).
 
-#![cfg(all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))))]
+#![cfg(all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))))]
 
 use graphql_orm::futures::future::BoxFuture;
 use graphql_orm::graphql::errors::{OrmErrorCode, OrmPublicError};

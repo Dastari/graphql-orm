@@ -1,4 +1,4 @@
-#![cfg(all(feature = "mssql", not(any(feature = "sqlite", feature = "postgres"))))]
+#![cfg(all(feature = "_mssql", not(any(feature = "sqlite", feature = "postgres"))))]
 use graphql_orm::prelude::*;
 
 #[derive(RepositoryEntity, Clone, serde::Serialize, serde::Deserialize)]
@@ -11,7 +11,7 @@ use graphql_orm::prelude::*;
     )
 )]
 #[cfg_attr(
-    all(feature = "mssql", not(feature = "postgres")),
+    all(feature = "_mssql", not(feature = "postgres")),
     repository_entity(
         backend = "mssql",
         table = "dbo.unsupported_group_pages",
@@ -31,7 +31,7 @@ async fn unsupported_group_pages_fail_before_pool_io() -> graphql_orm::Result<()
         sqlx::postgres::PgPoolOptions::new()
             .connect_lazy("postgres://invalid:invalid@127.0.0.1:1/invalid")?,
     );
-    #[cfg(all(feature = "mssql", not(feature = "postgres")))]
+    #[cfg(all(feature = "_mssql", not(feature = "postgres")))]
     let db = {
         let mut config = graphql_orm::tiberius::Config::new();
         config.host("127.0.0.1");

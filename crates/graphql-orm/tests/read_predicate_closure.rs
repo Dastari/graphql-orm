@@ -1,15 +1,15 @@
 // This fixture selects one backend per build; coexistence has dedicated targets.
 #![cfg(not(any(
     all(feature = "sqlite", feature = "postgres"),
-    all(feature = "sqlite", feature = "mssql"),
-    all(feature = "postgres", feature = "mssql"),
+    all(feature = "sqlite", feature = "_mssql"),
+    all(feature = "postgres", feature = "_mssql"),
 )))]
 //! Transitive-closure read predicates (`related_closure`,
 //! `related_closure_all`, `related_closure_within`): three-valued truth
 //! tables, cycles, the depth bound, composite and fan-out keys, nesting, bind
 //! order, refusals, pages and a performance sanity check.
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[allow(dead_code)]
 #[path = "support/owned_mssql.rs"]
 mod owned_mssql;
@@ -40,7 +40,7 @@ use graphql_orm::prelude::*;
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -77,7 +77,7 @@ struct ClosureNode {
     graphql_entity(backend = "postgres", table = "closure_marks", plural = "ClosureMarks")
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -97,7 +97,7 @@ struct ClosureMark {
 schema_roots! { query_custom_ops: [], entities: [ClosureNode, ClosureMark] }
 #[cfg(feature = "postgres")]
 schema_roots! { backend: "postgres", query_custom_ops: [], entities: [ClosureNode, ClosureMark] }
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 schema_roots! { backend: "mssql", schema_policy: "external_writable", query_custom_ops: [], entities: [ClosureNode, ClosureMark] }
 
 type B = DefaultBackend;
@@ -151,7 +151,7 @@ fn max_depth() -> u32 {
     }
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[test]
 fn sql_server_bounds_the_unrolled_walk() {
     // SQL Server unrolls the walk into one nested level per hop, so its bound
@@ -184,7 +184,7 @@ fn sql_server_bounds_the_unrolled_walk() {
     }
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[tokio::test]
 #[ignore = "owned database lane"]
 async fn sql_server_rejects_a_common_table_expression_inside_a_subquery() {
@@ -259,12 +259,12 @@ mod portable {
     }
     #[cfg(feature = "postgres")]
     pub(super) type FixtureOwner = owned_postgres::OwnedPostgres;
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     pub(super) type FixtureOwner = owned_mssql::OwnedSqlServer;
 
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     struct AllowEntityPolicy;
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     impl EntityPolicy for AllowEntityPolicy {
         fn can_access_entity<'a>(
             &'a self,
@@ -297,7 +297,7 @@ mod portable {
                 .unwrap();
             (Database::new(pool), owner)
         };
-        #[cfg(feature = "mssql")]
+        #[cfg(feature = "_mssql")]
         let (db, owner) = {
             let owner = FixtureOwner::start().await.unwrap();
             let pool = graphql_orm::db::mssql::MssqlPool::connect_ado_external_writable_with(
@@ -374,7 +374,7 @@ mod portable {
 
     #[tokio::test]
     #[cfg_attr(
-        any(feature = "postgres", feature = "mssql"),
+        any(feature = "postgres", feature = "_mssql"),
         ignore = "owned database lane"
     )]
     async fn closure_truth_tables_with_nulls_unknowns_and_cycles() {
@@ -898,7 +898,7 @@ mod portable {
 
     #[tokio::test]
     #[cfg_attr(
-        any(feature = "postgres", feature = "mssql"),
+        any(feature = "postgres", feature = "_mssql"),
         ignore = "owned database lane"
     )]
     async fn a_twenty_five_thousand_term_or_fold_builds_flat_and_runs() {
@@ -934,7 +934,7 @@ mod portable {
 
     #[tokio::test]
     #[cfg_attr(
-        any(feature = "postgres", feature = "mssql"),
+        any(feature = "postgres", feature = "_mssql"),
         ignore = "owned database lane"
     )]
     async fn the_largest_policies_that_build_run_on_every_read_path() {
@@ -1038,7 +1038,7 @@ mod portable {
 
     #[tokio::test]
     #[cfg_attr(
-        any(feature = "postgres", feature = "mssql"),
+        any(feature = "postgres", feature = "_mssql"),
         ignore = "owned database lane"
     )]
     async fn a_target_column_named_like_internal_columns_binds_to_the_row() {
@@ -1063,7 +1063,7 @@ mod portable {
 
     #[tokio::test]
     #[cfg_attr(
-        any(feature = "postgres", feature = "mssql"),
+        any(feature = "postgres", feature = "_mssql"),
         ignore = "owned database lane"
     )]
     async fn the_depth_bound_fails_closed() {
@@ -1163,7 +1163,7 @@ mod portable {
 
     #[tokio::test]
     #[cfg_attr(
-        any(feature = "postgres", feature = "mssql"),
+        any(feature = "postgres", feature = "_mssql"),
         ignore = "owned database lane"
     )]
     async fn keyset_and_connection_pages_follow_closure_policies() {
@@ -1248,7 +1248,7 @@ mod portable {
 
     #[tokio::test]
     #[cfg_attr(
-        any(feature = "postgres", feature = "mssql"),
+        any(feature = "postgres", feature = "_mssql"),
         ignore = "owned database lane"
     )]
     async fn a_long_chain_over_thousands_of_rows_stays_bounded() {
@@ -1323,7 +1323,7 @@ mod portable {
         // for the rows being authorized, and every hop and the target lookup
         // is a correlated nested-loops seek on the key; nothing walks or joins
         // the whole table per hop.
-        #[cfg(feature = "mssql")]
+        #[cfg(feature = "_mssql")]
         {
             let (sql, binds) = EntityQuery::<ClosureNode>::new()
                 .with_read_visibility(&ReadVisibility::Complete(all(PARENT, passes())))
@@ -1345,7 +1345,7 @@ mod portable {
     }
 
     /// The actual plan SQL Server runs `sql` with.
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     async fn actual_plan(connection_string: &str, sql: &str, binds: &[SqlValue]) -> String {
         use graphql_orm::tokio_util::compat::TokioAsyncWriteCompatExt;
         let config = graphql_orm::tiberius::Config::from_ado_string(connection_string).unwrap();
@@ -1749,7 +1749,7 @@ mod portable {
 
     #[tokio::test]
     #[cfg_attr(
-        any(feature = "postgres", feature = "mssql"),
+        any(feature = "postgres", feature = "_mssql"),
         ignore = "owned database lane"
     )]
     async fn closure_refusals() {

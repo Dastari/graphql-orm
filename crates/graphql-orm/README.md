@@ -1144,7 +1144,8 @@ repository reference, or build matching local rustdoc with
 | --- | --- | --- |
 | `sqlite` (default) | SQLx SQLite, Tokio runtime, migrations, GeoJSON spatial support | spatial predicates run in Rust; no SQLite spatial index is created |
 | `postgres` | SQLx PostgreSQL + Rustls, migrations, native PostGIS/FTS paths | requires a PostgreSQL deployment and compatible extensions for spatial use |
-| `mssql` | Tiberius SQL Server reads and deliberate external-schema DML | compatibility constructors remain physically read-only; no managed migrations, backup/restore, search maintenance, or runtime-schema row decoding |
+| `mssql` | Tiberius SQL Server with native TLS | compatibility constructors remain physically read-only; no managed migrations, backup/restore, search maintenance, or runtime-schema row decoding |
+| `mssql-rustls` | Tiberius SQL Server with rustls | same SQL Server capabilities and limits as `mssql` |
 | `change-journal` | change-journal API surface | does not itself configure a journal |
 | `auth-agql` | one-way `agql-auth` bridge | does not install authentication or grant scopes |
 | `receiver-admission` | exact delegated HTTP query admission; enables `auth-agql` | requires registered contracts and authoritative host adapters; [reference](../../docs/reference/receiver-admission.md) |
@@ -1156,6 +1157,12 @@ select it per build; see
 [naming configuration](../../docs/reference/graphql-orm/macros-and-attributes.md#naming-configuration).
 In a multi-backend dependency graph, select `backend = "sqlite" | "postgres" |
 "mssql"` on each entity and in `schema_roots!`.
+
+For SQL Server with rustls, set `default-features = false` and use
+`features = ["mssql-rustls"]`. Select exactly one SQL Server TLS feature across
+the dependency graph because Cargo unifies features and Tiberius requires a
+single TLS implementation. The backend name in macros is `"mssql"` with either
+feature.
 
 Companion capabilities remain separate packages rather than core features.
 Depending on `graphql-orm` does not compile or link `graphql-orm-ai`,

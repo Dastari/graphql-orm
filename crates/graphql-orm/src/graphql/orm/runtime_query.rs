@@ -422,7 +422,7 @@ impl fmt::Debug for RuntimePredicate {
 impl RuntimePredicate {
     // The point-read request can apply stricter limits than the constructors
     // that produced its predicates. This does not reconstruct folded intent.
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     pub(super) fn key_read_budget(
         &self,
         limits: RuntimeQueryLimits,
@@ -487,7 +487,7 @@ impl RuntimePredicate {
         visit(&self.expr, &mut fields);
         fields
     }
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     pub(crate) fn mutation_bind_count(&self, backend: DatabaseBackend) -> usize {
         // Count emitted values, not logical operands or placeholder occurrences.
         // Dialects may duplicate a value (SQLite suffixes) or reference one native
@@ -497,7 +497,7 @@ impl RuntimePredicate {
         values.len()
     }
 
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     pub(crate) fn check_mutation_limits(
         &self,
         limits: super::RuntimeMutationLimits,
@@ -2713,7 +2713,7 @@ mod tests {
         .unwrap()
     }
 
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     #[test]
     fn mutation_counts_emitted_backend_slots_including_nested_native_reuse() {
         let schema = schema();

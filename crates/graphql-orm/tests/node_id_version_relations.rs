@@ -1,7 +1,7 @@
 #![cfg(any(
-    all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))),
-    all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql"))),
-    all(feature = "mssql", not(any(feature = "sqlite", feature = "postgres"))),
+    all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))),
+    all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql"))),
+    all(feature = "_mssql", not(any(feature = "sqlite", feature = "postgres"))),
 ))]
 //! One entity with a generated `NodeId`, a managed `RecordVersion` and a
 //! generated collection relation.
@@ -69,7 +69,7 @@ macro_rules! backend_attrs {
             )
         )]
         #[cfg_attr(
-            feature = "mssql",
+            feature = "_mssql",
             graphql_entity(
                 backend = "mssql",
                 schema_policy = "external_writable",
@@ -183,7 +183,7 @@ macro_rules! batch_by_id {
             fn batch_key_from_row(
                 row: &graphql_orm::DbRow,
             ) -> Result<String, graphql_orm::sqlx::Error> {
-                #[cfg(not(feature = "mssql"))]
+                #[cfg(not(feature = "_mssql"))]
                 use graphql_orm::sqlx::Row;
                 row.try_get("id")
             }

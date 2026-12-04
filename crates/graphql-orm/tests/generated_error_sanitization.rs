@@ -1,10 +1,10 @@
 // This fixture selects one backend per build; coexistence has dedicated targets.
 #![cfg(not(any(
     all(feature = "sqlite", feature = "postgres"),
-    all(feature = "sqlite", feature = "mssql"),
-    all(feature = "postgres", feature = "mssql"),
+    all(feature = "sqlite", feature = "_mssql"),
+    all(feature = "postgres", feature = "_mssql"),
 )))]
-#![cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#![cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 
 use graphql_orm::async_graphql::{
     EmptyMutation, EmptySubscription, Object, Request, Response, Schema, SimpleObject,
@@ -12,7 +12,7 @@ use graphql_orm::async_graphql::{
 use graphql_orm::graphql::errors::{graphql_error_from_sqlx, graphql_internal_error};
 use graphql_orm::prelude::*;
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[path = "support/owned_mssql.rs"]
 mod owned_mssql;
 #[cfg(feature = "postgres")]
@@ -54,7 +54,7 @@ mod owned_postgres;
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         table = "sanitizer_private_nodes",
@@ -107,7 +107,7 @@ impl BatchLoadEntity for SanitizerNode {
 schema_roots! { backend: "sqlite", query_custom_ops: [], entities: [SanitizerNode], }
 #[cfg(feature = "postgres")]
 schema_roots! { backend: "postgres", query_custom_ops: [], entities: [SanitizerNode], }
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 schema_roots! { backend: "mssql", schema_policy: "external_writable", query_custom_ops: [], entities: [SanitizerNode], }
 
 #[cfg(feature = "sqlite")]
@@ -120,12 +120,12 @@ impl FixtureOwner {
 }
 #[cfg(feature = "postgres")]
 type FixtureOwner = owned_postgres::OwnedPostgres;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 type FixtureOwner = owned_mssql::OwnedSqlServer;
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 struct AllowEntityPolicy;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 impl EntityPolicy for AllowEntityPolicy {
     fn can_access_entity<'a>(
         &'a self,
@@ -157,7 +157,7 @@ async fn fixture() -> Result<(Database, FixtureOwner), Box<dyn std::error::Error
             .await?;
         Ok((Database::new(pool), owner))
     }
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     {
         let owner = FixtureOwner::start().await?;
         let pool = graphql_orm::db::mssql::MssqlPool::connect_ado_external_writable(
@@ -302,9 +302,9 @@ async fn constraint_failures_sanitize_top_level_and_legacy_mutation_payloads()
     let create = schema.execute(request("mutation { createSanitizerNode(input: {id: \"a\", label: \"synthetic-secret\"}) { success error } }")).await;
     // Tiberius currently maps server constraints into SQLx Protocol; the
     // existing backend-neutral sanitizer intentionally reports INTERNAL_ERROR.
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     assert_code(&create, "CONSTRAINT_VIOLATION", "constraint violation");
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     assert_code(&create, "INTERNAL_ERROR", "internal error");
     for (query, field) in [
         (
@@ -329,9 +329,9 @@ async fn constraint_failures_sanitize_top_level_and_legacy_mutation_payloads()
         assert!(response.errors.is_empty(), "{:?}", response.errors);
         let data = response.data.into_json()?;
         assert_eq!(data[field]["success"], false);
-        #[cfg(not(feature = "mssql"))]
+        #[cfg(not(feature = "_mssql"))]
         assert_eq!(data[field]["error"], "constraint violation");
-        #[cfg(feature = "mssql")]
+        #[cfg(feature = "_mssql")]
         assert_eq!(data[field]["error"], "internal error");
     }
     owner.cleanup()?;

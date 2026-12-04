@@ -1,13 +1,13 @@
 use graphql_orm::prelude::*;
 use std::sync::{Arc, Mutex};
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 type Backend = MssqlBackend;
-#[cfg(not(feature = "mssql"))]
+#[cfg(not(feature = "_mssql"))]
 type Backend = PostgresBackend;
 
 #[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         table = "pagination_parity",
@@ -17,7 +17,7 @@ type Backend = PostgresBackend;
     )
 )]
 #[cfg_attr(
-    not(feature = "mssql"),
+    not(feature = "_mssql"),
     graphql_entity(
         backend = "postgres",
         table = "pagination_parity",
@@ -217,7 +217,7 @@ pub fn seed_sql() -> String {
 
 #[derive(GraphQLEntity, Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         table = "pagination_grants",
@@ -226,7 +226,7 @@ pub fn seed_sql() -> String {
     )
 )]
 #[cfg_attr(
-    not(feature = "mssql"),
+    not(feature = "_mssql"),
     graphql_entity(
         backend = "postgres",
         table = "pagination_grants",

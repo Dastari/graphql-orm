@@ -13,7 +13,7 @@ use graphql_orm::graphql::orm::{RuntimeFieldState, RuntimeProjection};
 const _: [(); 1] = [();
     <graphql_orm::graphql::orm::SqliteBackend as graphql_orm::graphql::orm::RuntimeRowDecoder>::RUNTIME_ROW_DECODING_SUPPORTED
         as usize];
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 const _: [(); 1] = [();
     !<graphql_orm::graphql::orm::MssqlBackend as graphql_orm::graphql::orm::RuntimeRowDecoder>::RUNTIME_ROW_DECODING_SUPPORTED
         as usize];
@@ -536,7 +536,7 @@ async fn sqlite_decoder_fails_closed_for_missing_wrong_malformed_and_null_values
     }
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[test]
 fn mssql_runtime_row_decoding_is_explicitly_unsupported() {
     assert_eq!(

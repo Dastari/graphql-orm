@@ -1,11 +1,11 @@
 // This fixture selects one backend per build; coexistence has dedicated targets.
 #![cfg(not(any(
     all(feature = "sqlite", feature = "postgres"),
-    all(feature = "sqlite", feature = "mssql"),
-    all(feature = "postgres", feature = "mssql"),
+    all(feature = "sqlite", feature = "_mssql"),
+    all(feature = "postgres", feature = "_mssql"),
 )))]
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 use super::owned_mssql;
 #[cfg(feature = "postgres")]
 use super::owned_postgres;
@@ -33,7 +33,7 @@ use std::any::Any;
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         table = "write_records",
@@ -59,7 +59,7 @@ struct WriteRecord {
 schema_roots! { backend: "sqlite", query_custom_ops: [], entities: [WriteRecord] }
 #[cfg(feature = "postgres")]
 schema_roots! { backend: "postgres", query_custom_ops: [], entities: [WriteRecord] }
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 schema_roots! { backend: "mssql", schema_policy: "external_writable", query_custom_ops: [], entities: [WriteRecord] }
 #[cfg(feature = "sqlite")]
 struct FixtureOwner;
@@ -71,12 +71,12 @@ impl FixtureOwner {
 }
 #[cfg(feature = "postgres")]
 type FixtureOwner = owned_postgres::OwnedPostgres;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 type FixtureOwner = owned_mssql::OwnedSqlServer;
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 struct AllowEntityPolicy;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 impl EntityPolicy for AllowEntityPolicy {
     fn can_access_entity<'a>(
         &'a self,
@@ -108,7 +108,7 @@ async fn fixture() -> Result<(Database, FixtureOwner), Box<dyn std::error::Error
             .await?;
         Ok((Database::new(pool), owner))
     }
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     {
         let owner = FixtureOwner::start().await?;
         let pool = graphql_orm::db::mssql::MssqlPool::connect_ado_external_writable(
@@ -202,7 +202,7 @@ async fn run_refusal(source: &str, delete: bool) {
     let ddl = "CREATE TABLE write_records (id TEXT PRIMARY KEY, record_key TEXT UNIQUE NOT NULL, required TEXT NOT NULL, optional TEXT, other TEXT NOT NULL)";
     #[cfg(feature = "postgres")]
     let ddl = "CREATE TABLE write_records (id UUID PRIMARY KEY, record_key TEXT UNIQUE NOT NULL, required TEXT NOT NULL, optional TEXT, other TEXT NOT NULL)";
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let ddl = "CREATE TABLE write_records (id UNIQUEIDENTIFIER PRIMARY KEY, record_key NVARCHAR(100) UNIQUE NOT NULL, required NVARCHAR(100) NOT NULL, optional NVARCHAR(100), other NVARCHAR(100) NOT NULL)";
     execute(&db, ddl).await.unwrap();
     execute(&db, "INSERT INTO write_records VALUES ('00000000-0000-0000-0000-000000000001', 'existing', 'before', 'before', 'before')").await.unwrap();
@@ -284,7 +284,7 @@ macro_rules! case {
     ($name:ident, $source:literal, $delete:literal) => {
         #[tokio::test]
         #[cfg_attr(
-            any(feature = "postgres", feature = "mssql"),
+            any(feature = "postgres", feature = "_mssql"),
             ignore = "requires test-owned disposable database"
         )]
         async fn $name() {
@@ -421,7 +421,7 @@ async fn transform_fixture() -> (Database, FixtureOwner) {
     let ddl = "CREATE TABLE write_records (id TEXT PRIMARY KEY, record_key TEXT UNIQUE NOT NULL, required TEXT NOT NULL, optional TEXT, other TEXT NOT NULL)";
     #[cfg(feature = "postgres")]
     let ddl = "CREATE TABLE write_records (id UUID PRIMARY KEY, record_key TEXT UNIQUE NOT NULL, required TEXT NOT NULL, optional TEXT, other TEXT NOT NULL)";
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let ddl = "CREATE TABLE write_records (id UNIQUEIDENTIFIER PRIMARY KEY, record_key NVARCHAR(100) UNIQUE NOT NULL, required NVARCHAR(100) NOT NULL, optional NVARCHAR(100), other NVARCHAR(100) NOT NULL)";
     execute(&db, ddl).await.unwrap();
     (db, owner)
@@ -429,7 +429,7 @@ async fn transform_fixture() -> (Database, FixtureOwner) {
 
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "requires test-owned disposable database"
 )]
 async fn transforms_once_and_bulk_inputs_are_independent() {
@@ -533,7 +533,7 @@ async fn transforms_once_and_bulk_inputs_are_independent() {
 
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "requires test-owned disposable database"
 )]
 async fn second_row_refusal_rolls_back_entire_bulk_write() {
@@ -626,7 +626,7 @@ async fn second_row_refusal_rolls_back_entire_bulk_write() {
 
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "requires test-owned disposable database"
 )]
 async fn single_and_multi_write_paths_transform_once() {
@@ -727,7 +727,7 @@ async fn single_and_multi_write_paths_transform_once() {
 
 #[tokio::test]
 #[cfg_attr(
-    any(feature = "postgres", feature = "mssql"),
+    any(feature = "postgres", feature = "_mssql"),
     ignore = "requires test-owned disposable database"
 )]
 async fn only_hook_writes_have_internal_hook_origin() {

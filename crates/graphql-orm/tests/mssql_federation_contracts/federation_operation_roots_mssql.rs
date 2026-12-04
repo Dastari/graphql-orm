@@ -1,4 +1,4 @@
-#![cfg(feature = "mssql")]
+#![cfg(feature = "_mssql")]
 
 #[path = "../support/federation_sdl.rs"]
 mod federation_sdl;

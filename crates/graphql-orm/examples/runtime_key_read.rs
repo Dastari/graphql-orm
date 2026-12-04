@@ -2,7 +2,7 @@
 //! exact projection/key-read intent, then make one restricted read. No optional
 //! filter is accepted here; hosts adding one must authorize its original intent
 //! before predicate construction, not inspect folded referenced_fields.
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 mod checked {
     use graphql_orm::{db::Database, graphql::orm::*};
     use std::{future::Future, pin::Pin};
@@ -52,7 +52,7 @@ mod checked {
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub use checked::*;
 
 fn main() {} // The host provides its own transport/authority and owned database.

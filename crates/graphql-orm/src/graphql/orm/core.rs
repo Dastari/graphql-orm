@@ -2,10 +2,10 @@ use super::dialect::DatabaseBackend;
 use super::query::{
     ChangeAction, DatabaseEntity, DatabaseSchema, DatabaseSearchSchema, EntityRelations,
 };
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 use super::query::{DatabaseFilter, DatabaseOrderBy, Entity, EntityQuery, FromSqlRow};
 use super::{DefaultBackend, OrmBackend};
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 use super::{DefaultWriteBackend, WriteBackend};
 use crate::graphql::auth::{AuthExt, AuthSubject};
 use std::any::Any;
@@ -90,7 +90,7 @@ impl MssqlTypedValue {
         &self.value
     }
 
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     pub(crate) fn parameter_type(&self) -> MssqlParameterType {
         self.parameter_type
     }
@@ -238,7 +238,7 @@ impl TemporalValue {
         }
     }
 
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     pub(crate) fn is_typed(&self) -> bool {
         !matches!(self.text, TemporalText::Input(_))
     }
@@ -1204,13 +1204,13 @@ impl MutationEvent {
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 trait DeferredEventEmitter<B: OrmBackend>: Send {
     fn requires_commit(&self) -> bool;
     fn emit(self: Box<Self>, db: &crate::db::Database<B>);
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 trait PostCommitActionRunner<B: OrmBackend>: Send {
     fn run(
         self: Box<Self>,
@@ -1218,7 +1218,7 @@ trait PostCommitActionRunner<B: OrmBackend>: Send {
     ) -> futures::future::BoxFuture<'static, Result<(), String>>;
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 struct DeferredEvent<T, B: OrmBackend, const COMMIT_ONLY: bool>
 where
     T: Clone + Send + Sync + 'static,
@@ -1227,7 +1227,7 @@ where
     publish: fn(&crate::db::Database<B>, T),
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 impl<T, B, const COMMIT_ONLY: bool> DeferredEventEmitter<B> for DeferredEvent<T, B, COMMIT_ONLY>
 where
     B: OrmBackend,
@@ -1242,12 +1242,12 @@ where
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 struct DeferredAction<F> {
     action: Option<F>,
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 impl<F, Fut, E, B> PostCommitActionRunner<B> for DeferredAction<F>
 where
     B: OrmBackend,
@@ -1270,7 +1270,7 @@ where
 /// Typed values scoped to one transaction; see
 /// [`MutationContext::insert_extension`]. Allocates nothing until a value is
 /// attached.
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 #[derive(Default)]
 struct TransactionExtensions(
     // One pointer wide: a `MutationContext` is stored in every generated
@@ -1279,7 +1279,7 @@ struct TransactionExtensions(
     Option<Box<std::collections::HashMap<std::any::TypeId, Box<dyn std::any::Any + Send + Sync>>>>,
 );
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 impl TransactionExtensions {
     fn get_or_insert_default<T: Default + Send + Sync + 'static>(&mut self) -> &mut T {
         self.0
@@ -1316,12 +1316,12 @@ impl TransactionExtensions {
 
 /// A mutation's typed transient input, stored apart from host-set
 /// transaction extensions so request data never reads as one.
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 struct TransientMutationInput<T>(T);
 
 /// Whether the running generated write may be, or was, acknowledged without
 /// writing; see [`MutationContext::acknowledge_without_write`].
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 #[derive(Clone, Copy)]
 enum WriteAcknowledgement {
     /// The `Before` hook running at this hook depth may acknowledge.
@@ -1330,7 +1330,7 @@ enum WriteAcknowledgement {
 }
 
 /// The acknowledgement state an enclosing generated write restores.
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 #[doc(hidden)]
 pub struct __WriteAcknowledgementScope(Option<WriteAcknowledgement>);
 
@@ -1525,17 +1525,17 @@ where
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 #[derive(Default)]
 struct CommitOnlyEventKeys(
     std::collections::HashSet<(std::any::TypeId, crate::graphql::loaders::RelationKey)>,
 );
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 #[derive(Default)]
 struct HoldEventsUntilCommit;
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub struct MutationContext<'tx, B: WriteBackend = DefaultWriteBackend> {
     /// Identifies this transaction; never reused.
     identity: u64,
@@ -1559,7 +1559,7 @@ pub struct MutationContext<'tx, B: WriteBackend = DefaultWriteBackend> {
     extensions: TransactionExtensions,
     /// Tables whose PostgreSQL change journal recorder this transaction has verified.
     #[cfg_attr(
-        not(all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql")))),
+        not(all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql")))),
         allow(dead_code)
     )]
     pub(crate) change_journal_verified_tables: Vec<&'static str>,
@@ -1598,7 +1598,7 @@ impl<'a, B: OrmBackend> PolicyView<'a, B> {
 /// transaction's authority. Everything else, including repository field
 /// decisions and anything that takes a `&Database`, goes through `Deref` to
 /// the transaction's plain handle and presents no originating request.
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 #[doc(hidden)]
 pub struct TransactionPolicyHandle<'tx, B: WriteBackend = DefaultWriteBackend> {
     db: crate::db::Database<B>,
@@ -1607,7 +1607,7 @@ pub struct TransactionPolicyHandle<'tx, B: WriteBackend = DefaultWriteBackend> {
     _transaction: std::marker::PhantomData<&'tx ()>,
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 impl<B: WriteBackend> std::ops::Deref for TransactionPolicyHandle<'_, B> {
     type Target = crate::db::Database<B>;
 
@@ -1616,7 +1616,7 @@ impl<B: WriteBackend> std::ops::Deref for TransactionPolicyHandle<'_, B> {
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 impl<B: WriteBackend> TransactionPolicyHandle<'_, B> {
     pub(crate) fn view(&self) -> PolicyView<'_, B> {
         PolicyView {
@@ -1735,7 +1735,7 @@ impl<B: WriteBackend> TransactionPolicyHandle<'_, B> {
 
 /// Compiles only while [`TransactionPolicyHandle`] is not `Clone`: a second
 /// impl would make the trait selection below ambiguous.
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 #[allow(dead_code)]
 mod transaction_policy_handle_is_not_clone {
     trait AmbiguousIfClone<A> {
@@ -1756,7 +1756,7 @@ mod transaction_policy_handle_is_not_clone {
 /// `MERGE`. SQLite reports a stale count for any other statement, so those
 /// (for example a SQL Server `SELECT ... INTO` batch, or host SQL) count as
 /// writes.
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 fn statement_changed_rows(sql: &str, rows_affected: u64) -> bool {
     let keyword = sql
         .trim_start()
@@ -1786,14 +1786,14 @@ fn statement_changed_rows(sql: &str, rows_affected: u64) -> bool {
 }
 
 /// Tracks one generated write operation on a [`MutationContext`].
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 #[doc(hidden)]
 pub struct WriteTracker {
     state: std::sync::Arc<super::runtime_transaction::RuntimeTransactionState>,
     start: usize,
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 impl WriteTracker {
     /// Poison the transaction when the operation failed after changing rows.
     pub fn finish<T, E>(self, result: &Result<T, E>) {
@@ -1810,13 +1810,13 @@ impl WriteTracker {
 /// or its auth-aware counterpart. It intentionally exposes append/query
 /// operations and generated bounded purge, but no raw executor or ordinary
 /// update/delete surface.
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub struct RetentionContext<'tx, B: WriteBackend = DefaultWriteBackend> {
     mutation: MutationContext<'tx, B>,
     poisoned: bool,
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 /// Policy-aware read inside a [`MutationContext`] transaction.
 ///
 /// It follows the [`RepositoryQuery`](super::query::RepositoryQuery) row-bound
@@ -1837,7 +1837,7 @@ where
     max_scanned_rows: Option<i64>,
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 impl<'ctx, 'tx, T, B> MutationQuery<'ctx, 'tx, T, B>
 where
     B: WriteBackend,
@@ -2268,7 +2268,7 @@ where
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub struct WriteInputContext<'ctx, 'tx, B: WriteBackend = DefaultWriteBackend> {
     graphql_ctx: Option<&'ctx async_graphql::Context<'ctx>>,
     entity_name: &'static str,
@@ -2277,7 +2277,7 @@ pub struct WriteInputContext<'ctx, 'tx, B: WriteBackend = DefaultWriteBackend> {
     mutation_ctx: Option<&'ctx mut MutationContext<'tx, B>>,
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub struct WriteQuery<'ctx, 'write, 'tx, T, B: WriteBackend = DefaultWriteBackend>
 where
     T: DatabaseEntity + FromSqlRow<B> + Clone + Send + Sync + 'static,
@@ -2289,7 +2289,7 @@ where
     max_limit: Option<i64>,
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 impl<'ctx, 'write, B> WriteInputContext<'ctx, 'write, B>
 where
     B: WriteBackend,
@@ -2439,7 +2439,7 @@ where
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 impl<'ctx, 'write, 'tx, T, B> WriteQuery<'ctx, 'write, 'tx, T, B>
 where
     B: WriteBackend,
@@ -2595,7 +2595,7 @@ where
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 impl<'tx, B> MutationContext<'tx, B>
 where
     B: WriteBackend,
@@ -3442,8 +3442,8 @@ where
             result?;
         }
         #[cfg(any(
-            all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))),
-            all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql")))
+            all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))),
+            all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql")))
         ))]
         {
             super::backup::record_change_journal_event(self, event)
@@ -3798,7 +3798,7 @@ where
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 impl<'tx, B> RetentionContext<'tx, B>
 where
     B: super::TransactionBackend,
@@ -4025,7 +4025,7 @@ where
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 async fn authorize_repository_row<T, B>(view: PolicyView<'_, B>, row: &T) -> crate::Result<bool>
 where
     T: Entity,
@@ -4040,7 +4040,7 @@ where
 
 /// The row half of [`authorize_repository_row`]: whether the row policy lets
 /// the repository surface read `row`.
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 async fn repository_row_readable<T, B>(view: PolicyView<'_, B>, row: &T) -> crate::Result<bool>
 where
     T: Entity,
@@ -4079,7 +4079,7 @@ where
 }
 
 /// The field half of [`authorize_repository_row`], for a row already readable.
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 async fn ensure_repository_row_fields<T, B>(
     db: &crate::db::Database<B>,
     row: &T,
@@ -4104,7 +4104,7 @@ where
     Ok(())
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub(super) async fn ensure_transaction_entity_write_access<T: Entity, B: WriteBackend>(
     view: PolicyView<'_, B>,
 ) -> crate::Result<()> {
@@ -4122,7 +4122,7 @@ pub(super) async fn ensure_transaction_entity_write_access<T: Entity, B: WriteBa
         .map_err(crate::graphql::errors::sqlx_error_from_graphql)
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub trait MutationHook<B: WriteBackend = DefaultWriteBackend>: Send + Sync {
     fn on_mutation<'a>(
         &'a self,
@@ -4132,7 +4132,7 @@ pub trait MutationHook<B: WriteBackend = DefaultWriteBackend>: Send + Sync {
     ) -> futures::future::BoxFuture<'a, async_graphql::Result<()>>;
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub trait MutationContextInsert<B: WriteBackend = DefaultWriteBackend>: Sized {
     type CreateInput;
 
@@ -4144,7 +4144,7 @@ pub trait MutationContextInsert<B: WriteBackend = DefaultWriteBackend>: Sized {
 
 /// Macro-generated capability implemented only for append-only entities that
 /// explicitly declare a dedicated retention policy.
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub trait RetentionPurge<B: super::TransactionBackend = DefaultWriteBackend>:
     Entity + FromSqlRow<B> + serde::Serialize + Clone + Send + Sync + 'static
 {
@@ -4161,7 +4161,7 @@ pub trait RetentionPurge<B: super::TransactionBackend = DefaultWriteBackend>:
     ) -> futures::future::BoxFuture<'a, crate::Result<()>>;
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub trait MutationContextUpsert<B: WriteBackend = DefaultWriteBackend>: Sized {
     type UpsertInput;
 
@@ -4171,7 +4171,7 @@ pub trait MutationContextUpsert<B: WriteBackend = DefaultWriteBackend>: Sized {
     ) -> futures::future::BoxFuture<'a, crate::Result<UpsertOutcome<Self>>>;
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub trait MutationContextUpdateById<B: WriteBackend = DefaultWriteBackend>: Sized {
     type Id;
     type UpdateInput;
@@ -4183,7 +4183,7 @@ pub trait MutationContextUpdateById<B: WriteBackend = DefaultWriteBackend>: Size
     ) -> futures::future::BoxFuture<'a, crate::Result<Option<Self>>>;
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub trait MutationContextUpdateWhere<B: WriteBackend = DefaultWriteBackend>: Sized {
     type WhereInput;
     type UpdateInput;
@@ -4195,7 +4195,7 @@ pub trait MutationContextUpdateWhere<B: WriteBackend = DefaultWriteBackend>: Siz
     ) -> futures::future::BoxFuture<'a, crate::Result<i64>>;
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub trait MutationContextCompareAndSwap<B: WriteBackend = DefaultWriteBackend>: Sized {
     type Id;
     type Expected;
@@ -4210,7 +4210,7 @@ pub trait MutationContextCompareAndSwap<B: WriteBackend = DefaultWriteBackend>: 
     ) -> futures::future::BoxFuture<'a, crate::Result<ConditionalUpdateOutcome<Self>>>;
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub trait MutationContextDeleteById<B: WriteBackend = DefaultWriteBackend>: Sized {
     type Id;
 
@@ -4220,7 +4220,7 @@ pub trait MutationContextDeleteById<B: WriteBackend = DefaultWriteBackend>: Size
     ) -> futures::future::BoxFuture<'a, crate::Result<bool>>;
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub trait MutationContextDeleteWhere<B: WriteBackend = DefaultWriteBackend>: Sized {
     type WhereInput;
 
@@ -4230,7 +4230,7 @@ pub trait MutationContextDeleteWhere<B: WriteBackend = DefaultWriteBackend>: Siz
     ) -> futures::future::BoxFuture<'a, crate::Result<i64>>;
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub trait MutationContextFindById<B: WriteBackend = DefaultWriteBackend>: Sized {
     type Id;
 
@@ -4240,7 +4240,7 @@ pub trait MutationContextFindById<B: WriteBackend = DefaultWriteBackend>: Sized 
     ) -> futures::future::BoxFuture<'a, crate::Result<Option<Self>>>;
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub trait MutationContextFindByKey<B: WriteBackend = DefaultWriteBackend>: Sized {
     type Key;
 
@@ -4250,7 +4250,7 @@ pub trait MutationContextFindByKey<B: WriteBackend = DefaultWriteBackend>: Sized
     ) -> futures::future::BoxFuture<'a, crate::Result<Option<Self>>>;
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub trait MutationContextUpdateByKey<B: WriteBackend = DefaultWriteBackend>: Sized {
     type Key;
     type UpdateInput;
@@ -4262,7 +4262,7 @@ pub trait MutationContextUpdateByKey<B: WriteBackend = DefaultWriteBackend>: Siz
     ) -> futures::future::BoxFuture<'a, crate::Result<Option<Self>>>;
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub trait MutationContextDeleteByKey<B: WriteBackend = DefaultWriteBackend>: Sized {
     type Key;
 
@@ -4272,7 +4272,7 @@ pub trait MutationContextDeleteByKey<B: WriteBackend = DefaultWriteBackend>: Siz
     ) -> futures::future::BoxFuture<'a, crate::Result<bool>>;
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub trait MutationContextInsertIfAbsent<B: WriteBackend = DefaultWriteBackend>: Sized {
     type CreateInput;
 
@@ -4282,7 +4282,7 @@ pub trait MutationContextInsertIfAbsent<B: WriteBackend = DefaultWriteBackend>: 
     ) -> futures::future::BoxFuture<'a, crate::Result<InsertIfAbsentOutcome<Self>>>;
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub trait MutationContextBoundedUpdateWhere<B: WriteBackend = DefaultWriteBackend>: Sized {
     type WhereInput;
     type UpdateInput;
@@ -4295,7 +4295,7 @@ pub trait MutationContextBoundedUpdateWhere<B: WriteBackend = DefaultWriteBacken
     ) -> futures::future::BoxFuture<'a, crate::Result<BoundedMutationOutcome>>;
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub trait MutationContextBoundedDeleteWhere<B: WriteBackend = DefaultWriteBackend>: Sized {
     type WhereInput;
 
@@ -4306,7 +4306,7 @@ pub trait MutationContextBoundedDeleteWhere<B: WriteBackend = DefaultWriteBacken
     ) -> futures::future::BoxFuture<'a, crate::Result<BoundedMutationOutcome>>;
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub trait MutationContextPredicateUpdate<B: WriteBackend = DefaultWriteBackend>: Sized {
     type Key;
     type Expected;
@@ -4320,7 +4320,7 @@ pub trait MutationContextPredicateUpdate<B: WriteBackend = DefaultWriteBackend>:
     ) -> futures::future::BoxFuture<'a, crate::Result<PredicateUpdateOutcome<Self>>>;
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub trait MutationContextKeysetPage<B: WriteBackend = DefaultWriteBackend>: Sized {
     type Filter;
 
@@ -4338,7 +4338,7 @@ pub trait MutationContextKeysetPage<B: WriteBackend = DefaultWriteBackend>: Size
 }
 
 /// Generated repository contract for bounded bidirectional keyset reads.
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub trait MutationContextKeysetConnectionPage<B: WriteBackend = DefaultWriteBackend>:
     Sized
 {
@@ -4935,7 +4935,7 @@ pub trait RowPolicy<B: OrmBackend = DefaultBackend>: Send + Sync {
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 /// Shapes or validates generated write inputs once per row, before mutation hooks.
 /// Bulk updates receive each locked existing row and an independent copy of the
 /// original input; different rows may produce different values. A refusal aborts
@@ -7384,7 +7384,10 @@ mod mssql_money_domain_tests {
     }
 }
 
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres", feature = "mssql")))]
+#[cfg(all(
+    test,
+    any(feature = "sqlite", feature = "postgres", feature = "_mssql")
+))]
 mod statement_changed_rows_tests {
     use super::statement_changed_rows;
 

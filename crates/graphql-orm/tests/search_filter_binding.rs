@@ -1,13 +1,13 @@
 //! Generated root search filters over physical names shared by the native
 //! search join. SQL Server uses the same filters with fallback ranking.
-#![cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#![cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 #![cfg(not(any(
     all(feature = "sqlite", feature = "postgres"),
-    all(feature = "sqlite", feature = "mssql"),
-    all(feature = "postgres", feature = "mssql"),
+    all(feature = "sqlite", feature = "_mssql"),
+    all(feature = "postgres", feature = "_mssql"),
 )))]
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[allow(dead_code)]
 #[path = "support/owned_mssql.rs"]
 mod owned_mssql;
@@ -21,15 +21,15 @@ use graphql_orm::prelude::*;
 #[derive(GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug)]
 // The native helper normally uses the alias `s`.
 #[cfg_attr(
-    not(feature = "mssql"),
+    not(feature = "_mssql"),
     graphql_entity(table = "s", auth = "none", default_sort = "__gom_search_pk + 0 DESC")
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(table = "s", auth = "none", schema_policy = "external_writable")
 )]
 #[cfg_attr(
-    not(feature = "mssql"),
+    not(feature = "_mssql"),
     graphql_orm(search(index = true, fallback = "disabled"))
 )]
 struct SearchFilterRecord {
@@ -48,9 +48,9 @@ struct SearchFilterRecord {
     title: String,
 }
 
-#[cfg(not(feature = "mssql"))]
+#[cfg(not(feature = "_mssql"))]
 schema_roots! { query_custom_ops: [], entities: [SearchFilterRecord] }
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 schema_roots! { backend: "mssql", schema_policy: "external_writable", query_custom_ops: [], entities: [SearchFilterRecord] }
 
 #[test]
@@ -83,7 +83,7 @@ async fn root_search_filters_bind_to_entity_columns() -> Result<(), Box<dyn std:
     let db = Database::<SqliteBackend>::connect_sqlite("sqlite::memory:").await?;
     #[cfg(feature = "postgres")]
     let db = Database::new(owned_postgres::OwnedPostgres::pool("search-filter-binding", 2).await?);
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let (db, mut owner) = {
         let owner = owned_mssql::OwnedSqlServer::start().await?;
         owned_mssql::execute_batch(
@@ -105,7 +105,7 @@ async fn root_search_filters_bind_to_entity_columns() -> Result<(), Box<dyn std:
         )
     };
 
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     {
         let plan = db
             .schema()
@@ -135,7 +135,7 @@ async fn root_search_filters_bind_to_entity_columns() -> Result<(), Box<dyn std:
     }
 
     let schema = schema_builder(db.clone()).finish();
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     {
         // Equal search scores leave the entity's default sort to choose the first row.
         let response = schema
@@ -179,9 +179,9 @@ async fn root_search_filters_bind_to_entity_columns() -> Result<(), Box<dyn std:
     let score = edges[0]["score"].as_f64().unwrap();
     assert!(score > 0.0 && score != 13.0, "{score}");
     drop(schema);
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     db.pool().close().await;
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     {
         drop(db);
         owner.cleanup()?;

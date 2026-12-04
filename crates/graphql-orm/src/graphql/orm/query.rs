@@ -1,4 +1,4 @@
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 use super::MssqlBackend;
 #[cfg(feature = "postgres")]
 use super::PostgresBackend;
@@ -10,7 +10,7 @@ use super::core::{
 };
 use super::dialect::{DatabaseBackend, SqlDialect, current_backend};
 use super::{DefaultBackend, OrmBackend, SqlxBackend};
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 use super::{MutationContext, MutationLimit, WriteBackend};
 use crate::graphql::pagination::{Connection, Edge, PageInfo, encode_cursor};
 use std::any::Any;
@@ -273,7 +273,7 @@ pub trait Entity: DatabaseEntity + DatabaseSchema + EntityRelations + DatabaseSe
     }
 
     /// Authorize fields supplied by a generated repository create input.
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     fn authorize_repository_create_fields<'a, B: OrmBackend>(
         _db: &'a crate::db::Database<B>,
         _input: &'a (dyn Any + Send + Sync),
@@ -282,7 +282,7 @@ pub trait Entity: DatabaseEntity + DatabaseSchema + EntityRelations + DatabaseSe
     }
 
     /// Authorize fields supplied by a generated repository update input.
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     fn authorize_repository_update_fields<'a, B: OrmBackend>(
         _db: &'a crate::db::Database<B>,
         _existing: Option<&'a (dyn Any + Send + Sync)>,
@@ -2965,14 +2965,14 @@ impl PoolProvider<PostgresBackend> for sqlx::PgPool {
 #[cfg(feature = "postgres")]
 impl DatabaseExecutor<PostgresBackend> for sqlx::PgPool {}
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 impl PoolProvider<MssqlBackend> for crate::db::mssql::MssqlPool {
     fn pool(&self) -> &<MssqlBackend as OrmBackend>::Pool {
         self
     }
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 impl DatabaseExecutor<MssqlBackend> for crate::db::mssql::MssqlPool {}
 
 impl<B: OrmBackend> PoolProvider<B> for crate::db::Database<B> {
@@ -5393,7 +5393,7 @@ where
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 /// Transaction-bound backend-neutral query for one projection DTO.
 pub struct TransactionProjectionQuery<'ctx, 'tx, P, B: WriteBackend>
 where
@@ -5403,7 +5403,7 @@ where
     state: ProjectionQueryState<P, B>,
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 impl<'ctx, 'tx, P, B> TransactionProjectionQuery<'ctx, 'tx, P, B>
 where
     B: WriteBackend,
@@ -6142,7 +6142,7 @@ where
     }
 
     /// [`Self::fetch_candidates_with_auth`] on a pinned transaction.
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     pub(crate) async fn fetch_candidates_in_transaction(
         &self,
         context: &mut MutationContext<'_, B>,
@@ -6173,7 +6173,7 @@ where
     /// Preflight the whole candidate range a residual page can inspect before
     /// any payload or row callback. A callback may deny any row, so the range
     /// extends to the scan ceiling and its look-ahead row, or to exhaustion.
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     pub(crate) async fn preflight_candidate_scan(
         &self,
         context: &mut MutationContext<'_, B>,
@@ -6202,14 +6202,14 @@ where
         Ok(())
     }
 
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     fn payload_budget_error() -> sqlx::Error {
         use crate::graphql::errors::{OrmErrorCode, OrmPublicError, sqlx_error_from_public};
 
         sqlx_error_from_public(OrmPublicError::new(OrmErrorCode::InternalError))
     }
 
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     async fn preflight_candidate_window(
         context: &mut MutationContext<'_, B>,
         mut selection: SelectQuery,
@@ -6308,7 +6308,7 @@ where
         self.apply_in_memory_filtering(rows, pagination, false)
     }
 
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     #[doc(hidden)]
     pub async fn fetch_all_in_transaction(
         &self,
@@ -6331,7 +6331,7 @@ where
 
     /// Fetch rows used to authorize a subsequent mutation while acquiring the
     /// backend's portable write-decision lock on the same pinned transaction.
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     #[doc(hidden)]
     pub async fn fetch_all_for_write_in_transaction(
         &self,
@@ -6350,7 +6350,7 @@ where
     }
 
     /// Fetch at most one write-decision row on the pinned transaction.
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     #[doc(hidden)]
     pub async fn fetch_one_for_write_in_transaction(
         &self,
@@ -6375,7 +6375,7 @@ where
     /// caller never materializes more candidates than it asked for, and the
     /// primary-key order makes the limit portable and the lock order
     /// deterministic.
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     pub(crate) async fn fetch_write_candidates_in_transaction(
         &self,
         context: &mut MutationContext<'_, B>,
@@ -6426,7 +6426,7 @@ where
     ///   per-row writes) may become scans.
     ///
     /// A table the session cannot see in the catalog keeps the single read.
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     pub(crate) async fn snapshot_write_candidates_key_index(
         context: &mut MutationContext<'_, B>,
     ) -> crate::Result<Option<String>>
@@ -6499,7 +6499,7 @@ where
     /// Returns the keys of the rows that also satisfy the residual in-memory
     /// predicates, and the number of rows read. Only for an entity with a
     /// single-column key.
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     pub(crate) async fn fetch_write_candidate_keys_in_transaction(
         &self,
         context: &mut MutationContext<'_, B>,
@@ -6554,7 +6554,7 @@ where
     ///    locks only, and anything else the filter reads (a related table, a
     ///    policy table) is read and locked as the transaction's isolation
     ///    requires, as in the single locking read.
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     pub(crate) async fn lock_write_candidates_by_key_in_transaction(
         &self,
         context: &mut MutationContext<'_, B>,
@@ -6639,7 +6639,7 @@ where
         Ok(locked)
     }
 
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     #[doc(hidden)]
     pub async fn fetch_bounded_mutation_sentinel_in_transaction(
         &self,
@@ -6656,7 +6656,7 @@ where
     /// Read a bounded set-delete selection at the transaction's state-machine
     /// isolation. PostgreSQL serializability detects concurrent changes to
     /// deleted rows without requiring the caller to pass an UPDATE RLS policy.
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     pub(crate) async fn fetch_set_delete_sentinel_in_transaction(
         &self,
         context: &mut MutationContext<'_, B>,
@@ -6683,7 +6683,7 @@ where
     /// purge can delete it, a retention transaction is serializable on
     /// PostgreSQL, and the purge refuses when the number of deleted rows
     /// differs from the number selected.
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     pub(crate) async fn fetch_retention_sentinel_in_transaction(
         &self,
         context: &mut MutationContext<'_, B>,
@@ -6696,7 +6696,7 @@ where
             .await
     }
 
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     async fn fetch_bounded_sentinel_in_transaction(
         &self,
         context: &mut MutationContext<'_, B>,
@@ -6780,7 +6780,7 @@ where
         Ok(self.fetch_all_on(executor).await?.into_iter().next())
     }
 
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     #[doc(hidden)]
     pub async fn fetch_one_in_transaction(
         &self,
@@ -7018,7 +7018,7 @@ where
         B::try_get_i64(row, "count")
     }
 
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     #[doc(hidden)]
     pub async fn count_in_transaction(
         &self,
@@ -7031,7 +7031,7 @@ where
             .await
     }
 
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     pub(crate) async fn count_with_visibility_in_transaction(
         &self,
         context: &mut MutationContext<'_, B>,

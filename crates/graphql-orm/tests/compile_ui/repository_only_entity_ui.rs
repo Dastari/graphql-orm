@@ -1,9 +1,9 @@
-#[cfg(any(feature = "sqlite", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "_mssql"))]
 use crate::ui;
 
 #[test]
 fn repository_only_entities_enforce_the_non_graphql_boundary() {
-    #[cfg(any(feature = "sqlite", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "_mssql"))]
     let cases = ui::test_cases();
     #[cfg(feature = "sqlite")]
     {
@@ -12,6 +12,6 @@ fn repository_only_entities_enforce_the_non_graphql_boundary() {
         cases.compile_fail("tests/ui/repository_only_graphql_operations.rs");
         cases.compile_fail("tests/ui/repository_only_graphql_relations.rs");
     }
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     cases.compile_fail("tests/ui/repository_only_mssql_writes.rs");
 }

@@ -52,7 +52,11 @@ For a service that only uses SQL Server, select the `mssql` backend feature:
 graphql-orm = { git = "https://github.com/Dastari/graphql-orm.git", rev = "<reviewed-full-40-character-commit-sha>", version = "0.143.0", default-features = false, features = ["mssql"] }
 ```
 
-When exactly one of `sqlite`, `postgres`, or `mssql` is enabled, the legacy implicit backend remains
+The `mssql` feature selects native TLS. For rustls, use `features = ["mssql-rustls"]`
+in the dependency declaration. Choose one SQL Server TLS feature across the
+dependency graph. Both features select the SQL Server backend.
+
+When exactly one database backend is enabled, the legacy implicit backend remains
 available. Existing derives without a backend attribute, existing `schema_roots!` calls, and
 `graphql_orm::DbPool` / `graphql_orm::DbRow` continue to work.
 
@@ -90,12 +94,11 @@ Server does not. Attempting to apply migrations through MSSQL fails at compile t
 `MigrationBackend` bound is required, including for an `ExternalWritable` database.
 
 The SQL Server driver dependencies are also feature-gated. `tiberius`, `tokio-util`, and the Tokio
-TCP support required by Tiberius are optional dependencies and are activated only by the `mssql`
-feature. SQLite and Postgres projects do not build the SQL Server runtime path.
+TCP support required by Tiberius are activated by either SQL Server feature.
 
 ## Capability Contract
 
-Under `mssql`, generated GraphQL schemas contain:
+With either SQL Server TLS feature, generated GraphQL schemas contain:
 
 - query root fields for list queries
 - query root fields for single-by-primary-key queries

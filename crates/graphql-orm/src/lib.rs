@@ -302,7 +302,7 @@
     any(
         feature = "owned-planning-replay",
         feature = "postgres",
-        feature = "mssql"
+        feature = "_mssql"
     )
 ))]
 extern crate self as graphql_orm;
@@ -317,11 +317,11 @@ pub use rust_decimal;
 pub use serde;
 pub use serde_json;
 pub use sqlx;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 pub use tiberius;
 pub use tokio;
 pub use tokio_stream;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 pub use tokio_util;
 pub use uuid;
 
@@ -337,8 +337,14 @@ pub type Error = sqlx::Error;
 /// Public ORM result alias used by generated repository helpers and runtime APIs.
 pub type Result<T> = std::result::Result<T, Error>;
 
-#[cfg(not(any(feature = "sqlite", feature = "postgres", feature = "mssql")))]
+#[cfg(not(any(feature = "sqlite", feature = "postgres", feature = "_mssql")))]
 compile_error!("Enable at least one backend feature for graphql-orm.");
+
+#[cfg(all(
+    feature = "_mssql",
+    not(any(feature = "mssql", feature = "mssql-rustls"))
+))]
+compile_error!("Enable `mssql` or `mssql-rustls` to select the SQL Server TLS implementation.");
 
 pub use crate::graphql::orm::{
     DefaultBackend, DefaultWriteBackend, IntrospectionBackend, MigrationBackend, MssqlBackend,
@@ -347,9 +353,9 @@ pub use crate::graphql::orm::{
 };
 
 #[cfg(any(
-    all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))),
-    all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql"))),
-    all(feature = "mssql", not(any(feature = "sqlite", feature = "postgres")))
+    all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))),
+    all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql"))),
+    all(feature = "_mssql", not(any(feature = "sqlite", feature = "postgres")))
 ))]
 /// Compatibility pool alias exported only when exactly one backend feature is enabled.
 ///
@@ -358,9 +364,9 @@ pub use crate::graphql::orm::{
 pub type DbPool = <DefaultBackend as OrmBackend>::Pool;
 
 #[cfg(any(
-    all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))),
-    all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql"))),
-    all(feature = "mssql", not(any(feature = "sqlite", feature = "postgres")))
+    all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))),
+    all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql"))),
+    all(feature = "_mssql", not(any(feature = "sqlite", feature = "postgres")))
 ))]
 /// Compatibility row alias exported only when exactly one backend feature is enabled.
 ///
@@ -520,7 +526,7 @@ mod temporal;
 ///     name: String,
 /// }
 /// ```
-#[cfg(all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))))]
+#[cfg(all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))))]
 pub mod generated_api_absence_probes {}
 
 /// Compile-time probes proving that MSSQL entities remain read-only by default.
@@ -565,5 +571,5 @@ pub mod generated_api_absence_probes {}
 ///
 /// let _ = LegacyJob::create;
 /// ```
-#[cfg(all(feature = "mssql", not(any(feature = "sqlite", feature = "postgres"))))]
+#[cfg(all(feature = "_mssql", not(any(feature = "sqlite", feature = "postgres"))))]
 pub mod mssql_generated_api_absence_probes {}

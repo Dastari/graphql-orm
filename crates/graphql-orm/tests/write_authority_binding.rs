@@ -7,7 +7,7 @@
 //! itself, as the resolvers below do. Every step that does not match the
 //! admission it presents is refused before a hook runs.
 
-#![cfg(all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))))]
+#![cfg(all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))))]
 
 use graphql_orm::async_graphql::{Context, ErrorExtensions, Object, Value};
 use graphql_orm::futures::future::BoxFuture;

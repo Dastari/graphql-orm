@@ -1,10 +1,10 @@
 // This fixture selects one backend per build; coexistence has dedicated targets.
 #![cfg(not(any(
     all(feature = "sqlite", feature = "postgres"),
-    all(feature = "sqlite", feature = "mssql"),
-    all(feature = "postgres", feature = "mssql"),
+    all(feature = "sqlite", feature = "_mssql"),
+    all(feature = "postgres", feature = "_mssql"),
 )))]
-#![cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#![cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 //! Read predicates bind every column they render to their own row (#796).
 //!
 //! Relation, `not_related` and closure predicates evaluate the target's
@@ -18,7 +18,7 @@
 
 #[path = "support/graphql_case.rs"]
 mod graphql_case;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[allow(dead_code)]
 #[path = "support/owned_mssql.rs"]
 mod owned_mssql;
@@ -55,7 +55,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -96,7 +96,7 @@ struct BindSource {
     graphql_entity(backend = "postgres", table = "bind_targets", plural = "BindTargets")
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -142,7 +142,7 @@ struct BindTarget {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -166,7 +166,7 @@ struct BindOwner {
 schema_roots! { query_custom_ops: [], entities: [BindSource, BindTarget, BindOwner] }
 #[cfg(feature = "postgres")]
 schema_roots! { backend: "postgres", query_custom_ops: [], entities: [BindSource, BindTarget, BindOwner] }
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 schema_roots! { backend: "mssql", schema_policy: "external_writable", query_custom_ops: [], entities: [BindSource, BindTarget, BindOwner] }
 
 type B = DefaultBackend;
@@ -175,23 +175,23 @@ type B = DefaultBackend;
 type Owned = ();
 #[cfg(feature = "postgres")]
 type Owned = owned_postgres::OwnedPostgres;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 type Owned = owned_mssql::OwnedSqlServer;
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 const TEXT: &str = "NVARCHAR(64)";
-#[cfg(not(feature = "mssql"))]
+#[cfg(not(feature = "_mssql"))]
 const TEXT: &str = "TEXT";
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 const ADD_FLAG: &str = "ALTER TABLE bind_targets ADD flag INT NULL";
-#[cfg(not(feature = "mssql"))]
+#[cfg(not(feature = "_mssql"))]
 const ADD_FLAG: &str = "ALTER TABLE bind_targets ADD COLUMN flag INT NULL";
 
 #[cfg(feature = "sqlite")]
 const TIMESTAMP: &str = "TEXT";
 #[cfg(feature = "postgres")]
 const TIMESTAMP: &str = "TIMESTAMP";
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 const TIMESTAMP: &str = "DATETIME2";
 
 const KEYS: &[(&str, &str)] = &[("id", "source_id")];
@@ -377,7 +377,7 @@ async fn fixture() -> (Database<B>, Owned) {
         let db = Database::<B>::connect_postgres(&owned.url).await.unwrap();
         (db, owned)
     };
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let (db, owned) = {
         let owned = Owned::start().await.unwrap();
         let pool = graphql_orm::db::mssql::MssqlPool::connect_ado_external_writable(
@@ -527,7 +527,7 @@ fn missing_flag(error: &str) -> bool {
     #[cfg(feature = "postgres")]
     let refused =
         (error.contains("42703") || error.contains("does not exist")) && error.contains("flag");
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let refused = error.contains("Invalid column name") && error.contains("flag");
     refused
 }
@@ -911,7 +911,7 @@ async fn assert_policy_columns_bind_to_their_own_row() {
     TARGET_WRITTEN.store(false, Ordering::SeqCst);
 
     drop(schema);
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     db.pool().close().await;
 }
 
@@ -1119,6 +1119,6 @@ async fn a_policy_inside_a_filter_or_ordering_polices_the_query() {
             .unwrap();
         assert_eq!(ids(rows), ["s4"]);
     }
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     db.pool().close().await;
 }

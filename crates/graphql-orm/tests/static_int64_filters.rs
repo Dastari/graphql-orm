@@ -1,12 +1,12 @@
 // This fixture selects one backend per build; coexistence has dedicated targets.
 #![cfg(not(any(
     all(feature = "sqlite", feature = "postgres"),
-    all(feature = "sqlite", feature = "mssql"),
-    all(feature = "postgres", feature = "mssql"),
+    all(feature = "sqlite", feature = "_mssql"),
+    all(feature = "postgres", feature = "_mssql"),
 )))]
 
 //! Exact static signed64 generation, wire coercion, SQL bindings and matching.
-#![cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#![cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 use graphql_orm::async_graphql::{InputType, Schema, Value};
 use graphql_orm::graphql::filters::{Int64Filter, IntFilter};
 use graphql_orm::graphql::orm::*;
@@ -32,7 +32,7 @@ use graphql_orm::prelude::*;
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         table = "signed64_rows",
         plural = "Signed64Rows",

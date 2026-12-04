@@ -5,11 +5,11 @@
 // This fixture selects one backend per build; coexistence has dedicated targets.
 #![cfg(not(any(
     all(feature = "sqlite", feature = "postgres"),
-    all(feature = "sqlite", feature = "mssql"),
-    all(feature = "postgres", feature = "mssql"),
+    all(feature = "sqlite", feature = "_mssql"),
+    all(feature = "postgres", feature = "_mssql"),
 )))]
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[allow(dead_code)]
 #[path = "support/owned_mssql.rs"]
 mod owned_mssql;
@@ -43,7 +43,7 @@ use graphql_orm::prelude::*;
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         backend = "mssql",
         table = "expiring_things",
@@ -70,7 +70,7 @@ struct ExpiringThing {
 schema_roots! { backend: "sqlite", query_custom_ops: [], entities: [ExpiringThing] }
 #[cfg(feature = "postgres")]
 schema_roots! { backend: "postgres", query_custom_ops: [], entities: [ExpiringThing] }
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 schema_roots! { backend: "mssql", schema_policy: "external_writable", query_custom_ops: [], entities: [ExpiringThing] }
 
 #[cfg(feature = "sqlite")]
@@ -83,7 +83,7 @@ impl FixtureOwner {
 }
 #[cfg(feature = "postgres")]
 type FixtureOwner = owned_postgres::OwnedPostgres;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 type FixtureOwner = owned_mssql::OwnedSqlServer;
 
 struct AllowEntityPolicy;
@@ -128,7 +128,7 @@ async fn setup() -> (Database, FixtureOwner) {
             .unwrap();
         (Database::new(pool), owner)
     };
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let (mut db, owner) = {
         let owner = FixtureOwner::start().await.unwrap();
         let pool = graphql_orm::db::mssql::MssqlPool::connect_ado_external_writable(
@@ -143,9 +143,9 @@ async fn setup() -> (Database, FixtureOwner) {
             owner,
         )
     };
-    #[cfg(not(feature = "mssql"))]
+    #[cfg(not(feature = "_mssql"))]
     let ddl = "CREATE TABLE expiring_things (id TEXT PRIMARY KEY, expires_at BIGINT NOT NULL, bucket TEXT NOT NULL)";
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let ddl = "CREATE TABLE expiring_things (id NVARCHAR(40) PRIMARY KEY, expires_at BIGINT NOT NULL, bucket NVARCHAR(40) NOT NULL)";
     <DefaultBackend as WriteBackend>::execute_with_binds(db.pool(), ddl, &[])
         .await

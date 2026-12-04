@@ -1,8 +1,8 @@
 //! Backup and restore of composite-key tables: the ORM-owned link tables of many-to-many runtime
 //! relations, including a shared inverse and a self link. Each PostgreSQL case owns its server.
 #![cfg(any(
-    all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))),
-    all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql")))
+    all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))),
+    all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql")))
 ))]
 use graphql_orm::{graphql::orm::*, prelude::*};
 use std::collections::BTreeMap;

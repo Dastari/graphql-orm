@@ -14,6 +14,13 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.267.0
+
+- **No action** (refs #1037). Add the `mssql-rustls` feature for SQL Server
+  consumers who want rustls. The existing `mssql` feature continues to use
+  native TLS.
+  [Migration](MIGRATION.md#02670-sql-server-tls-selection)
+
 ## Unreleased - Operation catalog 0.20.0
 
 - **No action** (refs #1031). Make RFC 8785 canonicalization and legacy

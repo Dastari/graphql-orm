@@ -5,14 +5,14 @@ use crate::graphql::errors::{OrmErrorCode, OrmPublicError};
 use crate::graphql::orm::{
     DefaultBackend, OrmBackend, PaginationConfig, SchemaManager, SchemaPolicy,
 };
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 use crate::graphql::orm::{TransactionBackend, WriteBackend};
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::sync::{Arc, RwLock};
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 /// SQL Server connection pools, transport policy, and query notifications.
 pub mod mssql;
 
@@ -29,7 +29,7 @@ struct EventSenders {
 /// [`Database::set_event_channel_capacity`].
 pub const DEFAULT_EVENT_CHANNEL_CAPACITY: usize = 256;
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 tokio::task_local! {
     static ORM_TRANSACTION_ACTIVE: bool;
 }
@@ -320,7 +320,7 @@ impl<B: OrmBackend> Database<B> {
         }
     }
 
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     /// Wrap an existing pool with a mutation hook.
     pub fn with_mutation_hook<H>(pool: B::Pool, hook: H) -> Self
     where
@@ -487,7 +487,7 @@ impl<B: OrmBackend> Database<B> {
         }
     }
 
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     /// Wrap an existing pool with a pre-write input transform.
     pub fn with_write_input_transform<H>(pool: B::Pool, transform: H) -> Self
     where
@@ -531,7 +531,7 @@ impl<B: OrmBackend> Database<B> {
         }
     }
 
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     /// Wrap an existing pool with mutation hooks plus entity and field access policies.
     pub fn with_hooks<M, E, F>(
         pool: B::Pool,
@@ -591,7 +591,7 @@ impl<B: OrmBackend> Database<B> {
     ///
     /// See [`DatabaseBuilder::externally_managed_backup_restore`].
     pub fn backup_restore_is_externally_managed(&self) -> bool {
-        #[cfg(feature = "mssql")]
+        #[cfg(feature = "_mssql")]
         if let Some(pool) = (&self.pool as &dyn Any).downcast_ref::<mssql::MssqlPool>() {
             return pool.externally_managed_backup_restore;
         }
@@ -603,7 +603,7 @@ impl<B: OrmBackend> Database<B> {
     /// See [`DatabaseBuilder::externally_managed_backup_restore`].
     pub fn with_externally_managed_backup_restore(mut self, enabled: bool) -> Self {
         self.externally_managed_backup_restore = enabled;
-        #[cfg(feature = "mssql")]
+        #[cfg(feature = "_mssql")]
         if let Some(pool) = (&mut self.pool as &mut dyn Any).downcast_mut::<mssql::MssqlPool>() {
             pool.externally_managed_backup_restore = enabled;
         }
@@ -906,7 +906,7 @@ impl<B: OrmBackend> Database<B> {
         self.change_journal_enabled
     }
 
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     /// Install or replace the mutation hook on this handle.
     pub fn set_mutation_hook<H>(&mut self, hook: H)
     where
@@ -917,7 +917,7 @@ impl<B: OrmBackend> Database<B> {
         self.mutation_hook = Some(Arc::new(hook));
     }
 
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     /// Return the installed mutation hook, if any.
     pub fn mutation_hook(&self) -> Option<&Arc<dyn crate::graphql::orm::MutationHook<B>>>
     where
@@ -1020,7 +1020,7 @@ impl<B: OrmBackend> Database<B> {
         self.row_policy.as_ref()
     }
 
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     /// Install or replace the pre-write input transform on this handle.
     pub fn set_write_input_transform<H>(&mut self, transform: H)
     where
@@ -1031,7 +1031,7 @@ impl<B: OrmBackend> Database<B> {
         self.write_input_transform = Some(Arc::new(transform));
     }
 
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     /// Return the installed pre-write input transform, if any.
     pub fn write_input_transform(
         &self,
@@ -1044,7 +1044,7 @@ impl<B: OrmBackend> Database<B> {
         })
     }
 
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     /// Install or replace the handler for errors after a mutation commits.
     pub fn set_post_commit_error_handler<H>(&mut self, handler: H)
     where
@@ -1055,7 +1055,7 @@ impl<B: OrmBackend> Database<B> {
         self.post_commit_error_handler = Some(Arc::new(handler));
     }
 
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     /// Return the installed post-commit error handler, if any.
     pub fn post_commit_error_handler(
         &self,
@@ -1177,7 +1177,7 @@ impl<B: OrmBackend> Database<B> {
         let _ = sender.send(event);
     }
 
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     /// Send a post-commit action failure to the configured handler or trace it at error level.
     pub async fn report_post_commit_error(&self, error: String)
     where
@@ -1301,7 +1301,7 @@ impl<B: OrmBackend> Database<B> {
         kind: crate::graphql::orm::EntityAccessKind,
         surface: crate::graphql::orm::EntityAccessSurface,
     ) -> async_graphql::Result<()> {
-        #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+        #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
         if kind == crate::graphql::orm::EntityAccessKind::Write {
             crate::graphql::orm::ensure_write_allowed()
                 .map_err(OrmPublicError::into_graphql_error)?;
@@ -2100,7 +2100,7 @@ impl<B: OrmBackend> Database<B> {
         output
     }
 
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     /// Run the installed create input transform using a GraphQL context when provided, otherwise a repository context.
     ///
     /// # Errors
@@ -2124,7 +2124,7 @@ impl<B: OrmBackend> Database<B> {
             .await
     }
 
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     /// Run the installed create input transform using the supplied write context.
     ///
     /// # Errors
@@ -2145,7 +2145,7 @@ impl<B: OrmBackend> Database<B> {
         }
     }
 
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     /// Run the installed update input transform using a GraphQL context when provided, otherwise a repository context. The transform also receives the existing row when available.
     ///
     /// # Errors
@@ -2170,7 +2170,7 @@ impl<B: OrmBackend> Database<B> {
             .await
     }
 
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     /// Run the installed update input transform using the supplied write context. The transform also receives the existing row when available.
     ///
     /// # Errors
@@ -2194,7 +2194,7 @@ impl<B: OrmBackend> Database<B> {
         }
     }
 
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     /// Run the installed upsert input transform using a GraphQL context when provided, otherwise a repository context.
     ///
     /// # Errors
@@ -2218,7 +2218,7 @@ impl<B: OrmBackend> Database<B> {
             .await
     }
 
-    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
     /// Run the installed upsert input transform using the supplied write context.
     ///
     /// # Errors
@@ -2240,7 +2240,7 @@ impl<B: OrmBackend> Database<B> {
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 impl<B> Database<B>
 where
     B: TransactionBackend,
@@ -2585,14 +2585,14 @@ where
 /// decided. The work is never committed: dropping the transaction rolls it
 /// back, or closes its connection so the server does.
 #[doc(hidden)]
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub fn log_failed_rollback(result: crate::Result<()>) {
     if let Err(error) = result {
         tracing::warn!(%error, "transaction rollback failed after an earlier failure");
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 fn classify_transaction_error<B: TransactionBackend>(
     error: sqlx::Error,
 ) -> crate::graphql::orm::TransactionError {
@@ -2609,7 +2609,7 @@ fn classify_transaction_error<B: TransactionBackend>(
     }
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 pub(crate) fn classify_read_snapshot_error<B: TransactionBackend>(
     error: sqlx::Error,
 ) -> crate::graphql::orm::ReadSnapshotError {
@@ -2803,7 +2803,7 @@ impl Database<crate::graphql::orm::PostgresBackend> {
     }
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 impl Database<crate::graphql::orm::MssqlBackend> {
     /// Wrap an existing SQL Server pool with the external read-only schema policy.
     pub fn new(pool: <crate::graphql::orm::MssqlBackend as OrmBackend>::Pool) -> Self {
@@ -3212,7 +3212,7 @@ pub mod postgres_helpers {
     }
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 /// Row value conversions used by generated SQL Server decoders.
 pub mod mssql_helpers {
     pub use super::row_helpers::{
@@ -3225,7 +3225,7 @@ mod database_contract_tests {
     use super::*;
 
     /// A handle's identity follows the handle, not its address (#921).
-    #[cfg(all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))))]
+    #[cfg(all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))))]
     #[tokio::test]
     async fn a_handle_identity_is_not_its_address() {
         let mut slot = Database::connect_sqlite("sqlite::memory:").await.unwrap();

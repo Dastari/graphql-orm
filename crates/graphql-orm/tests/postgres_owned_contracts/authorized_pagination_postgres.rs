@@ -1,4 +1,4 @@
-#![cfg(all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql"))))]
+#![cfg(all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql"))))]
 use super::owned_postgres;
 #[path = "../support/authorized_pagination_parity.rs"]
 mod parity;

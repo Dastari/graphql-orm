@@ -1,7 +1,7 @@
 //! Owned disposable runtime mutation + repository journal example.
 #[cfg(any(
-    all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))),
-    all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql")))
+    all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))),
+    all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql")))
 ))]
 mod example {
     use graphql_orm::futures::future::BoxFuture;
@@ -139,29 +139,29 @@ mod example {
         Ok(())
     }
 }
-#[cfg(all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql"))))]
+#[cfg(all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql"))))]
 #[path = "../tests/support/owned_postgres.rs"]
 mod owned_postgres;
 #[tokio::main]
 pub async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    #[cfg(all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))))]
+    #[cfg(all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))))]
     example::run(graphql_orm::db::Database::connect_sqlite("sqlite::memory:").await?).await?;
-    #[cfg(all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql"))))]
+    #[cfg(all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql"))))]
     {
         let mut owned = owned_postgres::OwnedPostgres::start("runtime-journal-example")?;
         example::run(graphql_orm::db::Database::connect_postgres(&owned.url).await?).await?;
         owned.cleanup()?;
     }
     #[cfg(any(
-        all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))),
-        all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql")))
+        all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))),
+        all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql")))
     ))]
     {
         Ok(())
     }
     #[cfg(not(any(
-        all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))),
-        all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql")))
+        all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))),
+        all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql")))
     )))]
     {
         Err("runtime mutation example requires exactly SQLite or PostgreSQL".into())

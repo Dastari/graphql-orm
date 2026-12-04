@@ -1,11 +1,11 @@
 // This fixture selects one backend per build.
 #![cfg(any(
-    all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))),
-    all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql"))),
-    all(feature = "mssql", not(any(feature = "sqlite", feature = "postgres"))),
+    all(feature = "sqlite", not(any(feature = "postgres", feature = "_mssql"))),
+    all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql"))),
+    all(feature = "_mssql", not(any(feature = "sqlite", feature = "postgres"))),
 ))]
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[allow(dead_code)] // This fixture uses the owner's drop guard.
 #[path = "support/owned_mssql.rs"]
 mod owned_mssql;
@@ -31,11 +31,11 @@ use tokio::time::{Duration, timeout};
 
 #[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(
-    not(feature = "mssql"),
+    not(feature = "_mssql"),
     graphql_entity(table = "shelves", plural = "Shelves")
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         table = "shelves",
         plural = "Shelves",
@@ -70,11 +70,11 @@ impl Shelf {
 
 #[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(
-    not(feature = "mssql"),
+    not(feature = "_mssql"),
     graphql_entity(table = "placements", plural = "Placements")
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     graphql_entity(
         table = "placements",
         plural = "Placements",
@@ -225,7 +225,7 @@ async fn fixture() -> (impl Sized, Database, TestSchema, Arc<Grants>) {
             .unwrap();
         (Database::new(pool), owner)
     };
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let (mut db, owner) = {
         use graphql_orm::db::mssql::{MssqlPool, MssqlPoolOptions};
         let owner = owned_mssql::OwnedSqlServer::start().await.unwrap();

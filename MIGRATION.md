@@ -10,6 +10,15 @@ supersedes: []
 
 # Migration Guide
 
+## 0.267.0: SQL Server TLS selection
+
+**No action.** Upgrade ORM and macros together. The `mssql` feature continues
+to use native TLS. To opt into rustls, replace `"mssql"` with
+`"mssql-rustls"` in the ORM dependency's feature list and keep
+`default-features = false` for a SQL Server-only build. Use one SQL Server TLS
+feature throughout the dependency graph. Entity and schema root declarations
+continue to use `backend = "mssql"`.
+
 ## Operation catalog 0.20.0: Canonical hashing and type parsing
 
 **No action.** All canonical JSON bytes, RFC 8785 encodings, SHA-256

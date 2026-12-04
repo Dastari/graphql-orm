@@ -1,7 +1,7 @@
 // Recheck probe for PR #386: catalogue descriptions must equal the SDL
 // descriptions macros 0.96 emit for every generated root field.
 #![cfg(feature = "sqlite")]
-#![cfg(not(any(feature = "postgres", feature = "mssql")))]
+#![cfg(not(any(feature = "postgres", feature = "_mssql")))]
 
 use graphql_orm::async_graphql::{ComplexObject, SimpleObject};
 use graphql_orm::prelude::*;

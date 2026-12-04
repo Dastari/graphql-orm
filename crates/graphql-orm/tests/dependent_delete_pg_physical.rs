@@ -1,4 +1,4 @@
-#![cfg(all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql"))))]
+#![cfg(all(feature = "postgres", not(any(feature = "sqlite", feature = "_mssql"))))]
 //! Physical-relation regressions from the independent PR #388 recheck.
 #[allow(dead_code)]
 #[path = "support/owned_postgres.rs"]

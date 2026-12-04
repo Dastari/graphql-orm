@@ -1,4 +1,4 @@
-#![cfg(all(feature = "mssql", not(any(feature = "sqlite", feature = "postgres"))))]
+#![cfg(all(feature = "_mssql", not(any(feature = "sqlite", feature = "postgres"))))]
 
 use graphql_orm::prelude::*;
 use graphql_orm::rust_decimal::Decimal;

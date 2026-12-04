@@ -1,8 +1,8 @@
 // This fixture selects one backend per build; coexistence has dedicated targets.
 #![cfg(not(any(
     all(feature = "sqlite", feature = "postgres"),
-    all(feature = "sqlite", feature = "mssql"),
-    all(feature = "postgres", feature = "mssql"),
+    all(feature = "sqlite", feature = "_mssql"),
+    all(feature = "postgres", feature = "_mssql"),
 )))]
 
 //! Rust repository reads whose row checks run in Rust (`RowPolicy::can_read_row`)
@@ -11,7 +11,7 @@
 //! row budget runs out first. Reads with no residual row check keep one SQL
 //! `LIMIT`/`OFFSET` query.
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 #[allow(dead_code)]
 #[path = "support/owned_mssql.rs"]
 mod owned_mssql;
@@ -47,7 +47,7 @@ use std::sync::{
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     repository_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -128,7 +128,7 @@ struct NativeSearchRow {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     repository_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -174,7 +174,7 @@ struct FallbackSearchRow {
     )
 )]
 #[cfg_attr(
-    feature = "mssql",
+    feature = "_mssql",
     repository_entity(
         backend = "mssql",
         schema_policy = "external_writable",
@@ -317,9 +317,9 @@ fn assert_code<T: std::fmt::Debug>(result: graphql_orm::Result<T>, code: OrmErro
     assert_eq!(OrmPublicError::from_sqlx(&error).code, code, "{error:?}");
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 struct AllowEntityPolicy;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 impl EntityPolicy for AllowEntityPolicy {
     fn can_access_entity<'a>(
         &'a self,
@@ -344,7 +344,7 @@ impl FixtureOwner {
 }
 #[cfg(feature = "postgres")]
 type FixtureOwner = owned_postgres::OwnedPostgres;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 type FixtureOwner = owned_mssql::OwnedSqlServer;
 
 async fn fixture() -> Result<(Database, FixtureOwner), Box<dyn std::error::Error>> {
@@ -362,7 +362,7 @@ async fn fixture() -> Result<(Database, FixtureOwner), Box<dyn std::error::Error
             .await?;
         (Database::new(pool), owner)
     };
-    #[cfg(feature = "mssql")]
+    #[cfg(feature = "_mssql")]
     let (database, owner) = {
         let owner = FixtureOwner::start().await?;
         let pool = graphql_orm::db::mssql::MssqlPool::connect_ado_external_writable(
@@ -381,7 +381,7 @@ async fn fixture() -> Result<(Database, FixtureOwner), Box<dyn std::error::Error
     )
     .await?;
     for table in ["visible_fallback_rows", "visible_native_rows"] {
-        #[cfg(feature = "mssql")]
+        #[cfg(feature = "_mssql")]
         if table == "visible_native_rows" {
             continue;
         }
@@ -959,9 +959,9 @@ impl DatabaseOrderBy for QualifiedKey {
     fn to_sql_order(&self) -> Option<String> {
         Some(match self {
             Self::Spaced => "visible_page_rows . id DESC".to_string(),
-            #[cfg(feature = "mssql")]
+            #[cfg(feature = "_mssql")]
             Self::Quoted => "[visible_page_rows] . [id] DESC".to_string(),
-            #[cfg(not(feature = "mssql"))]
+            #[cfg(not(feature = "_mssql"))]
             Self::Quoted => "\"visible_page_rows\" . \"id\" DESC".to_string(),
         })
     }
@@ -1497,7 +1497,7 @@ async fn native_search_counts_visible_hits(database: &Database) {
     assert_eq!(seqs(hits), vec![0, 3, 6, 9]);
 }
 
-#[cfg(any(feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "postgres", feature = "_mssql"))]
 async fn run_all(database: &Database) {
     residual_limit_counts_visible_rows(database).await;
     residual_offset_counts_visible_rows(database).await;
@@ -1596,7 +1596,7 @@ mod sqlite_cases {
     case!(unlimited_offset_keeps_rows_after_the_skip);
 }
 
-#[cfg(any(feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "postgres", feature = "_mssql"))]
 #[tokio::test]
 #[ignore = "owned database lane"]
 async fn visible_row_pages_on_owned_database() {

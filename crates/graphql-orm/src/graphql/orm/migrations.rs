@@ -1,12 +1,12 @@
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 use super::OrmBackend;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 use super::TableModel;
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 use super::core::ForeignKeyColumnPairModel;
 #[cfg(feature = "postgres")]
 use super::core::RlsOperation;
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 use super::core::SqlValue;
 use super::core::{
     ColumnModel, ForeignKeyModel, IndexMethod, MigrationPlan, MigrationRisk, MigrationStep,
@@ -18,7 +18,7 @@ use super::core::{SearchFieldModel, SearchJsonPathModel, SearchRelationFieldMode
 use super::core::{SpatialColumnDef, SpatialGeometryType};
 pub(super) use super::default_equivalence::DefaultEquivalence;
 use super::dialect::{DatabaseBackend, SqlDialect};
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 use super::owned_schema::IndexPredicateModel;
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 use super::owned_schema::{IndexModel, OwnedSchemaModel, OwnedTableModel};
@@ -32,7 +32,7 @@ use super::{IntrospectionBackend, RlsIntrospectionBackend};
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 use sqlx::Row;
 
-#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "_mssql"))]
 fn is_internal_graphql_orm_table(table_name: &str) -> bool {
     table_name.starts_with("__graphql_orm_") || table_name == "spatial_ref_sys"
 }
@@ -5321,7 +5321,7 @@ impl RlsIntrospectionBackend for super::SqliteBackend {
     }
 }
 
-#[cfg(any(feature = "postgres", feature = "mssql"))]
+#[cfg(any(feature = "postgres", feature = "_mssql"))]
 fn classify_postgres_unique_constraints(
     mut members: Vec<(String, String, i64)>,
 ) -> (std::collections::HashSet<String>, Vec<Vec<String>>) {
@@ -6878,7 +6878,7 @@ async fn render_postgres_policy_expression(
     Ok(rendered)
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 pub async fn introspect_mssql_schema(
     provider: &impl PoolProvider<super::MssqlBackend>,
 ) -> crate::Result<SchemaModel> {
@@ -7152,7 +7152,7 @@ pub async fn introspect_mssql_schema(
 /// its primary key and unique constraints (reported as key and unique
 /// columns). Only row-store key columns are read: included columns and
 /// spatial, XML and columnstore indexes are not part of the model.
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 async fn introspect_mssql_indexes(
     pool: &<super::MssqlBackend as OrmBackend>::Pool,
     table_path: &str,
@@ -7211,7 +7211,7 @@ async fn introspect_mssql_indexes(
         .collect())
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 fn mssql_catalog_index_predicate(
     has_filter: bool,
     definition: Option<String>,
@@ -7231,7 +7231,7 @@ fn mssql_catalog_index_predicate(
 /// a predicate without a column, holding the filter text, which never equals
 /// a declared predicate, so a plan replaces the index rather than treating it
 /// as unfiltered. Rendering an introspected index reuses that text.
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 fn mssql_index_predicate(filter: impl Into<String>) -> IndexPredicateModel {
     let filter = filter.into();
     parse_mssql_in_filter(&filter)
@@ -7242,7 +7242,7 @@ fn mssql_index_predicate(filter: impl Into<String>) -> IndexPredicateModel {
         .unwrap_or_else(|| IndexPredicateModel::opaque(Some(filter)))
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 fn parse_mssql_in_filter(filter: &str) -> Option<super::owned_schema::IndexPredicateModel> {
     /// Remove parentheses that enclose all of `text`.
     fn unwrap(mut text: &str) -> &str {
@@ -7354,7 +7354,7 @@ fn parse_mssql_in_filter(filter: &str) -> Option<super::owned_schema::IndexPredi
 }
 
 /// Split `text` on top-level separators outside quoted tokens.
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 fn split_outside_quotes<'a>(text: &'a str, separator: &str) -> Option<Vec<&'a str>> {
     let mut parts = Vec::new();
     let mut start = 0;
@@ -7419,7 +7419,7 @@ fn mssql_filter_positions(text: &str) -> Option<Vec<(usize, bool)>> {
     closing.is_none().then_some(positions)
 }
 
-#[cfg(all(test, feature = "mssql"))]
+#[cfg(all(test, feature = "_mssql"))]
 mod mssql_index_predicate_tests {
     use super::super::owned_schema::IndexModel;
     use super::{
@@ -7596,7 +7596,7 @@ mod mssql_index_predicate_tests {
     }
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 impl IntrospectionBackend for super::MssqlBackend {
     async fn introspect_schema(pool: &Self::Pool) -> crate::Result<SchemaModel> {
         introspect_mssql_schema(pool).await
@@ -7652,13 +7652,13 @@ impl IntrospectionBackend for super::MssqlBackend {
     }
 }
 
-#[cfg(feature = "mssql")]
+#[cfg(feature = "_mssql")]
 impl RlsIntrospectionBackend for super::MssqlBackend {}
 
 /// The unique-index duplicate preflight on SQL Server. No public apply path
 /// reaches it there yet (SQL Server has no `MigrationBackend`), so these
 /// tests call it directly, on a disposable SQL Server they own.
-#[cfg(all(test, feature = "mssql"))]
+#[cfg(all(test, feature = "_mssql"))]
 mod mssql_unique_preflight_tests {
     use super::super::owned_schema::StepRef;
     use super::{MigrationStep, unique_index_duplicates};
