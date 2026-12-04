@@ -38,6 +38,11 @@ fn extension_parser_rejects_unsafe_extension_candidates() {
     assert_eq!(file_extension("artifact.jp/g"), None);
     assert_eq!(file_extension("artifact.jp\\g"), None);
     assert_eq!(file_extension("artifact.jp\0g"), None);
+    for invalid in ['<', '>', '"', ':', '|', '?', '*', '\x1f', '\x7f'] {
+        assert_eq!(file_extension(&format!("artifact.jp{invalid}g")), None);
+    }
+    assert!(file_extension(&format!("artifact.{}", "x".repeat(218))).is_some());
+    assert!(file_extension(&format!("artifact.{}", "x".repeat(219))).is_none());
     // Backends name temporary upload files with this extension.
     assert_eq!(file_extension("quarterly.uploading"), None);
     assert_eq!(file_extension("quarterly.UPLOADING"), None);

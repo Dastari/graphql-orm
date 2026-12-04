@@ -410,6 +410,13 @@ async fn s3_errors_are_classified_from_structured_metadata() {
                 "",
             ),
             canned(
+                "HEAD",
+                "/fixture/empty-range-missing.bin",
+                "404 Not Found",
+                None,
+                "",
+            ),
+            canned(
                 "GET",
                 "/fixture/forbidden.bin",
                 "403 Forbidden",
@@ -457,6 +464,11 @@ async fn s3_errors_are_classified_from_structured_metadata() {
     })
     .with_allow_insecure_http(true)
     .with_conditional_writes_verified_by_host();
+
+    assert!(matches!(
+        backend.get_blob_range("empty-range-missing.bin", 0..0).await,
+        Err(StorageError::MissingBlob { key }) if key == "empty-range-missing.bin"
+    ));
 
     let provider_error = |result: Result<graphql_orm_storage::BlobBody, StorageError>| {
         let error = result.map(drop).expect_err("a provider error");
@@ -1364,5 +1376,116 @@ async fn env_test_helper_opts_into_plaintext_http_for_http_endpoints() {
         connections.load(Ordering::SeqCst),
         1,
         "http:// env test helper must reach the configured local endpoint"
+    );
+}
+
+#[tokio::test]
+async fn completed_multipart_matches_composite_sha256_with_an_opaque_etag() {
+    use graphql_orm_storage::{
+        MultipartBlobStore, MultipartUploadHandle, PartReceipt, StorageBackend,
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let done = Arc::new(AtomicBool::new(false));
+    let (endpoint, server) = serve_scripted_s3(
+        |request| match request.method.as_str() {
+            "GET" => ScriptedReply::Respond(
+                "404 Not Found",
+                String::new(),
+                "<Error><Code>NoSuchUpload</Code></Error>".to_string(),
+            ),
+            "HEAD" => {
+                assert!(request.headers.contains("x-amz-checksum-mode: enabled"));
+                // SHA-256 of the 32 raw SHA-256 bytes for "a", encoded in
+                // base64 and followed by the one-part suffix.
+                ScriptedReply::Respond(
+                    "200 OK",
+                    "ETag: \"opaque-etag\"\r\nx-amz-checksum-sha256: v106/7c+/S7Gw2rTES3ZM+/tY8Thy//PqI4nWcFE8tg=-1\r\n".to_string(),
+                    "a".to_string(),
+                )
+            }
+            other => panic!("unexpected request {other}"),
+        },
+        Arc::clone(&done),
+    );
+    let backend = fixture_backend(endpoint);
+    let result = backend
+        .complete_multipart(
+            &MultipartUploadHandle {
+                backend: StorageBackend::S3,
+                key: "already-published.bin".to_string(),
+                upload_id: "completed".to_string(),
+                if_not_exists: false,
+            },
+            &[PartReceipt {
+                part_number: 1,
+                size_bytes: 1,
+                sha256: sha256_hex(b"a"),
+                provider_tag: "\"opaque-part-etag\"".to_string(),
+            }],
+        )
+        .await;
+    done.store(true, Ordering::SeqCst);
+    server.join().expect("fixture thread");
+    assert_eq!(result.expect("recognised object").size_bytes, 1);
+}
+
+#[tokio::test]
+async fn missing_completed_multipart_distinguishes_a_missing_bucket() {
+    use graphql_orm_storage::{
+        MultipartBlobStore, MultipartUploadHandle, PartReceipt, StorageBackend, StorageError,
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let done = Arc::new(AtomicBool::new(false));
+    let (endpoint, server) = serve_scripted_s3(
+        |request| {
+            let code = match request.method.as_str() {
+                "GET" if request.query.starts_with("uploadId=") => "NoSuchUpload",
+                "HEAD" => {
+                    return ScriptedReply::Respond("404 Not Found", String::new(), String::new());
+                }
+                "GET" => {
+                    assert!(request.headers.contains("range: bytes=0-0"));
+                    "NoSuchBucket"
+                }
+                other => panic!("unexpected request {other}"),
+            };
+            ScriptedReply::Respond(
+                "404 Not Found",
+                String::new(),
+                format!("<Error><Code>{code}</Code></Error>"),
+            )
+        },
+        Arc::clone(&done),
+    );
+    let backend = fixture_backend(endpoint);
+    let result = backend
+        .complete_multipart(
+            &MultipartUploadHandle {
+                backend: StorageBackend::S3,
+                key: "unknown.bin".to_string(),
+                upload_id: "completed".to_string(),
+                if_not_exists: false,
+            },
+            &[PartReceipt {
+                part_number: 1,
+                size_bytes: 1,
+                sha256: sha256_hex(b"a"),
+                provider_tag: "\"0cc175b9c0f1b6a831c399e269772661\"".to_string(),
+            }],
+        )
+        .await;
+    done.store(true, Ordering::SeqCst);
+    server.join().expect("fixture thread");
+    assert!(
+        matches!(result, Err(StorageError::Provider { .. })),
+        "{result:?}"
     );
 }

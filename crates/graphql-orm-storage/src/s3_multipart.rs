@@ -10,7 +10,7 @@ use aws_sdk_s3::{
     config::{Builder as S3ConfigBuilder, retry::RetryConfig},
     error::{ProvideErrorMetadata, SdkError},
     primitives::ByteStream,
-    types::{ChecksumAlgorithm, CompletedMultipartUpload, CompletedPart},
+    types::{ChecksumAlgorithm, ChecksumMode, CompletedMultipartUpload, CompletedPart},
 };
 use base64::Engine;
 use bytes::BytesMut;
@@ -19,7 +19,7 @@ use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 
 use crate::multipart::{check_handle, check_part_number, multipart_error, verify_receipts};
-use crate::s3::{S3StorageBackend, map_s3_error};
+use crate::s3::{S3StorageBackend, is_missing_error, map_s3_error};
 use crate::{
     IncompleteMultipartPage, IncompleteMultipartUpload, MultipartBlobStore,
     MultipartCompleteOutcome, MultipartErrorKind, MultipartLimits, MultipartStartOptions,
@@ -52,6 +52,18 @@ fn sha256_base64(hex: &str) -> Option<String> {
     hex_bytes(hex)
         .filter(|bytes| bytes.len() == 32)
         .map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes))
+}
+
+/// S3's composite SHA-256 is the SHA-256 of the raw part digests in
+/// part order, base64-encoded and followed by a dash and the part count.
+fn composite_sha256(parts: &[PartReceipt]) -> Option<String> {
+    let mut hasher = Sha256::new();
+    for part in parts {
+        let digest = hex_bytes(&part.sha256).filter(|bytes| bytes.len() == 32)?;
+        hasher.update(digest);
+    }
+    let digest = base64::engine::general_purpose::STANDARD.encode(hasher.finalize());
+    Some(format!("{digest}-{}", parts.len()))
 }
 
 /// The ETag an MD5-ETag provider gives the object assembled from `parts`:
@@ -128,42 +140,59 @@ impl S3StorageBackend {
         }
     }
 
-    /// Whether `key` holds the object assembled from exactly `parts`: its size
-    /// is their total and its ETag is their multipart ETag. Providers whose
-    /// part ETags are not MD5s cannot be checked, and report false.
+    /// Matches the size and composite SHA-256 of the object. Some compatible
+    /// providers publish only the legacy multipart ETag; retain that fallback
+    /// when no composite checksum is available.
     async fn holds_completed_parts(
         &self,
         key: &str,
         parts: &[PartReceipt],
         size_bytes: u64,
     ) -> Result<bool, StorageError> {
-        let Some(expected) = multipart_etag(parts) else {
-            return Ok(false);
-        };
+        let provider_key = self.provider_key(key)?;
         let output = match self
             .client
             .head_object()
             .bucket(&self.config.bucket)
-            .key(self.provider_key(key)?)
+            .key(&provider_key)
+            .checksum_mode(ChecksumMode::Enabled)
             .send()
             .await
         {
             Ok(output) => output,
-            Err(error)
-                if error
-                    .raw_response()
-                    .is_some_and(|response| response.status().as_u16() == 404) =>
-            {
-                return Ok(false);
+            Err(error) if is_missing_error(&error) => {
+                // A body-less HEAD 404 does not distinguish a missing bucket
+                // from a missing object. A one-byte GET can return the typed
+                // error without downloading the object if it now exists.
+                match self
+                    .client
+                    .get_object()
+                    .bucket(&self.config.bucket)
+                    .key(&provider_key)
+                    .range("bytes=0-0")
+                    .send()
+                    .await
+                {
+                    Ok(_) => return Ok(false),
+                    Err(error) if is_missing_error(&error) => return Ok(false),
+                    Err(error) => return Err(map_s3_error(error)),
+                }
             }
             Err(error) => return Err(map_s3_error(error)),
         };
-        Ok(output
+        if output
             .content_length()
-            // A negative provider length cannot match the expected object size.
             .and_then(|length| u64::try_from(length).ok())
-            == Some(size_bytes)
-            && output.e_tag() == Some(expected.as_str()))
+            != Some(size_bytes)
+        {
+            return Ok(false);
+        }
+        if let (Some(checksum), Some(expected)) =
+            (output.checksum_sha256(), composite_sha256(parts))
+        {
+            return Ok(checksum == expected);
+        }
+        Ok(multipart_etag(parts).is_some_and(|expected| output.e_tag() == Some(expected.as_str())))
     }
 
     fn limits(&self) -> MultipartLimits {

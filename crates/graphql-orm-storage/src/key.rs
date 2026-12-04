@@ -4,6 +4,8 @@ use crate::StorageNamespace;
 
 /// Extension of the temporary files storage backends write before renaming.
 const TEMP_EXTENSION: &str = "uploading";
+// Leave room for the 36-byte UUID and separating dot in a 255-byte filename.
+const MAX_EXTENSION_BYTES: usize = 255 - 37;
 /// Suffix of a temporary upload file name.
 #[cfg(any(feature = "local", feature = "smb"))]
 pub(crate) const TEMP_SUFFIX: &str = ".uploading";
@@ -61,7 +63,7 @@ pub fn build_storage_key(
 /// Extracts a safe filename extension candidate.
 ///
 /// The original filename is never used as a path. This helper copies only the
-/// final extension segment and rejects empty, path-like, or NUL-containing
+/// final extension segment and rejects empty, nonportable, or oversized
 /// extension candidates. The extension `uploading`, in any case, is also
 /// rejected: storage backends name their temporary upload files with it.
 #[must_use]
@@ -70,7 +72,9 @@ pub fn file_extension(file_name: &str) -> Option<&str> {
     if candidate.is_empty()
         || candidate.contains('/')
         || candidate.contains('\\')
-        || candidate.contains('\0')
+        || candidate.chars().any(char::is_control)
+        || candidate.len() > MAX_EXTENSION_BYTES
+        || !crate::blob::has_portable_characters(candidate)
         || candidate.eq_ignore_ascii_case(TEMP_EXTENSION)
     {
         None
