@@ -1329,7 +1329,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-ai"
-version = "0.180.0"
+version = "0.181.0"
 dependencies = [
  "agql-auth",
  "async-graphql",
@@ -1360,7 +1360,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-ai-tool-profiles"
-version = "0.33.0"
+version = "0.34.0"
 dependencies = [
  "async-graphql",
  "async-graphql-parser",
@@ -1396,7 +1396,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-storage"
-version = "0.22.0"
+version = "0.23.0"
 dependencies = [
  "async-trait",
  "bytes",

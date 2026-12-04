@@ -2,9 +2,27 @@
 use crate::ui;
 
 #[test]
+fn a_public_append_only_entity_can_use_a_private_key() {
+    let cases = ui::test_cases();
+    cases.pass("tests/ui/write_pipeline/append_only_private_key.rs");
+}
+
+#[test]
+fn standalone_create_helpers_do_not_leak_into_prelude_glob_imports() {
+    let cases = ui::test_cases();
+    cases.pass("tests/ui/write_pipeline/create_prelude_glob_exports.rs");
+}
+
+#[test]
 fn generated_write_authority_cannot_be_forged() {
     let cases = ui::test_cases();
     cases.compile_fail("tests/ui/write_pipeline/forged_authority.rs");
+}
+
+#[test]
+fn a_generated_create_does_not_return_hook_authority() {
+    let cases = ui::test_cases();
+    cases.compile_fail("tests/ui/write_pipeline/create_authority_escape.rs");
 }
 
 #[test]

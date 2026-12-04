@@ -6803,6 +6803,31 @@ fn generate_graphql_operations_unfiltered(
     } else {
         quote! { ::std::option::Option::Some(&entity) }
     };
+    let (create_hook_input_key_id, create_hook_row_key_id) = if has_composite_primary_key {
+        let input_id = quote! {
+            ::graphql_orm::__private::write_pipeline::__generated_create_composite_hook_id(
+                (), |_| #struct_name::__gom_key_values(created_pk),
+            )
+        };
+        let row_id = quote! {
+            ::graphql_orm::__private::write_pipeline::__generated_create_composite_hook_id(
+                #propagation_entity_key, #struct_name::__gom_key_values,
+            )
+        };
+        (input_id, row_id)
+    } else {
+        // Match method lookup on the inline resolver's key place. Calling
+        // to_string on &Key can select Display over an inherent Key method.
+        let input_id = if pk_is_bytes {
+            quote! { ::graphql_orm::graphql::orm::binary_key_id(created_pk) }
+        } else {
+            quote! { (*created_pk).to_string() }
+        };
+        (
+            quote! { (#input_id, ()) },
+            quote! { (#create_graphql_entity_id, ()) },
+        )
+    };
     let create_output_binding = if has_notify_handler {
         // Retain the committed row for notification after the output checks.
         quote! { let entity = entity.clone(); }
@@ -6827,8 +6852,8 @@ fn generate_graphql_operations_unfiltered(
             quote! { false }
         };
         quote! {
-            ::graphql_orm::graphql::orm::__apply_generated_create_fields(
-                db, ctx, #entity_name_lit, &mut input, &__gom_client_supplied,
+            ::graphql_orm::graphql::orm::__apply_generated_create_fields::<_, #create_input>(
+                db, ctx, #entity_name_lit, &mut input, __gom_client_supplied,
                 #struct_name::__GOM_CREATE_FIELDS,
                 ::graphql_orm::graphql::orm::GeneratedCreateFieldMode::Create { nested: #nested },
             ).await?;
@@ -6836,7 +6861,7 @@ fn generate_graphql_operations_unfiltered(
     } else {
         quote! { #(#create_policy_checks)* }
     };
-    let (graphql_create_input_definition, create_graphql_method, nested_child_definition) =
+    let (create_input_definition, create_method, nested_child_definition) =
         mutations::create::create(mutations::create::CreateInput {
             create_input_str: &create_input_str,
             field_case_rule,
@@ -6852,6 +6877,7 @@ fn generate_graphql_operations_unfiltered(
             input_arg_description: &create_input_arg_description,
             result_type: &result_type,
             create_scope_arguments: &create_scope_arguments,
+            create_key_type: &key_type,
             backend_marker: &backend_marker,
             entity_name_lit: &entity_name_lit,
             struct_name,
@@ -6864,6 +6890,8 @@ fn generate_graphql_operations_unfiltered(
             create_mutation_field_literals: &create_mutation_field_literals,
             table_name,
             created_key_id: &created_key_id,
+            create_hook_input_key_id: &create_hook_input_key_id,
+            create_hook_row_key_id: &create_hook_row_key_id,
             graphql_post_image_check: &graphql_post_image_check,
             create_graphql_entity_id: &create_graphql_entity_id,
             create_graphql_event_entity: &create_graphql_event_entity,
@@ -7127,7 +7155,7 @@ fn generate_graphql_operations_unfiltered(
 
             #[::graphql_orm::async_graphql::Object]
             impl #mutations_struct {
-                    #create_graphql_method
+                    #create_method
                     #append_only_mutation_placeholder
             }
             }
@@ -7155,7 +7183,7 @@ fn generate_graphql_operations_unfiltered(
             #[derive(Clone, Debug)]
             pub struct #create_input { #(#create_input_fields)* }
 
-            #graphql_create_input_definition
+            #create_input_definition
 
             #result_object
 
@@ -9519,7 +9547,7 @@ fn generate_graphql_operations_unfiltered(
 
         #[::graphql_orm::async_graphql::Object]
         impl #mutations_struct {
-            #create_graphql_method
+            #create_method
 
             #upsert_graphql_method
 
@@ -9565,7 +9593,7 @@ fn generate_graphql_operations_unfiltered(
 
         #update_assignment_helpers
 
-        #graphql_create_input_definition
+        #create_input_definition
         #nested_child_definition
         #shared_create_field_descriptor
 

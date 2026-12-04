@@ -316,11 +316,12 @@ impl AiLocalHarnessRegistration {
             || self.arguments.iter().any(|argument| {
                 argument.is_empty()
                     || argument.len() > MAXIMUM_ARGUMENT_BYTES
-                    || argument.contains('\0')
+                    || argument.chars().any(is_control_or_format)
             })
             || !crate::valid_sha256(&self.executable_sha256)
             || self.executable_version.is_empty()
             || self.executable_version.len() > MAXIMUM_VERSION_BYTES
+            || self.executable_version.chars().any(is_control_or_format)
             || !valid_identifier(&self.sandbox_profile)
             || !safe_capabilities(&self.capabilities)
         {
@@ -1184,8 +1185,43 @@ fn valid_event_reference(value: &str) -> bool {
         && value.bytes().all(|byte| !byte.is_ascii_control())
 }
 
+/// Returns whether `ch` is a control character or a Unicode format character
+/// (General Category `Cf`, including bidirectional controls and zero-width
+/// format characters).
+fn is_control_or_format(ch: char) -> bool {
+    ch.is_control()
+        || matches!(
+            ch as u32,
+            0x00AD
+                | 0x0600..=0x0605
+                | 0x061C
+                | 0x06DD
+                | 0x070F
+                | 0x0890..=0x0891
+                | 0x08E2
+                | 0x180E
+                | 0x200B..=0x200F
+                | 0x202A..=0x202E
+                | 0x2060..=0x2064
+                | 0x2066..=0x206F
+                | 0xFEFF
+                | 0xFFF9..=0xFFFB
+                | 0x110BD
+                | 0x110CD
+                | 0x13430..=0x1343F
+                | 0x1BCA0..=0x1BCA3
+                | 0x1D173..=0x1D17A
+                | 0xE0001
+                | 0xE0020..=0xE007F
+        )
+}
+
 fn normal_absolute_path(path: &Path) -> bool {
-    path.is_absolute()
+    let Some(text) = path.to_str() else {
+        return false;
+    };
+    !text.chars().any(is_control_or_format)
+        && path.is_absolute()
         && path.components().all(|component| {
             matches!(
                 component,

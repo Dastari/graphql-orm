@@ -1363,7 +1363,9 @@ impl SmbStorageBackend {
                     &path,
                     &FileCreateArgs::make_create_new(
                         FileAttributes::new(),
-                        CreateOptions::new().with_non_directory_file(true),
+                        CreateOptions::new()
+                            .with_non_directory_file(true)
+                            .with_open_reparse_point(true),
                     ),
                 ),
             )
@@ -1378,18 +1380,25 @@ impl SmbStorageBackend {
         };
         let basic: Result<FileBasicInformation, _> =
             self.with_timeout("server_time", file.query_info()).await;
-        let disposed = self
-            .with_timeout(
+        let is_reparse = basic
+            .as_ref()
+            .is_ok_and(|info| info.file_attributes.reparse_point());
+        let disposed = if is_reparse {
+            Ok(())
+        } else {
+            self.with_timeout(
                 "server_time",
                 file.set_info(FileDispositionInformation::default()),
             )
-            .await;
+            .await
+        };
         // A close that fails is counted, and returned when nothing failed
         // before it.
         let closed = tally
             .confirm_close(&label, self.with_timeout("close", file.close()))
             .await;
         let basic = basic?;
+        reject_reparse_point("server_time", basic.file_attributes.reparse_point())?;
         disposed?;
         closed?;
         file_time(basic.last_write_time.since_epoch()).ok_or_else(|| {
@@ -1860,16 +1869,7 @@ impl SmbStorageBackend {
         }
 
         let target = self.share_path()?.with_path(path);
-        let create = FileCreateArgs {
-            disposition: smb::CreateDisposition::OpenIf,
-            attributes: FileAttributes::new().with_directory(true),
-            options: CreateOptions::new().with_directory_file(true),
-            desired_access: DirAccessMask::new()
-                .with_list_directory(true)
-                .with_synchronize(true)
-                .into(),
-            share_access: None,
-        };
+        let create = ensure_directory_create_args();
         for attempt in 0..2 {
             let snapshot = self.client_snapshot().await;
             self.inner
@@ -1883,8 +1883,34 @@ impl SmbStorageBackend {
                 )
                 .await;
             match result {
-                Ok(resource) => {
-                    let close_result = self.with_timeout("close", close_resource(resource)).await;
+                Ok(Resource::Directory(directory)) => {
+                    let basic: Result<FileBasicInformation, _> = self
+                        .with_timeout("create_directory", directory.query_info())
+                        .await;
+                    let close_result = self.with_timeout("close", directory.close()).await;
+                    let basic = match basic {
+                        Ok(basic) => basic,
+                        Err(error) if error.is_retryable() => {
+                            self.reconnect_after(snapshot.generation).await?;
+                            if attempt == 1 {
+                                return Err(error);
+                            }
+                            continue;
+                        }
+                        Err(error) => return Err(error),
+                    };
+                    reject_reparse_point(
+                        "create_directory",
+                        basic.file_attributes.reparse_point(),
+                    )?;
+                    if !basic.file_attributes.directory() {
+                        return Err(remote_error(
+                            StorageProviderErrorKind::Protocol,
+                            "create_directory",
+                            "remote path is not a directory",
+                            false,
+                        ));
+                    }
                     match close_result {
                         Ok(()) => {
                             self.inner.directories.insert(path.to_string()).await;
@@ -1898,6 +1924,15 @@ impl SmbStorageBackend {
                         }
                         Err(error) => return Err(error),
                     }
+                }
+                Ok(other) => {
+                    let _ = self.with_timeout("close", close_resource(other)).await;
+                    return Err(remote_error(
+                        StorageProviderErrorKind::Protocol,
+                        "create_directory",
+                        "remote path is not a directory",
+                        false,
+                    ));
                 }
                 Err(error) if error.is_retryable() => {
                     self.reconnect_after(snapshot.generation).await?;
@@ -1949,39 +1984,59 @@ impl SmbStorageBackend {
 
     async fn open_file(&self, key: &str, access: FileAccessMask) -> Result<File, StorageError> {
         let path = self.remote_path(key)?;
+        let args = open_existing_file_args(access);
         let snapshot = self.client_snapshot().await;
         let first = self
-            .with_timeout(
-                "open",
-                snapshot
-                    .client
-                    .create_file(&path, &FileCreateArgs::make_open_existing(access)),
-            )
+            .with_timeout("open", snapshot.client.create_file(&path, &args))
             .await;
-        let resource = match first {
-            Ok(resource) => resource,
+        let (resource, generation) = match first {
+            Ok(resource) => (resource, snapshot.generation),
             Err(error) if error.is_retryable() => {
                 self.reconnect_after(snapshot.generation).await?;
                 let retry = self.client_snapshot().await;
                 let result = self
-                    .with_timeout(
-                        "open",
-                        retry
-                            .client
-                            .create_file(&path, &FileCreateArgs::make_open_existing(access)),
-                    )
+                    .with_timeout("open", retry.client.create_file(&path, &args))
                     .await;
                 if let Err(retry_error) = &result
                     && retry_error.is_retryable()
                 {
                     self.recover_connection(retry.generation).await;
                 }
-                result?
+                (result?, retry.generation)
             }
             Err(error) => return Err(error),
         };
         match resource {
-            Resource::File(file) => Ok(file),
+            Resource::File(file) => {
+                let basic: FileBasicInformation =
+                    match self.with_timeout("open", file.query_info()).await {
+                        Ok(basic) => basic,
+                        Err(error) => {
+                            // Closing a handle whose attributes could not be verified is best effort.
+                            let _ = self.with_timeout("close", file.close()).await;
+                            if error.is_retryable() {
+                                self.recover_connection(generation).await;
+                            }
+                            return Err(error);
+                        }
+                    };
+                if let Err(error) =
+                    reject_reparse_point("open", basic.file_attributes.reparse_point())
+                {
+                    let _ = self.with_timeout("close", file.close()).await;
+                    return Err(error);
+                }
+                if basic.file_attributes.directory() {
+                    let _ = self.with_timeout("close", file.close()).await;
+                    return Err(remote_error(
+                        StorageProviderErrorKind::Protocol,
+                        "open",
+                        "remote key is not a file",
+                        false,
+                    ));
+                }
+                Ok(file)
+            }
             other => {
                 // Closing an unexpected resource is best-effort cleanup.
                 let _ = close_resource(other).await;
@@ -2119,6 +2174,32 @@ impl SmbStorageBackend {
                 .await;
             match result {
                 Ok(Resource::File(file)) => {
+                    let basic: FileBasicInformation =
+                        match self.with_timeout("create", file.query_info()).await {
+                            Ok(basic) => basic,
+                            Err(error) => {
+                                let _ = self.with_timeout("close", file.close()).await;
+                                if error.is_retryable() {
+                                    self.recover_connection(snapshot.generation).await;
+                                }
+                                return Err(error);
+                            }
+                        };
+                    if let Err(error) =
+                        reject_reparse_point("create", basic.file_attributes.reparse_point())
+                    {
+                        let _ = self.with_timeout("close", file.close()).await;
+                        return Err(error);
+                    }
+                    if basic.file_attributes.directory() {
+                        let _ = self.with_timeout("close", file.close()).await;
+                        return Err(remote_error(
+                            StorageProviderErrorKind::Protocol,
+                            "create",
+                            "remote key did not create a file",
+                            false,
+                        ));
+                    }
                     return Ok((
                         file,
                         snapshot.generation,
@@ -3299,15 +3380,8 @@ impl ListingSource for SmbListingSource<'_> {
             .backend
             .with_timeout(
                 "list",
-                self.client.create_file(
-                    &target,
-                    &FileCreateArgs::make_open_existing(
-                        DirAccessMask::new()
-                            .with_list_directory(true)
-                            .with_synchronize(true)
-                            .into(),
-                    ),
-                ),
+                self.client
+                    .create_file(&target, &list_directory_open_args()),
             )
             .await
         {
@@ -3326,6 +3400,21 @@ impl ListingSource for SmbListingSource<'_> {
                 return Ok(None);
             }
         };
+        let basic: FileBasicInformation = match self
+            .backend
+            .with_timeout("list", directory.query_info())
+            .await
+        {
+            Ok(basic) => basic,
+            Err(error) => {
+                let _ = self.backend.with_timeout("close", directory.close()).await;
+                return Err(error);
+            }
+        };
+        if let Err(error) = reject_reparse_point("list", basic.file_attributes.reparse_point()) {
+            let _ = self.backend.with_timeout("close", directory.close()).await;
+            return Err(error);
+        }
         let listed = self.enumerate(&directory, budget).await;
         let closed = self.backend.with_timeout("close", directory.close()).await;
         // Close the handle whether or not enumeration reached a limit; the
@@ -3376,11 +3465,8 @@ impl SmbListingSource<'_> {
                 continue;
             }
             budget.record_entry(&name)?;
-            if let Some(skips) = self.sweep
-                && entry.file_attributes.reparse_point()
-            {
-                // Never enter or remove anything through a reparse point.
-                skips.reparse_points.fetch_add(1, Ordering::Relaxed);
+            if skip_reparse_listed_entry(entry.file_attributes.reparse_point(), self.sweep) {
+                // Never list, enter, or remove anything through a reparse point.
                 continue;
             }
             listed.push(ListedEntry {
@@ -3744,10 +3830,85 @@ fn write_request_payload_limit(max_write_size: u32) -> Result<usize, StorageErro
     })
 }
 
+/// Create arguments for opening an existing blob without following reparse points.
+fn open_existing_file_args(access: FileAccessMask) -> FileCreateArgs {
+    let mut args = FileCreateArgs::make_open_existing(access.with_file_read_attributes(true));
+    args.options = CreateOptions::new()
+        .with_open_reparse_point(true)
+        .with_non_directory_file(true);
+    args
+}
+
+/// Create arguments for opening or creating a parent directory without following
+/// reparse points.
+fn ensure_directory_create_args() -> FileCreateArgs {
+    FileCreateArgs {
+        disposition: smb::CreateDisposition::OpenIf,
+        attributes: FileAttributes::new().with_directory(true),
+        options: CreateOptions::new()
+            .with_directory_file(true)
+            .with_open_reparse_point(true),
+        desired_access: DirAccessMask::new()
+            .with_list_directory(true)
+            .with_read_attributes(true)
+            .with_synchronize(true)
+            .into(),
+        share_access: None,
+    }
+}
+
+/// Create arguments for opening a directory for enumeration without following
+/// reparse points.
+fn list_directory_open_args() -> FileCreateArgs {
+    let mut args = FileCreateArgs::make_open_existing(
+        DirAccessMask::new()
+            .with_list_directory(true)
+            .with_read_attributes(true)
+            .with_synchronize(true)
+            .into(),
+    );
+    args.options = CreateOptions::new()
+        .with_directory_file(true)
+        .with_open_reparse_point(true);
+    args
+}
+
+/// Rejects an opened SMB handle whose server-reported attributes mark it as a
+/// reparse point (symbolic link, junction, or mount point).
+fn reject_reparse_point(operation: &'static str, reparse_point: bool) -> Result<(), StorageError> {
+    if reparse_point {
+        return Err(remote_error(
+            StorageProviderErrorKind::Protocol,
+            operation,
+            "remote path is a reparse point",
+            false,
+        ));
+    }
+    Ok(())
+}
+
+/// Whether a directory enumeration entry is a reparse point and must be skipped
+/// uniformly in both normal listing and temporary-file sweep modes.
+fn skip_reparse_listed_entry(reparse_point: bool, sweep: Option<&SweepTally<'_>>) -> bool {
+    if !reparse_point {
+        return false;
+    }
+    if let Some(skips) = sweep {
+        skips.reparse_points.fetch_add(1, Ordering::Relaxed);
+    }
+    true
+}
+
 /// Create arguments for a unique temporary file. Overwriting makes a replayed
-/// CREATE, after a lost response, open the same new file.
+/// CREATE, after a lost response, open the same new file. Setting
+/// `FILE_OPEN_REPARSE_POINT` prevents following a pre-planted reparse point.
 fn temp_create_args() -> FileCreateArgs {
-    FileCreateArgs::make_overwrite(FileAttributes::new(), CreateOptions::new())
+    FileCreateArgs::make_overwrite(
+        FileAttributes::new(),
+        CreateOptions::new()
+            .with_open_reparse_point(true)
+            .with_non_directory_file(true),
+    )
 }
 
 fn transfer_limiter_closed() -> StorageError {
@@ -6390,5 +6551,56 @@ mod tests {
         .await
         .expect("listing");
         assert_eq!(files, ["kept.bin"]);
+    }
+
+    #[test]
+    fn temp_create_args_opens_reparse_point_and_refuses_directories() {
+        let args = temp_create_args();
+        assert!(
+            args.options.open_reparse_point(),
+            "temporary file creation must set FILE_OPEN_REPARSE_POINT"
+        );
+        assert!(
+            args.options.non_directory_file(),
+            "temporary file creation must set FILE_NON_DIRECTORY_FILE"
+        );
+    }
+
+    #[test]
+    fn normal_blob_open_and_directory_args_set_open_reparse_point() {
+        let read_args = open_existing_file_args(FileAccessMask::new().with_delete(true));
+        assert!(read_args.options.open_reparse_point());
+        assert!(read_args.options.non_directory_file());
+        assert!(read_args.desired_access.file_read_attributes());
+
+        let dir_create = ensure_directory_create_args();
+        assert!(dir_create.options.open_reparse_point());
+        assert!(dir_create.options.directory_file());
+        assert!(dir_create.desired_access.file_read_attributes());
+
+        let list_open = list_directory_open_args();
+        assert!(list_open.options.open_reparse_point());
+        assert!(list_open.options.directory_file());
+        assert!(list_open.desired_access.file_read_attributes());
+    }
+
+    #[test]
+    fn reparse_point_handles_and_listed_entries_are_refused_in_normal_mode() {
+        assert!(reject_reparse_point("open", false).is_ok());
+        let err = reject_reparse_point("open", true).expect_err("reparse point must be refused");
+        assert!(!err.is_retryable());
+        assert_eq!(
+            provider_error_kind(&err),
+            Some(StorageProviderErrorKind::Protocol)
+        );
+
+        assert!(!skip_reparse_listed_entry(false, None));
+        assert!(
+            skip_reparse_listed_entry(true, None),
+            "normal listing must skip reparse points"
+        );
+        let tally = SweepTally::default();
+        assert!(skip_reparse_listed_entry(true, Some(&tally)));
+        assert_eq!(tally.reparse_points.load(Ordering::Relaxed), 1);
     }
 }

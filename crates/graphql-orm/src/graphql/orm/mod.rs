@@ -91,7 +91,7 @@ pub use set_delete::{SetDeleteEntity, SetDeleteModel};
 /// SQLite spatial predicate evaluation and GeoJSON helpers.
 pub mod spatial;
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
-mod write_pipeline;
+pub(crate) mod write_pipeline;
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
 mod write_targets;
 

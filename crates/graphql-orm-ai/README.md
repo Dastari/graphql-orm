@@ -10,6 +10,14 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.181.0 validates `AiDisclosureSchema` integrity at tool registration and
+execution, marks Anthropic `x-api-key` headers sensitive and rejects empty or
+whitespace-only provider credentials, enforces entity-reference freshness
+deadlines across all built-in HTTP provider adapters (with optional
+`with_entity_reference_delivery_age` tightening), and rejects control
+characters in local-harness fixed arguments.
+See the [migration guide](MIGRATION.md#01800-to-01810-disclosure-provider-and-harness-hardening).
+
 AI 0.180.0 preserves ORM-backed error types under Rust 1.99 Clippy and
 omits repository agent tooling from the Cargo package.
 [Migration](MIGRATION.md#01790-to-01800-rust-199-clippy-and-package-contents).
