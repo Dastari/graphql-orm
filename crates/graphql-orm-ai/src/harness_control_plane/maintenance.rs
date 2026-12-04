@@ -7,11 +7,12 @@ use async_graphql::{Enum, SimpleObject};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
+use crate::harness_text::{is_control_or_format, is_invalid_command_character};
 use crate::{AiError, AiScope, valid_sha256};
 
 use super::{
     AiHarnessInstanceId, MAX_AI_HARNESS_COMMAND_BYTES, MAX_AI_HARNESS_UPDATE_ARGV,
-    is_control_or_format, validate_display_text, validate_driver_kind, validate_instance_id,
+    validate_display_text, validate_driver_kind, validate_instance_id,
     validate_optional_display_text, validate_timestamp,
 };
 
@@ -121,7 +122,8 @@ const FORBIDDEN_LAUNCHER_OR_INTERPRETER_STEMS: &[&str] = &[
 ///
 /// Constructed exclusively by reviewed host/driver code—never from user or
 /// GraphQL input. Rejects non-updatable origins, relative paths, `.`/`..`
-/// path segments, control/Unicode format characters, over-limit arguments,
+/// path segments, control and Unicode format characters, Unicode line and
+/// paragraph separators, over-limit arguments,
 /// shell interpreters (including suffixed names such as `bash.real`),
 /// launchers (`env`, `busybox`, `toybox`, `sudo`, `doas`, `su`, etc.), and
 /// scripting interpreters (`python*`, `perl*`, `ruby*`, `node*`, etc.). For
@@ -165,7 +167,7 @@ impl AiHarnessUpdateArgvPlan {
         let executable = executable.into();
         if executable.is_empty()
             || executable.len() > MAX_AI_HARNESS_COMMAND_BYTES
-            || executable.chars().any(is_control_or_format)
+            || executable.chars().any(is_invalid_command_character)
         {
             return Err(AiError::InvalidConfiguration(
                 "invalid AI harness updater executable".to_owned(),
@@ -225,7 +227,8 @@ impl AiHarnessUpdateArgvPlan {
         let args: Vec<String> = args.into_iter().collect();
         if args.len() > MAX_AI_HARNESS_UPDATE_ARGV
             || args.iter().any(|arg| {
-                arg.len() > MAX_AI_HARNESS_COMMAND_BYTES || arg.chars().any(is_control_or_format)
+                arg.len() > MAX_AI_HARNESS_COMMAND_BYTES
+                    || arg.chars().any(is_invalid_command_character)
             })
         {
             return Err(AiError::InvalidConfiguration(

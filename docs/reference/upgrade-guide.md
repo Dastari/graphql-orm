@@ -72,6 +72,11 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.261.0; `graphql-orm-macros` 0.261.0; `graphql-orm-operation-catalog` 0.19.0; `graphql-orm-storage` 0.21.0; `graphql-orm-backup` 0.34.0; `graphql-orm-ai-tool-profiles` 0.33.0; `graphql-orm-ai` 0.179.0; `graphql-orm-router-protocol` 0.4.0; `graphql-orm-router` 0.23.0.
 
+- **Action needed** — AI 0.187.0 rejects Unicode line and paragraph
+  separators in local harness paths, arguments, and executable versions, and
+  in reviewed updater paths and arguments (#1064). Update configuration
+  containing either separator.
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01870-harness-configuration-characters)
 - **Action needed** — Storage 0.23.0 hardens local multipart receipts, upload locks, `abort_multipart` key binding, and `sweep_temp_files` root opens; makes normal SMB `BlobStore` operations refuse reparse points and skip them in listings; percent-encodes S3 `copy_blob` `x-amz-copy-source` segments, configures default S3 timeouts, zeroizes the backend's retained secret key on drop, and refuses plaintext `http://` S3 endpoints without explicit `S3StorageBackend::with_allow_insecure_http(true)` opt-in. [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0220-to-0230-local-multipart-smb-reparse-point-and-s3-hardening)
 - **Action needed** — Backup 0.36.0 bounds table and change-log payload verification with `BackupCapacityLimits::buffered_bytes`, enforces per-chunk object-size limits when hashing deduplicated backup sources and ORM metadata backfills, bounds existing live-store reads in `BlobStoreRestoreObjectSink`, and reports only `BackupValue` variant type names in ORM object-index errors. [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0350-to-0360-bounded-verification-and-restore-reads)
 - **No action** — ORM/macros 0.264.0 runs standalone generated GraphQL creates

@@ -10,6 +10,17 @@ supersedes: []
 
 # Migration Guide
 
+## 0.187.0 harness configuration characters
+
+**Action needed** if a configured executable path, working directory,
+argument, or executable version contains U+2028 or U+2029. Rename affected
+files or directories and update their configuration paths. Replace either
+separator in configured arguments or version strings with permitted text.
+This also applies to the executable path and arguments in host-provided
+reviewed updater plans.
+
+No schema or data migration is needed.
+
 ## 0.181.0 to 0.182.0 AI harness control plane Phase 1
 
 **No action** for existing hosts. This release is strictly additive and does

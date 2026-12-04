@@ -400,110 +400,62 @@ fn deployment_registration_is_fixed_redacted_and_capability_narrow() {
         ),
         Err(ProviderError::InvalidConfiguration(_))
     ));
+}
 
-    for bad_arg in [
-        "--flag\r--injected",
-        "--flag\n--injected",
-        "--flag\r\n--injected",
-        "--flag\tvalue",
-        "--flag\x1b[31m",
-        "--flag\0value",
-        "--flag\u{202E}value",
-        "--flag\u{2066}value",
-        "--flag\u{200B}value",
-        "--flag\u{FEFF}value",
-        "--flag\u{00AD}value",
-    ] {
-        assert!(
-            matches!(
-                AiLocalHarnessRegistration::new(
-                    "local/synthetic",
-                    "/opt/harness",
-                    vec![bad_arg.to_owned()],
-                    "/var/empty",
-                    registration.executable_sha256(),
-                    "1.0.0",
-                    "sandbox",
-                    AiLocalHarnessLimits::default(),
-                    capabilities(),
-                ),
-                Err(ProviderError::InvalidConfiguration(_))
-            ),
-            "fixed argument containing control or format character must be refused: {bad_arg:?}"
-        );
-    }
+#[test]
+fn registration_validates_characters_in_paths_arguments_and_version() {
+    let valid = registration("local/synthetic");
+    let executable = "/opt/café/工具";
+    let working_directory = "/var/café/作業";
+    let argument = "--label=café-工具";
+    let version = "1.0-café";
+    let register = |executable: &str, working_directory: &str, argument: &str, version: &str| {
+        AiLocalHarnessRegistration::new(
+            "local/synthetic",
+            executable,
+            vec![argument.to_owned()],
+            working_directory,
+            valid.executable_sha256(),
+            version,
+            "sandbox",
+            AiLocalHarnessLimits::default(),
+            capabilities(),
+        )
+    };
 
-    for bad_version in [
-        "1.0.0\r\n2.0.0",
-        "1.0.0\x1b[31m",
-        "1.0.0\u{202E}",
-        "1.0.0\u{200B}",
-        "1.0.0\u{FEFF}",
-    ] {
-        assert!(
-            matches!(
-                AiLocalHarnessRegistration::new(
-                    "local/synthetic",
-                    "/opt/harness",
-                    vec![],
-                    "/var/empty",
-                    registration.executable_sha256(),
-                    bad_version,
-                    "sandbox",
-                    AiLocalHarnessLimits::default(),
-                    capabilities(),
-                ),
-                Err(ProviderError::InvalidConfiguration(_))
-            ),
-            "executable_version containing control or format character must be refused: {bad_version:?}"
-        );
-    }
+    register(executable, working_directory, argument, version)
+        .expect("ordinary non-ASCII paths and text are accepted");
 
-    for bad_path in [
-        "/opt/harness\rname",
-        "/opt/harness\nname",
-        "/opt/harness\x1b[31m",
-        "/opt/harness\u{0085}name",
-        "/opt/harness\u{202E}name",
-        "/opt/harness\u{2066}name",
-        "/opt/harness\u{200B}name",
-        "/opt/harness\u{FEFF}name",
-        "/opt/harness\u{061C}name",
+    for ch in [
+        '\u{2028}', '\u{2029}', '\r', '\n', '\t', '\x1b', '\0', '\x7f', '\u{0085}', '\u{00AD}',
+        '\u{061C}', '\u{200B}', '\u{200F}', '\u{202E}', '\u{2066}', '\u{FEFF}',
     ] {
-        assert!(
-            matches!(
-                AiLocalHarnessRegistration::new(
-                    "local/synthetic",
-                    bad_path,
-                    vec![],
-                    "/var/empty",
-                    registration.executable_sha256(),
-                    "1.0.0",
-                    "sandbox",
-                    AiLocalHarnessLimits::default(),
-                    capabilities(),
-                ),
-                Err(ProviderError::InvalidConfiguration(_))
+        let bad_path = format!("/opt/private{ch}value");
+        let bad_text = format!("private{ch}value");
+        for (field, result) in [
+            (
+                "executable",
+                register(&bad_path, working_directory, argument, version),
             ),
-            "executable path containing control or format character must be refused: {bad_path:?}"
-        );
-        assert!(
-            matches!(
-                AiLocalHarnessRegistration::new(
-                    "local/synthetic",
-                    "/opt/harness",
-                    vec![],
-                    bad_path,
-                    registration.executable_sha256(),
-                    "1.0.0",
-                    "sandbox",
-                    AiLocalHarnessLimits::default(),
-                    capabilities(),
-                ),
-                Err(ProviderError::InvalidConfiguration(_))
+            (
+                "working_directory",
+                register(executable, &bad_path, argument, version),
             ),
-            "working_directory containing control or format character must be refused: {bad_path:?}"
-        );
+            (
+                "arguments",
+                register(executable, working_directory, &bad_text, version),
+            ),
+            (
+                "executable_version",
+                register(executable, working_directory, argument, &bad_text),
+            ),
+        ] {
+            assert!(
+                matches!(result, Err(ProviderError::InvalidConfiguration(ref message))
+                    if message.contains(field) && !message.contains("private")),
+                "{field} must refuse {ch:?} with a field-specific error and omit the value: {result:?}"
+            );
+        }
     }
 }
 

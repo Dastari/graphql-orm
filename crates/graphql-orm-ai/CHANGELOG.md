@@ -10,6 +10,15 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.187.0
+
+- **Changed:** Local harness registration and reviewed updater plans reject
+  Unicode line and paragraph separators in executable paths and arguments.
+  The same validation applies to the local harness working directory and
+  executable version. Configuration errors identify the field and omit its
+  value (#1064).
+  [Migration](MIGRATION.md#01870-harness-configuration-characters)
+
 ## Unreleased - 0.182.0
 
 - **Added:** Phase 1 of the provider-neutral AI harness control plane

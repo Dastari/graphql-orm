@@ -823,6 +823,36 @@ fn auth_urls_enforce_https_and_exact_loopback_http_only() {
 }
 
 #[test]
+fn update_argv_plan_validates_characters_in_executable_and_arguments() {
+    let origin = AiHarnessInstallOrigin::Npm;
+    let executable = "/opt/café/工具/npm";
+    AiHarnessUpdateArgvPlan::new(origin, executable, vec!["café-工具".to_owned()])
+        .expect("ordinary non-ASCII paths and arguments are accepted");
+
+    for ch in [
+        '\r', '\n', '\x1b', '\0', '\x7f', '\u{0085}', '\u{200B}', '\u{202E}', '\u{2069}',
+        '\u{FEFF}', '\u{2028}', '\u{2029}',
+    ] {
+        for (field, result) in [
+            (
+                "executable",
+                AiHarnessUpdateArgvPlan::new(origin, format!("/opt/private{ch}value/npm"), vec![]),
+            ),
+            (
+                "arguments",
+                AiHarnessUpdateArgvPlan::new(origin, executable, vec![format!("private{ch}value")]),
+            ),
+        ] {
+            assert!(
+                matches!(result, Err(AiError::InvalidConfiguration(ref message))
+                    if message.contains(field) && !message.contains("private")),
+                "updater {field} must refuse {ch:?} and omit the value: {result:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn update_argv_plan_and_advisory_enforce_verified_origins_allowlists_and_no_launchers() {
     // Valid origin-bound plans.
     let npm_plan = AiHarnessUpdateArgvPlan::new(
