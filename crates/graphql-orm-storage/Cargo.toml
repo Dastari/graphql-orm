@@ -20,7 +20,7 @@ todo = "warn"
 [features]
 default = ["local"]
 local = ["dep:rustix", "dep:serde_json", "dep:tokio", "dep:tokio-util", "dep:tracing", "dep:winapi-util", "dep:windows-sys"]
-s3 = ["dep:aws-credential-types", "dep:aws-sdk-s3", "dep:base64", "dep:md-5", "secrecy/serde", "dep:tokio", "dep:tokio-util"]
+s3 = ["dep:aws-credential-types", "dep:aws-sdk-s3", "dep:base64", "dep:md-5", "secrecy/serde", "dep:subtle", "dep:tokio", "dep:tokio-util"]
 smb = [
     "dep:binrw",
     "dep:picky",
@@ -62,6 +62,7 @@ smb-fscc = { version = "=0.10.2", optional = true }
 smb-msg = { version = "=0.10.2", optional = true }
 smb-rpc = { version = "=0.10.2", optional = true }
 smb-transport = { version = "=0.10.2", optional = true }
+subtle = { version = "2.6", default-features = false, optional = true }
 thiserror = "2"
 time = { version = "0.3", features = ["serde"] }
 tokio = { version = "1", features = ["fs", "io-util", "rt", "sync", "time"], optional = true }

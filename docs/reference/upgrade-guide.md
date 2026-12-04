@@ -72,6 +72,11 @@ changelog to decide.
   `S3StorageConfig::secret_access_key` to `secrecy::SecretString` in Rust
   config builders. [Migration](../../MIGRATION.md#wrap-s3-secret-access-keys-1045)
 
+- **Action needed** — Backup 0.39.0 and AI 0.186.0 use storage 0.26 in public
+  adapter and attachment APIs. Align the host's direct storage dependency
+  when it passes a storage trait object or byte stream to these APIs.
+  [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0390-storage-026-compatibility) · [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#align-storage-types-used-by-attachment-apis)
+
 - **Action needed** — AI 0.184.0 and tool profiles 0.46.0 require the owning
   subgraph SDL for GraphQL tool registration and manifest decoding, bump
   `AI_CAPABILITY_INDEX_VERSION` to `4` (recompile persisted capability

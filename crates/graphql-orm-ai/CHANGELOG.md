@@ -10,6 +10,12 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.186.0 (breaking release)
+
+- **Breaking (Action needed):** Attachment APIs that expose `BlobStore` or
+  `StorageByteStream` now use `graphql-orm-storage` 0.26.
+  [Migration](MIGRATION.md#align-storage-types-used-by-attachment-apis)
+
 ## Unreleased - 0.185.0 (breaking release)
 
 - **Breaking (#912).** Static GraphQL tool registration requires the exact

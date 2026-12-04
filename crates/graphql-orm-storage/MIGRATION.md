@@ -19,13 +19,16 @@ supersedes: []
 secret_access_key: secret_access_key.into(),
 ```
 
-The field is a `secrecy::SecretString`. Use `secrecy::ExposeSecret` if host code
-needs to borrow the plaintext. Each config clone owns a key that is zeroized
-on drop, including configs retained by a backend. The AWS SDK holds its own
-zeroizing credentials for signing.
+The field is a `secrecy::SecretString`. Add `secrecy = "0.10"` to your host's
+dependencies to name the type or import `secrecy::ExposeSecret` to borrow the
+plaintext. Each config clone owns a key that is zeroized on drop, including
+configs retained by a backend. The AWS SDK holds its own zeroizing
+credentials for signing. The host is responsible for clearing plaintext
+input such as config text, environment variable values, and intermediate
+`String` buffers.
 
-`S3StorageConfig` supports Serde deserialization from the
-`secret_access_key` string field and omits the `Serialize` implementation.
+`S3StorageConfig` now implements Serde `Deserialize` from a string-valued
+`secret_access_key` field. Serde serialization is unavailable.
 Store exportable settings in a separate host configuration type and supply
 the credential at runtime.
 

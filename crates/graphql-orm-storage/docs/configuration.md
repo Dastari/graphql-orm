@@ -45,6 +45,10 @@ process construction; do not serialize, log, or place secrets in source.
 
 ## Safety rules
 
+The host is responsible for clearing plaintext S3 credentials in config
+text, environment variable values, and intermediate `String` buffers.
+Storage zeroizes the key held by each `S3StorageConfig` on drop.
+
 Keys are relative `/`-separated identifiers; validation rejects absolute paths,
 traversal, backslashes, NULs, and platform prefixes. `BlobStore` calls expose
 provider errors through `StorageError`; use `is_retryable()` only as a retry

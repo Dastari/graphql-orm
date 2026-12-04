@@ -17,6 +17,7 @@ use futures_util::StreamExt;
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 use time::OffsetDateTime;
 use tokio::sync::OnceCell;
 use tokio_util::io::ReaderStream;
@@ -38,8 +39,10 @@ const MAX_S3_ERROR_TEXT_CHARS: usize = 256;
 
 /// Configuration for an S3-compatible storage backend.
 ///
-/// Deserializes from a string-valued `secret_access_key` field. The config
-/// omits Serde serialization to keep the key out of exported settings.
+/// Implements Serde deserialization from a string-valued `secret_access_key`
+/// field. Serde serialization is unavailable. Zeroization covers the stored
+/// secret. Callers manage plaintext configuration text, environment strings,
+/// and intermediate `String` buffers.
 ///
 /// ```compile_fail,E0277
 /// use graphql_orm_storage::S3StorageConfig;
@@ -73,7 +76,12 @@ impl PartialEq for S3StorageConfig {
             && self.key_prefix == other.key_prefix
             && self.access_key_id == other.access_key_id
             && self.path_style == other.path_style
-            && self.secret_access_key.expose_secret() == other.secret_access_key.expose_secret()
+            && bool::from(
+                self.secret_access_key
+                    .expose_secret()
+                    .as_bytes()
+                    .ct_eq(other.secret_access_key.expose_secret().as_bytes()),
+            )
     }
 }
 

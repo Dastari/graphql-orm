@@ -14,8 +14,11 @@ supersedes: []
 
 - **Breaking (#1045):** `S3StorageConfig::secret_access_key` is a
   `secrecy::SecretString` that redacts its debug output and zeroizes on drop.
-  S3 configs can be deserialized and have no serialization implementation.
   [Migration](MIGRATION.md#0260-zeroizing-s3-secret-access-keys)
+- Add Serde `Deserialize` for `S3StorageConfig`. The config remains
+  unavailable for Serde serialization.
+- Compare S3 secret bytes in constant time for equal-length keys when
+  comparing configs.
 
 ## Unreleased - 0.23.0
 

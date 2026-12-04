@@ -43,7 +43,9 @@ fn s3_config_deserializes_secret_access_key() {
     assert_eq!(config, s3_config());
     let mut clone = config.clone();
     assert_eq!(config, clone);
-    clone.secret_access_key = "different-secret-s3-key".into();
+    clone.secret_access_key = "super-secret-s3-keY".into();
+    assert_ne!(config, clone);
+    clone.secret_access_key = "shorter-key".into();
     assert_ne!(config, clone);
 }
 
