@@ -964,6 +964,33 @@ fn update_argv_plan_and_advisory_enforce_verified_origins_allowlists_and_no_laun
 }
 
 #[test]
+fn manual_update_command_rejects_unicode_line_and_paragraph_separators() {
+    let mut advisory = AiHarnessUpdateAdvisory {
+        instance_id: "codex-1".to_owned(),
+        driver_kind: "codex".to_owned(),
+        current_version: Some("1.0.0".to_owned()),
+        latest_version: Some("1.1.0".to_owned()),
+        update_available: true,
+        install_origin: AiHarnessInstallOrigin::Npm,
+        can_auto_update: false,
+        manual_command_display_only: Some("npm install -g @example/cli".to_owned()),
+        checked_at: 1_700_000_000,
+    };
+    advisory.validate().expect("valid manual command");
+
+    for separator in ['\u{2028}', '\u{2029}'] {
+        advisory.manual_command_display_only =
+            Some(format!("npm install -g{separator}@example/cli"));
+        let result = advisory.validate();
+        assert!(
+            matches!(&result, Err(AiError::InvalidInput(message))
+                if message == "invalid AI harness manual update command"),
+            "manual command must refuse {separator:?}: {result:?}"
+        );
+    }
+}
+
+#[test]
 fn option_descriptor_generalizes_reasoning_profile_and_validates_choices() {
     let profile = ModelReasoningEffortProfile::new(
         "gpt-5-codex",

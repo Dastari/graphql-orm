@@ -73,9 +73,9 @@ Changes merged to main after the latest workspace release.
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.265.0**; **`graphql-orm-macros` 0.265.0**; `graphql-orm-operation-catalog` 0.20.0; **`graphql-orm-storage` 0.24.0**; **`graphql-orm-backup` 0.37.0**; `graphql-orm-ai-tool-profiles` 0.34.0; `graphql-orm-ai` 0.181.0; **`graphql-orm-router-protocol` 0.5.0**; **`graphql-orm-router` 0.25.0**.
 
 - **Action needed** — AI 0.187.0 rejects Unicode line and paragraph
-  separators in local harness paths, arguments, and executable versions, and
-  in reviewed updater paths and arguments (#1064). Update configuration
-  containing either separator.
+  separators in local harness paths, arguments, and executable versions,
+  reviewed updater paths and arguments, and display-only manual update
+  commands (#1064). Update configuration containing either separator.
   [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01870-harness-configuration-characters)
 - **Action needed** for keys that depend on Windows filename aliases. Storage 0.24.0 refuses them and skips nonportable entries during local listing and multipart cleanup. [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0230-to-0240-portable-windows-local-keys)
 - **No action** for existing manifests. Backup 0.37.0 adds opt-in read ceilings for authenticated format-3 manifests. Hosts can designate their current key for library-written manifests with measured sizes. [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0360-to-0370-authenticated-object-read-ceilings-and-index-limits)

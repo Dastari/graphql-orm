@@ -7,7 +7,7 @@ use async_graphql::{Enum, SimpleObject};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
-use crate::harness_text::{is_control_or_format, is_invalid_command_character};
+use crate::harness_text::is_invalid_command_character;
 use crate::{AiError, AiScope, valid_sha256};
 
 use super::{
@@ -153,7 +153,8 @@ impl AiHarnessUpdateArgvPlan {
     /// Returns [`AiError::InvalidConfiguration`] when `install_origin` does
     /// not permit reviewed auto-updates, `executable` is not a clean absolute
     /// allowlisted/non-shell/non-launcher/non-interpreter path, or `args`
-    /// violate count, length, or control/format-character bounds.
+    /// exceed count or length bounds or contain control or format characters
+    /// or the Unicode line (U+2028) or paragraph (U+2029) separator.
     pub fn new(
         install_origin: AiHarnessInstallOrigin,
         executable: impl Into<String>,
@@ -277,6 +278,9 @@ pub struct AiHarnessUpdateAdvisory {
     /// Whether admin-triggered reviewed auto-update is supported for this origin.
     pub can_auto_update: bool,
     /// Display-only manual update command for operator reference; never executed.
+    ///
+    /// Validation rejects control and format characters and the Unicode line
+    /// and paragraph separators.
     pub manual_command_display_only: Option<String>,
     /// Advisory check time in Unix seconds.
     pub checked_at: i64,
@@ -300,7 +304,7 @@ impl AiHarnessUpdateAdvisory {
         if let Some(command) = &self.manual_command_display_only
             && (command.trim().is_empty()
                 || command.len() > MAX_AI_HARNESS_COMMAND_BYTES
-                || command.chars().any(is_control_or_format))
+                || command.chars().any(is_invalid_command_character))
         {
             return Err(AiError::InvalidInput(
                 "invalid AI harness manual update command".to_owned(),

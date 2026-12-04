@@ -17,7 +17,8 @@ argument, or executable version contains U+2028 or U+2029. Rename affected
 files or directories and update their configuration paths. Replace either
 separator in configured arguments or version strings with permitted text.
 This also applies to the executable path and arguments in host-provided
-reviewed updater plans.
+reviewed updater plans and to display-only manual update commands in
+host-provided update advisories.
 
 No schema or data migration is needed.
 

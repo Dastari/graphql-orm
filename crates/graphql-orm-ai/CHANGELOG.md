@@ -18,6 +18,8 @@ supersedes: []
   executable version. Configuration errors identify the field and omit its
   value (#1064).
   [Migration](MIGRATION.md#01870-harness-configuration-characters)
+- **Changed:** Harness update advisories reject U+2028 and U+2029 in
+  display-only manual update commands.
 
 ## Unreleased - 0.182.0
 

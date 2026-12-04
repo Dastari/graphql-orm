@@ -452,7 +452,7 @@ fn registration_validates_characters_in_paths_arguments_and_version() {
         ] {
             assert!(
                 matches!(result, Err(ProviderError::InvalidConfiguration(ref message))
-                    if message.contains(field) && !message.contains("private")),
+                    if message == &format!("invalid local-harness {field}")),
                 "{field} must refuse {ch:?} with a field-specific error and omit the value: {result:?}"
             );
         }

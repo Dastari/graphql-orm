@@ -11,8 +11,9 @@ supersedes: []
 # graphql-orm-ai
 
 AI 0.187.0 rejects Unicode line and paragraph separators in local harness
-paths, arguments, and executable versions, and in reviewed updater paths and
-arguments. See the [migration guide](MIGRATION.md#01870-harness-configuration-characters).
+paths, arguments, and executable versions. The same rule applies to reviewed
+updater paths and arguments and to display-only manual update commands.
+See the [migration guide](MIGRATION.md#01870-harness-configuration-characters).
 
 AI 0.182.0 adds Phase 1 of the provider-neutral AI harness control plane
 (ADR-0016, #1054): validated `AiHarnessDriverKind`/`AiHarnessInstanceId`
