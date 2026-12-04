@@ -10,9 +10,15 @@ compile-ui = { max-threads = 1 }
 [profile.default]
 retries = 0
 
-# These binaries compete for the same Cargo/trybuild target directory.
+# These tests acquire the same graphql-orm-ui.lock.
 [[profile.default.overrides]]
-filter = 'package(=graphql-orm) & binary(=compile_ui)'
+filter = '''
+package(=graphql-orm) & (
+    binary(=compile_ui)
+    | binary(=declared_identifier_ui)
+    | binary(=ui_coordination)
+    | (binary(=sqlite_schema_contracts) & test(=graphql_attribute_composition::malformed_or_unknown_attribute_options_are_rejected))
+)'''
 test-group = 'compile-ui'
 
 [[profile.default.overrides]]

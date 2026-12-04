@@ -179,7 +179,15 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
       # The fixture runner tests run in orm-fixtures; scripts/check-ci-orm-split.py
       # requires this list to be exactly the tests those binaries define.
-      - run: cargo nextest run -p graphql-orm -- --exact --skip backend_coexistence_fixture::sqlite_and_mssql_services_can_share_one_graphql_orm_build --skip backend_coexistence_fixture::direct_host_dependency_resolves_one_exact_agql_auth_universe --skip cross_crate_relations_fixture::generated_relationships_execute_across_real_crate_boundaries --skip federation_end_to_end_fixture::two_orm_subgraphs_compose_and_join_through_the_router --skip migration_api_compatibility_fixture::external_legacy_migration_surface_compiles --skip relationship_capability_fixture::pascal_relationship_semantics_compile_as_a_complete_query_capability --skip repository_aggregate_consumer_fixture::external_repository_aggregate_consumer_requires_no_direct_graphql_dependency
+      - run: >-
+          cargo nextest run -p graphql-orm -E
+          'not ((binary(=consumer_fixtures) & test(=backend_coexistence_fixture::sqlite_and_mssql_services_can_share_one_graphql_orm_build))
+          | (binary(=consumer_fixtures) & test(=backend_coexistence_fixture::direct_host_dependency_resolves_one_exact_agql_auth_universe))
+          | (binary(=cross_crate_fixtures) & test(=cross_crate_relations_fixture::generated_relationships_execute_across_real_crate_boundaries))
+          | (binary(=cross_crate_fixtures) & test(=federation_end_to_end_fixture::two_orm_subgraphs_compose_and_join_through_the_router))
+          | (binary(=consumer_fixtures) & test(=migration_api_compatibility_fixture::external_legacy_migration_surface_compiles))
+          | (binary(=consumer_fixtures) & test(=relationship_capability_fixture::pascal_relationship_semantics_compile_as_a_complete_query_capability))
+          | (binary(=consumer_fixtures) & test(=repository_aggregate_consumer_fixture::external_repository_aggregate_consumer_requires_no_direct_graphql_dependency)))'
       - run: cargo test -p graphql-orm --doc
       - run: cargo nextest run -p graphql-orm --locked --features time --test time_host_fields --test implicit_timestamp_defaults
       - run: cargo nextest run -p graphql-orm --no-default-features --features sqlite,router-protocol --test federation_entity_keys_contract --test operation_catalog_sdl_conformance --test sqlite_input_disclosure
@@ -231,7 +239,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1
       - uses: ./.github/actions/ci-rust-test-tools
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-      - run: cargo nextest run -p graphql-orm --test consumer_fixtures --test cross_crate_fixtures
+      # Keep the fixture binaries sequential because they share target/fixtures.
+      - run: cargo nextest run -p graphql-orm --test consumer_fixtures
+      - run: cargo nextest run -p graphql-orm --test cross_crate_fixtures
       - name: Check backup adapter backend selection
         run: bash scripts/check-backup-backend-fixture.sh
       - name: Run the graphql-orm-usage skill examples and behaviour contract

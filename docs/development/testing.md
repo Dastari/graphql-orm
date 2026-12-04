@@ -166,10 +166,10 @@ switch often.
 
 ## Compile contracts
 
-The trybuild compile-fail and compile-pass contracts run in one test binary,
-`crates/graphql-orm/tests/compile_ui/`, with one module per area (they share
-the `support/ui.rs` lock and ran one at a time before). Select a module with a
-filter, for example
+The main trybuild compile-fail and compile-pass contracts live in
+`crates/graphql-orm/tests/compile_ui/`, with one module per area. Nextest runs
+the tests that acquire the shared `support/ui.rs` lock one at a time in the
+`compile-ui` group. Select a module with a filter, for example
 `cargo test -p graphql-orm --test compile_ui dependent_delete_ui::`.
 
 ## Required authorization and privacy regressions
@@ -239,11 +239,12 @@ default suite's `consumer_fixtures::migration_api_compatibility_fixture` module,
 same command.
 
 CI runs the same three jobs, and also moves the fixture runner tests into a
-fourth parallel job, `orm-fixtures`. There, `orm` runs the default suite with
-`--exact --skip` for each fixture runner test, and `orm-fixtures` runs those
-runner binaries. `scripts/check-ci-orm-split.py`, run by `workspace-integrity`,
-requires the skip list to be exactly the non-ignored tests of the binaries
-`orm-fixtures` runs, and no other test to share one of those names. A local
+fourth parallel job, `orm-fixtures`. The `orm` job excludes fixture tests with
+a nextest filterset that matches exact binary and test names.
+`orm-fixtures` runs the two fixture binaries in sequence because they share
+`target/fixtures`. The `workspace-integrity` job runs
+`scripts/check-ci-orm-split.py` to verify that the exclusions match all
+non-ignored tests in those binaries. A local
 `cargo test -p graphql-orm` still runs everything.
 
 ## ORM integration test harnesses
