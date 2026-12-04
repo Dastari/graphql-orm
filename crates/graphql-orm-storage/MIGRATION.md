@@ -10,6 +10,16 @@ supersedes: []
 
 # Migration Guide
 
+## 0.23.0 to 0.24.0 portable Windows local keys
+
+**Action needed** if you send Windows local storage keys containing device names
+such as `CON.txt` or `COM1`, or components ending in dots or spaces. Supply
+keys accepted by `validate_portable_blob_key`, and update references to keys
+that depended on a Windows filename alias. Windows local listings skip entries
+with nonportable names. Multipart cleanup skips those entries and removes
+addressable siblings. Directories that still contain skipped entries are left
+in place for operator cleanup.
+
 ## 0.22.0 to 0.23.0: local multipart, SMB reparse-point, and S3 hardening
 
 **Action needed** for hosts using plaintext `http://` S3 endpoints or SMB

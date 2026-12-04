@@ -10,6 +10,15 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.37.0
+
+- Add opt-in object read ceilings for authenticated, repository-bound manifests
+  sealed with designated keys. Format-3 manifests written by graphql-orm-backup
+  0.17.0 or later record measured sizes, so hosts can designate their current
+  signing key. Hosts that seal manifests themselves must confirm the sizes first.
+- Bound dedupe comparison reads by the confirmed source size.
+- Document applying repository capacity limits to ORM object-index backfill.
+
 ## Unreleased - 0.36.0
 
 - **Bounded verification and restore payload reads (Action needed if table or

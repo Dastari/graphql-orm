@@ -37,6 +37,8 @@ key and an independently retained repository identity:
 - Format 3 seals carry a repository UUID that must match both the host pin and
   the durable identity record. Storage cannot enroll its own UUID as a host
   trust anchor; initial creation is checked against the locally proposed value.
+  For designated keys, authenticated format-3 object sizes cap verification and
+  restore reads after repository binding is checked.
 - A repository may serve different bytes on each read, so a digest is checked
   against the bytes that are actually used, not only during verification.
   Restore and compaction hash each table and change payload as it is buffered

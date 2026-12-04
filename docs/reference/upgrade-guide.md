@@ -70,8 +70,12 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): `graphql-orm` 0.264.0; `graphql-orm-macros` 0.264.0; `graphql-orm-operation-catalog` 0.20.0; `graphql-orm-storage` 0.23.0; `graphql-orm-backup` 0.36.0; `graphql-orm-ai-tool-profiles` 0.34.0; `graphql-orm-ai` 0.181.0; `graphql-orm-router-protocol` 0.4.0; `graphql-orm-router` 0.24.0.
+Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.265.0**; **`graphql-orm-macros` 0.265.0**; `graphql-orm-operation-catalog` 0.20.0; **`graphql-orm-storage` 0.24.0**; **`graphql-orm-backup` 0.37.0**; `graphql-orm-ai-tool-profiles` 0.34.0; `graphql-orm-ai` 0.181.0; **`graphql-orm-router-protocol` 0.5.0**; **`graphql-orm-router` 0.25.0**.
 
+- **Action needed** for keys that depend on Windows filename aliases. Storage 0.24.0 refuses them and skips nonportable entries during local listing and multipart cleanup. [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0230-to-0240-portable-windows-local-keys)
+- **No action** for existing manifests. Backup 0.37.0 adds opt-in read ceilings for authenticated format-3 manifests. Hosts can designate their current key for library-written manifests with measured sizes. [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0360-to-0370-authenticated-object-read-ceilings-and-index-limits)
+- **No action** for deduplication. Backup 0.37.0 bounds dedupe comparison reads by the confirmed source size. [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0360-to-0370-authenticated-object-read-ceilings-and-index-limits)
+- **Action needed** to share a repository object limit with the separate ORM index. Backup 0.37.0 documents how to configure that backfill limit. [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0360-to-0370-authenticated-object-read-ceilings-and-index-limits)
 - **Action needed** — Router 0.25.0 extends the shared request-header deny-list
   for `RouterConfig::forward_header` (`forwardedHeaders`) and byte-route
   `forward_request_header` (`forwardRequestHeaders`) with additional proxy-set
