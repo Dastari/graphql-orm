@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if (( $# > 1 )) || [[ $# == 1 && $1 != --nextest ]]; then
+  echo "usage: $0 [--nextest]" >&2
+  exit 2
+fi
+runner=${1:-}
+
 # The selected tests own their loopback endpoints and use synthetic credentials.
 # Keep proxy configuration from routing those requests outside the fixture.
 unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
@@ -14,6 +20,13 @@ trap 'rm -rf -- "$result_dir"' EXIT
 run_owned_test() {
   local test_name=$1
   shift
+  if [[ "$runner" == --nextest ]]; then
+    # An exact name within one binary can select at most one test.
+    # An empty match fails, including if the test's ignore status changes.
+    cargo nextest run -p graphql-orm-storage --locked --color never --no-default-features \
+      --features s3 --test storage_s3 --no-tests fail -- "$test_name" --exact "$@"
+    return
+  fi
   local result_log="$result_dir/$test_name.log"
   cargo test -p graphql-orm-storage --locked --color never --no-default-features \
     --features s3 --test storage_s3 "$test_name" -- --exact "$@" \

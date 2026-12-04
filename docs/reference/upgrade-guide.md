@@ -3,8 +3,8 @@ title: Cumulative upgrade guide
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-03
-review_by: 2027-02-15
+last_reviewed: 2026-12-04
+review_by: 2027-06-04
 supersedes: []
 ---
 
@@ -72,9 +72,67 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.265.0**; **`graphql-orm-macros` 0.265.0**; `graphql-orm-operation-catalog` 0.20.0; **`graphql-orm-storage` 0.24.0**; **`graphql-orm-backup` 0.37.0**; `graphql-orm-ai-tool-profiles` 0.34.0; `graphql-orm-ai` 0.181.0; **`graphql-orm-router-protocol` 0.5.0**; **`graphql-orm-router` 0.25.0**.
 
+- **Action needed** for custom non-reentrant `RestoreObjectSink`
+  implementations (or buffered-default sinks needing a single-object memory
+  ceiling). Backup 0.38.0 runs `restore_objects` sink calls concurrently
+  (default 8); override `RestoreObjectSink::max_concurrency` to `1` or pass
+  `RestoreObjectsConfig::default().with_object_concurrency(1)` to
+  `restore_objects_with_config` for sequential writes (#1033).
+  [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0370-to-0380-streaming-payload-codecs-deduplicated-reads-and-dependency-cleanup)
+- **No action** for all other hosts — Backup 0.38.0 eliminates redundant object
+  dedup, verify, restore, compaction, and prune repository I/O while keeping
+  pre-write chain and unique-object validation by default (adding opt-in
+  `RestoreObjectVerification::SkipObjects` via `restore_snapshot_with_config`);
+  streams single-pass JSONL + zstd encode/decode off Tokio async worker threads
+  while checking stage limits before writing; runs prune deletions with bounded
+  concurrency and lock-safe draining; switches
+  `OrmBackupAdapter::restore_target_is_empty` to `SELECT 1 ... LIMIT 1`; and
+  trims `futures`/`secrecy` dependencies (#1033).
+  [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0370-to-0380-streaming-payload-codecs-deduplicated-reads-and-dependency-cleanup)
+- **Action needed** for post-image policies that read uncommitted state, and
+  for graceful shutdown. ORM and macros 0.273.0 add a caller-scoped,
+  transaction-bound reader for those checks. They preserve queued write
+  dispatch across request cancellation, with bounded detached work that
+  `Database::drain_detached_writes` waits for. They also correct batched SQL
+  Server temporal relations. [Migration](../../MIGRATION.md#02730-generated-write-dispatch-and-transaction-bound-policies)
+- **Action needed** for hosts serving authorized scans. ORM/macros 0.272.0 binds authorized scan cursors (`goms2`) in AEAD associated data to ORM identity and grant types (`AuthSubject`, `DbAuthContext`, `SystemAccess`), optional host bindings (`ScanCursorBinding` / `AuthorizedScanConfig::with_binding_fn`), and query context; fails closed (`AUTHORIZATION_MISCONFIGURED`) on GraphQL scans with no ORM identity or host binding; enforces a 1-hour default cursor TTL and 8 KiB default cursor cap (`with_max_cursor_bytes`); adds key-ID rotation (`AuthorizedScanConfig::with_keys`); and invalidates pre-upgrade `goms1` cursors (`CURSOR_INVALID`, including both directions during rolling deploys). [ORM migration](../../MIGRATION.md#02720-bind-authorized-scan-cursors-to-the-caller-and-add-expiry)
 - **No action** for existing data and SMB cursors. Storage 0.25.0 reduces SMB write requests and resumes paged listing from the last key. It also improves local and S3 streaming. [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0240-to-0250-provider-io-and-paging)
 - **Action needed** for SSE-KMS hosts whose credentials lack KMS permissions for checksum-enabled `HeadObject`. Grant the provider's required permissions before retrying completed multipart uploads. [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0240-to-0250-provider-io-and-paging)
 - **Action needed** for memory-constrained S3 hosts. Automatic multipart writes budget 32 MiB per upload for queued and assembling parts. Larger parts run alone and can reach 64 MiB, plus caller stream frames and HTTP client overhead. Adjust overlap with `S3StorageBackend::with_multipart_buffer_budget`. [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0240-to-0250-provider-io-and-paging)
+- **Action needed** — AI 0.185.0 enforces per-instance
+  `AiHarnessControlPlaneAccessPolicy` filtering on `aiHarnesses`,
+  `aiHarnessQuotas`, and `aiHarnessPooledQuota` (pooling only over permitted
+  instances), adds deterministic `statusMessage` sign-in-material validation,
+  and warns hosts not to enable `async_graphql::extensions::OpenTelemetry`
+  without scrubbing `graphql.variables` and `graphql.source` on
+  credential-bearing schemas.
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01820-to-01850-ai-harness-list-policy-filtering-and-secret-channel-docs)
+- **No action** — ORM/macros 0.270.0 initializes runtime node versions on
+  Create without a schema default (#1071).
+  [Migration](../../MIGRATION.md#02700-runtime-create-without-a-version-default)
+- **Action needed** — ORM/macros 0.269.0 preserves opaque index metadata
+  during schema diffing and reports conflicting declarations during
+  migration planning (#880). [Migration](../../MIGRATION.md#02690-opaque-catalog-indexes)
+- **No action** — ORM/macros 0.269.0 accepts quoted portable PostgreSQL
+  identifiers in static runtime schema conversion (#1038).
+  [Migration](../../MIGRATION.md#02690-quoted-postgresql-identifiers)
+- **Action needed** — AI 0.184.0 reports conflicts during ORM planning if a
+  host covering or opaque filtered index shares the legacy approval lookup
+  index name. The plain legacy index uses the existing upgrade flow.
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01840-legacy-approval-lookup-index-planning)
+- **No action** — ORM/macros 0.268.0 adds the opt-in
+  `internal_key(from, to, side = "source" | "target" | "both")` relation option
+  for asymmetric server-side join pairs where one side stays off public
+  projections and client relation coordinates while the other side or target
+  repository writes keep their existing admitted surface (#1018).
+  [Migration](../../MIGRATION.md#02680-asymmetric-internal-relation-keys)
+- **No action** — AI 0.183.0 adds the opt-in `AiProviderDnsResolver` hook
+  (`with_dns_resolver`) across all built-in HTTP provider adapters and OpenAI
+  HTTP deletion services so hosts can validate and pin resolved socket
+  addresses at connect time (#1072), and sets a static client-level
+  `connect_timeout` of `min(timeout, 60s)` on shared HTTP provider clients
+  while keeping connection pooling (Refs #1064).
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01820-to-01830-http-provider-dns-pinning-and-connect-timeout)
 - **Action needed** for keys that depend on Windows filename aliases. Storage 0.24.0 refuses them and skips nonportable entries during local listing and multipart cleanup. [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0230-to-0240-portable-windows-local-keys)
 - **No action** for existing manifests. Backup 0.37.0 adds opt-in read ceilings for authenticated format-3 manifests. Hosts can designate their current key for library-written manifests with measured sizes. [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0360-to-0370-authenticated-object-read-ceilings-and-index-limits)
 - **No action** for deduplication. Backup 0.37.0 bounds dedupe comparison reads by the confirmed source size. [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0360-to-0370-authenticated-object-read-ceilings-and-index-limits)

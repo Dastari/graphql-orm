@@ -1,11 +1,20 @@
-use std::collections::HashSet;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
+use futures_util::{StreamExt, stream};
 use uuid::Uuid;
 
 use crate::{
-    BackupError, BackupRepository, BackupSnapshotManifest, RepositoryLock, RepositoryLockOptions,
-    backup::snapshot_blob_keys, load_manifest, load_manifest_chain,
-    manifest::required_authenticator, snapshot_manifest_key,
+    BackupError, BackupRepository, BackupSnapshotManifest, DEFAULT_OBJECT_CONCURRENCY,
+    RepositoryLock, RepositoryLockOptions,
+    backup::snapshot_blob_keys,
+    manifest::{load_manifest_with_identity, required_authenticator},
+    snapshot_manifest_key, validate_manifest_chain,
 };
 
 /// Told about every snapshot [`prune_observed`] and
@@ -183,7 +192,8 @@ async fn prune_inner(
     keep_policy: &KeepPolicy,
     observer: &dyn SnapshotDeletionObserver,
 ) -> Result<PruneResult, BackupError> {
-    let mut manifests = load_all_manifests(repository).await?;
+    let mut verified_identity = None;
+    let mut manifests = load_all_manifests(repository, &mut verified_identity).await?;
     ensure_listed_parents(repository, &manifests).await?;
     // A listing that hid a newer child would expire its parent: confirm the
     // listing before deleting anything.
@@ -201,10 +211,20 @@ async fn prune_inner(
         .map(|manifest| manifest.snapshot_id)
         .collect::<Vec<_>>();
 
+    let manifests_by_id = manifests
+        .iter()
+        .map(|manifest| (manifest.snapshot_id, manifest))
+        .collect::<HashMap<_, _>>();
     let mut retained_ids = HashSet::new();
     let mut reachable_content_keys = HashSet::new();
     for snapshot_id in selected {
-        let chain = load_manifest_chain(repository, snapshot_id).await?;
+        let chain = resolve_manifest_chain_from_loaded(
+            repository,
+            snapshot_id,
+            &manifests_by_id,
+            &mut verified_identity,
+        )
+        .await?;
         for manifest in chain {
             retained_ids.insert(manifest.snapshot_id);
             collect_reachable_keys(&manifest, &mut reachable_content_keys);
@@ -222,21 +242,22 @@ async fn prune_inner(
     for snapshot_id in &expired_ids {
         // Record first, then delete: a failure below must not lose the id.
         observer.snapshot_will_be_deleted(*snapshot_id).await?;
-        for key in snapshot_blob_keys(repository, *snapshot_id).await? {
-            repository.delete_blob(&key).await?;
-            deleted_blobs += 1;
-        }
+        let keys = snapshot_blob_keys(repository, *snapshot_id).await?;
+        deleted_blobs += delete_blobs_concurrently(repository, keys).await?;
     }
 
-    ensure_stable_listing(repository, &retained_ids).await?;
-    let deleted_orphan_blobs = delete_orphaned_payloads(repository, &retained_ids).await?;
+    // Confirm the post-deletion snapshot listing once and reuse the listed
+    // keys for orphan cleanup without a second `"snapshots"` listing.
+    let listed_snapshot_keys = ensure_stable_listing_and_keys(repository, &retained_ids).await?;
+    let deleted_orphan_blobs =
+        delete_orphaned_payloads(repository, &retained_ids, listed_snapshot_keys).await?;
     deleted_blobs += deleted_orphan_blobs;
-    for key in content_blob_keys(repository).await? {
-        if !reachable_content_keys.contains(&key) {
-            repository.delete_blob(&key).await?;
-            deleted_blobs += 1;
-        }
-    }
+    let unreferenced_keys = content_blob_keys(repository)
+        .await?
+        .into_iter()
+        .filter(|key| !reachable_content_keys.contains(key))
+        .collect::<Vec<_>>();
+    deleted_blobs += delete_blobs_concurrently(repository, unreferenced_keys).await?;
 
     Ok(PruneResult {
         retained_snapshots: retained_ids.len(),
@@ -247,6 +268,37 @@ async fn prune_inner(
     })
 }
 
+/// Resolves a retained snapshot's parent chain from manifests already loaded
+/// and verified in memory, avoiding redundant manifest downloads.
+async fn resolve_manifest_chain_from_loaded(
+    repository: &dyn BackupRepository,
+    snapshot_id: Uuid,
+    loaded: &HashMap<Uuid, &BackupSnapshotManifest>,
+    verified_identity: &mut Option<Uuid>,
+) -> Result<Vec<BackupSnapshotManifest>, BackupError> {
+    let mut chain = Vec::new();
+    let mut seen = HashSet::new();
+    let mut next = Some(snapshot_id);
+
+    while let Some(current_id) = next {
+        if !seen.insert(current_id) {
+            return Err(BackupError::InvalidManifestChain {
+                reason: format!("duplicate snapshot id {current_id}"),
+            });
+        }
+        let manifest = match loaded.get(&current_id) {
+            Some(manifest) => (*manifest).clone(),
+            None => load_manifest_with_identity(repository, current_id, verified_identity).await?,
+        };
+        next = manifest.parent_snapshot_id;
+        chain.push(manifest);
+    }
+
+    chain.reverse();
+    validate_manifest_chain(&chain)?;
+    Ok(chain)
+}
+
 /// Deletes blobs in snapshot directories that hold no manifest.
 ///
 /// A directory whose manifest is stored but was not listed aborts the sweep
@@ -254,10 +306,11 @@ async fn prune_inner(
 async fn delete_orphaned_payloads(
     repository: &dyn BackupRepository,
     retained_ids: &HashSet<Uuid>,
+    listed_snapshot_keys: Vec<String>,
 ) -> Result<usize, BackupError> {
     let mut checked = HashSet::new();
-    let mut deleted = 0_usize;
-    for key in repository.list_blobs("snapshots").await? {
+    let mut orphan_keys = Vec::new();
+    for key in listed_snapshot_keys {
         let Some(snapshot_id) = snapshot_id_from_payload_key(&key) else {
             continue;
         };
@@ -273,10 +326,43 @@ async fn delete_orphaned_payloads(
                 "snapshot {snapshot_id} has a stored manifest that was not listed"
             )));
         }
-        repository.delete_blob(&key).await?;
-        deleted += 1;
+        orphan_keys.push(key);
     }
-    Ok(deleted)
+    delete_blobs_concurrently(repository, orphan_keys).await
+}
+
+async fn delete_blobs_concurrently(
+    repository: &dyn BackupRepository,
+    keys: Vec<String>,
+) -> Result<usize, BackupError> {
+    let count = keys.len();
+    // Set by the first failure. Deletes already in flight are awaited rather
+    // than dropped mid-request, so none can land after the repository lock is
+    // released.
+    let stop = Arc::new(AtomicBool::new(false));
+    let outcomes = stream::iter(keys)
+        .map(|key| {
+            let stop = Arc::clone(&stop);
+            async move {
+                if stop.load(Ordering::SeqCst) {
+                    return None;
+                }
+                let outcome = repository.delete_blob(&key).await;
+                if outcome.is_err() {
+                    stop.store(true, Ordering::SeqCst);
+                }
+                Some(outcome)
+            }
+        })
+        .buffer_unordered(DEFAULT_OBJECT_CONCURRENCY)
+        .collect::<Vec<_>>()
+        .await;
+    for outcome in outcomes {
+        if let Some(Err(error)) = outcome {
+            return Err(error);
+        }
+    }
+    Ok(count)
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -348,12 +434,14 @@ async fn delete_snapshot_inner(
     // manifest, which is not trusted. Its payload keys come from the listing.
     let unadmitted = !required_authenticator(repository)?.admits_snapshot(snapshot_id);
     let listed_ids = list_manifest_ids(repository).await?;
+    let mut verified_identity = None;
     let mut manifests = Vec::new();
     for listed in &listed_ids {
         if unadmitted && *listed == snapshot_id {
             continue;
         }
-        manifests.push(load_manifest(repository, *listed).await?);
+        manifests
+            .push(load_manifest_with_identity(repository, *listed, &mut verified_identity).await?);
     }
     ensure_listed_parents(repository, &manifests).await?;
     // A listing that hid a child would pass the dependency check below.
@@ -377,11 +465,11 @@ async fn delete_snapshot_inner(
 
     // Record first, then delete: a failure below must not lose the id.
     observer.snapshot_will_be_deleted(snapshot_id).await?;
-    let mut deleted_blobs = 0_usize;
-    for key in snapshot_blob_keys(repository, snapshot_id).await? {
-        repository.delete_blob(&key).await?;
-        deleted_blobs += 1;
-    }
+    let mut deleted_blobs = delete_blobs_concurrently(
+        repository,
+        snapshot_blob_keys(repository, snapshot_id).await?,
+    )
+    .await?;
 
     let mut reachable_content_keys = HashSet::new();
     for manifest in manifests
@@ -396,12 +484,12 @@ async fn delete_snapshot_inner(
         .filter(|id| *id != snapshot_id)
         .collect::<HashSet<_>>();
     ensure_stable_listing(repository, &remaining_ids).await?;
-    for key in content_blob_keys(repository).await? {
-        if !reachable_content_keys.contains(&key) {
-            repository.delete_blob(&key).await?;
-            deleted_blobs += 1;
-        }
-    }
+    let unreferenced_keys = content_blob_keys(repository)
+        .await?
+        .into_iter()
+        .filter(|key| !reachable_content_keys.contains(key))
+        .collect::<Vec<_>>();
+    deleted_blobs += delete_blobs_concurrently(repository, unreferenced_keys).await?;
 
     Ok(DeleteSnapshotResult {
         deleted_blobs,
@@ -412,13 +500,15 @@ async fn delete_snapshot_inner(
 
 async fn load_all_manifests(
     repository: &dyn BackupRepository,
+    verified_identity: &mut Option<Uuid>,
 ) -> Result<Vec<BackupSnapshotManifest>, BackupError> {
     let mut manifests = Vec::new();
     for key in repository.list_blobs("snapshots").await? {
         let Some(snapshot_id) = snapshot_id_from_manifest_key(&key) else {
             continue;
         };
-        manifests.push(load_manifest(repository, snapshot_id).await?);
+        manifests
+            .push(load_manifest_with_identity(repository, snapshot_id, verified_identity).await?);
     }
     Ok(manifests)
 }
@@ -479,7 +569,21 @@ async fn ensure_stable_listing(
     repository: &dyn BackupRepository,
     expected: &HashSet<Uuid>,
 ) -> Result<(), BackupError> {
-    let listed = list_manifest_ids(repository).await?;
+    ensure_stable_listing_and_keys(repository, expected).await?;
+    Ok(())
+}
+
+/// Like [`ensure_stable_listing`], also returning the raw keys listed under
+/// `"snapshots"` so callers can inspect orphan payloads without listing again.
+async fn ensure_stable_listing_and_keys(
+    repository: &dyn BackupRepository,
+    expected: &HashSet<Uuid>,
+) -> Result<Vec<String>, BackupError> {
+    let keys = repository.list_blobs("snapshots").await?;
+    let listed = keys
+        .iter()
+        .filter_map(|key| snapshot_id_from_manifest_key(key))
+        .collect::<HashSet<_>>();
     if listed != *expected {
         let mut unexpected = listed.difference(expected).copied().collect::<Vec<_>>();
         let mut missing = expected.difference(&listed).copied().collect::<Vec<_>>();
@@ -490,7 +594,7 @@ async fn ensure_stable_listing(
              no longer listed: {missing:?})"
         )));
     }
-    Ok(())
+    Ok(keys)
 }
 
 fn incomplete_listing(detail: String) -> BackupError {

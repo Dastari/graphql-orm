@@ -1,0 +1,5 @@
+error[E0080]: evaluation panicked: relation `Source.target` declares internal_key(side = "source") target `Target.binding`, which is not a certified persisted column on `Target`; target metadata must declare the physical column, and a target certifies no column when its table or any column name is non-ASCII, longer than 63 bytes or starts with `__gom_`
+  --> tests/ui/internal_keys/hand_written_target.rs:13:10
+   |
+13 | #[derive(GraphQLEntity, Clone, Debug, serde::Serialize, serde::Deserialize)]
+   |          ^^^^^^^^^^^^^ evaluation of `_` failed here

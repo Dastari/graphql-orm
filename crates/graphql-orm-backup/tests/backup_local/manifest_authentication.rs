@@ -1003,7 +1003,7 @@ async fn payload_swapped_after_verification_is_never_applied_or_compacted() {
     let table_key = manifest.database.tables[0].content_key.clone();
     let forged = serialize_rows(&[row("users", "99", "forged")]);
 
-    // Genuine bytes on the first read (verification), forged bytes after.
+    // Genuine bytes on the first read (restore validation), forged bytes on decode.
     let swapping = SwappingRepository::new(inner.clone(), &table_key, forged.clone());
     let target = MockDatabase::default();
     let error = restore_snapshot(
@@ -1024,9 +1024,16 @@ async fn payload_swapped_after_verification_is_never_applied_or_compacted() {
         BackupError::ChecksumMismatch { ref key, .. } if *key == table_key
     ));
     assert!(target.restored().is_empty(), "forged rows never applied");
-    assert!(swapping.reads() >= 2, "verification and use both read");
+    assert_eq!(
+        swapping.reads(),
+        2,
+        "restore validation read once and preparation read once"
+    );
 
     let swapping = SwappingRepository::new(inner.clone(), &table_key, forged);
+    verify_manifest_and_objects(&swapping, &manifest)
+        .await
+        .expect("verification passes on genuine first read");
     let request = compact_request(manifest.snapshot_id);
     let new_id = request.snapshot_id;
     let error = compact_chain(&swapping, request)
@@ -1036,6 +1043,11 @@ async fn payload_swapped_after_verification_is_never_applied_or_compacted() {
         error,
         BackupError::ChecksumMismatch { ref key, .. } if *key == table_key
     ));
+    assert_eq!(
+        swapping.reads(),
+        2,
+        "explicit verification read once and compaction read once"
+    );
     assert!(
         !inner
             .blob_exists(&snapshot_manifest_key(new_id))
@@ -1107,7 +1119,7 @@ async fn change_payload_swapped_after_verification_is_never_applied_or_compacted
     forged.push(b'\n');
     let forged = Bytes::from(compress_payload(&forged).expect("compress"));
 
-    // Genuine bytes on the first read (verification), forged bytes after.
+    // Genuine bytes on the first read (restore validation), forged bytes on decode.
     let swapping = SwappingRepository::new(inner.clone(), &change_key, forged.clone());
     let target = MockDatabase::default();
     let error = restore_snapshot(
@@ -1121,8 +1133,9 @@ async fn change_payload_swapped_after_verification_is_never_applied_or_compacted
     let BackupError::RestoreStageFailed { progress, source } = error else {
         panic!("restore errors identify their stage");
     };
-    // Chain restore applies stage by stage: the genuine full stage was
-    // applied, and the change stage failed while it was prepared.
+    // Chain restore applies stage by stage: validation verified the genuine
+    // chain, the full stage was applied, and the swapped change payload failed
+    // during preparation before applying.
     assert_eq!(progress.phase, RestoreFailurePhase::Preparation);
     assert_eq!(progress.failed_manifest_id, Some(incremental.snapshot_id));
     assert_eq!(progress.completed_manifest_ids, [full.snapshot_id]);
@@ -1135,9 +1148,16 @@ async fn change_payload_swapped_after_verification_is_never_applied_or_compacted
         target.restored_changes().is_empty(),
         "forged change never applied"
     );
-    assert!(swapping.reads() >= 2, "verification and use both read");
+    assert_eq!(
+        swapping.reads(),
+        2,
+        "restore validation read once and preparation read once"
+    );
 
     let swapping = SwappingRepository::new(inner.clone(), &change_key, forged);
+    verify_manifest_and_objects(&swapping, &incremental)
+        .await
+        .expect("verification passes on genuine first read");
     let request = compact_request(incremental.snapshot_id);
     let new_id = request.snapshot_id;
     let error = compact_chain(&swapping, request)
@@ -1147,6 +1167,11 @@ async fn change_payload_swapped_after_verification_is_never_applied_or_compacted
         error,
         BackupError::ChecksumMismatch { ref key, .. } if *key == change_key
     ));
+    assert_eq!(
+        swapping.reads(),
+        2,
+        "explicit verification read once and compaction read once"
+    );
     assert!(
         !inner
             .blob_exists(&snapshot_manifest_key(new_id))
@@ -1178,7 +1203,7 @@ impl graphql_orm_backup::RestoreObjectSink for EarlyStopSink {
         object: BackupObjectRef,
         stream: StorageByteStream,
     ) -> Result<(), BackupError> {
-        use futures::StreamExt;
+        use futures_util::StreamExt;
         let mut stream = stream.into_inner();
         for _ in 0..self.chunks {
             if stream.next().await.is_none() {
@@ -2336,4 +2361,583 @@ async fn a_truncated_payload_fails_verification_and_is_never_restored() {
         "the payload's checksum refuses it"
     );
     assert!(target.restored().is_empty());
+}
+
+// ---- Review #1089 reproductions (not part of the PR) ----
+
+async fn review_1089_chain(
+    inner: &LocalBackupRepository,
+    change: BackupChangeExport,
+) -> (BackupSnapshotManifest, BackupSnapshotManifest) {
+    let full = backup_with_object(inner, "media/a.txt").await;
+    let source = MockDatabase {
+        changes: vec![change],
+        ..MockDatabase::default()
+    };
+    let incremental = create_incremental_backup(
+        inner,
+        &source,
+        &MockObjectIndex {
+            object: entry_ref(&full.objects[0]),
+            bytes: Bytes::from_static(b"object bytes"),
+        },
+        IncrementalBackupRequest {
+            snapshot_id: Uuid::new_v4(),
+            parent_snapshot_id: full.snapshot_id,
+            created_at: full.created_at + 1,
+            app_id: full.app_id.clone(),
+            app_version: full.app_version.clone(),
+        },
+    )
+    .await
+    .expect("incremental backup")
+    .manifest;
+    (full, incremental)
+}
+
+/// R1: a corrupt payload later in the chain must be refused before any stage
+/// is applied (origin/main verified the whole chain in the Validation phase).
+#[tokio::test]
+async fn review_1089_r1_corrupt_later_chain_payload_refused_before_any_write() {
+    let temp = TempDir::new().expect("temp dir");
+    let inner = repository(&temp);
+    let (_full, incremental) = review_1089_chain(
+        &inner,
+        BackupChangeExport {
+            table_name: "users".to_string(),
+            primary_key: "2".to_string(),
+            action: graphql_orm_backup::BackupChangeAction::Create,
+            row: Some(row("users", "2", "Grace")),
+            changed_at: 1_775_174_450,
+        },
+    )
+    .await;
+    let change_key = incremental.database.changes[0].content_key.clone();
+    inner
+        .put_blob(&change_key, Bytes::from_static(b"corrupted change payload"))
+        .await
+        .expect("corrupt the stored change payload");
+
+    let target = MockDatabase::default();
+    let error = restore_snapshot(
+        &inner,
+        &target,
+        incremental.snapshot_id,
+        RestoreContext::empty_database(),
+    )
+    .await
+    .expect_err("corrupt chain refused");
+    let BackupError::RestoreStageFailed { progress, .. } = error else {
+        panic!("restore errors identify their stage");
+    };
+    assert!(
+        target.restored().is_empty(),
+        "full stage was applied before the corrupt incremental payload was detected: phase {:?}, completed {:?}",
+        progress.phase,
+        progress.completed_manifest_ids
+    );
+    assert_eq!(progress.phase, RestoreFailurePhase::Validation);
+    assert!(progress.completed_manifest_ids.is_empty());
+}
+
+/// R2: restore_snapshot on origin/main refused a snapshot whose object blob is
+/// corrupt before writing any row.
+#[tokio::test]
+async fn review_1089_r2_corrupt_object_blob_refused_before_database_write() {
+    let temp = TempDir::new().expect("temp dir");
+    let inner = repository(&temp);
+    let full = backup_with_object(&inner, "media/a.txt").await;
+    inner
+        .put_blob(
+            &full.objects[0].content_key,
+            Bytes::from_static(b"corrupted object"),
+        )
+        .await
+        .expect("corrupt the stored object blob");
+    let target = MockDatabase::default();
+    let result = restore_snapshot(
+        &inner,
+        &target,
+        full.snapshot_id,
+        RestoreContext::empty_database(),
+    )
+    .await;
+    assert!(
+        result.is_err() && target.restored().is_empty(),
+        "snapshot with a corrupt object blob restored its rows: ok={} rows_applied={}",
+        result.is_ok(),
+        !target.restored().is_empty()
+    );
+}
+
+/// R4: compaction of a chain containing a row-less Create change.
+#[tokio::test]
+async fn review_1089_r4_rowless_create_change_compaction() {
+    let temp = TempDir::new().expect("temp dir");
+    let inner = repository(&temp);
+    let (_full, incremental) = review_1089_chain(
+        &inner,
+        BackupChangeExport {
+            table_name: "users".to_string(),
+            primary_key: "2".to_string(),
+            action: graphql_orm_backup::BackupChangeAction::Create,
+            row: None,
+            changed_at: 1_775_174_450,
+        },
+    )
+    .await;
+    let result = compact_chain(&inner, compact_request(incremental.snapshot_id)).await;
+    assert!(
+        result.is_ok(),
+        "existing chain with a row-less Create change no longer compacts: {result:?}"
+    );
+}
+
+/// Delegates to a local repository; deleting the manifest fails at once while
+/// other deletes are in flight for a few scheduler turns.
+struct InFlightDeleteRepository {
+    inner: LocalBackupRepository,
+    started: Arc<std::sync::atomic::AtomicUsize>,
+    completed: Arc<std::sync::atomic::AtomicUsize>,
+    fail_manifest_delete: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait]
+impl BackupRepository for InFlightDeleteRepository {
+    fn manifest_authenticator(&self) -> Option<&ManifestAuthenticator> {
+        self.inner.manifest_authenticator()
+    }
+    async fn get_blob_stream(&self, key: &str) -> Result<StorageByteStream, BackupError> {
+        self.inner.get_blob_stream(key).await
+    }
+    async fn get_blob(&self, key: &str) -> Result<Bytes, BackupError> {
+        self.inner.get_blob(key).await
+    }
+    async fn put_blob(&self, key: &str, body: Bytes) -> Result<(), BackupError> {
+        self.inner.put_blob(key, body).await
+    }
+    async fn put_blob_stream(&self, key: &str, body: StorageByteStream) -> Result<(), BackupError> {
+        self.inner.put_blob_stream(key, body).await
+    }
+    async fn put_blob_if_absent(&self, key: &str, body: Bytes) -> Result<bool, BackupError> {
+        self.inner.put_blob_if_absent(key, body).await
+    }
+    async fn put_blob_stream_if_absent(
+        &self,
+        key: &str,
+        body: StorageByteStream,
+    ) -> Result<bool, BackupError> {
+        self.inner.put_blob_stream_if_absent(key, body).await
+    }
+    async fn blob_exists(&self, key: &str) -> Result<bool, BackupError> {
+        self.inner.blob_exists(key).await
+    }
+    async fn list_blobs(&self, prefix: &str) -> Result<Vec<String>, BackupError> {
+        self.inner.list_blobs(prefix).await
+    }
+    async fn delete_blob_once(&self, key: &str) -> Result<(), BackupError> {
+        self.inner.delete_blob_once(key).await
+    }
+    async fn delete_blob(&self, key: &str) -> Result<(), BackupError> {
+        use std::sync::atomic::Ordering;
+        if self.fail_manifest_delete.load(Ordering::SeqCst) && key.ends_with("manifest.json") {
+            return Err(BackupError::UnsupportedOperation {
+                operation: "injected manifest delete failure".to_string(),
+            });
+        }
+        self.started.fetch_add(1, Ordering::SeqCst);
+        // A request that is on the wire: it lands after a few turns.
+        for _ in 0..64 {
+            tokio::task::yield_now().await;
+        }
+        let result = self.inner.delete_blob(key).await;
+        self.completed.fetch_add(1, Ordering::SeqCst);
+        result
+    }
+}
+
+/// R3: a failing delete must not abandon other deletes mid-request (they can
+/// still land after the repository lock is released).
+#[tokio::test]
+async fn review_1089_r3_failed_delete_does_not_abandon_in_flight_deletes() {
+    use std::sync::atomic::Ordering;
+    let temp = TempDir::new().expect("temp dir");
+    let repo = InFlightDeleteRepository {
+        inner: repository(&temp),
+        started: Arc::default(),
+        completed: Arc::default(),
+        fail_manifest_delete: std::sync::atomic::AtomicBool::new(false),
+    };
+    let full = try_backup(&repo, "media/a.txt").await.expect("backup");
+    repo.fail_manifest_delete.store(true, Ordering::SeqCst);
+    let error = delete_snapshot(&repo, full.snapshot_id, &RepositoryLockOptions::default())
+        .await
+        .expect_err("injected failure");
+    assert!(
+        matches!(error, BackupError::UnsupportedOperation { .. }),
+        "{error:?}"
+    );
+    let lock_released = !repo
+        .inner
+        .blob_exists(graphql_orm_backup::REPOSITORY_LOCK_KEY)
+        .await
+        .expect("exists");
+    assert_eq!(
+        repo.started.load(Ordering::SeqCst),
+        repo.completed.load(Ordering::SeqCst),
+        "a delete that started was dropped mid-request (lock released: {lock_released})"
+    );
+}
+
+/// Counts database payload writes; delegates everything else.
+struct PayloadPutCounter {
+    inner: LocalBackupRepository,
+    puts: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+#[async_trait]
+impl BackupRepository for PayloadPutCounter {
+    fn capacity_limits(&self) -> graphql_orm_backup::BackupCapacityLimits {
+        self.inner.capacity_limits()
+    }
+    fn manifest_authenticator(&self) -> Option<&ManifestAuthenticator> {
+        self.inner.manifest_authenticator()
+    }
+    async fn get_blob_stream(&self, key: &str) -> Result<StorageByteStream, BackupError> {
+        self.inner.get_blob_stream(key).await
+    }
+    async fn get_blob(&self, key: &str) -> Result<Bytes, BackupError> {
+        self.inner.get_blob(key).await
+    }
+    async fn put_blob(&self, key: &str, body: Bytes) -> Result<(), BackupError> {
+        if key.contains("/database/") {
+            self.puts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        self.inner.put_blob(key, body).await
+    }
+    async fn put_blob_stream(&self, key: &str, body: StorageByteStream) -> Result<(), BackupError> {
+        self.inner.put_blob_stream(key, body).await
+    }
+    async fn put_blob_if_absent(&self, key: &str, body: Bytes) -> Result<bool, BackupError> {
+        self.inner.put_blob_if_absent(key, body).await
+    }
+    async fn put_blob_stream_if_absent(
+        &self,
+        key: &str,
+        body: StorageByteStream,
+    ) -> Result<bool, BackupError> {
+        self.inner.put_blob_stream_if_absent(key, body).await
+    }
+    async fn blob_exists(&self, key: &str) -> Result<bool, BackupError> {
+        self.inner.blob_exists(key).await
+    }
+    async fn list_blobs(&self, prefix: &str) -> Result<Vec<String>, BackupError> {
+        self.inner.list_blobs(prefix).await
+    }
+    async fn delete_blob_once(&self, key: &str) -> Result<(), BackupError> {
+        self.inner.delete_blob_once(key).await
+    }
+    async fn delete_blob(&self, key: &str) -> Result<(), BackupError> {
+        self.inner.delete_blob(key).await
+    }
+}
+
+/// R5: usage.md promises decoded payload and stage sizes are checked before
+/// any write.
+#[tokio::test]
+async fn review_1089_r5_stage_limit_refused_before_any_payload_write() {
+    let temp = TempDir::new().expect("temp dir");
+    let repo = PayloadPutCounter {
+        inner: repository(&temp).with_capacity_limits(graphql_orm_backup::BackupCapacityLimits {
+            stage_bytes: BackupByteLimit::Bytes(700),
+            ..graphql_orm_backup::BackupCapacityLimits::default()
+        }),
+        puts: Arc::default(),
+    };
+    let table = |name: &str| BackupTableExport {
+        table_name: name.to_string(),
+        rows: (0..3)
+            .map(|n| row(name, &n.to_string(), "a name of moderate length"))
+            .collect(),
+    };
+    let database = MockDatabase {
+        tables: vec![table("alpha"), table("beta")],
+        ..MockDatabase::default()
+    };
+    let bytes = Bytes::from_static(b"object bytes");
+    let objects = MockObjectIndex {
+        object: BackupObjectRef {
+            object_id: Uuid::new_v4(),
+            storage_key: "media/a.txt".to_string(),
+            sha256_hex: bytes_sha256_hex(&bytes),
+            size_bytes: bytes.len() as u64,
+            mime_type: None,
+        },
+        bytes,
+    };
+    let error = create_full_backup(
+        &repo,
+        &database,
+        &objects,
+        FullBackupRequest {
+            snapshot_id: Uuid::new_v4(),
+            created_at: 1_775_174_400,
+            app_id: "example-app".to_string(),
+            app_version: "0.1.0".to_string(),
+        },
+    )
+    .await
+    .expect_err("stage limit exceeded");
+    assert!(
+        matches!(error, BackupError::BackupCapacityExceeded { .. }),
+        "{error:?}"
+    );
+    assert_eq!(
+        repo.puts.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "a payload was written before the stage limit refused the backup"
+    );
+}
+
+/// F2 opt-in: SkipObjects skips object blob verification while F1 still refuses
+/// a corrupt later chain DB payload in Validation before any write.
+#[tokio::test]
+async fn restore_snapshot_skip_objects_still_validates_chain_db_payloads_before_write() {
+    let temp = TempDir::new().expect("temp dir");
+    let inner = repository(&temp);
+    let (full, incremental) = review_1089_chain(
+        &inner,
+        BackupChangeExport {
+            table_name: "users".to_string(),
+            primary_key: "2".to_string(),
+            action: graphql_orm_backup::BackupChangeAction::Create,
+            row: Some(row("users", "2", "Grace")),
+            changed_at: 1_775_174_450,
+        },
+    )
+    .await;
+    // Corrupt the object blob: SkipObjects opt-in restores DB rows without
+    // reading the object blob.
+    inner
+        .put_blob(
+            &full.objects[0].content_key,
+            Bytes::from_static(b"corrupted object"),
+        )
+        .await
+        .expect("corrupt object");
+    let skip_config = graphql_orm_backup::RestoreSnapshotConfig::default()
+        .with_object_verification(graphql_orm_backup::RestoreObjectVerification::SkipObjects);
+    let target = MockDatabase::default();
+    graphql_orm_backup::restore_snapshot_with_config(
+        &inner,
+        &target,
+        incremental.snapshot_id,
+        RestoreContext::empty_database(),
+        &skip_config,
+    )
+    .await
+    .expect("SkipObjects restores DB rows despite corrupt object");
+    assert!(!target.restored().is_empty());
+
+    // Now also corrupt the later incremental change payload: even with
+    // SkipObjects, Validation refuses it before writing anything.
+    let change_key = incremental.database.changes[0].content_key.clone();
+    inner
+        .put_blob(&change_key, Bytes::from_static(b"corrupted change payload"))
+        .await
+        .expect("corrupt change payload");
+    let target2 = MockDatabase::default();
+    let error = graphql_orm_backup::restore_snapshot_with_config(
+        &inner,
+        &target2,
+        incremental.snapshot_id,
+        RestoreContext::empty_database(),
+        &skip_config,
+    )
+    .await
+    .expect_err("corrupt change payload refused even with SkipObjects");
+    let BackupError::RestoreStageFailed { progress, .. } = error else {
+        panic!("restore errors identify their stage");
+    };
+    assert_eq!(progress.phase, RestoreFailurePhase::Validation);
+    assert!(progress.completed_manifest_ids.is_empty());
+    assert!(target2.restored().is_empty());
+}
+
+/// F3: `prune` also awaits every in-flight delete before releasing the lock.
+#[tokio::test]
+async fn prune_failed_delete_does_not_abandon_in_flight_deletes() {
+    use std::sync::atomic::Ordering;
+    let temp = TempDir::new().expect("temp dir");
+    let repo = InFlightDeleteRepository {
+        inner: repository(&temp),
+        started: Arc::default(),
+        completed: Arc::default(),
+        fail_manifest_delete: std::sync::atomic::AtomicBool::new(false),
+    };
+    let _first = try_backup(&repo, "media/a.txt")
+        .await
+        .expect("first backup");
+    let _second = try_backup(&repo, "media/b.txt")
+        .await
+        .expect("second backup");
+    repo.fail_manifest_delete.store(true, Ordering::SeqCst);
+    let error = prune(
+        &repo,
+        &KeepPolicy {
+            keep_last: 1,
+            ..KeepPolicy::default()
+        },
+    )
+    .await
+    .expect_err("injected failure");
+    assert!(
+        matches!(error, BackupError::UnsupportedOperation { .. }),
+        "{error:?}"
+    );
+    let lock_released = !repo
+        .inner
+        .blob_exists(graphql_orm_backup::REPOSITORY_LOCK_KEY)
+        .await
+        .expect("exists");
+    assert_eq!(
+        repo.started.load(Ordering::SeqCst),
+        repo.completed.load(Ordering::SeqCst),
+        "a prune delete that started was dropped mid-request (lock released: {lock_released})"
+    );
+}
+
+/// F5: incremental backup and compaction also check stage limits before any
+/// database payload write.
+#[tokio::test]
+async fn incremental_and_compaction_stage_limit_refused_before_any_payload_write() {
+    let temp = TempDir::new().expect("temp dir");
+    let base_repo = repository(&temp);
+    let full = backup_with_object(&base_repo, "media/a.txt").await;
+    let limited_repo = PayloadPutCounter {
+        inner: base_repo
+            .clone()
+            .with_capacity_limits(graphql_orm_backup::BackupCapacityLimits {
+                stage_bytes: BackupByteLimit::Bytes(1000),
+                ..graphql_orm_backup::BackupCapacityLimits::default()
+            }),
+        puts: Arc::default(),
+    };
+    let make_changes = |table: &str| {
+        (0..3)
+            .map(|n| BackupChangeExport {
+                table_name: table.to_string(),
+                primary_key: n.to_string(),
+                action: graphql_orm_backup::BackupChangeAction::Create,
+                row: Some(row(table, &n.to_string(), "a name of moderate length")),
+                changed_at: full.created_at + 1,
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut changes = make_changes("alpha");
+    changes.extend(make_changes("beta"));
+    let inc_source = MockDatabase {
+        changes,
+        ..MockDatabase::default()
+    };
+    let bytes = Bytes::from_static(b"object bytes");
+    let objects = MockObjectIndex {
+        object: entry_ref(&full.objects[0]),
+        bytes,
+    };
+    let error = create_incremental_backup(
+        &limited_repo,
+        &inc_source,
+        &objects,
+        IncrementalBackupRequest {
+            snapshot_id: Uuid::new_v4(),
+            parent_snapshot_id: full.snapshot_id,
+            created_at: full.created_at + 1,
+            app_id: full.app_id.clone(),
+            app_version: full.app_version.clone(),
+        },
+    )
+    .await
+    .expect_err("incremental stage limit exceeded");
+    assert!(
+        matches!(error, BackupError::BackupCapacityExceeded { .. }),
+        "{error:?}"
+    );
+    assert_eq!(
+        limited_repo.puts.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "an incremental payload was written before the stage limit refused the backup"
+    );
+
+    // Now test compaction stage limit: full has table `alpha` (~540 B),
+    // incremental adds table `beta` (~795 B); each fits an 850 B stage limit on
+    // its own, while the compacted synthetic full merges both (~1080 B > 850 B)
+    // and must fail before writing any payload.
+    let compact_temp = TempDir::new().expect("compact temp dir");
+    let compact_repo = PayloadPutCounter {
+        inner: repository(&compact_temp).with_capacity_limits(
+            graphql_orm_backup::BackupCapacityLimits {
+                stage_bytes: BackupByteLimit::Bytes(850),
+                ..graphql_orm_backup::BackupCapacityLimits::default()
+            },
+        ),
+        puts: Arc::default(),
+    };
+    let full_db = MockDatabase {
+        tables: vec![BackupTableExport {
+            table_name: "alpha".to_string(),
+            rows: (0..3)
+                .map(|n| row("alpha", &n.to_string(), "a name of moderate length"))
+                .collect(),
+        }],
+        ..MockDatabase::default()
+    };
+    let compact_full = create_full_backup(
+        &compact_repo,
+        &full_db,
+        &objects,
+        FullBackupRequest {
+            snapshot_id: Uuid::new_v4(),
+            created_at: 1_775_174_400,
+            app_id: "example-app".to_string(),
+            app_version: "0.1.0".to_string(),
+        },
+    )
+    .await
+    .expect("single-table full fits 700 B stage")
+    .manifest;
+    let inc_beta_db = MockDatabase {
+        changes: make_changes("beta"),
+        ..MockDatabase::default()
+    };
+    let compact_inc = create_incremental_backup(
+        &compact_repo,
+        &inc_beta_db,
+        &objects,
+        IncrementalBackupRequest {
+            snapshot_id: Uuid::new_v4(),
+            parent_snapshot_id: compact_full.snapshot_id,
+            created_at: compact_full.created_at + 1,
+            app_id: compact_full.app_id.clone(),
+            app_version: compact_full.app_version.clone(),
+        },
+    )
+    .await
+    .expect("single-table incremental fits 700 B stage")
+    .manifest;
+    compact_repo
+        .puts
+        .store(0, std::sync::atomic::Ordering::SeqCst);
+    let error = compact_chain(&compact_repo, compact_request(compact_inc.snapshot_id))
+        .await
+        .expect_err("compaction stage limit exceeded");
+    assert!(
+        matches!(error, BackupError::BackupCapacityExceeded { .. }),
+        "{error:?}"
+    );
+    assert_eq!(
+        compact_repo.puts.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "a compacted payload was written before the stage limit refused compaction"
+    );
 }

@@ -136,16 +136,17 @@ impl OrmAiSupervisedResumeService {
         };
         let checkpoint =
             if let Some((continuation, reasoning)) = adopted.native_continuation_parts() {
-                match self
-                    .consequential_tools
-                    .native_approved_outcome_continuation(
-                        persisted.lease(),
-                        persisted.as_ref(),
-                        continuation,
-                        reasoning,
-                        adopted.result_egress_route(),
-                    )
-                    .await
+                match crate::orm_support::heap_future(|| {
+                    self.consequential_tools
+                        .native_approved_outcome_continuation(
+                            persisted.lease(),
+                            persisted.as_ref(),
+                            continuation,
+                            reasoning,
+                            adopted.result_egress_route(),
+                        )
+                })
+                .await
                 {
                     Ok((continuation, decision_id)) => {
                         Box::pin(self.checkpoints.persist_native_approved_outcome(
@@ -176,7 +177,11 @@ impl OrmAiSupervisedResumeService {
                     Some("supervised_continuation_checkpoint_uncertain".to_owned()),
                     provider_response_id,
                 )?;
-                match self.run_service.finish(persisted.lease(), completion).await {
+                match crate::orm_support::heap_future(|| {
+                    self.run_service.finish(persisted.lease(), completion)
+                })
+                .await
+                {
                     Ok(()) => Ok(AiSupervisedResumeOutcome::RecoveryRequired {
                         tool_call_id,
                         provider_turns,

@@ -102,6 +102,96 @@ pub struct PartitionedLink {
     pub endpoint: Option<PartitionedEndpoint>,
 }
 
+/// Asymmetric internal_key(side = "source") across crates: private source key
+/// joins to a public, already-authorized target column in another crate.
+#[derive(GraphQLEntity, serde::Serialize, serde::Deserialize, Clone, Debug)]
+#[cfg_attr(
+    feature = "sqlite",
+    graphql_entity(
+        backend = "sqlite",
+        table = "cross_asymmetric_source_links",
+        plural = "AsymmetricSourceLinks"
+    )
+)]
+#[cfg_attr(
+    feature = "postgres",
+    graphql_entity(
+        backend = "postgres",
+        table = "cross_asymmetric_source_links",
+        plural = "AsymmetricSourceLinks"
+    )
+)]
+#[cfg_attr(
+    feature = "mssql",
+    graphql_entity(
+        backend = "mssql",
+        table = "cross_asymmetric_source_links",
+        plural = "AsymmetricSourceLinks"
+    )
+)]
+pub struct AsymmetricSourceLink {
+    #[primary_key]
+    #[graphql_orm(auto_generated = false)]
+    #[sortable]
+    pub id: String,
+    pub endpoint_id: String,
+    #[graphql_orm(private)]
+    pub tenant_id: String,
+    #[relation(
+        target = "Endpoint",
+        from = ["endpoint_id", "tenant_id"],
+        to = ["id", "tenant_id"],
+        internal_key(from = "tenant_id", to = "tenant_id", side = "source"),
+        emit_fk = false
+    )]
+    pub endpoint: Option<Endpoint>,
+}
+
+/// Asymmetric internal_key(side = "target") across crates: readable source key
+/// joins to an unreadable target column in another crate; any public alias in
+/// the target crate withdraws INTERNAL_UNREADABLE_COLUMNS certification.
+#[derive(GraphQLEntity, serde::Serialize, serde::Deserialize, Clone, Debug)]
+#[cfg_attr(
+    feature = "sqlite",
+    graphql_entity(
+        backend = "sqlite",
+        table = "cross_asymmetric_target_links",
+        plural = "AsymmetricTargetLinks"
+    )
+)]
+#[cfg_attr(
+    feature = "postgres",
+    graphql_entity(
+        backend = "postgres",
+        table = "cross_asymmetric_target_links",
+        plural = "AsymmetricTargetLinks"
+    )
+)]
+#[cfg_attr(
+    feature = "mssql",
+    graphql_entity(
+        backend = "mssql",
+        table = "cross_asymmetric_target_links",
+        plural = "AsymmetricTargetLinks"
+    )
+)]
+pub struct AsymmetricTargetLink {
+    #[primary_key]
+    #[graphql_orm(auto_generated = false)]
+    #[sortable]
+    pub id: String,
+    pub endpoint_id: String,
+    pub partition_id: String,
+    #[relation(
+        target = "PartitionedEndpoint",
+        from = ["endpoint_id", "partition_id"],
+        to = ["id", "partition_id"],
+        internal_key(from = "partition_id", to = "partition_id", side = "target"),
+        emit_fk = false
+    )]
+    pub endpoint: Option<PartitionedEndpoint>,
+}
+
 #[derive(
     GraphQLEntity,
     GraphQLRelations,

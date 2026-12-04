@@ -37,9 +37,10 @@ impl AiProviderCallExecutor {
             .static_offering_deletion
             .as_ref()
             .ok_or(AiError::RuntimeNotReady)?;
-        sources
-            .validate_task_continuation_context(lease, &plan.budget.scope, context)
-            .await?;
+        heap_future(|| {
+            sources.validate_task_continuation_context(lease, &plan.budget.scope, context)
+        })
+        .await?;
         let original_outcome_hash = if plan.task_context_only {
             plan.replan_continuation
                 .as_ref()
@@ -113,99 +114,107 @@ impl AiProviderCallExecutor {
             definitely_unstarted_budget_denial: claim.is_none(),
         };
         let binding = crate::AiProviderRunBinding::from_lease(lease)?;
-        let operation = async {
-            let (authorization, original_cursor_fingerprint, cleanup_generation) =
-                if let Some(claim) = claim {
-                    let (cleanup, deletion_request) = sessions
-                        .prepare_static_offering_reset(lease, claim, &request)
-                        .await?;
-                    let original_cursor_fingerprint = deletion_request.cursor().fingerprint();
-                    self.runtime
-                        .close_all_provider_runs(
-                            &binding,
-                            crate::AiProviderRunCloseReason::Completed,
+        // Build the whole reset on the heap: it nests session cleanup, rebind and
+        // provider-thread creation below the retained turn being prepared.
+        let operation = {
+            let plan: &AiProviderCallPlan = plan;
+            let desired_offering_fingerprint = &desired_offering_fingerprint;
+            heap_future(move || async move {
+                let (authorization, original_cursor_fingerprint, cleanup_generation) =
+                    if let Some(claim) = claim {
+                        let (cleanup, deletion_request) = sessions
+                            .prepare_static_offering_reset(lease, claim, &request)
+                            .await?;
+                        let original_cursor_fingerprint = deletion_request.cursor().fingerprint();
+                        heap_future(|| {
+                            self.runtime.close_all_provider_runs(
+                                &binding,
+                                crate::AiProviderRunCloseReason::Completed,
+                            )
+                        })
+                        .await
+                        .map_err(|_| AiError::ProviderFailed)?;
+                        let absence = deletion
+                            .delete_or_confirm_absent(&deletion_request)
+                            .await
+                            .map_err(|_| AiError::ProviderFailed)?;
+                        sessions.complete_cleanup(&cleanup, absence).await?;
+                        let authorization = sessions
+                            .authorize_static_offering_rebind(lease, &cleanup, &request)
+                            .await?;
+                        (
+                            authorization,
+                            original_cursor_fingerprint,
+                            cleanup.cleanup_generation(),
                         )
-                        .await
-                        .map_err(|_| AiError::ProviderFailed)?;
-                    let absence = deletion
-                        .delete_or_confirm_absent(&deletion_request)
-                        .await
-                        .map_err(|_| AiError::ProviderFailed)?;
-                    sessions.complete_cleanup(&cleanup, absence).await?;
-                    let authorization = sessions
-                        .authorize_static_offering_rebind(lease, &cleanup, &request)
-                        .await?;
-                    (
-                        authorization,
-                        original_cursor_fingerprint,
-                        cleanup.cleanup_generation(),
-                    )
-                } else {
-                    // Only the exact SDK-marked unstarted denial tombstone can reach this route.
-                    // Its actual absence and original completed graph are freshly revalidated.
-                    let (authorization, fingerprint) = sessions
-                        .authorize_static_offering_budget_rebind(lease, &request)
-                        .await?;
-                    let generation = authorization.cleanup_generation;
-                    (authorization, fingerprint, generation)
-                };
-            sources
-                .validate_task_continuation_context(lease, &plan.budget.scope, context)
+                    } else {
+                        // Only the exact SDK-marked unstarted denial tombstone can reach this route.
+                        // Its actual absence and original completed graph are freshly revalidated.
+                        let (authorization, fingerprint) = sessions
+                            .authorize_static_offering_budget_rebind(lease, &request)
+                            .await?;
+                        let generation = authorization.cleanup_generation;
+                        (authorization, fingerprint, generation)
+                    };
+                heap_future(|| {
+                    sources.validate_task_continuation_context(lease, &plan.budget.scope, context)
+                })
                 .await?;
-            if let Some(offering) = &plan.capability_offering {
-                offering.validate()?;
-            }
-            let cursor = self
-                .runtime
-                .create_empty_provider_session(
-                    planned.descriptor().provider_kind(),
-                    &binding,
-                    planned.descriptor(),
-                    &fresh_request,
-                )
-                .await
-                .map_err(|_| AiError::ProviderFailed)?;
-            if cursor.fingerprint() == original_cursor_fingerprint {
-                let _ = self
-                    .runtime
-                    .discard_empty_provider_session(
+                if let Some(offering) = &plan.capability_offering {
+                    offering.validate()?;
+                }
+                let cursor = heap_future(|| {
+                    self.runtime.create_empty_provider_session(
                         planned.descriptor().provider_kind(),
                         &binding,
                         planned.descriptor(),
-                        &cursor,
+                        &fresh_request,
                     )
-                    .await;
-                return Err(AiError::Conflict);
-            }
-            let bind = crate::AiProviderSessionBindRequest::new(
-                planned.descriptor().clone(),
-                cursor.clone(),
-                planned.transcript_fingerprint(),
-                None,
-            )?
-            .with_installed_offering(desired_offering_fingerprint.clone())?;
-            let fresh_claim = match sessions.rebind_for_run(lease, authorization, bind).await {
-                Ok(claim) => claim,
-                Err(error) => {
-                    let _ = self
-                        .runtime
-                        .discard_empty_provider_session(
+                })
+                .await
+                .map_err(|_| AiError::ProviderFailed)?;
+                if cursor.fingerprint() == original_cursor_fingerprint {
+                    let _ = heap_future(|| {
+                        self.runtime.discard_empty_provider_session(
                             planned.descriptor().provider_kind(),
                             &binding,
                             planned.descriptor(),
                             &cursor,
                         )
-                        .await;
-                    return Err(error);
+                    })
+                    .await;
+                    return Err(AiError::Conflict);
                 }
-            };
-            Ok((
-                fresh_claim,
-                cursor,
-                cleanup_generation,
-                original_cursor_fingerprint,
-                fresh_request,
-            ))
+                let bind = crate::AiProviderSessionBindRequest::new(
+                    planned.descriptor().clone(),
+                    cursor.clone(),
+                    planned.transcript_fingerprint(),
+                    None,
+                )?
+                .with_installed_offering(desired_offering_fingerprint.clone())?;
+                let fresh_claim = match sessions.rebind_for_run(lease, authorization, bind).await {
+                    Ok(claim) => claim,
+                    Err(error) => {
+                        let _ = heap_future(|| {
+                            self.runtime.discard_empty_provider_session(
+                                planned.descriptor().provider_kind(),
+                                &binding,
+                                planned.descriptor(),
+                                &cursor,
+                            )
+                        })
+                        .await;
+                        return Err(error);
+                    }
+                };
+                Ok((
+                    fresh_claim,
+                    cursor,
+                    cleanup_generation,
+                    original_cursor_fingerprint,
+                    fresh_request,
+                ))
+            })
         };
         let remaining = lease.lease_expires_at() - self.clock.now();
         let seconds =
@@ -255,7 +264,9 @@ impl AiProviderCallExecutor {
         claim: &crate::AiProviderSessionClaim,
     ) -> Result<AiProviderCallResult, AiError> {
         let current = lease_state.lock().await;
-        let mut safe = self.withheld_tool_history_plan(&current, plan).await?;
+        let mut safe =
+            crate::orm_support::heap_future(|| self.withheld_tool_history_plan(&current, plan))
+                .await?;
         // A preceding proved empty-thread reset may already carry a bridge. This new
         // definitely-unstarted source withholding deletes that actual cursor and mints a
         // replacement bridge to the SAME original continuation, never a relabeled response.

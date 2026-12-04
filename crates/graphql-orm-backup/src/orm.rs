@@ -20,7 +20,6 @@ use graphql_orm::graphql::orm::{
     GraphqlOrmSchemaSnapshot, OrmBackend, RestoreContext as OrmRestoreContext,
     RestoreMode as OrmRestoreMode, ensure_sql_write_allowed, stable_schema_hash,
 };
-use graphql_orm::sqlx::Row as _;
 use graphql_orm_storage::{BlobStore, StorageByteStream};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -396,20 +395,17 @@ impl GraphqlOrmBackupAdapter for OrmBackupAdapter {
         }
         for descriptor in self.descriptors()? {
             let sql = format!(
-                "SELECT COUNT(*) AS row_count FROM {}",
+                "SELECT 1 FROM {} LIMIT 1",
                 quote_table_identifier(&descriptor.table_name)
             );
             let row = graphql_orm::sqlx::query(&sql)
-                .fetch_one(&mut *tx)
+                .fetch_optional(&mut *tx)
                 .await
                 .map_err(database_error(&format!(
-                    "count rows in table {}",
+                    "check emptiness of table {}",
                     descriptor.table_name
                 )))?;
-            let row_count: i64 = row
-                .try_get("row_count")
-                .map_err(database_error("decode row count"))?;
-            if row_count != 0 {
+            if row.is_some() {
                 return Ok(false);
             }
         }
@@ -784,10 +780,10 @@ async fn object_metadata_from_store(
     limit: BackupByteLimit,
 ) -> Result<(String, u64), BackupError> {
     if let (Some(checksum), Some(size)) = (recorded_sha256, recorded_size)
-        && is_valid_sha256_hex(&checksum)
+        && crate::manifest::validate_sha256_hex(&checksum).is_ok()
         && size >= 0
     {
-        return Ok((checksum.to_ascii_lowercase(), size as u64));
+        return Ok((checksum, size as u64));
     }
     crate::backup::hash_object_source(
         load_blob_stream(store, storage_key).await?,
@@ -930,10 +926,6 @@ fn row_optional_i64(row: &OrmBackupRow, column: &str) -> Option<i64> {
     }
 }
 
-fn is_valid_sha256_hex(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
-}
-
 fn database_error(operation: &str) -> impl Fn(graphql_orm::Error) -> BackupError + '_ {
     move |error| BackupError::Database {
         message: format!("{operation}: {error}"),
@@ -957,7 +949,7 @@ fn quote_identifier(identifier: &str) -> String {
 mod object_stream_capacity_tests {
     use super::*;
     use crate::BackupCapacityLimitKind;
-    use futures::StreamExt;
+    use futures_util::StreamExt;
     use graphql_orm_storage::{
         BlobBody, BlobListPage, BlobMetadata, BlobPutOptions, BlobWriteOutcome, StorageBackend,
         StorageError,
@@ -979,7 +971,7 @@ mod object_stream_capacity_tests {
                 key: key.to_string(),
                 metadata: None,
                 body: StorageByteStream::with_size_hint(
-                    Box::pin(futures::stream::iter([
+                    Box::pin(futures_util::stream::iter([
                         Ok(Bytes::from_static(b"abc")),
                         Ok(Bytes::from_static(b"def")),
                     ])),
@@ -1217,7 +1209,7 @@ mod object_stream_capacity_tests {
         async fn get_blob(&self, key: &str) -> Result<BlobBody, StorageError> {
             let polled = Arc::clone(&self.polled);
             let chunks = self.chunks.clone();
-            let stream = futures::stream::unfold(0_usize, move |i| {
+            let stream = futures_util::stream::unfold(0_usize, move |i| {
                 let polled = Arc::clone(&polled);
                 let chunks = chunks.clone();
                 async move {
@@ -1423,6 +1415,32 @@ mod object_stream_capacity_tests {
             polled.load(Ordering::SeqCst) <= 2,
             "OrmBackupObjectIndex backfill must stop at limit without draining all chunks, polled={}",
             polled.load(Ordering::SeqCst)
+        );
+    }
+
+    #[tokio::test]
+    async fn uppercase_recorded_sha256_is_not_accepted_as_canonical_lowercase() {
+        let store = ChunkStore {
+            hint: 6,
+            reads: AtomicUsize::new(0),
+        };
+        let lower = crate::bytes_sha256_hex(b"abcdef");
+        let upper = lower.to_ascii_uppercase();
+        let (digest, size) = object_metadata_from_store(
+            &store,
+            "owned",
+            Some(upper),
+            Some(6),
+            BackupByteLimit::Unbounded,
+        )
+        .await
+        .expect("uppercase digest falls back to live hashing and normalizes");
+        assert_eq!(digest, lower);
+        assert_eq!(size, 6);
+        assert_eq!(
+            store.reads.load(Ordering::SeqCst),
+            1,
+            "uppercase SHA-256 must not bypass canonical lowercase validation"
         );
     }
 }

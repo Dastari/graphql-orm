@@ -358,9 +358,9 @@ impl BackupObjectIndex for TestObjects {
             .map(Bytes::copy_from_slice)
             .map(Ok)
             .collect::<Vec<_>>();
-        Ok(StorageByteStream::new(Box::pin(futures::stream::iter(
-            chunks,
-        ))))
+        Ok(StorageByteStream::new(Box::pin(
+            futures_util::stream::iter(chunks),
+        )))
     }
 }
 

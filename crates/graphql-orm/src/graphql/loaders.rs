@@ -1262,7 +1262,20 @@ where
     let sample = group
         .first()
         .ok_or_else(|| "relation batch group should not be empty".to_string())?;
-    if sample.associate_by_match {
+    // SQL Server temporal keys can have a String host type. SQL text casts
+    // need not spell those values the way the row decoder does. Use the
+    // database's equality and group by matched parent ordinal for keys whose
+    // storage type isn't known to be text.
+    let mssql_untyped_string = B::DIALECT == DatabaseBackend::Mssql
+        && sample
+            .fk_columns
+            .iter()
+            .zip(&sample.key_part_kinds)
+            .any(|(column, kind)| {
+                *kind == RelationKeyPartKind::String
+                    && relation_parameter_type::<T, B>(column).is_none()
+            });
+    if sample.associate_by_match || mssql_untyped_string {
         return load_relation_statement_by_match::<T, B>(db, group, selection).await;
     }
 

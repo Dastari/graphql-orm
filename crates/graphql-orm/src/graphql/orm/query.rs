@@ -89,6 +89,22 @@ pub trait GeneratedRelationReadability {
     /// of the primary key. Only these may be a relation's `server_only_key`
     /// target. The default is empty, so a hand-written target fails closed.
     const SERVER_ONLY_COLUMNS: &'static [&'static str] = &[];
+    /// Persisted physical columns that stay off every public GraphQL projection
+    /// (every field mapping the column is statically unreadable, not part of
+    /// the primary key, not a version or searchable column, and marked
+    /// `#[graphql(skip)]` when the derive does not generate the GraphQL
+    /// object), while retaining repository writes or admitted non-read surfaces
+    /// (such as typed filters, ordering or inputs). Eligible as an
+    /// `internal_key(..., side = "target" | "both")` target. The default is
+    /// empty, so a hand-written target fails closed.
+    const INTERNAL_UNREADABLE_COLUMNS: &'static [&'static str] = &[];
+    /// Persisted physical columns certified safe for by-match server-side joins
+    /// (`internal_key(..., side = "source")`), where the target retains its
+    /// existing admitted surface and the entity's table and column names
+    /// satisfy the by-match loader's identifier safety rules (ASCII, at most
+    /// 63 bytes, and no `__gom_` prefix). The default is empty, so a
+    /// hand-written target fails closed.
+    const INTERNAL_JOIN_COLUMNS: &'static [&'static str] = &[];
 }
 
 /// Compare two unquoted physical column names, folding ASCII case unless
@@ -115,11 +131,8 @@ const fn generated_relation_column_name_eq(left: &str, right: &str, case_sensiti
     true
 }
 
-/// Check a relation's `server_only_key` target column at compile time: it must
-/// be declared server-only by the target's generated metadata. Unknown columns
-/// and every column with any GraphQL surface fail closed.
-#[doc(hidden)]
-pub const fn generated_relation_column_is_server_only(
+/// Check whether `column` appears in a certified column list.
+const fn generated_relation_column_in_list(
     columns: &[&str],
     column: &str,
     case_sensitive: bool,
@@ -132,6 +145,43 @@ pub const fn generated_relation_column_is_server_only(
         index += 1;
     }
     false
+}
+
+/// Check a relation's `server_only_key` target column at compile time: it must
+/// be declared server-only by the target's generated metadata. Unknown columns
+/// and every column with any GraphQL surface fail closed.
+#[doc(hidden)]
+pub const fn generated_relation_column_is_server_only(
+    columns: &[&str],
+    column: &str,
+    case_sensitive: bool,
+) -> bool {
+    generated_relation_column_in_list(columns, column, case_sensitive)
+}
+
+/// Check an `internal_key(..., side = "target" | "both")` target column at
+/// compile time: every field mapping the physical column must stay off public
+/// GraphQL projections and primary-key surfaces while retaining repository
+/// writes or other admitted non-read surfaces.
+#[doc(hidden)]
+pub const fn generated_relation_column_is_internal_unreadable(
+    columns: &[&str],
+    column: &str,
+    case_sensitive: bool,
+) -> bool {
+    generated_relation_column_in_list(columns, column, case_sensitive)
+}
+
+/// Check an `internal_key(..., side = "source")` target column at compile time:
+/// it must be a declared persisted physical column on an identifier-safe
+/// target entity.
+#[doc(hidden)]
+pub const fn generated_relation_column_is_internal_join_target(
+    columns: &[&str],
+    column: &str,
+    case_sensitive: bool,
+) -> bool {
+    generated_relation_column_in_list(columns, column, case_sensitive)
 }
 
 /// Check a generated relation's physical target column at compile time.
@@ -2386,13 +2436,29 @@ where
     T: Entity + FromSqlRow<B> + Clone + Send + Sync + 'static,
     B: OrmBackend,
 {
+    repository_read_plan_as(
+        view,
+        None,
+        super::core::EntityAccessSurface::Repository,
+        query,
+    )
+    .await
+}
+
+/// [`repository_read_plan`] decided for an explicit request and surface.
+pub(crate) async fn repository_read_plan_as<T, B>(
+    view: super::core::PolicyView<'_, B>,
+    ctx: Option<&async_graphql::Context<'_>>,
+    surface: super::core::EntityAccessSurface,
+    query: Option<&mut EntityQuery<T, B>>,
+) -> crate::Result<RowCheckMode>
+where
+    T: Entity + FromSqlRow<B> + Clone + Send + Sync + 'static,
+    B: OrmBackend,
+{
     let db = view.db;
     let visibility = db
-        .read_visibility_as::<T>(
-            view.authority,
-            None,
-            super::core::EntityAccessSurface::Repository,
-        )
+        .read_visibility_as::<T>(view.authority, ctx, surface)
         .await
         .map_err(crate::graphql::errors::sqlx_error_from_graphql)?;
     let applies_predicate = query.is_some();
@@ -5840,6 +5906,8 @@ pub struct EntityQuery<T, B: OrmBackend = DefaultBackend> {
     clock_conflict: bool,
     /// True when any derived-scalar filter or order term was added to this query.
     has_derived_terms: bool,
+    /// Optional server-authored host binding for `goms2` scan cursors.
+    pub(crate) scan_cursor_binding: Option<super::ScanCursorBinding>,
     _marker: PhantomData<(T, B)>,
 }
 
@@ -5864,6 +5932,7 @@ impl<T, B: OrmBackend> Clone for EntityQuery<T, B> {
             eager_clock_bound: self.eager_clock_bound,
             clock_conflict: self.clock_conflict,
             has_derived_terms: self.has_derived_terms,
+            scan_cursor_binding: self.scan_cursor_binding.clone(),
             _marker: PhantomData,
         }
     }
@@ -5898,6 +5967,7 @@ where
             eager_clock_bound: false,
             clock_conflict: false,
             has_derived_terms: false,
+            scan_cursor_binding: None,
             _marker: PhantomData,
         }
     }
@@ -5909,6 +5979,17 @@ where
     /// conflicted and refuses execution with `AUTHORIZATION_MISCONFIGURED`.
     pub fn with_policy_clock(mut self, clock: super::PolicyClock) -> Self {
         self.record_policy_clock(clock);
+        self
+    }
+
+    /// Attach a server-authored [`super::ScanCursorBinding`] for `goms2` scan
+    /// cursors issued or opened by
+    /// [`EntityQuery::fetch_authorized_scan`].
+    pub fn with_scan_cursor_binding(
+        mut self,
+        binding: impl Into<super::ScanCursorBinding>,
+    ) -> Self {
+        self.scan_cursor_binding = Some(binding.into());
         self
     }
 

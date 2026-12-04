@@ -267,7 +267,7 @@ async fn repository_backward_and_scan_paths_retain_current_field_checks() {
     .await
     .unwrap();
     assert_eq!(scan.nodes.len(), 1);
-    assert!(scan.page_info.continuation.unwrap().starts_with("goms1."));
+    assert!(scan.page_info.continuation.unwrap().starts_with("goms2."));
 }
 
 mod skipped_order {

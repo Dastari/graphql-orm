@@ -84,7 +84,9 @@ impl AiSchemaModule {
     /// to enable `allow_destructive`. Admission declines leave the supplied
     /// options as-is and report the reason at the `debug` tracing level.
     ///
-    /// Plan to the module's entities or just its approvals entity and pass
+    /// Plan to the module's entities or just its approvals entity. A filtered
+    /// or covering index with the legacy name can be refused during ORM
+    /// planning, before this admission check runs. Pass
     /// the unmodified plan to the migration runner. Use the same database
     /// with a connection that sees all affected rows, and quiesce writes
     /// and other schema changes from planning through application. SQLite and

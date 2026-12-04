@@ -1,0 +1,5 @@
+error: internal_key relations cannot declare `filter`: related-row filters would evaluate the internal join from the parent's WhereInput
+  --> tests/ui/internal_keys/related_filter.rs:25:9
+   |
+25 |         internal_key(from = "binding", to = "binding", side = "source"),
+   |         ^^^^^^^^^^^^

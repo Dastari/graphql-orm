@@ -7,8 +7,8 @@ use async_trait::async_trait;
 
 use super::openai::{OpenAiProvider, OpenAiProviderConfig};
 use crate::{
-    AiProvider, AiSecretStore, ProviderCapabilities, ProviderError, ProviderEventStream,
-    ProviderKind, ProviderRequestContext, SecretRef,
+    AiProvider, AiProviderDnsResolver, AiSecretStore, ProviderCapabilities, ProviderError,
+    ProviderEventStream, ProviderKind, ProviderRequestContext, SecretRef,
 };
 
 /// Native xAI adapter configuration.
@@ -92,7 +92,10 @@ impl XAiProvider {
     /// Lets this provider's client use the process proxy environment
     /// (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`).
     ///
-    /// By default provider clients ignore it.
+    /// By default provider clients ignore it. When a proxy applies alongside
+    /// [`Self::with_dns_resolver`], the resolver checks only the proxy
+    /// hostname (and is not consulted at all if the proxy address is an IP
+    /// literal), while the proxy resolves the target host.
     ///
     /// # Errors
     ///
@@ -100,6 +103,31 @@ impl XAiProvider {
     /// cannot be rebuilt.
     pub fn with_environment_proxy(mut self) -> Result<Self, ProviderError> {
         self.inner = self.inner.with_environment_proxy()?;
+        Ok(self)
+    }
+
+    /// Installs a host-owned DNS resolver and outbound socket-address policy
+    /// for this provider's HTTP client.
+    ///
+    /// The HTTP connector consults `resolver` per new connection and dials
+    /// only the returned socket addresses, without a second system DNS lookup.
+    /// Idle pooled connections are capped at 60 seconds and may still be
+    /// reused after an address is revoked; IP-literal endpoints are checked
+    /// before every request. Redirects stay disabled and proxies stay ignored
+    /// unless [`Self::with_environment_proxy`] is also called; when an
+    /// environment proxy applies, `resolver` checks only the proxy hostname
+    /// (and is not consulted at all if the proxy is an IP literal), while the
+    /// proxy resolves the target host.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProviderError::InvalidConfiguration`] when the HTTP client
+    /// cannot be rebuilt.
+    pub fn with_dns_resolver(
+        mut self,
+        resolver: Arc<dyn AiProviderDnsResolver>,
+    ) -> Result<Self, ProviderError> {
+        self.inner = self.inner.with_dns_resolver(resolver)?;
         Ok(self)
     }
 
@@ -543,5 +571,38 @@ mod tests {
             collect_zdr_stream(unsolicited_builtin).await,
             Err(ProviderError::Rejected)
         ));
+    }
+
+    #[tokio::test]
+    async fn dns_resolver_hook_refuses_xai_outbound_connection() {
+        struct DenyResolver(tokio::sync::Mutex<Vec<String>>);
+
+        #[async_trait]
+        impl AiProviderDnsResolver for DenyResolver {
+            async fn resolve_host(
+                &self,
+                host: &str,
+            ) -> Result<Vec<std::net::SocketAddr>, ProviderError> {
+                self.0.lock().await.push(host.to_owned());
+                Err(ProviderError::EgressDenied)
+            }
+        }
+
+        let reference = SecretRef::parse("xai/dns-test").expect("secret reference should parse");
+        let resolver = Arc::new(DenyResolver(tokio::sync::Mutex::new(Vec::new())));
+        let provider = XAiProvider::new(
+            XAiProviderConfig::new(reference.clone()),
+            Arc::new(TestSecrets(reference, "synthetic-xai-key".to_owned())),
+        )
+        .expect("xAI provider should build")
+        .with_dns_resolver(Arc::clone(&resolver) as Arc<dyn AiProviderDnsResolver>)
+        .expect("dns resolver should attach");
+
+        let model_request = request();
+        let result = provider
+            .stream(model_request.clone().into(), context(&model_request))
+            .await;
+        assert!(matches!(result, Err(ProviderError::EgressDenied)));
+        assert_eq!(*resolver.0.lock().await, vec!["api.x.ai"]);
     }
 }
