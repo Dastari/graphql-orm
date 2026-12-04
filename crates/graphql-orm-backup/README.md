@@ -10,6 +10,9 @@ supersedes: []
 
 # graphql-orm-backup
 
+Version 0.39.0 uses `graphql-orm-storage` 0.26 for its `BlobStore` adapters.
+See the [migration guide](MIGRATION.md#0390-storage-026-compatibility).
+
 Version 0.36.0 bounds table and change-log payload verification with
 `BackupCapacityLimits::buffered_bytes`, checks declared stream size hints
 before reading, enforces per-chunk object-size limits when hashing deduplicated

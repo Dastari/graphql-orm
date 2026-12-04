@@ -69,6 +69,13 @@ constructors (`SchemaModel::from_entities`, `TableModel::from`,
 inspecting `has_server_only_keys`. In exhaustive matches on
 `RuntimeSchemaDiagnosticCode`, handle `ServerOnlyRelationForeignKey`.
 
+### Wrap S3 secret access keys (#1045)
+
+**Action needed** in Storage 0.26.0. Convert the value assigned to
+`S3StorageConfig::secret_access_key` with `.into()` or pass a
+`secrecy::SecretString`. See the
+[storage migration](crates/graphql-orm-storage/MIGRATION.md#0260-zeroizing-s3-secret-access-keys).
+
 ### Limit semantic type reference nesting (#1047)
 
 **Action needed** in operation catalog 0.23.0, which ORM 0.266.0 re-exports, for

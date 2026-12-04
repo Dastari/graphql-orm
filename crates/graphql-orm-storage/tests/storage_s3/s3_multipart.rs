@@ -17,6 +17,7 @@ mod multipart_conformance;
 use std::{process::Command, sync::Arc, time::Duration};
 
 use futures_util::StreamExt;
+use secrecy::ExposeSecret;
 
 use graphql_orm_storage::{
     BlobPutOptions, BlobStore, MultipartBlobStore, MultipartErrorKind, MultipartStartOptions,
@@ -94,7 +95,7 @@ impl OwnedS3 {
                 bucket: format!("multipart-{}", &token[..16]),
                 key_prefix: Some(format!("conformance-{}", &token[..8])),
                 access_key_id: access_key,
-                secret_access_key: secret_key,
+                secret_access_key: secret_key.into(),
                 path_style: true,
             },
         }
@@ -103,7 +104,7 @@ impl OwnedS3 {
     async fn create_bucket(&self) {
         let credentials = aws_credential_types::Credentials::new(
             self.config.access_key_id.clone(),
-            self.config.secret_access_key.clone(),
+            self.config.secret_access_key.expose_secret(),
             None,
             None,
             "owned-s3",

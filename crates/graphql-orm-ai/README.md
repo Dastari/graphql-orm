@@ -10,6 +10,10 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.186.0 uses storage 0.26 for the `BlobStore` and `StorageByteStream` types
+in its public attachment APIs.
+[Migration guide](MIGRATION.md#align-storage-types-used-by-attachment-apis)
+
 AI 0.184.0 validates manifest and standalone GraphQL tools against the exact
 finished SDL during registration. Source it from the mounted owning schema
 or verify it against an independently provisioned active target pin.
