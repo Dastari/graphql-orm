@@ -532,6 +532,43 @@ fn search_relation_key_alias(index: usize, existing_columns: &[&str]) -> String 
     alias
 }
 
+/// Conservative key normalization used when attributing a denied target row to
+/// candidate chunk keys under SQL `IN` / equality collations.
+///
+/// Matches keys that a database collation or padding rule may consider equal:
+/// case-folding (including Unicode sharp-s / sigma folds) plus trailing
+/// whitespace trimming for strings, ASCII lowercasing for UUIDs, and signed
+/// zero canonicalization for floats. Over-matching stays fail-closed.
+fn normalize_relation_key(
+    key: &crate::graphql::loaders::RelationKey,
+    kinds: &[crate::graphql::loaders::RelationKeyPartKind],
+) -> Vec<String> {
+    use crate::graphql::loaders::RelationKeyPartKind;
+    key.parts()
+        .iter()
+        .zip(kinds)
+        .map(|(part, kind)| match kind {
+            RelationKeyPartKind::String => {
+                let trimmed = part.trim_end();
+                if trimmed.is_ascii() {
+                    trimmed.to_ascii_lowercase()
+                } else {
+                    trimmed.to_uppercase().to_lowercase()
+                }
+            }
+            RelationKeyPartKind::Uuid => part.trim().to_ascii_lowercase(),
+            RelationKeyPartKind::Float => {
+                if part == "-0" || part == "-0.0" {
+                    "0".to_owned()
+                } else {
+                    part.clone()
+                }
+            }
+            RelationKeyPartKind::Int | RelationKeyPartKind::Bool => part.clone(),
+        })
+        .collect()
+}
+
 async fn evaluate_search_relation_target_row<Target, B>(
     db: &Database<B>,
     ctx: Option<&async_graphql::Context<'_>>,
@@ -792,47 +829,61 @@ where
                 .map_err(graphql_error_from_sqlx)?;
             db.observe_read(&sql, rows.len());
 
-            let mut denied_keys: HashSet<RelationKey> = HashSet::new();
+            let mut normalized_to_chunk_keys: HashMap<Vec<String>, Vec<RelationKey>> =
+                HashMap::with_capacity(chunk.len());
+            for (chunk_key, _) in chunk {
+                normalized_to_chunk_keys
+                    .entry(normalize_relation_key(chunk_key, &kinds))
+                    .or_default()
+                    .push(chunk_key.clone());
+            }
+
+            let mut denied_normalized_keys: HashSet<Vec<String>> = HashSet::new();
+            let mut chunk_fully_denied = false;
             for row in rows {
+                if chunk_fully_denied && ctx.is_some() {
+                    break;
+                }
                 let mut parts = Vec::with_capacity(key_aliases.len());
                 for alias in &key_aliases {
                     parts.push(B::try_get_string(&row, alias).map_err(graphql_error_from_sqlx)?);
                 }
                 let row_key = RelationKey::from_projected_parts(parts, &kinds);
-                if denied_keys.contains(&row_key) {
+                let normalized_row_key = normalize_relation_key(&row_key, &kinds);
+                if ctx.is_some() && denied_normalized_keys.contains(&normalized_row_key) {
                     continue;
                 }
                 let target = Target::from_row(&row).map_err(graphql_error_from_sqlx)?;
-                if let Some(hit_indices) = key_to_hits.get(&row_key) {
-                    if !evaluate_search_relation_target_row(
-                        db,
-                        ctx,
-                        target_entity_name,
-                        &row_dependent_fields,
-                        &target,
-                    )
-                    .await?
-                    {
-                        denied_keys.insert(row_key);
-                        for &hit_index in hit_indices {
-                            allowed_hits[hit_index] = false;
+                if !evaluate_search_relation_target_row(
+                    db,
+                    ctx,
+                    target_entity_name,
+                    &row_dependent_fields,
+                    &target,
+                )
+                .await?
+                {
+                    if let Some(matching_keys) = normalized_to_chunk_keys.get(&normalized_row_key) {
+                        // Deny every chunk key matching under conservative
+                        // normalization (case-fold + trailing-space trim) so
+                        // non-binary database equality (e.g. SQL Server
+                        // default collation, SQLite NOCASE/RTRIM, PostgreSQL
+                        // citext) cannot leave equivalent hits allowed.
+                        denied_normalized_keys.insert(normalized_row_key);
+                        for matched_key in matching_keys {
+                            if let Some(hit_indices) = key_to_hits.get(matched_key) {
+                                for &hit_index in hit_indices {
+                                    allowed_hits[hit_index] = false;
+                                }
+                            }
                         }
-                    }
-                } else {
-                    // Fail closed if a backend collation or normalization
-                    // returns a row whose projected key does not match an
-                    // exact source key in the chunk.
-                    if !evaluate_search_relation_target_row(
-                        db,
-                        ctx,
-                        target_entity_name,
-                        &row_dependent_fields,
-                        &target,
-                    )
-                    .await?
-                    {
+                    } else {
+                        // Fail closed if a backend collation or normalization
+                        // returns a row whose projected key does not match any
+                        // source key in the chunk even after conservative
+                        // normalization.
+                        chunk_fully_denied = true;
                         for (chunk_key, _) in chunk {
-                            denied_keys.insert(chunk_key.clone());
                             if let Some(hit_indices) = key_to_hits.get(chunk_key) {
                                 for &hit_index in hit_indices {
                                     allowed_hits[hit_index] = false;
@@ -924,4 +975,47 @@ where
     T: RelationTraversalAuthorization,
 {
     T::authorize_relation_traversal(ctx, multiple)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_relation_key;
+    use crate::graphql::loaders::{RelationKey, RelationKeyPartKind};
+    use crate::graphql::orm::SqlValue;
+
+    #[test]
+    fn normalize_relation_key_folds_case_trailing_space_and_signed_zero() {
+        let string_kinds = [RelationKeyPartKind::String];
+        let lower = RelationKey::from_sql_values(&[SqlValue::String("abc".to_owned())]);
+        let upper = RelationKey::from_sql_values(&[SqlValue::String("ABC".to_owned())]);
+        let padded = RelationKey::from_sql_values(&[SqlValue::String("Abc   ".to_owned())]);
+        let leading = RelationKey::from_sql_values(&[SqlValue::String(" abc".to_owned())]);
+        assert_eq!(
+            normalize_relation_key(&lower, &string_kinds),
+            normalize_relation_key(&upper, &string_kinds)
+        );
+        assert_eq!(
+            normalize_relation_key(&lower, &string_kinds),
+            normalize_relation_key(&padded, &string_kinds)
+        );
+        assert_ne!(
+            normalize_relation_key(&lower, &string_kinds),
+            normalize_relation_key(&leading, &string_kinds)
+        );
+
+        let sharp_s = RelationKey::from_sql_values(&[SqlValue::String("straße ".to_owned())]);
+        let double_s = RelationKey::from_sql_values(&[SqlValue::String("STRASSE".to_owned())]);
+        assert_eq!(
+            normalize_relation_key(&sharp_s, &string_kinds),
+            normalize_relation_key(&double_s, &string_kinds)
+        );
+
+        let float_kinds = [RelationKeyPartKind::Float];
+        let pos_zero = RelationKey::from_sql_values(&[SqlValue::Float(0.0)]);
+        let neg_zero = RelationKey::from_sql_values(&[SqlValue::Float(-0.0)]);
+        assert_eq!(
+            normalize_relation_key(&pos_zero, &float_kinds),
+            normalize_relation_key(&neg_zero, &float_kinds)
+        );
+    }
 }

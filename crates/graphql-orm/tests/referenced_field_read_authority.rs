@@ -1968,3 +1968,121 @@ async fn search_relation_target_checks_are_batched_per_candidate_batch_and_obser
         repo_target_queries[0]
     );
 }
+
+#[tokio::test]
+async fn search_relation_batch_denies_case_and_trailing_space_collation_variants() {
+    use catalog::{RefCatalog, RefLabel};
+
+    struct DenySpecificLabel(&'static str);
+    impl FieldPolicy for DenySpecificLabel {
+        fn can_read_field<'a>(
+            &'a self,
+            _: &'a async_graphql::Context<'_>,
+            _: &'a Database,
+            entity: &'static str,
+            field: &'static str,
+            _: Option<&'static str>,
+            record: Option<&'a (dyn Any + Send + Sync)>,
+        ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+            Box::pin(async move {
+                if entity == "RefLabel"
+                    && field == "label"
+                    && let Some(label) = record.and_then(|r| r.downcast_ref::<RefLabel>())
+                {
+                    return Ok(label.id != self.0);
+                }
+                Ok(true)
+            })
+        }
+
+        fn can_write_field<'a>(
+            &'a self,
+            _: &'a async_graphql::Context<'_>,
+            _: &'a Database,
+            _: &'static str,
+            _: &'static str,
+            _: Option<&'static str>,
+            _: Option<&'a (dyn Any + Send + Sync)>,
+            _: Option<&'a (dyn Any + Send + Sync)>,
+        ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+            Box::pin(async { Ok(true) })
+        }
+    }
+
+    for (collation, exact_key, variant_key) in [("NOCASE", "abc", "ABC"), ("RTRIM", "pad", "pad   ")]
+    {
+        let mut db = Database::connect_sqlite("sqlite::memory:").await.unwrap();
+        let target = SchemaModel::from_entities(&[RefCatalog::metadata(), RefLabel::metadata()]);
+        let plan = build_migration_plan(
+            DatabaseBackend::Sqlite,
+            &SchemaModel {
+                extensions: Vec::new(),
+                tables: Vec::new(),
+            },
+            &target,
+        );
+        for statement in &plan.statements {
+            let statement = if statement.contains("CREATE TABLE") && statement.contains("ref_labels")
+            {
+                assert!(
+                    statement.contains("catalog_id TEXT NOT NULL"),
+                    "unexpected ref_labels DDL: {statement}"
+                );
+                statement.replace(
+                    "catalog_id TEXT NOT NULL",
+                    &format!("catalog_id TEXT NOT NULL COLLATE {collation}"),
+                )
+            } else {
+                statement.clone()
+            };
+            graphql_orm::sqlx::query(&statement)
+                .execute(db.pool())
+                .await
+                .unwrap();
+        }
+        execute_sql(
+            &db,
+            &[
+                &format!(
+                    "INSERT INTO ref_catalogs (id, title) VALUES \
+                     ('{exact_key}','collationbatch first'),\
+                     ('{variant_key}','collationbatch second'),\
+                     ('other','collationbatch third')"
+                ),
+                &format!(
+                    "INSERT INTO ref_labels (id, catalog_id, label) VALUES \
+                     ('l_denied','{exact_key}','restricted'),\
+                     ('l_ok','other','public')"
+                ),
+            ],
+        )
+        .await;
+        RefCatalog::rebuild_search_index(&db).await.unwrap();
+        db.set_field_policy(DenySpecificLabel("l_denied"));
+
+        let schema = catalog::schema_builder(db).finish();
+        let response = schema
+            .execute(
+                Request::new(
+                    "{ refCatalogsSearch(search: {query: \"collationbatch\"}) { edges { node { id } } pageInfo { totalCount } } }",
+                )
+                .data(scoped(&["labels.list"])),
+            )
+            .await;
+        assert!(
+            response.errors.is_empty(),
+            "{collation}: {:?}",
+            response.errors
+        );
+        let data = response.data.into_json().unwrap();
+        assert_eq!(
+            data["refCatalogsSearch"]["edges"],
+            serde_json::json!([{"node": {"id": "other"}}]),
+            "{collation}: denied target row for '{exact_key}' must also deny collation-equivalent hit '{variant_key}'"
+        );
+        assert_eq!(
+            data["refCatalogsSearch"]["pageInfo"]["totalCount"], 1,
+            "{collation}: denied collation-equivalent hit must be excluded from totalCount"
+        );
+    }
+}

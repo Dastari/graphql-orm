@@ -188,3 +188,165 @@ async fn root_search_filters_bind_to_entity_columns() -> Result<(), Box<dyn std:
     }
     Ok(())
 }
+
+#[cfg(feature = "mssql")]
+mod mssql_collation_search {
+    use super::owned_mssql;
+    use graphql_orm::prelude::*;
+    use std::any::Any;
+
+    #[derive(
+        GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize,
+    )]
+    #[graphql_entity(
+        backend = "mssql",
+        table = "mssql_collation_catalogs",
+        plural = "MssqlCollationCatalogs",
+        auth = "none",
+        schema_policy = "external_writable"
+    )]
+    pub struct MssqlCollationCatalog {
+        #[primary_key]
+        #[graphql_orm(auto_generated = false)]
+        #[sortable]
+        pub id: i64,
+        pub lookup_key: String,
+        #[graphql_orm(searchable(weight = "A"))]
+        pub title: String,
+        #[graphql_orm(search_relation(fields = ["label"], weight = "B"))]
+        #[relation(
+            target = "MssqlCollationLabel",
+            from = "lookup_key",
+            to = "lookup_key",
+            multiple,
+            emit_fk = false
+        )]
+        pub labels: Vec<MssqlCollationLabel>,
+    }
+
+    #[derive(
+        GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize,
+    )]
+    #[graphql_entity(
+        backend = "mssql",
+        table = "mssql_collation_labels",
+        plural = "MssqlCollationLabels",
+        auth = "none",
+        schema_policy = "external_writable"
+    )]
+    pub struct MssqlCollationLabel {
+        #[primary_key]
+        #[graphql_orm(auto_generated = false)]
+        #[sortable]
+        pub id: i64,
+        pub lookup_key: String,
+        #[graphql_orm(read_policy = "label.read")]
+        pub label: String,
+    }
+
+    schema_roots! {
+        backend: "mssql",
+        schema_policy: "external_writable",
+        query_custom_ops: [],
+        entities: [MssqlCollationCatalog, MssqlCollationLabel],
+    }
+
+    struct DenyLabelId(i64);
+
+    impl FieldPolicy<MssqlBackend> for DenyLabelId {
+        fn can_read_field<'a>(
+            &'a self,
+            _: &'a async_graphql::Context<'_>,
+            _: &'a Database<MssqlBackend>,
+            entity: &'static str,
+            field: &'static str,
+            _: Option<&'static str>,
+            record: Option<&'a (dyn Any + Send + Sync)>,
+        ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+            Box::pin(async move {
+                if entity == "MssqlCollationLabel"
+                    && field == "label"
+                    && let Some(label) = record.and_then(|r| r.downcast_ref::<MssqlCollationLabel>())
+                {
+                    return Ok(label.id != self.0);
+                }
+                Ok(true)
+            })
+        }
+
+        fn can_write_field<'a>(
+            &'a self,
+            _: &'a async_graphql::Context<'_>,
+            _: &'a Database<MssqlBackend>,
+            _: &'static str,
+            _: &'static str,
+            _: Option<&'static str>,
+            _: Option<&'a (dyn Any + Send + Sync)>,
+            _: Option<&'a (dyn Any + Send + Sync)>,
+        ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+            Box::pin(async { Ok(true) })
+        }
+    }
+
+    #[tokio::test]
+    async fn mssql_default_collation_search_relation_batch_denies_case_and_trailing_space_variants()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut owner = owned_mssql::OwnedSqlServer::start().await?;
+        owned_mssql::execute_batch(
+            &owner.connection_string,
+            "CREATE TABLE mssql_collation_catalogs (\
+                id BIGINT PRIMARY KEY, \
+                lookup_key NVARCHAR(64) NOT NULL, \
+                title NVARCHAR(128) NOT NULL\
+             );\
+             CREATE TABLE mssql_collation_labels (\
+                id BIGINT PRIMARY KEY, \
+                lookup_key NVARCHAR(64) NOT NULL, \
+                label NVARCHAR(128) NOT NULL\
+             );\
+             INSERT INTO mssql_collation_catalogs (id, lookup_key, title) VALUES \
+                (1, N'abc', N'collationbatch exact'), \
+                (2, N'ABC', N'collationbatch upper'), \
+                (3, N'abc   ', N'collationbatch padded'), \
+                (4, N'other', N'collationbatch allowed');\
+             INSERT INTO mssql_collation_labels (id, lookup_key, label) VALUES \
+                (10, N'abc', N'restricted'), \
+                (20, N'other', N'public');",
+        )
+        .await?;
+        let pool = graphql_orm::db::mssql::MssqlPool::connect_ado_external_writable(
+            &owner.connection_string,
+        )
+        .await?;
+        let mut db = Database::builder(pool)
+            .schema_policy(SchemaPolicy::ExternalWritable)
+            .build();
+        db.set_field_policy(DenyLabelId(10));
+
+        let schema = schema_builder(db.clone()).finish();
+        let response = schema
+            .execute(
+                r#"{
+                    mssqlCollationCatalogsSearch(search: {query: "collationbatch"}) {
+                        edges { node { id lookupKey } }
+                        pageInfo { totalCount }
+                    }
+                }"#,
+            )
+            .await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        let json = response.data.into_json()?;
+        let result = &json["mssqlCollationCatalogsSearch"];
+        assert_eq!(
+            result["edges"],
+            graphql_orm::serde_json::json!([{"node": {"id": 4, "lookupKey": "other"}}]),
+            "default SQL Server collation must deny case-variant and trailing-space-variant hits"
+        );
+        assert_eq!(result["pageInfo"]["totalCount"], 1);
+
+        drop(schema);
+        drop(db);
+        owner.cleanup()?;
+        Ok(())
+    }
+}
