@@ -16,6 +16,13 @@ supersedes: []
 Generated public Rust APIs, GraphQL SDL, operation catalogues, semantic
 catalogues, and SQL statements remain unchanged.
 
+The generated private per-field `async fn` getters of plain entities (including
+those with `spatial`, managed `RecordVersion`, or `NodeId` fields) are no longer
+emitted, so host code in the entity's own module that called one must read the
+field directly (before: `record.count(ctx).await?`; after:
+`record.count.clone()`), which does not run the field read check that the getter
+ran.
+
 - Single-key repository writes, `find_by_key`, `search_similar`, and GraphQL
   bulk mutations (`updateMany` / `deleteMany`) now delegate to shared generic
   runtime helpers in `graphql-orm`, and create/update field-write policy checks

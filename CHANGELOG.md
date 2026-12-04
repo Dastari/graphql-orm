@@ -37,13 +37,20 @@ for historical context.
   - Replace dead generated private `async fn` field getters on plain
     `GraphQLEntity` objects with static `GeneratedScalarObjectFields` table
     dispatch, and extend scalar-object dispatch to entities with `spatial`,
-    managed `RecordVersion`, and `NodeId` fields.
+    managed `RecordVersion`, and `NodeId` fields. These private getters are no
+    longer emitted, so host code in the entity's own module that called one must
+    read the field directly (before: `record.count(ctx).await?`; after:
+    `record.count.clone()`), which does not run the field read check that the
+    getter ran.
   - Collapse recursive no-op filter and ordering traversals on entities that do
     not declare related, derived-scalar, clock-dependent, or spatial filters.
   - Add `scripts/measure-macro-expansion.py` to measure expanded lines,
     generated `async fn` counts, and single-threaded `rustc` peak RSS using
     stable tooling.
   [Migration](MIGRATION.md#02750-reduced-per-entity-macro-expansion-and-shared-repository-write-runtime)
+- **No action.** Repository-only entities with a sensitive primary key now report
+  a `"[redacted]"` event `id` in `update_where`, `delete_where`, and `delete_all`
+  mutation-hook events, where the raw key could previously appear.
 
 ## Unreleased - ORM/macros 0.273.0
 
