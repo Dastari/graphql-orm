@@ -41,7 +41,7 @@ pub(crate) struct DetachedWrites {
 
 impl DetachedWrites {
     fn new(limit: usize) -> Self {
-        let limit = limit.max(1);
+        let limit = limit.clamp(1, tokio::sync::Semaphore::MAX_PERMITS);
         Self {
             limit,
             permits: Arc::new(tokio::sync::Semaphore::new(limit)),
@@ -917,6 +917,10 @@ impl<B: OrmBackend> Database<B> {
     /// at its next await point. Writes detached while this waits are waited
     /// for too. Every handle cloned or derived from the same built database
     /// shares the count.
+    ///
+    /// This waits for deferred actions to finish and has no deadline of its
+    /// own; wrap it in a shutdown timeout (for example
+    /// `tokio::time::timeout`) if an action might stall.
     pub async fn drain_detached_writes(&self) {
         self.detached_writes.drain().await;
     }
@@ -3240,7 +3244,8 @@ impl<B: OrmBackend> DatabaseBuilder<B> {
 
     /// Bound how many detached generated writes may run deferred actions at
     /// once. Defaults to [`DEFAULT_DETACHED_WRITE_CONCURRENCY`]; `0` is
-    /// treated as `1`.
+    /// treated as `1`, and values above the Tokio semaphore maximum are
+    /// clamped to it.
     ///
     /// A detached write is a standalone generated write whose caller dropped
     /// it after its commit started; see [`Database::drain_detached_writes`].
