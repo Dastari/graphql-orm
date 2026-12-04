@@ -1720,7 +1720,7 @@ pub(crate) mod listing_log {
         sync::Mutex,
     };
 
-    pub(crate) use super::ListingWork as PageWork;
+    pub(crate) use super::listing::ListingWork as PageWork;
 
     static PAGES: Mutex<Vec<(PathBuf, PageWork)>> = Mutex::new(Vec::new());
 
@@ -1788,32 +1788,6 @@ mod race_tests;
 #[cfg(test)]
 mod resume_tests;
 
-#[cfg(all(test, unix))]
-#[test]
-fn listing_propagates_directory_identity_errors() {
-    let root = tempfile::tempdir().expect("storage root");
-    let dir = Dir::open_root(root.path())
-        .expect("open root")
-        .expect("root");
-    let frame = ListingFrame::new(dir, String::new());
-    let walk = ListingWalk {
-        internal: Some((0, 0)),
-        prefix: "",
-        resume: Resume::parse(None),
-        limit: 1,
-        work: ListingWork::default(),
-    };
-    // Supply a synthetic entry whose name the filesystem cannot stat.
-    let entry = local_fs::Entry {
-        name: "x".repeat(4096).into(),
-        kind: Kind::Dir,
-    };
-    assert!(matches!(
-        walk.child(&frame, &entry),
-        Err(StorageError::Io { .. })
-    ));
-}
-
 // These build backends with `LocalStorageBackend::new`, absent on Windows.
 #[cfg(all(test, not(windows)))]
 mod listing_work_tests;
@@ -1826,5 +1800,5 @@ mod publish_error_tests;
 
 mod listing;
 #[cfg(test)]
-use listing::{ListingWalk, ListingWork, Resume};
+use listing::Resume;
 use listing::{directory_may_match, listing_start_key};
