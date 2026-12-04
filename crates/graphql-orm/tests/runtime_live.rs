@@ -3135,3 +3135,56 @@ async fn live_composite_key_inputs_compile_public_query_capabilities() {
         }
     }
 }
+
+#[tokio::test]
+async fn idle_live_stream_rechecks_authority_on_tick() {
+    let f = Fixture::new().await;
+    let mut stream = f.stream(LIVE).await;
+    baseline(&f, &mut stream).await;
+    f.authority.revoked.store(true, Ordering::SeqCst);
+    let response = timeout(Duration::from_secs(3), stream.next())
+        .await
+        .expect("idle live stream must recheck authority on the periodic tick")
+        .expect("revoked live stream must emit a terminal error");
+    assert_eq!(terminal_code(&response), "authorization_denied");
+    assert!(
+        timeout(Duration::from_secs(2), stream.next())
+            .await
+            .unwrap()
+            .is_none(),
+        "terminal authority error must end the stream"
+    );
+}
+
+#[tokio::test]
+async fn non_subscribed_events_do_not_prevent_periodic_authority_recheck() {
+    let f = Fixture::new().await;
+    let mut stream = f.stream(LIVE).await;
+    baseline(&f, &mut stream).await;
+    f.authority.revoked.store(true, Ordering::SeqCst);
+    let source = f.source.clone();
+    let other_key = f.key("other");
+    let emitter = tokio::spawn(async move {
+        for _ in 0..8 {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let _ = source.tx.send(RuntimeLiveEvent::Changed {
+                key: other_key.clone(),
+                action: RuntimeMutationAction::Update,
+                preimage: None,
+            });
+        }
+    });
+    let response = timeout(Duration::from_secs(3), stream.next())
+        .await
+        .expect("non-subscribed key traffic must not defer authority recheck ticks")
+        .expect("revoked live stream must emit a terminal error");
+    emitter.abort();
+    assert_eq!(terminal_code(&response), "authorization_denied");
+    assert!(
+        timeout(Duration::from_secs(2), stream.next())
+            .await
+            .unwrap()
+            .is_none(),
+        "terminal authority error must end the stream"
+    );
+}

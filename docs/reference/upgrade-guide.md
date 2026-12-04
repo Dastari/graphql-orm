@@ -72,6 +72,15 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.261.0; `graphql-orm-macros` 0.261.0; `graphql-orm-operation-catalog` 0.19.0; `graphql-orm-storage` 0.21.0; `graphql-orm-backup` 0.34.0; `graphql-orm-ai-tool-profiles` 0.33.0; `graphql-orm-ai` 0.179.0; `graphql-orm-router-protocol` 0.4.0; `graphql-orm-router` 0.23.0.
 
+- **No action** — ORM/macros 0.266.0 rechecks authority on idle runtime live
+  streams, rechecks `where`-filter field policies on derived `Changed`
+  subscription authority ticks, binds PostgreSQL search language as a
+  `regconfig` parameter and escapes backslashes in PostgreSQL RLS/journal string
+  literals, excludes `#[graphql(skip)]` fields from `searchable` and
+  `search_json` declarations, and enforces per-row field policies on full-text
+  search hits.
+  [ORM migration](../../MIGRATION.md#02660-live-subscription-rechecks-and-search-field-policies)
+
 - **No action** — Operation catalog 0.20.0 makes RFC 8785 canonicalization,
   legacy canonical JSON hashing, and `parse_graphql_type` iterative with a
   safe-integer RFC 8785 fast path, rejects malformed repeated `!` markers,

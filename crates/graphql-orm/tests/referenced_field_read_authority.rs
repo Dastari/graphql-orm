@@ -1169,3 +1169,182 @@ async fn relation_search_sources_require_the_relation_and_target_field_policies(
         );
     }
 }
+
+#[tokio::test]
+async fn row_dependent_field_policy_filters_graphql_search_hits_and_counts() {
+    #[derive(Clone, Default)]
+    struct RowDependentNotesPolicy {
+        denied_row_id: &'static str,
+    }
+
+    impl FieldPolicy for RowDependentNotesPolicy {
+        fn can_read_field<'a>(
+            &'a self,
+            _: &'a async_graphql::Context<'_>,
+            _: &'a Database,
+            entity: &'static str,
+            field: &'static str,
+            _: Option<&'static str>,
+            record: Option<&'a (dyn Any + Send + Sync)>,
+        ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+            Box::pin(async move {
+                if entity == "RefMember"
+                    && field == "notes"
+                    && let Some(member) = record.and_then(|r| r.downcast_ref::<staff::RefMember>())
+                {
+                    return Ok(member.id != self.denied_row_id);
+                }
+                Ok(true)
+            })
+        }
+
+        fn can_read_repository_field<'a>(
+            &'a self,
+            _: Option<AccessContext<'a>>,
+            _: &'a Database,
+            entity: &'static str,
+            field: &'static str,
+            policy_key: Option<&'static str>,
+            record: Option<&'a (dyn Any + Send + Sync)>,
+        ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+            Box::pin(async move {
+                if entity == "RefMember"
+                    && field == "notes"
+                    && policy_key == Some("notes.search")
+                    && let Some(member) = record.and_then(|r| r.downcast_ref::<staff::RefMember>())
+                {
+                    return Ok(member.id != self.denied_row_id);
+                }
+                Ok(true)
+            })
+        }
+
+        fn can_write_field<'a>(
+            &'a self,
+            _: &'a async_graphql::Context<'_>,
+            _: &'a Database,
+            _: &'static str,
+            _: &'static str,
+            _: Option<&'static str>,
+            _: Option<&'a (dyn Any + Send + Sync)>,
+            _: Option<&'a (dyn Any + Send + Sync)>,
+        ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+            Box::pin(async { Ok(true) })
+        }
+    }
+
+    for with_scan_config in [true, false] {
+        let mut db = Database::connect_sqlite("sqlite::memory:").await.unwrap();
+        let target = SchemaModel::from_entities(&[
+            staff::RefGroup::metadata(),
+            staff::RefMember::metadata(),
+        ]);
+        let plan = build_migration_plan(
+            DatabaseBackend::Sqlite,
+            &SchemaModel {
+                extensions: Vec::new(),
+                tables: Vec::new(),
+            },
+            &target,
+        );
+        for statement in &plan.statements {
+            graphql_orm::sqlx::query(statement)
+                .execute(db.pool())
+                .await
+                .unwrap();
+        }
+        execute_sql(
+            &db,
+            &[
+                "INSERT INTO ref_groups (id) VALUES ('d')",
+                "INSERT INTO ref_members (id, group_id, name, score, notes) VALUES \
+                 ('e1','d','alpha sharedterm',40,'plain'),\
+                 ('e2','d','beta sharedterm',90,'needleword')",
+            ],
+        )
+        .await;
+        staff::RefMember::rebuild_search_index(&db).await.unwrap();
+        db.set_field_policy(RowDependentNotesPolicy {
+            denied_row_id: "e2",
+        });
+        let db = if with_scan_config {
+            db.with_authorized_scan_config(AuthorizedScanConfig::new([11; 32], 7, 64))
+        } else {
+            db
+        };
+
+        // Repository search must also enforce row-dependent search policy keys.
+        let repo_denied = staff::RefMember::search_db(
+            &db,
+            SearchInput {
+                query: "needleword".to_owned(),
+                mode: Some(SearchMode::Plain),
+                min_score: None,
+            },
+        )
+        .fetch_all()
+        .await;
+        assert!(
+            repo_denied.is_err(),
+            "row-dependent search policy denial must refuse matching repository hit"
+        );
+
+        let schema = staff::schema_builder(db).finish();
+
+        // Searching a term that exists only in e2's row-denied notes field must
+        // return no hits and totalCount 0 even when only `id` is selected.
+        let hidden = schema
+            .execute(Request::new(
+                "{ refMembersSearch(search: {query: \"needleword\"}) { edges { node { id } } pageInfo { totalCount hasNextPage } } }",
+            ))
+            .await;
+        assert!(
+            hidden.errors.is_empty(),
+            "with_scan_config={with_scan_config}: {:?}",
+            hidden.errors
+        );
+        let hidden_json = hidden.data.into_json().unwrap();
+        assert_eq!(
+            hidden_json["refMembersSearch"]["edges"],
+            serde_json::json!([]),
+            "with_scan_config={with_scan_config}: row-denied search source must not surface hit"
+        );
+        assert_eq!(
+            hidden_json["refMembersSearch"]["pageInfo"]["totalCount"],
+            serde_json::json!(0),
+            "with_scan_config={with_scan_config}: row-denied search source must not inflate totalCount"
+        );
+        assert_eq!(
+            hidden_json["refMembersSearch"]["pageInfo"]["hasNextPage"],
+            serde_json::json!(false),
+        );
+
+        // Searching a shared term returns only e1 and counts only e1.
+        let shared = schema
+            .execute(Request::new(
+                "{ refMembersSearch(search: {query: \"sharedterm\"}, page: {limit: 1}) { edges { node { id } } pageInfo { totalCount hasNextPage } } }",
+            ))
+            .await;
+        assert!(
+            shared.errors.is_empty(),
+            "with_scan_config={with_scan_config}: {:?}",
+            shared.errors
+        );
+        let shared_json = shared.data.into_json().unwrap();
+        assert_eq!(
+            shared_json["refMembersSearch"]["edges"],
+            serde_json::json!([{"node": {"id": "e1"}}]),
+            "with_scan_config={with_scan_config}"
+        );
+        assert_eq!(
+            shared_json["refMembersSearch"]["pageInfo"]["totalCount"],
+            serde_json::json!(1),
+            "with_scan_config={with_scan_config}"
+        );
+        assert_eq!(
+            shared_json["refMembersSearch"]["pageInfo"]["hasNextPage"],
+            serde_json::json!(false),
+            "with_scan_config={with_scan_config}"
+        );
+    }
+}

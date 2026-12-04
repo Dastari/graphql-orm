@@ -1116,7 +1116,7 @@ pub(crate) fn authority_recheck_delay(interval: std::time::Duration) -> std::tim
     interval + std::time::Duration::from_nanos(sample % (jitter_ns + 1))
 }
 
-fn authority_check_end(error: async_graphql::Error) -> async_graphql::Error {
+pub(crate) fn authority_check_end(error: async_graphql::Error) -> async_graphql::Error {
     let code = error
         .extensions
         .as_ref()

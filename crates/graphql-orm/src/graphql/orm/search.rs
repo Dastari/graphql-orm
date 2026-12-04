@@ -719,6 +719,26 @@ where
                 .await
                 .map_err(crate::graphql::errors::sqlx_error_from_public)?;
         }
+        let search_fields = super::read_authorization::local_search_source_field_policies::<T>()
+            .map_err(crate::graphql::errors::sqlx_error_from_public)?;
+        for (field_name, policy_key) in search_fields {
+            let already_checked = T::repository_field_policies()
+                .iter()
+                .any(|field| field.api_name == field_name && field.read_policy == policy_key);
+            if already_checked {
+                continue;
+            }
+            self.db
+                .ensure_repository_readable_field(
+                    None,
+                    metadata.entity_name,
+                    field_name,
+                    policy_key,
+                    record,
+                )
+                .await
+                .map_err(crate::graphql::errors::sqlx_error_from_public)?;
+        }
         Ok(())
     }
 
@@ -1290,6 +1310,12 @@ where
             };
             format!("{}, {helper_alias}.{score_column}", columns.join(", "))
         };
+        let lang_bind = if use_projected_key {
+            B::DIALECT.placeholder(values.len() + 1)
+        } else {
+            "?".to_owned()
+        };
+        values.push(SqlValue::String(index.language.to_owned()));
         let bind = if use_projected_key {
             B::DIALECT.placeholder(values.len() + 1)
         } else {
@@ -1300,10 +1326,9 @@ where
             "SELECT {projection} FROM {source} \
              JOIN (SELECT entity_pk AS {key_column}, \
              CAST(ts_rank_cd(document_vector, q.query) AS DOUBLE PRECISION) AS {score_column} \
-             FROM {search_table} CROSS JOIN {function}('{}', {bind}) q(query) \
+             FROM {search_table} CROSS JOIN {function}(CAST({lang_bind} AS text)::regconfig, {bind}) q(query) \
              WHERE document_vector @@ q.query) {helper_alias} \
              ON {helper_alias}.{key_column} = {document_key} WHERE 1 = 1",
-            index.language.replace('\'', "''"),
         );
         if !use_projected_key {
             self.append_filter_sql(&mut sql, &mut values);
@@ -1518,6 +1543,13 @@ where
             .ensure_filter_valid()
             .map_err(graphql_error_from_sqlx)?;
         super::authorize_search_sources::<T, B>(db, super::SearchAccess::Graphql(ctx)).await?;
+        let local_field_policies = if db.field_policy().is_some() {
+            super::read_authorization::local_search_source_field_policies::<T>()
+                .map_err(OrmPublicError::into_graphql_error)?
+        } else {
+            Vec::new()
+        };
+        let requires_field_checks = !local_field_policies.is_empty();
         let visibility = db
             .read_visibility::<T>(Some(ctx), EntityAccessSurface::GraphqlQuery)
             .await
@@ -1540,33 +1572,54 @@ where
         self.query.page = page.clone();
         self.explicit_limit = None;
         self.builder_offset = false;
-        if matches!(
-            visibility,
-            ReadVisibility::Complete(_) | ReadVisibility::Unrestricted
-        ) && let Some(result) = self.try_fetch_native_connection(auth).await
+        if !requires_field_checks
+            && matches!(
+                visibility,
+                ReadVisibility::Complete(_) | ReadVisibility::Unrestricted
+            )
+            && let Some(result) = self.try_fetch_native_connection(auth).await
         {
             return result.map_err(graphql_error_from_sqlx);
         }
-        let config = db.authorized_scan_config().ok_or_else(invalid)?;
-        if config.batch_size == 0 || config.max_scanned_rows == 0 {
+        let (batch_size, max_scanned_rows) = if let Some(config) = db.authorized_scan_config() {
+            if config.batch_size == 0 || config.max_scanned_rows == 0 {
+                return Err(invalid());
+            }
+            (config.batch_size, config.max_scanned_rows)
+        } else if !visibility.requires_residual_checks() && requires_field_checks {
+            let pagination = db.pagination_config();
+            let max_scanned = pagination
+                .max_scanned_rows
+                .and_then(|value| u32::try_from(value).ok())
+                .filter(|&value| value > 0)
+                .unwrap_or(
+                    u32::try_from(PaginationConfig::DEFAULT_MAX_SCANNED_ROWS).unwrap_or(10_000),
+                );
+            let batch = pagination
+                .max_limit
+                .or(pagination.default_limit)
+                .and_then(|value| u32::try_from(value).ok())
+                .filter(|&value| value > 0)
+                .unwrap_or(100)
+                .min(max_scanned);
+            (batch, max_scanned)
+        } else {
             return Err(invalid());
-        }
+        };
         let resolved = db
             .client_pagination_config()
             .resolve_client_page(page.as_ref(), true)
             .map_err(|error| error.into_graphql_error())?;
         let offset = resolved.offset.max(0) as usize;
         let limit = resolved.limit.ok_or_else(invalid)?.max(0) as usize;
-        let window = offset
-            .saturating_add(limit)
-            .min(config.max_scanned_rows as usize);
+        let window = offset.saturating_add(limit).min(max_scanned_rows as usize);
         self.pagination_config = PaginationConfig::unbounded().into();
         let mut native = None;
         let mut scanned = 0_u32;
         let mut total = 0_i64;
         let mut retained: Vec<SearchHit<T>> = Vec::new();
         loop {
-            let size = config.batch_size.min(config.max_scanned_rows - scanned);
+            let size = batch_size.min(max_scanned_rows - scanned);
             if size == 0 {
                 return Err(invalid());
             }
@@ -1625,6 +1678,17 @@ where
                         )
                         .await
                         .map_err(crate::graphql::loaders::relation_authorization_error)?
+                {
+                    continue;
+                }
+                if requires_field_checks
+                    && !super::read_authorization::authorize_hit_search_sources::<T, B>(
+                        db,
+                        ctx,
+                        &local_field_policies,
+                        &hit.entity,
+                    )
+                    .await?
                 {
                     continue;
                 }
@@ -1836,24 +1900,27 @@ where
         "INSERT INTO {table} \
          (entity_pk, entity_pk_json, document_text, document_vector, updated_at) \
          VALUES (?, ?::jsonb, ?, \
-         setweight(to_tsvector('{}', ?), 'A') || \
-         setweight(to_tsvector('{}', ?), 'B') || \
-         setweight(to_tsvector('{}', ?), 'C') || \
-         setweight(to_tsvector('{}', ?), 'D'), ?) \
+         setweight(to_tsvector(CAST(? AS text)::regconfig, ?), 'A') || \
+         setweight(to_tsvector(CAST(? AS text)::regconfig, ?), 'B') || \
+         setweight(to_tsvector(CAST(? AS text)::regconfig, ?), 'C') || \
+         setweight(to_tsvector(CAST(? AS text)::regconfig, ?), 'D'), ?) \
          ON CONFLICT (entity_pk) DO UPDATE SET \
          entity_pk_json = EXCLUDED.entity_pk_json, \
          document_text = EXCLUDED.document_text, \
          document_vector = EXCLUDED.document_vector, \
          updated_at = EXCLUDED.updated_at",
-        language, language, language, language
     );
     let values = vec![
         SqlValue::String(document.entity_pk.clone()),
         SqlValue::Json(document.entity_pk_json.clone()),
         SqlValue::String(document.document_text()),
+        SqlValue::String(language.to_owned()),
         SqlValue::String(document.text_for_weight(SearchWeight::A)),
+        SqlValue::String(language.to_owned()),
         SqlValue::String(document.text_for_weight(SearchWeight::B)),
+        SqlValue::String(language.to_owned()),
         SqlValue::String(document.text_for_weight(SearchWeight::C)),
+        SqlValue::String(language.to_owned()),
         SqlValue::String(document.text_for_weight(SearchWeight::D)),
         SqlValue::Int(current_epoch_seconds()),
     ];
@@ -2045,15 +2112,20 @@ mod postgres_tests {
             )
             .limit(20);
             for count_only in [false, true] {
-                let (sql, _) = query.render_postgres_search(
+                let (sql, values) = query.render_postgres_search(
                     IndexedRecord::search_index().unwrap(),
                     count_only,
                     true,
                 );
-                let plan: Vec<String> = sqlx::query_scalar(&format!("EXPLAIN (COSTS OFF) {sql}"))
-                    .bind(term)
-                    .fetch_all(&mut *tx)
-                    .await?;
+                let explain_sql = format!("EXPLAIN (COSTS OFF) {sql}");
+                let mut explain = sqlx::query_scalar(&explain_sql);
+                for value in values {
+                    let SqlValue::String(text) = value else {
+                        panic!("expected string search parameter");
+                    };
+                    explain = explain.bind(text);
+                }
+                let plan: Vec<String> = explain.fetch_all(&mut *tx).await?;
                 let plan = plan.join("\n");
                 assert_eq!(
                     plan.contains("Index Cond: (entity_pk ="),
@@ -2069,6 +2141,121 @@ mod postgres_tests {
             }
             tx.rollback().await?;
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn postgres_search_binds_language_as_parameter() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://localhost/unused")
+            .unwrap();
+        let query = EntitySearchQuery::<IndexedRecord, (), PostgresBackend>::new(
+            &pool,
+            SearchInput {
+                query: "needle".into(),
+                mode: None,
+                min_score: None,
+            },
+        );
+        let mut index = *IndexedRecord::search_index().unwrap();
+        let crafted = "english', '') || to_tsquery('english";
+        index.language = crafted;
+        for count_only in [false, true] {
+            let (sql, values) = query.render_postgres_search(&index, count_only, true);
+            assert!(
+                !sql.contains(crafted),
+                "language must be bound as a parameter, not interpolated into SQL: {sql}"
+            );
+            assert!(sql.contains("regconfig"), "{sql}");
+            assert!(
+                values
+                    .iter()
+                    .any(|value| matches!(value, SqlValue::String(text) if text == crafted)),
+                "language must appear in bound parameter values: {values:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires test-owned PostgreSQL container"]
+    async fn postgres_search_upsert_binds_language_as_parameter()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::graphql::orm::migrations::owned_postgres_support::OwnedPostgres;
+        use crate::graphql::orm::{MutationContext, SearchIndexStrategy};
+
+        let pool = OwnedPostgres::pool("search-lang-bind", 1).await?;
+        let table = search_table_name("public.lang_bind_records");
+        sqlx::raw_sql(&format!(
+            "SET statement_timeout = '10s';
+             CREATE TABLE {table} (
+                 entity_pk TEXT PRIMARY KEY,
+                 entity_pk_json JSONB NOT NULL,
+                 document_text TEXT NOT NULL,
+                 document_vector TSVECTOR NOT NULL,
+                 updated_at BIGINT NOT NULL
+             );"
+        ))
+        .execute(&pool)
+        .await?;
+
+        let valid_index = SearchIndexDef {
+            entity_name: "LangBindRecord",
+            table_name: "public.lang_bind_records",
+            primary_key: "id",
+            index_name: "__graphql_orm_search_public_lang_bind_records_idx",
+            strategy: SearchIndexStrategy::PostgresTsvector,
+            enabled: true,
+            language: "english",
+            tokenizer: "unicode61",
+            min_token_len: 2,
+            fallback_enabled: false,
+            fields: &[],
+            json_paths: &[],
+            relations: &[],
+        };
+        let document = SearchDocument {
+            entity_pk: "doc-1".into(),
+            entity_pk_json: serde_json::json!("doc-1"),
+            chunks: vec![SearchDocumentChunk {
+                source: SearchDocumentSource::Field {
+                    field_name: "title",
+                },
+                weight: SearchWeight::A,
+                text: "search binding works".into(),
+            }],
+        };
+
+        let db = crate::db::Database::<PostgresBackend>::new(pool.clone());
+        let tx = pool.begin().await?;
+        let mut ctx = MutationContext::<PostgresBackend>::new(&db, tx);
+        upsert_search_document_on(&mut ctx, &valid_index, &document).await?;
+        ctx.commit_and_emit().await?;
+
+        let crafted_index = SearchIndexDef {
+            language: "english', 'injected') || to_tsvector('english",
+            ..valid_index
+        };
+        let crafted_doc = SearchDocument {
+            entity_pk: "doc-2".into(),
+            entity_pk_json: serde_json::json!("doc-2"),
+            ..document
+        };
+        let tx = pool.begin().await?;
+        let mut ctx = MutationContext::<PostgresBackend>::new(&db, tx);
+        let result = upsert_search_document_on(&mut ctx, &crafted_index, &crafted_doc).await;
+        let _ = ctx.rollback().await;
+        let error = result.expect_err("invalid search language must be rejected as a parameter");
+        let message = error.to_string();
+        assert!(
+            message.contains("invalid name syntax")
+                || (message.contains("text search configuration")
+                    && message.contains("does not exist")),
+            "expected regconfig parameter error, got: {message}"
+        );
+        let count: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table}"))
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(count, 1, "crafted language upsert must not insert a row");
         Ok(())
     }
 }

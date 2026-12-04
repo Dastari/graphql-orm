@@ -10,6 +10,37 @@ supersedes: []
 
 # Migration Guide
 
+## 0.266.0: Live subscription rechecks and search field policies
+
+**No action** for most hosts. Upgrade ORM and macros together.
+
+- **Periodic authority rechecks on runtime live subscriptions:** open runtime
+  live subscription streams now evaluate authority on the database's jittered
+  `subscription_authority_recheck_interval` even when no matching events arrive
+  or traffic only targets non-subscribed keys. Lag endings continue to hold
+  until the next independent tick and let lost authority take precedence.
+- **Derived `Changed` `where`-filter field rechecks:** periodic authority ticks
+  for generated `Changed` subscriptions now recheck field read policies for all
+  fields referenced by a `where` filter, matching the initial admission and
+  replay-resume checks.
+- **Parameterized PostgreSQL search language and literal escaping:** PostgreSQL
+  search document upserts and full-text queries now bind the configured search
+  language as a `regconfig` query parameter instead of interpolating it into
+  SQL. PostgreSQL RLS and change-journal string literals now delegate to
+  `DatabaseBackend::Postgres.render_string_literal` so backslashes are escaped
+  consistently.
+- **Exclude `#[graphql(skip)]` fields from search documents:** declaring
+  `#[graphql_orm(searchable(...))]` or `#[graphql_orm(search_json(...))]` on a
+  field with `#[graphql(skip)]` now produces a compile error. Remove the search
+  attribute or remove `#[graphql(skip)]` so only GraphQL-readable fields enter
+  search documents.
+- **Per-row field policies on search hits:** generated GraphQL searches now
+  evaluate installed `FieldPolicy` callbacks per candidate hit for local search
+  sources (including `searchable`, `search_json`, and local `search_relation`
+  policies) and omit hits whose search sources are denied for that row from both
+  edges and `totalCount`. Repository searches (`Entity::search_db`) also verify
+  local search source policy keys per row in `ensure_hit_fields`.
+
 ## Operation catalog 0.20.0: Canonical hashing and type parsing
 
 **No action.** All canonical JSON bytes, RFC 8785 encodings, SHA-256

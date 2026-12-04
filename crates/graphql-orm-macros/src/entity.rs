@@ -6548,7 +6548,7 @@ fn generate_entity_tokens(
                     "graphql_orm(searchable(...)) is only supported on String or Option<String> fields",
                 ));
             }
-            if !field_meta.graphql_readable() {
+            if !field_meta.graphql_readable() || field_meta.graphql_skip {
                 return Err(syn::Error::new(
                     field.span(),
                     "unreadable fields cannot be full-text searchable",
@@ -6609,7 +6609,7 @@ fn generate_entity_tokens(
                     "graphql_orm(search_json(...)) requires a field marked #[graphql_orm(json)]",
                 ));
             }
-            if !field_meta.graphql_readable() {
+            if !field_meta.graphql_readable() || field_meta.graphql_skip {
                 return Err(syn::Error::new(
                     field.span(),
                     "unreadable fields cannot use full-text search_json paths",

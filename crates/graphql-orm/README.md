@@ -10,6 +10,13 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.266.0 adds periodic authority rechecks to idle runtime live streams,
+rechecks `where`-filter field policies on derived `Changed` authority ticks,
+binds PostgreSQL full-text search language as a `regconfig` parameter while
+escaping backslashes in PostgreSQL RLS/journal string literals, and enforces
+per-row field policies on full-text search hits.
+[Migration](../../MIGRATION.md#02660-live-subscription-rechecks-and-search-field-policies).
+
 Version 0.263.0 preserves typed read snapshot errors under Rust 1.99 Clippy.
 [Migration](../../MIGRATION.md#02630-rust-199-clippy-compatibility).
 

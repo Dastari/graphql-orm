@@ -2067,13 +2067,14 @@ fn render_search_join(
             } else {
                 input.query.clone()
             };
+            let lang_bind = placeholder(backend, values.len() + 1, RuntimeValueKind::String);
+            values.push(SqlValue::String(search.language.clone()));
             let bind = placeholder(backend, values.len() + 1, RuntimeValueKind::String);
             values.push(SqlValue::String(text));
             format!(
                 "SELECT entity_pk AS {key}, CAST(ts_rank_cd(document_vector, __gom_q) AS DOUBLE PRECISION) AS {score} \
-                 FROM {docs}, {}('{}', {bind}) AS __gom_q WHERE document_vector @@ __gom_q",
+                 FROM {docs}, {}(CAST({lang_bind} AS text)::regconfig, {bind}) AS __gom_q WHERE document_vector @@ __gom_q",
                 super::search::postgres_tsquery_function(mode),
-                search.language.replace('\'', "''"),
             )
         }
         _ => {

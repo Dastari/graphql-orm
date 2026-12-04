@@ -14,6 +14,17 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.266.0
+
+- **No action.** Recheck authority on idle runtime live subscription streams on
+  the periodic recheck timer, recheck `where`-filter field policies on derived
+  `Changed` subscription authority ticks, bind PostgreSQL full-text search
+  language as a `regconfig` parameter and escape backslashes in PostgreSQL RLS
+  and journal string literals, exclude `#[graphql(skip)]` fields from
+  `searchable` and `search_json` declarations, and enforce per-row field
+  policies on full-text search hits.
+  [Migration](MIGRATION.md#02660-live-subscription-rechecks-and-search-field-policies)
+
 ## Unreleased - Operation catalog 0.20.0
 
 - **No action** (refs #1031). Make RFC 8785 canonicalization and legacy

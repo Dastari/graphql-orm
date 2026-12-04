@@ -309,6 +309,116 @@ where
     Ok(())
 }
 
+/// Local field policies contributed by `T`'s own full-text search sources.
+///
+/// Includes local searchable fields, `search_json` fields, and `T`'s own
+/// `search_relation` field policies so per-row checks pass `&hit.entity` only
+/// for policies belonging to `T`.
+pub(crate) fn local_search_source_field_policies<T>()
+-> Result<Vec<(&'static str, Option<&'static str>)>, OrmPublicError>
+where
+    T: Entity + SearchableEntity,
+{
+    let Some(index) = T::search_index() else {
+        return Ok(Vec::new());
+    };
+    let entity_name = T::entity_name();
+    let mut fields = Vec::new();
+    let mut push_unique = |field_name: &'static str, policy_key: Option<&'static str>| {
+        let pair = (field_name, policy_key);
+        if !fields.contains(&pair) {
+            fields.push(pair);
+        }
+    };
+    let local = index
+        .fields
+        .iter()
+        .map(|field| (field.field_name, field.policy))
+        .chain(
+            index
+                .json_paths
+                .iter()
+                .map(|path| (path.field_name, path.policy)),
+        );
+    for (rust_name, search_policy) in local {
+        let field = T::repository_field_policies()
+            .iter()
+            .find(|field| field.rust_name == rust_name)
+            .ok_or_else(|| misconfigured("search source policy metadata could not be resolved"))?;
+        push_unique(field.api_name, field.read_policy);
+        if search_policy.is_some() {
+            push_unique(field.api_name, search_policy);
+        }
+    }
+    if !index.relations.is_empty() {
+        let relations = T::search_relation_source_policies()
+            .ok_or_else(|| misconfigured("search source policy metadata could not be resolved"))?;
+        let mut iter = relations.into_iter();
+        for relation in index.relations {
+            let mut saw_entity = false;
+            for item in iter.by_ref() {
+                match item {
+                    SearchSourcePolicy::Field {
+                        entity_name: source_entity,
+                        field_name,
+                        policy_key,
+                    } if source_entity == entity_name => {
+                        push_unique(field_name, policy_key);
+                    }
+                    SearchSourcePolicy::Entity { .. } => {
+                        saw_entity = true;
+                        break;
+                    }
+                    SearchSourcePolicy::Unresolved | SearchSourcePolicy::Field { .. } => {
+                        return Err(misconfigured(
+                            "search source policy metadata could not be resolved",
+                        ));
+                    }
+                }
+            }
+            if !saw_entity {
+                return Err(misconfigured(
+                    "search source policy metadata could not be resolved",
+                ));
+            }
+            for _ in 0..relation.fields.len() {
+                match iter.next() {
+                    Some(SearchSourcePolicy::Field { .. }) => {}
+                    _ => {
+                        return Err(misconfigured(
+                            "search source policy metadata could not be resolved",
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Ok(fields)
+}
+
+/// Evaluate local search source field policies for one candidate GraphQL hit.
+pub(crate) async fn authorize_hit_search_sources<T, B>(
+    db: &Database<B>,
+    ctx: &async_graphql::Context<'_>,
+    fields: &[(&'static str, Option<&'static str>)],
+    record: &T,
+) -> async_graphql::Result<bool>
+where
+    T: Entity + Send + Sync + 'static,
+    B: OrmBackend,
+{
+    for &(field_name, policy_key) in fields {
+        let allowed = db
+            .can_read_field(ctx, T::entity_name(), field_name, policy_key, Some(record))
+            .await
+            .map_err(graphql_error_from_callback)?;
+        if !allowed {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// Repository form of [`authorize_search_sources`].
 pub(crate) async fn authorize_repository_search_sources<T, B>(db: &Database<B>) -> crate::Result<()>
 where
