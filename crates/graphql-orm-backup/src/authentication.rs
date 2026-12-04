@@ -156,6 +156,7 @@ pub struct ManifestAuthenticator {
     repository_identity: Option<Uuid>,
     known_snapshots: Option<BTreeSet<Uuid>>,
     revoked_snapshots: BTreeSet<Uuid>,
+    object_size_limit_keys: BTreeSet<String>,
 }
 
 impl ManifestAuthenticator {
@@ -170,6 +171,7 @@ impl ManifestAuthenticator {
             repository_identity: None,
             known_snapshots: None,
             revoked_snapshots: BTreeSet::new(),
+            object_size_limit_keys: BTreeSet::new(),
         }
     }
 
@@ -280,6 +282,29 @@ impl ManifestAuthenticator {
     pub fn with_previous_key(mut self, key: ManifestKey) -> Self {
         self.previous_keys.push(key);
         self
+    }
+
+    /// Caps object verification and restore reads at the sizes in repository-bound
+    /// manifests sealed with this key id. Calling this again adds another key id.
+    ///
+    /// Enable this only for keys used exclusively to seal manifests with measured
+    /// object sizes. To opt in for new backups, rotate to a fresh signing key and
+    /// retain the historical signing key with [`Self::with_previous_key`]. Older
+    /// manifests can have advisory sizes even when they carry a valid seal.
+    /// Retain this policy for a key when rotating it out of signing use.
+    #[must_use]
+    pub fn with_object_size_limits_for_key(mut self, key_id: impl Into<String>) -> Self {
+        self.object_size_limit_keys.insert(key_id.into());
+        self
+    }
+
+    // Call only after authenticating the manifest and checking its repository binding.
+    pub(crate) fn enforces_object_sizes(&self, manifest: &crate::BackupSnapshotManifest) -> bool {
+        manifest.format_version == crate::BACKUP_FORMAT_VERSION
+            && manifest
+                .authentication
+                .as_ref()
+                .is_some_and(|seal| self.object_size_limit_keys.contains(&seal.key_id))
     }
 
     /// Selects how older unbound manifests are treated.

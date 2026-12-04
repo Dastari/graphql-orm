@@ -10,6 +10,22 @@ supersedes: []
 
 # Migration Guide
 
+## 0.36.0 to 0.37.0 authenticated object read ceilings and index limits
+
+**No action** for existing manifests. To cap verification and restore reads
+for new snapshots by their authenticated sizes, rotate to a fresh signing key
+and configure its id with
+`ManifestAuthenticator::with_object_size_limits_for_key`. Keep the previous
+key for verifying historical snapshots. See the [usage guide](docs/usage.md#buffer-and-decoding-limits)
+for an example.
+
+**Action needed** if you configured a repository object limit and want that
+same limit to cover live ORM metadata backfill. The repository and
+`OrmBackupObjectIndex` are constructed separately. Apply
+`index.with_capacity_limits(repository.capacity_limits())` when constructing
+the index, or set its backfill limit independently with
+`index.with_object_byte_limit(limit)`.
+
 ## 0.35.0 to 0.36.0: bounded verification and restore reads
 
 **Action needed** only if your repository stores table or change-log payloads

@@ -310,6 +310,63 @@ RSS or total snapshot size: provider-owned buffers/current chunks, parsed JSON,
 accumulated rows and adapter/application allocations still require a separate
 resource budget. See the migration guide before restoring large existing data.
 
+### Object verification and restore ceilings
+
+To bound reads for new snapshots by the recorded object sizes, use a fresh
+signing key and designate its id on the repository authenticator. Keep the
+repository identity and retain the previous verification key with
+`with_previous_key`.
+
+```rust
+use graphql_orm_backup::{ManifestAuthenticator, ManifestKey};
+use uuid::Uuid;
+
+fn rotated_authenticator(
+    repository_id: Uuid,
+    new_key: ManifestKey,
+    previous_key: ManifestKey,
+) -> ManifestAuthenticator {
+    let key_id = new_key.key_id().to_owned();
+    ManifestAuthenticator::new(new_key)
+        .with_repository_identity(repository_id)
+        .with_previous_key(previous_key)
+        .with_object_size_limits_for_key(key_id)
+}
+```
+
+Designate only keys that seal manifests with byte counts measured from the
+actual object content. Keep designating those keys while they are accepted for
+reads. A format 3 manifest sealed by a designated key is subject to both the
+repository's `object_bytes` limit and the authenticated object size. This
+applies to authenticated verification and both reads during object restore.
+Checksum-only verification and manifests signed with other keys use the
+repository limit. Historical sizes can be inaccurate even in a valid manifest.
+
+An oversized stream hint fails before polling the body. A chunk that crosses
+the signed ceiling fails before hashing or sink writes for that chunk.
+Unhinted streams whose chunks reach the ceiling exactly are authenticated up
+to that byte count and are left unpolled after it. Provider prefetch and
+buffering can still happen before a chunk reaches the backup reader.
+
+### ORM object-index backfill
+
+`OrmBackupObjectIndex` reads from the live object store and is built separately
+from the backup repository. Pass the repository's configured limits to the
+index to apply them to metadata backfill and buffered reads.
+
+```rust
+use graphql_orm_backup::{BackupRepository, OrmBackupObjectIndex};
+
+fn configure_index(
+    repository: &dyn BackupRepository,
+    index: OrmBackupObjectIndex,
+) -> OrmBackupObjectIndex {
+    index.with_capacity_limits(repository.capacity_limits())
+}
+```
+
+Use `with_object_byte_limit` to set the metadata backfill limit independently.
+
 ## Restore failures and recovery
 
 `restore_snapshot` reports `BackupError::RestoreStageFailed` with typed

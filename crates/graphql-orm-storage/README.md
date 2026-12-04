@@ -10,6 +10,10 @@ supersedes: []
 
 # graphql-orm-storage
 
+Version 0.24.0 applies portable blob-key component rules to Windows local
+storage.
+[Migration](MIGRATION.md#0230-to-0240-portable-windows-local-keys).
+
 Version 0.23.0 hardens local multipart staging, native SMB reparse-point
 handling, and S3 transport and copy-source encoding: local multipart receipts
 strictly validate single-component part filenames, bind `abort_multipart` to

@@ -35,6 +35,7 @@ run_owned_test s3_integration::conditional_create_probe_refuses_a_provider_that_
 run_owned_test s3_integration::conditional_creates_require_a_verified_provider
 run_owned_test s3_integration::copy_blob_percent_encodes_copy_source_header
 run_owned_test s3_integration::s3_refuses_plaintext_http_without_explicit_opt_in
+run_owned_test s3_integration::env_test_helper_opts_into_plaintext_http_for_http_endpoints
 run_owned_test s3_https_transport::owned_https_transport_fixture --ignored
 # Resumable multipart conformance on a test-owned, digest-pinned S3 server.
 run_owned_test s3_multipart::owned_s3_passes_the_multipart_conformance_suite --ignored

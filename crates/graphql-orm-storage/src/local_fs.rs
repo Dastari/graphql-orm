@@ -89,23 +89,21 @@ const LINK: &str = "local storage refuses filesystem links below its root";
 const HARD_LINK: &str = "local storage refuses files with more than one hard link";
 const COMPONENT: &str = "local storage refuses invalid directory entry names";
 
-/// Returns `true` when `name` contains characters Windows forbids or treats as
-/// path or stream separators inside a single filename component (`:`, `<`, `>`,
-/// `"`, `|`, `?`, `*`, or ASCII control characters `U+0001..=U+001F`).
 #[cfg(any(windows, test))]
-fn has_windows_reserved_chars(name: &str) -> bool {
-    name.chars().any(|c| {
-        matches!(c, ':' | '<' | '>' | '"' | '|' | '?' | '*') || ('\u{1}'..='\u{1f}').contains(&c)
-    })
+fn check_windows_component(name: &str) -> io::Result<()> {
+    if crate::blob::is_portable_component(name) {
+        Ok(())
+    } else {
+        Err(refused(COMPONENT))
+    }
 }
 
 /// Refuses any entry name that is not a single relative filename component.
 ///
 /// Rejects empty names, `.`, `..`, path separators (`/` and `\`), and NUL bytes
 /// so directory-relative operations can never traverse outside the held handle.
-/// On Windows, also rejects `:`, `<`, `>`, `"`, `|`, `?`, `*`, and ASCII
-/// control characters so drive-relative paths and alternate data streams are
-/// refused.
+/// On Windows, also refuses devices, trailing dots and spaces, and characters
+/// forbidden by [`crate::validate_portable_blob_key`].
 fn check_single_component(name: &str) -> io::Result<()> {
     if name.is_empty()
         || name == "."
@@ -117,9 +115,7 @@ fn check_single_component(name: &str) -> io::Result<()> {
         return Err(refused(COMPONENT));
     }
     #[cfg(windows)]
-    if has_windows_reserved_chars(name) {
-        return Err(refused(COMPONENT));
-    }
+    check_windows_component(name)?;
     Ok(())
 }
 
@@ -918,7 +914,7 @@ mod sys {
         }
 
         #[test]
-        fn windows_reserved_component_character_predicate_rejects_drive_and_ads_chars() {
+        fn windows_component_check_refuses_reserved_names_and_aliases() {
             for bad in [
                 "C:",
                 "C:foo",
@@ -932,15 +928,17 @@ mod sys {
                 "a*b",
                 "a\x01b",
                 "a\x1fb",
+                "CoN.txt",
+                "NUL",
+                "COM1",
+                "lpt².log",
+                "file.",
+                "file ",
             ] {
-                assert!(
-                    crate::local_fs::has_windows_reserved_chars(bad),
-                    "expected Windows-reserved character check to reject {bad:?}"
-                );
+                let err = crate::local_fs::check_windows_component(bad).unwrap_err();
+                assert!(crate::local_fs::is_refusal(&err), "{bad:?}: {err:?}");
             }
-            assert!(!crate::local_fs::has_windows_reserved_chars(
-                "normal-file_1.bin"
-            ));
+            crate::local_fs::check_windows_component("normal-file_1.bin").unwrap();
         }
     }
 }
@@ -1270,7 +1268,7 @@ mod sys {
         use crate::local_fs::{check_single_component, is_refusal};
 
         #[test]
-        fn check_single_component_rejects_windows_reserved_separators() {
+        fn check_single_component_rejects_windows_reserved_names_and_aliases() {
             for bad in [
                 "C:",
                 "C:foo",
@@ -1284,6 +1282,12 @@ mod sys {
                 "a*b",
                 "a\x01b",
                 "a\x1fb",
+                "CoN.txt",
+                "NUL",
+                "COM1",
+                "lpt².log",
+                "file.",
+                "file ",
                 "a\\b",
                 "a/b",
                 "..",
