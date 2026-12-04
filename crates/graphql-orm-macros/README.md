@@ -18,6 +18,23 @@ dead private scalar getters, and collapsing no-op filter/order traversals. It
 aligns with ORM 0.275.0.
 [Migration](../../MIGRATION.md#02750-reduced-per-entity-macro-expansion-and-shared-repository-write-runtime)
 
+Version 0.273.0 aligns generated writes and relations with ORM 0.273.0.
+[Migration](../../MIGRATION.md#02730-generated-write-dispatch-and-transaction-bound-policies).
+
+Version 0.272.0 aligns with
+[ORM 0.272.0](../../MIGRATION.md#02720-bind-authorized-scan-cursors-to-the-caller-and-add-expiry).
+
+Version 0.270.0 aligns with
+[ORM 0.270.0](../../MIGRATION.md#02700-runtime-create-without-a-version-default).
+
+Version 0.269.0 aligns with the ORM schema introspection and runtime IR update.
+[Migration](../../MIGRATION.md#02690-opaque-catalog-indexes).
+
+Version 0.268.0 adds the `internal_key(from, to, side = "source" | "target" | "both")`
+relation option for asymmetric server-side join keys.
+See [asymmetric internal relation keys](../../docs/reference/graphql-orm/entities-and-relations.md#asymmetric-internal-relation-keys) ·
+[Migration](../../MIGRATION.md#02680-asymmetric-internal-relation-keys).
+
 Version 0.265.0 adds compile-time parsing, portability validation, and code
 generation for opt-in `#[graphql_orm(derived_scalar(...))]` server-derived
 scalars across SQLite, PostgreSQL, and SQL Server. It aligns with ORM 0.265.0.

@@ -1,0 +1,5 @@
+error: internal_key(from = "binding", to = "id") must name one declared from/to key pair of this relation, in the same position
+  --> tests/ui/internal_keys/unknown_pair.rs:25:9
+   |
+25 |         internal_key(from = "binding", to = "id", side = "source"),
+   |         ^^^^^^^^^^^^

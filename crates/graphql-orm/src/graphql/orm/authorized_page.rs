@@ -134,6 +134,10 @@ impl AuthorizedPageBinding {
             error: None,
         }
     }
+
+    pub(super) fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
 }
 impl std::fmt::Debug for AuthorizedPageBinding {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -451,32 +455,18 @@ impl AuthorizedPageConfig {
         values: Vec<KeysetValue>,
         now_ms: u64,
     ) -> async_graphql::Result<String> {
-        // A position that cannot be sealed within the bounds is a server-side
-        // limit, reported without the position.
-        let unavailable =
-            || OrmPublicError::new(OrmErrorCode::AuthorizationMisconfigured).into_graphql_error();
-        let (key_id, key) = &self.keys.keys[0];
-        let ttl_ms = u64::try_from(self.cursor_ttl.as_millis()).map_err(|_| unavailable())?;
-        let expires_at = now_ms.checked_add(ttl_ms).ok_or_else(unavailable)?;
-        let mut plaintext = expires_at.to_be_bytes().to_vec();
-        plaintext.extend_from_slice(encode_keyset_cursor(fingerprint, values).as_bytes());
-        let nonce = XChaCha20Poly1305::generate_nonce(&mut OsRng);
-        let ciphertext = XChaCha20Poly1305::new(key.into())
-            .encrypt(
-                &nonce,
-                Payload {
-                    msg: &plaintext,
-                    aad: &associated_data(key_id, entity, fingerprint, binding),
-                },
-            )
-            .map_err(|_| unavailable())?;
-        let mut sealed = nonce.to_vec();
-        sealed.extend_from_slice(&ciphertext);
-        let token = format!("{TOKEN_PREFIX}.{key_id}.{}", URL_SAFE_NO_PAD.encode(sealed));
-        if token.len() > self.max_cursor_bytes {
-            return Err(unavailable());
-        }
-        Ok(token)
+        seal_token_at(
+            &self.keys,
+            TOKEN_PREFIX,
+            AAD_DOMAIN,
+            self.max_cursor_bytes,
+            self.cursor_ttl,
+            binding,
+            entity,
+            fingerprint,
+            values,
+            now_ms,
+        )
     }
 
     fn open_at(
@@ -488,51 +478,27 @@ impl AuthorizedPageConfig {
         cursor: &str,
         now_ms: u64,
     ) -> async_graphql::Result<Vec<KeysetValue>> {
-        let invalid = || OrmPublicError::new(OrmErrorCode::CursorInvalid).into_graphql_error();
-        // Size is checked before any parsing or decoding work.
-        if cursor.len() > self.max_cursor_bytes {
-            return Err(invalid());
-        }
-        let mut pieces = cursor.split('.');
-        let (Some(TOKEN_PREFIX), Some(key_id), Some(encoded), None) =
-            (pieces.next(), pieces.next(), pieces.next(), pieces.next())
-        else {
-            return Err(invalid());
-        };
-        if !valid_key_id(key_id) {
-            return Err(invalid());
-        }
-        let sealed = URL_SAFE_NO_PAD.decode(encoded).map_err(|_| invalid())?;
-        if sealed.len() < NONCE_BYTES + TAG_BYTES + EXPIRY_BYTES {
-            return Err(invalid());
-        }
-        let Some((_, key)) = self.keys.keys.iter().find(|(known, _)| known == key_id) else {
-            return Err(invalid_with_reason(
-                AUTHORIZED_PAGE_CURSOR_KEY_UNAVAILABLE_REASON,
-            ));
-        };
-        let (nonce, ciphertext) = sealed.split_at(NONCE_BYTES);
-        // Tampering, truncation, a wrong key and a changed binding, entity,
-        // order or filter all fail here, indistinguishably, before the position is read.
-        let plaintext = XChaCha20Poly1305::new(key.into())
-            .decrypt(
-                nonce.into(),
-                Payload {
-                    msg: ciphertext,
-                    aad: &associated_data(key_id, entity, fingerprint, binding),
-                },
-            )
-            .map_err(|_| invalid())?;
-        let (expiry, position) = plaintext
-            .split_at_checked(EXPIRY_BYTES)
-            .ok_or_else(invalid)?;
-        let expires_at = u64::from_be_bytes(expiry.try_into().map_err(|_| invalid())?);
-        if now_ms >= expires_at {
-            return Err(invalid_with_reason(AUTHORIZED_PAGE_CURSOR_EXPIRED_REASON));
-        }
-        let position = std::str::from_utf8(position).map_err(|_| invalid())?;
-        decode_keyset_cursor(position, fingerprint, expected_values)
-            .map_err(|error| error.into_graphql_error())
+        open_token_at(
+            &self.keys,
+            TOKEN_PREFIX,
+            AAD_DOMAIN,
+            self.max_cursor_bytes,
+            binding,
+            entity,
+            fingerprint,
+            expected_values,
+            cursor,
+            now_ms,
+        )
+        .map_err(|error| match error {
+            OpenTokenError::Invalid => {
+                OrmPublicError::new(OrmErrorCode::CursorInvalid).into_graphql_error()
+            }
+            OpenTokenError::KeyUnavailable => {
+                invalid_with_reason(AUTHORIZED_PAGE_CURSOR_KEY_UNAVAILABLE_REASON)
+            }
+            OpenTokenError::Expired => invalid_with_reason(AUTHORIZED_PAGE_CURSOR_EXPIRED_REASON),
+        })
     }
 
     pub(super) fn seal_with_clock(
@@ -657,6 +623,114 @@ impl AuthorizedPageConfig {
     }
 }
 
+/// Refusal category returned by the shared sealed cursor codec.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum OpenTokenError {
+    Invalid,
+    KeyUnavailable,
+    Expired,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn seal_token_at(
+    keys: &AuthorizedPageKeys,
+    prefix: &str,
+    aad_domain: &[u8],
+    max_cursor_bytes: usize,
+    cursor_ttl: Duration,
+    binding: &AuthorizedPageBinding,
+    entity: &str,
+    fingerprint: &str,
+    values: Vec<KeysetValue>,
+    now_ms: u64,
+) -> async_graphql::Result<String> {
+    // A position that cannot be sealed within the bounds is a server-side
+    // limit, reported without the position.
+    let unavailable =
+        || OrmPublicError::new(OrmErrorCode::AuthorizationMisconfigured).into_graphql_error();
+    let (key_id, key) = &keys.keys[0];
+    let ttl_ms = u64::try_from(cursor_ttl.as_millis()).map_err(|_| unavailable())?;
+    let expires_at = now_ms.checked_add(ttl_ms).ok_or_else(unavailable)?;
+    let mut plaintext = expires_at.to_be_bytes().to_vec();
+    plaintext.extend_from_slice(encode_keyset_cursor(fingerprint, values).as_bytes());
+    let nonce = XChaCha20Poly1305::generate_nonce(&mut OsRng);
+    let ciphertext = XChaCha20Poly1305::new(key.into())
+        .encrypt(
+            &nonce,
+            Payload {
+                msg: &plaintext,
+                aad: &associated_data_for(aad_domain, key_id, entity, fingerprint, binding),
+            },
+        )
+        .map_err(|_| unavailable())?;
+    let mut sealed = nonce.to_vec();
+    sealed.extend_from_slice(&ciphertext);
+    let token = format!("{prefix}.{key_id}.{}", URL_SAFE_NO_PAD.encode(sealed));
+    if token.len() > max_cursor_bytes {
+        return Err(unavailable());
+    }
+    Ok(token)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn open_token_at(
+    keys: &AuthorizedPageKeys,
+    prefix: &str,
+    aad_domain: &[u8],
+    max_cursor_bytes: usize,
+    binding: &AuthorizedPageBinding,
+    entity: &str,
+    fingerprint: &str,
+    expected_values: usize,
+    cursor: &str,
+    now_ms: u64,
+) -> Result<Vec<KeysetValue>, OpenTokenError> {
+    // Size is checked before any parsing or decoding work.
+    if cursor.len() > max_cursor_bytes {
+        return Err(OpenTokenError::Invalid);
+    }
+    let mut pieces = cursor.split('.');
+    let (Some(token_prefix), Some(key_id), Some(encoded), None) =
+        (pieces.next(), pieces.next(), pieces.next(), pieces.next())
+    else {
+        return Err(OpenTokenError::Invalid);
+    };
+    if token_prefix != prefix || !valid_key_id(key_id) {
+        return Err(OpenTokenError::Invalid);
+    }
+    let sealed = URL_SAFE_NO_PAD
+        .decode(encoded)
+        .map_err(|_| OpenTokenError::Invalid)?;
+    if sealed.len() < NONCE_BYTES + TAG_BYTES + EXPIRY_BYTES {
+        return Err(OpenTokenError::Invalid);
+    }
+    let Some((_, key)) = keys.keys.iter().find(|(known, _)| known == key_id) else {
+        return Err(OpenTokenError::KeyUnavailable);
+    };
+    let (nonce, ciphertext) = sealed.split_at(NONCE_BYTES);
+    // Tampering, truncation, a wrong key and a changed binding, entity,
+    // order or filter all fail here, indistinguishably, before the position is read.
+    let plaintext = XChaCha20Poly1305::new(key.into())
+        .decrypt(
+            nonce.into(),
+            Payload {
+                msg: ciphertext,
+                aad: &associated_data_for(aad_domain, key_id, entity, fingerprint, binding),
+            },
+        )
+        .map_err(|_| OpenTokenError::Invalid)?;
+    let (expiry, position) = plaintext
+        .split_at_checked(EXPIRY_BYTES)
+        .ok_or(OpenTokenError::Invalid)?;
+    let expires_at = u64::from_be_bytes(expiry.try_into().map_err(|_| OpenTokenError::Invalid)?);
+    if now_ms >= expires_at {
+        return Err(OpenTokenError::Expired);
+    }
+    let position = std::str::from_utf8(position).map_err(|_| OpenTokenError::Invalid)?;
+    decode_keyset_cursor(position, fingerprint, expected_values)
+        .map_err(|_| OpenTokenError::Invalid)
+}
+
 fn decode_clock(bytes: &[u8]) -> Option<PolicyClock> {
     let seconds = i64::from_be_bytes(bytes.get(..8)?.try_into().ok()?);
     let micros = u32::from_be_bytes(bytes.get(8..12)?.try_into().ok()?);
@@ -672,15 +746,6 @@ fn invalid_with_reason(reason: &'static str) -> async_graphql::Error {
 
 /// Everything a cursor is bound to. A cursor reaches the expiry check only
 /// when all of it matches, so a mismatch never reveals that a cursor expired.
-fn associated_data(
-    key_id: &str,
-    entity: &str,
-    fingerprint: &str,
-    binding: &AuthorizedPageBinding,
-) -> Vec<u8> {
-    associated_data_for(AAD_DOMAIN, key_id, entity, fingerprint, binding)
-}
-
 fn associated_data_for(
     domain: &[u8],
     key_id: &str,
@@ -703,7 +768,7 @@ fn associated_data_for(
     bytes
 }
 
-fn now_ms() -> u64 {
+pub(super) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()
@@ -948,6 +1013,7 @@ mod tests {
             "gomp1..".into(),
             format!("gomp2{}", &token[5..]),
             format!("goms1{}", &token[5..]),
+            format!("goms2{}", &token[5..]),
             format!("{token}.x"),
             format!("{token}="),
             token.replacen("gomp1.k1.", "gomp1.k 1.", 1),

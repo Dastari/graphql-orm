@@ -539,16 +539,18 @@ impl OrmAiApprovalService {
         parked: &crate::AiProviderSessionParkedWait,
         candidate_id: crate::AiToolCallId,
     ) -> Result<AiRequestedApproval, AiError> {
-        self.request_approval_inner(
-            lease,
-            approval_id,
-            binding,
-            preview,
-            expires_at,
-            recent_mfa_required,
-            Some(parked),
-            Some(candidate_id),
-        )
+        crate::orm_support::heap_future(|| {
+            self.request_approval_inner(
+                lease,
+                approval_id,
+                binding,
+                preview,
+                expires_at,
+                recent_mfa_required,
+                Some(parked),
+                Some(candidate_id),
+            )
+        })
         .await
     }
 
@@ -584,14 +586,16 @@ impl OrmAiApprovalService {
                 "approval expiry is invalid".to_owned(),
             ));
         }
-        let resolved = self.resolve_current(lease.principal_reference()).await?;
+        let resolved =
+            crate::orm_support::heap_future(|| self.resolve_current(lease.principal_reference()))
+                .await?;
         if native_candidate.is_some_and(|id| id != binding.tool_call_id)
             || (native_candidate.is_some() && parked.is_none())
         {
             return Err(AiError::Conflict);
         }
-        let high_impact = self
-            .require_registered_binding(
+        let high_impact = crate::orm_support::heap_future(|| {
+            self.require_registered_binding(
                 lease,
                 &binding,
                 if native_candidate.is_some() {
@@ -600,39 +604,41 @@ impl OrmAiApprovalService {
                     "executing"
                 },
             )
-            .await?;
+        })
+        .await?;
         // A caller may add step-up to any approval but can never waive it for
         // a HighImpact tool call.
         let recent_mfa_required = recent_mfa_required || high_impact;
-        if !self
-            .access_policy
-            .can_access_approval(
+        if !crate::orm_support::heap_future(|| {
+            self.access_policy.can_access_approval(
                 resolved.principal(),
                 &binding.scope,
                 binding.session_id,
                 AiApprovalAction::Request,
             )
-            .await
+        })
+        .await
         {
             return Err(AiError::Forbidden);
         }
         let evidence = AiApprovalAccessEvidence::from_binding(approval_id, &binding, &preview);
-        if !self
-            .access_policy
-            .can_access_bound_approval(
+        if !crate::orm_support::heap_future(|| {
+            self.access_policy.can_access_bound_approval(
                 resolved.principal(),
                 &binding.scope,
                 binding.session_id,
                 AiApprovalAction::Request,
                 &evidence,
             )
-            .await
+        })
+        .await
         {
             return Err(AiError::Forbidden);
         }
-        let protection = self
-            .protection_policy(resolved.principal(), &binding.scope)
-            .await?;
+        let protection = crate::orm_support::heap_future(|| {
+            self.protection_policy(resolved.principal(), &binding.scope)
+        })
+        .await?;
         let canonical_resources = canonical_resources(&binding.resources);
         let canonical_preview = canonical_preview(&preview);
         let protected_resources = self
@@ -661,8 +667,8 @@ impl OrmAiApprovalService {
             )
             .await?;
         let event_id = Uuid::new_v4();
-        let protected_event = self
-            .protect_value(
+        let protected_event = crate::orm_support::heap_future(|| {
+            self.protect_value(
                 &protection,
                 content_context(
                     "graphql_orm_ai_session_events",
@@ -677,20 +683,23 @@ impl OrmAiApprovalService {
                     "previewHash": binding.preview_hash
                 }),
             )
-            .await?;
+        })
+        .await?;
         let (owner_kind, owner_subject) = principal_identity(resolved.principal());
         let binding_hash = binding.stable_hash();
         let parked_provider_wait = match parked {
             Some(parked) => Some(
-                self.prepare_parked_provider_wait(
-                    lease,
-                    approval_id,
-                    binding.tool_call_id,
-                    &binding.scope,
-                    parked,
-                    &protection,
-                    native_candidate.is_some(),
-                )
+                crate::orm_support::heap_future(|| {
+                    self.prepare_parked_provider_wait(
+                        lease,
+                        approval_id,
+                        binding.tool_call_id,
+                        &binding.scope,
+                        parked,
+                        &protection,
+                        native_candidate.is_some(),
+                    )
+                })
                 .await?,
             ),
             None => None,
@@ -729,11 +738,14 @@ impl OrmAiApprovalService {
             parked_provider_wait,
         };
         let lease = if let Some(candidate_id) = native_candidate {
-            self.run_service
-                .request_prepared_native_approval(lease, prepared, candidate_id)
-                .await?
+            crate::orm_support::heap_future(|| {
+                self.run_service
+                    .request_prepared_native_approval(lease, prepared, candidate_id)
+            })
+            .await?
         } else {
-            self.run_service.request_approval(lease, prepared).await?
+            crate::orm_support::heap_future(|| self.run_service.request_approval(lease, prepared))
+                .await?
         };
         Ok(AiRequestedApproval { approval_id, lease })
     }
@@ -860,18 +872,22 @@ impl OrmAiApprovalService {
             return Err(AiError::Conflict);
         }
         let now = canonical_second(self.clock.now());
-        let resolved = self.resolve_current(lease.principal_reference()).await?;
-        self.require_registered_binding(lease, binding, ToolCallState::WaitingApproval.as_str())
-            .await?;
-        if !self
-            .access_policy
-            .can_access_approval(
+        let resolved =
+            crate::orm_support::heap_future(|| self.resolve_current(lease.principal_reference()))
+                .await?;
+        crate::orm_support::heap_future(|| {
+            self.require_registered_binding(lease, binding, ToolCallState::WaitingApproval.as_str())
+        })
+        .await?;
+        if !crate::orm_support::heap_future(|| {
+            self.access_policy.can_access_approval(
                 resolved.principal(),
                 &binding.scope,
                 binding.session_id,
                 AiApprovalAction::Consume,
             )
-            .await
+        })
+        .await
         {
             return Err(AiError::Forbidden);
         }
@@ -896,9 +912,10 @@ impl OrmAiApprovalService {
                 .map_err(|_| AiError::PersistenceFailed)?,
         };
         let authorized = grant.authorize(binding, now)?;
-        let protection = self
-            .protection_policy(resolved.principal(), &binding.scope)
-            .await?;
+        let protection = crate::orm_support::heap_future(|| {
+            self.protection_policy(resolved.principal(), &binding.scope)
+        })
+        .await?;
         let stored_preview = self
             .open_value(
                 &protection,
@@ -939,22 +956,22 @@ impl OrmAiApprovalService {
             return Err(AiError::Forbidden);
         }
         let evidence = AiApprovalAccessEvidence::from_binding(approval_id, binding, preview);
-        if !self
-            .access_policy
-            .can_access_bound_approval(
+        if !crate::orm_support::heap_future(|| {
+            self.access_policy.can_access_bound_approval(
                 resolved.principal(),
                 &binding.scope,
                 binding.session_id,
                 AiApprovalAction::Consume,
                 &evidence,
             )
-            .await
+        })
+        .await
         {
             return Err(AiError::Forbidden);
         }
         let event_id = Uuid::new_v4();
-        let protected_event = self
-            .protect_value(
+        let protected_event = crate::orm_support::heap_future(|| {
+            self.protect_value(
                 &protection,
                 content_context(
                     "graphql_orm_ai_session_events",
@@ -968,7 +985,8 @@ impl OrmAiApprovalService {
                     "state": "consumed"
                 }),
             )
-            .await?;
+        })
+        .await?;
         let call = AiToolCallRecord::find_by_id(&self.database, &binding.tool_call_id.0)
             .await
             .map_err(|error| map_orm(OrmPublicError::from(error)))?
@@ -984,8 +1002,8 @@ impl OrmAiApprovalService {
             "runId": lease.run_id().0,
             "toolId": call.tool_id,
         });
-        let protected_started_event = self
-            .protect_value(
+        let protected_started_event = crate::orm_support::heap_future(|| {
+            self.protect_value(
                 &protection,
                 content_context(
                     "graphql_orm_ai_session_events",
@@ -995,9 +1013,10 @@ impl OrmAiApprovalService {
                 ),
                 started_payload.clone(),
             )
-            .await?;
-        let protected_started_inbox_event = self
-            .protect_value(
+        })
+        .await?;
+        let protected_started_inbox_event = crate::orm_support::heap_future(|| {
+            self.protect_value(
                 &protection,
                 content_context(
                     "graphql_orm_ai_inbox_events",
@@ -1007,7 +1026,8 @@ impl OrmAiApprovalService {
                 ),
                 started_payload,
             )
-            .await?;
+        })
+        .await?;
         let (owner_kind, owner_subject) = principal_identity(resolved.principal());
         let prepared = PreparedApprovalConsumption {
             approval_id: approval_id.0,
@@ -1029,7 +1049,9 @@ impl OrmAiApprovalService {
             expected_scope_id: binding.scope.id.clone(),
             expected_tenant_id: binding.scope.tenant_id.clone(),
         };
-        let lease = self.run_service.consume_approval(lease, prepared).await?;
+        let lease =
+            crate::orm_support::heap_future(|| self.run_service.consume_approval(lease, prepared))
+                .await?;
         Ok(AiConsumedApproval {
             approval: ConsumedAiApproval::new(authorized, now),
             lease,

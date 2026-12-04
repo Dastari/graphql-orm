@@ -3,8 +3,8 @@ title: "graphql-orm-ai documentation"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-08-16
-review_by: 2027-02-01
+last_reviewed: 2026-12-04
+review_by: 2027-06-04
 supersedes: []
 ---
 
@@ -42,6 +42,7 @@ tool-free, and network-free; production integration comes later.
 - [Immutable session execution selection](session-execution-selection.md) — owner admission, lease-fenced routing, exact legacy pinning and title isolation.
 - [Host-bound principal projection](host-principal-projection.md) — opt-in namespace stamping of durable principal references for strict host resolvers, submission admission and stream admission.
 - [Session reliability adoption contract](session-reliability-adoption.md) — bootstrap watermark semantics, stream close envelopes, run failure records, retry/acknowledge, and retained-thread disclosure.
+- [AI harness control plane](harness-control-plane.md) — Phase 1 discovery, model/option catalogs, maintenance advisories, redacted account/auth flows (`statusMessage` contract), quota pooling, per-instance list filtering, and secret-variable tracing guidance.
 - [Migration guide](../MIGRATION.md) and [changelog](../CHANGELOG.md).
 
 ## Concepts and operations

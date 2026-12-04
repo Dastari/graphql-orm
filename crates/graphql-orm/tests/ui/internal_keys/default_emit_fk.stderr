@@ -1,0 +1,5 @@
+error: internal_key relations require `emit_fk = false`: a database foreign key over an internal key lets write success or failure reveal whether matching rows exist
+  --> tests/ui/internal_keys/default_emit_fk.rs:26:9
+   |
+26 |         internal_key(from = "binding", to = "binding", side = "target")
+   |         ^^^^^^^^^^^^

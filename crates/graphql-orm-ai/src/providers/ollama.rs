@@ -11,10 +11,10 @@ use serde_json::{Value, json};
 use url::Url;
 
 use crate::{
-    AiProvider, AiProviderAttachmentRequest, AiProviderEndpointPolicy, AiProviderKindInput,
-    ModelContinuation, ModelContinuationMode, ModelConversationMessage, ModelInputBlock,
-    ModelRequest, ProviderCapabilities, ProviderError, ProviderEvent, ProviderEventStream,
-    ProviderKind, ProviderRequestContext,
+    AiProvider, AiProviderAttachmentRequest, AiProviderDnsResolver, AiProviderEndpointPolicy,
+    AiProviderKindInput, ModelContinuation, ModelContinuationMode, ModelConversationMessage,
+    ModelInputBlock, ModelRequest, ProviderCapabilities, ProviderError, ProviderEvent,
+    ProviderEventStream, ProviderKind, ProviderRequestContext,
 };
 
 const MAXIMUM_NDJSON_LINE_BYTES: usize = 2 * 1024 * 1024;
@@ -91,6 +91,8 @@ pub struct OllamaProvider {
     endpoint: Url,
     endpoint_guard: super::endpoint::ProviderEndpointGuard,
     entity_reference_delivery_age: Duration,
+    proxy: super::http::ProviderProxy,
+    dns_resolver: Option<Arc<dyn AiProviderDnsResolver>>,
 }
 
 impl std::fmt::Debug for OllamaProvider {
@@ -145,18 +147,17 @@ impl OllamaProvider {
         let endpoint = endpoint_guard.endpoint().join("api/chat").map_err(|_| {
             ProviderError::InvalidConfiguration("invalid Ollama endpoint".to_owned())
         })?;
-        let client = super::http::provider_client(
-            "Ollama",
-            config.timeout,
-            Some(&endpoint),
-            super::http::ProviderProxy::Disabled,
-        )?;
+        let proxy = super::http::ProviderProxy::Disabled;
+        let client =
+            super::http::provider_client("Ollama", config.timeout, Some(&endpoint), proxy, None)?;
         Ok(Self {
             config,
             client,
             endpoint,
             endpoint_guard,
             entity_reference_delivery_age: super::http::HTTP_ENTITY_REFERENCE_DELIVERY_AGE,
+            proxy,
+            dns_resolver: None,
         })
     }
 
@@ -185,18 +186,55 @@ impl OllamaProvider {
     /// (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`).
     ///
     /// By default provider clients ignore it. A loopback endpoint never uses a
-    /// proxy.
+    /// proxy. When a proxy applies alongside [`Self::with_dns_resolver`], the
+    /// resolver checks only the proxy hostname (and is not consulted at all if
+    /// the proxy address is an IP literal), while the proxy resolves the
+    /// target host.
     ///
     /// # Errors
     ///
     /// Returns [`ProviderError::InvalidConfiguration`] when the HTTP client
     /// cannot be rebuilt.
     pub fn with_environment_proxy(mut self) -> Result<Self, ProviderError> {
+        self.proxy = super::http::ProviderProxy::Environment;
         self.client = super::http::provider_client(
             "Ollama",
             self.config.timeout,
             Some(&self.endpoint),
-            super::http::ProviderProxy::Environment,
+            self.proxy,
+            self.dns_resolver.clone(),
+        )?;
+        Ok(self)
+    }
+
+    /// Installs a host-owned DNS resolver and outbound socket-address policy
+    /// for this provider's HTTP client.
+    ///
+    /// The HTTP connector consults `resolver` per new connection and dials
+    /// only the returned socket addresses, without a second system DNS lookup.
+    /// Idle pooled connections are capped at 60 seconds and may still be
+    /// reused after an address is revoked; IP-literal endpoints are checked
+    /// before every request. Redirects stay disabled and proxies stay ignored
+    /// unless [`Self::with_environment_proxy`] is also called; when an
+    /// environment proxy applies, `resolver` checks only the proxy hostname
+    /// (and is not consulted at all if the proxy is an IP literal), while the
+    /// proxy resolves the target host.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProviderError::InvalidConfiguration`] when the HTTP client
+    /// cannot be rebuilt.
+    pub fn with_dns_resolver(
+        mut self,
+        resolver: Arc<dyn AiProviderDnsResolver>,
+    ) -> Result<Self, ProviderError> {
+        self.dns_resolver = Some(resolver);
+        self.client = super::http::provider_client(
+            "Ollama",
+            self.config.timeout,
+            Some(&self.endpoint),
+            self.proxy,
+            self.dns_resolver.clone(),
         )?;
         Ok(self)
     }
@@ -399,6 +437,12 @@ impl AiProvider for OllamaProvider {
             .map(|tool| (tool.provider_name.clone(), tool.tool_id.clone()))
             .collect();
         self.endpoint_guard.recheck()?;
+        super::http::validate_literal_endpoint_address(
+            self.dns_resolver.as_ref(),
+            &self.endpoint,
+            self.config.timeout,
+        )
+        .await?;
         let body = prepared.finalize_before_send(&request, |refs| {
             self.dispatch_body(&request, &context, refs)
         })?;
@@ -408,7 +452,7 @@ impl AiProvider for OllamaProvider {
             .json(&body)
             .send()
             .await
-            .map_err(|_| ProviderError::Unavailable)?;
+            .map_err(|error| super::http::classify_transport_error(&error))?;
         if !response.status().is_success() {
             return Err(classify_status(response.status()));
         }
@@ -1613,6 +1657,115 @@ mod tests {
         assert!(
             captured.contains("unavailable"),
             "expired entity reference must degrade to unavailable marker: {captured}"
+        );
+    }
+
+    #[tokio::test]
+    async fn dns_resolver_pins_and_refuses_ollama_connections() {
+        struct PlaintextOllamaPolicy(String);
+
+        impl AiProviderEndpointPolicy for PlaintextOllamaPolicy {
+            fn authorize_endpoint(
+                &self,
+                provider_kind: AiProviderKindInput,
+                normalized_url: &str,
+            ) -> bool {
+                provider_kind == AiProviderKindInput::Ollama && normalized_url == self.0
+            }
+
+            fn authorize_plaintext_endpoint(
+                &self,
+                provider_kind: AiProviderKindInput,
+                normalized_url: &str,
+            ) -> bool {
+                provider_kind == AiProviderKindInput::Ollama && normalized_url == self.0
+            }
+        }
+
+        struct TestResolver {
+            calls: tokio::sync::Mutex<Vec<String>>,
+            target: Option<std::net::SocketAddr>,
+        }
+
+        #[async_trait]
+        impl AiProviderDnsResolver for TestResolver {
+            async fn resolve_host(
+                &self,
+                host: &str,
+            ) -> Result<Vec<std::net::SocketAddr>, ProviderError> {
+                self.calls.lock().await.push(host.to_owned());
+                self.target
+                    .map(|addr| vec![addr])
+                    .ok_or(ProviderError::EgressDenied)
+            }
+        }
+
+        let response = concat!(
+            "{\"model\":\"local-test\",\"message\":{\"role\":\"assistant\",\"content\":\"pinned\"},\"done\":false}\n",
+            "{\"model\":\"local-test\",\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true,\"done_reason\":\"stop\",\"prompt_eval_count\":3,\"eval_count\":2}\n"
+        );
+        let (loopback_base, _rx, server) = mock_server(response).await;
+        let port = Url::parse(&loopback_base)
+            .expect("loopback url parses")
+            .port()
+            .expect("port");
+        let hostname_base = format!("http://ollama-gateway.invalid:{port}/");
+        let allow_resolver = Arc::new(TestResolver {
+            calls: tokio::sync::Mutex::new(Vec::new()),
+            target: Some(std::net::SocketAddr::from(([127, 0, 0, 1], port))),
+        });
+        let provider = OllamaProvider::new(
+            OllamaProviderConfig::new(&hostname_base),
+            Arc::new(PlaintextOllamaPolicy(hostname_base.clone())),
+        )
+        .expect("ollama provider should build")
+        .with_dns_resolver(Arc::clone(&allow_resolver) as Arc<dyn AiProviderDnsResolver>)
+        .expect("dns resolver should attach");
+
+        let model_request = request("local-test");
+        let events = provider
+            .stream(
+                model_request.clone().into(),
+                context("local-test", &model_request, None, &hostname_base),
+            )
+            .await
+            .expect("pinned ollama stream should start")
+            .try_collect::<Vec<_>>()
+            .await
+            .expect("pinned ollama stream should normalize");
+        server.await.expect("server completes");
+        assert!(events.iter().any(|event| matches!(
+            event,
+            ProviderEvent::TextDelta { text } if text == "pinned"
+        )));
+        assert_eq!(
+            *allow_resolver.calls.lock().await,
+            vec!["ollama-gateway.invalid"]
+        );
+
+        let deny_resolver = Arc::new(TestResolver {
+            calls: tokio::sync::Mutex::new(Vec::new()),
+            target: None,
+        });
+        let denied = OllamaProvider::new(
+            OllamaProviderConfig::new(&hostname_base),
+            Arc::new(PlaintextOllamaPolicy(hostname_base.clone())),
+        )
+        .expect("ollama provider should build")
+        .with_dns_resolver(Arc::clone(&deny_resolver) as Arc<dyn AiProviderDnsResolver>)
+        .expect("dns resolver should attach");
+        assert!(matches!(
+            denied
+                .stream(
+                    model_request.clone().into(),
+                    context("local-test", &model_request, None, &hostname_base),
+                )
+                .await,
+            Err(ProviderError::EgressDenied)
+        ));
+        assert_eq!(
+            *deny_resolver.calls.lock().await,
+            vec!["ollama-gateway.invalid"]
         );
     }
 }

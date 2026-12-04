@@ -1,0 +1,5 @@
+error[E0080]: evaluation panicked: relation `Source.target` declares internal_key target `Target.id`, which is not an internal unreadable column; every target field mapping it must be statically unreadable (#[graphql_orm(private)], #[graphql_orm(read = false)] or #[input_only]) with #[graphql(skip)] when the target derive does not generate its object, and without primary-key, version or search exposure; a target certifies no column when its table or any column name is non-ASCII, longer than 63 bytes or starts with `__gom_`
+  --> tests/ui/internal_keys/target_primary_key.rs:13:10
+   |
+13 | #[derive(GraphQLEntity, Clone, Debug, serde::Serialize, serde::Deserialize)]
+   |          ^^^^^^^^^^^^^ evaluation of `_` failed here
