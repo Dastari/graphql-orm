@@ -14,6 +14,29 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.278.0
+
+- **Action needed.** Recheck authority on idle runtime live subscription streams
+  on the periodic recheck timer, recheck `where`-filter field policies on
+  derived `Changed` subscription authority ticks, validate static
+  `search(language = ...)` identifiers at compile time, bind PostgreSQL
+  full-text search language as a `regconfig` parameter and escape backslashes
+  (and unsafe dollar-quote delimiters) in PostgreSQL RLS, journal, and migration
+  DDL string literals, exclude hidden or output-restricted fields (`skip`,
+  `skip_output`, `visible`, `guard`, `inaccessible`, `flatten`) on externally
+  owned `SimpleObject` / `schema_only` entities from `searchable` and
+  `search_json` declarations, enforce per-row field policies on local and
+  batched observed `search_relation` full-text search hits (returning
+  `PAGE_LIMIT_EXCEEDED` on field-policy scan budget exhaustion, honouring
+  `PaginationConfig::max_scanned_rows: None`, re-checking remaining keys per
+  key with the database's own equality whenever a batched chunk has a denied or
+  unmatched target row, and failing closed with
+  `AUTHORIZATION_MISCONFIGURED` for hand-written `SearchableEntity` /
+  `schema_only` relation sources), and add
+  `FieldPolicy::is_read_field_row_independent` to opt row-independent policies
+  back into the single-query native search fast path.
+  [Migration](MIGRATION.md#02780-live-subscription-rechecks-and-search-field-policies)
+
 ## Unreleased - ORM/macros 0.276.0
 
 - **No action** (refs #1077). Runtime write authorities can read or check the
@@ -62,6 +85,19 @@ for historical context.
 - **No action.** Repository-only entities with a sensitive primary key now report
   a `"[redacted]"` event `id` in `update_where`, `delete_where`, and `delete_all`
   mutation-hook events, where the raw key could previously appear.
+
+## Unreleased - Backup 0.39.0
+
+- **No action** for untampered repositories (refs #1103). Fix opt-in
+  authenticated object-size limits
+  (`ManifestAuthenticator::with_object_size_limits_for_key`) in
+  `graphql-orm-backup` so object streams are passed through after the up-front
+  size-hint check rather than ending at the recorded `size_bytes`. Verification,
+  restore (preflight and sink reads), and compaction now reject trailing bytes
+  beyond the recorded size—including immediately after a read chunk boundary—
+  before hashing or forwarding them to a sink, and compaction records only true
+  verified object sizes.
+  [Migration](MIGRATION.md#backup-0390-reject-trailing-bytes-beyond-authenticated-object-sizes)
 
 ## Unreleased - Operation catalog 0.21.0
 

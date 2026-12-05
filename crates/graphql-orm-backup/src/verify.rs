@@ -396,7 +396,6 @@ async fn verify_object_checksums_unlocked(
 #[derive(Clone, Copy)]
 pub(crate) struct ObjectReadBounds {
     pub(crate) limit: BackupByteLimit,
-    authenticated_size: Option<u64>,
 }
 
 impl ObjectReadBounds {
@@ -410,10 +409,7 @@ impl ObjectReadBounds {
         } else {
             limit
         };
-        Ok(Self {
-            limit,
-            authenticated_size,
-        })
+        Ok(Self { limit })
     }
 
     pub(crate) async fn open(
@@ -422,26 +418,12 @@ impl ObjectReadBounds {
         key: &str,
     ) -> Result<StorageByteStream, BackupError> {
         let source = repository.get_blob_stream(key).await?;
-        let Some(size) = self.authenticated_size else {
-            return Ok(source);
-        };
         if let Some(hint) = source.size_hint() {
             self.limit.check(hint)?;
         }
-        // Consumers reject any chunk that crosses the ceiling before hashing
-        // or forwarding it. An exact boundary never needs another source poll.
-        let bounded = stream::unfold(
-            (source.into_inner(), 0_u64),
-            move |(mut inner, seen)| async move {
-                if seen >= size {
-                    return None;
-                }
-                let chunk = inner.next().await?;
-                let len = chunk.as_ref().map_or(0, |bytes| bytes.len() as u64);
-                Some((chunk, (inner, seen.saturating_add(len))))
-            },
-        );
-        Ok(StorageByteStream::new(Box::pin(bounded)))
+        // Pass the stream through so consumers observe EOF or reject trailing
+        // bytes beyond the ceiling before hashing or forwarding them.
+        Ok(source)
     }
 
     pub(crate) async fn verify_checksum(

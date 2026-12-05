@@ -4925,6 +4925,33 @@ pub trait FieldPolicy<B: OrmBackend = DefaultBackend>: Send + Sync {
         false
     }
 
+    /// Declare that read decisions for this field depend only on request or
+    /// authority context and never inspect `record`.
+    ///
+    /// Defaults to `false`: generated full-text searches re-check each
+    /// matching hit against every indexed source field policy so row-dependent
+    /// read policies cannot surface hidden hits or totals. For entities with
+    /// `search_relation` sources, any copied target field that returns `false`
+    /// causes an observed batched target-table lookup (`WHERE key IN (…)`) per
+    /// relation per candidate batch — falling back to per-key `WHERE key = ?`
+    /// rechecks for chunks that contain a denied or unmatched target row so the
+    /// database's own equality decides attribution (with one transaction per
+    /// query on PostgreSQL when a `DbAuthContext` is active) — to evaluate the
+    /// field policy against each matching target row; target rows hidden from
+    /// the caller by database RLS are not returned to that check. Returning
+    /// `true` for every local and relation search source of an entity avoids
+    /// those target lookups and allows generated GraphQL search to use the
+    /// single-query native connection fast path after the upfront source
+    /// preflight check.
+    fn is_read_field_row_independent(
+        &self,
+        _entity_name: &'static str,
+        _field_name: &'static str,
+        _policy_key: Option<&'static str>,
+    ) -> bool {
+        false
+    }
+
     fn can_read_field<'a>(
         &'a self,
         ctx: &'a async_graphql::Context<'_>,

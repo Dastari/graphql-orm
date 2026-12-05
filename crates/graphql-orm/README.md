@@ -10,6 +10,14 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.278.0 adds periodic authority rechecks to idle runtime live streams,
+rechecks `where`-filter field policies on derived `Changed` authority ticks,
+binds PostgreSQL full-text search language as a `regconfig` parameter while
+escaping backslashes in PostgreSQL RLS, journal, and migration DDL string
+literals, enforces per-row field policies on local and `search_relation`
+full-text search hits, and adds `FieldPolicy::is_read_field_row_independent`.
+[Migration](../../MIGRATION.md#02780-live-subscription-rechecks-and-search-field-policies).
+
 Version 0.276.0 adds
 [transactional runtime point reads](../../docs/reference/graphql-orm/runtime-queries.md#transactional-locked-point-reads)
 for write authorization on SQLite, PostgreSQL and SQL Server.

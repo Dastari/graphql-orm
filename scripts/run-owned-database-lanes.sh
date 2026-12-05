@@ -114,7 +114,7 @@ run_postgres() {
     --test search_filter_binding -- --test-threads=1
   run_keyset_decimals postgres
   cargo test -p graphql-orm --locked --no-default-features --features postgres \
-    --lib postgres_rls_search_planner_chooses_the_join -- --ignored --test-threads=1
+    --lib search::postgres_tests -- --include-ignored --test-threads=1
   cargo test -p graphql-orm --locked --no-default-features --features postgres \
     --test postgres_rls_coverage base_row_first_search_preserves_rls_results -- --ignored --test-threads=1
   cargo test -p graphql-orm --locked --no-default-features --features postgres \

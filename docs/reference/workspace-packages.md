@@ -24,6 +24,7 @@ requirements and pinned revisions from the release manifest.
 | --- | --- | --- | --- |
 | `graphql-orm` | `crates/graphql-orm` | `sqlite` | `graphql-orm-ai-tool-profiles` (dev-only), `graphql-orm-macros`, `graphql-orm-operation-catalog`, `graphql-orm-router-protocol` (dev-only) |
 | `graphql-orm-ai` | `crates/graphql-orm-ai` | `sqlite` | `graphql-orm`, `graphql-orm` (dev-only), `graphql-orm-ai-tool-profiles`, `graphql-orm-operation-catalog`, `graphql-orm-storage` |
+| `graphql-orm-ai-harnesses` | `crates/graphql-orm-ai-harnesses` | `sqlite` | `graphql-orm-ai` |
 | `graphql-orm-ai-tool-profiles` | `crates/graphql-orm-ai-tool-profiles` | none | `graphql-orm-operation-catalog`, `graphql-orm-router-protocol` (dev-only) |
 | `graphql-orm-backup` | `crates/graphql-orm-backup` | `local` | `graphql-orm` (optional), `graphql-orm-storage` |
 | `graphql-orm-macros` | `crates/graphql-orm-macros` | `sqlite` | none |
@@ -34,7 +35,7 @@ requirements and pinned revisions from the release manifest.
 
 External Git dependency:
 
-- `agql-auth`, source repository `https://github.com/Dastari/agql-auth.git`, consumed by `graphql-orm`, `graphql-orm-ai`, `graphql-orm-router`.
+- `agql-auth`, source repository `https://github.com/Dastari/agql-auth.git`, consumed by `graphql-orm`, `graphql-orm-ai`, `graphql-orm-ai-harnesses`, `graphql-orm-router`.
 
 <!-- END GENERATED WORKSPACE PACKAGES -->
 
