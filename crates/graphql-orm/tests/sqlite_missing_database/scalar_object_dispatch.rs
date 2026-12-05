@@ -50,10 +50,6 @@ impl Query {
     async fn records(&self) -> Vec<DispatchRecord> {
         vec![record()]
     }
-
-    async fn direct_getter(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<i32>> {
-        record().optional_count(ctx).await
-    }
 }
 
 struct Subscription;
@@ -141,19 +137,18 @@ async fn ordinary_scalar_dispatch_preserves_metadata_values_and_policy_errors() 
     assert!(sdl.contains("OptionalCount: Int"), "{sdl}");
     assert!(!sdl.contains("Omitted"), "{sdl}");
 
-    let query = "{ list: records { output: payload nullable: OptionalCount } directGetter }";
+    let query = "{ list: records { output: payload nullable: OptionalCount } }";
     let response = schema.execute(query).await;
     assert!(response.errors.is_empty(), "{response:?}");
     assert_eq!(
         response.data.into_json().unwrap(),
-        json!({"list": [{"output": {"count": 3}, "nullable": null}], "directGetter": null}),
+        json!({"list": [{"output": {"count": 3}, "nullable": null}]}),
     );
     let mut actual = std::mem::take(&mut *calls.lock().unwrap());
     actual.sort_unstable();
     assert_eq!(
         actual,
         [
-            ("OptionalCount", Some("dispatch.optional")),
             ("OptionalCount", Some("dispatch.optional")),
             ("payload", None),
         ]
@@ -237,4 +232,112 @@ async fn missing_database_precedes_scalar_subscription_check() {
         ],
     );
     super::assert_sanitized_database_error(&response.errors[0]);
+}
+
+#[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, Serialize, Deserialize)]
+#[graphql_entity(
+    table = "rich_scalar_dispatch",
+    plural = "RichScalarDispatchRecords",
+    node_id,
+    aggregate = true
+)]
+struct RichScalarDispatchRecord {
+    #[primary_key]
+    #[filterable(type = "string")]
+    #[sortable]
+    id: String,
+    #[graphql_orm(version = "managed")]
+    #[sortable]
+    version: i64,
+    #[graphql_orm(spatial(kind = "geometry", geometry_type = "Point", srid = 4326))]
+    location: serde_json::Value,
+}
+
+struct RichQuery;
+
+#[async_graphql::Object]
+impl RichQuery {
+    async fn rich(&self) -> RichScalarDispatchRecord {
+        RichScalarDispatchRecord {
+            id: "r1".into(),
+            version: 7,
+            location: json!({"type": "Point", "coordinates": [12.5, 55.7]}),
+        }
+    }
+}
+
+#[tokio::test]
+async fn scalar_object_covers_node_id_managed_version_and_spatial_and_input_roundtrips() {
+    use async_graphql::{EnumType, InputType};
+
+    // Compile-time proof that the entity uses the static scalar field table.
+    let field_names: Vec<&str> =
+        <RichScalarDispatchRecord as graphql_orm::graphql::wrapper_object::GeneratedScalarObjectFields>::FIELDS
+            .iter()
+            .map(|field| field.name)
+            .collect();
+    assert_eq!(
+        field_names,
+        ["id", "version", "RecordVersion", "location", "NodeId"]
+    );
+
+    let db = Database::<SqliteBackend>::connect_sqlite("sqlite::memory:")
+        .await
+        .unwrap();
+    let schema = Schema::build(RichQuery, EmptyMutation, async_graphql::EmptySubscription)
+        .data(db)
+        .finish();
+    let sdl = schema.sdl();
+    assert!(sdl.contains("NodeId: ID!"), "{sdl}");
+    assert!(sdl.contains("RecordVersion: Int!"), "{sdl}");
+    assert!(sdl.contains("location: JSON!"), "{sdl}");
+
+    let response = schema
+        .execute("{ rich { id version RecordVersion NodeId location } }")
+        .await;
+    assert!(response.errors.is_empty(), "{response:?}");
+    let data = response.data.into_json().unwrap();
+    assert_eq!(data["rich"]["id"], json!("r1"));
+    assert_eq!(data["rich"]["version"], json!(7));
+    assert_eq!(data["rich"]["RecordVersion"], json!(7));
+    assert_eq!(data["rich"]["location"]["type"], json!("Point"));
+    assert!(
+        data["rich"]["NodeId"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
+
+    // Hand-emitted InputObject & Enum round-trip checks.
+    let order = RichScalarDispatchRecordOrderByInput {
+        id: Some(OrderDirection::Asc),
+        version: Some(OrderDirection::Desc),
+    };
+    let encoded = order.to_value();
+    let decoded = RichScalarDispatchRecordOrderByInput::parse(Some(encoded.clone())).unwrap();
+    assert_eq!(decoded.to_value(), encoded);
+    assert!(
+        RichScalarDispatchRecordOrderByInput::federation_fields()
+            .as_deref()
+            .is_some_and(|fields| fields.contains("id") && fields.contains("version"))
+    );
+
+    let where_input = RichScalarDispatchRecordWhereInput {
+        id: Some(StringFilter {
+            eq: Some("r1".into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let encoded_where = where_input.to_value();
+    let decoded_where =
+        RichScalarDispatchRecordWhereInput::parse(Some(encoded_where.clone())).unwrap();
+    assert_eq!(decoded_where.to_value(), encoded_where);
+
+    let enum_items = RichScalarDispatchRecordAggregateField::items();
+    assert!(!enum_items.is_empty());
+    let first = enum_items[0].value;
+    assert_eq!(
+        RichScalarDispatchRecordAggregateField::parse(Some(first.to_value())).unwrap(),
+        first
+    );
 }

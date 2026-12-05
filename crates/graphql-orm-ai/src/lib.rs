@@ -50,6 +50,7 @@ mod entity_references;
 mod execution;
 mod execution_rejection;
 mod harness_control_plane;
+mod harness_text;
 mod inbox;
 mod live_delta;
 #[cfg(feature = "local-harness")]

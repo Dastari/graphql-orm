@@ -103,14 +103,17 @@ pub(in crate::operations) fn create(
     // Only a create input with a public member is a valid GraphQL input. Upsert
     // shares it and is generated only where create is.
     let graphql_create_input_definition = if generates_public_create {
-        quote! {
-            #nested_assertions
-            #[derive(::graphql_orm::async_graphql::InputObject, Clone, Debug)]
+        let input_struct = crate::input_object::input_object(quote! {
+            #[derive(Clone, Debug)]
             #[graphql(name = #create_input_str, rename_fields = #field_case_rule)]
             struct #graphql_create_input {
                 #(#graphql_create_input_fields)*
                 #nested_fields
             }
+        });
+        quote! {
+            #nested_assertions
+            #input_struct
 
             impl ::std::convert::From<#graphql_create_input> for #create_input {
                 fn from(input: #graphql_create_input) -> Self {

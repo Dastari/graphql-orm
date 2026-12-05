@@ -386,6 +386,19 @@ pub mod types;
 pub mod __private {
     #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
     #[doc(hidden)]
+    pub mod repository_write {
+        pub use crate::graphql::orm::repository_write::{
+            __delete_by_id, __delete_by_id_in_context, __delete_matching_with_auth,
+            __delete_where_bounded_in_context, __delete_where_in_context, __fetch_by_bound_id,
+            __find_by_key, __insert, __insert_in_context, __insert_many, __replace_all,
+            __search_similar, __update_by_id, __update_by_id_in_context,
+            __update_where_bounded_in_context, __update_where_in_context, __update_where_with_auth,
+            GeneratedSingleKeyRepository,
+        };
+    }
+
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[doc(hidden)]
     pub mod write_pipeline {
         pub use crate::graphql::orm::write_pipeline::standalone_create::{
             __generated_create_composite_hook_id, __run_generated_create, GeneratedCreate,
