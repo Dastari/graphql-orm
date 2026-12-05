@@ -46,6 +46,8 @@ const PROTECTED_RUN_CHECKPOINT_KINDS: [&str; 7] = [
     native_checkpoints::OUTCOME,
 ];
 const MAXIMUM_TITLE_MUTATION_DELETES_PER_PASS: i64 = 5_000;
+const MAXIMUM_SESSION_TRIAGE_DELETES_PER_PASS: i64 = 5_000;
+const MAXIMUM_SESSION_VISIT_DELETES_PER_PASS: i64 = 5_000;
 const MAXIMUM_RETENTION_QUERY_PAGE: i64 = 100;
 
 struct BoundedRetentionRows<T> {
@@ -2573,6 +2575,62 @@ impl OrmAiSessionRetentionService {
                         }
                     }
                     if mutation_page_was_full {
+                        return Ok(false);
+                    }
+                    let triage_rows = tx
+                        .query::<AiSessionTriageRecord>()
+                        .filter(AiSessionTriageRecordWhereInput {
+                            session_id: Some(UuidFilter {
+                                eq: Some(session_id),
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        })
+                        .default_order()
+                        .internal_limit(MAXIMUM_SESSION_TRIAGE_DELETES_PER_PASS)
+                        .fetch_all()
+                        .await
+                        .map_err(OrmPublicError::from)?;
+                    let triage_page_was_full = i64::try_from(triage_rows.len()).ok()
+                        == Some(MAXIMUM_SESSION_TRIAGE_DELETES_PER_PASS);
+                    for triage in triage_rows {
+                        if !tx
+                            .delete_by_id::<AiSessionTriageRecord>(&triage.id)
+                            .await
+                            .map_err(OrmPublicError::from)?
+                        {
+                            return Err(OrmPublicError::new(OrmErrorCode::InternalError));
+                        }
+                    }
+                    if triage_page_was_full {
+                        return Ok(false);
+                    }
+                    let visit_rows = tx
+                        .query::<AiSessionVisitRecord>()
+                        .filter(AiSessionVisitRecordWhereInput {
+                            session_id: Some(UuidFilter {
+                                eq: Some(session_id),
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        })
+                        .default_order()
+                        .internal_limit(MAXIMUM_SESSION_VISIT_DELETES_PER_PASS)
+                        .fetch_all()
+                        .await
+                        .map_err(OrmPublicError::from)?;
+                    let visit_page_was_full = i64::try_from(visit_rows.len()).ok()
+                        == Some(MAXIMUM_SESSION_VISIT_DELETES_PER_PASS);
+                    for visit in visit_rows {
+                        if !tx
+                            .delete_by_id::<AiSessionVisitRecord>(&visit.id)
+                            .await
+                            .map_err(OrmPublicError::from)?
+                        {
+                            return Err(OrmPublicError::new(OrmErrorCode::InternalError));
+                        }
+                    }
+                    if visit_page_was_full {
                         return Ok(false);
                     }
                     if session.title.trim().is_empty() {

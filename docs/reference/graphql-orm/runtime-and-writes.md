@@ -484,6 +484,33 @@ denial reads as `FORBIDDEN`.
 | Through `MutationContext` in a hook | Per row | No | After commit |
 | Database foreign-key actions, raw SQL, and any other write outside the ORM | No | | No |
 
+### Sensitive fields in mutation hooks
+
+When an entity marks any persisted field with `#[graphql_orm(sensitive)]`, the ORM redacts the
+serialized hook-facing surfaces before invoking `MutationHook::on_mutation`:
+
+- `event.id` is replaced with `"[redacted]"` whenever any primary-key column is sensitive.
+- `event.changes` replaces every sensitive field's value (primary-key or non-key) with
+  `SqlValue::String("[redacted]")`.
+- `EntityState::as_json()` replaces every sensitive field's serialized JSON value with
+  `"[redacted]"`, matching Rust, GraphQL, `db_column`, `#[serde(rename = "...")]`,
+  `#[serde(rename(serialize = "..."))]`, `#[serde(rename_all = "...")]`, and
+  `#[serde(rename_all(serialize = "..."))]` keys. Unsupported `#[serde(rename(...))]` /
+  `#[serde(rename_all(...))]` options and `#[serde(flatten)]` on sensitive fields are rejected at
+  derive time. Container-level `#[serde(into = "...")]` / `#[serde(remote = "...")]` and
+  hand-written `Serialize` implementations are not inspected, so do not combine them with
+  sensitive fields.
+- **Typed state stays unredacted for GraphQL entities.** `event.before::<T>()` and
+  `event.after::<T>()` continue to return the real typed row (`Ok(Some(&T))`) for GraphQL entities,
+  because typed access is host code reading its own entity (for example in
+  [`upsert_acknowledge`](#acknowledging-a-retry-without-writing) hooks). Treat typed fields as
+  unredacted host data and do not log or return them to untrusted callers. Repository-only entities
+  (`#[derive(RepositoryEntity)]`) with sensitive fields continue to omit the typed entity from
+  `before_state` / `after_state`, exposing only the redacted `as_json()` view.
+- **Internal consumers keep the real key.** Redaction applies only to the event copy dispatched to
+  user hooks; internal consumers such as the SQLite change journal continue to record the real,
+  distinct row key so incremental backups remain accurate.
+
 Generated writes run `WriteInputTransform` once per input row. Repository `insert`
 uses the transaction helper's single call. Bulk updates pass every locked existing
 row to `before_update`, each with a fresh clone of the original input. Different

@@ -382,18 +382,33 @@ pub mod types;
 
 /// Macro-facing runtime helpers reached by generated code through qualified
 /// paths only; never re-exported from `graphql::orm` or `prelude`.
+///
+/// # Contract
+///
+/// - **Generated code only**: every type, trait, and function in this module
+///   exists exclusively as an expansion target for `graphql-orm-macros`.
+///   Direct calls from handwritten application code are unsupported.
+/// - **No stability guarantees**: names, signatures, trait bounds, and module
+///   layout may change or be removed in any release without notice.
+/// - **No policy or authorization guarantees**: helpers here execute inside
+///   macro-managed transaction state machines and do not enforce read, write,
+///   or row policies on their own.
 #[doc(hidden)]
 pub mod __private {
     #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
     #[doc(hidden)]
+    pub use crate::graphql::orm::repository_write::GeneratedCallToken;
+
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[doc(hidden)]
     pub mod repository_write {
         pub use crate::graphql::orm::repository_write::{
-            __delete_by_id, __delete_by_id_in_context, __delete_matching_with_auth,
+            __delete_all, __delete_by_id, __delete_by_id_in_context, __delete_where,
             __delete_where_bounded_in_context, __delete_where_in_context, __fetch_by_bound_id,
             __find_by_key, __insert, __insert_in_context, __insert_many, __replace_all,
-            __search_similar, __update_by_id, __update_by_id_in_context,
-            __update_where_bounded_in_context, __update_where_in_context, __update_where_with_auth,
-            GeneratedSingleKeyRepository,
+            __search_similar, __update_by_id, __update_by_id_in_context, __update_where,
+            __update_where_bounded_in_context, __update_where_in_context,
+            GeneratedSingleKeyRepository, RowLockMode,
         };
     }
 

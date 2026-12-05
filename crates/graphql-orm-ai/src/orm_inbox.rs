@@ -454,19 +454,25 @@ impl OrmAiInboxService {
                 &protected_payload,
             )? {
                 Some(metadata) => metadata,
-                None => {
-                    self.open_value(
-                        &policy,
-                        ContentProtectionContext {
-                            entity: "graphql_orm_ai_inbox_events".to_owned(),
-                            row_id: row.id.to_string(),
-                            field: "protected_payload".to_owned(),
-                            scope,
-                        },
-                        &protected_payload,
-                    )
-                    .await?
-                }
+                None => match crate::orm_session_triage::open_triage_inbox_event_metadata(
+                    &row.event_type,
+                    &protected_payload,
+                )? {
+                    Some(metadata) => metadata,
+                    None => {
+                        self.open_value(
+                            &policy,
+                            ContentProtectionContext {
+                                entity: "graphql_orm_ai_inbox_events".to_owned(),
+                                row_id: row.id.to_string(),
+                                field: "protected_payload".to_owned(),
+                                scope,
+                            },
+                            &protected_payload,
+                        )
+                        .await?
+                    }
+                },
             };
             events.push(AiInboxEventView {
                 id: row.id,

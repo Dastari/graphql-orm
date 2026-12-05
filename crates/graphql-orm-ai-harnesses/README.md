@@ -19,7 +19,7 @@ Keeping concrete CLI drivers in this companion crate (`graphql-orm-ai-harnesses
 isolated from local executable probing, fixed-argv updater execution, and
 optional local-log scanning.
 
-## Scope and honest capability matrix (`0.1.0`)
+## Scope and honest capability matrix (`0.2.0`)
 
 Every built-in driver executes **only** subcommands verified via `--help`
 against a specific CLI version (recorded in `ReviewedCliCommands`), runs child
@@ -30,9 +30,9 @@ success.
 
 | Driver | Verified CLI version | Discovery & `--version` | Reviewed auto-update (`NativeInstaller` / `Mise`) | Read-only account & SHA-256 fingerprint | Vendor `logout` | Interactive login, standalone CLI models & standalone CLI quota | Opt-in `local-transcript-scan` |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `codex` | `codex-cli 0.174.0` | Supported | `codex update` / `mise upgrade npm:@openai/codex` (`Npm` manual-only) | Supported (`CODEX_HOME/auth.json` + `codex login status`) | `codex logout` | Unsupported (fail-closed; in-band quota ticks supported via host API) | Real Codex rollout JSONL (`session_meta`/`turn_context`/`token_count`), exact OpenAI cached-token & `last_usage_includes_reasoning` math; hosts must pass `excluded_session_ids` |
+| `codex` | `codex-cli 0.174.0` | Supported | `codex update` / `mise upgrade npm:@openai/codex` (`Npm` manual-only) | Supported (`CODEX_HOME/auth.json` + `codex login status`) | `codex logout` | Unsupported (fail-closed; in-band quota ticks supported via host API) | Real Codex rollout JSONL (`session_meta`/`turn_context`/`token_count`), exact OpenAI cached-token math and `total_tokens`-derived reasoning accounting (inclusive default); hosts must pass `excluded_session_ids` |
 | `claude_code` | `2.1.336 (Claude Code)` | Supported | `claude update` / `mise upgrade npm:@anthropic-ai/claude-code` (`Npm` manual-only) | Supported (`CLAUDE_CONFIG_DIR/.credentials.json` + `claude auth status --json`) | `claude auth logout` | Unsupported (fail-closed; in-band quota ticks supported via host API) | Real Claude Code JSONL (`type: "assistant"`, `message.usage`, RFC 3339 timestamps); hosts must pass `excluded_session_ids` |
-| `grok_acp` | `grok 1.0.100` | Supported | `grok update` | Supported (`GROK_HOME/auth.json`) | `grok logout` | Unsupported (fail-closed) | Unsupported (fail-closed) |
+| `grok_acp` | `grok 1.0.100` | Supported | `grok update` | Supported (`GROK_HOME/auth.json` `"<issuer>::<uuid>"` entries; signed in only with non-empty `key` or `refresh_token`, sanitized `email` label) | `grok logout` | Unsupported (fail-closed) | Unsupported (fail-closed) |
 | `antigravity` | unverified (local `agy` binary has no verified non-interactive contract) | Supported (`--version` only when configured) | Manual-only (`can_auto_update = false`) | Unsupported (unverified) | Unsupported (fail-closed) | Unsupported (fail-closed) | Unsupported (fail-closed) |
 
 ### What is included
@@ -59,10 +59,13 @@ success.
   consent-gated on `AiHarnessUsageAccess::Allowed`, executed inside
   `tokio::task::spawn_blocking`, host-bound `transcript_root` and
   `transcript_owner_subject` configured on `AiHarnessInstanceConfig`, atomic
-  `O_NOFOLLOW | O_NONBLOCK` opens with `fstat` regular-file verification and
-  canonical-root containment checks, bounded directory and 256 KiB single-line
-  reads, real Claude Code and Codex JSONL parsers with first-`session_meta`
-  forked-subagent attribution and exact OpenAI cached/reasoning token math).
+  `O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK` root opens (resolving canonical root
+  via `/proc/self/fd` on Linux), atomic `O_NOFOLLOW | O_NONBLOCK` file opens
+  with `fstat` regular-file verification and canonical-root containment checks
+  (descriptor-bound on Linux; `fs::canonicalize` fallback on non-Linux
+  targets), bounded directory and 256 KiB single-line reads, real Claude Code
+  and Codex JSONL parsers with first-`session_meta` forked-subagent attribution
+  and `total_tokens`-derived OpenAI cached/reasoning token math).
   **Important deduplication requirement:** because real Codex app-server
   sessions record `source: "vscode"` with whatever host client name was
   configured, hosts running `graphql-orm-ai` against the same `CODEX_HOME` or
@@ -97,10 +100,16 @@ reading local CLI transcript JSONL files. Never run `--all-features`.
   codes are never stored in the ORM database or returned by any view.
 - Self-update execution accepts no user-supplied command or arguments, runs
   children in an empty ephemeral working directory without setting
-  `profile_env_key` or `HOME`, kills the entire Unix process group on timeout
-  or async cancellation/drop, refuses symlinks and world-writable files or
-  directory chains, and requires verified post-update version change and binary
-  SHA-256 evidence.
+  `profile_env_key` or `HOME` (giving `Mise` updaters only an explicit minimal
+  system `PATH` such as `/usr/local/bin:/usr/bin:/bin`), kills the entire Unix
+  process group on timeout or async cancellation/drop, refuses symlinks and
+  world-writable files or directory chains, and requires verified post-update
+  version change and binary SHA-256 evidence. Because `CODEX_HOME`/`GROK_HOME`
+  and `HOME` are omitted, native self-updaters update the OS service user's
+  default install rather than a standalone executable installed under a custom
+  `CODEX_HOME`/`GROK_HOME`; if the configured `executable_path` points to a
+  custom-home standalone binary, it will not be updated and post-update
+  verification fails closed.
 
 See [CHANGELOG.md](CHANGELOG.md) and [MIGRATION.md](MIGRATION.md) for release
 and adoption details.

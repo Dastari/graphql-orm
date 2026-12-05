@@ -95,8 +95,9 @@
 use super::{
     ChangeAction, DatabaseEntity, DatabaseRls, DbAuthContext, DependentDeleteGuard, Entity,
     EntityAccessKind, EntityAccessSurface, EntityMetadata, EntityQuery, FromSqlRow,
-    GraphqlOperationKind, MutationContext, MutationPhase, OrmBackend, SqlDialect, SqlValue,
-    TransactionMode, WriteBackend, WriteInputContext, entity_state, mutation_changes,
+    GraphqlOperationKind, MutationContext, MutationPhase, OrmBackend, RepositoryFieldPolicyDef,
+    SqlDialect, SqlValue, TransactionMode, WriteBackend, WriteInputContext,
+    entity_state_for_entity, mutation_changes,
 };
 use crate::db::Database;
 use crate::graphql::auth::ResolverAuthMode;
@@ -466,7 +467,7 @@ where
         return Ok(GeneratedBulkWriteOutcome::Refused(error));
     }
     let mut rows = Vec::new();
-    match super::repository_write::__update_where_with_auth::<T, B>(
+    match super::repository_write::update_where_with_auth::<T, B>(
         db,
         filter,
         input,
@@ -534,7 +535,7 @@ where
         return Ok(GeneratedBulkWriteOutcome::Refused(error));
     }
     let mut rows = Vec::new();
-    match super::repository_write::__delete_matching_with_auth::<T, B>(
+    match super::repository_write::delete_matching_with_auth::<T, B>(
         db,
         filter,
         write.auth_context(),
@@ -703,11 +704,10 @@ where
 pub(crate) mod standalone_create {
     use super::*;
 
-    /// The statement and bound values for an ordinary generated create.
+    /// The key and bound values for an ordinary generated create.
     #[doc(hidden)]
     pub struct GeneratedCreateInsert<K> {
         pub key: K,
-        pub sql: String,
         pub values: Vec<SqlValue>,
     }
 
@@ -732,6 +732,14 @@ pub(crate) mod standalone_create {
         type Input: Send + Sync + 'static;
         type Key: Send + Sync;
 
+        /// Compile-time `INSERT` template emitted by `graphql-orm-macros`.
+        ///
+        /// Remains an associated `&'static str` constant rather than a runtime
+        /// parameter because `INSERT` value lists include backend-specific
+        /// macro-synthesized column expressions (spatial constructors, temporal
+        /// casts, and default expressions); it is never caller-supplied at
+        /// runtime.
+        const __GOM_INSERT_SQL: &'static str;
         const __GOM_CREATE_MUTATION_FIELDS: &'static [&'static str];
 
         fn __gom_create_client_supplied(input: &Self::Input) -> HashSet<&'static str>;
@@ -804,7 +812,8 @@ pub(crate) mod standalone_create {
         db.run_before_create(Some(ctx), entity.entity_name(), &mut input)
             .await
             .map_err(graphql_error_from_callback)?;
-        let GeneratedCreateInsert { key, sql, values } =
+        let sql = B::DIALECT.normalize_sql(T::__GOM_INSERT_SQL, 1);
+        let GeneratedCreateInsert { key, values } =
             T::__gom_prepare_create(ctx, db, &mut input, &client_supplied).await?;
         let changes = mutation_changes(T::__GOM_CREATE_MUTATION_FIELDS, &values);
 
@@ -847,7 +856,7 @@ pub(crate) mod standalone_create {
         )
         .await
         .map_err(graphql_error_from_callback)?;
-        let after = entity_state(&row).map_err(graphql_error_from_sqlx)?;
+        let after = entity_state_for_entity(&row).map_err(graphql_error_from_sqlx)?;
         {
             let (id, _key_state) = T::__gom_created_row_key_id(&row);
             tx.__run_generated_write_hook(
@@ -956,7 +965,7 @@ where
 
     let entity = GeneratedWriteEntity::of::<T>();
     let authority = Some((ctx, write.authority()));
-    let before = entity_state(&row).map_err(graphql_error_from_sqlx)?;
+    let before = entity_state_for_entity(&row).map_err(graphql_error_from_sqlx)?;
     let action = ChangeAction::Deleted;
     tx.__run_generated_write_hook(
         &entity,
@@ -1147,7 +1156,7 @@ where
         .map_err(graphql_error_from_sqlx)?;
     current.__gom_select_update_assurance(ctx, &input)?;
 
-    let before = entity_state(&current).map_err(graphql_error_from_sqlx)?;
+    let before = entity_state_for_entity(&current).map_err(graphql_error_from_sqlx)?;
     let changes = mutation_changes(&changed_fields, &values);
     let action = ChangeAction::Updated;
     tx.__run_generated_write_hook(
@@ -1201,7 +1210,7 @@ where
     )
     .await
     .map_err(graphql_error_from_callback)?;
-    let after = entity_state(&row).map_err(graphql_error_from_sqlx)?;
+    let after = entity_state_for_entity(&row).map_err(graphql_error_from_sqlx)?;
     tx.__run_generated_write_hook(
         &entity,
         authority,
@@ -1231,6 +1240,7 @@ pub struct GeneratedWriteEntity {
     entity_name: &'static str,
     table_name: &'static str,
     metadata: fn() -> &'static EntityMetadata,
+    field_policies: fn() -> &'static [RepositoryFieldPolicyDef],
 }
 
 impl GeneratedWriteEntity {
@@ -1242,6 +1252,7 @@ impl GeneratedWriteEntity {
             entity_name: T::entity_name(),
             table_name: <T as DatabaseEntity>::TABLE_NAME,
             metadata: T::metadata,
+            field_policies: T::repository_field_policies,
         }
     }
 
@@ -1255,6 +1266,10 @@ impl GeneratedWriteEntity {
 
     pub(super) fn metadata(&self) -> &'static EntityMetadata {
         (self.metadata)()
+    }
+
+    pub(super) fn field_policies(&self) -> &'static [RepositoryFieldPolicyDef] {
+        (self.field_policies)()
     }
 
     fn write_policy(&self) -> Option<&'static str> {

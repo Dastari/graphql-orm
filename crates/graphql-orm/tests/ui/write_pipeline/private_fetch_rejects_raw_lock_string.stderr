@@ -1,0 +1,14 @@
+error[E0308]: mismatched types
+  --> tests/ui/write_pipeline/private_fetch_rejects_raw_lock_string.rs:19:9
+   |
+15 |     __fetch_by_bound_id::<T, B>(
+   |     --------------------------- arguments to this function are incorrect
+...
+19 |         " FOR UPDATE",
+   |         ^^^^^^^^^^^^^ expected `RowLockMode`, found `&str`
+   |
+note: function defined here
+  --> src/graphql/orm/repository_write.rs
+   |
+   | pub async fn __fetch_by_bound_id<T, B>(
+   |              ^^^^^^^^^^^^^^^^^^^

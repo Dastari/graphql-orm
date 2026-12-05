@@ -707,6 +707,8 @@ impl RecordMutations {
                     type Row = Record;
                     type Input = CreateRecordInput;
                     type Key = RecordKey;
+                    const __GOM_INSERT_SQL: &'static str =
+                        "INSERT INTO records (id, title) VALUES (?, ?)";
                     const __GOM_CREATE_MUTATION_FIELDS: &'static [&'static str] = &["id", "title"];
                     #[allow(unused_variables)]
                     fn __gom_create_client_supplied(
@@ -730,10 +732,6 @@ impl RecordMutations {
                     > {
                         use ::graphql_orm::graphql::orm::SqlValue;
                         let created_pk = input.id.clone();
-                        let sql = Record::__gom_rebind_sql(
-                            "INSERT INTO records (id, title) VALUES (?, ?)",
-                            1,
-                        );
                         let mut bind_values: ::std::vec::Vec<
                             ::graphql_orm::graphql::orm::SqlValue,
                         > = ::std::vec::Vec::new();
@@ -761,7 +759,6 @@ impl RecordMutations {
                         ::std::result::Result::Ok(
                             ::graphql_orm::__private::write_pipeline::GeneratedCreateInsert {
                                 key: created_pk,
-                                sql,
                                 values: bind_values,
                             },
                         )

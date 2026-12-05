@@ -244,7 +244,7 @@ async fn vendor_credential_files_are_byte_identical_after_every_auth_call_and_no
         br#"{"tokens":{"access_token":"REAL-ACCESS","refresh_token":"REAL-REFRESH"}}"#;
     let claude_bytes = br#"{"claudeAiOauth":{"accessToken":"REAL-CLAUDE-ACCESS","refreshToken":"REAL-CLAUDE-REFRESH","subscriptionType":"max"}}"#;
     let antigravity_bytes = br#"{"access_token":"REAL-AGY-TOKEN"}"#;
-    let grok_bytes = br#"{"api_key":"REAL-GROK-KEY"}"#;
+    let grok_bytes = br#"{"https://accounts.example::00000000-0000-4000-8000-000000000001":{"auth_mode":"oauth","coding_data_retention_opt_out":false,"coding_data_team":"team-demo","create_time":"2026-01-01T00:00:00Z","email":"grok-dev@example.com","expires_at":"2026-12-31T00:00:00Z","first_name":"Dev","key":"dummy-grok-key","last_name":"User","oidc_client_id":"dummy-client","oidc_issuer":"https://accounts.example","principal_id":"00000000-0000-4000-8000-000000000001","principal_type":"user","profile_image_asset_id":"","refresh_token":"dummy-grok-refresh","team_id":"team-demo","team_zero_data_retention":false,"user_id":"00000000-0000-4000-8000-000000000001"}}"#;
 
     let codex_auth_path = codex_home.join("auth.json");
     let claude_auth_path = claude_home.join(".credentials.json");
@@ -362,6 +362,13 @@ async fn vendor_credential_files_are_byte_identical_after_every_auth_call_and_no
                 status.credential_owner,
                 AiHarnessCredentialOwner::HarnessProfileDir
             );
+            if id_str == "grok-1" {
+                assert_eq!(
+                    status.account_label.as_deref(),
+                    Some("grok-dev@example.com"),
+                    "grok should surface sanitized non-secret email label from real auth.json"
+                );
+            }
         }
 
         assert!(
@@ -1016,6 +1023,10 @@ async fn apply_update_requires_version_change_single_flight_no_home_override_and
             !update_call.env.contains_key("HOME"),
             "updater must not hijack HOME to profile_dir"
         );
+        assert!(
+            !update_call.env.contains_key("PATH"),
+            "native updater should not receive Mise's minimal PATH"
+        );
     }
 
     // Vendor-delegated sign_out calls `codex logout`
@@ -1409,4 +1420,289 @@ async fn in_band_quota_updates_pool_cleanly_and_clear_on_revocation_or_credentia
         Some(AiQuotaUnavailableReason::Unsupported)
     );
     assert!(after_swap.windows.is_empty());
+}
+
+/// R3-L1 regression test: Grok sign-in detection parses the real
+/// `$GROK_HOME/auth.json` `<issuer>::<uuid>` map shape, treats the instance as
+/// signed in only when a non-empty credential entry (`key` or `refresh_token`)
+/// exists, surfaces a sanitized non-secret `email` account label when
+/// available, and never treats emptied or blank-credential files as signed in.
+#[tokio::test]
+async fn grok_account_status_parses_real_auth_json_shape_and_rejects_emptied_entries() {
+    let dir = tempdir().expect("tempdir");
+
+    let valid_home = dir.path().join("grok-valid");
+    let refresh_only_home = dir.path().join("grok-refresh-only");
+    let emptied_home = dir.path().join("grok-emptied");
+    let blank_creds_home = dir.path().join("grok-blank-creds");
+    let legacy_flat_home = dir.path().join("grok-legacy-flat");
+    let bad_label_home = dir.path().join("grok-bad-label");
+    let missing_home = dir.path().join("grok-missing");
+
+    for home in [
+        &valid_home,
+        &refresh_only_home,
+        &emptied_home,
+        &blank_creds_home,
+        &legacy_flat_home,
+        &bad_label_home,
+        &missing_home,
+    ] {
+        fs::create_dir_all(home).unwrap();
+    }
+
+    let valid_bytes = br#"{"https://accounts.example::00000000-0000-4000-8000-000000000010":{"auth_mode":"oauth","coding_data_retention_opt_out":false,"coding_data_team":"team-a","create_time":"2026-01-01T00:00:00Z","email":"dev-grok@example.com","expires_at":"2026-12-31T00:00:00Z","first_name":"Dev","key":"dummy-secret-key","last_name":"Grok","oidc_client_id":"dummy-client","oidc_issuer":"https://accounts.example","principal_id":"00000000-0000-4000-8000-000000000010","principal_type":"user","profile_image_asset_id":"","refresh_token":"dummy-secret-refresh","team_id":"team-a","team_zero_data_retention":false,"user_id":"00000000-0000-4000-8000-000000000010"}}"#;
+    let refresh_only_bytes = br#"{"https://accounts.example::00000000-0000-4000-8000-000000000011":{"key":"","refresh_token":"dummy-refresh-only","email":"refresh-only@example.com"}}"#;
+    let emptied_bytes = br#"{}"#;
+    let blank_creds_bytes = br#"{"https://accounts.example::00000000-0000-4000-8000-000000000012":{"key":"   ","refresh_token":"","email":"stale@example.com"}}"#;
+    let legacy_flat_bytes = br#"{"api_key":"flat-non-grok-shape"}"#;
+    let bad_label_bytes = br#"{"https://accounts.example::00000000-0000-4000-8000-000000000013":{"key":"dummy-key-ok","email":"bad\u0007label@example.com"}}"#;
+
+    fs::write(valid_home.join("auth.json"), valid_bytes).unwrap();
+    fs::write(refresh_only_home.join("auth.json"), refresh_only_bytes).unwrap();
+    fs::write(emptied_home.join("auth.json"), emptied_bytes).unwrap();
+    fs::write(blank_creds_home.join("auth.json"), blank_creds_bytes).unwrap();
+    fs::write(legacy_flat_home.join("auth.json"), legacy_flat_bytes).unwrap();
+    fs::write(bad_label_home.join("auth.json"), bad_label_bytes).unwrap();
+
+    let host = LocalHarnessControlPlaneHost::builder()
+        .with_access_policy(Arc::new(AllowAllPolicy))
+        .with_instance(
+            AiHarnessInstanceConfig::new(
+                AiHarnessInstanceId::new("grok-valid").unwrap(),
+                AiHarnessDriverKind::grok_acp(),
+                "Grok Valid",
+            )
+            .unwrap()
+            .with_profile_dir(&valid_home),
+        )
+        .with_instance(
+            AiHarnessInstanceConfig::new(
+                AiHarnessInstanceId::new("grok-refresh").unwrap(),
+                AiHarnessDriverKind::grok_acp(),
+                "Grok Refresh Only",
+            )
+            .unwrap()
+            .with_profile_dir(&refresh_only_home),
+        )
+        .with_instance(
+            AiHarnessInstanceConfig::new(
+                AiHarnessInstanceId::new("grok-emptied").unwrap(),
+                AiHarnessDriverKind::grok_acp(),
+                "Grok Emptied",
+            )
+            .unwrap()
+            .with_profile_dir(&emptied_home),
+        )
+        .with_instance(
+            AiHarnessInstanceConfig::new(
+                AiHarnessInstanceId::new("grok-blank").unwrap(),
+                AiHarnessDriverKind::grok_acp(),
+                "Grok Blank",
+            )
+            .unwrap()
+            .with_profile_dir(&blank_creds_home),
+        )
+        .with_instance(
+            AiHarnessInstanceConfig::new(
+                AiHarnessInstanceId::new("grok-legacy").unwrap(),
+                AiHarnessDriverKind::grok_acp(),
+                "Grok Legacy",
+            )
+            .unwrap()
+            .with_profile_dir(&legacy_flat_home),
+        )
+        .with_instance(
+            AiHarnessInstanceConfig::new(
+                AiHarnessInstanceId::new("grok-bad-label").unwrap(),
+                AiHarnessDriverKind::grok_acp(),
+                "Grok Bad Label",
+            )
+            .unwrap()
+            .with_profile_dir(&bad_label_home),
+        )
+        .with_instance(
+            AiHarnessInstanceConfig::new(
+                AiHarnessInstanceId::new("grok-missing").unwrap(),
+                AiHarnessDriverKind::grok_acp(),
+                "Grok Missing",
+            )
+            .unwrap()
+            .with_profile_dir(&missing_home),
+        )
+        .build()
+        .expect("build host");
+
+    let principal = admin_principal();
+    let scope = test_scope();
+
+    let valid = host
+        .account_status(
+            &principal,
+            scope.clone(),
+            AiHarnessInstanceId::new("grok-valid").unwrap(),
+        )
+        .await
+        .expect("valid status");
+    assert!(valid.signed_in);
+    assert_eq!(valid.account_label.as_deref(), Some("dev-grok@example.com"));
+    assert_eq!(
+        valid.credential_owner,
+        AiHarnessCredentialOwner::HarnessProfileDir
+    );
+    let debug_view = format!("{valid:?}");
+    assert!(!debug_view.contains("dummy-secret-key"));
+    assert!(!debug_view.contains("dummy-secret-refresh"));
+
+    let refresh = host
+        .account_status(
+            &principal,
+            scope.clone(),
+            AiHarnessInstanceId::new("grok-refresh").unwrap(),
+        )
+        .await
+        .expect("refresh-only status");
+    assert!(refresh.signed_in);
+    assert_eq!(
+        refresh.account_label.as_deref(),
+        Some("refresh-only@example.com")
+    );
+    assert_eq!(
+        refresh.credential_owner,
+        AiHarnessCredentialOwner::HarnessProfileDir
+    );
+
+    for signed_out_id in ["grok-emptied", "grok-blank", "grok-legacy", "grok-missing"] {
+        let status = host
+            .account_status(
+                &principal,
+                scope.clone(),
+                AiHarnessInstanceId::new(signed_out_id).unwrap(),
+            )
+            .await
+            .expect("signed-out status");
+        assert!(
+            !status.signed_in,
+            "{signed_out_id} must report signed_in = false"
+        );
+        assert_eq!(
+            status.account_label, None,
+            "{signed_out_id} must not surface an account label when signed out"
+        );
+        assert_eq!(
+            status.credential_owner,
+            AiHarnessCredentialOwner::None,
+            "{signed_out_id} must report credential_owner = None"
+        );
+    }
+
+    let bad_label = host
+        .account_status(
+            &principal,
+            scope,
+            AiHarnessInstanceId::new("grok-bad-label").unwrap(),
+        )
+        .await
+        .expect("bad-label status");
+    assert!(bad_label.signed_in);
+    assert_eq!(bad_label.account_label, None);
+
+    // Every auth.json file remains byte-for-byte untouched.
+    assert_eq!(fs::read(valid_home.join("auth.json")).unwrap(), valid_bytes);
+    assert_eq!(
+        fs::read(emptied_home.join("auth.json")).unwrap(),
+        emptied_bytes
+    );
+}
+
+/// R2-N3 regression test: Mise updater runs receive an explicit minimal `PATH`
+/// (never inheriting host `PATH`, `HOME`, or `profile_env_key`), while native
+/// updaters continue to run without `PATH`, `HOME`, or `profile_env_key`.
+#[tokio::test]
+async fn mise_updater_receives_explicit_minimal_path_without_home_or_profile_env() {
+    let dir = tempdir().expect("tempdir");
+    let updater_dir = dir.path().join("bin");
+    fs::create_dir_all(&updater_dir).unwrap();
+    let mise_bin = updater_dir.join("mise");
+    write_fake_elf_binary(&mise_bin, b"mise-binary");
+
+    let mise_install_dir = dir
+        .path()
+        .join("mise")
+        .join("installs")
+        .join("npm-openai-codex")
+        .join("0.174.0")
+        .join("bin");
+    fs::create_dir_all(&mise_install_dir).unwrap();
+    let codex_bin = mise_install_dir.join("codex");
+    write_fake_elf_binary(&codex_bin, b"codex-v1");
+
+    let codex_home = dir.path().join("codex-home");
+    fs::create_dir_all(&codex_home).unwrap();
+
+    let updated_payload = {
+        let mut bytes = vec![0x7F, b'E', b'L', b'F'];
+        bytes.extend_from_slice(b"codex-v2-mise");
+        bytes
+    };
+
+    let mut runner = RecordingRunner::new(vec!["0.174.0", "0.175.0"]);
+    runner.update_writes_bytes = Some((codex_bin.clone(), updated_payload));
+    let runner = Arc::new(runner);
+
+    let host = LocalHarnessControlPlaneHost::builder()
+        .with_access_policy(Arc::new(AllowAllPolicy))
+        .with_command_runner(runner.clone())
+        .with_instance(
+            AiHarnessInstanceConfig::new(
+                AiHarnessInstanceId::new("codex-mise").unwrap(),
+                AiHarnessDriverKind::codex(),
+                "Codex Mise",
+            )
+            .unwrap()
+            .with_executable_path(&codex_bin)
+            .with_updater_executable_path(&mise_bin)
+            .with_profile_dir(&codex_home)
+            .with_auto_update(true),
+        )
+        .build()
+        .expect("build host");
+
+    let outcome = host
+        .apply_update(
+            &admin_principal(),
+            test_scope(),
+            AiHarnessInstanceId::new("codex-mise").unwrap(),
+        )
+        .await
+        .expect("mise update succeeds");
+    assert_eq!(outcome.install_origin, AiHarnessInstallOrigin::Mise);
+    assert_eq!(outcome.observed_version, "0.175.0");
+
+    let calls = runner.calls.lock().await;
+    let update_call = calls
+        .iter()
+        .find(|c| c.executable == mise_bin && c.args == vec!["upgrade", "npm:@openai/codex"])
+        .expect("mise upgrade call recorded");
+    #[cfg(unix)]
+    assert_eq!(
+        update_call.env.get("PATH").map(String::as_str),
+        Some("/usr/local/bin:/usr/bin:/bin"),
+        "mise updater must receive an explicit minimal PATH"
+    );
+    #[cfg(not(unix))]
+    assert!(
+        update_call
+            .env
+            .get("PATH")
+            .is_some_and(|path| !path.is_empty()),
+        "mise updater must receive an explicit minimal PATH"
+    );
+    assert_eq!(
+        update_call.env.get("NO_COLOR").map(String::as_str),
+        Some("1")
+    );
+    assert_eq!(update_call.env.get("CI").map(String::as_str), Some("1"));
+    assert!(!update_call.env.contains_key("CODEX_HOME"));
+    assert!(!update_call.env.contains_key("HOME"));
 }

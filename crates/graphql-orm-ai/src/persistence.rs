@@ -706,6 +706,125 @@ pub(crate) struct AiSessionParticipantRecord {
     pub row_version: i64,
 }
 
+/// Per-principal session triage state (settle/unsettle, pin, snooze).
+#[backend_selected_graphql_entity(
+    table = "graphql_orm_ai_session_triage",
+    plural = "GraphqlOrmAiSessionTriage",
+    default_sort = "last_updated_at DESC, id DESC",
+    unique_index(
+        name = "uq_graphql_orm_ai_session_triage_principal",
+        columns = ["session_id", "principal_kind", "principal_subject"]
+    ),
+    index(
+        name = "idx_graphql_orm_ai_session_triage_principal",
+        columns = ["principal_kind", "principal_subject", "last_updated_at", "id"],
+        directions = ["asc", "asc", "desc", "desc"]
+    ),
+    index(
+        name = "idx_graphql_orm_ai_session_triage_snoozed",
+        columns = ["snoozed_until", "id"],
+        directions = ["asc", "asc"]
+    ),
+    mssql(schema_policy = "external_writable", exact_string_filters = true)
+)]
+#[derive(
+    GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+)]
+pub(crate) struct AiSessionTriageRecord {
+    /// Deterministic per-(session, principal) triage identifier.
+    #[primary_key]
+    #[graphql_orm(auto_generated = false)]
+    #[filterable(type = "uuid")]
+    pub id: graphql_orm::uuid::Uuid,
+    /// Target AI session.
+    #[filterable(type = "uuid")]
+    pub session_id: graphql_orm::uuid::Uuid,
+    /// Principal class owning this triage state.
+    #[filterable(type = "string")]
+    pub principal_kind: String,
+    /// Principal subject owning this triage state.
+    #[filterable(type = "string")]
+    pub principal_subject: String,
+    /// Unix timestamp when the session became settled; `None` when active/unsettled.
+    #[filterable(type = "int64")]
+    pub settled_at: Option<i64>,
+    /// Closed settle override state (`settled`, `pending_turn_end`, `unsettled`).
+    #[filterable(type = "string")]
+    pub settled_override: Option<String>,
+    /// Unix timestamp when the session was last unsettled (manually or automatically).
+    pub unsettled_at: Option<i64>,
+    /// Unix timestamp when the session was pinned; `None` when unpinned.
+    #[filterable(type = "int64")]
+    pub pinned_at: Option<i64>,
+    /// Deterministic lexicographic pin sort key; present only while pinned.
+    pub pin_order_key: Option<String>,
+    /// Unix timestamp until which the session is snoozed; `None` when not snoozed.
+    #[filterable(type = "int64")]
+    #[sortable]
+    pub snoozed_until: Option<i64>,
+    /// Unix timestamp of the most recent snooze wakeup.
+    pub last_snooze_wake_at: Option<i64>,
+    /// Last triage update timestamp in Unix seconds.
+    #[sortable]
+    pub last_updated_at: i64,
+    /// CAS version.
+    #[graphql_orm(version, default = "0")]
+    pub row_version: i64,
+}
+
+/// Lightweight per-principal session visit and unread tracking state.
+///
+/// Stored independently from [`AiSessionRecord`] so marking a session read or
+/// unread never mutates conversation timestamps, durable event streams, or
+/// concurrent runs.
+#[backend_selected_graphql_entity(
+    table = "graphql_orm_ai_session_visits",
+    plural = "GraphqlOrmAiSessionVisits",
+    default_sort = "last_updated_at DESC, id DESC",
+    unique_index(
+        name = "uq_graphql_orm_ai_session_visits_principal",
+        columns = ["session_id", "principal_kind", "principal_subject"]
+    ),
+    index(
+        name = "idx_graphql_orm_ai_session_visits_principal",
+        columns = ["principal_kind", "principal_subject", "last_updated_at", "id"],
+        directions = ["asc", "asc", "desc", "desc"]
+    ),
+    mssql(schema_policy = "external_writable", exact_string_filters = true)
+)]
+#[derive(
+    GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+)]
+pub(crate) struct AiSessionVisitRecord {
+    /// Deterministic per-(session, principal) visit identifier.
+    #[primary_key]
+    #[graphql_orm(auto_generated = false)]
+    #[filterable(type = "uuid")]
+    pub id: graphql_orm::uuid::Uuid,
+    /// Target AI session.
+    #[filterable(type = "uuid")]
+    pub session_id: graphql_orm::uuid::Uuid,
+    /// Visiting principal class.
+    #[filterable(type = "string")]
+    pub principal_kind: String,
+    /// Visiting principal subject.
+    #[filterable(type = "string")]
+    pub principal_subject: String,
+    /// Unix timestamp when this principal last visited/read the session.
+    pub last_visited_at: Option<i64>,
+    /// Durable session stream head observed at the last visit, without mutating
+    /// `AiSessionRecord.stream_head`.
+    pub last_visited_stream_head: Option<i64>,
+    /// Explicit mark-unread timestamp; cleared on the next visit/read.
+    pub marked_unread_at: Option<i64>,
+    /// Last visit-row update timestamp in Unix seconds.
+    #[sortable]
+    pub last_updated_at: i64,
+    /// CAS version.
+    #[graphql_orm(version, default = "0")]
+    pub row_version: i64,
+}
+
 /// Durable per-session event row used as the subscription source of truth.
 #[backend_selected_graphql_entity(
     table = "graphql_orm_ai_session_events",
@@ -2586,7 +2705,7 @@ pub(crate) struct AiRuntimeRecoveryRecord {
 /// Stable schema module ID.
 pub const AI_SCHEMA_MODULE_ID: &str = "com.dastari.graphql-orm-ai";
 /// Current AI schema module version.
-pub const AI_SCHEMA_MODULE_VERSION: &str = "0.85.0";
+pub const AI_SCHEMA_MODULE_VERSION: &str = "0.88.0";
 /// Reserved table namespace.
 pub const AI_TABLE_NAMESPACE: &str = "graphql_orm_ai_";
 
@@ -2644,6 +2763,8 @@ impl OrmSchemaModule for AiSchemaModule {
                 AiSessionTitleMutationRecord::metadata(),
                 AiSessionTitleWorkRecord::metadata(),
                 AiSessionParticipantRecord::metadata(),
+                AiSessionTriageRecord::metadata(),
+                AiSessionVisitRecord::metadata(),
                 AiSessionEventRecord::metadata(),
                 AiInboxStreamRecord::metadata(),
                 AiInboxEventRecord::metadata(),
