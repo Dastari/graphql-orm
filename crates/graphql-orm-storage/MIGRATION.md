@@ -10,6 +10,13 @@ supersedes: []
 
 # Migration Guide
 
+## 0.28.0 to 0.29.0 SMB write pipelining and local setup guard
+
+**No action.** No public API or stored data changes. Refresh the consumer
+lockfile with storage 0.29.0. Individual SMB uploads now pipeline up to four
+non-overlapping WRITE requests in flight (at most 4 MiB per upload and still
+bounded by `max_transfer_concurrency`).
+
 ## 0.25.0 to 0.28.0 provider regression coverage
 
 **No action.** No API, runtime behaviour or stored data changes. Refresh the

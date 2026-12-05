@@ -72,6 +72,12 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.278.0; `graphql-orm-macros` 0.278.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.25.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.34.0; `graphql-orm-ai` 0.189.0; `graphql-orm-ai-harnesses` 0.1.0; `graphql-orm-router-protocol` 0.6.0; `graphql-orm-router` 0.26.0.
 
+- **No action** — Storage 0.29.0 pipelines up to four non-overlapping SMB2
+  WRITE requests per upload (bounded by `max_transfer_concurrency`), guards
+  local internal-directory setup with a shared `AtomicBool`, removes an extra
+  buffer copy in `LocalStorageBackend::get_object`, and decomposes `src/smb.rs`
+  into private submodules (#1032).
+  [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0280-to-0290-smb-write-pipelining-and-local-setup-guard)
 - **No action** — ORM/macros 0.281.0 optimizes batched `search_relation`
   field-policy checks by running per-key rechecks only on chunks that contain a
   denied target row and caching batch field-policy decisions per chunk by

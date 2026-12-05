@@ -10,6 +10,11 @@ supersedes: []
 
 # graphql-orm-storage
 
+Version 0.29.0 pipelines up to four non-overlapping SMB2 WRITE requests per
+upload, caches local internal-directory setup after first success, and splits
+the SMB implementation into private submodules. No public API changes.
+[Migration](MIGRATION.md#0280-to-0290-smb-write-pipelining-and-local-setup-guard).
+
 Version 0.28.0 adds regression tests for the automatic S3 multipart buffer
 budget and builds the optional providers from a fresh dependency resolution in
 CI. It changes no API or runtime behaviour.
