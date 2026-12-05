@@ -470,14 +470,16 @@ To make conversion faithful, static metadata records the following facts, emitte
 derives and available on `ColumnDef`/`FieldMetadata` and `RelationMetadata`:
 
 - `RelationMetadata::is_readable` — effective relation output eligibility; default conversion refuses hidden declarations even with public keys and targets. Generated relation implementation skips remain readable.
-- `RelationMetadata::has_server_only_keys` — presence of a server-only key
-  pair. Both static conversion paths report `server_only_relation_foreign_key`
-  when a relation with server-only keys also emits a foreign key, and
-  entity-driven schema validation/migration planning
-  (`SchemaManager::validate_against_entities`,
+- `RelationMetadata::key_visibility` — per-pair static visibility (`Public`,
+  `ServerOnly`, or `Internal`) matching `source_columns` / `target_columns`.
+  Both static conversion paths report `non_public_relation_foreign_key`
+  (`RuntimeSchemaDiagnosticCode::NonPublicRelationForeignKey`) when a relation
+  with any `ServerOnly` or `Internal` key pair also emits a foreign key, naming
+  the declared option(s) in the diagnostic message, and entity-driven schema
+  validation/migration planning (`SchemaManager::validate_against_entities`,
   `SchemaManager::plan_migration_to_entities*`, and
   `OwnedSchemaModel::with_static_entities`) refuses the combination as well.
-  Direct runtime relation declarations have no server-only key option.
+  Direct runtime relation declarations have no non-public key option.
 - `is_readable` — scalar output eligibility under the owning object; default conversion
   refuses unreadable columns. Delegated and metadata-only output honors effective
   `skip`, `skip_output`, flattening and unrepresented visibility/guards.

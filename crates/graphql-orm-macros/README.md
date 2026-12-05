@@ -10,6 +10,17 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.284.0 aligns with ORM 0.284.0: `search_relation` reuses the static
+GraphQL output readability check on externally owned targets (`#[graphql(skip)]`,
+`skip_output`, `visible`, `guard`, `inaccessible`, `flatten`, and struct-level
+`visible` / custom `guard`), requires a persisted field for
+`#[graphql_orm(allow_search_document)]` and excludes such columns from
+`internal_key` certification (#905), and emits per-pair
+`RelationMetadata::key_visibility` covering both `server_only_key` and
+`internal_key` pairs (#1112).
+[Search migration](../../MIGRATION.md#reject-hidden-and-private-target-fields-in-search-documents-905) ·
+[Relation-key migration](../../MIGRATION.md#cover-internal-keys-in-relation-metadata-and-foreign-key-refusals-1112).
+
 Version 0.283.0 aligns with ORM 0.283.0, which merges main's 0.274.0 to 0.281.0
 changes into the breaking line.
 [Migration](../../MIGRATION.md#sync-main-02810-into-the-breaking-release).

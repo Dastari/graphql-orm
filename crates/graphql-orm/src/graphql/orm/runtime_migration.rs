@@ -859,7 +859,7 @@ impl OwnedSchemaModel {
         mut self,
         entities: &[&EntityMetadata],
     ) -> Result<Self, RuntimeMigrationDiagnostics> {
-        if let Some((entity, relation)) = super::core::find_server_only_foreign_key(entities) {
+        if let Some((entity, relation)) = super::core::find_non_public_foreign_key(entities) {
             return Err(RuntimeMigrationDiagnostics(vec![
                 RuntimeMigrationDiagnostic {
                     code: RuntimeMigrationDiagnosticCode::InvalidPhysicalContract,

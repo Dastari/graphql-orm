@@ -1403,6 +1403,193 @@ async fn verify_retained_surfaces_and_hidden_projections(base: &Database<Backend
     Ok(())
 }
 
+#[test]
+fn static_runtime_conversion_refuses_internal_and_combined_foreign_keys() {
+    use graphql_orm::graphql::orm::{
+        OwnedSchemaModel, RelationKeyVisibility, RuntimeMigrationDiagnosticCode, RuntimeSchema,
+        RuntimeSchemaDiagnosticCode,
+    };
+
+    let source = AsymmetricObservation::metadata();
+    let relation = &source.relations[0];
+    assert_eq!(
+        relation.key_visibility,
+        &[
+            RelationKeyVisibility::Public,
+            RelationKeyVisibility::Internal,
+        ]
+    );
+    assert!(relation.has_internal_keys());
+    assert!(relation.has_non_public_keys());
+    assert!(!relation.has_server_only_keys());
+    assert!(!relation.emit_foreign_key);
+    assert!(AsymmetricObservation::relation_metadata()[0].has_internal_keys());
+    assert!(!AsymmetricObservation::relation_metadata()[0].has_server_only_keys());
+
+    // Baseline metadata without foreign-key emission reports no non-public FK diagnostic.
+    let baseline = [source, AsymmetricPublicTarget::metadata()];
+    for diagnostics in [
+        RuntimeSchema::from_static_entities(&baseline).unwrap_err(),
+        RuntimeSchema::from_static_entities_for_repository(&baseline).unwrap_err(),
+    ] {
+        assert!(
+            !diagnostics
+                .diagnostics()
+                .iter()
+                .any(|d| d.code == RuntimeSchemaDiagnosticCode::NonPublicRelationForeignKey),
+            "baseline with emit_fk = false must not report NonPublicRelationForeignKey: {:?}",
+            diagnostics.diagnostics()
+        );
+    }
+
+    // Hand-built metadata combining internal_key (or both server_only_key and
+    // internal_key) with emit_foreign_key = true must fail closed for both
+    // to-one and to-many relations, naming the option(s) actually declared.
+    let cases: [(&[RelationKeyVisibility], &str, &str); 2] = [
+        (
+            &[
+                RelationKeyVisibility::Public,
+                RelationKeyVisibility::Internal,
+            ],
+            "combines internal_key with emit_foreign_key",
+            "server_only_key",
+        ),
+        (
+            &[
+                RelationKeyVisibility::ServerOnly,
+                RelationKeyVisibility::Internal,
+            ],
+            "combines server_only_key and internal_key with emit_foreign_key",
+            "",
+        ),
+    ];
+    for (visibility, expected_phrase, forbidden_phrase) in cases {
+        for is_multiple in [false, true] {
+            let mut mutated = source.clone();
+            mutated.relations[0].key_visibility = visibility;
+            mutated.relations[0].is_multiple = is_multiple;
+            mutated.relations[0].emit_foreign_key = true;
+            let relation_name = mutated.relations[0].field_name;
+            let entities = [&mutated, AsymmetricPublicTarget::metadata()];
+
+            for diagnostics in [
+                RuntimeSchema::from_static_entities(&entities).unwrap_err(),
+                RuntimeSchema::from_static_entities_for_repository(&entities).unwrap_err(),
+            ] {
+                let diagnostic = diagnostics
+                    .diagnostics()
+                    .iter()
+                    .find(|d| d.code == RuntimeSchemaDiagnosticCode::NonPublicRelationForeignKey)
+                    .expect("NonPublicRelationForeignKey diagnostic");
+                assert_eq!(diagnostic.code.as_str(), "non_public_relation_foreign_key");
+                assert_eq!(diagnostic.subject.as_deref(), Some(relation_name));
+                assert!(
+                    diagnostic.message.contains(expected_phrase),
+                    "expected `{expected_phrase}` in `{}`",
+                    diagnostic.message
+                );
+                if !forbidden_phrase.is_empty() {
+                    assert!(
+                        !diagnostic.message.contains(forbidden_phrase),
+                        "did not expect `{forbidden_phrase}` in `{}`",
+                        diagnostic.message
+                    );
+                }
+            }
+
+            let err = OwnedSchemaModel::default()
+                .with_static_entities(&entities)
+                .expect_err("OwnedSchemaModel must refuse non-public FK");
+            assert!(
+                err.0.iter().any(|diagnostic| {
+                    diagnostic.code == RuntimeMigrationDiagnosticCode::InvalidPhysicalContract
+                        && diagnostic.collection.as_ref().map(|id| id.as_str())
+                            == Some(source.table_name)
+                        && diagnostic.subject.as_deref() == Some(relation_name)
+                }),
+                "expected InvalidPhysicalContract scoped to {}.{relation_name}, got {:?}",
+                source.table_name,
+                err.0
+            );
+        }
+    }
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn schema_manager_refuses_internal_and_combined_foreign_keys() -> TestResult {
+    use graphql_orm::db::Database;
+    use graphql_orm::graphql::orm::{EntityMetadata, RelationKeyVisibility, SchemaPolicy};
+    use std::sync::LazyLock;
+
+    static INTERNAL_FK_SOURCE: LazyLock<EntityMetadata> = LazyLock::new(|| {
+        let mut source = AsymmetricObservation::metadata().clone();
+        source.relations[0].emit_foreign_key = true;
+        source
+    });
+    static COMBINED_FK_SOURCE: LazyLock<EntityMetadata> = LazyLock::new(|| {
+        let mut source = AsymmetricObservation::metadata().clone();
+        source.relations[0].key_visibility = &[
+            RelationKeyVisibility::ServerOnly,
+            RelationKeyVisibility::Internal,
+        ];
+        source.relations[0].emit_foreign_key = true;
+        source
+    });
+
+    let pool = sqlx::SqlitePool::connect("sqlite::memory:").await?;
+    let db = Database::new(pool).with_schema_policy(SchemaPolicy::Managed);
+
+    for (entities, expected, forbidden) in [
+        (
+            [&*INTERNAL_FK_SOURCE, AsymmetricPublicTarget::metadata()],
+            "combines internal_key with emit_foreign_key",
+            "server_only_key",
+        ),
+        (
+            [&*COMBINED_FK_SOURCE, AsymmetricPublicTarget::metadata()],
+            "combines server_only_key and internal_key with emit_foreign_key",
+            "",
+        ),
+    ] {
+        let plan_err = db
+            .schema()
+            .plan_migration_to_entities("v1-invalid-non-public", "non-public FK", &entities)
+            .await
+            .expect_err("plan_migration_to_entities must refuse non-public FK");
+        let plan_msg = plan_err.to_string();
+        assert!(
+            plan_msg.contains(expected) && plan_msg.contains("emit_fk = false"),
+            "unexpected plan error: {plan_msg}"
+        );
+        if !forbidden.is_empty() {
+            assert!(
+                !plan_msg.contains(forbidden),
+                "unexpected plan error: {plan_msg}"
+            );
+        }
+
+        let validate_err = db
+            .schema()
+            .validate_against_entities(&entities)
+            .await
+            .expect_err("validate_against_entities must refuse non-public FK");
+        let validate_msg = validate_err.to_string();
+        assert!(
+            validate_msg.contains(expected) && validate_msg.contains("emit_fk = false"),
+            "unexpected validate error: {validate_msg}"
+        );
+        if !forbidden.is_empty() {
+            assert!(
+                !validate_msg.contains(forbidden),
+                "unexpected validate error: {validate_msg}"
+            );
+        }
+    }
+
+    Ok(())
+}
+
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn internal_relation_keys_on_sqlite() -> TestResult {
