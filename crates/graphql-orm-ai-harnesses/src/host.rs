@@ -16,7 +16,7 @@ use graphql_orm_ai::{
     AiHarnessInstanceLockRegistry, AiHarnessMaintenanceService, AiHarnessModelCatalogEntry,
     AiHarnessModelCatalogService, AiHarnessQuotaService, AiHarnessQuotaSnapshot,
     AiHarnessQuotaUpdate, AiHarnessReadiness, AiHarnessUpdateAdvisory, AiHarnessUpdateOutcome,
-    AiHarnessUsageAccess, AiInstalledHarnessView, AiScope,
+    AiHarnessUsageAccess, AiInstalledHarnessView, AiQuotaUnavailableReason, AiScope,
     DenyAllAiHarnessControlPlaneAccessPolicy, MAX_AI_HARNESS_INSTANCES, apply_quota_update,
     authorize_harness_control_plane_action, resolve_quota_after_probe,
 };
@@ -117,8 +117,9 @@ impl LocalHarnessControlPlaneHostBuilder {
     ///
     /// Returns [`AiError::InvalidConfiguration`] or [`AiError::AlreadyExists`]
     /// if limits are invalid, instance count exceeds
-    /// [`MAX_AI_HARNESS_INSTANCES`], instance IDs or isolated `profile_dir`
-    /// paths collide, or a configured driver kind is not registered.
+    /// [`MAX_AI_HARNESS_INSTANCES`], instance IDs, isolated `profile_dir`
+    /// paths, or host-bound `transcript_root` paths collide, or a configured
+    /// driver kind is not registered.
     pub fn build(self) -> Result<LocalHarnessControlPlaneHost, AiError> {
         self.limits.validate()?;
         if self.instances.len() > MAX_AI_HARNESS_INSTANCES {
@@ -129,6 +130,7 @@ impl LocalHarnessControlPlaneHostBuilder {
 
         let mut map = BTreeMap::new();
         let mut seen_profiles: BTreeSet<PathBuf> = BTreeSet::new();
+        let mut seen_transcript_roots: BTreeSet<PathBuf> = BTreeSet::new();
         let now = now_unix_secs();
 
         for config in self.instances {
@@ -144,6 +146,13 @@ impl LocalHarnessControlPlaneHostBuilder {
             {
                 return Err(AiError::InvalidConfiguration(
                     "distinct AI harness instances must not share a profile_dir".to_owned(),
+                ));
+            }
+            if let Some(transcript_root) = &config.transcript_root
+                && !seen_transcript_roots.insert(transcript_root.clone())
+            {
+                return Err(AiError::InvalidConfiguration(
+                    "distinct AI harness instances must not share a transcript_root".to_owned(),
                 ));
             }
             if map.contains_key(&config.instance_id) {
@@ -228,6 +237,12 @@ impl LocalHarnessControlPlaneHost {
     /// Returns the current [`AiHarnessUsageAccess`] consent state for one
     /// configured instance.
     ///
+    /// # Trust boundary
+    ///
+    /// This is a host-internal, policy-free accessor intended for trusted host
+    /// runtime code only. Never expose this directly to untrusted callers
+    /// without checking [`AiHarnessControlPlaneAccessPolicy`].
+    ///
     /// # Errors
     ///
     /// Returns [`AiError::NotFound`] when `instance_id` is not registered.
@@ -243,12 +258,18 @@ impl LocalHarnessControlPlaneHost {
     }
 
     /// Merges a sparse in-band [`AiHarnessQuotaUpdate`] (for example from a
-    /// live Codex or Claude streaming turn) into the instance's cached quota
-    /// snapshot via [`apply_quota_update`].
+    /// live Codex app-server rate-limit notification) into the instance's
+    /// cached quota snapshot via [`apply_quota_update`].
     ///
     /// Fail-closed on consent: if the instance does not have
     /// [`AiHarnessUsageAccess::Allowed`], cached bars are cleared and a
     /// `needs_usage_access = true` snapshot is returned.
+    ///
+    /// # Trust boundary
+    ///
+    /// This is a host-internal, policy-free ingestion API for trusted in-process
+    /// provider runtimes only. Never wire untrusted network input directly into
+    /// this method.
     ///
     /// # Errors
     ///
@@ -289,26 +310,36 @@ impl LocalHarnessControlPlaneHost {
         Ok(merged)
     }
 
-    /// Scans local CLI JSONL session transcripts for one consented instance
-    /// when the opt-in `local-transcript-scan` Cargo feature is enabled.
+    /// Scans the host-configured local CLI JSONL transcript directory for one
+    /// consented instance when the opt-in `local-transcript-scan` Cargo feature
+    /// is enabled.
     ///
-    /// Enforces both [`AiHarnessControlPlaneAction::ReadQuota`] policy and
-    /// [`AiHarnessUsageAccess::Allowed`] consent before touching the
-    /// filesystem.
+    /// Security properties:
+    /// - Enforces [`AiHarnessControlPlaneAction::ReadQuota`] against the host's
+    ///   [`AiHarnessControlPlaneAccessPolicy`].
+    /// - Enforces live [`AiHarnessUsageAccess::Allowed`] consent both before
+    ///   and after scanning.
+    /// - Reads exclusively from `AiHarnessInstanceConfig::transcript_root`
+    ///   (never from a caller-supplied path) and attributes records to the
+    ///   host-configured `transcript_owner_subject` (never to the admin who
+    ///   triggered the scan).
+    /// - Excludes any session IDs passed in `excluded_session_ids` (for example
+    ///   sessions already logged by `graphql-orm-ai`) as well as Codex
+    ///   `app-server` sessions automatically.
     ///
     /// # Errors
     ///
     /// Returns [`AiError::Forbidden`] when policy or usage consent denies
     /// access, [`AiError::NotFound`] when `instance_id` is unknown, or
-    /// [`AiError::InvalidConfiguration`] when `transcript_root` or `limits`
-    /// are invalid.
+    /// [`AiError::InvalidConfiguration`] when `transcript_root` is unconfigured
+    /// or the driver does not support local transcript scanning.
     #[cfg(feature = "local-transcript-scan")]
     pub async fn scan_instance_transcripts(
         &self,
         principal: &AuthPrincipal,
         scope: AiScope,
         instance_id: AiHarnessInstanceId,
-        transcript_root: &Path,
+        excluded_session_ids: &BTreeSet<String>,
         limits: &crate::transcript_scan::TranscriptScanLimits,
     ) -> Result<crate::transcript_scan::TranscriptScanReport, AiError> {
         authorize_harness_control_plane_action(
@@ -324,13 +355,27 @@ impl LocalHarnessControlPlaneHost {
             let entry = guard.get(&instance_id).ok_or(AiError::NotFound)?;
             (entry.config.clone(), entry.usage_access)
         };
-        crate::transcript_scan::scan_local_transcripts(
+        if !usage_access.is_allowed() {
+            return Err(AiError::Forbidden);
+        }
+        let report = crate::transcript_scan::scan_local_transcripts(
             &config,
             usage_access,
-            principal,
-            transcript_root,
+            excluded_session_ids,
             limits,
-        )
+        )?;
+        // Re-check live consent before returning in case consent was revoked
+        // while the filesystem scan was running.
+        let still_allowed = {
+            let guard = self.instances.read().await;
+            guard
+                .get(&instance_id)
+                .is_some_and(|entry| entry.usage_access.is_allowed())
+        };
+        if !still_allowed {
+            return Err(AiError::Forbidden);
+        }
+        Ok(report)
     }
 
     async fn lookup_config_and_driver(
@@ -409,19 +454,7 @@ impl LocalHarnessControlPlaneHost {
             if let Some(entry) = guard.get_mut(instance_id) {
                 entry.cached_quota = None;
             }
-            let blocked = AiHarnessQuotaSnapshot {
-                instance_id: config.instance_id.as_str().to_owned(),
-                driver_kind: config.driver_kind.as_str().to_owned(),
-                checked_at: now,
-                credential_fingerprint: None,
-                needs_usage_access: true,
-                zero_spend_cap: false,
-                unavailable: None,
-                reset_credits: None,
-                windows: Vec::new(),
-            };
-            blocked.validate()?;
-            return Ok(blocked);
+            return build_needs_usage_access_snapshot(&config, now);
         }
 
         let account = driver
@@ -433,10 +466,51 @@ impl LocalHarnessControlPlaneHost {
 
         let mut guard = self.instances.write().await;
         let entry = guard.get_mut(instance_id).ok_or(AiError::NotFound)?;
+
+        // Re-check live consent after probing so a concurrent
+        // `set_usage_access(Denied | Unset)` cannot be undone by an in-flight
+        // probe repopulating the cache.
+        if !entry.usage_access.is_allowed() {
+            entry.cached_quota = None;
+            return build_needs_usage_access_snapshot(&entry.config, now);
+        }
+
+        // Preserve valid in-band quota snapshots pushed via
+        // `apply_in_band_quota_update` when a driver has no standalone quota
+        // probe, provided the external credential fingerprint still matches.
+        if probed.unavailable == Some(AiQuotaUnavailableReason::Unsupported)
+            && let Some(cached) = entry.cached_quota.as_ref()
+            && !cached.needs_usage_access
+            && cached.unavailable != Some(AiQuotaUnavailableReason::Unsupported)
+            && !cached.windows.is_empty()
+            && cached.credential_fingerprint == account.credential_fingerprint
+        {
+            return Ok(cached.clone());
+        }
+
         let resolved = resolve_quota_after_probe(entry.cached_quota.as_ref(), probed)?;
         entry.cached_quota = Some(resolved.clone());
         Ok(resolved)
     }
+}
+
+fn build_needs_usage_access_snapshot(
+    config: &AiHarnessInstanceConfig,
+    checked_at: i64,
+) -> Result<AiHarnessQuotaSnapshot, AiError> {
+    let blocked = AiHarnessQuotaSnapshot {
+        instance_id: config.instance_id.as_str().to_owned(),
+        driver_kind: config.driver_kind.as_str().to_owned(),
+        checked_at,
+        credential_fingerprint: None,
+        needs_usage_access: true,
+        zero_spend_cap: false,
+        unavailable: None,
+        reset_credits: None,
+        windows: Vec::new(),
+    };
+    blocked.validate()?;
+    Ok(blocked)
 }
 
 #[async_trait]
@@ -637,25 +711,19 @@ impl AiHarnessMaintenanceService for LocalHarnessControlPlaneHost {
             .await?;
         let Some(plan) = driver.build_update_plan(&config, before.install_origin)? else {
             return Err(AiError::InvalidConfiguration(
-                "AI harness install origin does not permit reviewed auto-update".to_owned(),
+                "AI harness install origin or driver does not permit reviewed auto-update"
+                    .to_owned(),
             ));
         };
 
         // Mandatory on-disk verification: updater binary must be a real,
-        // non-symlink, non-world-writable executable in a non-world-writable dir.
+        // non-symlink, non-world-writable executable in a safe directory chain.
         let verified_updater = verify_executable_on_disk(Path::new(plan.executable()), true)?;
 
-        let env_key = match config.driver_kind.as_str() {
-            AiHarnessDriverKind::CODEX => "CODEX_HOME",
-            AiHarnessDriverKind::CLAUDE_CODE => "CLAUDE_CONFIG_DIR",
-            AiHarnessDriverKind::ANTIGRAVITY => "ANTIGRAVITY_HOME",
-            AiHarnessDriverKind::GROK_ACP => "GROK_HOME",
-            _ => "HARNESS_HOME",
-        };
         let request = AiHarnessCommandRequest {
             executable: verified_updater,
             args: plan.args().to_vec(),
-            env: isolated_env(env_key, &config),
+            env: isolated_env(driver.profile_env_key(), &config),
             current_dir: None,
             timeout: self.limits.update_timeout,
             maximum_stdout_bytes: self.limits.maximum_stdout_bytes,
@@ -667,7 +735,7 @@ impl AiHarnessMaintenanceService for LocalHarnessControlPlaneHost {
         }
 
         // Post-update verification: re-verify binary on disk, compute SHA-256,
-        // and re-probe version before reporting success.
+        // re-probe version, and require that the observed version changed.
         let target_executable = config.executable_path.as_deref().ok_or_else(|| {
             AiError::InvalidConfiguration(
                 "AI harness executable_path is required for post-update verification".to_owned(),
@@ -697,6 +765,11 @@ impl AiHarnessMaintenanceService for LocalHarnessControlPlaneHost {
                 "post-update version verification failed to observe a version".to_owned(),
             )
         })?;
+        if before.observed_version.as_deref() == Some(observed_version.as_str()) {
+            return Err(AiError::InvalidConfiguration(
+                "AI harness update completed without changing the observed version".to_owned(),
+            ));
+        }
 
         let outcome = AiHarnessUpdateOutcome {
             instance_id: config.instance_id.as_str().to_owned(),
@@ -960,6 +1033,9 @@ impl AiHarnessAccountService for LocalHarnessControlPlaneHost {
 
         let mut guard = self.instances.write().await;
         let entry = guard.get_mut(&instance_id).ok_or(AiError::NotFound)?;
+        if entry.auth_flow.status == AiHarnessAuthFlowStatus::Idle {
+            return Err(AiError::Conflict);
+        }
         if let Some(requested_flow_id) = &flow_id
             && entry.auth_flow.flow_id.as_deref() != Some(requested_flow_id.as_str())
         {

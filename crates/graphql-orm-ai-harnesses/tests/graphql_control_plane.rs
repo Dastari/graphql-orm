@@ -9,15 +9,21 @@ use agql_auth::{AccessTokenMetadata, AuthPrincipal, AuthUser, SessionContext};
 use async_graphql::{EmptySubscription, MergedObject, Request, Schema};
 use async_trait::async_trait;
 use graphql_orm_ai::{
-    AiError, AiHarnessAccountService, AiHarnessControlPlaneAccessPolicy,
-    AiHarnessControlPlaneAction, AiHarnessDiscoveryService, AiHarnessDriverKind,
-    AiHarnessInstanceId, AiHarnessMaintenanceService, AiHarnessModelCatalogService,
-    AiHarnessMutationRoot, AiHarnessQueryRoot, AiHarnessQuotaService, AiHarnessUsageAccess,
-    AiScope, DenyAllAiHarnessControlPlaneAccessPolicy,
+    AiError, AiHarnessAccountService, AiHarnessAuthCallbackSubmission,
+    AiHarnessAuthCredentialEntry, AiHarnessAuthFlowStatus, AiHarnessAuthInteraction,
+    AiHarnessAuthUrl, AiHarnessCapabilitiesView, AiHarnessControlPlaneAccessPolicy,
+    AiHarnessControlPlaneAction, AiHarnessCredentialOwner, AiHarnessDiscoveryService,
+    AiHarnessDriverKind, AiHarnessInstallOrigin, AiHarnessInstanceId, AiHarnessMaintenanceService,
+    AiHarnessModelCatalogEntry, AiHarnessModelCatalogService, AiHarnessMutationRoot,
+    AiHarnessQueryRoot, AiHarnessQuotaService, AiHarnessQuotaSnapshot, AiHarnessQuotaUpdate,
+    AiHarnessUpdateArgvPlan, AiHarnessUsageAccess, AiQuotaPatch, AiQuotaUnavailableReason,
+    AiQuotaWindow, AiQuotaWindowKind, AiScope, DenyAllAiHarnessControlPlaneAccessPolicy,
 };
 use graphql_orm_ai_harnesses::{
-    AiHarnessCommandOutput, AiHarnessCommandRequest, AiHarnessCommandRunner,
-    AiHarnessInstanceConfig, LocalHarnessControlPlaneHost,
+    AiHarnessCommandLimits, AiHarnessCommandOutput, AiHarnessCommandRequest,
+    AiHarnessCommandRunner, AiHarnessInstanceConfig, DriverAccountProbe, DriverAuthStepResult,
+    DriverDiscoveryProbe, LocalHarnessControlPlaneHost, LocalHarnessDriver,
+    LocalHarnessDriverRegistry, ReviewedCliCommands,
 };
 use tempfile::tempdir;
 use uuid::Uuid;
@@ -92,25 +98,18 @@ impl AiHarnessCommandRunner for MockCliRunner {
             return Ok(AiHarnessCommandOutput {
                 exit_code: Some(0),
                 success: true,
-                stdout: "claude 2.1.0\n".to_owned(),
+                stdout: "2.1.336 (Claude Code)\n".to_owned(),
                 stderr: String::new(),
                 stdout_truncated: false,
                 stderr_truncated: false,
             });
         }
-        if request.args.iter().any(|arg| arg == "--json") {
+        if request.args == ["auth", "status", "--json"] {
             return Ok(AiHarnessCommandOutput {
                 exit_code: Some(0),
                 success: true,
-                stdout: r#"{
-                    "zero_spend_cap": true,
-                    "reset_credits": {"available": true, "remaining_credits": 2, "resets_at": 2600000},
-                    "windows": [
-                        {"id": "session_5h", "kind": "session", "label": "5h Session", "used_percent": 25.0, "resets_at": 2000000, "window_duration_mins": 300},
-                        {"id": "weekly_opus", "kind": "weekly", "label": "Opus Weekly", "model_ids": ["claude-opus-4-6"], "used_percent": 10.0, "resets_at": 2500000, "window_duration_mins": 10080}
-                    ]
-                }"#
-                .to_owned(),
+                stdout: r#"{"loggedIn":true,"email":"team@example.com","subscriptionType":"max"}"#
+                    .to_owned(),
                 stderr: String::new(),
                 stdout_truncated: false,
                 stderr_truncated: false,
@@ -123,6 +122,161 @@ impl AiHarnessCommandRunner for MockCliRunner {
             stderr: String::new(),
             stdout_truncated: false,
             stderr_truncated: false,
+        })
+    }
+}
+
+/// Custom test driver demonstrating that `LocalHarnessControlPlaneHost` and
+/// GraphQL roots enforce F3 sign-in material isolation whenever a deployment
+/// registers a custom driver with interactive auth support.
+struct CustomInteractiveTestDriver;
+
+#[async_trait]
+impl LocalHarnessDriver for CustomInteractiveTestDriver {
+    fn driver_kind(&self) -> AiHarnessDriverKind {
+        AiHarnessDriverKind::new("custom-oauth").unwrap()
+    }
+
+    fn default_binary_name(&self) -> &'static str {
+        "custom-oauth"
+    }
+
+    fn profile_env_key(&self) -> &'static str {
+        "CUSTOM_OAUTH_HOME"
+    }
+
+    fn reviewed_commands(&self) -> ReviewedCliCommands {
+        ReviewedCliCommands {
+            verified_cli_version: "custom-1.0.0",
+            version: &["--version"],
+            native_update: None,
+            auth_status: None,
+            logout: None,
+        }
+    }
+
+    async fn probe_discovery(
+        &self,
+        _config: &AiHarnessInstanceConfig,
+        _runner: &dyn AiHarnessCommandRunner,
+        _limits: &AiHarnessCommandLimits,
+    ) -> Result<DriverDiscoveryProbe, AiError> {
+        Ok(DriverDiscoveryProbe {
+            installed: true,
+            observed_version: Some("1.0.0".to_owned()),
+            install_origin: AiHarnessInstallOrigin::Unknown,
+            capabilities: AiHarnessCapabilitiesView {
+                supports_interactive_login: true,
+                supports_account_status: true,
+                ..Default::default()
+            },
+        })
+    }
+
+    async fn list_models(
+        &self,
+        _config: &AiHarnessInstanceConfig,
+        _runner: &dyn AiHarnessCommandRunner,
+        _limits: &AiHarnessCommandLimits,
+    ) -> Result<Vec<AiHarnessModelCatalogEntry>, AiError> {
+        Ok(Vec::new())
+    }
+
+    fn build_update_plan(
+        &self,
+        _config: &AiHarnessInstanceConfig,
+        _install_origin: AiHarnessInstallOrigin,
+    ) -> Result<Option<AiHarnessUpdateArgvPlan>, AiError> {
+        Ok(None)
+    }
+
+    fn manual_update_command(&self, _install_origin: AiHarnessInstallOrigin) -> String {
+        "manual".to_owned()
+    }
+
+    async fn probe_account(
+        &self,
+        _config: &AiHarnessInstanceConfig,
+        _runner: &dyn AiHarnessCommandRunner,
+        _limits: &AiHarnessCommandLimits,
+    ) -> Result<DriverAccountProbe, AiError> {
+        Ok(DriverAccountProbe {
+            signed_in: false,
+            account_label: None,
+            plan_tier: None,
+            credential_owner: AiHarnessCredentialOwner::None,
+            credential_fingerprint: None,
+        })
+    }
+
+    async fn start_auth_flow(
+        &self,
+        _config: &AiHarnessInstanceConfig,
+        _flow_id: &str,
+        _runner: &dyn AiHarnessCommandRunner,
+        _limits: &AiHarnessCommandLimits,
+    ) -> Result<DriverAuthStepResult, AiError> {
+        Ok(DriverAuthStepResult {
+            status: AiHarnessAuthFlowStatus::Waiting,
+            interaction: Some(AiHarnessAuthInteraction::Browser {
+                url: AiHarnessAuthUrl::parse(
+                    "https://idp.example.test/authorize?client_id=test&state=nonce-1&code_challenge=abc",
+                )?,
+                requires_consent: true,
+                accepts_callback: false,
+            }),
+            status_message: Some("Waiting for browser authentication.".to_owned()),
+        })
+    }
+
+    async fn submit_auth_callback(
+        &self,
+        _config: &AiHarnessInstanceConfig,
+        _submission: &AiHarnessAuthCallbackSubmission,
+        _runner: &dyn AiHarnessCommandRunner,
+        _limits: &AiHarnessCommandLimits,
+    ) -> Result<DriverAuthStepResult, AiError> {
+        Err(AiError::InvalidConfiguration("unsupported".to_owned()))
+    }
+
+    async fn submit_auth_credentials(
+        &self,
+        _config: &AiHarnessInstanceConfig,
+        _flow_id: &str,
+        _entries: &[AiHarnessAuthCredentialEntry],
+        _runner: &dyn AiHarnessCommandRunner,
+        _limits: &AiHarnessCommandLimits,
+    ) -> Result<DriverAuthStepResult, AiError> {
+        Err(AiError::InvalidConfiguration("unsupported".to_owned()))
+    }
+
+    async fn sign_out(
+        &self,
+        _config: &AiHarnessInstanceConfig,
+        _runner: &dyn AiHarnessCommandRunner,
+        _limits: &AiHarnessCommandLimits,
+    ) -> Result<(), AiError> {
+        Ok(())
+    }
+
+    async fn probe_quota(
+        &self,
+        config: &AiHarnessInstanceConfig,
+        account: &DriverAccountProbe,
+        checked_at: i64,
+        _runner: &dyn AiHarnessCommandRunner,
+        _limits: &AiHarnessCommandLimits,
+    ) -> Result<AiHarnessQuotaSnapshot, AiError> {
+        Ok(AiHarnessQuotaSnapshot {
+            instance_id: config.instance_id.as_str().to_owned(),
+            driver_kind: config.driver_kind.as_str().to_owned(),
+            checked_at,
+            credential_fingerprint: account.credential_fingerprint.clone(),
+            needs_usage_access: false,
+            zero_spend_cap: false,
+            unavailable: Some(AiQuotaUnavailableReason::Unsupported),
+            reset_credits: None,
+            windows: Vec::new(),
         })
     }
 }
@@ -168,18 +322,24 @@ fn make_host(
     fs::create_dir_all(&profile_private).unwrap();
     fs::write(
         profile_public.join(".credentials.json"),
-        r#"{"account_label":"team@example.com","plan_tier":"max","token":"claude-secret-1"}"#,
+        r#"{"claudeAiOauth":{"accessToken":"claude-secret-1","subscriptionType":"max"}}"#,
     )
     .unwrap();
     fs::write(
         profile_private.join(".credentials.json"),
-        r#"{"account_label":"private@example.com","plan_tier":"max","token":"claude-secret-2"}"#,
+        r#"{"claudeAiOauth":{"accessToken":"claude-secret-2","subscriptionType":"max"}}"#,
     )
     .unwrap();
+
+    let mut registry = LocalHarnessDriverRegistry::with_builtin_drivers();
+    registry
+        .register(Arc::new(CustomInteractiveTestDriver))
+        .unwrap();
 
     Arc::new(
         LocalHarnessControlPlaneHost::builder()
             .with_access_policy(policy)
+            .with_driver_registry(registry)
             .with_command_runner(Arc::new(MockCliRunner))
             .with_instance(
                 AiHarnessInstanceConfig::new(
@@ -203,6 +363,14 @@ fn make_host(
                 .with_profile_dir(&profile_private)
                 .with_usage_access(AiHarnessUsageAccess::Allowed),
             )
+            .with_instance(
+                AiHarnessInstanceConfig::new(
+                    AiHarnessInstanceId::new("custom-auth").unwrap(),
+                    AiHarnessDriverKind::new("custom-oauth").unwrap(),
+                    "Custom OAuth",
+                )
+                .unwrap(),
+            )
             .build()
             .expect("build host"),
     )
@@ -213,15 +381,76 @@ async fn graphql_roots_enforce_policy_sign_in_visibility_and_per_instance_poolin
     let dir = tempdir().expect("tempdir");
     let policy: Arc<dyn AiHarnessControlPlaneAccessPolicy> = Arc::new(RoleBasedPolicy);
     let host = make_host(policy.clone(), dir.path());
-    let schema = build_schema(host, policy);
 
     let admin = test_principal("admin-1", &["ai-admin"]);
     let viewer = test_principal("viewer-1", &["ai-viewer"]);
 
-    // 1. Admin starts interactive auth flow on claude-public -> sees browser URL
-    let start_mutation = if is_pascal_case() {
+    // Seed real in-band quota ticks for both Claude instances using their exact
+    // credential fingerprints so pooling exercises real in-band windows.
+    for (id, used) in [("claude-public", 25.0), ("claude-private", 75.0)] {
+        let base = host
+            .quota_snapshot(
+                &admin,
+                AiScope::new("org", "acme"),
+                AiHarnessInstanceId::new(id).unwrap(),
+            )
+            .await
+            .unwrap();
+        host.apply_in_band_quota_update(AiHarnessQuotaUpdate {
+            instance_id: AiHarnessInstanceId::new(id).unwrap(),
+            driver_kind: AiHarnessDriverKind::claude_code(),
+            checked_at: 1_700_000_100,
+            credential_fingerprint: base.credential_fingerprint,
+            needs_usage_access: None,
+            zero_spend_cap: Some(true),
+            unavailable: AiQuotaPatch::Clear,
+            reset_credits: AiQuotaPatch::Unchanged,
+            windows: vec![
+                AiQuotaWindow::new(
+                    "session_5h",
+                    AiQuotaWindowKind::Session,
+                    "5h Session",
+                    None,
+                    used,
+                    Some(2_000_000),
+                    Some(300),
+                )
+                .unwrap(),
+            ],
+            remove_window_ids: Vec::new(),
+        })
+        .await
+        .unwrap();
+    }
+
+    let schema = build_schema(host, policy);
+
+    // 1. Built-in Claude driver fails closed on startAiHarnessAuthFlow (B1/B2)
+    let builtin_start = if is_pascal_case() {
         r#"mutation {
             StartAiHarnessAuthFlow(Input: { Scope: { Kind: "org", Id: "acme" }, InstanceId: "claude-public" }) {
+                FlowId
+            }
+        }"#
+    } else {
+        r#"mutation {
+            startAiHarnessAuthFlow(input: { scope: { kind: "org", id: "acme" }, instanceId: "claude-public" }) {
+                flowId
+            }
+        }"#
+    };
+    let builtin_res = schema
+        .execute(Request::new(builtin_start).data(admin.clone()))
+        .await;
+    assert!(
+        !builtin_res.errors.is_empty(),
+        "built-in claude driver must refuse unsupported interactive sign-in"
+    );
+
+    // 2. Custom interactive driver: admin sees interaction, read-only viewer does NOT (F3)
+    let custom_start = if is_pascal_case() {
+        r#"mutation {
+            StartAiHarnessAuthFlow(Input: { Scope: { Kind: "org", Id: "acme" }, InstanceId: "custom-auth" }) {
                 FlowId
                 Status
                 Interaction { Kind Url }
@@ -229,16 +458,15 @@ async fn graphql_roots_enforce_policy_sign_in_visibility_and_per_instance_poolin
         }"#
     } else {
         r#"mutation {
-            startAiHarnessAuthFlow(input: { scope: { kind: "org", id: "acme" }, instanceId: "claude-public" }) {
+            startAiHarnessAuthFlow(input: { scope: { kind: "org", id: "acme" }, instanceId: "custom-auth" }) {
                 flowId
                 status
                 interaction { kind url }
             }
         }"#
     };
-
     let admin_start = schema
-        .execute(Request::new(start_mutation).data(admin.clone()))
+        .execute(Request::new(custom_start).data(admin.clone()))
         .await;
     assert!(admin_start.errors.is_empty(), "{:?}", admin_start.errors);
     let start_json = admin_start.data.into_json().unwrap();
@@ -257,10 +485,9 @@ async fn graphql_roots_enforce_policy_sign_in_visibility_and_per_instance_poolin
         "admin should see live sign-in interaction"
     );
 
-    // 2. Viewer with ReadAccountStatus (no ManageAccountAuth) sees status WITHOUT interaction
     let flow_query = if is_pascal_case() {
         r#"query {
-            AiHarnessAuthFlow(Scope: { Kind: "org", Id: "acme" }, InstanceId: "claude-public") {
+            AiHarnessAuthFlow(Scope: { Kind: "org", Id: "acme" }, InstanceId: "custom-auth") {
                 Status
                 StatusMessage
                 Interaction { Kind Url }
@@ -268,7 +495,7 @@ async fn graphql_roots_enforce_policy_sign_in_visibility_and_per_instance_poolin
         }"#
     } else {
         r#"query {
-            aiHarnessAuthFlow(scope: { kind: "org", id: "acme" }, instanceId: "claude-public") {
+            aiHarnessAuthFlow(scope: { kind: "org", id: "acme" }, instanceId: "custom-auth") {
                 status
                 statusMessage
                 interaction { kind url }
@@ -332,11 +559,8 @@ async fn graphql_roots_enforce_policy_sign_in_visibility_and_per_instance_poolin
     } else {
         viewer_json["aiHarnesses"].as_array().unwrap()
     };
-    assert_eq!(
-        viewer_harnesses.len(),
-        1,
-        "claude-private must be filtered out for viewer"
-    );
+    // Viewer sees claude-public and custom-auth, NOT claude-private
+    assert_eq!(viewer_harnesses.len(), 2);
     let viewer_pooled = if is_pascal_case() {
         &viewer_json["AiHarnessPooledQuota"]
     } else {

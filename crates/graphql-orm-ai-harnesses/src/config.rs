@@ -30,7 +30,7 @@ pub const MAX_HARNESS_BINARY_HASH_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// checks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AiHarnessCommandLimits {
-    /// Timeout for version, account, and lightweight quota probes.
+    /// Timeout for version and read-only status probes.
     pub probe_timeout: Duration,
     /// Timeout for reviewed fixed-argv updater execution.
     pub update_timeout: Duration,
@@ -129,11 +129,12 @@ pub struct AiHarnessInstanceConfig {
     pub enabled: bool,
     /// Explicit absolute path to the harness executable on disk, if installed.
     pub executable_path: Option<PathBuf>,
-    /// Explicit absolute path to an external package-manager updater binary
-    /// (`npm`/`npm.exe` or `mise`/`mise.exe`) for package-managed installs.
+    /// Explicit absolute path to a verified `mise` updater binary for
+    /// [`AiHarnessInstallOrigin::Mise`] installs.
     pub updater_executable_path: Option<PathBuf>,
     /// Isolated per-instance profile/config directory (for example `CODEX_HOME`
-    /// or `CLAUDE_CONFIG_DIR`).
+    /// or `CLAUDE_CONFIG_DIR`). Read-only inspection only; never overwritten by
+    /// this crate.
     pub profile_dir: Option<PathBuf>,
     /// External credential custody owner reported in account status views.
     pub credential_owner: AiHarnessCredentialOwner,
@@ -142,13 +143,11 @@ pub struct AiHarnessInstanceConfig {
     /// Defaults to [`AiHarnessUsageAccess::Unset`] (fail-closed).
     pub initial_usage_access: AiHarnessUsageAccess,
     /// Whether admin-triggered reviewed auto-updates are enabled for this
-    /// instance when its install origin is verified as self-updatable.
+    /// instance when its install origin is verified as self-updatable and its
+    /// driver declares a verified update command.
     ///
     /// Defaults to `false` (fail-closed).
     pub allow_auto_update: bool,
-    /// Whether bounded redacted terminal auth excerpts may be returned during
-    /// interactive login flows. Defaults to `false`.
-    pub allow_terminal_auth: bool,
     /// Informational flag indicating whether this instance is paired with a
     /// separately registered deployment-local execution adapter. Grants no
     /// execution authority on its own.
@@ -159,13 +158,23 @@ pub struct AiHarnessInstanceConfig {
     /// Optional host-supplied latest known upstream version for deterministic
     /// update advisories without outbound network calls.
     pub latest_known_version: Option<String>,
+    /// Host-bound absolute directory containing local JSONL session transcripts
+    /// for this instance (used only when the `local-transcript-scan` feature is
+    /// enabled and consent is [`AiHarnessUsageAccess::Allowed`]).
+    ///
+    /// Never accepted from caller/request parameters at scan time.
+    pub transcript_root: Option<PathBuf>,
+    /// Host-bound local-owner subject attributed to external CLI transcript
+    /// records (required when `transcript_root` is set so usage is attributed
+    /// to the instance's owner rather than the admin triggering the scan).
+    pub transcript_owner_subject: Option<String>,
 }
 
 impl AiHarnessInstanceConfig {
     /// Creates a new fail-closed harness instance configuration.
     ///
-    /// Auto-update, terminal auth, local execution advertisement, and usage
-    /// access all start disabled/[`AiHarnessUsageAccess::Unset`].
+    /// Auto-update, local execution advertisement, transcript scanning, and
+    /// usage access all start disabled/[`AiHarnessUsageAccess::Unset`].
     ///
     /// # Errors
     ///
@@ -189,10 +198,11 @@ impl AiHarnessInstanceConfig {
             credential_owner: AiHarnessCredentialOwner::None,
             initial_usage_access: AiHarnessUsageAccess::Unset,
             allow_auto_update: false,
-            allow_terminal_auth: false,
             supports_local_execution: false,
             install_origin_override: None,
             latest_known_version: None,
+            transcript_root: None,
+            transcript_owner_subject: None,
         })
     }
 
@@ -208,7 +218,7 @@ impl AiHarnessInstanceConfig {
         self
     }
 
-    /// Sets the explicit absolute path to the `npm`/`mise` updater executable.
+    /// Sets the explicit absolute path to a verified `mise` updater executable.
     pub fn with_updater_executable_path(mut self, path: impl Into<PathBuf>) -> Self {
         self.updater_executable_path = Some(path.into());
         self
@@ -244,12 +254,6 @@ impl AiHarnessInstanceConfig {
         self
     }
 
-    /// Enables or disables bounded redacted terminal auth excerpts.
-    pub fn with_terminal_auth(mut self, allow_terminal_auth: bool) -> Self {
-        self.allow_terminal_auth = allow_terminal_auth;
-        self
-    }
-
     /// Sets the informational `supports_local_execution` discovery capability.
     pub fn with_supports_local_execution(mut self, supports_local_execution: bool) -> Self {
         self.supports_local_execution = supports_local_execution;
@@ -269,13 +273,27 @@ impl AiHarnessInstanceConfig {
         self
     }
 
+    /// Binds a host-configured local transcript directory and the local owner
+    /// principal subject to attribute external CLI sessions to.
+    pub fn with_transcript_root(
+        mut self,
+        root: impl Into<PathBuf>,
+        owner_subject: impl Into<String>,
+    ) -> Self {
+        self.transcript_root = Some(root.into());
+        self.transcript_owner_subject = Some(owner_subject.into());
+        self
+    }
+
     /// Validates all configured paths and display strings.
     ///
     /// # Errors
     ///
     /// Returns [`AiError::InvalidConfiguration`] or [`AiError::InvalidInput`]
     /// when any configured path is relative, contains `.`/`..` segments or
-    /// control characters, or when display/version strings violate bounds.
+    /// control/format/line-separator characters, when `transcript_root` and
+    /// `transcript_owner_subject` are only half-configured, or when display
+    /// strings violate bounds.
     pub fn validate(&self) -> Result<(), AiError> {
         validate_display_string(&self.display_name, "display name")?;
         if let Some(version) = &self.latest_known_version {
@@ -290,11 +308,25 @@ impl AiHarnessInstanceConfig {
         if let Some(path) = &self.profile_dir {
             validate_clean_absolute_path(path, "profile_dir")?;
         }
+        match (&self.transcript_root, &self.transcript_owner_subject) {
+            (Some(root), Some(owner)) => {
+                validate_clean_absolute_path(root, "transcript_root")?;
+                validate_display_string(owner, "transcript_owner_subject")?;
+            }
+            (None, None) => {}
+            _ => {
+                return Err(AiError::InvalidConfiguration(
+                    "transcript_root and transcript_owner_subject must be configured together"
+                        .to_owned(),
+                ));
+            }
+        }
         Ok(())
     }
 }
 
-/// Validates a bounded, single-line display string with no control/format chars.
+/// Validates a bounded, single-line display string with no control/format or
+/// Unicode line/paragraph separator characters.
 pub(crate) fn validate_display_string(value: &str, field: &str) -> Result<(), AiError> {
     if value.trim().is_empty()
         || value.len() > MAX_AI_HARNESS_DISPLAY_BYTES

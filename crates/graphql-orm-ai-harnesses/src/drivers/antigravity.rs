@@ -1,27 +1,43 @@
 //! Local-CLI control-plane driver for Antigravity (`antigravity`).
+//!
+//! The `antigravity` CLI was not installed on the verification host, so no
+//! update, logout, auth, model, or quota subcommands are assumed or executed.
+//! Only `--version` discovery, install-origin classification, and read-only
+//! profile fingerprinting are performed; every unverified operation fails
+//! closed as unsupported or manual-only.
 
 use async_trait::async_trait;
 use graphql_orm_ai::{
-    AiError, AiHarnessAuthCallbackSubmission, AiHarnessAuthCredentialEntry,
-    AiHarnessAuthFlowStatus, AiHarnessAuthInteraction, AiHarnessDriverKind, AiHarnessHttpsUrl,
-    AiHarnessInstallOrigin, AiHarnessModelCapabilitiesView, AiHarnessModelCatalogEntry,
-    AiHarnessQuotaSnapshot, AiHarnessUpdateArgvPlan, ModelReasoningEffort,
+    AiError, AiHarnessAuthCallbackSubmission, AiHarnessAuthCredentialEntry, AiHarnessDriverKind,
+    AiHarnessInstallOrigin, AiHarnessModelCatalogEntry, AiHarnessQuotaSnapshot,
+    AiHarnessUpdateArgvPlan,
 };
 
 use crate::config::{AiHarnessCommandLimits, AiHarnessInstanceConfig};
 use crate::driver::{
     DriverAccountProbe, DriverAuthStepResult, DriverDiscoveryProbe, LocalHarnessDriver,
+    ReviewedCliCommands,
 };
 use crate::drivers::{
-    build_standard_update_plan, clear_profile_credentials, persist_callback_in_profile,
-    persist_credentials_in_profile, probe_cli_discovery, probe_cli_or_profile_quota,
-    probe_profile_account, reasoning_option,
+    probe_cli_discovery, probe_profile_account_readonly, run_vendor_logout,
+    unsupported_interactive_auth_error, unsupported_model_catalog_error,
+    unsupported_quota_snapshot,
 };
 use crate::process::AiHarnessCommandRunner;
 
 const ANTIGRAVITY_ENV_HOME: &str = "ANTIGRAVITY_HOME";
 const ANTIGRAVITY_AUTH_FILE: &str = "credentials.json";
-const ANTIGRAVITY_FINGERPRINT_FILES: &[&str] = &["credentials.json", "account.json"];
+const ANTIGRAVITY_FINGERPRINT_FILES: &[&str] = &["credentials.json"];
+
+/// Reviewed CLI command table for Antigravity (unverified on verification host;
+/// all subcommands fail closed as unsupported/manual-only).
+pub const ANTIGRAVITY_REVIEWED_COMMANDS: ReviewedCliCommands = ReviewedCliCommands {
+    verified_cli_version: "unverified",
+    version: &["--version"],
+    native_update: None,
+    auth_status: None,
+    logout: None,
+};
 
 /// Local-CLI control-plane driver for Antigravity (`antigravity`).
 #[derive(Clone, Copy, Debug, Default)]
@@ -44,13 +60,29 @@ impl LocalHarnessDriver for AntigravityHarnessDriver {
         "antigravity"
     }
 
+    fn profile_env_key(&self) -> &'static str {
+        ANTIGRAVITY_ENV_HOME
+    }
+
+    fn reviewed_commands(&self) -> ReviewedCliCommands {
+        ANTIGRAVITY_REVIEWED_COMMANDS
+    }
+
     async fn probe_discovery(
         &self,
         config: &AiHarnessInstanceConfig,
         runner: &dyn AiHarnessCommandRunner,
         limits: &AiHarnessCommandLimits,
     ) -> Result<DriverDiscoveryProbe, AiError> {
-        probe_cli_discovery(config, ANTIGRAVITY_ENV_HOME, true, runner, limits).await
+        probe_cli_discovery(
+            config,
+            ANTIGRAVITY_ENV_HOME,
+            ANTIGRAVITY_REVIEWED_COMMANDS,
+            None,
+            runner,
+            limits,
+        )
+        .await
     }
 
     async fn list_models(
@@ -59,88 +91,27 @@ impl LocalHarnessDriver for AntigravityHarnessDriver {
         _runner: &dyn AiHarnessCommandRunner,
         _limits: &AiHarnessCommandLimits,
     ) -> Result<Vec<AiHarnessModelCatalogEntry>, AiError> {
-        let models = vec![
-            AiHarnessModelCatalogEntry {
-                model_id: "gemini-2.5-pro".to_owned(),
-                display_name: "Gemini 2.5 Pro".to_owned(),
-                context_window: Some(1_000_000),
-                max_output_tokens: Some(65_536),
-                option_descriptors: vec![reasoning_option(
-                    "gemini-2.5-pro",
-                    &[
-                        ModelReasoningEffort::Low,
-                        ModelReasoningEffort::Medium,
-                        ModelReasoningEffort::High,
-                    ],
-                    ModelReasoningEffort::Medium,
-                )?],
-                capabilities: AiHarnessModelCapabilitiesView {
-                    streaming: true,
-                    image_input: true,
-                    file_input: true,
-                    custom_tools: true,
-                    structured_output: true,
-                    visible_reasoning_summaries: true,
-                    local: false,
-                },
-            },
-            AiHarnessModelCatalogEntry {
-                model_id: "gemini-2.5-flash".to_owned(),
-                display_name: "Gemini 2.5 Flash".to_owned(),
-                context_window: Some(1_000_000),
-                max_output_tokens: Some(65_536),
-                option_descriptors: vec![reasoning_option(
-                    "gemini-2.5-flash",
-                    &[
-                        ModelReasoningEffort::None,
-                        ModelReasoningEffort::Low,
-                        ModelReasoningEffort::Medium,
-                        ModelReasoningEffort::High,
-                    ],
-                    ModelReasoningEffort::Low,
-                )?],
-                capabilities: AiHarnessModelCapabilitiesView {
-                    streaming: true,
-                    image_input: true,
-                    file_input: true,
-                    custom_tools: true,
-                    structured_output: true,
-                    visible_reasoning_summaries: true,
-                    local: false,
-                },
-            },
-        ];
-
-        for model in &models {
-            model.validate()?;
-        }
-        Ok(models)
+        Err(unsupported_model_catalog_error(
+            AiHarnessDriverKind::ANTIGRAVITY,
+        ))
     }
 
     fn build_update_plan(
         &self,
-        config: &AiHarnessInstanceConfig,
-        install_origin: AiHarnessInstallOrigin,
+        _config: &AiHarnessInstanceConfig,
+        _install_origin: AiHarnessInstallOrigin,
     ) -> Result<Option<AiHarnessUpdateArgvPlan>, AiError> {
-        build_standard_update_plan(
-            config,
-            install_origin,
-            &["update"],
-            "@google/antigravity",
-            "npm:@google/antigravity",
-        )
+        // Unverified CLI: never construct an auto-update argv plan.
+        Ok(None)
     }
 
     fn manual_update_command(&self, install_origin: AiHarnessInstallOrigin) -> String {
         match install_origin {
-            AiHarnessInstallOrigin::NativeInstaller => "antigravity update".to_owned(),
-            AiHarnessInstallOrigin::Npm => "npm install -g @google/antigravity@latest".to_owned(),
-            AiHarnessInstallOrigin::Mise => "mise upgrade npm:@google/antigravity".to_owned(),
-            AiHarnessInstallOrigin::SystemPackageManager => {
-                "Upgrade antigravity through your system package manager".to_owned()
-            }
             AiHarnessInstallOrigin::ContainerImmutable => {
                 "Rebuild the container image with an updated antigravity binary".to_owned()
+            }
+            AiHarnessInstallOrigin::SystemPackageManager => {
+                "Upgrade antigravity through your system package manager".to_owned()
             }
             _ => "Update antigravity manually using the installer that provisioned it".to_owned(),
         }
@@ -152,7 +123,7 @@ impl LocalHarnessDriver for AntigravityHarnessDriver {
         _runner: &dyn AiHarnessCommandRunner,
         limits: &AiHarnessCommandLimits,
     ) -> Result<DriverAccountProbe, AiError> {
-        probe_profile_account(
+        probe_profile_account_readonly(
             config,
             ANTIGRAVITY_AUTH_FILE,
             ANTIGRAVITY_FINGERPRINT_FILES,
@@ -163,59 +134,54 @@ impl LocalHarnessDriver for AntigravityHarnessDriver {
     async fn start_auth_flow(
         &self,
         _config: &AiHarnessInstanceConfig,
-        flow_id: &str,
+        _flow_id: &str,
         _runner: &dyn AiHarnessCommandRunner,
         _limits: &AiHarnessCommandLimits,
     ) -> Result<DriverAuthStepResult, AiError> {
-        let url = AiHarnessHttpsUrl::parse("https://accounts.google.com/device")?;
-        let code_body = flow_id
-            .chars()
-            .filter(char::is_ascii_alphanumeric)
-            .take(8)
-            .collect::<String>()
-            .to_ascii_uppercase();
-        let user_code = if code_body.len() >= 8 {
-            format!("{}-{}", &code_body[..4], &code_body[4..8])
-        } else {
-            "AGY0-0001".to_owned()
-        };
-        Ok(DriverAuthStepResult {
-            status: AiHarnessAuthFlowStatus::Waiting,
-            interaction: Some(AiHarnessAuthInteraction::DeviceCode { url, user_code }),
-            status_message: Some(
-                "Waiting for Antigravity device-code sign-in verification.".to_owned(),
-            ),
-        })
+        Err(unsupported_interactive_auth_error(
+            AiHarnessDriverKind::ANTIGRAVITY,
+        ))
     }
 
     async fn submit_auth_callback(
         &self,
-        config: &AiHarnessInstanceConfig,
-        submission: &AiHarnessAuthCallbackSubmission,
+        _config: &AiHarnessInstanceConfig,
+        _submission: &AiHarnessAuthCallbackSubmission,
         _runner: &dyn AiHarnessCommandRunner,
         _limits: &AiHarnessCommandLimits,
     ) -> Result<DriverAuthStepResult, AiError> {
-        persist_callback_in_profile(config, ANTIGRAVITY_AUTH_FILE, submission)
+        Err(unsupported_interactive_auth_error(
+            AiHarnessDriverKind::ANTIGRAVITY,
+        ))
     }
 
     async fn submit_auth_credentials(
         &self,
-        config: &AiHarnessInstanceConfig,
+        _config: &AiHarnessInstanceConfig,
         _flow_id: &str,
-        entries: &[AiHarnessAuthCredentialEntry],
+        _entries: &[AiHarnessAuthCredentialEntry],
         _runner: &dyn AiHarnessCommandRunner,
         _limits: &AiHarnessCommandLimits,
     ) -> Result<DriverAuthStepResult, AiError> {
-        persist_credentials_in_profile(config, ANTIGRAVITY_AUTH_FILE, "api_key", entries)
+        Err(unsupported_interactive_auth_error(
+            AiHarnessDriverKind::ANTIGRAVITY,
+        ))
     }
 
     async fn sign_out(
         &self,
         config: &AiHarnessInstanceConfig,
-        _runner: &dyn AiHarnessCommandRunner,
-        _limits: &AiHarnessCommandLimits,
+        runner: &dyn AiHarnessCommandRunner,
+        limits: &AiHarnessCommandLimits,
     ) -> Result<(), AiError> {
-        clear_profile_credentials(config.profile_dir.as_deref(), ANTIGRAVITY_FINGERPRINT_FILES)
+        run_vendor_logout(
+            config,
+            ANTIGRAVITY_ENV_HOME,
+            ANTIGRAVITY_REVIEWED_COMMANDS,
+            runner,
+            limits,
+        )
+        .await
     }
 
     async fn probe_quota(
@@ -223,18 +189,9 @@ impl LocalHarnessDriver for AntigravityHarnessDriver {
         config: &AiHarnessInstanceConfig,
         account: &DriverAccountProbe,
         checked_at: i64,
-        runner: &dyn AiHarnessCommandRunner,
-        limits: &AiHarnessCommandLimits,
+        _runner: &dyn AiHarnessCommandRunner,
+        _limits: &AiHarnessCommandLimits,
     ) -> Result<AiHarnessQuotaSnapshot, AiError> {
-        probe_cli_or_profile_quota(
-            config,
-            ANTIGRAVITY_ENV_HOME,
-            &["quota", "--json"],
-            account,
-            checked_at,
-            runner,
-            limits,
-        )
-        .await
+        Ok(unsupported_quota_snapshot(config, account, checked_at))
     }
 }

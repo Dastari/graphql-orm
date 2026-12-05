@@ -72,7 +72,13 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.265.0**; **`graphql-orm-macros` 0.265.0**; `graphql-orm-operation-catalog` 0.20.0; **`graphql-orm-storage` 0.24.0**; **`graphql-orm-backup` 0.37.0**; `graphql-orm-ai-tool-profiles` 0.34.0; `graphql-orm-ai` 0.181.0; **`graphql-orm-router-protocol` 0.5.0**; **`graphql-orm-router` 0.25.0**.
 
-<<<<<<< HEAD
+- **No action** for existing hosts — AI harnesses 0.1.0 introduces the opt-in
+  `graphql-orm-ai-harnesses` companion crate (`graphql-orm-ai-harnesses ->
+  graphql-orm-ai`) with local-CLI discovery, verified update advisories and
+  fixed-argv native/mise updaters, read-only account fingerprinting,
+  `LocalHarnessControlPlaneHost`, and the deferred opt-in `local-transcript-scan`
+  Cargo feature (#1056).
+  [AI harnesses migration](../../crates/graphql-orm-ai-harnesses/MIGRATION.md#010-initial-release)
 - **No action** — Router 0.26.0 adds an operation-scoped Hive subscription loss
   hook (attributing client WebSocket broadcast lag and HTTP SSE / multipart
   subgraph drops to the affected operation while leaving unrelated subscribers'
@@ -98,15 +104,6 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   encoding so 200+ entity schemas fit comfortably under the default 1 MiB
   extension cap while keeping legacy inline v3 JSON below 1 MiB.
   [Migration](../../MIGRATION.md#operation-catalog-0210-compact-semantic-extension-encoding)
-=======
-- **No action** for existing hosts — AI harnesses 0.1.0 introduces the opt-in
-  `graphql-orm-ai-harnesses` companion crate (`graphql-orm-ai-harnesses ->
-  graphql-orm-ai`) with concrete local-CLI drivers (Codex, Claude Code,
-  Antigravity, Grok ACP), `LocalHarnessControlPlaneHost`, and the deferred
-  opt-in `local-transcript-scan` Cargo feature (#1056).
-  [AI harnesses migration](../../crates/graphql-orm-ai-harnesses/MIGRATION.md#010-initial-release)
-
->>>>>>> ae42de653 (feat(ai-harnesses): add local-CLI drivers and opt-in transcript scanner (#1056))
 - **Action needed** for custom non-reentrant `RestoreObjectSink`
   implementations (or buffered-default sinks needing a single-object memory
   ceiling). Backup 0.38.0 runs `restore_objects` sink calls concurrently

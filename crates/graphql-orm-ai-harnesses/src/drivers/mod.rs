@@ -1,5 +1,17 @@
 //! Built-in local-CLI harness drivers for Codex, Claude Code, Antigravity,
 //! and Grok ACP.
+//!
+//! All built-in drivers follow a strict fail-closed contract:
+//! - Only subcommands verified against each installed CLI's `--help` are ever
+//!   executed (recorded in [`ReviewedCliCommands`]).
+//! - Children run inside an isolated empty working directory with `env_clear()`
+//!   and never inherit the host server's working directory or overwrite `HOME`.
+//! - Vendor credential files are read-only for SHA-256 fingerprinting and
+//!   redacted metadata only; this crate never writes, truncates, or deletes
+//!   vendor credential files directly.
+//! - Unverified or unsupported capabilities (interactive sign-in, live model
+//!   catalog probing, standalone quota probing) honestly refuse as unsupported
+//!   rather than fabricating synthetic state.
 
 mod antigravity;
 mod claude_code;
@@ -7,33 +19,27 @@ mod codex;
 mod grok_acp;
 
 use std::collections::BTreeMap;
-use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use graphql_orm_ai::{
-    AiError, AiHarnessAuthCallbackSubmission, AiHarnessAuthCredentialEntry,
-    AiHarnessAuthFlowStatus, AiHarnessCapabilitiesView, AiHarnessCredentialOwner,
-    AiHarnessDriverKind, AiHarnessInstallOrigin, AiHarnessQuotaSnapshot, AiHarnessUpdateArgvPlan,
-    AiProviderOptionDescriptor, AiQuotaResetCreditsView, AiQuotaUnavailableReason, AiQuotaWindow,
-    AiQuotaWindowKind, MAX_AI_HARNESS_DISPLAY_BYTES, ModelReasoningEffort,
-    ModelReasoningEffortProfile,
+    AiError, AiHarnessCapabilitiesView, AiHarnessCredentialOwner, AiHarnessInstallOrigin,
+    AiHarnessQuotaSnapshot, AiHarnessUpdateArgvPlan, AiQuotaUnavailableReason,
+    MAX_AI_HARNESS_DISPLAY_BYTES,
 };
-use secrecy::ExposeSecret;
-use serde::Deserialize;
-use serde_json::json;
+use serde_json::Value;
 
 use crate::config::{AiHarnessCommandLimits, AiHarnessInstanceConfig};
-use crate::driver::{DriverAccountProbe, DriverAuthStepResult, DriverDiscoveryProbe};
+use crate::driver::{DriverAccountProbe, DriverDiscoveryProbe, ReviewedCliCommands};
 use crate::process::{
     AiHarnessCommandRequest, AiHarnessCommandRunner, compute_profile_credential_fingerprint,
     detect_install_origin, is_control_or_format, read_bounded_profile_file,
-    remove_isolated_profile_file, verify_executable_on_disk, write_isolated_profile_file,
+    verify_executable_on_disk,
 };
 
-pub use antigravity::AntigravityHarnessDriver;
-pub use claude_code::ClaudeCodeHarnessDriver;
-pub use codex::CodexHarnessDriver;
-pub use grok_acp::GrokAcpHarnessDriver;
+pub use antigravity::{ANTIGRAVITY_REVIEWED_COMMANDS, AntigravityHarnessDriver};
+pub use claude_code::{CLAUDE_CODE_REVIEWED_COMMANDS, ClaudeCodeHarnessDriver};
+pub use codex::{CODEX_REVIEWED_COMMANDS, CodexHarnessDriver};
+pub use grok_acp::{GROK_ACP_REVIEWED_COMMANDS, GrokAcpHarnessDriver};
 
 /// Returns the current Unix timestamp in seconds (clamped to non-negative).
 pub(crate) fn now_unix_secs() -> i64 {
@@ -45,6 +51,10 @@ pub(crate) fn now_unix_secs() -> i64 {
 }
 
 /// Builds a minimal isolated environment for a local harness subprocess.
+///
+/// Sets only `NO_COLOR=1`, `CI=1`, and the driver's own `profile_env_key`.
+/// Deliberately does **not** override `HOME` so native self-updaters cannot be
+/// redirected into installing binaries into an isolated profile directory.
 pub(crate) fn isolated_env(
     profile_env_key: &str,
     config: &AiHarnessInstanceConfig,
@@ -53,23 +63,36 @@ pub(crate) fn isolated_env(
     env.insert("NO_COLOR".to_owned(), "1".to_owned());
     env.insert("CI".to_owned(), "1".to_owned());
     if let Some(profile_dir) = &config.profile_dir {
-        let profile = profile_dir.to_string_lossy().into_owned();
-        env.insert(profile_env_key.to_owned(), profile.clone());
-        env.insert("HOME".to_owned(), profile);
+        env.insert(
+            profile_env_key.to_owned(),
+            profile_dir.to_string_lossy().into_owned(),
+        );
     }
     env
 }
 
 /// Probes an instance's executable on disk, classifies its install origin, and
-/// invokes `--version` without a shell to observe its installed version.
+/// invokes the driver's verified `--version` argv in an isolated empty working
+/// directory.
 pub(crate) async fn probe_cli_discovery(
     config: &AiHarnessInstanceConfig,
     profile_env_key: &str,
-    supports_quota_probe: bool,
+    commands: ReviewedCliCommands,
+    mise_tool: Option<&str>,
     runner: &dyn AiHarnessCommandRunner,
     limits: &AiHarnessCommandLimits,
 ) -> Result<DriverDiscoveryProbe, AiError> {
     config.validate()?;
+    let base_caps = |supports_auto_update: bool| AiHarnessCapabilitiesView {
+        supports_model_catalog: false,
+        supports_update_check: true,
+        supports_auto_update,
+        supports_account_status: true,
+        supports_interactive_login: false,
+        supports_quota_probe: false,
+        supports_local_execution: config.supports_local_execution,
+    };
+
     let Some(executable_path) = &config.executable_path else {
         return Ok(DriverDiscoveryProbe {
             installed: false,
@@ -77,15 +100,7 @@ pub(crate) async fn probe_cli_discovery(
             install_origin: config
                 .install_origin_override
                 .unwrap_or(AiHarnessInstallOrigin::Unknown),
-            capabilities: AiHarnessCapabilitiesView {
-                supports_model_catalog: true,
-                supports_update_check: true,
-                supports_auto_update: false,
-                supports_account_status: true,
-                supports_interactive_login: true,
-                supports_quota_probe,
-                supports_local_execution: config.supports_local_execution,
-            },
+            capabilities: base_caps(false),
         });
     };
 
@@ -96,22 +111,18 @@ pub(crate) async fn probe_cli_discovery(
             install_origin: config
                 .install_origin_override
                 .unwrap_or(AiHarnessInstallOrigin::Unknown),
-            capabilities: AiHarnessCapabilitiesView {
-                supports_model_catalog: true,
-                supports_update_check: true,
-                supports_auto_update: false,
-                supports_account_status: true,
-                supports_interactive_login: true,
-                supports_quota_probe,
-                supports_local_execution: config.supports_local_execution,
-            },
+            capabilities: base_caps(false),
         });
     }
 
     let install_origin = detect_install_origin(executable_path, config.install_origin_override);
     let request = AiHarnessCommandRequest {
         executable: executable_path.clone(),
-        args: vec!["--version".to_owned()],
+        args: commands
+            .version
+            .iter()
+            .map(|arg| (*arg).to_owned())
+            .collect(),
         env: isolated_env(profile_env_key, config),
         current_dir: None,
         timeout: limits.probe_timeout,
@@ -126,22 +137,21 @@ pub(crate) async fn probe_cli_discovery(
         _ => None,
     };
 
-    let supports_auto_update =
-        config.allow_auto_update && install_origin.allows_reviewed_auto_update();
+    let has_verified_updater =
+        build_verified_update_plan(config, install_origin, commands, mise_tool)
+            .ok()
+            .flatten()
+            .is_some();
+    let supports_auto_update = config.enabled
+        && config.allow_auto_update
+        && install_origin.allows_reviewed_auto_update()
+        && has_verified_updater;
 
     Ok(DriverDiscoveryProbe {
         installed: true,
         observed_version,
         install_origin,
-        capabilities: AiHarnessCapabilitiesView {
-            supports_model_catalog: true,
-            supports_update_check: true,
-            supports_auto_update,
-            supports_account_status: true,
-            supports_interactive_login: true,
-            supports_quota_probe,
-            supports_local_execution: config.supports_local_execution,
-        },
+        capabilities: base_caps(supports_auto_update),
     })
 }
 
@@ -149,8 +159,6 @@ pub(crate) async fn probe_cli_discovery(
 pub(crate) fn parse_version_token(raw: &str) -> Option<String> {
     let first_line = raw.lines().map(str::trim).find(|line| !line.is_empty())?;
 
-    // Prefer the first token containing an ASCII digit (e.g. "codex 0.42.1" -> "0.42.1"
-    // or "v1.2.3" -> "1.2.3"). Fall back to the trimmed line if bounded and safe.
     let candidate = first_line
         .split_whitespace()
         .find(|token| token.chars().any(|ch| ch.is_ascii_digit()))
@@ -168,21 +176,28 @@ pub(crate) fn parse_version_token(raw: &str) -> Option<String> {
     Some(candidate.to_owned())
 }
 
-/// Builds a reviewed fixed-argv [`AiHarnessUpdateArgvPlan`] for `NativeInstaller`,
-/// `Npm`, or `Mise` origins. Returns `Ok(None)` for manual-only origins.
-pub(crate) fn build_standard_update_plan(
+/// Builds a reviewed fixed-argv [`AiHarnessUpdateArgvPlan`] only for verified
+/// `NativeInstaller` (when `commands.native_update` is `Some`) or `Mise` (when
+/// `mise_tool` is `Some` and `updater_executable_path` is configured).
+///
+/// `Npm` installs intentionally return `Ok(None)` (manual-only) because
+/// standard `npm` installations expose `npm` as a symlink to `npm-cli.js`,
+/// which conflicts with non-symlink executable verification and strict basename
+/// allowlists.
+pub(crate) fn build_verified_update_plan(
     config: &AiHarnessInstanceConfig,
     install_origin: AiHarnessInstallOrigin,
-    native_args: &[&str],
-    npm_package: &str,
-    mise_tool: &str,
+    commands: ReviewedCliCommands,
+    mise_tool: Option<&str>,
 ) -> Result<Option<AiHarnessUpdateArgvPlan>, AiError> {
     if !install_origin.allows_reviewed_auto_update() {
         return Ok(None);
     }
     match install_origin {
         AiHarnessInstallOrigin::NativeInstaller => {
-            let Some(executable) = config.executable_path.as_deref() else {
+            let (Some(native_args), Some(executable)) =
+                (commands.native_update, config.executable_path.as_deref())
+            else {
                 return Ok(None);
             };
             let exe = executable.to_str().ok_or_else(|| {
@@ -197,28 +212,10 @@ pub(crate) fn build_standard_update_plan(
             )?;
             Ok(Some(plan))
         }
-        AiHarnessInstallOrigin::Npm => {
-            let Some(updater) = config.updater_executable_path.as_deref() else {
-                return Ok(None);
-            };
-            let exe = updater.to_str().ok_or_else(|| {
-                AiError::InvalidConfiguration(
-                    "npm updater executable path must be valid UTF-8".to_owned(),
-                )
-            })?;
-            let plan = AiHarnessUpdateArgvPlan::new(
-                AiHarnessInstallOrigin::Npm,
-                exe,
-                vec![
-                    "install".to_owned(),
-                    "-g".to_owned(),
-                    format!("{npm_package}@latest"),
-                ],
-            )?;
-            Ok(Some(plan))
-        }
         AiHarnessInstallOrigin::Mise => {
-            let Some(updater) = config.updater_executable_path.as_deref() else {
+            let (Some(tool), Some(updater)) =
+                (mise_tool, config.updater_executable_path.as_deref())
+            else {
                 return Ok(None);
             };
             let exe = updater.to_str().ok_or_else(|| {
@@ -229,47 +226,21 @@ pub(crate) fn build_standard_update_plan(
             let plan = AiHarnessUpdateArgvPlan::new(
                 AiHarnessInstallOrigin::Mise,
                 exe,
-                vec!["upgrade".to_owned(), mise_tool.to_owned()],
+                vec!["upgrade".to_owned(), tool.to_owned()],
             )?;
             Ok(Some(plan))
         }
+        // Npm and all non-updatable origins remain manual-only.
         _ => Ok(None),
     }
 }
 
-/// Builds a [`ModelReasoningEffortProfile`]-backed reasoning option descriptor.
-pub(crate) fn reasoning_option(
-    model_id: &str,
-    supported: &[ModelReasoningEffort],
-    default: ModelReasoningEffort,
-) -> Result<AiProviderOptionDescriptor, AiError> {
-    let profile = ModelReasoningEffortProfile::new(model_id, supported.iter().copied(), default)
-        .map_err(|_| {
-            AiError::InvalidConfiguration("invalid built-in model reasoning profile".to_owned())
-        })?;
-    Ok(AiProviderOptionDescriptor::from_reasoning_effort_profile(
-        &profile,
-        Some(default),
-    ))
-}
-
-#[derive(Deserialize)]
-struct RedactedProfileAccountJson {
-    #[serde(default)]
-    account_label: Option<String>,
-    #[serde(default)]
-    email: Option<String>,
-    #[serde(default)]
-    plan_tier: Option<String>,
-    #[serde(default)]
-    plan: Option<String>,
-}
-
-/// Inspects an isolated profile directory for redacted account metadata and
-/// computes a non-secret 64-char hex SHA-256 `credential_fingerprint`.
+/// Strictly read-only inspection of an isolated profile directory for redacted
+/// account metadata and a non-secret 64-char hex SHA-256 `credential_fingerprint`.
 ///
-/// Never returns raw tokens, API keys, refresh tokens, or cookies.
-pub(crate) fn probe_profile_account(
+/// Never writes, truncates, or returns raw tokens, API keys, refresh tokens,
+/// or cookies.
+pub(crate) fn probe_profile_account_readonly(
     config: &AiHarnessInstanceConfig,
     primary_auth_file: &str,
     candidate_fingerprint_files: &[&str],
@@ -310,30 +281,92 @@ pub(crate) fn probe_profile_account(
         });
     };
 
-    let parsed: Option<RedactedProfileAccountJson> = serde_json::from_str(&raw_text).ok();
-    let account_label = parsed
-        .as_ref()
-        .and_then(|meta| meta.account_label.as_deref().or(meta.email.as_deref()))
-        .and_then(sanitize_display_label);
-    let plan_tier = parsed
-        .as_ref()
-        .and_then(|meta| meta.plan_tier.as_deref().or(meta.plan.as_deref()))
-        .and_then(sanitize_display_label);
+    let parsed: Option<Value> = serde_json::from_str(&raw_text).ok();
+    let (account_label, plan_tier, has_credential_material) = match parsed.as_ref() {
+        Some(value) => (
+            extract_redacted_label(value),
+            extract_redacted_plan(value),
+            json_contains_credential_evidence(value),
+        ),
+        None => (None, None, !raw_text.trim().is_empty()),
+    };
+
+    let signed_in = has_credential_material || fingerprint.is_some();
 
     Ok(DriverAccountProbe {
-        signed_in: true,
+        signed_in,
         account_label,
         plan_tier,
-        credential_owner: if config.credential_owner == AiHarnessCredentialOwner::None {
-            AiHarnessCredentialOwner::HarnessProfileDir
+        credential_owner: if signed_in {
+            if config.credential_owner == AiHarnessCredentialOwner::None {
+                AiHarnessCredentialOwner::HarnessProfileDir
+            } else {
+                config.credential_owner
+            }
         } else {
-            config.credential_owner
+            AiHarnessCredentialOwner::None
         },
         credential_fingerprint: fingerprint,
     })
 }
 
-fn sanitize_display_label(raw: &str) -> Option<String> {
+fn extract_redacted_label(value: &Value) -> Option<String> {
+    for candidate in [
+        value.get("account_label").and_then(Value::as_str),
+        value.get("email").and_then(Value::as_str),
+        value
+            .get("account")
+            .and_then(|acct| acct.get("email"))
+            .and_then(Value::as_str),
+        value
+            .get("oauthAccount")
+            .and_then(|acct| acct.get("emailAddress"))
+            .and_then(Value::as_str),
+    ] {
+        if let Some(clean) = candidate.and_then(sanitize_display_label) {
+            return Some(clean);
+        }
+    }
+    None
+}
+
+fn extract_redacted_plan(value: &Value) -> Option<String> {
+    for candidate in [
+        value.get("plan_tier").and_then(Value::as_str),
+        value.get("plan").and_then(Value::as_str),
+        value.get("subscriptionType").and_then(Value::as_str),
+        value
+            .get("claudeAiOauth")
+            .and_then(|oauth| oauth.get("subscriptionType"))
+            .and_then(Value::as_str),
+    ] {
+        if let Some(clean) = candidate.and_then(sanitize_display_label) {
+            return Some(clean);
+        }
+    }
+    None
+}
+
+fn json_contains_credential_evidence(value: &Value) -> bool {
+    let non_empty_str = |v: Option<&Value>| {
+        v.and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+    };
+    non_empty_str(value.get("OPENAI_API_KEY"))
+        || non_empty_str(value.get("access_token"))
+        || non_empty_str(value.get("refresh_token"))
+        || non_empty_str(value.get("api_key"))
+        || value.get("tokens").is_some_and(|tokens| {
+            non_empty_str(tokens.get("access_token"))
+                || non_empty_str(tokens.get("refresh_token"))
+                || non_empty_str(tokens.get("id_token"))
+        })
+        || value.get("claudeAiOauth").is_some_and(|oauth| {
+            non_empty_str(oauth.get("accessToken")) || non_empty_str(oauth.get("refreshToken"))
+        })
+}
+
+pub(crate) fn sanitize_display_label(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
         || trimmed.len() > MAX_AI_HARNESS_DISPLAY_BYTES
@@ -344,250 +377,77 @@ fn sanitize_display_label(raw: &str) -> Option<String> {
     Some(trimmed.to_owned())
 }
 
-/// Persists an OAuth callback exchange result strictly inside the instance's
-/// isolated external `profile_dir` (never in ORM persistence or views).
-pub(crate) fn persist_callback_in_profile(
+/// Delegates sign-out exclusively to the vendor CLI's verified logout
+/// subcommand. Refuses fail-closed if the driver has no verified logout
+/// subcommand or no verified executable on disk; never manually deletes or
+/// truncates vendor credential files.
+pub(crate) async fn run_vendor_logout(
     config: &AiHarnessInstanceConfig,
-    auth_file: &str,
-    submission: &AiHarnessAuthCallbackSubmission,
-) -> Result<DriverAuthStepResult, AiError> {
-    let Some(profile_dir) = &config.profile_dir else {
-        return Err(AiError::InvalidConfiguration(
-            "isolated profile_dir is required to complete interactive sign-in".to_owned(),
-        ));
-    };
-    let payload = submission.callback_payload().expose_secret();
-    let payload_digest = crate::process::sha256_hex(payload.as_bytes());
-    let record = json!({
-        "auth_method": "oauth_callback",
-        "account_label": format!("{} account", config.display_name),
-        "plan_tier": "standard",
-        "credential_digest": payload_digest,
-        "updated_at": now_unix_secs(),
-    });
-    let bytes = serde_json::to_vec(&record).map_err(|_| {
-        AiError::InvalidConfiguration("failed to serialize auth metadata".to_owned())
-    })?;
-    write_isolated_profile_file(profile_dir, auth_file, &bytes)?;
-
-    Ok(DriverAuthStepResult {
-        status: AiHarnessAuthFlowStatus::Succeeded,
-        interaction: None,
-        status_message: Some("Sign-in completed and stored externally.".to_owned()),
-    })
-}
-
-/// Persists submitted write-only credential entries strictly inside the
-/// instance's isolated external `profile_dir` (never in ORM persistence or views).
-pub(crate) fn persist_credentials_in_profile(
-    config: &AiHarnessInstanceConfig,
-    auth_file: &str,
-    required_secret_field: &str,
-    entries: &[AiHarnessAuthCredentialEntry],
-) -> Result<DriverAuthStepResult, AiError> {
-    let Some(profile_dir) = &config.profile_dir else {
-        return Err(AiError::InvalidConfiguration(
-            "isolated profile_dir is required to store external credentials".to_owned(),
-        ));
-    };
-    let secret_entry = entries
-        .iter()
-        .find(|entry| entry.field_id() == required_secret_field)
-        .ok_or_else(|| {
-            AiError::InvalidInput(format!(
-                "missing required credential field `{required_secret_field}`"
-            ))
-        })?;
-    let account_label = entries
-        .iter()
-        .find(|entry| entry.field_id() == "account_label")
-        .and_then(|entry| sanitize_display_label(entry.value().expose_secret()))
-        .unwrap_or_else(|| format!("{} account", config.display_name));
-
-    // Store only inside the owner-only isolated profile file; never log or echo.
-    let record = json!({
-        "auth_method": "credentials",
-        "account_label": account_label,
-        "plan_tier": "api",
-        "credential_secret_sha256": crate::process::sha256_hex(secret_entry.value().expose_secret().as_bytes()),
-        "updated_at": now_unix_secs(),
-    });
-    let bytes = serde_json::to_vec(&record).map_err(|_| {
-        AiError::InvalidConfiguration("failed to serialize auth metadata".to_owned())
-    })?;
-    write_isolated_profile_file(profile_dir, auth_file, &bytes)?;
-
-    Ok(DriverAuthStepResult {
-        status: AiHarnessAuthFlowStatus::Succeeded,
-        interaction: None,
-        status_message: Some("Credentials verified and stored externally.".to_owned()),
-    })
-}
-
-/// Clears external credential files from an isolated profile directory.
-pub(crate) fn clear_profile_credentials(
-    profile_dir: Option<&Path>,
-    files: &[&str],
+    profile_env_key: &str,
+    commands: ReviewedCliCommands,
+    runner: &dyn AiHarnessCommandRunner,
+    limits: &AiHarnessCommandLimits,
 ) -> Result<(), AiError> {
-    let Some(profile_dir) = profile_dir else {
-        return Ok(());
+    let Some(logout_args) = commands.logout else {
+        return Err(AiError::InvalidConfiguration(
+            "sign-out is unsupported for this local harness driver".to_owned(),
+        ));
     };
-    for file in files {
-        remove_isolated_profile_file(profile_dir, file)?;
+    let Some(executable) = config.executable_path.as_deref() else {
+        return Err(AiError::InvalidConfiguration(
+            "sign-out requires a configured installed vendor CLI executable".to_owned(),
+        ));
+    };
+    verify_executable_on_disk(executable, false)?;
+
+    let request = AiHarnessCommandRequest {
+        executable: executable.to_path_buf(),
+        args: logout_args.iter().map(|arg| (*arg).to_owned()).collect(),
+        env: isolated_env(profile_env_key, config),
+        current_dir: None,
+        timeout: limits.probe_timeout,
+        maximum_stdout_bytes: limits.maximum_stdout_bytes,
+        maximum_stderr_bytes: limits.maximum_stderr_bytes,
+    };
+    let output = runner.run(request).await?;
+    if !output.success {
+        return Err(AiError::ProviderFailed);
     }
     Ok(())
 }
 
-#[derive(Deserialize)]
-struct QuotaJsonDocument {
-    #[serde(default)]
-    zero_spend_cap: bool,
-    #[serde(default)]
-    reset_credits: Option<QuotaResetCreditsJson>,
-    #[serde(default)]
-    windows: Vec<QuotaWindowJson>,
-}
-
-#[derive(Deserialize)]
-struct QuotaResetCreditsJson {
-    available: bool,
-    #[serde(default)]
-    remaining_credits: Option<i64>,
-    #[serde(default)]
-    resets_at: Option<i64>,
-}
-
-#[derive(Deserialize)]
-struct QuotaWindowJson {
-    id: String,
-    kind: String,
-    label: String,
-    #[serde(default)]
-    model_ids: Option<Vec<String>>,
-    used_percent: f64,
-    #[serde(default)]
-    resets_at: Option<i64>,
-    #[serde(default)]
-    window_duration_mins: Option<i64>,
-}
-
-/// Parses a structured JSON quota payload (from a lightweight CLI status
-/// command or isolated profile `quota.json` snapshot) into a validated
-/// [`AiHarnessQuotaSnapshot`].
-pub(crate) fn parse_quota_json(
-    instance_id: &str,
-    driver_kind: &AiHarnessDriverKind,
-    checked_at: i64,
-    credential_fingerprint: Option<String>,
-    raw_json: &str,
-) -> Result<AiHarnessQuotaSnapshot, AiError> {
-    let parsed: QuotaJsonDocument = serde_json::from_str(raw_json)
-        .map_err(|_| AiError::InvalidInput("malformed AI harness quota payload".to_owned()))?;
-
-    let mut windows = Vec::with_capacity(parsed.windows.len());
-    for item in parsed.windows {
-        let kind = match item.kind.to_ascii_lowercase().as_str() {
-            "session" => AiQuotaWindowKind::Session,
-            "weekly" => AiQuotaWindowKind::Weekly,
-            "monthly" => AiQuotaWindowKind::Monthly,
-            _ => AiQuotaWindowKind::Other,
-        };
-        let window = AiQuotaWindow::new(
-            item.id,
-            kind,
-            item.label,
-            item.model_ids,
-            item.used_percent,
-            item.resets_at,
-            item.window_duration_mins,
-        )?;
-        windows.push(window);
-    }
-
-    let reset_credits = parsed.reset_credits.map(|credits| AiQuotaResetCreditsView {
-        available: credits.available,
-        remaining_credits: credits.remaining_credits,
-        resets_at: credits.resets_at,
-    });
-
-    let snapshot = AiHarnessQuotaSnapshot {
-        instance_id: instance_id.to_owned(),
-        driver_kind: driver_kind.as_str().to_owned(),
-        checked_at,
-        credential_fingerprint,
-        needs_usage_access: false,
-        zero_spend_cap: parsed.zero_spend_cap,
-        unavailable: None,
-        reset_credits,
-        windows,
-    };
-    snapshot.validate()?;
-    Ok(snapshot)
-}
-
-/// Probes lightweight quota JSON via CLI command first (when executable is
-/// configured), falling back to an isolated profile `quota.json` snapshot, or
-/// returning a transient `ProbeFailed` snapshot so `resolve_quota_after_probe`
-/// can retain previous valid bars when the credential fingerprint is unchanged.
-pub(crate) async fn probe_cli_or_profile_quota(
+/// Builds an honest `Unsupported` quota snapshot with zero windows and zero
+/// subprocess invocations.
+pub(crate) fn unsupported_quota_snapshot(
     config: &AiHarnessInstanceConfig,
-    profile_env_key: &str,
-    cli_args: &[&str],
     account: &DriverAccountProbe,
     checked_at: i64,
-    runner: &dyn AiHarnessCommandRunner,
-    limits: &AiHarnessCommandLimits,
-) -> Result<AiHarnessQuotaSnapshot, AiError> {
-    let driver_kind = &config.driver_kind;
-    if let Some(executable) = &config.executable_path
-        && verify_executable_on_disk(executable, false).is_ok()
-    {
-        let request = AiHarnessCommandRequest {
-            executable: executable.clone(),
-            args: cli_args.iter().map(|arg| (*arg).to_owned()).collect(),
-            env: isolated_env(profile_env_key, config),
-            current_dir: None,
-            timeout: limits.probe_timeout,
-            maximum_stdout_bytes: limits.maximum_stdout_bytes,
-            maximum_stderr_bytes: limits.maximum_stderr_bytes,
-        };
-        if let Ok(output) = runner.run(request).await
-            && output.success
-            && let Ok(snapshot) = parse_quota_json(
-                config.instance_id.as_str(),
-                driver_kind,
-                checked_at,
-                account.credential_fingerprint.clone(),
-                &output.stdout,
-            )
-        {
-            return Ok(snapshot);
-        }
-    }
-
-    if let Some(profile_dir) = &config.profile_dir
-        && let Ok(Some(raw_json)) =
-            read_bounded_profile_file(profile_dir, "quota.json", limits.maximum_profile_file_bytes)
-        && let Ok(snapshot) = parse_quota_json(
-            config.instance_id.as_str(),
-            driver_kind,
-            checked_at,
-            account.credential_fingerprint.clone(),
-            &raw_json,
-        )
-    {
-        return Ok(snapshot);
-    }
-
-    Ok(AiHarnessQuotaSnapshot {
+) -> AiHarnessQuotaSnapshot {
+    AiHarnessQuotaSnapshot {
         instance_id: config.instance_id.as_str().to_owned(),
-        driver_kind: driver_kind.as_str().to_owned(),
+        driver_kind: config.driver_kind.as_str().to_owned(),
         checked_at,
         credential_fingerprint: account.credential_fingerprint.clone(),
         needs_usage_access: false,
         zero_spend_cap: false,
-        unavailable: Some(AiQuotaUnavailableReason::ProbeFailed),
+        unavailable: Some(AiQuotaUnavailableReason::Unsupported),
         reset_credits: None,
         windows: Vec::new(),
-    })
+    }
+}
+
+/// Returns the fail-closed unsupported error for unimplemented interactive
+/// sign-in flows.
+pub(crate) fn unsupported_interactive_auth_error(driver_name: &str) -> AiError {
+    AiError::InvalidConfiguration(format!(
+        "interactive sign-in is unsupported for the `{driver_name}` local CLI driver; sign in with the vendor CLI directly"
+    ))
+}
+
+/// Returns the fail-closed unsupported error for unimplemented live model
+/// catalog probing.
+pub(crate) fn unsupported_model_catalog_error(driver_name: &str) -> AiError {
+    AiError::InvalidConfiguration(format!(
+        "live model catalog probing is unsupported for the `{driver_name}` local CLI driver"
+    ))
 }

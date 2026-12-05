@@ -4,28 +4,35 @@
 //! This companion crate depends strictly on `graphql-orm-ai`'s public Phase 1
 //! contracts (`graphql-orm-ai-harnesses -> graphql-orm-ai`) so headless
 //! API-only consumers of `graphql-orm-ai` do not pull in local CLI probing,
-//! OAuth interaction helpers, fixed-argv self-updater execution, or optional
-//! local transcript scanning.
+//! fixed-argv self-updater execution, or optional local transcript scanning.
 //!
-//! # Security boundaries
+//! # Scope and honest capability boundaries (`0.1.0`)
 //!
-//! - Every operation on [`LocalHarnessControlPlaneHost`] enforces
-//!   [`graphql_orm_ai::AiHarnessControlPlaneAccessPolicy`] directly as defense
-//!   in depth (failing closed with [`graphql_orm_ai::DenyAllAiHarnessControlPlaneAccessPolicy`]
-//!   by default).
-//! - Discovery, model/option catalogs, and update advisories are informational
-//!   only and grant zero execution, egress, approval, or tool authority.
-//! - Raw OAuth tokens, refresh tokens, API keys, session cookies, and callback
-//!   codes are never stored in the ORM database or returned by any view.
-//! - Reviewed updates accept no user-supplied command or arguments, verify on
-//!   disk that the updater executable is a real regular non-symlink,
-//!   non-world-writable file in a non-world-writable directory, execute without
-//!   a shell under bounded timeouts, serialize per-instance via
-//!   [`graphql_orm_ai::AiHarnessInstanceLockRegistry`], and re-verify version
-//!   and binary SHA-256 before reporting success.
-//! - Local transcript scanning lives behind the deferred opt-in
-//!   `local-transcript-scan` Cargo feature (off by default) and requires
-//!   explicit [`graphql_orm_ai::AiHarnessUsageAccess::Allowed`] consent.
+//! - **Implemented and verified against local CLIs**:
+//!   - Executable discovery, `--version` probing, and install-origin
+//!     classification (`NativeInstaller`, `Npm`, `Mise`,
+//!     `SystemPackageManager`, `WrapperScript`, `ContainerImmutable`, `Unknown`).
+//!   - Update advisories and reviewed fixed-argv self-updates using only
+//!     `--help`-verified subcommands (`codex update`, `claude update`,
+//!     `grok update`, and verified non-symlink `mise upgrade` installs).
+//!   - Read-only account metadata inspection and 64-char hex SHA-256
+//!     `credential_fingerprint` computation (plus read-only `codex login status`
+//!     and `claude auth status --json`), and vendor-delegated sign-out
+//!     (`codex logout`, `claude auth logout`, `grok logout`).
+//!   - In-band quota caching and pooling via
+//!     [`LocalHarnessControlPlaneHost::apply_in_band_quota_update`].
+//!   - Deferred opt-in `local-transcript-scan` feature parsing real Claude Code
+//!     and Codex JSONL transcript schemas with exact OpenAI cached-token math
+//!     and `graphql-orm-ai` / Codex `app-server` deduplication.
+//! - **Fail-closed unsupported (never faked)**:
+//!   - Interactive sign-in flows (`start_auth_flow`, `submit_auth_callback`,
+//!     `submit_auth_credentials`) refuse as unsupported; this crate never writes
+//!     to or truncates vendor credential stores.
+//!   - Standalone CLI model catalog and standalone CLI quota probes refuse or
+//!     report [`graphql_orm_ai::AiQuotaUnavailableReason::Unsupported`].
+//!   - Antigravity (not present on the verification host) fails closed on
+//!     auto-update, logout, and transcript scanning.
+//!   - `Npm` installs remain manual-only display commands.
 
 #[cfg(not(any(feature = "sqlite", feature = "postgres", feature = "mssql")))]
 compile_error!(
@@ -56,10 +63,12 @@ pub use config::{
 };
 pub use driver::{
     DriverAccountProbe, DriverAuthStepResult, DriverDiscoveryProbe, LocalHarnessDriver,
-    LocalHarnessDriverRegistry,
+    LocalHarnessDriverRegistry, ReviewedCliCommands,
 };
 pub use drivers::{
-    AntigravityHarnessDriver, ClaudeCodeHarnessDriver, CodexHarnessDriver, GrokAcpHarnessDriver,
+    ANTIGRAVITY_REVIEWED_COMMANDS, AntigravityHarnessDriver, CLAUDE_CODE_REVIEWED_COMMANDS,
+    CODEX_REVIEWED_COMMANDS, ClaudeCodeHarnessDriver, CodexHarnessDriver,
+    GROK_ACP_REVIEWED_COMMANDS, GrokAcpHarnessDriver,
 };
 pub use host::{LocalHarnessControlPlaneHost, LocalHarnessControlPlaneHostBuilder};
 pub use process::{
@@ -71,7 +80,7 @@ pub use process::{
 pub use transcript_scan::{
     ExternalHarnessUsageRecord, MAX_TRANSCRIPT_SCAN_FILE_BYTES, MAX_TRANSCRIPT_SCAN_FILES,
     MAX_TRANSCRIPT_SCAN_LINES_PER_FILE, MAX_TRANSCRIPT_SCAN_RECORDS, TranscriptScanLimits,
-    TranscriptScanReport, scan_local_transcripts,
+    TranscriptScanReport,
 };
 
 /// Common imports for hosts integrating local-CLI harness drivers.
@@ -81,11 +90,8 @@ pub mod prelude {
         AiHarnessCommandRunner, AiHarnessInstanceConfig, AntigravityHarnessDriver,
         ClaudeCodeHarnessDriver, CodexHarnessDriver, GrokAcpHarnessDriver,
         LocalHarnessControlPlaneHost, LocalHarnessControlPlaneHostBuilder, LocalHarnessDriver,
-        LocalHarnessDriverRegistry, TokioHarnessCommandRunner,
+        LocalHarnessDriverRegistry, ReviewedCliCommands, TokioHarnessCommandRunner,
     };
     #[cfg(feature = "local-transcript-scan")]
-    pub use crate::{
-        ExternalHarnessUsageRecord, TranscriptScanLimits, TranscriptScanReport,
-        scan_local_transcripts,
-    };
+    pub use crate::{ExternalHarnessUsageRecord, TranscriptScanLimits, TranscriptScanReport};
 }

@@ -1,28 +1,60 @@
 //! Local-CLI control-plane driver for Claude Code (`claude`).
+//!
+//! Reviewed CLI subcommands verified via `claude --help` against
+//! **`2.1.336 (Claude Code)`**:
+//! - `claude --version`
+//! - `claude update`
+//! - `claude auth status --json`
+//! - `claude auth logout`
+//!
+//! Standalone quota probing, live CLI model catalog listing, and interactive
+//! OAuth/API-key sign-in through this driver are not supported and fail closed
+//! as unsupported. Vendor credential files in `CLAUDE_CONFIG_DIR` are never
+//! written or truncated by this driver.
 
 use async_trait::async_trait;
 use graphql_orm_ai::{
-    AiError, AiHarnessAuthCallbackSubmission, AiHarnessAuthCredentialEntry,
-    AiHarnessAuthFlowStatus, AiHarnessAuthInteraction, AiHarnessAuthUrl, AiHarnessDriverKind,
-    AiHarnessInstallOrigin, AiHarnessModelCapabilitiesView, AiHarnessModelCatalogEntry,
-    AiHarnessQuotaSnapshot, AiHarnessUpdateArgvPlan, AiProviderOptionChoice,
-    AiProviderOptionDescriptor, AiProviderOptionRole, ModelReasoningEffort,
+    AiError, AiHarnessAuthCallbackSubmission, AiHarnessAuthCredentialEntry, AiHarnessDriverKind,
+    AiHarnessInstallOrigin, AiHarnessModelCatalogEntry, AiHarnessQuotaSnapshot,
+    AiHarnessUpdateArgvPlan,
 };
+use serde::Deserialize;
 
 use crate::config::{AiHarnessCommandLimits, AiHarnessInstanceConfig};
 use crate::driver::{
     DriverAccountProbe, DriverAuthStepResult, DriverDiscoveryProbe, LocalHarnessDriver,
+    ReviewedCliCommands,
 };
 use crate::drivers::{
-    build_standard_update_plan, clear_profile_credentials, persist_callback_in_profile,
-    persist_credentials_in_profile, probe_cli_discovery, probe_cli_or_profile_quota,
-    probe_profile_account, reasoning_option,
+    build_verified_update_plan, isolated_env, probe_cli_discovery, probe_profile_account_readonly,
+    run_vendor_logout, sanitize_display_label, unsupported_interactive_auth_error,
+    unsupported_model_catalog_error, unsupported_quota_snapshot,
 };
-use crate::process::AiHarnessCommandRunner;
+use crate::process::{AiHarnessCommandRequest, AiHarnessCommandRunner, verify_executable_on_disk};
 
 const CLAUDE_ENV_HOME: &str = "CLAUDE_CONFIG_DIR";
 const CLAUDE_AUTH_FILE: &str = ".credentials.json";
-const CLAUDE_FINGERPRINT_FILES: &[&str] = &[".credentials.json", "account.json"];
+const CLAUDE_FINGERPRINT_FILES: &[&str] = &[".credentials.json"];
+const CLAUDE_MISE_TOOL: &str = "npm:@anthropic-ai/claude-code";
+
+/// Reviewed, `--help`-verified subcommands for `2.1.336 (Claude Code)`.
+pub const CLAUDE_CODE_REVIEWED_COMMANDS: ReviewedCliCommands = ReviewedCliCommands {
+    verified_cli_version: "2.1.336 (Claude Code)",
+    version: &["--version"],
+    native_update: Some(&["update"]),
+    auth_status: Some(&["auth", "status", "--json"]),
+    logout: Some(&["auth", "logout"]),
+};
+
+#[derive(Deserialize)]
+struct ClaudeAuthStatusJson {
+    #[serde(default, rename = "loggedIn")]
+    logged_in: bool,
+    #[serde(default)]
+    email: Option<String>,
+    #[serde(default, rename = "subscriptionType")]
+    subscription_type: Option<String>,
+}
 
 /// Local-CLI control-plane driver for Claude Code (`claude`).
 #[derive(Clone, Copy, Debug, Default)]
@@ -45,13 +77,29 @@ impl LocalHarnessDriver for ClaudeCodeHarnessDriver {
         "claude"
     }
 
+    fn profile_env_key(&self) -> &'static str {
+        CLAUDE_ENV_HOME
+    }
+
+    fn reviewed_commands(&self) -> ReviewedCliCommands {
+        CLAUDE_CODE_REVIEWED_COMMANDS
+    }
+
     async fn probe_discovery(
         &self,
         config: &AiHarnessInstanceConfig,
         runner: &dyn AiHarnessCommandRunner,
         limits: &AiHarnessCommandLimits,
     ) -> Result<DriverDiscoveryProbe, AiError> {
-        probe_cli_discovery(config, CLAUDE_ENV_HOME, true, runner, limits).await
+        probe_cli_discovery(
+            config,
+            CLAUDE_ENV_HOME,
+            CLAUDE_CODE_REVIEWED_COMMANDS,
+            Some(CLAUDE_MISE_TOOL),
+            runner,
+            limits,
+        )
+        .await
     }
 
     async fn list_models(
@@ -60,97 +108,9 @@ impl LocalHarnessDriver for ClaudeCodeHarnessDriver {
         _runner: &dyn AiHarnessCommandRunner,
         _limits: &AiHarnessCommandLimits,
     ) -> Result<Vec<AiHarnessModelCatalogEntry>, AiError> {
-        let extended_thinking = AiProviderOptionDescriptor::Boolean {
-            id: "extended_thinking".to_owned(),
-            label: "Extended Thinking".to_owned(),
-            default_value: Some(true),
-            current_value: true,
-            role: AiProviderOptionRole::Reasoning,
-        };
-        let permission_mode = AiProviderOptionDescriptor::Select {
-            id: "permission_mode".to_owned(),
-            label: "Permission Mode".to_owned(),
-            options: vec![
-                AiProviderOptionChoice {
-                    value: "default".to_owned(),
-                    label: "Default".to_owned(),
-                    description: Some("Ask before sensitive actions".to_owned()),
-                },
-                AiProviderOptionChoice {
-                    value: "plan".to_owned(),
-                    label: "Plan Only".to_owned(),
-                    description: Some("Read-only planning without workspace writes".to_owned()),
-                },
-            ],
-            default_value: Some("default".to_owned()),
-            current_value: Some("default".to_owned()),
-            role: AiProviderOptionRole::Mode,
-        };
-
-        let models = vec![
-            AiHarnessModelCatalogEntry {
-                model_id: "claude-opus-4-6".to_owned(),
-                display_name: "Claude Opus 4.6".to_owned(),
-                context_window: Some(1_000_000),
-                max_output_tokens: Some(128_000),
-                option_descriptors: vec![
-                    reasoning_option(
-                        "claude-opus-4-6",
-                        &[
-                            ModelReasoningEffort::Low,
-                            ModelReasoningEffort::Medium,
-                            ModelReasoningEffort::High,
-                            ModelReasoningEffort::Max,
-                        ],
-                        ModelReasoningEffort::High,
-                    )?,
-                    extended_thinking.clone(),
-                    permission_mode.clone(),
-                ],
-                capabilities: AiHarnessModelCapabilitiesView {
-                    streaming: true,
-                    image_input: true,
-                    file_input: true,
-                    custom_tools: true,
-                    structured_output: true,
-                    visible_reasoning_summaries: true,
-                    local: false,
-                },
-            },
-            AiHarnessModelCatalogEntry {
-                model_id: "claude-sonnet-4-6".to_owned(),
-                display_name: "Claude Sonnet 4.6".to_owned(),
-                context_window: Some(1_000_000),
-                max_output_tokens: Some(64_000),
-                option_descriptors: vec![
-                    reasoning_option(
-                        "claude-sonnet-4-6",
-                        &[
-                            ModelReasoningEffort::Low,
-                            ModelReasoningEffort::Medium,
-                            ModelReasoningEffort::High,
-                        ],
-                        ModelReasoningEffort::Medium,
-                    )?,
-                    extended_thinking,
-                    permission_mode,
-                ],
-                capabilities: AiHarnessModelCapabilitiesView {
-                    streaming: true,
-                    image_input: true,
-                    file_input: true,
-                    custom_tools: true,
-                    structured_output: true,
-                    visible_reasoning_summaries: true,
-                    local: false,
-                },
-            },
-        ];
-
-        for model in &models {
-            model.validate()?;
-        }
-        Ok(models)
+        Err(unsupported_model_catalog_error(
+            AiHarnessDriverKind::CLAUDE_CODE,
+        ))
     }
 
     fn build_update_plan(
@@ -158,12 +118,11 @@ impl LocalHarnessDriver for ClaudeCodeHarnessDriver {
         config: &AiHarnessInstanceConfig,
         install_origin: AiHarnessInstallOrigin,
     ) -> Result<Option<AiHarnessUpdateArgvPlan>, AiError> {
-        build_standard_update_plan(
+        build_verified_update_plan(
             config,
             install_origin,
-            &["update"],
-            "@anthropic-ai/claude-code",
-            "npm:@anthropic-ai/claude-code",
+            CLAUDE_CODE_REVIEWED_COMMANDS,
+            Some(CLAUDE_MISE_TOOL),
         )
     }
 
@@ -187,61 +146,101 @@ impl LocalHarnessDriver for ClaudeCodeHarnessDriver {
     async fn probe_account(
         &self,
         config: &AiHarnessInstanceConfig,
-        _runner: &dyn AiHarnessCommandRunner,
+        runner: &dyn AiHarnessCommandRunner,
         limits: &AiHarnessCommandLimits,
     ) -> Result<DriverAccountProbe, AiError> {
-        probe_profile_account(config, CLAUDE_AUTH_FILE, CLAUDE_FINGERPRINT_FILES, limits)
+        let mut probe = probe_profile_account_readonly(
+            config,
+            CLAUDE_AUTH_FILE,
+            CLAUDE_FINGERPRINT_FILES,
+            limits,
+        )?;
+        // Enrich redacted status using verified read-only `claude auth status --json`
+        // when the binary is present on disk.
+        if let (Some(executable), Some(status_args)) = (
+            config.executable_path.as_deref(),
+            CLAUDE_CODE_REVIEWED_COMMANDS.auth_status,
+        ) && verify_executable_on_disk(executable, false).is_ok()
+        {
+            let request = AiHarnessCommandRequest {
+                executable: executable.to_path_buf(),
+                args: status_args.iter().map(|arg| (*arg).to_owned()).collect(),
+                env: isolated_env(CLAUDE_ENV_HOME, config),
+                current_dir: None,
+                timeout: limits.probe_timeout,
+                maximum_stdout_bytes: limits.maximum_stdout_bytes,
+                maximum_stderr_bytes: limits.maximum_stderr_bytes,
+            };
+            if let Ok(output) = runner.run(request).await
+                && output.success
+                && let Ok(parsed) = serde_json::from_str::<ClaudeAuthStatusJson>(&output.stdout)
+            {
+                probe.signed_in = probe.signed_in || parsed.logged_in;
+                if probe.account_label.is_none() {
+                    probe.account_label = parsed.email.as_deref().and_then(sanitize_display_label);
+                }
+                if probe.plan_tier.is_none() {
+                    probe.plan_tier = parsed
+                        .subscription_type
+                        .as_deref()
+                        .and_then(sanitize_display_label);
+                }
+            }
+        }
+        Ok(probe)
     }
 
     async fn start_auth_flow(
         &self,
         _config: &AiHarnessInstanceConfig,
-        flow_id: &str,
+        _flow_id: &str,
         _runner: &dyn AiHarnessCommandRunner,
         _limits: &AiHarnessCommandLimits,
     ) -> Result<DriverAuthStepResult, AiError> {
-        let url = AiHarnessAuthUrl::parse(format!(
-            "https://claude.ai/oauth/authorize?client=claude-code&flow={flow_id}"
-        ))?;
-        Ok(DriverAuthStepResult {
-            status: AiHarnessAuthFlowStatus::Waiting,
-            interaction: Some(AiHarnessAuthInteraction::Browser {
-                url,
-                requires_consent: true,
-                accepts_callback: true,
-            }),
-            status_message: Some("Waiting for interactive Claude Code sign-in.".to_owned()),
-        })
+        Err(unsupported_interactive_auth_error(
+            AiHarnessDriverKind::CLAUDE_CODE,
+        ))
     }
 
     async fn submit_auth_callback(
         &self,
-        config: &AiHarnessInstanceConfig,
-        submission: &AiHarnessAuthCallbackSubmission,
+        _config: &AiHarnessInstanceConfig,
+        _submission: &AiHarnessAuthCallbackSubmission,
         _runner: &dyn AiHarnessCommandRunner,
         _limits: &AiHarnessCommandLimits,
     ) -> Result<DriverAuthStepResult, AiError> {
-        persist_callback_in_profile(config, CLAUDE_AUTH_FILE, submission)
+        Err(unsupported_interactive_auth_error(
+            AiHarnessDriverKind::CLAUDE_CODE,
+        ))
     }
 
     async fn submit_auth_credentials(
         &self,
-        config: &AiHarnessInstanceConfig,
+        _config: &AiHarnessInstanceConfig,
         _flow_id: &str,
-        entries: &[AiHarnessAuthCredentialEntry],
+        _entries: &[AiHarnessAuthCredentialEntry],
         _runner: &dyn AiHarnessCommandRunner,
         _limits: &AiHarnessCommandLimits,
     ) -> Result<DriverAuthStepResult, AiError> {
-        persist_credentials_in_profile(config, CLAUDE_AUTH_FILE, "api_key", entries)
+        Err(unsupported_interactive_auth_error(
+            AiHarnessDriverKind::CLAUDE_CODE,
+        ))
     }
 
     async fn sign_out(
         &self,
         config: &AiHarnessInstanceConfig,
-        _runner: &dyn AiHarnessCommandRunner,
-        _limits: &AiHarnessCommandLimits,
+        runner: &dyn AiHarnessCommandRunner,
+        limits: &AiHarnessCommandLimits,
     ) -> Result<(), AiError> {
-        clear_profile_credentials(config.profile_dir.as_deref(), CLAUDE_FINGERPRINT_FILES)
+        run_vendor_logout(
+            config,
+            CLAUDE_ENV_HOME,
+            CLAUDE_CODE_REVIEWED_COMMANDS,
+            runner,
+            limits,
+        )
+        .await
     }
 
     async fn probe_quota(
@@ -249,18 +248,9 @@ impl LocalHarnessDriver for ClaudeCodeHarnessDriver {
         config: &AiHarnessInstanceConfig,
         account: &DriverAccountProbe,
         checked_at: i64,
-        runner: &dyn AiHarnessCommandRunner,
-        limits: &AiHarnessCommandLimits,
+        _runner: &dyn AiHarnessCommandRunner,
+        _limits: &AiHarnessCommandLimits,
     ) -> Result<AiHarnessQuotaSnapshot, AiError> {
-        probe_cli_or_profile_quota(
-            config,
-            CLAUDE_ENV_HOME,
-            &["usage", "--json"],
-            account,
-            checked_at,
-            runner,
-            limits,
-        )
-        .await
+        Ok(unsupported_quota_snapshot(config, account, checked_at))
     }
 }

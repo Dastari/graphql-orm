@@ -1,33 +1,49 @@
-//! Local-CLI control-plane driver for Grok ACP (`grok`).
+//! Local-CLI control-plane driver for Grok (`grok`).
+//!
+//! Reviewed CLI subcommands verified via `grok --help` against
+//! **`grok 1.0.100`**:
+//! - `grok --version`
+//! - `grok update`
+//! - `grok logout`
+//!
+//! Live model catalog parsing, standalone quota JSON parsing, and interactive
+//! login are not yet wired to verified live schemas and fail closed as
+//! unsupported. Vendor credential files in `GROK_HOME` are never written or
+//! truncated by this driver.
 
 use async_trait::async_trait;
 use graphql_orm_ai::{
-    AiError, AiHarnessAuthCallbackSubmission, AiHarnessAuthCredentialEntry,
-    AiHarnessAuthFlowStatus, AiHarnessAuthInteraction, AiHarnessCredentialFieldDescriptor,
-    AiHarnessCredentialFieldKind, AiHarnessDriverKind, AiHarnessInstallOrigin,
-    AiHarnessModelCapabilitiesView, AiHarnessModelCatalogEntry, AiHarnessQuotaSnapshot,
-    AiHarnessUpdateArgvPlan, AiProviderOptionChoice, AiProviderOptionDescriptor,
-    AiProviderOptionRole, AiQuotaUnavailableReason, ModelReasoningEffort,
+    AiError, AiHarnessAuthCallbackSubmission, AiHarnessAuthCredentialEntry, AiHarnessDriverKind,
+    AiHarnessInstallOrigin, AiHarnessModelCatalogEntry, AiHarnessQuotaSnapshot,
+    AiHarnessUpdateArgvPlan,
 };
 
 use crate::config::{AiHarnessCommandLimits, AiHarnessInstanceConfig};
 use crate::driver::{
     DriverAccountProbe, DriverAuthStepResult, DriverDiscoveryProbe, LocalHarnessDriver,
+    ReviewedCliCommands,
 };
 use crate::drivers::{
-    build_standard_update_plan, clear_profile_credentials, persist_callback_in_profile,
-    persist_credentials_in_profile, probe_cli_discovery, probe_profile_account, reasoning_option,
+    build_verified_update_plan, probe_cli_discovery, probe_profile_account_readonly,
+    run_vendor_logout, unsupported_interactive_auth_error, unsupported_model_catalog_error,
+    unsupported_quota_snapshot,
 };
 use crate::process::AiHarnessCommandRunner;
 
 const GROK_ENV_HOME: &str = "GROK_HOME";
 const GROK_AUTH_FILE: &str = "credentials.json";
-const GROK_FINGERPRINT_FILES: &[&str] = &["credentials.json", "account.json"];
+const GROK_FINGERPRINT_FILES: &[&str] = &["credentials.json"];
+
+/// Reviewed, `--help`-verified subcommands for `grok 1.0.100`.
+pub const GROK_ACP_REVIEWED_COMMANDS: ReviewedCliCommands = ReviewedCliCommands {
+    verified_cli_version: "grok 1.0.100",
+    version: &["--version"],
+    native_update: Some(&["update"]),
+    auth_status: None,
+    logout: Some(&["logout"]),
+};
 
 /// Local-CLI control-plane driver for Grok ACP (`grok`).
-///
-/// Honestly reports [`AiQuotaUnavailableReason::Unsupported`] for quota probes
-/// because upstream Grok ACP exposes no plan-quota window endpoint.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct GrokAcpHarnessDriver;
 
@@ -48,13 +64,29 @@ impl LocalHarnessDriver for GrokAcpHarnessDriver {
         "grok"
     }
 
+    fn profile_env_key(&self) -> &'static str {
+        GROK_ENV_HOME
+    }
+
+    fn reviewed_commands(&self) -> ReviewedCliCommands {
+        GROK_ACP_REVIEWED_COMMANDS
+    }
+
     async fn probe_discovery(
         &self,
         config: &AiHarnessInstanceConfig,
         runner: &dyn AiHarnessCommandRunner,
         limits: &AiHarnessCommandLimits,
     ) -> Result<DriverDiscoveryProbe, AiError> {
-        probe_cli_discovery(config, GROK_ENV_HOME, false, runner, limits).await
+        probe_cli_discovery(
+            config,
+            GROK_ENV_HOME,
+            GROK_ACP_REVIEWED_COMMANDS,
+            None,
+            runner,
+            limits,
+        )
+        .await
     }
 
     async fn list_models(
@@ -63,79 +95,9 @@ impl LocalHarnessDriver for GrokAcpHarnessDriver {
         _runner: &dyn AiHarnessCommandRunner,
         _limits: &AiHarnessCommandLimits,
     ) -> Result<Vec<AiHarnessModelCatalogEntry>, AiError> {
-        let acp_mode = AiProviderOptionDescriptor::Select {
-            id: "acp_mode".to_owned(),
-            label: "ACP Mode".to_owned(),
-            options: vec![
-                AiProviderOptionChoice {
-                    value: "ask".to_owned(),
-                    label: "Ask".to_owned(),
-                    description: Some("Request host approval for external actions".to_owned()),
-                },
-                AiProviderOptionChoice {
-                    value: "code".to_owned(),
-                    label: "Code".to_owned(),
-                    description: Some("Standard interactive ACP coding session".to_owned()),
-                },
-            ],
-            default_value: Some("ask".to_owned()),
-            current_value: Some("ask".to_owned()),
-            role: AiProviderOptionRole::Mode,
-        };
-
-        let models = vec![
-            AiHarnessModelCatalogEntry {
-                model_id: "grok-4".to_owned(),
-                display_name: "Grok 4".to_owned(),
-                context_window: Some(256_000),
-                max_output_tokens: Some(64_000),
-                option_descriptors: vec![
-                    reasoning_option(
-                        "grok-4",
-                        &[ModelReasoningEffort::Low, ModelReasoningEffort::High],
-                        ModelReasoningEffort::High,
-                    )?,
-                    acp_mode.clone(),
-                ],
-                capabilities: AiHarnessModelCapabilitiesView {
-                    streaming: true,
-                    image_input: true,
-                    file_input: false,
-                    custom_tools: true,
-                    structured_output: true,
-                    visible_reasoning_summaries: true,
-                    local: false,
-                },
-            },
-            AiHarnessModelCatalogEntry {
-                model_id: "grok-3-mini".to_owned(),
-                display_name: "Grok 3 Mini".to_owned(),
-                context_window: Some(131_072),
-                max_output_tokens: Some(32_768),
-                option_descriptors: vec![
-                    reasoning_option(
-                        "grok-3-mini",
-                        &[ModelReasoningEffort::Low, ModelReasoningEffort::High],
-                        ModelReasoningEffort::Low,
-                    )?,
-                    acp_mode,
-                ],
-                capabilities: AiHarnessModelCapabilitiesView {
-                    streaming: true,
-                    image_input: false,
-                    file_input: false,
-                    custom_tools: true,
-                    structured_output: true,
-                    visible_reasoning_summaries: true,
-                    local: false,
-                },
-            },
-        ];
-
-        for model in &models {
-            model.validate()?;
-        }
-        Ok(models)
+        Err(unsupported_model_catalog_error(
+            AiHarnessDriverKind::GROK_ACP,
+        ))
     }
 
     fn build_update_plan(
@@ -143,22 +105,12 @@ impl LocalHarnessDriver for GrokAcpHarnessDriver {
         config: &AiHarnessInstanceConfig,
         install_origin: AiHarnessInstallOrigin,
     ) -> Result<Option<AiHarnessUpdateArgvPlan>, AiError> {
-        build_standard_update_plan(
-            config,
-            install_origin,
-            &["update"],
-            "@xai-official/grok-cli",
-            "npm:@xai-official/grok-cli",
-        )
+        build_verified_update_plan(config, install_origin, GROK_ACP_REVIEWED_COMMANDS, None)
     }
 
     fn manual_update_command(&self, install_origin: AiHarnessInstallOrigin) -> String {
         match install_origin {
             AiHarnessInstallOrigin::NativeInstaller => "grok update".to_owned(),
-            AiHarnessInstallOrigin::Npm => {
-                "npm install -g @xai-official/grok-cli@latest".to_owned()
-            }
-            AiHarnessInstallOrigin::Mise => "mise upgrade npm:@xai-official/grok-cli".to_owned(),
             AiHarnessInstallOrigin::SystemPackageManager => {
                 "Upgrade grok through your system package manager".to_owned()
             }
@@ -175,7 +127,7 @@ impl LocalHarnessDriver for GrokAcpHarnessDriver {
         _runner: &dyn AiHarnessCommandRunner,
         limits: &AiHarnessCommandLimits,
     ) -> Result<DriverAccountProbe, AiError> {
-        probe_profile_account(config, GROK_AUTH_FILE, GROK_FINGERPRINT_FILES, limits)
+        probe_profile_account_readonly(config, GROK_AUTH_FILE, GROK_FINGERPRINT_FILES, limits)
     }
 
     async fn start_auth_flow(
@@ -185,58 +137,50 @@ impl LocalHarnessDriver for GrokAcpHarnessDriver {
         _runner: &dyn AiHarnessCommandRunner,
         _limits: &AiHarnessCommandLimits,
     ) -> Result<DriverAuthStepResult, AiError> {
-        Ok(DriverAuthStepResult {
-            status: AiHarnessAuthFlowStatus::Waiting,
-            interaction: Some(AiHarnessAuthInteraction::Credentials {
-                fields: vec![
-                    AiHarnessCredentialFieldDescriptor {
-                        id: "api_key".to_owned(),
-                        label: "xAI API Key".to_owned(),
-                        kind: AiHarnessCredentialFieldKind::Secret,
-                        required: true,
-                        placeholder: Some("Enter xAI API key".to_owned()),
-                    },
-                    AiHarnessCredentialFieldDescriptor {
-                        id: "account_label".to_owned(),
-                        label: "Account Label".to_owned(),
-                        kind: AiHarnessCredentialFieldKind::Text,
-                        required: false,
-                        placeholder: Some("Optional display handle".to_owned()),
-                    },
-                ],
-            }),
-            status_message: Some("Waiting for Grok ACP credential submission.".to_owned()),
-        })
+        Err(unsupported_interactive_auth_error(
+            AiHarnessDriverKind::GROK_ACP,
+        ))
     }
 
     async fn submit_auth_callback(
         &self,
-        config: &AiHarnessInstanceConfig,
-        submission: &AiHarnessAuthCallbackSubmission,
+        _config: &AiHarnessInstanceConfig,
+        _submission: &AiHarnessAuthCallbackSubmission,
         _runner: &dyn AiHarnessCommandRunner,
         _limits: &AiHarnessCommandLimits,
     ) -> Result<DriverAuthStepResult, AiError> {
-        persist_callback_in_profile(config, GROK_AUTH_FILE, submission)
+        Err(unsupported_interactive_auth_error(
+            AiHarnessDriverKind::GROK_ACP,
+        ))
     }
 
     async fn submit_auth_credentials(
         &self,
-        config: &AiHarnessInstanceConfig,
+        _config: &AiHarnessInstanceConfig,
         _flow_id: &str,
-        entries: &[AiHarnessAuthCredentialEntry],
+        _entries: &[AiHarnessAuthCredentialEntry],
         _runner: &dyn AiHarnessCommandRunner,
         _limits: &AiHarnessCommandLimits,
     ) -> Result<DriverAuthStepResult, AiError> {
-        persist_credentials_in_profile(config, GROK_AUTH_FILE, "api_key", entries)
+        Err(unsupported_interactive_auth_error(
+            AiHarnessDriverKind::GROK_ACP,
+        ))
     }
 
     async fn sign_out(
         &self,
         config: &AiHarnessInstanceConfig,
-        _runner: &dyn AiHarnessCommandRunner,
-        _limits: &AiHarnessCommandLimits,
+        runner: &dyn AiHarnessCommandRunner,
+        limits: &AiHarnessCommandLimits,
     ) -> Result<(), AiError> {
-        clear_profile_credentials(config.profile_dir.as_deref(), GROK_FINGERPRINT_FILES)
+        run_vendor_logout(
+            config,
+            GROK_ENV_HOME,
+            GROK_ACP_REVIEWED_COMMANDS,
+            runner,
+            limits,
+        )
+        .await
     }
 
     async fn probe_quota(
@@ -247,17 +191,6 @@ impl LocalHarnessDriver for GrokAcpHarnessDriver {
         _runner: &dyn AiHarnessCommandRunner,
         _limits: &AiHarnessCommandLimits,
     ) -> Result<AiHarnessQuotaSnapshot, AiError> {
-        // Honest Unsupported reporting: never synthesize percentages.
-        Ok(AiHarnessQuotaSnapshot {
-            instance_id: config.instance_id.as_str().to_owned(),
-            driver_kind: self.driver_kind().into(),
-            checked_at,
-            credential_fingerprint: account.credential_fingerprint.clone(),
-            needs_usage_access: false,
-            zero_spend_cap: false,
-            unavailable: Some(AiQuotaUnavailableReason::Unsupported),
-            reset_credits: None,
-            windows: Vec::new(),
-        })
+        Ok(unsupported_quota_snapshot(config, account, checked_at))
     }
 }

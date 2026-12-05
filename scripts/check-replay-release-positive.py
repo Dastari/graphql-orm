@@ -76,7 +76,7 @@ def without_timeout(body):
 ORM_JOBS = ["orm", "orm-runtime-graphql", "orm-backends"]
 # Full-profile lanes added after the qualified snapshot. They have no qualified
 # counterpart; the scoped verification record lists them as unexecuted (#494).
-ADDED_FULL_JOBS = ["schema-export", "dependency-audit", "owned-postgres-complete"]
+ADDED_FULL_JOBS = ["schema-export", "dependency-audit", "owned-postgres-complete", "ai-harnesses"]
 # The qualified publisher is split into a read-only bundle job, which runs every
 # step that compiles or interprets code, and a publisher that holds the write,
 # OIDC and attestation permissions and runs only verification, attestation,

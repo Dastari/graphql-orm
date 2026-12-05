@@ -1,7 +1,12 @@
-//! Tests for the deferred opt-in `local-transcript-scan` feature.
+//! Regression tests for the deferred opt-in `local-transcript-scan` feature
+//! covering real Claude Code & Codex JSONL formats, OpenAI cached/reasoning
+//! token subtraction, `graphql-orm-ai` / Codex `app-server` exclusion,
+//! host-bound roots & owner attribution (S2), `O_NOFOLLOW` symlink skipping,
+//! and bounded single-line buffering (B4, S2, S4).
 
 #![cfg(feature = "local-transcript-scan")]
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::sync::Arc;
 
@@ -13,8 +18,8 @@ use graphql_orm_ai::{
 };
 use graphql_orm_ai_harnesses::{
     AiHarnessInstanceConfig, LocalHarnessControlPlaneHost, TranscriptScanLimits,
-    scan_local_transcripts,
 };
+use serde_json::json;
 use tempfile::tempdir;
 use uuid::Uuid;
 
@@ -33,184 +38,363 @@ impl AiHarnessControlPlaneAccessPolicy for AllowAll {
     }
 }
 
-fn owner() -> AuthPrincipal {
+fn admin_caller() -> AuthPrincipal {
     AuthPrincipal::User(AuthUser {
-        user_id: "local-owner-42".to_owned(),
+        user_id: "admin-trigger-99".to_owned(),
         session_id: Uuid::new_v4(),
-        roles: vec!["user".to_owned()],
+        roles: vec!["ai-admin".to_owned()],
         scopes: Vec::new(),
         session: SessionContext::default(),
         token_claims: AccessTokenMetadata::default(),
     })
 }
 
-#[test]
-fn transcript_scan_enforces_consent_idempotent_dedupe_bounds_and_no_symlinks() {
-    let dir = tempdir().expect("tempdir");
-    let nested = dir.path().join("sessions");
-    fs::create_dir_all(&nested).unwrap();
+fn rfc3339_utc(date: &str, h: u8, m: u8, s: u8) -> String {
+    let sep = ':';
+    format!("{date}T{h:02}{sep}{m:02}{sep}{s:02}.123Z")
+}
 
-    let log_file = nested.join("session-1.jsonl");
+/// B4 & S2 regression test: real Claude Code JSONL format (nested
+/// `message.usage` + ISO-8601 string timestamps), streaming duplicate collapse,
+/// host-bound owner attribution (not admin caller), consent gating, symlinks,
+/// and oversized single-line safety.
+#[tokio::test]
+async fn claude_code_real_jsonl_format_consent_host_owner_and_bounds() {
+    let dir = tempdir().expect("tempdir");
+    let proj_dir = dir.path().join("project-alpha");
+    fs::create_dir_all(&proj_dir).unwrap();
+
+    let ts1 = rfc3339_utc("2026-11-15", 14, 22, 9);
+    let ts2 = rfc3339_utc("2026-11-15", 14, 23, 0);
+
+    // Real Claude Code assistant JSONL records (plus streaming partial chunk
+    // sharing the same message.id, non-assistant user line, and oversized line).
+    let line_user = json!({
+        "type": "user",
+        "uuid": "usr-1",
+        "sessionId": "claude-sess-1",
+        "timestamp": ts1,
+        "message": { "role": "user", "content": "SECRET USER PROMPT TEXT" }
+    });
+    let line_partial = json!({
+        "type": "assistant",
+        "uuid": "asst-1a",
+        "sessionId": "claude-sess-1",
+        "timestamp": ts1,
+        "message": {
+            "id": "msg_01ABC",
+            "model": "claude-sonnet-4-5-20250929",
+            "usage": {
+                "input_tokens": 120,
+                "cache_creation_input_tokens": 40,
+                "cache_read_input_tokens": 300,
+                "output_tokens": 10
+            }
+        }
+    });
+    let line_final = json!({
+        "type": "assistant",
+        "uuid": "asst-1b",
+        "sessionId": "claude-sess-1",
+        "timestamp": ts1,
+        "message": {
+            "id": "msg_01ABC",
+            "model": "claude-sonnet-4-5-20250929",
+            "usage": {
+                "input_tokens": 120,
+                "cache_creation_input_tokens": 40,
+                "cache_read_input_tokens": 300,
+                "output_tokens": 85
+            }
+        }
+    });
+    let line_second_turn = json!({
+        "type": "assistant",
+        "uuid": "asst-2",
+        "sessionId": "claude-sess-1",
+        "timestamp": ts2,
+        "message": {
+            "id": "msg_02DEF",
+            "model": "claude-sonnet-4-5-20250929",
+            "usage": {
+                "input_tokens": 50,
+                "cache_creation_input_tokens": 0,
+                "cache_read_input_tokens": 400,
+                "output_tokens": 30
+            }
+        }
+    });
+    let oversized_line = "x".repeat(300 * 1024);
+
+    let content = format!(
+        "{line_user}\n{line_partial}\n{line_final}\n{oversized_line}\n{line_second_turn}\nnot-json\n"
+    );
+    fs::write(proj_dir.join("claude-sess-1.jsonl"), content).unwrap();
+
+    // Excluded session already logged elsewhere must be skipped
+    let excluded_line = json!({
+        "type": "assistant",
+        "uuid": "asst-excl",
+        "sessionId": "already-in-orm-1",
+        "timestamp": ts2,
+        "message": {
+            "id": "msg_99",
+            "model": "claude-sonnet-4-5-20250929",
+            "usage": { "input_tokens": 999, "output_tokens": 999 }
+        }
+    });
     fs::write(
-        &log_file,
-        concat!(
-            r#"{"event_id":"evt-1","session_id":"sess-1","model":"gpt-5.3-codex","recorded_at":1700000100,"prompt":"SECRET USER PROMPT","usage":{"uncached_input_tokens":120,"cached_input_tokens":30,"cache_write_input_tokens":10,"output_tokens":45,"reasoning_output_tokens":15}}"#,
-            "\n",
-            r#"{"event_id":"evt-1","session_id":"sess-1","model":"gpt-5.3-codex","recorded_at":1700000100,"usage":{"uncached_input_tokens":120,"cached_input_tokens":30,"cache_write_input_tokens":10,"output_tokens":45,"reasoning_output_tokens":15}}"#,
-            "\n",
-            r#"{"session_id":"sess-1","model":"gpt-5.3-codex","timestamp":1700000200,"input_tokens":50,"cache_read_input_tokens":5,"output_tokens":20,"reasoning_tokens":5}"#,
-            "\n",
-            "not valid json\n",
-            r#"{"type":"message","text":"no usage block here"}"#,
-            "\n"
-        ),
+        proj_dir.join("already-in-orm-1.jsonl"),
+        format!("{excluded_line}\n"),
     )
     .unwrap();
-
-    // Oversized file should be skipped safely when above max_file_bytes
-    let big_file = nested.join("oversized.jsonl");
-    fs::write(&big_file, "x".repeat(4096)).unwrap();
 
     #[cfg(unix)]
     {
         use std::os::unix::fs::symlink;
-        let outside = tempdir().expect("outside tempdir");
-        let external_log = outside.path().join("escape.jsonl");
-        fs::write(
-            &external_log,
-            r#"{"model":"gpt-5.3-codex","input_tokens":999,"output_tokens":1}"#,
-        )
-        .unwrap();
-        symlink(&external_log, nested.join("escape-link.jsonl")).unwrap();
+        let outside = tempdir().unwrap();
+        let escape = outside.path().join("escape.jsonl");
+        fs::write(&escape, format!("{line_second_turn}\n")).unwrap();
+        symlink(&escape, proj_dir.join("escape-link.jsonl")).unwrap();
     }
 
-    let config = AiHarnessInstanceConfig::new(
-        AiHarnessInstanceId::new("codex-local").unwrap(),
-        AiHarnessDriverKind::codex(),
-        "Codex Local",
-    )
-    .unwrap();
-    let limits = TranscriptScanLimits {
-        max_files: 16,
-        max_file_bytes: 2048,
-        max_lines_per_file: 100,
-        max_records: 100,
-    };
-
-    // Fail closed when consent is Unset or Denied
-    assert!(matches!(
-        scan_local_transcripts(
-            &config,
-            AiHarnessUsageAccess::Unset,
-            &owner(),
-            dir.path(),
-            &limits,
-        ),
-        Err(AiError::Forbidden)
-    ));
-    assert!(matches!(
-        scan_local_transcripts(
-            &config,
-            AiHarnessUsageAccess::Denied,
-            &owner(),
-            dir.path(),
-            &limits,
-        ),
-        Err(AiError::Forbidden)
-    ));
-
-    // Allowed scan extracts 2 unique records (duplicate evt-1 deduplicated)
-    let first = scan_local_transcripts(
-        &config,
-        AiHarnessUsageAccess::Allowed,
-        &owner(),
-        dir.path(),
-        &limits,
-    )
-    .expect("scan allowed");
-    assert_eq!(first.files_scanned, 1);
-    assert!(first.files_skipped_symlink_or_oversize >= 1);
-    assert_eq!(first.lines_skipped_malformed, 2);
-    assert_eq!(first.records.len(), 2);
-
-    let r0 = &first.records[0];
-    assert_eq!(r0.dedupe_key.len(), 64);
-    assert_eq!(r0.owner_subject, "local-owner-42");
-    assert_eq!(r0.uncached_input_tokens, 120);
-    assert_eq!(r0.cached_input_tokens, 30);
-    assert_eq!(r0.cache_write_input_tokens, 10);
-    assert_eq!(r0.output_tokens, 45);
-    assert_eq!(r0.reasoning_output_tokens, 15);
-    assert_eq!(r0.total_tokens, 220);
-
-    // Ensure no raw prompt text leaked into serialized ExternalHarnessUsageRecord
-    let serialized = serde_json::to_string(&first.records).unwrap();
-    assert!(!serialized.contains("SECRET USER PROMPT"));
-
-    // Second scan is 100% deterministic (identical dedupe_keys)
-    let second = scan_local_transcripts(
-        &config,
-        AiHarnessUsageAccess::Allowed,
-        &owner(),
-        dir.path(),
-        &limits,
-    )
-    .expect("second scan");
-    assert_eq!(first.records, second.records);
-}
-
-#[tokio::test]
-async fn host_scan_instance_transcripts_enforces_consent_and_policy() {
-    let dir = tempdir().expect("tempdir");
-    fs::write(
-        dir.path().join("turn.jsonl"),
-        r#"{"event_id":"turn-1","model":"claude-opus-4-6","recorded_at":1700000300,"input_tokens":10,"output_tokens":20}"#,
-    )
-    .unwrap();
-
+    let unconsented_dir = tempdir().unwrap();
     let host = LocalHarnessControlPlaneHost::builder()
         .with_access_policy(Arc::new(AllowAll))
         .with_instance(
             AiHarnessInstanceConfig::new(
-                AiHarnessInstanceId::new("claude-unconsented").unwrap(),
+                AiHarnessInstanceId::new("claude-allowed").unwrap(),
                 AiHarnessDriverKind::claude_code(),
-                "Claude Unconsented",
+                "Claude Allowed",
             )
-            .unwrap(),
+            .unwrap()
+            .with_usage_access(AiHarnessUsageAccess::Allowed)
+            .with_transcript_root(dir.path(), "alice-local-owner"),
         )
         .with_instance(
             AiHarnessInstanceConfig::new(
-                AiHarnessInstanceId::new("claude-consented").unwrap(),
+                AiHarnessInstanceId::new("claude-unset").unwrap(),
                 AiHarnessDriverKind::claude_code(),
-                "Claude Consented",
+                "Claude Unset",
             )
             .unwrap()
-            .with_usage_access(AiHarnessUsageAccess::Allowed),
+            .with_transcript_root(unconsented_dir.path(), "bob-local-owner"),
         )
         .build()
         .expect("build host");
 
+    let mut excluded = BTreeSet::new();
+    excluded.insert("already-in-orm-1".to_owned());
+
+    // Unconsented instance fails closed with Forbidden
     let denied = host
         .scan_instance_transcripts(
-            &owner(),
+            &admin_caller(),
             AiScope::new("org", "acme"),
-            AiHarnessInstanceId::new("claude-unconsented").unwrap(),
-            dir.path(),
+            AiHarnessInstanceId::new("claude-unset").unwrap(),
+            &excluded,
             &TranscriptScanLimits::default(),
         )
         .await;
     assert!(matches!(denied, Err(AiError::Forbidden)));
 
-    let allowed = host
+    // Consented scan parses real Claude Code schema with host-bound owner attribution
+    let report = host
         .scan_instance_transcripts(
-            &owner(),
+            &admin_caller(),
             AiScope::new("org", "acme"),
-            AiHarnessInstanceId::new("claude-consented").unwrap(),
-            dir.path(),
+            AiHarnessInstanceId::new("claude-allowed").unwrap(),
+            &excluded,
             &TranscriptScanLimits::default(),
         )
         .await
-        .expect("consented scan");
-    assert_eq!(allowed.records.len(), 1);
-    assert_eq!(allowed.records[0].total_tokens, 30);
+        .expect("claude scan");
+
+    assert_eq!(report.files_skipped_already_logged, 1);
+    assert_eq!(report.lines_skipped_malformed, 2); // oversized line + "not-json"
+    assert_eq!(report.records.len(), 2);
+
+    let r0 = &report.records[0];
+    assert_eq!(r0.owner_subject, "alice-local-owner");
+    assert_ne!(r0.owner_subject, "admin-trigger-99");
+    assert_eq!(r0.model_id, "claude-sonnet-4-5-20250929");
+    assert_eq!(r0.uncached_input_tokens, 120);
+    assert_eq!(r0.cached_input_tokens, 300);
+    assert_eq!(r0.cache_write_input_tokens, 40);
+    assert_eq!(r0.output_tokens, 85); // retained final chunk, not partial 10
+    assert_eq!(r0.reasoning_output_tokens, 0);
+    assert_eq!(r0.total_tokens, 545);
+    assert!(r0.recorded_at > 1_790_000_000);
+
+    // No raw prompt content ever appears in output
+    let serialized = serde_json::to_string(&report.records).unwrap();
+    assert!(!serialized.contains("SECRET USER PROMPT TEXT"));
+
+    // Second scan produces identical deterministic dedupe_keys
+    let second = host
+        .scan_instance_transcripts(
+            &admin_caller(),
+            AiScope::new("org", "acme"),
+            AiHarnessInstanceId::new("claude-allowed").unwrap(),
+            &excluded,
+            &TranscriptScanLimits::default(),
+        )
+        .await
+        .expect("second scan");
+    assert_eq!(report.records, second.records);
+}
+
+/// B4 regression test: real Codex rollout JSONL format (`session_meta`,
+/// `turn_context`, `event_msg` `token_count` `last_token_usage`), exact OpenAI
+/// cached & reasoning token subtraction (ZERO double-counting), duplicate
+/// `total_token_usage` collapse, and automatic skipping of Codex `app-server`
+/// sessions already logged by `graphql-orm-ai`.
+#[tokio::test]
+async fn codex_real_rollout_jsonl_subtracts_cached_tokens_and_skips_app_server_sessions() {
+    let dir = tempdir().expect("tempdir");
+    let day_dir = dir.path().join("2026").join("11").join("15");
+    fs::create_dir_all(&day_dir).unwrap();
+
+    let ts0 = rfc3339_utc("2026-11-15", 10, 0, 0);
+    let ts1 = rfc3339_utc("2026-11-15", 10, 0, 5);
+    let ts2 = rfc3339_utc("2026-11-15", 10, 0, 8);
+
+    // 1. Real CLI Codex rollout file
+    let cli_meta = json!({
+        "timestamp": ts0,
+        "type": "session_meta",
+        "payload": { "id": "codex-cli-sess-1", "source": "cli", "originator": "codex-cli" }
+    });
+    let cli_turn = json!({
+        "timestamp": ts0,
+        "type": "turn_context",
+        "payload": { "model": "o3" }
+    });
+    let cli_usage = json!({
+        "timestamp": ts1,
+        "type": "event_msg",
+        "payload": {
+            "type": "token_count",
+            "info": {
+                "last_token_usage": {
+                    "input_tokens": 1000,
+                    "cached_input_tokens": 600,
+                    "output_tokens": 250,
+                    "reasoning_output_tokens": 100,
+                    "total_tokens": 1250
+                },
+                "total_token_usage": {
+                    "input_tokens": 1000,
+                    "cached_input_tokens": 600,
+                    "output_tokens": 250,
+                    "reasoning_output_tokens": 100,
+                    "total_tokens": 1250
+                }
+            }
+        }
+    });
+    // Duplicate token_count event with identical total_token_usage must not double-count
+    let cli_usage_dup = json!({
+        "timestamp": ts2,
+        "type": "event_msg",
+        "payload": {
+            "type": "token_count",
+            "info": {
+                "last_token_usage": {
+                    "input_tokens": 1000,
+                    "cached_input_tokens": 600,
+                    "output_tokens": 250,
+                    "reasoning_output_tokens": 100,
+                    "total_tokens": 1250
+                },
+                "total_token_usage": {
+                    "input_tokens": 1000,
+                    "cached_input_tokens": 600,
+                    "output_tokens": 250,
+                    "reasoning_output_tokens": 100,
+                    "total_tokens": 1250
+                }
+            }
+        }
+    });
+    fs::write(
+        day_dir.join("rollout-cli.jsonl"),
+        format!("{cli_meta}\n{cli_turn}\n{cli_usage}\n{cli_usage_dup}\n"),
+    )
+    .unwrap();
+
+    // 2. Codex app-server rollout file (already logged by graphql-orm-ai -> must be skipped!)
+    let app_server_meta = json!({
+        "timestamp": ts0,
+        "type": "session_meta",
+        "payload": { "id": "codex-orm-sess-2", "source": "app-server", "originator": "graphql-orm-ai" }
+    });
+    fs::write(
+        day_dir.join("rollout-app-server.jsonl"),
+        format!("{app_server_meta}\n{cli_turn}\n{cli_usage}\n"),
+    )
+    .unwrap();
+
+    let grok_dir = tempdir().unwrap();
+    let host = LocalHarnessControlPlaneHost::builder()
+        .with_access_policy(Arc::new(AllowAll))
+        .with_instance(
+            AiHarnessInstanceConfig::new(
+                AiHarnessInstanceId::new("codex-local").unwrap(),
+                AiHarnessDriverKind::codex(),
+                "Codex Local",
+            )
+            .unwrap()
+            .with_usage_access(AiHarnessUsageAccess::Allowed)
+            .with_transcript_root(dir.path(), "codex-owner-1"),
+        )
+        .with_instance(
+            AiHarnessInstanceConfig::new(
+                AiHarnessInstanceId::new("grok-local").unwrap(),
+                AiHarnessDriverKind::grok_acp(),
+                "Grok Local",
+            )
+            .unwrap()
+            .with_usage_access(AiHarnessUsageAccess::Allowed)
+            .with_transcript_root(grok_dir.path(), "grok-owner-1"),
+        )
+        .build()
+        .expect("build host");
+
+    let report = host
+        .scan_instance_transcripts(
+            &admin_caller(),
+            AiScope::new("org", "acme"),
+            AiHarnessInstanceId::new("codex-local").unwrap(),
+            &BTreeSet::new(),
+            &TranscriptScanLimits::default(),
+        )
+        .await
+        .expect("codex scan");
+
+    assert_eq!(report.files_skipped_already_logged, 1);
+    assert_eq!(report.records.len(), 1);
+    let rec = &report.records[0];
+    assert_eq!(rec.owner_subject, "codex-owner-1");
+    assert_eq!(rec.session_id, "codex-cli-sess-1");
+    assert_eq!(rec.model_id, "o3");
+    // OpenAI inclusive tokens subtracted cleanly -> zero double counting!
+    assert_eq!(rec.uncached_input_tokens, 400);
+    assert_eq!(rec.cached_input_tokens, 600);
+    assert_eq!(rec.cache_write_input_tokens, 0);
+    assert_eq!(rec.output_tokens, 150);
+    assert_eq!(rec.reasoning_output_tokens, 100);
+    assert_eq!(rec.total_tokens, 1250);
+
+    // Unsupported driver (Grok ACP) fails closed
+    let unsupported = host
+        .scan_instance_transcripts(
+            &admin_caller(),
+            AiScope::new("org", "acme"),
+            AiHarnessInstanceId::new("grok-local").unwrap(),
+            &BTreeSet::new(),
+            &TranscriptScanLimits::default(),
+        )
+        .await;
+    assert!(matches!(unsupported, Err(AiError::InvalidConfiguration(_))));
 }

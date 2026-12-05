@@ -1,4 +1,5 @@
-//! Narrow crate-local driver trait and registry seam.
+//! Narrow crate-local driver trait, reviewed CLI command table, and registry
+//! seam.
 //!
 //! This registry is intentionally local to `graphql-orm-ai-harnesses` and
 //! decoupled from `graphql-orm-ai`'s runtime provider adapters so future
@@ -21,6 +22,29 @@ use crate::drivers::{
     AntigravityHarnessDriver, ClaudeCodeHarnessDriver, CodexHarnessDriver, GrokAcpHarnessDriver,
 };
 use crate::process::AiHarnessCommandRunner;
+
+/// Fixed, `--help`-verified CLI subcommand table for one local harness driver
+/// (ADR-0016).
+///
+/// Every non-`None` argv entry must correspond to a real subcommand verified
+/// against `verified_cli_version` via `--help` so unknown tokens can never fall
+/// through to an agentic CLI's positional prompt argument. Any unverified or
+/// absent subcommand remains `None` and fails closed as unsupported.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReviewedCliCommands {
+    /// CLI version string against which these subcommands were verified via
+    /// `--help` (or `"unverified"` when the CLI was not present on the
+    /// verification host).
+    pub verified_cli_version: &'static str,
+    /// Fixed argv used to observe the installed CLI version.
+    pub version: &'static [&'static str],
+    /// Fixed argv used by a verified native self-updater, if supported.
+    pub native_update: Option<&'static [&'static str]>,
+    /// Fixed argv used for read-only authentication status inspection, if any.
+    pub auth_status: Option<&'static [&'static str]>,
+    /// Fixed argv used to delegate sign-out to the vendor CLI itself, if any.
+    pub logout: Option<&'static [&'static str]>,
+}
 
 /// Redacted result returned by [`LocalHarnessDriver::probe_discovery`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -80,6 +104,14 @@ pub trait LocalHarnessDriver: Send + Sync {
     /// Returns the conventional executable basename for operator display.
     fn default_binary_name(&self) -> &'static str;
 
+    /// Returns the driver-specific environment variable pointing to its
+    /// isolated profile directory (for example `CODEX_HOME` or
+    /// `CLAUDE_CONFIG_DIR`).
+    fn profile_env_key(&self) -> &'static str;
+
+    /// Returns the fixed, `--help`-verified CLI command table for this driver.
+    fn reviewed_commands(&self) -> ReviewedCliCommands;
+
     /// Probes whether this instance's configured binary is installed, its
     /// observed version, verified install origin, and informational capabilities.
     ///
@@ -95,12 +127,12 @@ pub trait LocalHarnessDriver: Send + Sync {
     ) -> Result<DriverDiscoveryProbe, AiError>;
 
     /// Lists typed models and [`graphql_orm_ai::AiProviderOptionDescriptor`]s
-    /// for one instance.
+    /// for one instance, or returns [`AiError::InvalidConfiguration`] when live
+    /// catalog discovery is unsupported by this driver.
     ///
     /// # Errors
     ///
-    /// Returns [`AiError`] on invalid configuration or catalog construction
-    /// failure.
+    /// Returns [`AiError::InvalidConfiguration`] when unsupported or invalid.
     async fn list_models(
         &self,
         config: &AiHarnessInstanceConfig,
@@ -109,7 +141,8 @@ pub trait LocalHarnessDriver: Send + Sync {
     ) -> Result<Vec<AiHarnessModelCatalogEntry>, AiError>;
 
     /// Constructs a reviewed fixed-argv [`AiHarnessUpdateArgvPlan`] for a
-    /// verified self-updatable `install_origin`, or `Ok(None)` when manual-only.
+    /// verified self-updatable `install_origin`, or `Ok(None)` when manual-only
+    /// or unverified.
     ///
     /// # Errors
     ///
@@ -126,7 +159,10 @@ pub trait LocalHarnessDriver: Send + Sync {
     fn manual_update_command(&self, install_origin: AiHarnessInstallOrigin) -> String;
 
     /// Probes redacted external account metadata and SHA-256 credential
-    /// fingerprint from the instance's isolated profile.
+    /// fingerprint read-only from the instance's isolated profile and, where
+    /// verified, the vendor CLI's read-only status subcommand.
+    ///
+    /// Never writes to or truncates vendor credential files.
     ///
     /// # Errors
     ///
@@ -139,12 +175,14 @@ pub trait LocalHarnessDriver: Send + Sync {
         limits: &AiHarnessCommandLimits,
     ) -> Result<DriverAccountProbe, AiError>;
 
-    /// Starts a redacted interactive login flow for one instance.
+    /// Starts a real interactive login flow for one instance, or refuses
+    /// fail-closed with [`AiError::InvalidConfiguration`] when the driver does
+    /// not implement a real vendor login flow.
     ///
     /// # Errors
     ///
-    /// Returns [`AiError`] when the driver cannot construct a valid redacted
-    /// interaction.
+    /// Returns [`AiError::InvalidConfiguration`] when interactive sign-in is
+    /// unsupported.
     async fn start_auth_flow(
         &self,
         config: &AiHarnessInstanceConfig,
@@ -153,13 +191,13 @@ pub trait LocalHarnessDriver: Send + Sync {
         limits: &AiHarnessCommandLimits,
     ) -> Result<DriverAuthStepResult, AiError>;
 
-    /// Processes a write-only OAuth callback submission and persists resulting
-    /// credentials only in the instance's external custody location.
+    /// Completes a real browser OAuth callback flow, or refuses fail-closed
+    /// with [`AiError::InvalidConfiguration`] when unsupported. Never writes
+    /// synthetic JSON into vendor credential files.
     ///
     /// # Errors
     ///
-    /// Returns [`AiError`] on invalid callback payload or external custody
-    /// write failure.
+    /// Returns [`AiError::InvalidConfiguration`] when unsupported.
     async fn submit_auth_callback(
         &self,
         config: &AiHarnessInstanceConfig,
@@ -168,13 +206,14 @@ pub trait LocalHarnessDriver: Send + Sync {
         limits: &AiHarnessCommandLimits,
     ) -> Result<DriverAuthStepResult, AiError>;
 
-    /// Processes write-only credential entries and persists them only in the
-    /// instance's external custody location.
+    /// Submits real interactive credentials to a documented vendor login
+    /// mechanism, or refuses fail-closed with [`AiError::InvalidConfiguration`]
+    /// when unsupported. Never discards keys or overwrites vendor credential
+    /// files with synthetic JSON.
     ///
     /// # Errors
     ///
-    /// Returns [`AiError`] on missing required fields or external custody write
-    /// failure.
+    /// Returns [`AiError::InvalidConfiguration`] when unsupported.
     async fn submit_auth_credentials(
         &self,
         config: &AiHarnessInstanceConfig,
@@ -184,11 +223,16 @@ pub trait LocalHarnessDriver: Send + Sync {
         limits: &AiHarnessCommandLimits,
     ) -> Result<DriverAuthStepResult, AiError>;
 
-    /// Clears external credentials for this instance.
+    /// Delegates sign-out to the vendor CLI's verified logout subcommand when
+    /// installed and supported, or refuses fail-closed with
+    /// [`AiError::InvalidConfiguration`]. Never directly truncates or deletes
+    /// vendor credential files.
     ///
     /// # Errors
     ///
-    /// Returns [`AiError`] if external credential cleanup fails safely.
+    /// Returns [`AiError::InvalidConfiguration`] when sign-out is unsupported
+    /// or the binary is not installed, or [`AiError::ProviderFailed`] when the
+    /// vendor logout command fails.
     async fn sign_out(
         &self,
         config: &AiHarnessInstanceConfig,
@@ -196,19 +240,17 @@ pub trait LocalHarnessDriver: Send + Sync {
         limits: &AiHarnessCommandLimits,
     ) -> Result<(), AiError>;
 
-    /// Probes lightweight upstream/cached subscription quota windows for a
-    /// consented instance (`usage_access == Allowed`).
+    /// Probes lightweight upstream subscription quota windows for a consented
+    /// instance (`usage_access == Allowed`).
     ///
-    /// Drivers without an upstream quota interface must return
+    /// Drivers without a verified standalone quota command must return
     /// `unavailable = Some(AiQuotaUnavailableReason::Unsupported)` with empty
-    /// `windows` rather than synthesizing percentages.
+    /// `windows` rather than invoking unverified subcommands or synthesizing
+    /// percentages.
     ///
     /// # Errors
     ///
-    /// Returns [`AiError`] on invalid configuration; transient probe failures
-    /// should be represented as `unavailable = Some(ProbeFailed)` with empty
-    /// `windows` so [`graphql_orm_ai::resolve_quota_after_probe`] can retain
-    /// previous valid bars when the credential fingerprint is unchanged.
+    /// Returns [`AiError`] on invalid configuration.
     async fn probe_quota(
         &self,
         config: &AiHarnessInstanceConfig,

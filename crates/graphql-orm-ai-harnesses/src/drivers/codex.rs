@@ -1,28 +1,49 @@
 //! Local-CLI control-plane driver for Codex (`codex`).
+//!
+//! Reviewed CLI subcommands verified via `codex --help` against
+//! **`codex-cli 0.174.0`**:
+//! - `codex --version`
+//! - `codex update`
+//! - `codex login status`
+//! - `codex logout`
+//!
+//! Standalone quota probing, live CLI model catalog listing, and interactive
+//! OAuth/API-key sign-in through this driver are not supported and fail closed
+//! as unsupported. Vendor credential files in `CODEX_HOME` are never written or
+//! truncated by this driver.
 
 use async_trait::async_trait;
 use graphql_orm_ai::{
-    AiError, AiHarnessAuthCallbackSubmission, AiHarnessAuthCredentialEntry,
-    AiHarnessAuthFlowStatus, AiHarnessAuthInteraction, AiHarnessAuthUrl, AiHarnessDriverKind,
-    AiHarnessHttpsUrl, AiHarnessInstallOrigin, AiHarnessModelCapabilitiesView,
-    AiHarnessModelCatalogEntry, AiHarnessQuotaSnapshot, AiHarnessUpdateArgvPlan,
-    AiProviderOptionChoice, AiProviderOptionDescriptor, AiProviderOptionRole, ModelReasoningEffort,
+    AiError, AiHarnessAuthCallbackSubmission, AiHarnessAuthCredentialEntry, AiHarnessDriverKind,
+    AiHarnessInstallOrigin, AiHarnessModelCatalogEntry, AiHarnessQuotaSnapshot,
+    AiHarnessUpdateArgvPlan,
 };
 
 use crate::config::{AiHarnessCommandLimits, AiHarnessInstanceConfig};
 use crate::driver::{
     DriverAccountProbe, DriverAuthStepResult, DriverDiscoveryProbe, LocalHarnessDriver,
+    ReviewedCliCommands,
 };
 use crate::drivers::{
-    build_standard_update_plan, clear_profile_credentials, persist_callback_in_profile,
-    persist_credentials_in_profile, probe_cli_discovery, probe_cli_or_profile_quota,
-    probe_profile_account, reasoning_option,
+    build_verified_update_plan, isolated_env, probe_cli_discovery, probe_profile_account_readonly,
+    run_vendor_logout, unsupported_interactive_auth_error, unsupported_model_catalog_error,
+    unsupported_quota_snapshot,
 };
-use crate::process::AiHarnessCommandRunner;
+use crate::process::{AiHarnessCommandRequest, AiHarnessCommandRunner, verify_executable_on_disk};
 
 const CODEX_ENV_HOME: &str = "CODEX_HOME";
 const CODEX_AUTH_FILE: &str = "auth.json";
-const CODEX_FINGERPRINT_FILES: &[&str] = &["auth.json", "credentials.json"];
+const CODEX_FINGERPRINT_FILES: &[&str] = &["auth.json"];
+const CODEX_MISE_TOOL: &str = "npm:@openai/codex";
+
+/// Reviewed, `--help`-verified subcommands for `codex-cli 0.174.0`.
+pub const CODEX_REVIEWED_COMMANDS: ReviewedCliCommands = ReviewedCliCommands {
+    verified_cli_version: "codex-cli 0.174.0",
+    version: &["--version"],
+    native_update: Some(&["update"]),
+    auth_status: Some(&["login", "status"]),
+    logout: Some(&["logout"]),
+};
 
 /// Local-CLI control-plane driver for Codex (`codex`).
 #[derive(Clone, Copy, Debug, Default)]
@@ -45,13 +66,29 @@ impl LocalHarnessDriver for CodexHarnessDriver {
         "codex"
     }
 
+    fn profile_env_key(&self) -> &'static str {
+        CODEX_ENV_HOME
+    }
+
+    fn reviewed_commands(&self) -> ReviewedCliCommands {
+        CODEX_REVIEWED_COMMANDS
+    }
+
     async fn probe_discovery(
         &self,
         config: &AiHarnessInstanceConfig,
         runner: &dyn AiHarnessCommandRunner,
         limits: &AiHarnessCommandLimits,
     ) -> Result<DriverDiscoveryProbe, AiError> {
-        probe_cli_discovery(config, CODEX_ENV_HOME, true, runner, limits).await
+        probe_cli_discovery(
+            config,
+            CODEX_ENV_HOME,
+            CODEX_REVIEWED_COMMANDS,
+            Some(CODEX_MISE_TOOL),
+            runner,
+            limits,
+        )
+        .await
     }
 
     async fn list_models(
@@ -60,88 +97,7 @@ impl LocalHarnessDriver for CodexHarnessDriver {
         _runner: &dyn AiHarnessCommandRunner,
         _limits: &AiHarnessCommandLimits,
     ) -> Result<Vec<AiHarnessModelCatalogEntry>, AiError> {
-        let approval_mode = AiProviderOptionDescriptor::Select {
-            id: "approval_mode".to_owned(),
-            label: "Approval Mode".to_owned(),
-            options: vec![
-                AiProviderOptionChoice {
-                    value: "suggest".to_owned(),
-                    label: "Suggest".to_owned(),
-                    description: Some("Require approval before edits or commands".to_owned()),
-                },
-                AiProviderOptionChoice {
-                    value: "auto_edit".to_owned(),
-                    label: "Auto Edit".to_owned(),
-                    description: Some("Approve file edits while gating commands".to_owned()),
-                },
-            ],
-            default_value: Some("suggest".to_owned()),
-            current_value: Some("suggest".to_owned()),
-            role: AiProviderOptionRole::Mode,
-        };
-
-        let models = vec![
-            AiHarnessModelCatalogEntry {
-                model_id: "gpt-5.3-codex".to_owned(),
-                display_name: "GPT-5.3 Codex".to_owned(),
-                context_window: Some(400_000),
-                max_output_tokens: Some(128_000),
-                option_descriptors: vec![
-                    reasoning_option(
-                        "gpt-5.3-codex",
-                        &[
-                            ModelReasoningEffort::Low,
-                            ModelReasoningEffort::Medium,
-                            ModelReasoningEffort::High,
-                            ModelReasoningEffort::XHigh,
-                        ],
-                        ModelReasoningEffort::High,
-                    )?,
-                    approval_mode.clone(),
-                ],
-                capabilities: AiHarnessModelCapabilitiesView {
-                    streaming: true,
-                    image_input: true,
-                    file_input: true,
-                    custom_tools: true,
-                    structured_output: true,
-                    visible_reasoning_summaries: true,
-                    local: false,
-                },
-            },
-            AiHarnessModelCatalogEntry {
-                model_id: "gpt-5.2-codex".to_owned(),
-                display_name: "GPT-5.2 Codex".to_owned(),
-                context_window: Some(256_000),
-                max_output_tokens: Some(64_000),
-                option_descriptors: vec![
-                    reasoning_option(
-                        "gpt-5.2-codex",
-                        &[
-                            ModelReasoningEffort::Low,
-                            ModelReasoningEffort::Medium,
-                            ModelReasoningEffort::High,
-                        ],
-                        ModelReasoningEffort::Medium,
-                    )?,
-                    approval_mode,
-                ],
-                capabilities: AiHarnessModelCapabilitiesView {
-                    streaming: true,
-                    image_input: true,
-                    file_input: true,
-                    custom_tools: true,
-                    structured_output: true,
-                    visible_reasoning_summaries: true,
-                    local: false,
-                },
-            },
-        ];
-
-        for model in &models {
-            model.validate()?;
-        }
-        Ok(models)
+        Err(unsupported_model_catalog_error(AiHarnessDriverKind::CODEX))
     }
 
     fn build_update_plan(
@@ -149,20 +105,19 @@ impl LocalHarnessDriver for CodexHarnessDriver {
         config: &AiHarnessInstanceConfig,
         install_origin: AiHarnessInstallOrigin,
     ) -> Result<Option<AiHarnessUpdateArgvPlan>, AiError> {
-        build_standard_update_plan(
+        build_verified_update_plan(
             config,
             install_origin,
-            &["upgrade"],
-            "@openai/codex",
-            "npm:@openai/codex",
+            CODEX_REVIEWED_COMMANDS,
+            Some(CODEX_MISE_TOOL),
         )
     }
 
     fn manual_update_command(&self, install_origin: AiHarnessInstallOrigin) -> String {
         match install_origin {
+            AiHarnessInstallOrigin::NativeInstaller => "codex update".to_owned(),
             AiHarnessInstallOrigin::Npm => "npm install -g @openai/codex@latest".to_owned(),
             AiHarnessInstallOrigin::Mise => "mise upgrade npm:@openai/codex".to_owned(),
-            AiHarnessInstallOrigin::NativeInstaller => "codex upgrade".to_owned(),
             AiHarnessInstallOrigin::SystemPackageManager => {
                 "Upgrade codex through your system package manager".to_owned()
             }
@@ -176,80 +131,97 @@ impl LocalHarnessDriver for CodexHarnessDriver {
     async fn probe_account(
         &self,
         config: &AiHarnessInstanceConfig,
-        _runner: &dyn AiHarnessCommandRunner,
+        runner: &dyn AiHarnessCommandRunner,
         limits: &AiHarnessCommandLimits,
     ) -> Result<DriverAccountProbe, AiError> {
-        probe_profile_account(config, CODEX_AUTH_FILE, CODEX_FINGERPRINT_FILES, limits)
+        let mut probe = probe_profile_account_readonly(
+            config,
+            CODEX_AUTH_FILE,
+            CODEX_FINGERPRINT_FILES,
+            limits,
+        )?;
+        // If no local profile metadata proved signed-in status, optionally
+        // consult verified read-only `codex login status` when the binary is
+        // present on disk.
+        if !probe.signed_in
+            && let (Some(executable), Some(status_args)) = (
+                config.executable_path.as_deref(),
+                CODEX_REVIEWED_COMMANDS.auth_status,
+            )
+            && verify_executable_on_disk(executable, false).is_ok()
+        {
+            let request = AiHarnessCommandRequest {
+                executable: executable.to_path_buf(),
+                args: status_args.iter().map(|arg| (*arg).to_owned()).collect(),
+                env: isolated_env(CODEX_ENV_HOME, config),
+                current_dir: None,
+                timeout: limits.probe_timeout,
+                maximum_stdout_bytes: limits.maximum_stdout_bytes,
+                maximum_stderr_bytes: limits.maximum_stderr_bytes,
+            };
+            if let Ok(output) = runner.run(request).await
+                && output.success
+            {
+                let combined = format!("{}\n{}", output.stdout, output.stderr).to_ascii_lowercase();
+                if combined.contains("logged in") && !combined.contains("not logged in") {
+                    probe.signed_in = true;
+                }
+            }
+        }
+        Ok(probe)
     }
 
     async fn start_auth_flow(
         &self,
-        config: &AiHarnessInstanceConfig,
-        flow_id: &str,
+        _config: &AiHarnessInstanceConfig,
+        _flow_id: &str,
         _runner: &dyn AiHarnessCommandRunner,
         _limits: &AiHarnessCommandLimits,
     ) -> Result<DriverAuthStepResult, AiError> {
-        let interaction = if config.profile_dir.is_some() {
-            let url = AiHarnessAuthUrl::parse(format!(
-                "https://auth.openai.com/oauth/authorize?client=codex&flow={flow_id}"
-            ))?;
-            AiHarnessAuthInteraction::Browser {
-                url,
-                requires_consent: true,
-                accepts_callback: true,
-            }
-        } else {
-            let url = AiHarnessHttpsUrl::parse("https://auth.openai.com/codex/device")?;
-            let short_code = flow_id
-                .chars()
-                .filter(char::is_ascii_alphanumeric)
-                .take(8)
-                .collect::<String>()
-                .to_ascii_uppercase();
-            AiHarnessAuthInteraction::DeviceCode {
-                url,
-                user_code: if short_code.is_empty() {
-                    "CODEX-0001".to_owned()
-                } else {
-                    short_code
-                },
-            }
-        };
-        Ok(DriverAuthStepResult {
-            status: AiHarnessAuthFlowStatus::Waiting,
-            interaction: Some(interaction),
-            status_message: Some("Waiting for interactive Codex account sign-in.".to_owned()),
-        })
+        Err(unsupported_interactive_auth_error(
+            AiHarnessDriverKind::CODEX,
+        ))
     }
 
     async fn submit_auth_callback(
         &self,
-        config: &AiHarnessInstanceConfig,
-        submission: &AiHarnessAuthCallbackSubmission,
+        _config: &AiHarnessInstanceConfig,
+        _submission: &AiHarnessAuthCallbackSubmission,
         _runner: &dyn AiHarnessCommandRunner,
         _limits: &AiHarnessCommandLimits,
     ) -> Result<DriverAuthStepResult, AiError> {
-        persist_callback_in_profile(config, CODEX_AUTH_FILE, submission)
+        Err(unsupported_interactive_auth_error(
+            AiHarnessDriverKind::CODEX,
+        ))
     }
 
     async fn submit_auth_credentials(
         &self,
-        config: &AiHarnessInstanceConfig,
+        _config: &AiHarnessInstanceConfig,
         _flow_id: &str,
-        entries: &[AiHarnessAuthCredentialEntry],
+        _entries: &[AiHarnessAuthCredentialEntry],
         _runner: &dyn AiHarnessCommandRunner,
         _limits: &AiHarnessCommandLimits,
     ) -> Result<DriverAuthStepResult, AiError> {
-        persist_credentials_in_profile(config, CODEX_AUTH_FILE, "api_key", entries)
+        Err(unsupported_interactive_auth_error(
+            AiHarnessDriverKind::CODEX,
+        ))
     }
 
     async fn sign_out(
         &self,
         config: &AiHarnessInstanceConfig,
-        _runner: &dyn AiHarnessCommandRunner,
-        _limits: &AiHarnessCommandLimits,
+        runner: &dyn AiHarnessCommandRunner,
+        limits: &AiHarnessCommandLimits,
     ) -> Result<(), AiError> {
-        clear_profile_credentials(config.profile_dir.as_deref(), CODEX_FINGERPRINT_FILES)
+        run_vendor_logout(
+            config,
+            CODEX_ENV_HOME,
+            CODEX_REVIEWED_COMMANDS,
+            runner,
+            limits,
+        )
+        .await
     }
 
     async fn probe_quota(
@@ -257,18 +229,9 @@ impl LocalHarnessDriver for CodexHarnessDriver {
         config: &AiHarnessInstanceConfig,
         account: &DriverAccountProbe,
         checked_at: i64,
-        runner: &dyn AiHarnessCommandRunner,
-        limits: &AiHarnessCommandLimits,
+        _runner: &dyn AiHarnessCommandRunner,
+        _limits: &AiHarnessCommandLimits,
     ) -> Result<AiHarnessQuotaSnapshot, AiError> {
-        probe_cli_or_profile_quota(
-            config,
-            CODEX_ENV_HOME,
-            &["status", "--json"],
-            account,
-            checked_at,
-            runner,
-            limits,
-        )
-        .await
+        Ok(unsupported_quota_snapshot(config, account, checked_at))
     }
 }

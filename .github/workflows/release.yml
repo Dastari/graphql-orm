@@ -509,6 +509,47 @@ jobs:
           GRAPHQL_ORM_ARGUMENT_CASE: PascalCase
           GRAPHQL_ORM_FIELD_CASE: PascalCase
 
+  ai-harnesses:
+    if: inputs.validation_profile == 'full'
+    name: AI harnesses suite, Clippy, Rustdoc, and alternate backends
+    needs: guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.target_ref }}
+      - uses: dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - name: Verify graphql-orm-ai-harnesses tests, Clippy, Rustdoc, and backends
+        run: |
+          cargo test -p graphql-orm-ai-harnesses --locked
+          cargo test -p graphql-orm-ai-harnesses --locked --features local-transcript-scan
+          cargo test -p graphql-orm-ai-harnesses --locked --doc
+          cargo clippy -p graphql-orm-ai-harnesses --all-targets --locked -- -D warnings
+          cargo clippy -p graphql-orm-ai-harnesses --all-targets --locked --features local-transcript-scan -- -D warnings
+          RUSTDOCFLAGS="-D warnings -D missing_docs" cargo doc -p graphql-orm-ai-harnesses --no-deps --locked
+          RUSTDOCFLAGS="-D warnings -D missing_docs" cargo doc -p graphql-orm-ai-harnesses --features local-transcript-scan --no-deps --locked
+          for backend in postgres mssql; do
+            cargo check -p graphql-orm-ai-harnesses --locked --no-default-features --features "$backend" --all-targets
+            cargo check -p graphql-orm-ai-harnesses --locked --no-default-features --features "$backend,local-transcript-scan" --all-targets
+          done
+      - name: Verify graphql-orm-ai-harnesses PascalCase GraphQL contract
+        run: cargo test -p graphql-orm-ai-harnesses --locked --test graphql_control_plane
+        env:
+          GRAPHQL_ORM_AI_CASE: PascalCase
+          GRAPHQL_ORM_RESOLVER_CASE: PascalCase
+          GRAPHQL_ORM_ARGUMENT_CASE: PascalCase
+          GRAPHQL_ORM_FIELD_CASE: PascalCase
+
   ai-postgres-parity:
     if: inputs.validation_profile == 'full'
     name: AI PostgreSQL parity lane
@@ -634,6 +675,7 @@ jobs:
       - ai-provider-matrix
       - ai-provider-lanes
       - ai-graphql-naming
+      - ai-harnesses
       - ai-postgres-parity
       - alternate-features
       - router

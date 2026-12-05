@@ -1,8 +1,9 @@
 //! Hardened shell-free subprocess execution, executable verification, install
-//! origin detection, terminal excerpt sanitization, and bounded SHA-256 helpers.
+//! origin detection, terminal excerpt sanitization, and `O_NOFOLLOW` bounded
+//! file-reading helpers.
 
 use std::collections::BTreeMap;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -25,9 +26,11 @@ pub struct AiHarnessCommandRequest {
     pub args: Vec<String>,
     /// Minimal explicit environment map (inherited process env is cleared).
     pub env: BTreeMap<String, String>,
-    /// Optional working directory for the child process.
+    /// Optional explicit working directory. When `None`,
+    /// [`TokioHarnessCommandRunner`] creates a fresh ephemeral empty directory
+    /// so the child never inherits the host server's working directory.
     pub current_dir: Option<PathBuf>,
-    /// Hard wall-clock timeout before the child is terminated.
+    /// Hard wall-clock timeout before the child process group is terminated.
     pub timeout: Duration,
     /// Maximum UTF-8 bytes retained from stdout.
     pub maximum_stdout_bytes: usize,
@@ -72,9 +75,15 @@ pub trait AiHarnessCommandRunner: Send + Sync {
 
 /// Production shell-free subprocess runner backed by [`tokio::process::Command`].
 ///
-/// Always clears inherited environment variables (`env_clear()`), detaches
-/// stdin (`Stdio::null()`), enforces `kill_on_drop(true)`, bounds stdout/stderr
-/// reads, and enforces the caller's wall-clock timeout.
+/// Security properties:
+/// - Always clears inherited environment variables (`env_clear()`).
+/// - Always runs inside an isolated empty temporary directory when
+///   `request.current_dir` is `None`, never inheriting the server process's
+///   working directory.
+/// - Detaches stdin (`Stdio::null()`), bounds stdout/stderr reads, and spawns
+///   each child in its own Unix process group (`process_group(0)`).
+/// - On timeout, kills the entire child process group (reaping grandchildren)
+///   before waiting for exit.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TokioHarnessCommandRunner;
 
@@ -85,26 +94,49 @@ impl AiHarnessCommandRunner for TokioHarnessCommandRunner {
         request: AiHarnessCommandRequest,
     ) -> Result<AiHarnessCommandOutput, AiError> {
         validate_clean_absolute_path(&request.executable, "command executable")?;
-        if let Some(dir) = &request.current_dir {
+
+        // Never let a child inherit the server process's working directory.
+        let ephemeral_dir = if let Some(dir) = &request.current_dir {
             validate_clean_absolute_path(dir, "command current_dir")?;
-        }
+            None
+        } else {
+            let temp = tempfile::Builder::new()
+                .prefix("gorm-harness-wd-")
+                .tempdir()
+                .map_err(|_| {
+                    AiError::InvalidConfiguration(
+                        "failed to create isolated working directory for harness command"
+                            .to_owned(),
+                    )
+                })?;
+            Some(temp)
+        };
+        let working_dir: &Path = match (&request.current_dir, &ephemeral_dir) {
+            (Some(dir), _) => dir.as_path(),
+            (None, Some(temp)) => temp.path(),
+            (None, None) => unreachable!(),
+        };
 
         let mut command = Command::new(&request.executable);
         command
             .args(&request.args)
             .env_clear()
             .envs(&request.env)
+            .current_dir(working_dir)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        if let Some(dir) = &request.current_dir {
-            command.current_dir(dir);
-        }
+
+        // Place the child in its own process group so timeout termination can
+        // kill the entire subtree (grandchild processes included) safely.
+        #[cfg(unix)]
+        command.process_group(0);
 
         let mut child = command.spawn().map_err(|_| {
             AiError::InvalidConfiguration("failed to spawn AI harness executable".to_owned())
         })?;
+        let child_pid = child.id();
         let stdout_pipe = child.stdout.take();
         let stderr_pipe = child.stderr.take();
 
@@ -140,12 +172,38 @@ impl AiHarnessCommandRunner for TokioHarnessCommandRunner {
         match tokio::time::timeout(request.timeout, execution).await {
             Ok(result) => result,
             Err(_) => {
-                let _ = child.kill().await;
-                let _ = child.wait().await;
+                kill_process_group_then_child(child_pid, &mut child).await;
                 Err(AiError::ProviderFailed)
             }
         }
     }
+}
+
+async fn kill_process_group_then_child(pid: Option<u32>, child: &mut tokio::process::Child) {
+    #[cfg(unix)]
+    if let Some(pgid) = pid {
+        // Send SIGKILL to the entire process group (-pgid) without `unsafe`
+        // (workspace enforces `unsafe_code = "forbid"`).
+        let target = format!("-{pgid}");
+        for kill_bin in ["/bin/kill", "/usr/bin/kill"] {
+            if Path::new(kill_bin).is_file() {
+                let _ = Command::new(kill_bin)
+                    .args(["-KILL", "--", &target])
+                    .env_clear()
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .await;
+                break;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = pid;
+
+    let _ = child.kill().await;
+    let _ = child.wait().await;
 }
 
 async fn read_bounded<R: AsyncRead + Unpin>(
@@ -185,12 +243,72 @@ async fn read_bounded<R: AsyncRead + Unpin>(
     Ok((output, truncated))
 }
 
+/// Atomically opens a regular, non-symlink file using `O_NOFOLLOW` on Unix and
+/// verifies via FD metadata that it is a regular file not exceeding `max_bytes`.
+///
+/// Eliminates stat-then-open symlink TOCTOU races.
+///
+/// # Errors
+///
+/// Returns [`AiError::NotFound`] if the file does not exist, or
+/// [`AiError::InvalidConfiguration`] if the path is a symlink, not a regular
+/// file, exceeds `max_bytes`, or cannot be opened.
+pub(crate) fn open_regular_file_nofollow(path: &Path, max_bytes: u64) -> Result<File, AiError> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+
+    let file = match options.open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(AiError::NotFound);
+        }
+        Err(_) => {
+            return Err(AiError::InvalidConfiguration(
+                "file could not be opened as a regular non-symlink file".to_owned(),
+            ));
+        }
+    };
+
+    #[cfg(not(unix))]
+    {
+        if let Ok(link_meta) = fs::symlink_metadata(path)
+            && link_meta.file_type().is_symlink()
+        {
+            return Err(AiError::InvalidConfiguration(
+                "refusing to read symlinked file".to_owned(),
+            ));
+        }
+    }
+
+    let meta = file.metadata().map_err(|_| {
+        AiError::InvalidConfiguration("failed to stat opened file descriptor".to_owned())
+    })?;
+    if !meta.is_file() {
+        return Err(AiError::InvalidConfiguration(
+            "expected a regular file".to_owned(),
+        ));
+    }
+    if meta.len() > max_bytes {
+        return Err(AiError::InvalidConfiguration(
+            "file exceeds maximum byte budget".to_owned(),
+        ));
+    }
+    Ok(file)
+}
+
 /// Verifies on disk that `path` is a clean absolute path to an executable
-/// regular file that is not world-writable and does not reside in a
-/// world-writable directory.
+/// regular file that is not world-writable, does not reside in a world-writable
+/// parent directory, and has no non-sticky world-writable ancestor directories.
 ///
 /// When `require_no_symlink` is `true` (mandatory for reviewed updater
-/// executables), symlinks are refused outright.
+/// executables), symlinks are refused outright. When `require_no_symlink` is
+/// `false`, both the configured path's directory chain and the canonicalized
+/// target's file and directory chain are verified.
 ///
 /// # Security boundary
 ///
@@ -202,8 +320,8 @@ async fn read_bounded<R: AsyncRead + Unpin>(
 ///
 /// Returns [`AiError::InvalidConfiguration`] when `path` is malformed,
 /// missing, a symlink (when `require_no_symlink` is `true`), not a regular
-/// executable file, world-writable, or located inside a world-writable parent
-/// directory.
+/// executable file, world-writable, or located inside a world-writable
+/// directory or non-sticky world-writable ancestor.
 pub fn verify_executable_on_disk(
     path: &Path,
     require_no_symlink: bool,
@@ -213,23 +331,28 @@ pub fn verify_executable_on_disk(
     let link_meta = fs::symlink_metadata(path).map_err(|_| {
         AiError::InvalidConfiguration("AI harness executable does not exist on disk".to_owned())
     })?;
-    if link_meta.file_type().is_symlink() && require_no_symlink {
+    let is_symlink = link_meta.file_type().is_symlink();
+    if is_symlink && require_no_symlink {
         return Err(AiError::InvalidConfiguration(
             "AI harness updater executable must not be a symlink".to_owned(),
         ));
     }
 
-    let target_meta = if link_meta.file_type().is_symlink() {
-        fs::metadata(path).map_err(|_| {
+    let target_path = if is_symlink {
+        fs::canonicalize(path).map_err(|_| {
             AiError::InvalidConfiguration(
                 "AI harness executable symlink target is missing".to_owned(),
             )
         })?
     } else {
-        link_meta
+        path.to_path_buf()
     };
 
-    if !target_meta.is_file() {
+    let target_meta = fs::symlink_metadata(&target_path).map_err(|_| {
+        AiError::InvalidConfiguration("AI harness executable target is inaccessible".to_owned())
+    })?;
+
+    if target_meta.file_type().is_symlink() || !target_meta.is_file() {
         return Err(AiError::InvalidConfiguration(
             "AI harness executable path is not a regular file".to_owned(),
         ));
@@ -249,47 +372,69 @@ pub fn verify_executable_on_disk(
                 "AI harness executable must not be world-writable".to_owned(),
             ));
         }
-        if let Some(parent) = path.parent() {
-            let parent_meta = fs::metadata(parent).map_err(|_| {
-                AiError::InvalidConfiguration(
-                    "AI harness executable parent directory is inaccessible".to_owned(),
-                )
-            })?;
-            let parent_mode = parent_meta.permissions().mode();
-            if (parent_mode & 0o002) != 0 {
-                return Err(AiError::InvalidConfiguration(
-                    "AI harness executable parent directory must not be world-writable".to_owned(),
-                ));
-            }
+        verify_directory_chain_not_world_writable(path)?;
+        if is_symlink {
+            verify_directory_chain_not_world_writable(&target_path)?;
         }
     }
 
     Ok(path.to_path_buf())
 }
 
+#[cfg(unix)]
+fn verify_directory_chain_not_world_writable(file_path: &Path) -> Result<(), AiError> {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(immediate_parent) = file_path.parent() else {
+        return Err(AiError::InvalidConfiguration(
+            "AI harness executable has no parent directory".to_owned(),
+        ));
+    };
+    let parent_meta = fs::metadata(immediate_parent).map_err(|_| {
+        AiError::InvalidConfiguration(
+            "AI harness executable parent directory is inaccessible".to_owned(),
+        )
+    })?;
+    if (parent_meta.permissions().mode() & 0o002) != 0 {
+        return Err(AiError::InvalidConfiguration(
+            "AI harness executable parent directory must not be world-writable".to_owned(),
+        ));
+    }
+    // Check ancestors above the immediate parent: allow sticky system temp
+    // roots (e.g. /tmp 0o1777) while refusing any non-sticky world-writable dir.
+    for ancestor in immediate_parent.ancestors().skip(1) {
+        if ancestor.as_os_str().is_empty() {
+            break;
+        }
+        let meta = fs::metadata(ancestor).map_err(|_| {
+            AiError::InvalidConfiguration(
+                "AI harness executable ancestor directory is inaccessible".to_owned(),
+            )
+        })?;
+        let mode = meta.permissions().mode();
+        let world_writable = (mode & 0o002) != 0;
+        let sticky = (mode & 0o1000) != 0;
+        if world_writable && !sticky {
+            return Err(AiError::InvalidConfiguration(
+                "AI harness executable ancestor directory must not be world-writable".to_owned(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Computes the 64-character lowercase hex SHA-256 digest of a regular,
-/// non-symlink file bounded by `max_bytes`.
+/// non-symlink file opened atomically with `O_NOFOLLOW` and bounded by
+/// `max_bytes`.
 ///
 /// # Errors
 ///
 /// Returns [`AiError::InvalidConfiguration`] if `path` is missing, a symlink,
 /// not a regular file, exceeds `max_bytes`, or cannot be read.
 pub fn sha256_file_bounded(path: &Path, max_bytes: u64) -> Result<String, AiError> {
-    let meta = fs::symlink_metadata(path).map_err(|_| {
-        AiError::InvalidConfiguration("failed to stat file for SHA-256 verification".to_owned())
-    })?;
-    if meta.file_type().is_symlink() || !meta.is_file() {
-        return Err(AiError::InvalidConfiguration(
-            "SHA-256 verification requires a regular non-symlink file".to_owned(),
-        ));
-    }
-    if meta.len() > max_bytes {
-        return Err(AiError::InvalidConfiguration(
-            "file exceeds maximum byte budget for SHA-256 verification".to_owned(),
-        ));
-    }
-    let mut file = File::open(path).map_err(|_| {
-        AiError::InvalidConfiguration("failed to open file for SHA-256 verification".to_owned())
+    let mut file = open_regular_file_nofollow(path, max_bytes).map_err(|_| {
+        AiError::InvalidConfiguration(
+            "SHA-256 verification requires a bounded regular non-symlink file".to_owned(),
+        )
     })?;
     let mut hasher = Sha256::new();
     let mut buffer = [0_u8; 8192];
@@ -383,7 +528,7 @@ pub fn detect_install_origin(
     }
 
     let mut header = [0_u8; 4];
-    let Ok(mut file) = File::open(executable) else {
+    let Ok(mut file) = open_regular_file_nofollow(executable, u64::MAX) else {
         return AiHarnessInstallOrigin::Unknown;
     };
     let Ok(read_len) = file.read(&mut header) else {
@@ -424,8 +569,9 @@ fn is_native_binary_magic(header: &[u8]) -> bool {
 ///
 /// 1. Strips ANSI CSI (`ESC[...`), OSC (`ESC]...BEL` / `ESC]...ESC\`), and
 ///    single-byte escape sequences.
-/// 2. Removes carriage returns (`\r`), NUL bytes, and all control or Unicode
-///    bidi/format characters other than `\n` and `\t`.
+/// 2. Removes carriage returns (`\r`), NUL bytes, Unicode line/paragraph
+///    separators (`U+2028`, `U+2029`), and all control or Unicode bidi/format
+///    characters other than `\n` and `\t`.
 /// 3. Truncates cleanly on a UTF-8 character boundary to at most
 ///    `min(max_bytes, MAX_AI_HARNESS_TERMINAL_OUTPUT_BYTES)` bytes, retaining
 ///    the most recent tail.
@@ -494,8 +640,13 @@ fn strip_ansi_sequences(input: &str) -> String {
     out
 }
 
-/// Returns whether `ch` is an ASCII/Unicode control or bidi/format character
-/// disallowed in harness control-plane strings.
+/// Returns whether `ch` is an ASCII/Unicode control, bidi/format, or Unicode
+/// line/paragraph separator (`U+2028`, `U+2029`) character disallowed in
+/// harness control-plane strings.
+///
+/// Mirrors `graphql-orm-ai`'s harness text validation rules (including #1086's
+/// `U+2028`/`U+2029` rejection); can delegate directly once `graphql-orm-ai`
+/// exports a shared public helper.
 pub(crate) fn is_control_or_format(ch: char) -> bool {
     ch.is_control()
         || matches!(
@@ -509,7 +660,7 @@ pub(crate) fn is_control_or_format(ch: char) -> bool {
                 | 0x08E2
                 | 0x180E
                 | 0x200B..=0x200F
-                | 0x202A..=0x202E
+                | 0x2028..=0x202E
                 | 0x2060..=0x2064
                 | 0x2066..=0x206F
                 | 0xFEFF
@@ -525,10 +676,11 @@ pub(crate) fn is_control_or_format(ch: char) -> bool {
 }
 
 /// Computes a non-secret 64-character lowercase hex SHA-256 fingerprint over
-/// bounded, non-symlink credential files inside an isolated profile directory.
+/// bounded, non-symlink credential files inside an isolated profile directory
+/// opened atomically with `O_NOFOLLOW`.
 ///
-/// Returns `None` when none of the candidate files exist. Never returns or logs
-/// raw credential bytes.
+/// Returns `None` when none of the candidate files exist. Never writes to the
+/// profile directory and never returns or logs raw credential bytes.
 pub(crate) fn compute_profile_credential_fingerprint(
     profile_dir: &Path,
     candidate_files: &[&str],
@@ -538,14 +690,18 @@ pub(crate) fn compute_profile_credential_fingerprint(
     hasher.update(b"graphql-orm-ai-harnesses:credential-fingerprint:v1\0");
     let mut found_any = false;
     for relative in candidate_files {
-        let path = profile_dir.join(relative);
-        let Ok(meta) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > max_file_bytes {
+        if relative.contains('/') || relative.contains('\\') || relative.contains("..") {
             continue;
         }
-        let Ok(bytes) = fs::read(&path) else {
+        let path = profile_dir.join(relative);
+        let Ok(file) = open_regular_file_nofollow(&path, max_file_bytes) else {
+            continue;
+        };
+        let mut bytes = Vec::new();
+        let Ok(_) = file
+            .take(max_file_bytes.saturating_add(1))
+            .read_to_end(&mut bytes)
+        else {
             continue;
         };
         if bytes.len() as u64 > max_file_bytes {
@@ -560,10 +716,11 @@ pub(crate) fn compute_profile_credential_fingerprint(
     found_any.then(|| hex::encode(hasher.finalize()))
 }
 
-/// Reads a bounded, non-symlink regular file inside `profile_dir` as UTF-8.
+/// Reads a bounded, non-symlink regular file inside `profile_dir` as UTF-8
+/// using `O_NOFOLLOW`.
 ///
 /// Refuses symlinks, directories, non-regular files, and files exceeding
-/// `max_bytes`.
+/// `max_bytes`. Strictly read-only.
 pub(crate) fn read_bounded_profile_file(
     profile_dir: &Path,
     relative_name: &str,
@@ -575,23 +732,17 @@ pub(crate) fn read_bounded_profile_file(
         ));
     }
     let path = profile_dir.join(relative_name);
-    let meta = match fs::symlink_metadata(&path) {
-        Ok(meta) => meta,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => {
-            return Err(AiError::InvalidConfiguration(
-                "failed to inspect harness profile metadata file".to_owned(),
-            ));
-        }
+    let file = match open_regular_file_nofollow(&path, max_bytes) {
+        Ok(file) => file,
+        Err(AiError::NotFound) => return Ok(None),
+        Err(error) => return Err(error),
     };
-    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > max_bytes {
-        return Err(AiError::InvalidConfiguration(
-            "harness profile metadata file must be a bounded regular non-symlink file".to_owned(),
-        ));
-    }
-    let bytes = fs::read(&path).map_err(|_| {
-        AiError::InvalidConfiguration("failed to read harness profile metadata file".to_owned())
-    })?;
+    let mut bytes = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|_| {
+            AiError::InvalidConfiguration("failed to read harness profile metadata file".to_owned())
+        })?;
     if bytes.len() as u64 > max_bytes {
         return Err(AiError::InvalidConfiguration(
             "harness profile metadata file exceeds byte limit".to_owned(),
@@ -601,108 +752,4 @@ pub(crate) fn read_bounded_profile_file(
         AiError::InvalidConfiguration("harness profile metadata file is not valid UTF-8".to_owned())
     })?;
     Ok(Some(text))
-}
-
-/// Writes external credential/account metadata inside an isolated profile
-/// directory with owner-only (`0o600`) permissions on Unix.
-///
-/// Refuses symlinks so writes cannot follow an attacker-placed link outside
-/// the isolated profile directory.
-pub(crate) fn write_isolated_profile_file(
-    profile_dir: &Path,
-    relative_name: &str,
-    content: &[u8],
-) -> Result<(), AiError> {
-    if relative_name.contains('/') || relative_name.contains('\\') || relative_name.contains("..") {
-        return Err(AiError::InvalidConfiguration(
-            "profile file name must not traverse directories".to_owned(),
-        ));
-    }
-    if let Ok(dir_meta) = fs::symlink_metadata(profile_dir) {
-        if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
-            return Err(AiError::InvalidConfiguration(
-                "harness profile_dir must be a real non-symlink directory".to_owned(),
-            ));
-        }
-    } else {
-        fs::create_dir_all(profile_dir).map_err(|_| {
-            AiError::InvalidConfiguration("failed to create harness profile_dir".to_owned())
-        })?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(profile_dir, fs::Permissions::from_mode(0o700));
-        }
-    }
-
-    let path = profile_dir.join(relative_name);
-    if let Ok(meta) = fs::symlink_metadata(&path)
-        && (meta.file_type().is_symlink() || !meta.is_file())
-    {
-        return Err(AiError::InvalidConfiguration(
-            "refusing to write harness credentials through a symlink or non-file".to_owned(),
-        ));
-    }
-
-    #[cfg(unix)]
-    {
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut file = fs::OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .mode(0o600)
-            .open(&path)
-            .map_err(|_| {
-                AiError::InvalidConfiguration("failed to open harness profile file".to_owned())
-            })?;
-        file.write_all(content).map_err(|_| {
-            AiError::InvalidConfiguration("failed to write harness profile file".to_owned())
-        })?;
-        file.sync_all().map_err(|_| {
-            AiError::InvalidConfiguration("failed to flush harness profile file".to_owned())
-        })?;
-    }
-
-    #[cfg(not(unix))]
-    {
-        fs::write(&path, content).map_err(|_| {
-            AiError::InvalidConfiguration("failed to write harness profile file".to_owned())
-        })?;
-    }
-
-    Ok(())
-}
-
-/// Removes one external credential file inside an isolated profile directory if
-/// it exists as a regular non-symlink file.
-pub(crate) fn remove_isolated_profile_file(
-    profile_dir: &Path,
-    relative_name: &str,
-) -> Result<(), AiError> {
-    if relative_name.contains('/') || relative_name.contains('\\') || relative_name.contains("..") {
-        return Err(AiError::InvalidConfiguration(
-            "profile file name must not traverse directories".to_owned(),
-        ));
-    }
-    let path = profile_dir.join(relative_name);
-    let meta = match fs::symlink_metadata(&path) {
-        Ok(meta) => meta,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(_) => {
-            return Err(AiError::InvalidConfiguration(
-                "failed to stat harness profile file during sign-out".to_owned(),
-            ));
-        }
-    };
-    if meta.file_type().is_symlink() || !meta.is_file() {
-        return Err(AiError::InvalidConfiguration(
-            "refusing to delete symlink or non-file during harness sign-out".to_owned(),
-        ));
-    }
-    fs::remove_file(&path).map_err(|_| {
-        AiError::InvalidConfiguration("failed to remove harness credential file".to_owned())
-    })?;
-    Ok(())
 }
