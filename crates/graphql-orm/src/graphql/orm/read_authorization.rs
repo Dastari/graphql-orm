@@ -590,9 +590,18 @@ where
                     format!("lower(hex({rendered_pk}))")
                 }
             },
-            // Fail closed (disable PK caching) for float, decimal, temporal,
-            // JSON, or unknown primary-key types whose text projection may not
-            // be strictly injective across backends.
+            // Disable PK caching for float, decimal, temporal, JSON, or
+            // unknown primary-key types, whose text projections may merge
+            // distinct keys on some backends. The projections above are not
+            // injective for every stored row either: rows written outside the
+            // ORM can share a cache key (a non-STRICT SQLite TEXT key holding
+            // both 'a' and x'61' projects both as 'a'). The batch pass merges
+            // its decisions into an entry deny-wins, so without concurrent
+            // writes a shared key can only over-deny. A recheck row that the
+            // batch pass never merged, such as a denied row inserted between
+            // the two reads, can instead reuse a colliding allowed row's
+            // decision. That needs both such a key collision from outside the
+            // ORM and a concurrent write.
             _ => return None,
         };
         let mut existing_with_pk = base_existing.clone();
@@ -1025,6 +1034,12 @@ where
             // primary key. Allocated per chunk within one call (one `ctx`,
             // principal, request, `auth`, `Target`, and `row_dependent_fields`),
             // so it can never cross principals or requests.
+            //
+            // The batch read and the later per-key rechecks are separate
+            // statements, so under concurrent writes the cache can combine
+            // their snapshots: a recheck row whose primary key is cached keeps
+            // the decision made on the version the batch read. The per-key
+            // checks that preceded batching were not atomic across keys either.
             let mut row_policy_cache: HashMap<TargetPrimaryKey, bool> = HashMap::new();
             let mut needs_per_key_recheck = false;
 

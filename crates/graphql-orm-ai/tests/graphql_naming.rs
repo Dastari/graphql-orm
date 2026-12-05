@@ -8,7 +8,7 @@ use graphql_orm_ai::{
     AiConfigurationMutationRoot, AiConfigurationQueryRoot, AiHarnessMutationRoot,
     AiHarnessQueryRoot, AiMutationRoot, AiProposalMutationRoot, AiProposalQueryRoot, AiQueryRoot,
     AiRuleMutationRoot, AiRuleQueryRoot, AiSkillMutationRoot, AiSkillQueryRoot, AiSubscriptionRoot,
-    AiUsageQueryRoot,
+    AiUsageQueryRoot, AiUsageRollupQueryRoot,
 };
 
 fn assert_sdl_fields<T: GraphqlRootFieldNames>(sdl: &str, type_name: &str) {
@@ -77,6 +77,10 @@ fn declared_root_field_names_equal_sdl() {
         .finish()
         .sdl();
     assert_sdl_fields::<AiUsageQueryRoot>(&sdl, "AiUsageQueryRoot");
+    let sdl = Schema::build(AiUsageRollupQueryRoot, EmptyMutation, EmptySubscription)
+        .finish()
+        .sdl();
+    assert_sdl_fields::<AiUsageRollupQueryRoot>(&sdl, "AiUsageRollupQueryRoot");
 }
 
 #[test]
@@ -101,6 +105,9 @@ fn configured_graphql_case_is_coherent_without_aliases() {
         .finish()
         .sdl();
     let harness_sdl = Schema::build(AiHarnessQueryRoot, AiHarnessMutationRoot, EmptySubscription)
+        .finish()
+        .sdl();
+    let usage_rollup_sdl = Schema::build(AiUsageRollupQueryRoot, EmptyMutation, EmptySubscription)
         .finish()
         .sdl();
 
@@ -167,6 +174,14 @@ fn configured_graphql_case_is_coherent_without_aliases() {
         assert!(harness_sdl.contains("cancelAiHarnessAuthFlow(input:"));
         assert!(harness_sdl.contains("signOutAiHarnessAccount(input:"));
         assert!(harness_sdl.contains("NATIVE_INSTALLER"));
+        assert!(usage_rollup_sdl.contains("aiUsageRollup(scope:"));
+        assert!(usage_rollup_sdl.contains("aiUsageDetails(scope:"));
+        assert!(usage_rollup_sdl.contains("distinctSessionCount: Int!"));
+        assert!(usage_rollup_sdl.contains("cacheWriteInputTokens: Int!"));
+        assert!(usage_rollup_sdl.contains("reasoningOutputTokens: Int!"));
+        assert!(usage_rollup_sdl.contains("cacheSavingsMicrounits: Int!"));
+        assert!(usage_rollup_sdl.contains("PRINCIPAL_SUBJECT"));
+        assert!(!usage_rollup_sdl.contains("AiUsageRollup("));
         assert!(!harness_sdl.contains("AiHarnesses("));
         assert!(!sdl.contains("AiSessions("));
     }
@@ -235,6 +250,15 @@ fn configured_graphql_case_is_coherent_without_aliases() {
         assert!(harness_sdl.contains("CancelAiHarnessAuthFlow(Input:"));
         assert!(harness_sdl.contains("SignOutAiHarnessAccount(Input:"));
         assert!(harness_sdl.contains("NativeInstaller"));
+        assert!(usage_rollup_sdl.contains("AiUsageRollup(Scope:"));
+        assert!(usage_rollup_sdl.contains("AiUsageDetails(Scope:"));
+        assert!(usage_rollup_sdl.contains("DistinctSessionCount: Int!"));
+        assert!(usage_rollup_sdl.contains("CacheWriteInputTokens: Int!"));
+        assert!(usage_rollup_sdl.contains("ReasoningOutputTokens: Int!"));
+        assert!(usage_rollup_sdl.contains("CacheSavingsMicrounits: Int!"));
+        assert!(usage_rollup_sdl.contains("PrincipalSubject"));
+        assert!(!usage_rollup_sdl.contains("aiUsageRollup("));
+        assert!(!usage_rollup_sdl.contains("PRINCIPAL_SUBJECT"));
         assert!(!harness_sdl.contains("aiHarnesses("));
         assert!(!harness_sdl.contains("NATIVE_INSTALLER"));
         assert!(!rule_sdl.contains("aiRulePolicy("));
