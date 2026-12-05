@@ -497,7 +497,9 @@ serialized hook-facing surfaces before invoking `MutationHook::on_mutation`:
   `#[serde(rename(serialize = "..."))]`, `#[serde(rename_all = "...")]`, and
   `#[serde(rename_all(serialize = "..."))]` keys. Unsupported `#[serde(rename(...))]` /
   `#[serde(rename_all(...))]` options and `#[serde(flatten)]` on sensitive fields are rejected at
-  derive time so redaction cannot fail open.
+  derive time. Container-level `#[serde(into = "...")]` / `#[serde(remote = "...")]` and
+  hand-written `Serialize` implementations are not inspected, so do not combine them with
+  sensitive fields.
 - **Typed state stays unredacted for GraphQL entities.** `event.before::<T>()` and
   `event.after::<T>()` continue to return the real typed row (`Ok(Some(&T))`) for GraphQL entities,
   because typed access is host code reading its own entity (for example in

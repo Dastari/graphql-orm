@@ -155,8 +155,11 @@ pub(crate) fn serde_apply_rename_rule(field: &str, rule: &str) -> Option<String>
     }
 
     match rule {
-        "lowercase" => Some(field.to_lowercase()),
-        "UPPERCASE" => Some(field.to_uppercase()),
+        // serde leaves field names unchanged for `lowercase` and uses ASCII
+        // uppercasing for `UPPERCASE`; matching it exactly keeps non-ASCII
+        // sensitive field names redacted under the key serde actually emits.
+        "lowercase" => Some(field.to_owned()),
+        "UPPERCASE" => Some(field.to_ascii_uppercase()),
         "PascalCase" => Some(to_pascal_case(field)),
         "camelCase" => {
             let pascal = to_pascal_case(field);
@@ -236,6 +239,14 @@ mod tests {
         assert_eq!(
             serde_apply_rename_rule("secret_token", "UPPERCASE").as_deref(),
             Some("SECRET_TOKEN")
+        );
+        assert_eq!(
+            serde_apply_rename_rule("clé_secrète", "UPPERCASE").as_deref(),
+            Some("CLé_SECRèTE")
+        );
+        assert_eq!(
+            serde_apply_rename_rule("clé_secrète", "lowercase").as_deref(),
+            Some("clé_secrète")
         );
         assert_eq!(
             serde_apply_rename_rule("secret_token", "PascalCase").as_deref(),
