@@ -3591,17 +3591,6 @@ where
         before_state: Option<EntityState>,
         after_state: Option<EntityState>,
     ) -> async_graphql::Result<()> {
-        let event = MutationEvent {
-            phase,
-            action,
-            entity_name: entity.entity_name(),
-            table_name: entity.table_name(),
-            metadata: entity.metadata(),
-            id,
-            changes,
-            before_state,
-            after_state,
-        };
         if let Some((ctx, admitted)) = request {
             admitted.__require_dispatch(
                 entity,
@@ -3609,12 +3598,29 @@ where
                 self.db,
                 self.identity,
                 self.write_invocation.as_ref(),
-                &event.phase,
-                event.action,
-                &event.id,
-                &event.changes,
+                &phase,
+                action,
+                &id,
+                &changes,
             )?;
         }
+        let metadata = entity.metadata();
+        let policies = entity.field_policies();
+        let event = MutationEvent {
+            phase,
+            action,
+            entity_name: entity.entity_name(),
+            table_name: entity.table_name(),
+            metadata,
+            id: if entity_has_sensitive_primary_key(metadata, policies) {
+                REDACTED_EVENT_VALUE.to_string()
+            } else {
+                id
+            },
+            changes: redact_mutation_changes(metadata, policies, changes),
+            before_state,
+            after_state,
+        };
         let ctx = request.map(|(ctx, _)| ctx);
         let presented = self
             .hook_request
@@ -4224,7 +4230,7 @@ where
                 )
                 .await
                 .map_err(crate::graphql::errors::sqlx_error_from_graphql)?;
-            let state = entity_state(entity)?;
+            let state = entity_state_for_entity(entity)?;
             self.mutation
                 .run_mutation_hook(
                     None,
@@ -4234,7 +4240,7 @@ where
                         entity_name: metadata.entity_name,
                         table_name: metadata.table_name,
                         metadata,
-                        id: entity.retention_event_id(),
+                        id: hook_event_id_for_entity::<T>(entity.retention_event_id()),
                         changes: Vec::new(),
                         before_state: Some(state.clone()),
                         after_state: None,
@@ -4277,7 +4283,7 @@ where
                         entity_name: metadata.entity_name,
                         table_name: metadata.table_name,
                         metadata,
-                        id: entity.retention_event_id(),
+                        id: hook_event_id_for_entity::<T>(entity.retention_event_id()),
                         changes: Vec::new(),
                         before_state: Some(state),
                         after_state: None,
@@ -5363,6 +5369,61 @@ pub trait WriteInputTransform<B: WriteBackend = DefaultWriteBackend>: Send + Syn
     }
 }
 
+pub(crate) const REDACTED_EVENT_VALUE: &str = "[redacted]";
+
+pub(crate) fn entity_has_sensitive_fields(policies: &[super::RepositoryFieldPolicyDef]) -> bool {
+    policies.iter().any(|policy| policy.sensitive)
+}
+
+pub(crate) fn entity_has_sensitive_primary_key(
+    metadata: &EntityMetadata,
+    policies: &[super::RepositoryFieldPolicyDef],
+) -> bool {
+    policies
+        .iter()
+        .filter(|policy| policy.sensitive)
+        .any(|policy| {
+            metadata
+                .fields
+                .iter()
+                .any(|column| column.rust_name == policy.rust_name && column.is_primary_key)
+        })
+}
+
+pub(crate) fn is_sensitive_change_field(
+    metadata: &EntityMetadata,
+    policies: &[super::RepositoryFieldPolicyDef],
+    field: &str,
+) -> bool {
+    policies
+        .iter()
+        .filter(|policy| policy.sensitive)
+        .any(|policy| {
+            policy.rust_name == field
+                || policy.api_name == field
+                || metadata
+                    .fields
+                    .iter()
+                    .any(|column| column.rust_name == policy.rust_name && column.name == field)
+        })
+}
+
+pub(crate) fn redact_mutation_changes(
+    metadata: &EntityMetadata,
+    policies: &[super::RepositoryFieldPolicyDef],
+    mut changes: Vec<MutationFieldValue>,
+) -> Vec<MutationFieldValue> {
+    if !entity_has_sensitive_fields(policies) {
+        return changes;
+    }
+    for change in &mut changes {
+        if is_sensitive_change_field(metadata, policies, &change.field) {
+            change.value = SqlValue::String(REDACTED_EVENT_VALUE.to_string());
+        }
+    }
+    changes
+}
+
 pub fn mutation_changes(fields: &[&str], values: &[SqlValue]) -> Vec<MutationFieldValue> {
     fields
         .iter()
@@ -5372,6 +5433,59 @@ pub fn mutation_changes(fields: &[&str], values: &[SqlValue]) -> Vec<MutationFie
             value: value.clone(),
         })
         .collect()
+}
+
+/// Build mutation-hook change entries for `T`, redacting every sensitive field
+/// value (key or non-key) with `"[redacted]"`.
+#[doc(hidden)]
+pub fn mutation_changes_for_entity<T: Entity>(
+    fields: &[&str],
+    values: &[SqlValue],
+) -> Vec<MutationFieldValue> {
+    redact_mutation_changes(
+        T::metadata(),
+        T::repository_field_policies(),
+        mutation_changes(fields, values),
+    )
+}
+
+/// Format a mutation-hook event `id` for `T`, returning `"[redacted]"` when
+/// any primary-key column is marked `#[graphql_orm(sensitive)]`.
+#[doc(hidden)]
+pub fn hook_event_id_for_entity<T: Entity>(id: String) -> String {
+    if entity_has_sensitive_primary_key(T::metadata(), T::repository_field_policies()) {
+        REDACTED_EVENT_VALUE.to_string()
+    } else {
+        id
+    }
+}
+
+/// Capture mutation-hook entity state for `T`, redacting sensitive fields when
+/// `T` declares any `#[graphql_orm(sensitive)]` persisted field.
+#[doc(hidden)]
+pub fn entity_state_for_entity<T>(value: &T) -> crate::Result<EntityState>
+where
+    T: Entity + serde::Serialize + Clone + Send + Sync + 'static,
+{
+    let policies = T::repository_field_policies();
+    if !entity_has_sensitive_fields(policies) {
+        return entity_state(value);
+    }
+    let metadata = T::metadata();
+    let mut sensitive_fields: Vec<&str> = Vec::new();
+    for policy in policies.iter().filter(|policy| policy.sensitive) {
+        sensitive_fields.push(policy.rust_name);
+        sensitive_fields.push(policy.api_name);
+        for column in metadata
+            .fields
+            .iter()
+            .filter(|column| column.rust_name == policy.rust_name)
+        {
+            sensitive_fields.push(column.name);
+        }
+    }
+    sensitive_fields.extend_from_slice(T::__gom_sensitive_json_keys());
+    entity_state_redacted(value, &sensitive_fields)
 }
 
 pub trait OrmResultError {

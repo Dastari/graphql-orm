@@ -5547,6 +5547,7 @@ fn generate_entity_tokens(
     // `RecordVersion`; none for CAS-only versions and unversioned entities.
     let mut managed_version_api_name: Option<String> = None;
     let mut repository_field_policy_defs = Vec::new();
+    let mut sensitive_json_keys = std::collections::BTreeSet::new();
     let mut persisted_field_rust_names = Vec::new();
     let mut search_relation_field_checks = Vec::new();
     let mut search_relation_traversal_checks = Vec::new();
@@ -6508,6 +6509,19 @@ fn generate_entity_tokens(
                 .map(|policy| quote! { ::core::option::Option::Some(#policy) })
                 .unwrap_or_else(|| quote! { ::core::option::Option::None });
             let sensitive = field_meta.sensitive;
+            if sensitive {
+                sensitive_json_keys.insert(rust_name.clone());
+                sensitive_json_keys.insert(graphql_name.clone());
+                if let Some(column) = field_meta.db_column.as_deref() {
+                    sensitive_json_keys.insert(column.to_string());
+                }
+                if let Some(serde_name) = field_meta.serde_name.as_deref() {
+                    sensitive_json_keys.insert(serde_name.to_string());
+                }
+                if let Some(rule) = serde_rename_all {
+                    sensitive_json_keys.insert(crate::naming::apply_rename_rule(&rust_name, rule));
+                }
+            }
             persisted_field_rust_names.push(rust_name.clone());
             repository_field_policy_defs.push(quote! {
                 ::graphql_orm::graphql::orm::RepositoryFieldPolicyDef {
@@ -8350,6 +8364,14 @@ fn generate_entity_tokens(
                 &[#(#mssql_parameter_types),*];
         }
     });
+    let sensitive_json_keys_impl = (!sensitive_json_keys.is_empty()).then(|| {
+        let keys = sensitive_json_keys.iter().collect::<Vec<_>>();
+        quote! {
+            fn __gom_sensitive_json_keys() -> &'static [&'static str] {
+                &[#(#keys),*]
+            }
+        }
+    });
     if schema_only {
         return Ok(quote! {
             #schema_entity_composed
@@ -8477,6 +8499,7 @@ fn generate_entity_tokens(
                     ];
                     FIELDS
                 }
+                #sensitive_json_keys_impl
             }
 
             impl ::graphql_orm::graphql::orm::GraphqlSemanticResultTypeMetadata for #struct_name {
@@ -9666,6 +9689,7 @@ fn generate_entity_tokens(
                 ];
                 FIELDS
             }
+            #sensitive_json_keys_impl
 
             fn repository_policy_record(
                 &self,

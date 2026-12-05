@@ -20,11 +20,7 @@ pub(in crate::operations) fn repository_key_methods(
         key_type,
         has_composite_primary_key,
     } = input;
-    let QueryContext {
-        backend_marker,
-        entity_name_lit,
-        ..
-    } = *context;
+    let QueryContext { backend_marker, .. } = *context;
     let find_by_id_method = if has_composite_primary_key {
         quote! {}
     } else {
@@ -55,9 +51,8 @@ pub(in crate::operations) fn repository_key_methods(
             key: &#key_type,
         ) -> ::graphql_orm::Result<::std::option::Option<Self>> {
             ::graphql_orm::__private::repository_write::__find_by_key::<Self, #backend_marker>(
+                ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
                 db,
-                #entity_name_lit,
-                &Self::__gom_key_where_clause(),
                 Self::__gom_key_values(key),
             )
             .await

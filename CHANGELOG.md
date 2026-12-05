@@ -14,6 +14,27 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.280.0
+
+- **No action** (refs #1101). Redact every field marked
+  `#[graphql_orm(sensitive)]` — primary-key or non-key — in mutation-hook
+  `event.changes`, `event.id`, `event.before_state`, and `event.after_state`
+  using `"[redacted]"` across every mutation kind (`insert`, `update`,
+  `update_where`, `upsert`, `delete`, `delete_where`, `delete_all`, and
+  retention/set deletes) for both GraphQL-generated and repository-only
+  entities on SQLite, PostgreSQL, and SQL Server.
+- **No action** (refs #1100). Harden `graphql_orm::__private` macro-internal
+  helpers so none accept free-form SQL fragments: replace string lock clauses
+  with a closed `RowLockMode` enum rendered per backend (SQLite, PostgreSQL,
+  SQL Server), build `__find_by_key` predicates internally from declared
+  primary-key metadata, narrow the exported helper surface by moving
+  auth-bearing bulk helpers to `pub(crate)` and requiring a sealed
+  `GeneratedCallToken`, and document the generated-code-only module contract.
+  Generated APIs, GraphQL SDL, catalogues, and runtime behaviour remain
+  unchanged.
+
+[Migration](MIGRATION.md#02800-sensitive-mutation-hook-change-redaction-and-hardened-internal-write-helpers)
+
 ## Unreleased - ORM/macros 0.276.0
 
 - **No action** (refs #1077). Runtime write authorities can read or check the

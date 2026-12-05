@@ -72,6 +72,14 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.273.0; `graphql-orm-macros` 0.273.0; `graphql-orm-operation-catalog` 0.20.0; `graphql-orm-storage` 0.25.0; `graphql-orm-backup` 0.38.0; `graphql-orm-ai-tool-profiles` 0.34.0; `graphql-orm-ai` 0.185.0; `graphql-orm-router-protocol` 0.5.0; `graphql-orm-router` 0.25.0.
 
+- **No action** — ORM and macros 0.280.0 redact every `#[graphql_orm(sensitive)]`
+  primary-key and non-key field value in mutation-hook change sets, event IDs,
+  and captured states across all mutation kinds for both GraphQL-generated and
+  repository-only entities (#1101), and harden doc-hidden
+  `graphql_orm::__private` helpers with a closed per-backend `RowLockMode`,
+  sealed call token, and reduced visibility with no free-form SQL fragments
+  (#1100).
+  [Migration](../../MIGRATION.md#02800-sensitive-mutation-hook-change-redaction-and-hardened-internal-write-helpers)
 - **Action needed** — AI 0.187.0 rejects Unicode line and paragraph
   separators in local harness paths, arguments, and executable versions,
   reviewed updater paths and arguments, and display-only manual update

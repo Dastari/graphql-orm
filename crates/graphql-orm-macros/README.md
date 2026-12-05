@@ -10,6 +10,13 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.280.0 aligns with
+[ORM 0.280.0](../../MIGRATION.md#02800-sensitive-mutation-hook-change-redaction-and-hardened-internal-write-helpers),
+routing mutation-hook change sets, event IDs, and captured states through
+entity-aware sensitive-field redaction and updating generated calls into
+`graphql_orm::__private` to pass the closed `RowLockMode` enum and sealed
+`GeneratedCallToken` without free-form SQL fragments.
+
 Version 0.276.0 aligns with
 [ORM 0.276.0](../../MIGRATION.md#02760-transactional-runtime-point-reads).
 

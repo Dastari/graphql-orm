@@ -4,7 +4,8 @@ use super::{
     BoundedMutationOutcome, ChangeAction, DatabaseBackend, DatabaseFilter, DefaultWriteBackend,
     DeleteQuery, Entity, EntityAccessSurface, EntityQuery, FilterExpression, FromSqlRow,
     MutationContext, MutationEvent, MutationLimit, MutationPhase, SqlDialect, SqlValue,
-    TransactionMode, WriteBackend, entity_state, render_delete_query,
+    TransactionMode, WriteBackend, entity_state, entity_state_for_entity, hook_event_id_for_entity,
+    render_delete_query,
 };
 use crate::graphql::errors::{
     OrmErrorCode, OrmPublicError, sqlx_error_from_graphql, sqlx_error_from_public,
@@ -210,16 +211,18 @@ impl<B: WriteBackend> MutationContext<'_, B> {
 
         Self::authorize_set_delete_rows(&self.__policy(), &rows).await?;
         let mut events = Vec::with_capacity(rows.len());
+        let mut raw_states = Vec::with_capacity(rows.len());
         for row in &rows {
+            raw_states.push(entity_state(row)?);
             events.push(MutationEvent {
                 phase: MutationPhase::Before,
                 action: ChangeAction::Deleted,
                 entity_name: metadata.entity_name,
                 table_name: metadata.table_name,
                 metadata,
-                id: row.set_delete_event_id(),
+                id: hook_event_id_for_entity::<T>(row.set_delete_event_id()),
                 changes: Vec::new(),
-                before_state: Some(entity_state(row)?),
+                before_state: Some(entity_state_for_entity(row)?),
                 after_state: None,
             });
         }
@@ -238,17 +241,16 @@ impl<B: WriteBackend> MutationContext<'_, B> {
             if current.len() != rows.len() {
                 return Err(cardinality_changed());
             }
-            for ((row, key), event) in current.iter().zip(&keys).zip(&mut events) {
-                let state = entity_state(row)?;
+            for (((row, key), previous_raw), event) in
+                current.iter().zip(&keys).zip(&raw_states).zip(&mut events)
+            {
+                let current_raw = entity_state(row)?;
                 if row.set_delete_row_key_values() != *key
-                    || event
-                        .before_state
-                        .as_ref()
-                        .is_none_or(|previous| previous.as_json() != state.as_json())
+                    || previous_raw.as_json() != current_raw.as_json()
                 {
                     return Err(cardinality_changed());
                 }
-                event.before_state = Some(state);
+                event.before_state = Some(entity_state_for_entity(row)?);
             }
             Self::authorize_set_delete_rows(&self.__policy(), &current).await?;
             rows = current;

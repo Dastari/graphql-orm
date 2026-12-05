@@ -117,13 +117,12 @@ pub(crate) fn strip_entity_graphql_surface(
     Ok(output)
 }
 
-struct RepositorySensitiveEventRedactor<'a> {
+struct RepositorySensitiveEventRedactor {
     changed_event: syn::Ident,
-    fields: &'a BTreeSet<String>,
     redact_identity: bool,
 }
 
-impl VisitMut for RepositorySensitiveEventRedactor<'_> {
+impl VisitMut for RepositorySensitiveEventRedactor {
     fn visit_item_struct_mut(&mut self, item: &mut ItemStruct) {
         if item.ident == self.changed_event
             && let Fields::Named(fields) = &mut item.fields
@@ -141,21 +140,6 @@ impl VisitMut for RepositorySensitiveEventRedactor<'_> {
         visit_mut::visit_item_struct_mut(self, item);
     }
 
-    fn visit_impl_item_fn_mut(&mut self, function: &mut syn::ImplItemFn) {
-        if function.sig.ident == "__gom_capture_entity_state" {
-            let sensitive = self.fields.iter().collect::<Vec<_>>();
-            function.block = parse_quote!({
-                ::graphql_orm::graphql::orm::entity_state_redacted(
-                    entity,
-                    &[#(#sensitive),*],
-                )
-            });
-        } else if function.sig.ident == "__gom_hook_event_id" && self.redact_identity {
-            function.block = parse_quote!({ "[redacted]".to_string() });
-        }
-        visit_mut::visit_impl_item_fn_mut(self, function);
-    }
-
     fn visit_expr_struct_mut(&mut self, expression: &mut syn::ExprStruct) {
         let type_name = expression
             .path
@@ -171,34 +155,6 @@ impl VisitMut for RepositorySensitiveEventRedactor<'_> {
                             || (self.redact_identity && (ident == "id" || ident == "key")))
                 })
                 .collect();
-        } else if type_name.is_some_and(|ident| ident == "MutationEvent") && self.redact_identity {
-            for field in &mut expression.fields {
-                if matches!(&field.member, syn::Member::Named(ident) if ident == "id") {
-                    field.expr = parse_quote!("[redacted]".to_string());
-                }
-            }
-        } else if type_name.is_some_and(|ident| ident == "MutationFieldValue") {
-            let sensitive = expression.fields.iter().any(|field| {
-                if !matches!(&field.member, syn::Member::Named(ident) if ident == "field") {
-                    return false;
-                }
-                let syn::Expr::Lit(literal) = &field.expr else {
-                    return false;
-                };
-                let syn::Lit::Str(value) = &literal.lit else {
-                    return false;
-                };
-                self.fields.contains(&value.value())
-            });
-            if sensitive {
-                for field in &mut expression.fields {
-                    if matches!(&field.member, syn::Member::Named(ident) if ident == "value") {
-                        field.expr = parse_quote!(::graphql_orm::graphql::orm::SqlValue::String(
-                            "[redacted]".to_string()
-                        ));
-                    }
-                }
-            }
         }
         visit_mut::visit_expr_struct_mut(self, expression);
     }
@@ -387,7 +343,6 @@ pub(crate) fn strip_operations_graphql_surface(
     if !sensitive.is_empty() {
         RepositorySensitiveEventRedactor {
             changed_event: syn::Ident::new(&changed_event_name, input.ident.span()),
-            fields: &sensitive,
             redact_identity: has_sensitive_primary_key(input)?,
         }
         .visit_file_mut(&mut file);

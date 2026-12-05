@@ -10,6 +10,25 @@ supersedes: []
 
 # Migration Guide
 
+## 0.280.0: Sensitive mutation-hook change redaction and hardened internal write helpers
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together.
+Generated public APIs, GraphQL SDL, operation catalogues, semantic catalogues,
+and SQL behaviour remain unchanged.
+
+- Mutation-hook events (`MutationEvent`) now redact every field marked
+  `#[graphql_orm(sensitive)]` — both primary-key and non-key fields — in
+  `event.changes` (`SqlValue::String("[redacted]")`), `event.id` (for sensitive
+  primary keys), and `event.before_state`/`event.after_state` across every
+  mutation kind (`insert`, `update`, `update_where`, `upsert`, `delete`,
+  `delete_where`, `delete_all`, and retention/set deletes) for both
+  GraphQL-generated and repository-only entities.
+- Doc-hidden helpers under `graphql_orm::__private` no longer accept free-form
+  SQL lock clauses or `WHERE` fragments, require a sealed `GeneratedCallToken`
+  with a closed per-backend `RowLockMode` enum, and keep auth-bearing bulk
+  write helpers crate-private (`pub(crate)`). Application code must continue to
+  call generated entity methods rather than `graphql_orm::__private`.
+
 ## 0.276.0: Transactional runtime point reads
 
 **No action.** Upgrade ORM and macros together. Runtime write authorities that

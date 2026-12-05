@@ -1,0 +1,7 @@
+error[E0432]: unresolved imports `graphql_orm::__private::repository_write::__delete_matching_with_auth`, `graphql_orm::__private::repository_write::__update_where_with_auth`
+ --> tests/ui/write_pipeline/private_auth_bulk_helpers_not_public.rs:4:5
+  |
+4 |     __delete_matching_with_auth, __update_where_with_auth,
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^^^^^^^^^^^ no `__update_where_with_auth` in `__private::repository_write`
+  |     |
+  |     no `__delete_matching_with_auth` in `__private::repository_write`
