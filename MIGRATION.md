@@ -48,6 +48,84 @@ catalogues, semantic catalogues, and SQL statements remain unchanged.
   must continue to call generated entity methods rather than
   `graphql_orm::__private`.
 
+## 0.278.0: Live subscription rechecks and search field policies
+
+**Action needed** for hosts that index hidden or output-restricted fields on
+externally owned `SimpleObject` / `schema_only` entities, configure
+non-identifier static `search(language = ...)` values, rely on hand-written
+`SearchableEntity` / `schema_only` `search_relation` sources with a
+`FieldPolicy`, or rely on row-independent `FieldPolicy` implementations serving
+large native full-text search result sets without per-hit scans. Upgrade ORM
+and macros together.
+
+- **Periodic authority rechecks on runtime live subscriptions:** open runtime
+  live subscription streams now evaluate authority on the database's jittered
+  `subscription_authority_recheck_interval` even when no matching events arrive
+  or traffic only targets non-subscribed keys. Lag endings continue to hold
+  until the next independent tick and let lost authority take precedence.
+- **Derived `Changed` `where`-filter field rechecks:** periodic authority ticks
+  for generated `Changed` subscriptions now recheck field read policies for all
+  fields referenced by a `where` filter, matching the initial admission and
+  replay-resume checks.
+- **Parameterized PostgreSQL search language, compile-time validation, and DDL
+  escaping:** static `#[graphql_orm(search(language = "..."))]` values are now
+  validated at compile time against the same lowercase ASCII identifier rule
+  used by runtime schemas (`a-z`, `0-9`, `_`, max 63 characters). PostgreSQL
+  search document upserts and full-text queries bind the configured search
+  language as a `regconfig` query parameter instead of interpolating it into
+  SQL. PostgreSQL RLS, change-journal, and migration DDL string literals
+  (including append-only and retention function/owner statements with dynamic
+  dollar-quote tags when needed) delegate to
+  `DatabaseBackend::Postgres.render_string_literal` so backslashes are escaped
+  consistently, SQLite drop-search-index metadata statements keep SQLite string
+  literal syntax, and `search_index_config_json` serializes string fields with
+  `serde_json`.
+- **Exclude hidden or restricted externally owned object fields from search
+  documents:** declaring `#[graphql_orm(searchable(...))]` or
+  `#[graphql_orm(search_json(...))]` on a field whose GraphQL output is hidden
+  or restricted on an externally owned `SimpleObject` (`#[graphql(complex)]`)
+  or `schema_only` entity — including `#[graphql(skip)]`,
+  `#[graphql(skip = true)]`, `#[graphql(skip_output)]`,
+  `#[graphql(visible = false)]`, `#[graphql(visible = "<fn>")]`,
+  `#[graphql(guard = ...)]`, `#[graphql(inaccessible)]`, and
+  `#[graphql(flatten)]` (as well as object-level `visible` / `guard`
+  restrictions) — now produces a compile error. Plain ORM `GraphQLEntity`
+  structs where the ORM emits the GraphQL getter, explicitly un-hidden
+  attributes such as `#[graphql(skip = false)]`, and fields gated by
+  `#[graphql_orm(read_policy = "...")]` paired with a search policy remain
+  accepted. Remove the search attribute or expose the field in GraphQL so only
+  readable fields enter search documents.
+- **Per-row field policies on local and `search_relation` search hits:**
+  generated GraphQL searches evaluate installed `FieldPolicy` callbacks per
+  candidate hit for local search sources (`searchable`, `search_json`, and local
+  `search_relation` policies) and batch-load matching target rows of
+  `search_relation` sources once per relation per candidate batch through the
+  observed read path, keeping the batched lookup when every returned target row
+  is allowed and maps exactly to a chunk key, re-checking each remaining
+  not-yet-denied key in a chunk per key (`WHERE key = ?`) so the database's own
+  equality attributes denied or unmatched target rows (matching pre-batching
+  per-key behavior without hiding unrelated allowed hits), and omitting denied
+  hits from both edges and `totalCount`.
+  Repository searches (`Entity::search_db`) also check local search source
+  policy keys and batch-check matching `search_relation` target rows per
+  candidate batch. Relation-target rows that the caller cannot see under
+  database RLS are not returned by the target lookup and therefore are not
+  evaluated by per-hit field policies (pre-existing behavior; tracked with
+  #905). Hand-written `SearchableEntity` implementations and `schema_only`
+  entities that declare `search_relation` sources fail closed with
+  `AUTHORIZATION_MISCONFIGURED` when a `FieldPolicy` is installed and any
+  copied target field is not declared row-independent. When a field-policy-only
+  search scan exceeds its scan budget, GraphQL search returns
+  `PAGE_LIMIT_EXCEEDED`; when no `AuthorizedScanConfig` is set, it honours
+  `PaginationConfig::max_scanned_rows` (including `None` for unbounded scans).
+- **Opt-in single-query native fast path for row-independent field policies:**
+  implement `FieldPolicy::is_read_field_row_independent` returning `true` for
+  fields whose read decisions depend only on request or authority context and
+  never inspect `record`. When every local and `search_relation` search source
+  of an entity is declared row-independent, generated GraphQL search avoids
+  batched target-table lookups and uses the single-query native connection path
+  after the upfront source preflight check.
+
 ## 0.276.0: Transactional runtime point reads
 
 **No action.** Upgrade ORM and macros together. Runtime write authorities that
@@ -82,6 +160,20 @@ ran.
 - Entities that do not declare related, derived-scalar, clock-dependent, or
   spatial filters emit no-op stubs for those helper checks rather than
   recursive traversals and boxed async state machines.
+
+## Backup 0.39.0: Reject trailing bytes beyond authenticated object sizes
+
+**No action** for untampered repositories. `graphql-orm-backup` 0.39.0 fixes
+opt-in authenticated object-size limits
+(`ManifestAuthenticator::with_object_size_limits_for_key`) so verification,
+restore (both preflight and sink reads), and compaction pass the object stream
+through after the up-front size-hint check instead of ending it at `size_bytes`.
+Trailing bytes appended beyond the recorded size (including immediately after a
+read chunk boundary) are now rejected with `BackupError::CapacityExceeded`
+before hashing or forwarding to a sink, and compacted manifests record true
+verified object sizes. The check still applies only when object-size limits are
+enabled with `ManifestAuthenticator::with_object_size_limits_for_key`. See
+[graphql-orm-backup MIGRATION.md](crates/graphql-orm-backup/MIGRATION.md#0380-to-0390-reject-trailing-bytes-beyond-authenticated-object-sizes).
 
 ## Operation catalog 0.21.0: Compact semantic extension encoding
 

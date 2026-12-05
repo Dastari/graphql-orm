@@ -62,6 +62,16 @@ impl FieldPolicy<AiOrmBackend> for CustodyFieldPolicy {
         self.host.ignore_denied_field_write(entity_name, field_name)
     }
 
+    fn is_read_field_row_independent(
+        &self,
+        entity_name: &'static str,
+        field_name: &'static str,
+        policy_key: Option<&'static str>,
+    ) -> bool {
+        self.host
+            .is_read_field_row_independent(entity_name, field_name, policy_key)
+    }
+
     fn can_read_field<'a>(
         &'a self,
         ctx: &'a async_graphql::Context<'_>,
@@ -483,5 +493,57 @@ pub(crate) mod tests {
             .await
             .expect("in-memory SQLite should open");
         assert!(custody_database(database).field_policy().is_none());
+    }
+
+    #[tokio::test]
+    async fn custody_forwards_is_read_field_row_independent() {
+        struct SelectiveRowIndependentPolicy;
+        impl FieldPolicy<AiOrmBackend> for SelectiveRowIndependentPolicy {
+            fn is_read_field_row_independent(
+                &self,
+                entity_name: &'static str,
+                field_name: &'static str,
+                policy_key: Option<&'static str>,
+            ) -> bool {
+                entity_name == "HostEntity"
+                    && field_name == "title"
+                    && policy_key == Some("host.title.read")
+            }
+            fn can_read_field<'a>(
+                &'a self,
+                _: &'a async_graphql::Context<'_>,
+                _: &'a Database<AiOrmBackend>,
+                _: &'static str,
+                _: &'static str,
+                _: Option<&'static str>,
+                _: Option<&'a (dyn Any + Send + Sync)>,
+            ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+                Box::pin(async { Ok(true) })
+            }
+            fn can_write_field<'a>(
+                &'a self,
+                _: &'a async_graphql::Context<'_>,
+                _: &'a Database<AiOrmBackend>,
+                _: &'static str,
+                _: &'static str,
+                _: Option<&'static str>,
+                _: Option<&'a (dyn Any + Send + Sync)>,
+                _: Option<&'a (dyn Any + Send + Sync)>,
+            ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+                Box::pin(async { Ok(true) })
+            }
+        }
+
+        let mut host = Database::<AiOrmBackend>::connect_sqlite("sqlite::memory:")
+            .await
+            .expect("in-memory SQLite should open");
+        host.set_field_policy(SelectiveRowIndependentPolicy);
+        let custody = custody_database(host);
+        assert!(custody.is_read_field_row_independent(
+            "HostEntity",
+            "title",
+            Some("host.title.read")
+        ));
+        assert!(!custody.is_read_field_row_independent("HostEntity", "body", None));
     }
 }

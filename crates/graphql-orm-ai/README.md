@@ -10,6 +10,11 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.189.0 forwards `FieldPolicy::is_read_field_row_independent` through
+`CustodyFieldPolicy` so a host's row-independence declaration survives the
+custody database wrapper. No schema or data migration is needed.
+See the [migration guide](MIGRATION.md#01850-to-01890-custody-field-policy-row-independence-forwarding).
+
 AI 0.187.0 rejects Unicode line and paragraph separators in local harness
 paths, arguments, and executable versions. The same rule applies to reviewed
 updater paths and arguments and to display-only manual update commands.

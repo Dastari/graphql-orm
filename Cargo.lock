@@ -3160,7 +3160,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-ai"
-version = "0.187.0"
+version = "0.189.0"
 dependencies = [
  "agql-auth",
  "async-graphql",
@@ -3197,6 +3197,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "graphql-orm-ai-harnesses"
+version = "0.1.0"
+dependencies = [
+ "agql-auth",
+ "async-graphql",
+ "async-trait",
+ "graphql-orm-ai",
+ "hex",
+ "libc",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "graphql-orm-ai-tool-profiles"
 version = "0.34.0"
 dependencies = [
@@ -3214,7 +3233,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-backup"
-version = "0.38.0"
+version = "0.39.0"
 dependencies = [
  "async-trait",
  "bytes",

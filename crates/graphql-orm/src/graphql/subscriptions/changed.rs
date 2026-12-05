@@ -198,6 +198,7 @@ where
             )
         };
 
+        let tick_where_filter = where_filter.clone();
         let events = frames.filter_map(move |result| {
             let key = key.clone();
             let keys = keys.clone();
@@ -226,7 +227,10 @@ where
         let events = watch_subscription_authority(
             events,
             db.subscription_authority_recheck_interval(),
-            move || check_stream_authority::<B, E>(db, ctx),
+            move || {
+                let where_filter = tick_where_filter.clone();
+                async move { check_stream_authority::<B, E>(db, ctx, where_filter.as_deref()).await }
+            },
         );
         Ok(events.boxed())
     })
@@ -258,13 +262,7 @@ where
             db.subscription_authority_recheck_interval(),
         ))
         .await;
-        if let Some(predicate) = where_filter {
-            predicate
-                .authorize_fields(db, ctx, None)
-                .await
-                .map_err(authority_check_end)?;
-        }
-        check_stream_authority::<B, E>(db, ctx)
+        check_stream_authority::<B, E>(db, ctx, where_filter)
             .await
             .map_err(authority_check_end)?;
 
@@ -528,7 +526,11 @@ where
     E::authorize_operation(ctx)
 }
 
-async fn check_stream_authority<B, E>(db: &Database<B>, ctx: &Context<'_>) -> Result<()>
+async fn check_stream_authority<B, E>(
+    db: &Database<B>,
+    ctx: &Context<'_>,
+    where_filter: Option<&ChangedWhere<E::Row>>,
+) -> Result<()>
 where
     B: OrmBackend,
     E: ChangedSubscriptionAdapter<B>,
@@ -547,6 +549,9 @@ where
             .await?
         {
             return Err(OrmPublicError::forbidden().into_graphql_error());
+        }
+        if let Some(predicate) = where_filter {
+            predicate.authorize_fields(db, ctx, None).await?;
         }
         // Current principal, scopes and assurance must survive the policy await.
         E::authorize_operation(ctx)?;
