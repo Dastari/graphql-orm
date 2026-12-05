@@ -3,12 +3,18 @@ title: "graphql-orm-backup"
 kind: reference
 status: active
 owner: graphql-orm-backup-maintainers
-last_reviewed: 2026-12-04
+last_reviewed: 2026-12-05
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # graphql-orm-backup
+
+Version 0.39.0 fixes opt-in authenticated object-size limits
+(`ManifestAuthenticator::with_object_size_limits_for_key`) so verification,
+restore, and compaction pass object streams through and reject trailing bytes
+beyond the recorded size before hashing or forwarding them to a sink.
+[Migration](MIGRATION.md#0380-to-0390-reject-trailing-bytes-beyond-authenticated-object-sizes).
 
 Version 0.38.0 eliminates redundant repository I/O and blocking codec work:
 object backups batch-deduplicate content keys and check existence before

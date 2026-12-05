@@ -3,7 +3,7 @@ title: Cumulative upgrade guide
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-04
+last_reviewed: 2026-12-05
 review_by: 2027-06-04
 supersedes: []
 ---
@@ -105,6 +105,14 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   point reads and existence checks on the active mutation transaction.
   [Migration](../../MIGRATION.md#02760-transactional-runtime-point-reads)
 - **No action** — ORM/macros 0.275.0 reduces per-entity macro expansion size and `rustc` compile memory by hoisting single-key repository writes, bulk GraphQL mutations, and field-write policy checks into shared runtime helpers, hand-emitting generated input/enum/wrapper GraphQL types, removing dead private scalar getters, and collapsing no-op filter/order traversals with unchanged public APIs, SDL, catalogues, and SQL (#677, #1030). The generated private per-field `async fn` getters of plain entities are no longer emitted, so host code in the entity's own module that called one must read the field directly (before: `record.count(ctx).await?`; after: `record.count.clone()`), which does not run the field read check that the getter ran. [Migration](../../MIGRATION.md#02750-reduced-per-entity-macro-expansion-and-shared-repository-write-runtime)
+- **No action** for untampered repositories — Backup 0.39.0 fixes opt-in
+  authenticated object-size limits
+  (`ManifestAuthenticator::with_object_size_limits_for_key`) so verification,
+  restore (preflight and sink reads), and compaction pass object streams through
+  after the up-front size-hint check rather than truncating at `size_bytes`,
+  rejecting trailing bytes beyond the recorded size before hashing or forwarding
+  to a sink and recording true verified sizes in compacted manifests (#1103).
+  [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0380-to-0390-reject-trailing-bytes-beyond-authenticated-object-sizes)
 - **No action** — Router 0.26.0 adds an operation-scoped Hive subscription loss
   hook (attributing client WebSocket broadcast lag and HTTP SSE / multipart
   subgraph drops to the affected operation while leaving unrelated subscribers'

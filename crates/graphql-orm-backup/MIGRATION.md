@@ -3,12 +3,29 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: graphql-orm-backup-maintainers
-last_reviewed: 2026-12-04
+last_reviewed: 2026-12-05
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.38.0 to 0.39.0: reject trailing bytes beyond authenticated object sizes
+
+**No action** for untampered repositories. Manifest formats, repository layout,
+public signatures, and the opt-in scope of
+`ManifestAuthenticator::with_object_size_limits_for_key` are unchanged.
+
+- **No silent truncation at chunk boundaries (No action).** When a key is
+  configured with `ManifestAuthenticator::with_object_size_limits_for_key`,
+  `verify_manifest_and_objects`, `restore_snapshot`, `restore_objects` (both
+  preflight and sink reads), and `compact_chain` now pass the repository object
+  stream through after checking any declared stream size hint instead of ending
+  the stream at `size_bytes`. Any trailing bytes appended beyond the recorded
+  size—including immediately after a read chunk boundary—are rejected with
+  `BackupError::CapacityExceeded` before hashing or forwarding them to a sink,
+  and compacted manifests record only verified object sizes. See the
+  [usage guide](docs/usage.md#object-verification-and-restore-ceilings).
 
 ## 0.37.0 to 0.38.0: streaming payload codecs, deduplicated reads, and dependency cleanup
 

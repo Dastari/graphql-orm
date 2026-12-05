@@ -3,7 +3,7 @@ title: "Usage Guide"
 kind: reference
 status: active
 owner: graphql-orm-backup-maintainers
-last_reviewed: 2026-12-04
+last_reviewed: 2026-12-05
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -339,10 +339,10 @@ applies to authenticated verification and both reads during object restore.
 Checksum-only verification and manifests signed with other keys use the
 repository limit. Historical sizes can be inaccurate even in a valid manifest.
 
-An oversized stream hint fails before polling the body. A chunk that crosses
-the signed ceiling fails before hashing or sink writes for that chunk.
-Unhinted streams whose chunks reach the ceiling exactly are authenticated up
-to that byte count and are left unpolled after it. Provider prefetch and
+An oversized stream hint fails before polling the body. Streams are passed
+through to the reader so any trailing data beyond the signed ceiling, including
+bytes immediately after a read chunk boundary, fails before hashing or sink
+writes for that chunk without polling further chunks. Provider prefetch and
 buffering can still happen before a chunk reaches the backup reader.
 
 ### ORM object-index backfill

@@ -123,6 +123,20 @@ ran.
   spatial filters emit no-op stubs for those helper checks rather than
   recursive traversals and boxed async state machines.
 
+## Backup 0.39.0: Reject trailing bytes beyond authenticated object sizes
+
+**No action** for untampered repositories. `graphql-orm-backup` 0.39.0 fixes
+opt-in authenticated object-size limits
+(`ManifestAuthenticator::with_object_size_limits_for_key`) so verification,
+restore (both preflight and sink reads), and compaction pass the object stream
+through after the up-front size-hint check instead of ending it at `size_bytes`.
+Trailing bytes appended beyond the recorded size (including immediately after a
+read chunk boundary) are now rejected with `BackupError::CapacityExceeded`
+before hashing or forwarding to a sink, and compacted manifests record true
+verified object sizes. The check still applies only when object-size limits are
+enabled with `ManifestAuthenticator::with_object_size_limits_for_key`. See
+[graphql-orm-backup MIGRATION.md](crates/graphql-orm-backup/MIGRATION.md#0380-to-0390-reject-trailing-bytes-beyond-authenticated-object-sizes).
+
 ## Operation catalog 0.21.0: Compact semantic extension encoding
 
 **Action needed** for hosts that decode `graphql-orm.semantic-catalog`
