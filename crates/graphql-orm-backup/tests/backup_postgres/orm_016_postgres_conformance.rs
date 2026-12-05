@@ -556,6 +556,17 @@ struct FixtureJournalSource<'a> {
 #[cfg(feature = "canonical-journal-keys")]
 #[async_trait]
 impl GraphqlOrmBackupAdapter for FixtureJournalSource<'_> {
+    fn backup_metadata(&self) -> Result<std::collections::BTreeMap<String, String>, BackupError> {
+        self.orm.backup_metadata()
+    }
+
+    fn validate_restore_metadata(
+        &self,
+        metadata: &std::collections::BTreeMap<String, String>,
+    ) -> Result<(), BackupError> {
+        self.orm.validate_restore_metadata(metadata)
+    }
+
     async fn schema_snapshot(
         &self,
     ) -> Result<graphql_orm_backup::GraphqlOrmBackupSchema, BackupError> {

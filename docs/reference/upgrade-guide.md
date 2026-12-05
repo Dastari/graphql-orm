@@ -89,6 +89,28 @@ changelog to decide.
   [Migration](../../MIGRATION.md#cover-internal-keys-in-relation-metadata-and-foreign-key-refusals-1112) ·
   [ORM migration](../../crates/graphql-orm/MIGRATION.md#cover-internal-keys-in-relation-metadata-and-foreign-key-refusals-1112)
 
+- **Action needed** (Backup 0.42.0 and AI 0.198.0, #1097). Backup 0.42.0 marks
+  `BackupSnapshotManifest` `#[non_exhaustive]` (adding
+  `BackupSnapshotManifest::builder`), adds bounded, opaque, namespaced
+  key/value `metadata` covered by the checksum and HMAC-SHA256 seal (rejecting
+  explicit empty `"metadata": {}`, preserved by `compact_chain`, and checked
+  across incremental chains), adds `BackupSnapshotConfig` and
+  `RestoreMetadataValidator` (`Send + Sync + RefUnwindSafe`), and requires
+  `GraphqlOrmBackupAdapter::{backup_metadata, validate_restore_metadata}`
+  implementations/forwarding. AI 0.198.0 adds `AiBackupSchemaModuleIdentity`
+  and `AiBackupRestorePreflight` (with opt-in `require_identity` strict mode)
+  so hosts record the AI schema module identity in backup metadata (taking a
+  new full backup immediately after enabling it) and refuse newer-module,
+  malformed-identity, or (under strict mode) missing-identity backups before
+  importing any rows, while routing older-module backups, same-version
+  fingerprint mismatches, and default pre-identity backups through
+  `reconcile_restore` / `acknowledge_reviewed_restore` (`AI_SCHEMA_MODULE_VERSION`
+  remains `0.89.0`; older backup releases before 0.42.0 reject manifests
+  carrying `"metadata"`).
+  [Migration](../../MIGRATION.md#backup-schema-module-identity-non-exhaustive-manifests-and-required-adapter-hooks-1097) ·
+  [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0410-to-0420-opaque-manifest-metadata-non_exhaustive-manifests-and-pre-restore-metadata-validation) ·
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#backup-schema-module-identity-and-pre-import-newer-module-refusal-1097)
+
 - **Action needed** (ORM/macros 0.283.0, AI 0.197.0, backup 0.41.0 and
   operation catalog 0.24.0). Sync of main into the breaking release: apply AI
   schema module `0.89.0` (main's `0.88.0` session triage plus the breaking
@@ -137,11 +159,12 @@ changelog to decide.
   code `subscription_egress_denied` (without mapping audit-sink errors).
   [Migration](../../MIGRATION.md#clamp-broker-changed-predicate-ceiling-and-unify-registration-errors-1043)
 
-- **Action needed** (Storage 0.26.0, #1045). Convert
+- **Action needed** (Storage 0.30.0, #1045). Convert
   `S3StorageConfig::secret_access_key` to `secrecy::SecretString` in Rust
   config builders. [Migration](../../MIGRATION.md#wrap-s3-secret-access-keys-1045)
 
-- **Action needed** — Backup 0.41.0 and AI 0.186.0 use storage 0.27 in public
+- **Action needed** — Backup 0.42.0 and AI 0.198.0 (superseding unreleased
+  Backup 0.41.0 and AI 0.186.0 on storage 0.27) use storage 0.30 in public
   adapter and attachment APIs. Align the host's direct storage dependency
   when it passes a storage trait object or byte stream to these APIs.
   [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0410-storage-027-compatibility) · [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#align-storage-types-used-by-attachment-apis)
@@ -225,6 +248,10 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.278.0; `graphql-orm-macros` 0.278.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.25.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.34.0; `graphql-orm-ai` 0.189.0; `graphql-orm-ai-harnesses` 0.1.0; `graphql-orm-router-protocol` 0.6.0; `graphql-orm-router` 0.26.0.
 
+- **No action** — Storage 0.28.0 adds regression tests for the S3 multipart
+  buffer budget and fresh-resolution CI builds of the optional providers, with
+  no API or runtime change.
+  [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0250-to-0280-provider-regression-coverage)
 - **No action** — ORM/macros 0.281.0 optimizes batched `search_relation`
   field-policy checks by running per-key rechecks only on chunks that contain a
   denied target row and caching batch field-policy decisions per chunk by

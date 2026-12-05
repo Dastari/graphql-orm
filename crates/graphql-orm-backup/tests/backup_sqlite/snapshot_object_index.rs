@@ -70,6 +70,17 @@ async fn missing_or_redacted_recorded_digest_is_refused() {
 }
 #[async_trait]
 impl GraphqlOrmBackupAdapter for ExportedRows {
+    fn backup_metadata(&self) -> Result<std::collections::BTreeMap<String, String>, BackupError> {
+        Ok(std::collections::BTreeMap::new())
+    }
+
+    fn validate_restore_metadata(
+        &self,
+        _metadata: &std::collections::BTreeMap<String, String>,
+    ) -> Result<(), BackupError> {
+        Ok(())
+    }
+
     async fn schema_snapshot(&self) -> Result<GraphqlOrmBackupSchema, BackupError> {
         Ok(GraphqlOrmBackupSchema {
             backend: "sqlite".into(),

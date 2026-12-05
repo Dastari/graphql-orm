@@ -10,6 +10,45 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.42.0
+
+- **Breaking / Added (refs #1097):** neutral, bounded, opaque namespaced
+  key/value metadata on `BackupSnapshotManifest::metadata` covered by the
+  manifest checksum and HMAC-SHA256 seal (omitted when empty so existing
+  manifests keep identical canonical bytes and seals; explicit empty
+  `"metadata": {}` is rejected during deserialization):
+  - Marked `BackupSnapshotManifest` `#[non_exhaustive]` and added
+    `BackupSnapshotManifest::builder` / `BackupSnapshotManifestBuilder`.
+  - Added required `GraphqlOrmBackupAdapter::backup_metadata` and
+    `GraphqlOrmBackupAdapter::validate_restore_metadata` trait methods (with no
+    default bodies so delegating wrappers must forward them explicitly).
+  - Validation helpers and constants (`MAX_MANIFEST_METADATA_ENTRIES`,
+    `MAX_MANIFEST_METADATA_KEY_BYTES`, `MAX_MANIFEST_METADATA_VALUE_BYTES`,
+    `MAX_MANIFEST_METADATA_TOTAL_BYTES`, `validate_manifest_metadata`,
+    `validate_manifest_metadata_key`, `validate_manifest_metadata_value`),
+    bounded streaming deserialization rejecting duplicate keys and empty
+    `"metadata": {}`, chain equality enforcement on incrementals, and
+    preservation across `compact_chain`.
+  - `BackupSnapshotConfig`, `create_full_backup_with_config`,
+    `create_incremental_backup_with_config`, and
+    `OrmBackupAdapter::with_backup_metadata_entry` / `with_backup_metadata`.
+  - `RestoreMetadataValidator: Send + Sync + RefUnwindSafe` (preserving
+    `UnwindSafe` and `RefUnwindSafe` on `RestoreSnapshotConfig`),
+    `RestoreSnapshotConfig::with_metadata_validator`,
+    `OrmBackupAdapter::with_restore_metadata_validator`, and
+    `BackupError::InvalidManifestMetadata` /
+    `BackupError::RestoreMetadataRejected` (with
+    `BackupError::restore_metadata_rejected`,
+    `BackupError::restore_metadata_rejected_with_source`, and
+    `BackupError::is_restore_metadata_rejected`) enforced in
+    `RestoreFailurePhase::Validation` before payload verification or row
+    import.
+- **Breaking (Action needed):** Align repository and restore adapters that
+  expose `BlobStore` with `graphql-orm-storage` 0.30.0 (superseding unreleased
+  0.41.0's 0.27.0 pin).
+  [Migration](MIGRATION.md#0410-storage-027-compatibility)
+  - [Migration](MIGRATION.md#0410-to-0420-opaque-manifest-metadata-non_exhaustive-manifests-and-pre-restore-metadata-validation).
+
 ## Unreleased - 0.41.0
 
 - **Breaking (Action needed):** Enforce authenticated format-3 manifest

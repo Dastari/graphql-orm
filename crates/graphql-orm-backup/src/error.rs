@@ -135,6 +135,26 @@ pub enum BackupError {
         reason: String,
     },
 
+    /// Opaque manifest metadata failed key, value, or size validation.
+    #[error("invalid manifest metadata: {reason}")]
+    InvalidManifestMetadata {
+        /// Metadata validation failure.
+        reason: String,
+    },
+
+    /// A pre-restore metadata validator rejected the snapshot before any rows
+    /// were imported.
+    #[error("restore metadata rejected for {namespace}: {reason}")]
+    RestoreMetadataRejected {
+        /// Metadata key or namespace that refused the snapshot.
+        namespace: String,
+        /// Content-free refusal reason.
+        reason: String,
+        /// Optional typed cause preserved for callers inspecting `Error::source`.
+        #[source]
+        source: Option<Box<dyn std::error::Error + Send + Sync>>,
+    },
+
     /// An object's live-store key is not a valid key, or is outside the
     /// sink's [`crate::RestoreKeyScope`].
     #[error("restore target key {storage_key} rejected: {reason}")]
@@ -416,6 +436,48 @@ impl From<graphql_orm_storage::StorageError> for BackupError {
 }
 
 impl BackupError {
+    /// Builds [`BackupError::RestoreMetadataRejected`] without a typed cause.
+    #[must_use]
+    pub fn restore_metadata_rejected(
+        namespace: impl Into<String>,
+        reason: impl Into<String>,
+    ) -> Self {
+        Self::RestoreMetadataRejected {
+            namespace: namespace.into(),
+            reason: reason.into(),
+            source: None,
+        }
+    }
+
+    /// Builds [`BackupError::RestoreMetadataRejected`] preserving a typed cause
+    /// in the [`std::error::Error::source`] chain.
+    #[must_use]
+    pub fn restore_metadata_rejected_with_source(
+        namespace: impl Into<String>,
+        reason: impl Into<String>,
+        source: impl std::error::Error + Send + Sync + 'static,
+    ) -> Self {
+        Self::RestoreMetadataRejected {
+            namespace: namespace.into(),
+            reason: reason.into(),
+            source: Some(Box::new(source)),
+        }
+    }
+
+    /// Whether this error refuses a restore because a pre-restore metadata
+    /// validator rejected the manifest metadata before any import ran.
+    ///
+    /// True for [`BackupError::RestoreMetadataRejected`], also when a restore
+    /// reports it as the `source` of [`BackupError::RestoreStageFailed`].
+    #[must_use]
+    pub fn is_restore_metadata_rejected(&self) -> bool {
+        match self {
+            Self::RestoreMetadataRejected { .. } => true,
+            Self::RestoreStageFailed { source, .. } => source.is_restore_metadata_rejected(),
+            _ => false,
+        }
+    }
+
     /// Whether this error refuses a snapshot because the host's snapshot
     /// records do not admit it: it is on the revocation list, or missing from
     /// the known-snapshot list, of the repository's

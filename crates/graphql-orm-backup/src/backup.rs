@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use bytes::Bytes;
 use futures_util::{StreamExt, stream};
@@ -106,6 +106,46 @@ impl PartialEq for BackupCancellation {
 }
 
 impl Eq for BackupCancellation {}
+
+/// Extended configuration for [`create_full_backup_with_config`] and
+/// [`create_incremental_backup_with_config`].
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct BackupSnapshotConfig {
+    /// Execution, lock, and cancellation options.
+    pub execution: BackupExecutionOptions,
+    /// Opaque, namespaced key/value metadata recorded in the sealed manifest.
+    pub metadata: BTreeMap<String, String>,
+}
+
+impl BackupSnapshotConfig {
+    /// Creates default snapshot backup configuration.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sets execution, lock, and cancellation options.
+    #[must_use]
+    pub fn with_execution_options(mut self, execution: BackupExecutionOptions) -> Self {
+        self.execution = execution;
+        self
+    }
+
+    /// Inserts one opaque, namespaced metadata entry to record in the manifest.
+    #[must_use]
+    pub fn with_metadata_entry(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.metadata.insert(key.into(), value.into());
+        self
+    }
+
+    /// Replaces the metadata entries recorded in the manifest.
+    #[must_use]
+    pub fn with_metadata(mut self, metadata: BTreeMap<String, String>) -> Self {
+        self.metadata = metadata;
+        self
+    }
+}
 
 /// Request metadata for a full backup.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -224,15 +264,50 @@ pub async fn create_full_backup_with_options(
     request: FullBackupRequest,
     options: &BackupExecutionOptions,
 ) -> Result<FullBackupResult, BackupError> {
+    let config = BackupSnapshotConfig::default().with_execution_options(options.clone());
+    create_full_backup_with_config(repository, database, objects, request, &config).await
+}
+
+/// Creates a full snapshot with explicit execution options and optional
+/// opaque, namespaced manifest metadata.
+///
+/// Metadata from [`GraphqlOrmBackupAdapter::backup_metadata`] and
+/// [`BackupSnapshotConfig::metadata`] is merged and validated before acquiring
+/// the repository lock or exporting rows. Conflicting values for the same key
+/// or out-of-bounds entries fail with [`BackupError::InvalidManifestMetadata`].
+///
+/// # Errors
+///
+/// Returns [`BackupError::InvalidManifestMetadata`] if metadata validation
+/// fails, or another [`BackupError`] if planning, encoding, locking, or
+/// repository writes fail.
+pub async fn create_full_backup_with_config(
+    repository: &dyn BackupRepository,
+    database: &dyn GraphqlOrmBackupAdapter,
+    objects: &dyn BackupObjectIndex,
+    request: FullBackupRequest,
+    config: &BackupSnapshotConfig,
+) -> Result<FullBackupResult, BackupError> {
     database.ensure_backup_restore_allowed()?;
     objects.ensure_backup_allowed()?;
+    let metadata =
+        crate::metadata::merge_backup_metadata(database.backup_metadata()?, &config.metadata)?;
     // Refuse before writing payloads that no sealed manifest would reference.
     required_authenticator(repository)?.require_repository_identity()?;
-    let lock = RepositoryLock::acquire_for(repository, &options.lock, "full_backup").await?;
+    let lock =
+        RepositoryLock::acquire_for(repository, &config.execution.lock, "full_backup").await?;
     let snapshot_id = request.snapshot_id;
     let mut write = SnapshotWrite::default();
-    let result =
-        create_full_backup_inner(repository, database, objects, request, options, &mut write).await;
+    let result = create_full_backup_inner(
+        repository,
+        database,
+        objects,
+        request,
+        &config.execution,
+        metadata,
+        &mut write,
+    )
+    .await;
     let result = remove_failed_snapshot(repository, snapshot_id, &write, result).await;
     lock.finish(result, |result| Some(result.manifest.snapshot_id))
         .await
@@ -244,6 +319,7 @@ async fn create_full_backup_inner(
     objects: &dyn BackupObjectIndex,
     request: FullBackupRequest,
     options: &BackupExecutionOptions,
+    metadata: BTreeMap<String, String>,
     write: &mut SnapshotWrite,
 ) -> Result<FullBackupResult, BackupError> {
     // Under the lock, refuse a foreign durable identity before exports or payload writes.
@@ -326,6 +402,7 @@ async fn create_full_backup_inner(
         },
         objects: object_entries,
         tombstones: Vec::new(),
+        metadata,
         checksum: String::new(),
         authentication: None,
     };
@@ -380,14 +457,48 @@ pub async fn create_incremental_backup_with_options(
     request: IncrementalBackupRequest,
     options: &BackupExecutionOptions,
 ) -> Result<IncrementalBackupResult, BackupError> {
+    let config = BackupSnapshotConfig::default().with_execution_options(options.clone());
+    create_incremental_backup_with_config(repository, database, objects, request, &config).await
+}
+
+/// Creates an incremental snapshot with explicit execution options and
+/// optional opaque, namespaced manifest metadata.
+///
+/// The merged metadata must match the parent snapshot's metadata; otherwise
+/// creation fails with [`BackupError::InvalidManifestChain`] before exporting
+/// rows or writing payloads.
+///
+/// # Errors
+///
+/// Returns [`BackupError::InvalidManifestMetadata`] if metadata validation
+/// fails, [`BackupError::InvalidManifestChain`] if metadata differs from the
+/// parent chain, or another [`BackupError`] if export, encoding, locking, or
+/// repository writes fail.
+pub async fn create_incremental_backup_with_config(
+    repository: &dyn BackupRepository,
+    database: &dyn GraphqlOrmBackupAdapter,
+    objects: &dyn BackupObjectIndex,
+    request: IncrementalBackupRequest,
+    config: &BackupSnapshotConfig,
+) -> Result<IncrementalBackupResult, BackupError> {
     database.ensure_backup_restore_allowed()?;
     objects.ensure_backup_allowed()?;
+    let metadata =
+        crate::metadata::merge_backup_metadata(database.backup_metadata()?, &config.metadata)?;
     required_authenticator(repository)?.require_repository_identity()?;
-    let lock = RepositoryLock::acquire_for(repository, &options.lock, "incremental_backup").await?;
+    let lock =
+        RepositoryLock::acquire_for(repository, &config.execution.lock, "incremental_backup")
+            .await?;
     let snapshot_id = request.snapshot_id;
     let mut write = SnapshotWrite::default();
     let result = create_incremental_backup_inner(
-        repository, database, objects, request, options, &mut write,
+        repository,
+        database,
+        objects,
+        request,
+        &config.execution,
+        metadata,
+        &mut write,
     )
     .await;
     let result = remove_failed_snapshot(repository, snapshot_id, &write, result).await;
@@ -401,6 +512,7 @@ async fn create_incremental_backup_inner(
     objects: &dyn BackupObjectIndex,
     request: IncrementalBackupRequest,
     options: &BackupExecutionOptions,
+    metadata: BTreeMap<String, String>,
     write: &mut SnapshotWrite,
 ) -> Result<IncrementalBackupResult, BackupError> {
     // Under the lock, refuse a foreign durable identity before exports or payload writes.
@@ -424,7 +536,7 @@ async fn create_incremental_backup_inner(
     )
     .await?;
     let schema = database.schema_snapshot().await?;
-    ensure_extends_parent(&parent_chain, &request, &schema)?;
+    ensure_extends_parent(&parent_chain, &request, &schema, &metadata)?;
     let changes = database
         .export_incremental(request.parent_snapshot_id)
         .await?;
@@ -500,6 +612,7 @@ async fn create_incremental_backup_inner(
         },
         objects: object_entries,
         tombstones,
+        metadata,
         checksum: String::new(),
         authentication: None,
     };
@@ -646,6 +759,7 @@ fn ensure_extends_parent(
     parent_chain: &[BackupSnapshotManifest],
     request: &IncrementalBackupRequest,
     schema: &GraphqlOrmBackupSchema,
+    metadata: &BTreeMap<String, String>,
 ) -> Result<(), BackupError> {
     let parent = parent_chain
         .last()
@@ -665,6 +779,13 @@ fn ensure_extends_parent(
         return Err(BackupError::InvalidManifestChain {
             reason: format!(
                 "{detail}incremental snapshot {} schema hash does not match parent {}; start a new full backup after a schema or change journal key encoding change",
+                request.snapshot_id, parent.snapshot_id
+            ),
+        });
+    } else if &parent.metadata != metadata {
+        return Err(BackupError::InvalidManifestChain {
+            reason: format!(
+                "incremental snapshot {} metadata does not match parent {}; start a new full backup after a metadata change",
                 request.snapshot_id, parent.snapshot_id
             ),
         });
