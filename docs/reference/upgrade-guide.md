@@ -84,7 +84,7 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   `OrmAiSessionTriageService`, additive tables
   `graphql_orm_ai_session_triage` and `graphql_orm_ai_session_visits`, and
   optional GraphQL fields on `AiQueryRoot`/`AiMutationRoot` (#1057).
-  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01850-to-01900-session-triage-and-visit-tracking)
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01890-to-01900-session-triage-and-visit-tracking)
 - **No action** — AI 0.189.0 forwards
   `FieldPolicy::is_read_field_row_independent` through `CustodyFieldPolicy` so a
   host's row-independence opt-in survives the custody database handle.

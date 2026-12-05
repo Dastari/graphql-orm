@@ -27,7 +27,7 @@ conversation timestamps or event streams.
 Bumps `AI_SCHEMA_MODULE_VERSION` to `0.88.0` (additive tables
 `graphql_orm_ai_session_triage` and `graphql_orm_ai_session_visits`; existing
 tables and backups remain untouched).
-See the [migration guide](MIGRATION.md#01850-to-01900-session-triage-and-visit-tracking).
+See the [migration guide](MIGRATION.md#01890-to-01900-session-triage-and-visit-tracking).
 
 AI 0.189.0 forwards `FieldPolicy::is_read_field_row_independent` through
 `CustodyFieldPolicy` so a host's row-independence declaration survives the

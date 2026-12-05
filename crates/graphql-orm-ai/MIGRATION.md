@@ -10,7 +10,7 @@ supersedes: []
 
 # Migration Guide
 
-## 0.185.0 to 0.190.0: session triage and visit tracking
+## 0.189.0 to 0.190.0: session triage and visit tracking
 
 **Action needed** to apply the additive `AiSchemaModule` `0.88.0` migration and
 (optionally) install `Arc<dyn AiSessionTriageService>` and schedule

@@ -65,7 +65,7 @@ supersedes: []
     session deletion retention (`OrmAiSessionRetentionService`) purges triage
     and visit rows in dedicated bounded passes in the same transaction that
     finalizes deleted sessions.
-  [Migration](MIGRATION.md#01850-to-01900-session-triage-and-visit-tracking)
+  [Migration](MIGRATION.md#01890-to-01900-session-triage-and-visit-tracking)
 
 ## Unreleased - 0.189.0
 
