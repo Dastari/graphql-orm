@@ -49,26 +49,25 @@ packages=(
 
 checked=0
 version_permitted=0
-for package in "${packages[@]}"; do
-  crate_prefix="crates/${package}"
-  if [[ ! -f "${baseline_root}/${crate_prefix}/Cargo.toml" ]]; then
-    echo "semver: ${package} is new relative to the baseline"
-    continue
-  fi
-  if ! git -C "${repository_root}" diff --quiet "${base}"...HEAD -- \
-    "${crate_prefix}/Cargo.toml" "${crate_prefix}/src"; then
-    echo "semver: checking ${package}"
-    native_log="${temporary_root}/${package}.log"
-    CARGO_TERM_COLOR=never cargo semver-checks \
-      --package "${package}" \
-      --verbose \
-      --manifest-path "${repository_root}/${crate_prefix}/Cargo.toml" \
-      --baseline-root "${baseline_root}/${crate_prefix}" \
-      --default-features 2>&1 | tee "${native_log}"
-    # An empty successful report is possible for implicitly selected private
-    # workspace packages. Require native per-package execution evidence before
-    # assigning any result; fail closed if the tool changes its output format.
-    counts=$(python3 - "${native_log}" "${package}" <<'PYCOUNTS'
+
+# Check one package with one feature selection: check_lane PACKAGE LANE FLAG...
+check_lane() {
+  local package=$1 lane=$2
+  local crate_prefix="crates/${package}"
+  local native_log counts
+  shift 2
+  echo "semver: checking ${package} (${lane})"
+  native_log="${temporary_root}/${package}-${lane}.log"
+  CARGO_TERM_COLOR=never cargo semver-checks \
+    --package "${package}" \
+    --verbose \
+    --manifest-path "${repository_root}/${crate_prefix}/Cargo.toml" \
+    --baseline-root "${baseline_root}/${crate_prefix}" \
+    "$@" 2>&1 | tee "${native_log}"
+  # An empty successful report is possible for implicitly selected private
+  # workspace packages. Require native per-package execution evidence before
+  # assigning any result; fail closed if the tool changes its output format.
+  counts=$(python3 - "${native_log}" "${package}" <<'PYCOUNTS'
 import re
 import sys
 from pathlib import Path
@@ -88,12 +87,27 @@ if int(started[0][0]) == 0:
 print(started[0][0])
 PYCOUNTS
 )
-    if [[ ${counts} -gt 0 ]]; then
-      checked=$((checked + 1))
-      echo "semver: ${package}: ${counts} native compatibility checks completed"
-    else
-      version_permitted=$((version_permitted + 1))
-      echo "semver: ${package}: version policy permits changes; zero compatibility checks (not API compatibility proof)"
+  if [[ ${counts} -gt 0 ]]; then
+    checked=$((checked + 1))
+    echo "semver: ${package} (${lane}): ${counts} native compatibility checks completed"
+  else
+    version_permitted=$((version_permitted + 1))
+    echo "semver: ${package} (${lane}): version policy permits changes; zero compatibility checks (not API compatibility proof)"
+  fi
+}
+
+for package in "${packages[@]}"; do
+  crate_prefix="crates/${package}"
+  if [[ ! -f "${baseline_root}/${crate_prefix}/Cargo.toml" ]]; then
+    echo "semver: ${package} is new relative to the baseline"
+    continue
+  fi
+  if ! git -C "${repository_root}" diff --quiet "${base}"...HEAD -- \
+    "${crate_prefix}/Cargo.toml" "${crate_prefix}/src" "${crate_prefix}/vendor"; then
+    check_lane "${package}" default --default-features
+    # The default features build only `local`. This mirrors the CI semver job.
+    if [[ ${package} == graphql-orm-storage ]]; then
+      check_lane "${package}" local,s3,smb --only-explicit-features --features local,s3,smb
     fi
   else
     echo "semver: ${package} has no public/runtime changes"

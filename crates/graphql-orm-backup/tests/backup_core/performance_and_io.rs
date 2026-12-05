@@ -432,6 +432,17 @@ struct MockDb {
 
 #[async_trait]
 impl GraphqlOrmBackupAdapter for MockDb {
+    fn backup_metadata(&self) -> Result<std::collections::BTreeMap<String, String>, BackupError> {
+        Ok(std::collections::BTreeMap::new())
+    }
+
+    fn validate_restore_metadata(
+        &self,
+        _metadata: &std::collections::BTreeMap<String, String>,
+    ) -> Result<(), BackupError> {
+        Ok(())
+    }
+
     async fn schema_snapshot(&self) -> Result<GraphqlOrmBackupSchema, BackupError> {
         Ok(GraphqlOrmBackupSchema {
             backend: "sqlite".to_string(),
@@ -945,18 +956,10 @@ async fn compact_chain_ignores_create_or_update_change_without_row() {
             .await
             .expect("put change");
 
-        let mut inc_manifest = BackupSnapshotManifest {
-            format_version: BACKUP_FORMAT_VERSION,
-            snapshot_id: inc_id,
-            parent_snapshot_id: Some(full_id),
-            created_at: 301,
-            app_id: "perf-app".to_string(),
-            app_version: "1.0.0".to_string(),
-            graphql_orm_schema_version: "20261204".to_string(),
-            graphql_orm_schema_hash: "schema-hash-1033".to_string(),
-            database_backend: "sqlite".to_string(),
-            backup_kind: BackupKind::Incremental,
-            database: DatabaseBackupManifest {
+        let mut inc_manifest = BackupSnapshotManifest::builder(
+            inc_id,
+            BackupKind::Incremental,
+            DatabaseBackupManifest {
                 export_format: "jsonl".to_string(),
                 compression: BackupCompression::Zstd,
                 row_count: 1,
@@ -969,11 +972,16 @@ async fn compact_chain_ignores_create_or_update_change_without_row() {
                     sha256_hex: change_sha,
                 }],
             },
-            objects: Vec::new(),
-            tombstones: Vec::new(),
-            checksum: String::new(),
-            authentication: None,
-        };
+        )
+        .format_version(BACKUP_FORMAT_VERSION)
+        .parent_snapshot_id(Some(full_id))
+        .created_at(301)
+        .app_id("perf-app")
+        .app_version("1.0.0")
+        .graphql_orm_schema_version("20261204")
+        .graphql_orm_schema_hash("schema-hash-1033")
+        .database_backend("sqlite")
+        .build();
         write_manifest(&repo, &mut inc_manifest)
             .await
             .expect("write inc manifest");

@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -38,7 +38,9 @@ pub enum BackupCompression {
 /// Durable manifest describing one backup snapshot.
 ///
 /// Unknown fields are rejected when reading, so every accepted field is
-/// covered by the checksum and the seal.
+/// covered by the checksum and the seal. Construct new values with
+/// [`BackupSnapshotManifest::builder`].
+#[non_exhaustive]
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BackupSnapshotManifest {
@@ -68,6 +70,15 @@ pub struct BackupSnapshotManifest {
     pub objects: Vec<ObjectBackupEntry>,
     /// Delete tombstones included in the snapshot.
     pub tombstones: Vec<BackupTombstone>,
+    /// Opaque, namespaced key/value metadata covered by the checksum and seal.
+    ///
+    /// Absent from manifests written before metadata support or when empty.
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "crate::metadata::deserialize_manifest_metadata"
+    )]
+    pub metadata: BTreeMap<String, String>,
     /// Manifest checksum. The checksum field itself is cleared while hashing.
     ///
     /// This plain SHA-256 detects accidental corruption only. Anyone who can
@@ -79,6 +90,163 @@ pub struct BackupSnapshotManifest {
     /// and format 1 manifests have no seal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authentication: Option<ManifestMac>,
+}
+
+impl BackupSnapshotManifest {
+    /// Starts a builder for a [`BackupSnapshotManifest`] with
+    /// `format_version = BACKUP_FORMAT_VERSION` and empty optional collections.
+    #[must_use]
+    pub fn builder(
+        snapshot_id: Uuid,
+        backup_kind: BackupKind,
+        database: DatabaseBackupManifest,
+    ) -> BackupSnapshotManifestBuilder {
+        BackupSnapshotManifestBuilder::new(snapshot_id, backup_kind, database)
+    }
+}
+
+/// Builder for constructing a [`BackupSnapshotManifest`] without depending on
+/// exhaustive struct-literal initialization.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BackupSnapshotManifestBuilder {
+    manifest: BackupSnapshotManifest,
+}
+
+impl BackupSnapshotManifestBuilder {
+    /// Creates a builder initialized with [`BACKUP_FORMAT_VERSION`], the given
+    /// snapshot identity, kind, and database payload manifest, and empty
+    /// optional fields.
+    #[must_use]
+    pub fn new(
+        snapshot_id: Uuid,
+        backup_kind: BackupKind,
+        database: DatabaseBackupManifest,
+    ) -> Self {
+        Self {
+            manifest: BackupSnapshotManifest {
+                format_version: BACKUP_FORMAT_VERSION,
+                snapshot_id,
+                parent_snapshot_id: None,
+                created_at: 0,
+                app_id: String::new(),
+                app_version: String::new(),
+                graphql_orm_schema_version: String::new(),
+                graphql_orm_schema_hash: String::new(),
+                database_backend: String::new(),
+                backup_kind,
+                database,
+                objects: Vec::new(),
+                tombstones: Vec::new(),
+                metadata: BTreeMap::new(),
+                checksum: String::new(),
+                authentication: None,
+            },
+        }
+    }
+
+    /// Sets [`BackupSnapshotManifest::format_version`].
+    #[must_use]
+    pub fn format_version(mut self, format_version: u32) -> Self {
+        self.manifest.format_version = format_version;
+        self
+    }
+
+    /// Sets [`BackupSnapshotManifest::parent_snapshot_id`].
+    #[must_use]
+    pub fn parent_snapshot_id(mut self, parent_snapshot_id: Option<Uuid>) -> Self {
+        self.manifest.parent_snapshot_id = parent_snapshot_id;
+        self
+    }
+
+    /// Sets [`BackupSnapshotManifest::created_at`].
+    #[must_use]
+    pub fn created_at(mut self, created_at: i64) -> Self {
+        self.manifest.created_at = created_at;
+        self
+    }
+
+    /// Sets [`BackupSnapshotManifest::app_id`].
+    #[must_use]
+    pub fn app_id(mut self, app_id: impl Into<String>) -> Self {
+        self.manifest.app_id = app_id.into();
+        self
+    }
+
+    /// Sets [`BackupSnapshotManifest::app_version`].
+    #[must_use]
+    pub fn app_version(mut self, app_version: impl Into<String>) -> Self {
+        self.manifest.app_version = app_version.into();
+        self
+    }
+
+    /// Sets [`BackupSnapshotManifest::graphql_orm_schema_version`].
+    #[must_use]
+    pub fn graphql_orm_schema_version(mut self, version: impl Into<String>) -> Self {
+        self.manifest.graphql_orm_schema_version = version.into();
+        self
+    }
+
+    /// Sets [`BackupSnapshotManifest::graphql_orm_schema_hash`].
+    #[must_use]
+    pub fn graphql_orm_schema_hash(mut self, hash: impl Into<String>) -> Self {
+        self.manifest.graphql_orm_schema_hash = hash.into();
+        self
+    }
+
+    /// Sets [`BackupSnapshotManifest::database_backend`].
+    #[must_use]
+    pub fn database_backend(mut self, backend: impl Into<String>) -> Self {
+        self.manifest.database_backend = backend.into();
+        self
+    }
+
+    /// Sets [`BackupSnapshotManifest::objects`].
+    #[must_use]
+    pub fn objects(mut self, objects: Vec<ObjectBackupEntry>) -> Self {
+        self.manifest.objects = objects;
+        self
+    }
+
+    /// Sets [`BackupSnapshotManifest::tombstones`].
+    #[must_use]
+    pub fn tombstones(mut self, tombstones: Vec<BackupTombstone>) -> Self {
+        self.manifest.tombstones = tombstones;
+        self
+    }
+
+    /// Replaces [`BackupSnapshotManifest::metadata`].
+    #[must_use]
+    pub fn metadata(mut self, metadata: BTreeMap<String, String>) -> Self {
+        self.manifest.metadata = metadata;
+        self
+    }
+
+    /// Inserts one entry into [`BackupSnapshotManifest::metadata`].
+    #[must_use]
+    pub fn metadata_entry(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.manifest.metadata.insert(key.into(), value.into());
+        self
+    }
+
+    /// Sets [`BackupSnapshotManifest::checksum`].
+    #[must_use]
+    pub fn checksum(mut self, checksum: impl Into<String>) -> Self {
+        self.manifest.checksum = checksum.into();
+        self
+    }
+
+    /// Sets [`BackupSnapshotManifest::authentication`].
+    #[must_use]
+    pub fn authentication(mut self, authentication: Option<ManifestMac>) -> Self {
+        self.manifest.authentication = authentication;
+        self
+    }
+
+    /// Finishes constructing the [`BackupSnapshotManifest`].
+    #[must_use]
+    pub fn build(self) -> BackupSnapshotManifest {
+        self.manifest
+    }
 }
 
 /// MAC algorithm used to seal a manifest.
@@ -446,6 +614,8 @@ pub fn validate_manifest_entries(manifest: &BackupSnapshotManifest) -> Result<()
             )));
         }
     }
+    crate::validate_manifest_metadata(&manifest.metadata)
+        .map_err(|error| invalid(error.to_string()))?;
     Ok(())
 }
 
@@ -664,6 +834,15 @@ pub fn validate_manifest_chain(chain: &[BackupSnapshotManifest]) -> Result<(), B
                 ),
             });
         }
+
+        if child.metadata != parent.metadata {
+            return Err(BackupError::InvalidManifestChain {
+                reason: format!(
+                    "snapshot {} metadata does not match parent {}",
+                    child.snapshot_id, parent.snapshot_id
+                ),
+            });
+        }
     }
 
     Ok(())
@@ -716,6 +895,8 @@ struct ChecksumManifestView<'a> {
     database: &'a DatabaseBackupManifest,
     objects: &'a [ObjectBackupEntry],
     tombstones: &'a [BackupTombstone],
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    metadata: &'a BTreeMap<String, String>,
     checksum: &'static str,
 }
 
@@ -735,6 +916,7 @@ impl<'a> From<&'a BackupSnapshotManifest> for ChecksumManifestView<'a> {
             database: &manifest.database,
             objects: &manifest.objects,
             tombstones: &manifest.tombstones,
+            metadata: &manifest.metadata,
             checksum: "",
         }
     }

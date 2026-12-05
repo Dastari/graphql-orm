@@ -1,0 +1,22 @@
+[package]
+name = "ai-backup-preflight-fixture"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+resolver = "3"
+
+[dependencies]
+graphql-orm = { path = "../../..", default-features = false, features = ["sqlite"] }
+graphql-orm-ai = { path = "../../../../graphql-orm-ai", default-features = false, features = ["sqlite"] }
+graphql-orm-backup = { path = "../../../../graphql-orm-backup", default-features = false, features = ["local", "orm-sqlite"] }
+
+[dev-dependencies]
+agql-auth = { git = "https://github.com/Dastari/agql-auth.git", tag = "v0.27.0", version = "0.27.0" }
+async-trait = "0.1"
+bytes = "1"
+tempfile = "3"
+time = "0.3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+uuid = { version = "1", features = ["v4"] }

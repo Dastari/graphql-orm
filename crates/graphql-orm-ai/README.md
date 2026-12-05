@@ -18,6 +18,17 @@ adapters (matching local-process adapters; opt in with
 `AiHarnessEnvironmentAllowlist` for local harness processes.
 [Migration guide](MIGRATION.md#private-disclosure-schema-fields-default-off-http-entity-references-and-local-harness-environment-allowlist-1063)
 
+AI 0.198.0 adds `AiBackupSchemaModuleIdentity` and `AiBackupRestorePreflight`
+(with opt-in `require_identity` strict mode) so hosts record the AI schema
+module ID, version, and compiled fingerprint in backup metadata and refuse
+backups taken by a newer AI schema module (or carrying a malformed identity, or
+lacking an identity under strict mode) with a typed error before any rows are
+imported, while routing older-module backups, same-version fingerprint
+mismatches, and default pre-identity backups through the existing
+reviewed-mismatch path. No schema or data migration is needed
+(`AI_SCHEMA_MODULE_VERSION` remains `0.89.0`).
+See the [migration guide](MIGRATION.md#backup-schema-module-identity-and-pre-import-newer-module-refusal-1097).
+
 AI 0.197.0 merges main's AI 0.189.0 and 0.190.0 changes (custody field-policy
 row-independence forwarding and per-principal session triage) into the breaking
 line, combining main's `0.88.0` triage tables with the breaking line's `0.87.0`
