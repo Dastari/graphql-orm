@@ -27,7 +27,7 @@ use uuid::Uuid;
 use crate::{
     BackupByteLimit, BackupCapacityLimits, BackupChangeExport, BackupError, BackupObjectIndex,
     BackupObjectRef, BackupRow, BackupTableExport, GraphqlOrmBackupAdapter, GraphqlOrmBackupSchema,
-    RestoreContext, RestoreMode, collect_backup_stream,
+    RestoreContext, RestoreMetadataValidator, RestoreMode, collect_backup_stream,
 };
 
 #[cfg(feature = "orm-sqlite")]
@@ -66,6 +66,8 @@ pub struct OrmBackupAdapter {
     migration_version: Option<String>,
     column_policy_overrides: Vec<ColumnPolicyOverride>,
     canonical_journal_keys: bool,
+    backup_metadata: BTreeMap<String, String>,
+    restore_metadata_validators: Vec<Arc<dyn RestoreMetadataValidator>>,
 }
 
 struct ColumnPolicyOverride {
@@ -87,7 +89,40 @@ impl OrmBackupAdapter {
             migration_version: None,
             column_policy_overrides: Vec::new(),
             canonical_journal_keys: false,
+            backup_metadata: BTreeMap::new(),
+            restore_metadata_validators: Vec::new(),
         }
+    }
+
+    /// Inserts one opaque, namespaced metadata entry that backups produced by
+    /// this adapter record in the sealed manifest.
+    #[must_use]
+    pub fn with_backup_metadata_entry(
+        mut self,
+        key: impl Into<String>,
+        value: impl Into<String>,
+    ) -> Self {
+        self.backup_metadata.insert(key.into(), value.into());
+        self
+    }
+
+    /// Replaces the opaque, namespaced metadata entries that backups produced
+    /// by this adapter record in the sealed manifest.
+    #[must_use]
+    pub fn with_backup_metadata(mut self, metadata: BTreeMap<String, String>) -> Self {
+        self.backup_metadata = metadata;
+        self
+    }
+
+    /// Registers a pre-restore metadata validator enforced before target checks
+    /// or row imports run during [`crate::restore_snapshot`].
+    #[must_use]
+    pub fn with_restore_metadata_validator(
+        mut self,
+        validator: Arc<dyn RestoreMetadataValidator>,
+    ) -> Self {
+        self.restore_metadata_validators.push(validator);
+        self
     }
 
     /// Uses the PostgreSQL canonical change journal key format for this adapter.
@@ -368,6 +403,21 @@ impl OrmBackupAdapter {
 impl GraphqlOrmBackupAdapter for OrmBackupAdapter {
     fn ensure_backup_restore_allowed(&self) -> Result<(), BackupError> {
         require_orm_backup_restore(&self.database)
+    }
+
+    fn backup_metadata(&self) -> Result<BTreeMap<String, String>, BackupError> {
+        crate::validate_manifest_metadata(&self.backup_metadata)?;
+        Ok(self.backup_metadata.clone())
+    }
+
+    fn validate_restore_metadata(
+        &self,
+        metadata: &BTreeMap<String, String>,
+    ) -> Result<(), BackupError> {
+        for validator in &self.restore_metadata_validators {
+            validator.validate_restore_metadata(metadata)?;
+        }
+        Ok(())
     }
 
     async fn schema_snapshot(&self) -> Result<GraphqlOrmBackupSchema, BackupError> {

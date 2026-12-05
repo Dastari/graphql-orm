@@ -2032,6 +2032,657 @@ async fn owned_mssql_upgrades_legacy_approval_lookup_index() {
     legacy_approval_upgrade::legacy_approval_upgrade(&database).await;
 }
 
+fn simulated_backup_identity(version: &'static str) -> AiBackupSchemaModuleIdentity {
+    use graphql_orm::graphql::orm::{
+        SchemaModuleDescriptor, backup_descriptors_from_entities, stable_schema_module_fingerprint,
+    };
+    let module = AiSchemaModule;
+    let descriptor = SchemaModuleDescriptor::new(AI_SCHEMA_MODULE_ID, version, AI_TABLE_NAMESPACE);
+    let fingerprint = stable_schema_module_fingerprint(
+        &descriptor,
+        &backup_descriptors_from_entities(module.entities()),
+        module.restore_hooks(),
+    );
+    AiBackupSchemaModuleIdentity::new(AI_SCHEMA_MODULE_ID, version, fingerprint)
+        .expect("simulated backup identity should validate")
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn owned_postgres_backup_restore_preflight_enforces_module_identity_before_import() {
+    use graphql_orm::graphql::orm::{GraphqlOrmBackupRuntime, RestoreContext};
+    use std::collections::BTreeMap;
+
+    let Some((source_server, source_db)) = owned_database().await else {
+        return;
+    };
+    let Some((target_server, target_db)) = owned_database().await else {
+        return;
+    };
+
+    let module = AiSchemaModule;
+    let entities = module.entities().to_vec();
+    for (server, db) in [(&source_server, &source_db), (&target_server, &target_db)] {
+        let migration = db
+            .schema()
+            .plan_migration_to_entities("ai-pg-backup-preflight-v1", "AI module", &entities)
+            .await
+            .expect("plan AI migration on PostgreSQL");
+        apply_parity_migration(server, db, &migration).await;
+    }
+
+    let clock = Arc::new(SystemClock);
+    OrmAiRuntimeRecoveryService::new(source_db.clone(), clock.clone())
+        .readiness_proof()
+        .await
+        .expect("source records initial live epoch");
+    let session_id = Uuid::new_v4();
+    PostgresRestoreAttachmentSessionSeed::insert(
+        &source_db,
+        CreatePostgresRestoreAttachmentSessionSeedInput {
+            id: session_id,
+            owner_principal_kind: "user".to_owned(),
+            owner_subject: "pg-preflight-owner".to_owned(),
+            tenant_id: Some("tenant-1".to_owned()),
+            scope_kind: "project".to_owned(),
+            scope_id: "proj-pg".to_owned(),
+            title: "postgres preflight session".to_owned(),
+            state: "active".to_owned(),
+            stream_head: 0,
+            message_head: 0,
+            last_activity_at: 1_900_000_000,
+            archived_at: None,
+            deleted_at: None,
+        },
+    )
+    .await
+    .expect("seed source session");
+
+    let backup_schema = source_db.schema_snapshot("ai-pg-backup-preflight-v1", &entities);
+    let mut descriptors = source_db.list_backup_entities(&entities);
+    descriptors.sort_by_key(|d| (d.export_order, d.table_name.clone()));
+    let mut snapshot = source_db
+        .begin_consistent_snapshot()
+        .await
+        .expect("begin PostgreSQL backup snapshot");
+    let mut exported_rows = BTreeMap::new();
+    for descriptor in &descriptors {
+        let rows = source_db
+            .export_table_rows(&mut snapshot, descriptor)
+            .await
+            .expect("export PostgreSQL table rows");
+        exported_rows.insert(descriptor.table_name.clone(), rows);
+    }
+    drop(snapshot);
+
+    let target_schema = target_db.schema_snapshot("ai-pg-backup-preflight-v1", &entities);
+    let assert_target_empty = || async {
+        for entity in &entities {
+            let sql = format!("SELECT COUNT(*) FROM \"{}\"", entity.table_name);
+            let count: (i64,) = graphql_orm::sqlx::query_as(&sql)
+                .fetch_one(target_db.pool())
+                .await
+                .expect("count target PostgreSQL rows");
+            assert_eq!(
+                count.0, 0,
+                "refused PostgreSQL restore must leave {} untouched",
+                entity.table_name
+            );
+        }
+    };
+    let clear_target = || async {
+        let tables = entities
+            .iter()
+            .map(|entity| format!("\"{}\"", entity.table_name))
+            .collect::<Vec<_>>()
+            .join(", ");
+        graphql_orm::sqlx::query(&format!("TRUNCATE TABLE {tables} CASCADE"))
+            .execute(target_db.pool())
+            .await
+            .expect("truncate target AI tables");
+    };
+
+    // 1. Newer-module backup is refused BEFORE import with zero rows written.
+    let older_running = simulated_backup_identity("0.84.0");
+    let older_preflight =
+        AiBackupRestorePreflight::for_module(older_running).expect("older preflight");
+    let mut current_meta = BTreeMap::new();
+    AiBackupSchemaModuleIdentity::write_current_to_metadata(&mut current_meta)
+        .expect("record current module identity");
+    let err = older_preflight
+        .restore_backup_rows(
+            &target_db,
+            &current_meta,
+            &backup_schema,
+            &target_schema,
+            &exported_rows,
+            &RestoreContext::empty_database(),
+        )
+        .await
+        .expect_err("older build must refuse newer-module PostgreSQL backup");
+    assert!(matches!(
+        err,
+        AiBackupRestoreError::Preflight(AiBackupRestorePreflightError::NewerSchemaModule { .. })
+    ));
+    assert_target_empty().await;
+
+    // 2. Malformed identity is refused BEFORE import with zero rows written.
+    let current_preflight =
+        AiBackupRestorePreflight::for_current_module().expect("current preflight");
+    let bad_meta = BTreeMap::from([(
+        AI_BACKUP_SCHEMA_MODULE_IDENTITY_KEY.to_owned(),
+        "{malformed".to_owned(),
+    )]);
+    let err = current_preflight
+        .restore_backup_rows(
+            &target_db,
+            &bad_meta,
+            &backup_schema,
+            &target_schema,
+            &exported_rows,
+            &RestoreContext::empty_database(),
+        )
+        .await
+        .expect_err("malformed identity must be refused on PostgreSQL");
+    assert!(matches!(
+        err,
+        AiBackupRestoreError::Preflight(
+            AiBackupRestorePreflightError::MalformedModuleIdentity { .. }
+        )
+    ));
+    assert_target_empty().await;
+
+    // 2b. Strict require_identity(true) refuses pre-identity backup with zero rows written.
+    let strict_preflight = current_preflight.clone().require_identity(true);
+    let err = strict_preflight
+        .restore_backup_rows(
+            &target_db,
+            &BTreeMap::new(),
+            &backup_schema,
+            &target_schema,
+            &exported_rows,
+            &RestoreContext::empty_database(),
+        )
+        .await
+        .expect_err("strict preflight must refuse backup without identity on PostgreSQL");
+    assert!(matches!(
+        err,
+        AiBackupRestoreError::Preflight(
+            AiBackupRestorePreflightError::MissingModuleIdentity { .. }
+        )
+    ));
+    assert_target_empty().await;
+
+    // 3. Older-module backup takes the reviewed-mismatch path.
+    let older_backup = simulated_backup_identity("0.84.0");
+    let mut older_meta = BTreeMap::new();
+    older_backup
+        .write_to_metadata(&mut older_meta)
+        .expect("write older metadata");
+    let decision = current_preflight
+        .restore_backup_rows(
+            &target_db,
+            &older_meta,
+            &backup_schema,
+            &target_schema,
+            &exported_rows,
+            &RestoreContext::empty_database(),
+        )
+        .await
+        .expect("older-module PostgreSQL backup restores");
+    assert!(matches!(
+        decision,
+        AiBackupRestorePreflightDecision::OlderModule { .. }
+    ));
+    assert!(
+        PostgresRestoreAttachmentSessionSeed::find_by_id(&target_db, &session_id)
+            .await
+            .expect("query restored session")
+            .is_some()
+    );
+    let recovery = OrmAiRuntimeRecoveryService::new(target_db.clone(), clock.clone());
+    let applied = recovery
+        .reconcile_restore(
+            &OrmAiRestoreFactCollector::new(target_db.clone()),
+            decision
+                .snapshot_module_fingerprint()
+                .expect("older fingerprint"),
+            Some("operator".to_owned()),
+        )
+        .await
+        .expect("reconcile older PostgreSQL restore");
+    assert!(applied.plan().plan().issues.iter().any(|issue| {
+        issue.severity == AiRestoreIssueSeverity::Fatal
+            && issue.code == "AI_RESTORE_SCHEMA_FINGERPRINT_MISMATCH"
+    }));
+    recovery
+        .acknowledge_reviewed_restore(applied.epoch_id(), "operator", "reviewed older restore")
+        .await
+        .expect("acknowledge older PostgreSQL restore");
+
+    // 4. Same-version backup restores normally without fingerprint mismatch.
+    clear_target().await;
+    let decision = current_preflight
+        .restore_backup_rows(
+            &target_db,
+            &current_meta,
+            &backup_schema,
+            &target_schema,
+            &exported_rows,
+            &RestoreContext::empty_database(),
+        )
+        .await
+        .expect("same-version PostgreSQL backup restores");
+    assert!(matches!(
+        decision,
+        AiBackupRestorePreflightDecision::ExactMatch { .. }
+    ));
+    let same_applied = recovery
+        .reconcile_restore(
+            &OrmAiRestoreFactCollector::new(target_db.clone()),
+            decision
+                .snapshot_module_fingerprint()
+                .expect("current fingerprint"),
+            Some("operator".to_owned()),
+        )
+        .await
+        .expect("reconcile same-version PostgreSQL restore");
+    assert!(
+        !same_applied
+            .plan()
+            .plan()
+            .issues
+            .iter()
+            .any(|issue| issue.code == "AI_RESTORE_SCHEMA_FINGERPRINT_MISMATCH")
+    );
+    recovery
+        .acknowledge_reviewed_restore(same_applied.epoch_id(), "operator", "reviewed same restore")
+        .await
+        .expect("acknowledge same-version PostgreSQL restore");
+
+    // 4b. Same-version fingerprint mismatch routes to the existing reviewed-mismatch path.
+    clear_target().await;
+    let divergent_same_version = AiBackupSchemaModuleIdentity::new(
+        AI_SCHEMA_MODULE_ID,
+        AI_SCHEMA_MODULE_VERSION,
+        "0000000000000000",
+    )
+    .expect("valid divergent same-version identity");
+    let mut divergent_meta = BTreeMap::new();
+    divergent_same_version
+        .write_to_metadata(&mut divergent_meta)
+        .expect("write divergent same-version metadata");
+    let decision = current_preflight
+        .restore_backup_rows(
+            &target_db,
+            &divergent_meta,
+            &backup_schema,
+            &target_schema,
+            &exported_rows,
+            &RestoreContext::empty_database(),
+        )
+        .await
+        .expect("same-version fingerprint mismatch routes to reviewed path on PostgreSQL");
+    assert!(matches!(
+        decision,
+        AiBackupRestorePreflightDecision::SameVersionFingerprintMismatch { .. }
+    ));
+    let divergent_applied = recovery
+        .reconcile_restore(
+            &OrmAiRestoreFactCollector::new(target_db.clone()),
+            decision
+                .snapshot_module_fingerprint()
+                .expect("divergent backup fingerprint"),
+            Some("operator".to_owned()),
+        )
+        .await
+        .expect("reconcile same-version fingerprint mismatch on PostgreSQL");
+    assert!(divergent_applied.plan().plan().issues.iter().any(|issue| {
+        issue.severity == AiRestoreIssueSeverity::Fatal
+            && issue.code == "AI_RESTORE_SCHEMA_FINGERPRINT_MISMATCH"
+    }));
+    recovery
+        .acknowledge_reviewed_restore(
+            divergent_applied.epoch_id(),
+            "operator",
+            "reviewed same-version fingerprint mismatch",
+        )
+        .await
+        .expect("acknowledge same-version fingerprint mismatch on PostgreSQL");
+
+    // 5. Backup with no identity takes the existing path.
+    clear_target().await;
+    let decision = current_preflight
+        .restore_backup_rows(
+            &target_db,
+            &BTreeMap::new(),
+            &backup_schema,
+            &target_schema,
+            &exported_rows,
+            &RestoreContext::empty_database(),
+        )
+        .await
+        .expect("legacy PostgreSQL backup without identity restores");
+    assert_eq!(
+        decision,
+        AiBackupRestorePreflightDecision::LegacyWithoutIdentity
+    );
+    let legacy_applied = recovery
+        .reconcile_restore(
+            &OrmAiRestoreFactCollector::new(target_db.clone()),
+            AiBackupSchemaModuleIdentity::current()
+                .expect("current identity")
+                .fingerprint,
+            Some("operator".to_owned()),
+        )
+        .await
+        .expect("reconcile legacy PostgreSQL restore");
+    recovery
+        .acknowledge_reviewed_restore(
+            legacy_applied.epoch_id(),
+            "operator",
+            "reviewed legacy restore",
+        )
+        .await
+        .expect("acknowledge legacy PostgreSQL restore");
+
+    drop(target_db);
+    drop(target_server);
+    drop(source_db);
+    drop(source_server);
+}
+
+#[cfg(feature = "mssql")]
+#[tokio::test]
+async fn owned_mssql_backup_restore_preflight_enforces_module_identity_before_import() {
+    use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let Some((server, database)) = owned_database().await else {
+        return;
+    };
+
+    let module = AiSchemaModule;
+    let migration = database
+        .schema()
+        .plan_migration_to_entities(
+            "ai-mssql-backup-preflight-v1",
+            "AI module",
+            module.entities(),
+        )
+        .await
+        .expect("plan AI migration on SQL Server");
+    apply_parity_migration(&server, &database, &migration).await;
+
+    let clock = Arc::new(SystemClock);
+    let current_identity =
+        AiBackupSchemaModuleIdentity::current().expect("current MSSQL AI module identity");
+    let mut current_meta = BTreeMap::new();
+    current_identity
+        .write_to_metadata(&mut current_meta)
+        .expect("write current metadata");
+
+    // SQL Server does not implement `GraphqlOrmBackupRuntime::restore_backup_rows`;
+    // hosts wire their SQL Server restore stage through `guard_import`, simulated
+    // here by a seeded session insert so we prove preflight blocks writes before
+    // the callback runs and preserves reconciliation after admitted writes.
+    let insert_session = |session_id: Uuid| {
+        let db = database.clone();
+        async move {
+            PostgresRestoreAttachmentSessionSeed::insert(
+                &db,
+                CreatePostgresRestoreAttachmentSessionSeedInput {
+                    id: session_id,
+                    owner_principal_kind: "user".to_owned(),
+                    owner_subject: "mssql-preflight-owner".to_owned(),
+                    tenant_id: Some("tenant-1".to_owned()),
+                    scope_kind: "project".to_owned(),
+                    scope_id: "proj-mssql".to_owned(),
+                    title: "mssql preflight session".to_owned(),
+                    state: "active".to_owned(),
+                    stream_head: 0,
+                    message_head: 0,
+                    last_activity_at: 1_900_000_000,
+                    archived_at: None,
+                    deleted_at: None,
+                },
+            )
+            .await
+        }
+    };
+    let session_count = || async {
+        PostgresRestoreAttachmentSessionSeed::query(database.pool())
+            .count()
+            .await
+            .expect("count sessions on SQL Server")
+    };
+
+    // 1. Newer-module backup is refused BEFORE import; callback never runs and table stays empty.
+    let older_running = simulated_backup_identity("0.84.0");
+    let older_preflight =
+        AiBackupRestorePreflight::for_module(older_running).expect("older preflight");
+    let ran = Arc::new(AtomicBool::new(false));
+    let ran_clone = Arc::clone(&ran);
+    let err = older_preflight
+        .guard_import(&current_meta, |_| async move {
+            ran_clone.store(true, Ordering::SeqCst);
+            insert_session(Uuid::new_v4()).await
+        })
+        .await
+        .expect_err("older build must refuse newer-module backup on SQL Server");
+    assert!(matches!(
+        err,
+        AiGuardedRestoreError::Preflight(AiBackupRestorePreflightError::NewerSchemaModule { .. })
+    ));
+    assert!(!ran.load(Ordering::SeqCst), "import callback must not run");
+    assert_eq!(session_count().await, 0, "target table must remain empty");
+
+    // 2. Malformed identity is refused BEFORE import; callback never runs and table stays empty.
+    let current_preflight =
+        AiBackupRestorePreflight::for_current_module().expect("current preflight");
+    let bad_meta = BTreeMap::from([(
+        AI_BACKUP_SCHEMA_MODULE_IDENTITY_KEY.to_owned(),
+        r#"{"formatVersion":99}"#.to_owned(),
+    )]);
+    let ran_bad = Arc::new(AtomicBool::new(false));
+    let ran_bad_clone = Arc::clone(&ran_bad);
+    let err = current_preflight
+        .guard_import(&bad_meta, |_| async move {
+            ran_bad_clone.store(true, Ordering::SeqCst);
+            insert_session(Uuid::new_v4()).await
+        })
+        .await
+        .expect_err("malformed identity must be refused on SQL Server");
+    assert!(matches!(
+        err,
+        AiGuardedRestoreError::Preflight(
+            AiBackupRestorePreflightError::MalformedModuleIdentity { .. }
+        )
+    ));
+    assert!(!ran_bad.load(Ordering::SeqCst));
+    assert_eq!(session_count().await, 0);
+
+    // 2b. Strict require_identity(true) refuses pre-identity backup before import.
+    let strict_preflight = current_preflight.clone().require_identity(true);
+    let ran_strict = Arc::new(AtomicBool::new(false));
+    let ran_strict_clone = Arc::clone(&ran_strict);
+    let err = strict_preflight
+        .guard_import(&BTreeMap::new(), |_| async move {
+            ran_strict_clone.store(true, Ordering::SeqCst);
+            insert_session(Uuid::new_v4()).await
+        })
+        .await
+        .expect_err("strict preflight must refuse backup without identity on SQL Server");
+    assert!(matches!(
+        err,
+        AiGuardedRestoreError::Preflight(
+            AiBackupRestorePreflightError::MissingModuleIdentity { .. }
+        )
+    ));
+    assert!(!ran_strict.load(Ordering::SeqCst));
+    assert_eq!(session_count().await, 0);
+
+    // 3. Older-module backup takes the reviewed-mismatch path.
+    let older_backup = simulated_backup_identity("0.84.0");
+    let mut older_meta = BTreeMap::new();
+    older_backup
+        .write_to_metadata(&mut older_meta)
+        .expect("write older metadata");
+    let older_session_id = Uuid::new_v4();
+    let (decision, _) = current_preflight
+        .guard_import(&older_meta, |_| insert_session(older_session_id))
+        .await
+        .expect("older-module backup admitted on SQL Server");
+    assert!(matches!(
+        decision,
+        AiBackupRestorePreflightDecision::OlderModule { .. }
+    ));
+    assert_eq!(session_count().await, 1);
+    let recovery = OrmAiRuntimeRecoveryService::new(database.clone(), clock.clone());
+    let applied = recovery
+        .reconcile_restore(
+            &OrmAiRestoreFactCollector::new(database.clone()),
+            decision
+                .snapshot_module_fingerprint()
+                .expect("older fingerprint"),
+            Some("operator".to_owned()),
+        )
+        .await
+        .expect("reconcile older SQL Server restore");
+    assert!(applied.plan().plan().issues.iter().any(|issue| {
+        issue.severity == AiRestoreIssueSeverity::Fatal
+            && issue.code == "AI_RESTORE_SCHEMA_FINGERPRINT_MISMATCH"
+    }));
+    recovery
+        .acknowledge_reviewed_restore(applied.epoch_id(), "operator", "reviewed older restore")
+        .await
+        .expect("acknowledge older SQL Server restore");
+
+    // 4. Same-version backup restores normally without fingerprint mismatch.
+    durable_database::execute_sql_server_batch(
+        &server,
+        "DELETE FROM [graphql_orm_ai_sessions]; DELETE FROM [graphql_orm_ai_runtime_recovery];",
+    )
+    .await
+    .expect("reset SQL Server target tables");
+    let same_session_id = Uuid::new_v4();
+    let (decision, _) = current_preflight
+        .guard_import(&current_meta, |_| insert_session(same_session_id))
+        .await
+        .expect("same-version backup admitted on SQL Server");
+    assert!(matches!(
+        decision,
+        AiBackupRestorePreflightDecision::ExactMatch { .. }
+    ));
+    let same_applied = recovery
+        .reconcile_restore(
+            &OrmAiRestoreFactCollector::new(database.clone()),
+            decision
+                .snapshot_module_fingerprint()
+                .expect("current fingerprint"),
+            Some("operator".to_owned()),
+        )
+        .await
+        .expect("reconcile same-version SQL Server restore");
+    assert!(
+        !same_applied
+            .plan()
+            .plan()
+            .issues
+            .iter()
+            .any(|issue| issue.code == "AI_RESTORE_SCHEMA_FINGERPRINT_MISMATCH")
+    );
+    recovery
+        .acknowledge_reviewed_restore(same_applied.epoch_id(), "operator", "reviewed same restore")
+        .await
+        .expect("acknowledge same-version SQL Server restore");
+
+    // 4b. Same-version fingerprint mismatch routes to the existing reviewed-mismatch path.
+    durable_database::execute_sql_server_batch(
+        &server,
+        "DELETE FROM [graphql_orm_ai_sessions]; DELETE FROM [graphql_orm_ai_runtime_recovery];",
+    )
+    .await
+    .expect("reset SQL Server target tables for same-version mismatch case");
+    let divergent_same_version = AiBackupSchemaModuleIdentity::new(
+        AI_SCHEMA_MODULE_ID,
+        AI_SCHEMA_MODULE_VERSION,
+        "0000000000000000",
+    )
+    .expect("valid divergent same-version identity");
+    let mut divergent_meta = BTreeMap::new();
+    divergent_same_version
+        .write_to_metadata(&mut divergent_meta)
+        .expect("write divergent same-version metadata");
+    let divergent_session_id = Uuid::new_v4();
+    let (decision, _) = current_preflight
+        .guard_import(&divergent_meta, |_| insert_session(divergent_session_id))
+        .await
+        .expect("same-version fingerprint mismatch routes to reviewed path on SQL Server");
+    assert!(matches!(
+        decision,
+        AiBackupRestorePreflightDecision::SameVersionFingerprintMismatch { .. }
+    ));
+    let divergent_applied = recovery
+        .reconcile_restore(
+            &OrmAiRestoreFactCollector::new(database.clone()),
+            decision
+                .snapshot_module_fingerprint()
+                .expect("divergent backup fingerprint"),
+            Some("operator".to_owned()),
+        )
+        .await
+        .expect("reconcile same-version fingerprint mismatch on SQL Server");
+    assert!(divergent_applied.plan().plan().issues.iter().any(|issue| {
+        issue.severity == AiRestoreIssueSeverity::Fatal
+            && issue.code == "AI_RESTORE_SCHEMA_FINGERPRINT_MISMATCH"
+    }));
+    recovery
+        .acknowledge_reviewed_restore(
+            divergent_applied.epoch_id(),
+            "operator",
+            "reviewed same-version fingerprint mismatch",
+        )
+        .await
+        .expect("acknowledge same-version fingerprint mismatch on SQL Server");
+
+    // 5. Backup with no identity takes the existing path.
+    durable_database::execute_sql_server_batch(
+        &server,
+        "DELETE FROM [graphql_orm_ai_sessions]; DELETE FROM [graphql_orm_ai_runtime_recovery];",
+    )
+    .await
+    .expect("reset SQL Server target tables for legacy case");
+    let legacy_session_id = Uuid::new_v4();
+    let (decision, _) = current_preflight
+        .guard_import(&BTreeMap::new(), |_| insert_session(legacy_session_id))
+        .await
+        .expect("legacy backup without identity admitted on SQL Server");
+    assert_eq!(
+        decision,
+        AiBackupRestorePreflightDecision::LegacyWithoutIdentity
+    );
+    let legacy_applied = recovery
+        .reconcile_restore(
+            &OrmAiRestoreFactCollector::new(database.clone()),
+            current_identity.fingerprint,
+            Some("operator".to_owned()),
+        )
+        .await
+        .expect("reconcile legacy SQL Server restore");
+    recovery
+        .acknowledge_reviewed_restore(
+            legacy_applied.epoch_id(),
+            "operator",
+            "reviewed legacy restore",
+        )
+        .await
+        .expect("acknowledge legacy SQL Server restore");
+
+    drop(database);
+    drop(server);
+}
+
 #[tokio::test]
 async fn owned_database_session_triage_and_visit_tracking_roundtrip() {
     let Some((server, database)) = owned_database().await else {

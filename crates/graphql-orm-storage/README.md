@@ -3,16 +3,21 @@ title: "graphql-orm-storage"
 kind: reference
 status: active
 owner: graphql-orm-storage-maintainers
-last_reviewed: 2026-12-03
+last_reviewed: 2026-12-05
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # graphql-orm-storage
 
-Version 0.26.0 wraps S3 config secrets in `secrecy::SecretString` so keys are
+Version 0.30.0 wraps S3 config secrets in `secrecy::SecretString` so keys are
 redacted in debug output and zeroized when their config is dropped.
-[Migration](MIGRATION.md#0260-zeroizing-s3-secret-access-keys).
+[Migration](MIGRATION.md#0300-zeroizing-s3-secret-access-keys).
+
+Version 0.28.0 adds regression tests for the automatic S3 multipart buffer
+budget and builds the optional providers from a fresh dependency resolution in
+CI. It changes no API or runtime behaviour.
+[Migration](MIGRATION.md#0250-to-0280-provider-regression-coverage).
 
 Version 0.25.0 batches SMB writes, resumes SMB listings from their
 continuation, and improves local and S3 streaming throughput. See the

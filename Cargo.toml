@@ -50,13 +50,13 @@ futures = "0.3"
 getrandom = "0.3"
 graphql-composition = "=0.12.2"
 graphql-orm = { path = "crates/graphql-orm", version = "0.283.0", default-features = false }
-graphql-orm-ai = { path = "crates/graphql-orm-ai", version = "0.197.0", default-features = false }
+graphql-orm-ai = { path = "crates/graphql-orm-ai", version = "0.198.0", default-features = false }
 graphql-orm-ai-harnesses = { path = "crates/graphql-orm-ai-harnesses", version = "0.2.0", default-features = false }
 graphql-orm-ai-tool-profiles = { path = "crates/graphql-orm-ai-tool-profiles", version = "0.48.0" }
-graphql-orm-backup = { path = "crates/graphql-orm-backup", version = "0.41.0", default-features = false }
+graphql-orm-backup = { path = "crates/graphql-orm-backup", version = "0.42.0", default-features = false }
 graphql-orm-operation-catalog = { path = "crates/graphql-orm-operation-catalog", version = "0.24.0" }
 graphql-orm-router-protocol = { path = "crates/graphql-orm-router-protocol", version = "0.6.0" }
-graphql-orm-storage = { path = "crates/graphql-orm-storage", version = "0.27.0", default-features = false }
+graphql-orm-storage = { path = "crates/graphql-orm-storage", version = "0.30.0", default-features = false }
 hive-router = "=0.2.19"
 jsonwebtoken = { version = "=11.0.0", features = ["rust_crypto"] }
 proc-macro2 = "1"

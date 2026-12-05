@@ -3,14 +3,14 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: graphql-orm-storage-maintainers
-last_reviewed: 2026-12-03
+last_reviewed: 2026-12-05
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # Migration Guide
 
-## 0.26.0: zeroizing S3 secret access keys
+## 0.30.0: zeroizing S3 secret access keys
 
 **Action needed** for hosts that construct `S3StorageConfig`. Convert an owned
 `String` or a `&str` with `.into()` when setting the field in a struct literal.
@@ -31,6 +31,12 @@ input such as config text, environment variable values, and intermediate
 `secret_access_key` field. Serde serialization is unavailable.
 Store exportable settings in a separate host configuration type and supply
 the credential at runtime.
+
+## 0.25.0 to 0.28.0 provider regression coverage
+
+**No action.** No API, runtime behaviour or stored data changes. Refresh the
+consumer lockfile with storage 0.28.0. Versions 0.26.0 and 0.27.0 are reserved
+for the next breaking release.
 
 ## 0.24.0 to 0.25.0 provider I/O and paging
 
