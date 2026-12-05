@@ -1164,6 +1164,23 @@ impl AiToolCatalog {
         capability.compile_compact(plan)
     }
 
+    pub(crate) fn compile_subscription_capability_with_changed_where_ceiling(
+        &self,
+        id: &AiToolId,
+        expected_capability_fingerprint: &str,
+        plan: serde_json::Value,
+        ceiling: DataClassification,
+    ) -> Result<AiCompiledGraphqlSubscription, AiError> {
+        let capability = self
+            .subscription_capabilities
+            .get(id)
+            .ok_or(AiError::Forbidden)?;
+        if capability.fingerprint() != expected_capability_fingerprint {
+            return Err(AiError::Forbidden);
+        }
+        capability.compile_compact_with_changed_where_ceiling(plan, ceiling)
+    }
+
     /// Builds one provider-facing definition from the exact registered
     /// read-only descriptor.
     ///

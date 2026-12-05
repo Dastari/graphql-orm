@@ -10,6 +10,13 @@ supersedes: []
 
 # `graphql-orm-ai-tool-profiles`
 
+Tool profiles 0.48.0 validates Changed predicate fields against the exact
+ceiling-projected predicate set in `check_changed_where_ceiling` and
+`compile_compact_with_changed_where_ceiling`, returning uniform `InvalidInput`
+schema-mismatch errors for hidden and unknown predicate fields and clamping
+`Secret` ceilings to `Restricted`.
+[Migration guide](MIGRATION.md#uniform-changed-predicate-ceiling-refusal-1043)
+
 Tool profiles 0.45.0 shares capability summaries with grouped root entries.
 [Migration guide](MIGRATION.md#0450-shared-capability-entry-metadata)
 

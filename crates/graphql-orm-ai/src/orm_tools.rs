@@ -1872,6 +1872,9 @@ impl OrmAiApplicationToolCallService {
                     run: &run,
                     session: delivery.session(),
                     catalog: self.runtime.tool_catalog(),
+                    deployment_egress_ceiling: self
+                        .runtime
+                        .deployment_egress_maximum_classification(),
                     maximum_output_bytes: self.limits.maximum_model_output_bytes,
                 }
                 .dispatch(operation, delivery.mode(), arguments),
@@ -5355,6 +5358,7 @@ pub(crate) struct BrokerMetadataRequest<'a> {
     pub(crate) run: &'a crate::AiCapabilityRunBinding,
     pub(crate) session: &'a crate::AiCapabilityBrokerSession,
     pub(crate) catalog: &'a crate::AiToolCatalog,
+    pub(crate) deployment_egress_ceiling: DataClassification,
     pub(crate) maximum_output_bytes: usize,
 }
 
@@ -5436,103 +5440,123 @@ impl BrokerMetadataRequest<'_> {
                     broker_disclosure_fingerprint(operation),
                 )?)
             }
-            Describe => Ok(broker
-                .dispatch_rendered_describe(
-                    self.principal,
-                    self.run,
-                    self.session,
-                    arguments,
-                    |description| {
-                        bound_metadata(description.contract(), limit, DESCRIBE_BYTES_EXCEEDED)?;
-                        let mut summaries = Vec::with_capacity(description.operations().len());
-                        for operation in description.operations() {
-                            let (signature, inline_schema) = operation_signature(
-                                self.catalog,
-                                operation,
-                                self.session.uses_inline_describe_schema(),
-                                self.session.changed_where_ceiling(),
-                            )?;
-                            let mut summary = signature.summary();
-                            if let Some(object) = summary.as_object_mut() {
-                                if let Some(schema) = inline_schema {
-                                    object.insert("planSchema".to_owned(), schema);
+            Describe => {
+                let changed_where_ceiling = self
+                    .session
+                    .changed_where_ceiling()
+                    .min(self.deployment_egress_ceiling)
+                    .min(DataClassification::Restricted);
+                Ok(broker
+                    .dispatch_rendered_describe(
+                        self.principal,
+                        self.run,
+                        self.session,
+                        arguments,
+                        |description| {
+                            bound_metadata(description.contract(), limit, DESCRIBE_BYTES_EXCEEDED)?;
+                            let mut summaries = Vec::with_capacity(description.operations().len());
+                            for operation in description.operations() {
+                                let (signature, inline_schema) = operation_signature(
+                                    self.catalog,
+                                    operation,
+                                    self.session.uses_inline_describe_schema(),
+                                    changed_where_ceiling,
+                                )?;
+                                let mut summary = signature.summary();
+                                if let Some(object) = summary.as_object_mut() {
+                                    if let Some(schema) = inline_schema {
+                                        object.insert("planSchema".to_owned(), schema);
+                                    }
+                                    if operation.capability_kind()
+                                        == crate::AiCapabilityKind::GeneratedSubscription
+                                        && let Some(capability) = self
+                                            .catalog
+                                            .subscription_capability(operation.capability_id())
+                                    {
+                                        object.insert(
+                                            "observation".to_owned(),
+                                            capability.observation_summary(),
+                                        );
+                                    }
+                                    if operation.capability_kind()
+                                        == crate::AiCapabilityKind::GeneratedQuery
+                                        && self.catalog.query_capability_supports_continuation(
+                                            operation.capability_id(),
+                                        )
+                                    {
+                                        object.insert("continuation".to_owned(), json!(true));
+                                    }
                                 }
-                                if operation.capability_kind()
-                                    == crate::AiCapabilityKind::GeneratedSubscription
-                                    && let Some(capability) = self
-                                        .catalog
-                                        .subscription_capability(operation.capability_id())
-                                {
-                                    object.insert(
-                                        "observation".to_owned(),
-                                        capability.observation_summary(),
-                                    );
-                                }
-                                if operation.capability_kind()
-                                    == crate::AiCapabilityKind::GeneratedQuery
-                                    && self.catalog.query_capability_supports_continuation(
-                                        operation.capability_id(),
-                                    )
-                                {
-                                    object.insert("continuation".to_owned(), json!(true));
-                                }
+                                summaries.push(summary);
                             }
-                            summaries.push(summary);
-                        }
-                        let mut description = description
-                            .with_operation_signatures(summaries, maximum_bytes)
-                            .map_err(|error| match &error {
-                                AiError::InvalidConfiguration(message)
-                                    if message == DESCRIPTION_SIGNATURES_BYTES_EXCEEDED =>
-                                {
-                                    AiError::InvalidInput(DESCRIBE_BYTES_EXCEEDED.to_owned())
-                                }
-                                _ => error,
-                            })?;
-                        // An unsigned entity reply cannot guide operation
-                        // selection. Offer the exact-root retry before the
-                        // broker retains the entity's loaded reference.
-                        if description.capability_kind() == crate::AiCapabilityKind::GeneratedEntity
-                            && description.contract()["signaturesAvailable"] == false
-                        {
-                            return Err(AiError::InvalidInput(DESCRIBE_BYTES_EXCEEDED.to_owned()));
-                        }
-                        let fingerprint = if description.add_ungrouped_count_example(
-                            self.catalog,
-                            maximum_bytes,
-                            limit,
-                        ) {
-                            hex::encode(Sha256::digest(
-                                b"graphql-orm-ai/capability-broker-describe-count/v1",
-                            ))
-                        } else {
-                            broker_disclosure_fingerprint(operation)
-                        };
-                        let value = description.into_model_result();
-                        bound_metadata(&value, limit, DESCRIBE_BYTES_EXCEEDED)?;
-                        BrokerCallOutput::metadata(value, fingerprint)
-                    },
-                )
-                .await?),
-            DescribeType => Ok(broker
-                .dispatch_rendered_describe_type(
-                    self.principal,
-                    self.run,
-                    self.session,
-                    arguments,
-                    maximum_bytes,
-                    |request| {
-                        let (signature, _) = operation_signature(
-                            self.catalog,
-                            request.operation(),
-                            false,
-                            self.session.changed_where_ceiling(),
-                        )?;
-                        let page = request.render(&signature)?;
-                        BrokerCallOutput::metadata(page, broker_disclosure_fingerprint(operation))
-                    },
-                )
-                .await?),
+                            let mut description = description
+                                .with_operation_signatures(summaries, maximum_bytes)
+                                .map_err(|error| match &error {
+                                    AiError::InvalidConfiguration(message)
+                                        if message == DESCRIPTION_SIGNATURES_BYTES_EXCEEDED =>
+                                    {
+                                        AiError::InvalidInput(DESCRIBE_BYTES_EXCEEDED.to_owned())
+                                    }
+                                    _ => error,
+                                })?;
+                            // An unsigned entity reply cannot guide operation
+                            // selection. Offer the exact-root retry before the
+                            // broker retains the entity's loaded reference.
+                            if description.capability_kind()
+                                == crate::AiCapabilityKind::GeneratedEntity
+                                && description.contract()["signaturesAvailable"] == false
+                            {
+                                return Err(AiError::InvalidInput(
+                                    DESCRIBE_BYTES_EXCEEDED.to_owned(),
+                                ));
+                            }
+                            let fingerprint = if description.add_ungrouped_count_example(
+                                self.catalog,
+                                maximum_bytes,
+                                limit,
+                            ) {
+                                hex::encode(Sha256::digest(
+                                    b"graphql-orm-ai/capability-broker-describe-count/v1",
+                                ))
+                            } else {
+                                broker_disclosure_fingerprint(operation)
+                            };
+                            let value = description.into_model_result();
+                            bound_metadata(&value, limit, DESCRIBE_BYTES_EXCEEDED)?;
+                            BrokerCallOutput::metadata(value, fingerprint)
+                        },
+                    )
+                    .await?)
+            }
+            DescribeType => {
+                let changed_where_ceiling = self
+                    .session
+                    .changed_where_ceiling()
+                    .min(self.deployment_egress_ceiling)
+                    .min(DataClassification::Restricted);
+                Ok(broker
+                    .dispatch_rendered_describe_type(
+                        self.principal,
+                        self.run,
+                        self.session,
+                        arguments,
+                        maximum_bytes,
+                        |request| {
+                            let (signature, _) = operation_signature(
+                                self.catalog,
+                                request.operation(),
+                                false,
+                                changed_where_ceiling,
+                            )?;
+                            let page = request.render(&signature)?;
+                            BrokerCallOutput::metadata(
+                                page,
+                                broker_disclosure_fingerprint(operation),
+                            )
+                        },
+                    )
+                    .await?)
+            }
             Execute => Err(AiError::Forbidden.into()),
         }
     }

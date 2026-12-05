@@ -68,6 +68,32 @@ changelog to decide.
 
 ### Unreleased
 
+- **Action needed** (ORM/macros 0.277.0, #1082). Set `emit_fk = false` on
+  to-one relations with a `server_only_key`, remove any deployed foreign-key
+  constraint on the affected key tuple, and enforce referential integrity and
+  dependent delete behavior in application code (with `emit_fk = false`, the
+  database no longer applies `on_delete`, `StaticDependentDeletes` does not
+  traverse non-FK relations, and `DependentDeleteGuard` refuses target deletes
+  when a registered non-FK to-one relation keeps `cascade` or `set_null`).
+  [Migration](../../MIGRATION.md#disable-foreign-key-emission-for-server-only-relations-1082)
+
+- **Action needed** (AI 0.188.0 and tool profiles 0.48.0, #1043). Advance AI
+  schema module from released `0.85.0` to `0.87.0` (combining `#551`'s two
+  additive nullable tool-call columns with `"failed"` adoptions; zero extra DDL
+  from unreleased `0.86.0`; restore older backups by passing the verified
+  manifest fingerprint to `reconcile_restore`, reviewing the single expected
+  fingerprint mismatch, and acknowledging; older builds report fatal issues at
+  reconcile and operators must never acknowledge a newer-backup mismatch or
+  roll back in place), implement/forward the required
+  `subscription_adoption_egress_denied_closed` method on custom checkpoint
+  adapters/wrappers, clamp the fixed broker's Changed predicate ceiling to the
+  runtime's deployment egress boundary (and never above `Restricted`), validate
+  hidden and unknown predicate fields through the same pre-compilation path
+  with uniform `InvalidInput` schema-mismatch errors, and close audited
+  egress-denied durable waits at queueing or adoption as `Failed` with terminal
+  code `subscription_egress_denied` (without mapping audit-sink errors).
+  [Migration](../../MIGRATION.md#clamp-broker-changed-predicate-ceiling-and-unify-registration-errors-1043)
+
 - **Action needed** (Storage 0.26.0, #1045). Convert
   `S3StorageConfig::secret_access_key` to `secrecy::SecretString` in Rust
   config builders. [Migration](../../MIGRATION.md#wrap-s3-secret-access-keys-1045)
@@ -150,7 +176,7 @@ changelog to decide.
 - **Action needed** — next breaking ORM/macros release (#793). Check existing dotted columns and delimit each literal name explicitly. [Migration](../../MIGRATION.md#3-declare-dotted-database-columns-explicitly-793)
 - **Action needed** — AI 0.170.0 (#828). Codex app-server process hosts must adopt the consuming turn dispatch and shared writer. [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#breaking-release-unreleased)
 - **Action needed** — AI 0.170.0 and AI tool profiles 0.35.0 (#551). Capability broker version 3 adds hierarchical browsing and keyset continuation handles; fixed-broker sessions rebind once and rules that list broker fingerprints must admit the five new ones. [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#capability-broker-version-3-551)
-- **Action needed** — AI 0.170.0 and AI tool profiles 0.35.0 (#551). Apply AI schema module 0.86.0; fixed-broker sessions can opt in to generated mutations under the classified native coordinator (brokered approvals need `OrmAiConsequentialToolCallService::with_rule_resolver`). The broker index must be built in process from the compiled mutation catalogue, which refuses `@transientInput`, approved generated mutations now execute, `AiApprovalBinding` gains `broker_origin`, and `AiCapabilitySearchCandidate` gains `approval`. [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#generated-mutations-through-the-capability-broker-551)
+- **Action needed** — AI 0.170.0 and AI tool profiles 0.35.0 (#551). Apply AI schema module 0.87.0 (superseding unreleased 0.86.0); fixed-broker sessions can opt in to generated mutations under the classified native coordinator (brokered approvals need `OrmAiConsequentialToolCallService::with_rule_resolver`). The broker index must be built in process from the compiled mutation catalogue, which refuses `@transientInput`, approved generated mutations now execute, `AiApprovalBinding` gains `broker_origin`, and `AiCapabilitySearchCandidate` gains `approval`. [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#generated-mutations-through-the-capability-broker-551)
 
 Changes merged to main after the latest workspace release.
 

@@ -10,6 +10,16 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.188.0 clamps the fixed broker's Changed predicate ceiling to the runtime's
+deployment egress boundary, closes audited egress-denied durable waits at
+queueing or adoption with terminal code `subscription_egress_denied` (advancing
+`AI_SCHEMA_MODULE_VERSION` to `0.87.0` for the persisted `"failed"` adoption
+state and requiring custom checkpoint adapters/wrappers to implement
+`subscription_adoption_egress_denied_closed`), and validates hidden and unknown
+predicate fields through the same pre-compilation path with uniform
+`InvalidInput` errors during wait registration.
+[Migration guide](MIGRATION.md#clamp-broker-changed-predicate-ceiling-and-unify-registration-errors-1043)
+
 AI 0.186.0 uses storage 0.26 for the `BlobStore` and `StorageByteStream` types
 in its public attachment APIs.
 [Migration guide](MIGRATION.md#align-storage-types-used-by-attachment-apis)
@@ -70,7 +80,7 @@ retained entities keep their grouped roots.
 
 Under the classified native supervised coordinator, a fixed-broker session
 can also reach generated mutations, which are classified, rule-checked and
-approved as the resolved mutation. Apply AI schema module 0.86.0.
+approved as the resolved mutation. Apply AI schema module 0.87.0 (superseding unreleased 0.86.0).
 [Generated mutations through the broker](docs/capability-discovery-and-execution.md#generated-mutations-through-the-fixed-broker) ·
 [migration](MIGRATION.md#generated-mutations-through-the-capability-broker-551)
 
