@@ -76,6 +76,24 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   longer fail intermittently on a wall-clock second boundary. No library,
   API, SDL or schema changes.
   [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01900-to-01960-session-triage-test-clock)
+- **Action needed** to apply strictly additive `AiSchemaModule` `0.90.0` across
+  SQLite, PostgreSQL, and MSSQL (zero `AlterColumn` or destructive steps; no
+  data migration needed; `AiUsageView` is unchanged). AI 0.195.0 adds 5-channel
+  disjoint token sub-channels (`cache_write_input_tokens`,
+  `reasoning_output_tokens`), harness/instance attribution and automatic
+  `cache_savings_microunits` (`AiUsageRecordingDetails`,
+  `AiBudgetService::reconcile_with_usage_details`,
+  `AiPricingPolicyView::estimate_cost_breakdown`), bounded IANA-timezone usage
+  rollups via bundled `jiff`/`jiff-tzdb` and 5-channel detail queries
+  (`AiUsageRollupService`, `OrmAiUsageRollupService`, composable
+  `AiUsageRollupQueryRoot` exposing `aiUsageRollup` and `aiUsageDetails` under
+  `AiUsageAccessPolicy` with `OwnPrincipal` subject redaction and exact
+  `distinct_session_count`), and server-verified consent-gated, scope-isolated
+  external usage ingestion (`AiExternalUsageIngestionService` /
+  `OrmAiExternalUsageIngestionService` backed by `AiHarnessDiscoveryService` on
+  `graphql_orm_ai_external_usage_entries`) (#1055). Refresh `Cargo.lock` for
+  the direct `jiff`/`jiff-tzdb` dependency.
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01900-to-01950-usage-sub-channels-iana-rollups-and-external-ingestion)
 - **No action** — AI 0.194.0 isolates per-candidate subscription-wait
   quarantine and claiming in `OrmAiSubscriptionWaitService::claim_next` into
   separate state-machine transactions, orders all waiting/expired-claimed

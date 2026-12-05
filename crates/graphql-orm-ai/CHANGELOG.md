@@ -3,8 +3,8 @@ title: "Changelog"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-04
-review_by: 2027-06-04
+last_reviewed: 2026-12-05
+review_by: 2027-06-05
 supersedes: []
 ---
 
@@ -17,6 +17,78 @@ supersedes: []
   setup and a sent message. The fixture clock is moved up to the wall clock
   after the session service stamps rows that clock-driven services compare. No
   library behaviour, API, SDL or schema changes.
+
+## Unreleased - 0.195.0
+
+- **Added:** AI harness control plane Phase 2 usage token sub-channels, bounded
+  IANA-timezone rollup queries, 5-channel detail views, and consent-gated
+  external usage ingestion (#1055, ADR-0016), bumping
+  `AI_SCHEMA_MODULE_VERSION` from `0.88.0` to `0.90.0` with strictly additive
+  schema changes across SQLite, PostgreSQL, and MSSQL while leaving
+  `AiUsageView` and `AiUsageService` unchanged:
+  - **Persistence (`0.90.0`, strictly additive on SQLite, PostgreSQL, and MSSQL):**
+    added defaulted `cache_write_input_tokens` (`default = 0`) and
+    `reasoning_output_tokens` (`default = 0`), nullable `harness_kind`,
+    `provider_instance_id`, and `cache_savings_microunits`, and non-string
+    composite index `idx_graphql_orm_ai_usage_entries_created_id`
+    (`created_at DESC, id DESC`, leaving existing `scope_kind`/`scope_id`/
+    `tenant_id` column types unaltered so SQL Server upgrades emit zero
+    `AlterColumn` or destructive steps) to `graphql_orm_ai_usage_entries`; added
+    append-only table `graphql_orm_ai_external_usage_entries` with
+    scope-isolated unique `(scope_key, dedupe_key)` and composite index
+    `idx_graphql_orm_ai_external_usage_scope_recorded`.
+  - **5-channel budget reconciliation & pricing breakdown:** added
+    `#[non_exhaustive]` `AiUsageRecordingDetails` (with `new()` and `.with_*`
+    builders) and default trait method
+    `AiBudgetService::reconcile_with_usage_details` (implemented on
+    `OrmAiBudgetService` with sub-channel validation, conflict checking on
+    non-default replays, and automatic integer `cache_savings_microunits`
+    derivation from the bound immutable `AiPricingPolicyRecord` that degrades to
+    `None` on derivation error rather than aborting the budget commit); added
+    `#[non_exhaustive]` `AiPricingCostBreakdown`,
+    `AiPricingPolicyView::estimate_cache_savings_microunits`, and
+    `AiPricingPolicyView::estimate_cost_breakdown`. Built-in provider loops in
+    `graphql-orm-ai` continue calling `reconcile` (recording `0` for
+    cache-write/reasoning and `None` for harness attribution while still
+    deriving `cache_savings_microunits`); hosts call
+    `reconcile_with_usage_details` or `AiExternalUsageIngestionService` for full
+    5-channel and harness attribution.
+  - **Bounded IANA-timezone rollups & 5-channel details:** added
+    `AiUsageRollupService`, `OrmAiUsageRollupService`, `AiUsageRollupLimits`,
+    composable `AiUsageRollupQueryRoot` (`aiUsageRollup`, `aiUsageDetails`,
+    registered as AI control-plane roots), and `#[non_exhaustive]` query,
+    filter, enum, and view types (`AiUsageRollupQueryInput` /
+    `AiUsageRollupQuery`, `AiUsageDetailFilterInput` / `AiUsageDetailFilter`,
+    `AiUsageRollupView`, `AiUsageRollupBucketView`, `AiUsageRollupTotalsView`,
+    `AiUsageDetailView` / `AiUsageDetailEdge` / `AiUsageDetailConnection`).
+    Supports `<= 366 days` intervals, bundled IANA timezone `Hour`/`Day`
+    bucketing via `jiff` + `jiff-tzdb` (handling 23h/25h DST days, repeated
+    fall-back hours, and half-hour/mid-hour transitions; accepts IANA tzdb
+    identifiers including aliases and `Etc/GMT*`, rejecting raw `±HH:MM`
+    offsets), grouping by `Source`, `ProviderKind`, `HarnessKind`,
+    `ProviderInstanceId`, `ProviderModel`, and `PrincipalSubject`
+    (redacted/omitted under `OwnPrincipal`), exact top-level
+    `distinct_session_count`, and fail-closed `AiUsageAccessPolicy` and
+    scan-row ceiling enforcement. Under `Source = All`, `cost_microunits`
+    combines authoritatively settled ORM costs with host-reported external
+    costs.
+  - **Server-verified consent-gated external usage ingestion:** added
+    `AiExternalUsageIngestionService`, `OrmAiExternalUsageIngestionService`
+    (constructed with `Arc<dyn AiHarnessDiscoveryService>`), and
+    `#[non_exhaustive]` `AiExternalUsageIngestionRequest`,
+    `AiExternalUsageRecordInput`, and `AiExternalUsageIngestionOutcome`.
+    Verifies every distinct `(provider_instance_id, harness_kind)` server-side
+    via `AiHarnessDiscoveryService::list_harnesses` (requiring an enabled
+    instance with matching `driver_kind` and live
+    `usage_access == AiHarnessUsageAccess::Allowed` before writing), enforces
+    owner-principal tenant isolation and live runtime recovery epochs, and
+    deduplicates idempotently per `(scope_key, dedupe_key)` with bounded retries
+    on concurrent duplicate writes (refusing conflicting payloads with
+    `Conflict`).
+  - **Dependencies:** added direct dependency `jiff` (`0.2`, `std`, `tz-fat`,
+    `tzdb-bundle-always`, pulling `jiff-tzdb`) to `graphql-orm-ai` for
+    self-contained IANA timezone bucketing without `chrono` or `chrono-tz`.
+  [Migration](MIGRATION.md#01900-to-01950-usage-sub-channels-iana-rollups-and-external-ingestion)
 
 ## Unreleased - 0.194.0
 

@@ -1225,6 +1225,7 @@ async fn backup_085_upgrades_and_restores_cleanly_and_088_backup_preserves_triag
         .filter(|entity| {
             entity.table_name != "graphql_orm_ai_session_triage"
                 && entity.table_name != "graphql_orm_ai_session_visits"
+                && entity.table_name != "graphql_orm_ai_external_usage_entries"
         })
         .collect::<Vec<_>>();
     assert_eq!(pre_088_entities.len(), 50);

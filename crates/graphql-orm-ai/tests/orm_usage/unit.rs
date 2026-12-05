@@ -83,10 +83,15 @@ async fn seed(
             provider_model: model.to_owned(),
             input_tokens: 10,
             cached_input_tokens: 2,
+            cache_write_input_tokens: 0,
             output_tokens: 3,
+            reasoning_output_tokens: 0,
+            harness_kind: None,
+            provider_instance_id: None,
             tool_units: 0,
             image_units: 0,
             cost_microunits: Some(7),
+            cache_savings_microunits: None,
         },
     )
     .await

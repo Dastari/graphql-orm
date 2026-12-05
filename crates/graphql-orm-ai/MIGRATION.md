@@ -3,8 +3,8 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-04
-review_by: 2027-06-04
+last_reviewed: 2026-12-05
+review_by: 2027-06-05
 supersedes: []
 ---
 
@@ -15,6 +15,93 @@ supersedes: []
 **No action.** Only the crate's tests changed. No library behaviour, public
 Rust API, GraphQL SDL, configuration or persisted data changes, and
 `AI_SCHEMA_MODULE_VERSION` stays `0.88.0`.
+
+## 0.190.0 to 0.195.0: usage sub-channels, IANA rollups, and external ingestion
+
+**Action needed** to apply the strictly additive `AiSchemaModule` `0.90.0`
+migration and (optionally) compose `AiUsageRollupQueryRoot` with
+`Arc<dyn AiUsageRollupService>`.
+**No action** for existing callers of `AiUsageView`, `AiUsageService`,
+`AiBudgetService::reconcile`, or existing persisted rows (no data migration is
+needed).
+
+- **Additive schema module `0.90.0` (SQLite, PostgreSQL, and MSSQL):** apply
+  `AiSchemaModule` `0.90.0` through
+  `Database::schema().plan_migration_to_entities` with
+  `AiSchemaModule.entities()`. The upgrade adds five strictly additive columns
+  to `graphql_orm_ai_usage_entries` (`cache_write_input_tokens` default `0`,
+  `reasoning_output_tokens` default `0`, nullable `harness_kind`,
+  `provider_instance_id`, and `cache_savings_microunits`), its non-string
+  composite index `idx_graphql_orm_ai_usage_entries_created_id`
+  (`created_at DESC, id DESC`, preserving existing `NVARCHAR(MAX)` column types
+  on SQL Server so all three backends plan zero `AlterColumn` and zero
+  destructive steps), and the new append-only table
+  `graphql_orm_ai_external_usage_entries`. Existing `0.88.0` rows and portable
+  backups remain compatible: legacy usage rows default
+  `cache_write_input_tokens = 0`, `reasoning_output_tokens = 0`, and `NULL`
+  harness/savings metadata. No data backfill is required.
+- **Strictly additive Rust and GraphQL surface (`#[non_exhaustive]`):**
+  `AiUsageView`, `AiUsageFilterInput`, `AiUsageQueryRoot`, `AiQueryRoot`, and
+  `AiBudgetReconciliation` are unchanged. All new Phase 2 enums, views, inputs,
+  and request/outcome types are `#[non_exhaustive]`; construct inputs with
+  their `new(...)` / `Default` constructors and `.with_*` builders. To expose
+  5-channel usage detail pages (`aiUsageDetails`) and bounded IANA-timezone
+  rollups (`aiUsageRollup`), compose `AiUsageRollupQueryRoot` into your GraphQL
+  schema and install `Arc::new(OrmAiUsageRollupService::new(database,
+  access_policy)) as Arc<dyn AiUsageRollupService>` in schema data. Both root
+  fields are automatically registered in `ai_control_plane_root_fields()` and
+  blocked from model-invoked tools.
+- **5-channel token accounting & cache savings:** `AiUsageDetailView`,
+  `AiUsageRollupBucketView`, `AiUsageRollupTotalsView`, and
+  `AiExternalUsageRecordInput` expose five strictly disjoint token channels
+  (`uncached_input_tokens`, `cached_input_tokens`, `cache_write_input_tokens`,
+  `output_tokens`, `reasoning_output_tokens`) whose sum equals `total_tokens`
+  without double-counting. On `graphql_orm_ai_usage_entries`, `input_tokens`
+  and `output_tokens` retain their total-token semantics for budget ceiling
+  compatibility while `OrmAiBudgetService` validates
+  `cached_input_tokens + cache_write_input_tokens <= input_tokens` and
+  `reasoning_output_tokens <= output_tokens`, compares non-default details on
+  idempotent replay (returning `Conflict` on mismatch), and derives
+  `cache_savings_microunits` automatically when a matching immutable
+  `AiPricingPolicyRecord` exists (degrading to `None` on derivation error rather
+  than aborting the budget commit). Built-in provider loops in `graphql-orm-ai`
+  continue calling `AiBudgetService::reconcile`, recording `0` for
+  `cache_write_input_tokens` and `reasoning_output_tokens` and `None` for
+  harness attribution; hosts populate full 5-channel and harness metadata by
+  calling `AiBudgetService::reconcile_with_usage_details` or
+  `AiExternalUsageIngestionService`.
+- **Authorization, timezone, cost semantics, and scan bounds:**
+  `OrmAiUsageRollupService` enforces `AiUsageAccessPolicy` (`Denied`,
+  `OwnPrincipal`, `WholeScope`) and exact tenant isolation. Under
+  `OwnPrincipal`, `principal_kind` and `principal_subject` are always
+  omitted/redacted on returned rollup buckets and cross-principal subject
+  filters fail closed with `Forbidden`. Rollups require bounded intervals
+  (`<= 366 days`), IANA timezone identifiers present in the bundled `jiff-tzdb`
+  database (including standard IANA aliases and `Etc/GMT*`; raw numeric `±HH:MM`
+  offsets are rejected), and fail closed if matched rows exceed
+  `AiUsageRollupLimits::max_rows_scanned` (default `50_000`) rather than
+  returning partial totals. Under `Source = All`, `totals.cost_microunits` and
+  `totals.cache_savings_microunits` sum authoritatively settled ORM costs with
+  host-reported external costs; filter by `OrmOnly` or `ExternalOnly` when you
+  need them separated.
+- **Server-verified consent-gated external usage ingestion (host-side opt-in):**
+  construct `OrmAiExternalUsageIngestionService::new(database,
+  harness_discovery)` with the host's `Arc<dyn AiHarnessDiscoveryService>`.
+  Consent is never caller-attested on `AiExternalUsageIngestionRequest`: before
+  opening a write transaction, the service resolves every distinct
+  `(provider_instance_id, harness_kind)` in the batch through
+  `list_harnesses(&owner_principal, scope)` and fails closed with `Forbidden`
+  unless every instance exists, is `enabled`, matches `driver_kind`, and has
+  live `usage_access == AiHarnessUsageAccess::Allowed`. The service also
+  enforces matching owner-principal tenant boundaries, a live runtime recovery
+  epoch, and per-scope `(scope_key, dedupe_key)` idempotency (retrying
+  concurrent duplicate writes cleanly while refusing conflicting payloads with
+  `Conflict`).
+- **New direct dependency:** `graphql-orm-ai` now depends directly on `jiff`
+  (`0.2`, `std`, `tz-fat`, `tzdb-bundle-always`, pulling `jiff-tzdb`) so IANA
+  timezone bucketing is deterministic and self-contained without `chrono`,
+  `chrono-tz`, or host OS `/usr/share/zoneinfo` files. Refresh `Cargo.lock`
+  when upgrading.
 
 ## 0.190.0 to 0.194.0: subscription-wait quarantine isolation
 
