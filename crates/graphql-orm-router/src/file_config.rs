@@ -60,6 +60,8 @@ pub struct RouterFileConfig {
     forwarded_headers: Vec<String>,
     schema_fetch_timeout_ms: Option<u64>,
     max_sdl_bytes: Option<usize>,
+    max_descriptor_bytes: Option<usize>,
+    max_extension_payload_bytes: Option<usize>,
     schema_poll_interval_ms: Option<u64>,
     schema_refresh_attempts: Option<usize>,
     schema_refresh_retry_delay_ms: Option<u64>,
@@ -197,6 +199,12 @@ impl RouterFileConfig {
         }
         if let Some(bytes) = self.max_sdl_bytes {
             config = config.with_max_sdl_bytes(bytes);
+        }
+        if let Some(bytes) = self.max_descriptor_bytes {
+            config = config.with_max_descriptor_bytes(bytes);
+        }
+        if let Some(bytes) = self.max_extension_payload_bytes {
+            config = config.with_max_extension_payload_bytes(bytes);
         }
         if let Some(milliseconds) = self.schema_poll_interval_ms {
             config = config.with_schema_poll_interval(Duration::from_millis(milliseconds));

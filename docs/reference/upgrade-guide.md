@@ -75,13 +75,41 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
 - **Action needed** to apply additive `AiSchemaModule` `0.88.0` (no data
   migration needed). AI 0.190.0 adds per-principal session triage
   (`settle`/`unsettle` with `PendingTurnEnd` deferred settling and automatic
-  unsettle on failures, pending approvals, or new user messages; deterministic
-  pinning; timed snooze with inbox wakeups) and lightweight per-principal
-  visit/unread tracking via `AiSessionTriageService` /
+  unsettle on failures, cancellations, recovery/quarantine paths, pending
+  approvals, or new user messages/retries; deterministic pinning with
+  `~`-prefixed default chronological keys; timed snooze with inbox wakeups;
+  bounded triage-table-backed `AiSessionTriagePage` listing with `hasMore` and
+  `scanTruncated`; and no-oracle `aiSessionsTriage` batch omission) plus
+  lightweight per-principal visit/unread tracking via `AiSessionTriageService` /
   `OrmAiSessionTriageService`, additive tables
   `graphql_orm_ai_session_triage` and `graphql_orm_ai_session_visits`, and
   optional GraphQL fields on `AiQueryRoot`/`AiMutationRoot` (#1057).
   [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01850-to-01900-session-triage-and-visit-tracking)
+- **No action** — Router 0.26.0 adds an operation-scoped Hive subscription loss
+  hook (attributing client WebSocket broadcast lag and HTTP SSE / multipart
+  subgraph drops to the affected operation while leaving unrelated subscribers'
+  WebSockets open; `subscribe` handoffs on one socket are serialized until bound
+  and unbound subscriptions on the supported private-bridge path are refused
+  fail-closed with `503` / `SUBSCRIPTION_CONTINUITY_LOST`) and bounded
+  descriptor/extension payload byte limits (`maxDescriptorBytes` and
+  `maxExtensionPayloadBytes`, defaults 2 MiB / 1 MiB, ceiling 16 MiB).
+  [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0250-to-0260-operation-scoped-subscription-loss-and-bounded-descriptor-limits)
+- **No action** — Router protocol 0.6.0 exports
+  `DEFAULT_MAX_EXTENSION_PAYLOAD_BYTES` (1 MiB) and
+  `MAX_CONFIGURABLE_EXTENSION_PAYLOAD_BYTES` (16 MiB) and adds bounded
+  configurable extension payload validation helpers while preserving the 1 MiB
+  default and protocol wire major 1.
+  [Router protocol migration](../../crates/graphql-orm-router-protocol/MIGRATION.md#050-to-060-bounded-configurable-extension-payload-limits)
+- **Action needed** for hosts that decode `graphql-orm.semantic-catalog`
+  extensions from producers emitting `compact-v1` payloads — upgrade semantic
+  catalogue readers to `graphql-orm-operation-catalog` 0.21.0+ before enabling
+  compact emission (older semantic readers reject the compact layout under
+  extension version 3). **No action** for inline-only hosts whose catalogues
+  stay within 1 MiB. Operation catalog 0.21.0 (with ORM/macros 0.274.0 scale
+  coverage) adds a deduplicated, memory-bounded `compact-v1` semantic extension
+  encoding so 200+ entity schemas fit comfortably under the default 1 MiB
+  extension cap while keeping legacy inline v3 JSON below 1 MiB.
+  [Migration](../../MIGRATION.md#operation-catalog-0210-compact-semantic-extension-encoding)
 - **Action needed** for custom non-reentrant `RestoreObjectSink`
   implementations (or buffered-default sinks needing a single-object memory
   ceiling). Backup 0.38.0 runs `restore_objects` sink calls concurrently

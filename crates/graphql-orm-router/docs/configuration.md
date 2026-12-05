@@ -81,7 +81,9 @@ an unbounded value.
 | `useEnvironmentProxy` | `false`. The schema client ignores proxy environment variables; `true` routes it through them. See [Outbound transport](#outbound-transport). |
 | `forwardedHeaders` | Empty. Credential, cookie, hop-by-hop, transport, forwarding/client-IP, client-certificate/mTLS, proxy caller-identity, router-internal (`x-graphql-orm-router*`, `graphql-orm-router*`), and underscore-containing names are rejected. |
 | `schemaFetchTimeoutMs` | 10000. |
-| `maxSdlBytes` | 2097152 per SDL or protocol response. |
+| `maxSdlBytes` | 2097152 per SDL response. |
+| `maxDescriptorBytes` | 2097152 per router descriptor response; valid range 1–16777216 (16 MiB). |
+| `maxExtensionPayloadBytes` | 1048576 per descriptor extension payload; valid range 1–16777216 (16 MiB) and no greater than `maxDescriptorBytes`. |
 | `schemaPollIntervalMs` | 30000. |
 | `schemaRefreshAttempts` | 2; valid range 1–10. |
 | `schemaRefreshRetryDelayMs` | 100 and no greater than the poll interval. |
