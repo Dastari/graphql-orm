@@ -142,11 +142,13 @@ impl PolicyClock {
 
     /// Parse an RFC 3339 timestamp into a [`PolicyClock`].
     pub fn parse_rfc3339(text: &str) -> Result<Self, PolicyClockError> {
-        let parsed = time::OffsetDateTime::parse(
-            text.trim(),
-            &time::format_description::well_known::Rfc3339,
-        )
-        .map_err(|_| PolicyClockError::InvalidFormat)?;
+        let trimmed = text.trim();
+        if !matches!(trimmed.as_bytes().get(10), Some(b'T' | b't' | b' ')) {
+            return Err(PolicyClockError::InvalidFormat);
+        }
+        let parsed =
+            time::OffsetDateTime::parse(trimmed, &time::format_description::well_known::Rfc3339)
+                .map_err(|_| PolicyClockError::InvalidFormat)?;
         Self::from_parts(parsed.unix_timestamp(), parsed.microsecond())
     }
 
@@ -958,6 +960,36 @@ mod tests {
         let pre_epoch = PolicyClock::from_unix_millis(-1).unwrap();
         assert_eq!(pre_epoch.unix_seconds(), -1);
         assert_eq!(pre_epoch.subsec_micros(), 999_000);
+    }
+
+    #[test]
+    fn parse_rfc3339_requires_t_or_space_separator() {
+        let expected = PolicyClock::parse_rfc3339("2026-12-03T09:15:30.123456Z").unwrap();
+        for valid in [
+            "2026-12-03T09:15:30.123456Z",
+            "2026-12-03t09:15:30.123456Z",
+            "2026-12-03 09:15:30.123456Z",
+            "  2026-12-03 09:15:30.123456Z  ",
+        ] {
+            assert_eq!(
+                PolicyClock::parse_rfc3339(valid),
+                Ok(expected),
+                "expected valid RFC 3339 timestamp to parse: {valid}"
+            );
+        }
+        for invalid in [
+            "2026-12-03_09:15:30Z",
+            "2026-12-03X09:15:30Z",
+            "2026-12-03/09:15:30Z",
+            "2026-12-03-09:15:30Z",
+            "2026-12-03\t09:15:30Z",
+        ] {
+            assert_eq!(
+                PolicyClock::parse_rfc3339(invalid),
+                Err(PolicyClockError::InvalidFormat),
+                "expected non-T/t/space separator to fail: {invalid}"
+            );
+        }
     }
 
     #[test]

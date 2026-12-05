@@ -5880,9 +5880,10 @@ pub(super) async fn introspect_owned_postgres_connection_including(
             } else {
                 expression.map(|expression| {
                     if catalog_only
-                        && let Some(predicate) =
+                        && let Some(mut predicate) =
                             parse_closed_set_index_predicate(DatabaseBackend::Postgres, &expression)
                     {
+                        predicate.column = column_name(predicate.column);
                         return predicate;
                     }
                     IndexPredicateModel::opaque(Some(expression))
@@ -7361,7 +7362,7 @@ async fn introspect_mssql_indexes(
         &[SqlValue::String(table_path.to_string())],
     )
     .await?;
-    let mut indexes: Vec<(IndexModel, Vec<String>, bool, Option<String>)> = Vec::new();
+    let mut indexes: Vec<(IndexModel, bool, Option<String>)> = Vec::new();
     for row in rows {
         // Declared-name convention, as for constraint names: an index or
         // column literally named `[x]` (or `a.b`) re-renders as itself.
@@ -7374,7 +7375,7 @@ async fn introspect_mssql_indexes(
             index.is_unique = row.try_get::<i64, _>("is_unique")? != 0;
             let has_filter = row.try_get::<i64, _>("has_filter")? != 0;
             let definition = row.try_get::<Option<String>, _>("filter_definition")?;
-            indexes.push((index, Vec::new(), has_filter, definition));
+            indexes.push((index, has_filter, definition));
         }
         let (index, ..) = indexes.last_mut().expect("pushed above");
         if row.try_get::<i64, _>("is_included")? != 0 {
@@ -7392,7 +7393,7 @@ async fn introspect_mssql_indexes(
     }
     Ok(indexes
         .into_iter()
-        .map(|(mut index, _included, has_filter, definition)| {
+        .map(|(mut index, has_filter, definition)| {
             if !index
                 .column_directions
                 .contains(&super::core::IndexDirection::Desc)

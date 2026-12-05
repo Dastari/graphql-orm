@@ -363,14 +363,29 @@ remove its text from existing search documents.
 
 **Action needed.** Migrate `IndexDef` and `IndexModel` struct literals to
 `IndexDef::new` and `IndexModel::new` (or `IndexModel::from(&index_def)`).
-Use `..` in destructuring patterns. SQL Server plans now distinguish an
-index with `INCLUDE` columns from a plain declaration. Expect new mismatch
-reports and, on managed tables, destructive replacement steps. To keep
-a covering index in the target, declare its included columns with
-`IndexDef::with_included_columns` or set `IndexModel::included_columns`. Entity derives cannot
-declare included columns yet: if an administrator added `INCLUDE` columns to an
-index that a derived entity also declares, either patch the `SchemaModel`
-before planning or accept the destructive replacement.
+Use `..` in destructuring patterns.
+
+Non-filtered SQL Server covering indexes (`INCLUDE` without a `WHERE` filter)
+are now modeled directly through `included_columns`, superseding the
+[0.269.0 opaque-catalog handling](#02690-opaque-catalog-indexes) that omitted
+automatic drops and replacements for them: SQL Server plans distinguish a
+non-filtered index with `INCLUDE` columns from a plain declaration, report a
+mismatch, and on managed tables plan destructive drop/recreate replacement
+steps. To keep a covering index in the target, declare its included columns
+with `IndexDef::with_included_columns` or set `IndexModel::included_columns`.
+Entity derives cannot declare included columns yet: if an administrator added
+`INCLUDE` columns to a non-filtered index that a derived entity also declares,
+either patch the `SchemaModel` before planning or accept the destructive
+replacement.
+
+Filtered SQL Server indexes whose `WHERE` predicate cannot be parsed into the
+closed-set predicate model—including filtered covering indexes combining
+`INCLUDE` and an unparseable `WHERE` clause—still retain opaque predicate
+metadata: schema diffs omit automatic drops and replacements for them on
+retained tables, and `try_build_migration_plan` refuses conflicting
+declarations over them. PostgreSQL `INCLUDE` covering indexes (along with
+unmodeled methods, operator classes, collations, and `NULLS` ordering) and
+SQLite non-`BINARY` index collations likewise remain opaque catalog metadata.
 
 ### 7. Rebind once for capability broker version 3 (#551)
 
@@ -601,16 +616,24 @@ stay in place.
 ## 0.269.0: Opaque catalog indexes
 
 **Action needed** if a migration depended on automatically dropping or
-replacing a live index with opaque metadata, or if an existing SQL Server
-covering index shares its name with a plain declared index. Schema diffs omit
-automatic drops and replacements for these indexes on retained tables.
-PostgreSQL and SQL Server preserve covering index columns separately from
-their ordered key columns. PostgreSQL also preserves unmodeled methods,
-operator classes, collations, and NULLS ordering. SQLite preserves index
-collations other than BINARY. Validation and the schema manager report an index
-mismatch when a declared index shares the name and differs from the live
-index. Review previous plans that touch these indexes, and use a
-backend-specific migration if you intend to remove or replace one.
+replacing a live index with opaque metadata, or if an existing covering index
+shares its name with a plain declared index. Schema diffs omit automatic drops
+and replacements for these indexes on retained tables. PostgreSQL preserves
+covering index columns (`INCLUDE`) separately from ordered key columns as
+opaque catalog metadata, along with unmodeled methods, operator classes,
+collations, and `NULLS` ordering. SQLite preserves index collations other than
+`BINARY`. Validation and the schema manager report an index mismatch when a
+declared index shares the name and differs from the live index. Review previous
+plans that touch these indexes, and use a backend-specific migration if you
+intend to remove or replace one.
+
+In `0.269.0` on `main`, SQL Server covering indexes were also treated as opaque
+catalog metadata. In the breaking release, non-filtered SQL Server covering
+indexes move to modeled `included_columns` (planning destructive replacement
+against a plain declaration instead of omitting automatic replacement), while
+filtered SQL Server indexes with unparseable `WHERE` predicates—including
+filtered covering indexes—remain opaque; see
+[6. Review SQL Server covering indexes in schema plans (#880)](#6-review-sql-server-covering-indexes-in-schema-plans-880).
 
 ## 0.269.0: Quoted PostgreSQL identifiers
 

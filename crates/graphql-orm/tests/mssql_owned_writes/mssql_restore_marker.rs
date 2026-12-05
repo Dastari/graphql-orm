@@ -1034,7 +1034,7 @@ async fn include_index_differs_from_plain_index() -> Result<(), Box<dyn std::err
 #[ignore = "requires a disposable SQL Server container"]
 async fn opaque_partial_index_differs_from_plain_index() -> Result<(), Box<dyn std::error::Error>> {
     use graphql_orm::graphql::orm::{
-        IndexDef, IndexDirection, MigrationStep, build_migration_plan, introspect_mssql_schema,
+        IndexDirection, MigrationStep, build_migration_plan, introspect_mssql_schema,
         try_build_migration_plan, try_render_migration_step,
     };
 
@@ -1067,14 +1067,21 @@ async fn opaque_partial_index_differs_from_plain_index() -> Result<(), Box<dyn s
             let filter = index.predicate.take().expect("partial index filter");
             assert!(filter.column.is_empty());
             assert!(filter.values[0].contains("2"));
+            let mut filtered_index = index.clone();
+            filtered_index.predicate = Some(filter);
             let step = MigrationStep::CreateIndex {
                 table_name: "dbo.GraphqlOrmRestoredRecords".into(),
-                index: IndexDef {
-                    predicate: Some(filter),
-                    ..index.clone()
-                },
+                index: filtered_index,
             };
-            assert!(try_render_migration_step(DatabaseBackend::Mssql, &step).is_err());
+            let rendered = try_render_migration_step(DatabaseBackend::Mssql, &step)?;
+            assert_eq!(rendered.len(), 1);
+            assert!(
+                rendered[0].contains("INCLUDE ([priority], [note])")
+                    && rendered[0].contains("WHERE")
+                    && rendered[0].contains("2"),
+                "rendered SQL should preserve both INCLUDE and validated filter: {}",
+                rendered[0]
+            );
         } else {
             assert!(index.predicate.is_none());
         }
@@ -1107,11 +1114,14 @@ async fn opaque_partial_index_differs_from_plain_index() -> Result<(), Box<dyn s
     for table in &mut target.tables {
         table.indexes.clear();
     }
-    assert!(
-        build_migration_plan(DatabaseBackend::Mssql, &live, &target)
-            .steps
-            .is_empty()
-    );
+    // Non-filtered covering indexes are modeled via `included_columns`, so omitting
+    // `idx_covering` plans a drop while the two opaque filtered indexes stay in place.
+    let drop_plan = build_migration_plan(DatabaseBackend::Mssql, &live, &target);
+    assert_eq!(drop_plan.steps.len(), 1, "{:?}", drop_plan.steps);
+    assert!(matches!(
+        &drop_plan.steps[0],
+        MigrationStep::DropIndex { index_name, .. } if index_name == "idx_covering"
+    ));
     server.cleanup()?;
     Ok(())
 }
