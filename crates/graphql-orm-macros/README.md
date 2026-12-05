@@ -10,6 +10,13 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.285.0 delegates generated `upsert`, `upsert_many`, `compare_and_swap`,
+append-only `insert`, composite-key repository writes, and standalone bounded
+write wrappers to shared runtime helpers in `graphql-orm` and routes entities
+with `federation_key` and `derived_scalar` attributes through shared
+`scalar_object` dispatch. It aligns with
+[ORM 0.285.0](../../MIGRATION.md#02850-hoisted-repository-write-modes-and-extended-scalar-object-dispatch).
+
 Version 0.281.0 aligns with
 [ORM 0.281.0](../../MIGRATION.md#02810-batched-search-relation-recheck-and-primary-key-policy-cache).
 

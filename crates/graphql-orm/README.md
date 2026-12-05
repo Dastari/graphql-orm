@@ -10,6 +10,16 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.285.0 hoists the remaining generated repository write state machines
+(`upsert`, `upsert_many`, `compare_and_swap`, append-only `insert`,
+composite-key mutations, and standalone bounded write wrappers) into hardened
+doc-hidden `graphql_orm::__private::repository_write` helpers, deduplicates
+runtime bulk-update and bulk-delete loops, extends shared `scalar_object`
+dispatch to entities with `federation_key` and `derived_scalar` fields, and
+adds the `--shape write-modes` fixture to `scripts/measure-macro-expansion.py`
+without changing generated public APIs, GraphQL SDL, or SQL.
+[Migration](../../MIGRATION.md#02850-hoisted-repository-write-modes-and-extended-scalar-object-dispatch).
+
 Version 0.281.0 optimizes batched `search_relation` field-policy checks by
 triggering per-key database-equality rechecks only when a chunk contains a
 denied target row and caching batch field-policy results per chunk by target

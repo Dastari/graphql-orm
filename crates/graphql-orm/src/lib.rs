@@ -403,12 +403,25 @@ pub mod __private {
     #[doc(hidden)]
     pub mod repository_write {
         pub use crate::graphql::orm::repository_write::{
+            __append_only_fetch_by_id_locking, __append_only_insert_in_context, __compare_and_swap,
+            __compare_and_swap_in_context, __composite_delete_by_key_in_context,
+            __composite_delete_where_bounded_in_context, __composite_fetch_by_key_locking,
+            __composite_find_by_key_in_context, __composite_insert_if_absent_in_context,
+            __composite_insert_in_context, __composite_update_by_key_in_context,
+            __composite_update_if_in_context, __composite_update_where_bounded_in_context,
             __delete_all, __delete_by_id, __delete_by_id_in_context, __delete_where,
             __delete_where_bounded_in_context, __delete_where_in_context, __fetch_by_bound_id,
-            __find_by_key, __insert, __insert_in_context, __insert_many, __replace_all,
+            __fetch_by_upsert_key, __find_by_key, __insert, __insert_in_context, __insert_many,
+            __replace_all, __run_mutation_context_delete_by_key,
+            __run_mutation_context_delete_where_bounded, __run_mutation_context_insert,
+            __run_mutation_context_insert_if_absent, __run_mutation_context_update_by_key,
+            __run_mutation_context_update_if, __run_mutation_context_update_where_bounded,
             __search_similar, __update_by_id, __update_by_id_in_context, __update_where,
-            __update_where_bounded_in_context, __update_where_in_context,
-            GeneratedSingleKeyRepository, RowLockMode,
+            __update_where_bounded_in_context, __update_where_in_context, __upsert,
+            __upsert_in_context, __upsert_in_mutation_context, __upsert_many,
+            GeneratedAppendOnlyRepository, GeneratedCompareAndSwapRepository,
+            GeneratedCompositeKeyRepository, GeneratedSingleKeyRepository,
+            GeneratedUpsertRepository, RowLockMode,
         };
     }
 
@@ -418,6 +431,14 @@ pub mod __private {
         pub use crate::graphql::orm::write_pipeline::standalone_create::{
             __generated_create_composite_hook_id, __run_generated_create, GeneratedCreate,
             GeneratedCreateInsert, GeneratedCreateState,
+        };
+    }
+
+    #[doc(hidden)]
+    pub mod scalar_object {
+        pub use crate::graphql::wrapper_object::{
+            ContextScalarFieldAuth, ContextScalarObjectField, GeneratedContextScalarObjectFields,
+            create_context_scalar_type_info, resolve_context_scalar_object,
         };
     }
 }

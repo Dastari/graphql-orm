@@ -374,3 +374,187 @@ pub fn find_unkeyed_entity(ctx: &Context<'_>, params: &Value) -> ServerResult<Op
     }
     Ok(None)
 }
+
+/// Internal authorization rule for generated entity objects that include
+/// context-aware fields such as `derived_scalar`.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub enum ContextScalarFieldAuth {
+    /// Stored scalar, spatial, or managed `RecordVersion` field.
+    Field(ScalarFieldPolicy),
+    /// Generated global `NodeId` field.
+    NodeId {
+        /// Entity name used by the field policy provider.
+        entity: &'static str,
+        /// Primary-key GraphQL field names disclosed by the `NodeId`.
+        disclosed: &'static [&'static str],
+    },
+    /// Server-derived scalar field backed by referenced persisted columns.
+    DerivedScalar {
+        /// Entity name used by the field policy provider.
+        entity: &'static str,
+        /// GraphQL name of the derived field.
+        field: &'static str,
+        /// Explicit read policy key on the derived field, if any.
+        key: Option<&'static str>,
+        /// `(graphql_name, read_policy)` pairs for each referenced persisted column.
+        sources: &'static [(&'static str, Option<&'static str>)],
+    },
+}
+
+impl ContextScalarFieldAuth {
+    /// Run the field's read authorization checks under `ctx`, preserving the
+    /// exact evaluation order of generated getters.
+    pub async fn authorize<B: crate::graphql::orm::OrmBackend>(
+        &self,
+        ctx: &Context<'_>,
+        record: &(dyn std::any::Any + Send + Sync),
+    ) -> async_graphql::Result<()> {
+        match self {
+            Self::Field(policy) => policy.authorize::<B>(ctx, record).await,
+            Self::NodeId { entity, disclosed } => {
+                let db = crate::db::request_database::<B>(ctx)?;
+                crate::graphql::federation::authorize_node_id_fields(
+                    db, ctx, entity, disclosed, record,
+                )
+                .await
+            }
+            Self::DerivedScalar {
+                entity,
+                field,
+                key,
+                sources,
+            } => {
+                if ctx.query_env.operation.node.ty
+                    == async_graphql::parser::types::OperationType::Subscription
+                {
+                    return Err(async_graphql::Error::new(format!(
+                        "Field {entity}.{field} is not available in subscriptions",
+                    )));
+                }
+                let db = crate::db::request_database::<B>(ctx)?;
+                db.ensure_readable_field(ctx, entity, field, *key, Some(record))
+                    .await
+                    .map_err(crate::graphql::errors::graphql_error_from_callback)?;
+                for &(src_api, src_policy) in *sources {
+                    db.ensure_readable_field(ctx, entity, src_api, src_policy, Some(record))
+                        .await
+                        .map_err(crate::graphql::errors::graphql_error_from_callback)?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+/// Static descriptor for one field on a context-aware generated entity object.
+#[doc(hidden)]
+pub struct ContextScalarObjectField<T: ?Sized> {
+    /// GraphQL field name.
+    pub name: &'static str,
+    /// Trimmed field description.
+    pub description: Option<&'static str>,
+    /// `<OutputType>::create_type_info` for this field.
+    pub type_info: fn(&mut Registry) -> String,
+    /// Authorization check run before reading the field.
+    pub auth: ContextScalarFieldAuth,
+    /// Context-aware field reader / evaluator.
+    pub read: for<'a> fn(&'a T, &Context<'_>) -> async_graphql::Result<ScalarValue<'a>>,
+}
+
+/// Static field table for plain generated entity objects with context-aware
+/// fields such as `derived_scalar`.
+#[doc(hidden)]
+pub trait GeneratedContextScalarObjectFields: Sized + 'static {
+    /// Declared GraphQL fields of the entity in schema order.
+    const FIELDS: &'static [ContextScalarObjectField<Self>];
+}
+
+/// Register a generated entity object from its static [`ContextScalarObjectField`] table.
+#[doc(hidden)]
+pub fn create_context_scalar_type_info<T: OutputType + ?Sized>(
+    registry: &mut Registry,
+    name: &'static str,
+    description: Option<&'static str>,
+    fields: &[ContextScalarObjectField<T>],
+) -> String {
+    registry.create_output_type::<T, _>(MetaTypeId::Object, |registry| MetaType::Object {
+        name: name.to_owned(),
+        description: description.map(ToString::to_string),
+        fields: {
+            let mut map = async_graphql::indexmap::IndexMap::with_capacity(fields.len());
+            for field in fields {
+                map.insert(
+                    field.name.to_owned(),
+                    MetaField {
+                        name: field.name.to_owned(),
+                        description: field.description.map(ToString::to_string),
+                        args: Default::default(),
+                        ty: (field.type_info)(registry),
+                        deprecation: Deprecation::NoDeprecated,
+                        cache_control: CacheControl {
+                            public: true,
+                            max_age: 0,
+                        },
+                        external: false,
+                        provides: None,
+                        requires: None,
+                        shareable: false,
+                        inaccessible: false,
+                        tags: Vec::new(),
+                        override_from: None,
+                        visible: None,
+                        compute_complexity: None,
+                        directive_invocations: Vec::new(),
+                        requires_scopes: Vec::new(),
+                    },
+                );
+            }
+            map
+        },
+        cache_control: CacheControl {
+            public: true,
+            max_age: 0,
+        },
+        extends: false,
+        shareable: false,
+        resolvable: true,
+        inaccessible: false,
+        interface_object: false,
+        tags: Vec::new(),
+        keys: None,
+        visible: None,
+        is_subscription: false,
+        rust_typename: Some(std::any::type_name::<T>()),
+        directive_invocations: Vec::new(),
+        requires_scopes: Vec::new(),
+    })
+}
+
+/// Authorize and resolve the selected field of a context-aware generated entity object.
+#[doc(hidden)]
+pub async fn resolve_context_scalar_object<
+    B: crate::graphql::orm::OrmBackend,
+    T: Send + Sync + 'static,
+>(
+    record: &T,
+    ctx: &Context<'_>,
+    fields: &[ContextScalarObjectField<T>],
+) -> ServerResult<Option<Value>> {
+    let selected = ctx.item.node.name.node.as_str();
+    let Some(field) = fields.iter().find(|field| field.name == selected) else {
+        return Ok(None);
+    };
+    let value = field
+        .auth
+        .authorize::<B>(ctx, record)
+        .await
+        .and_then(|()| (field.read)(record, ctx))
+        .map_err(|error| ctx.set_error_path(error.into_server_error(ctx.item.pos)))?;
+    let ctx_obj = ctx.with_selection_set(&ctx.item.node.selection_set);
+    value
+        .as_field_value()
+        .resolve_value(&ctx_obj, ctx.item)
+        .await
+        .map(Some)
+}
