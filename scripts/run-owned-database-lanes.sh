@@ -271,6 +271,8 @@ run_ai_parity() {
   cargo test -p graphql-orm-ai --locked --no-default-features \
     --features "${backend},provider-openai" --test durable_parity -- --test-threads=1
   cargo test -p graphql-orm-ai --locked --no-default-features \
+    --features "${backend},provider-openai" --lib backup_identity::tests:: -- --test-threads=1
+  cargo test -p graphql-orm-ai --locked --no-default-features \
     --features "${backend},provider-openai" --lib database_parity_ -- --ignored --test-threads=1
 }
 

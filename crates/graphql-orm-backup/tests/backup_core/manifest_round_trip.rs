@@ -36,6 +36,72 @@ fn manifest_checksum_is_stable_and_excludes_checksum_field() {
 }
 
 #[test]
+fn legacy_manifest_without_metadata_matches_pinned_checksum_and_seal() {
+    use graphql_orm_backup::{ManifestAuthenticator, ManifestKey, authenticate_manifest};
+
+    // Fixed pre-metadata manifest JSON (no `"metadata"` field). Pinning both
+    // its canonical SHA-256 checksum and its HMAC-SHA256 seal guards against
+    // any accidental field reorder or encoding drift in `ChecksumManifestView`
+    // that would break existing manifests.
+    const LEGACY_JSON: &str = r#"{
+        "format_version": 3,
+        "snapshot_id": "bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb",
+        "parent_snapshot_id": null,
+        "created_at": 1775174400,
+        "app_id": "example-app",
+        "app_version": "0.1.0",
+        "graphql_orm_schema_version": "20260514000000",
+        "graphql_orm_schema_hash": "schema-hash",
+        "database_backend": "sqlite",
+        "backup_kind": "Full",
+        "database": {
+            "export_format": "jsonl",
+            "compression": "Zstd",
+            "row_count": 1,
+            "table_count": 1,
+            "tables": [
+                {
+                    "table_name": "storage",
+                    "row_count": 1,
+                    "content_key": "snapshots/bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb/database/tables/storage.jsonl.zst",
+                    "sha256_hex": "0000000000000000000000000000000000000000000000000000000000000000"
+                }
+            ],
+            "changes": []
+        },
+        "objects": [],
+        "tombstones": [],
+        "checksum": ""
+    }"#;
+
+    let mut manifest: BackupSnapshotManifest =
+        serde_json::from_str(LEGACY_JSON).expect("deserialize legacy manifest");
+    assert!(manifest.metadata.is_empty());
+
+    let authenticator = ManifestAuthenticator::new(
+        ManifestKey::from_bytes(&[0x42; 32]).expect("fixed 32-byte test key"),
+    )
+    .with_repository_identity(Uuid::from_u128(0x0123_4567_89ab_cdef));
+    authenticate_manifest(&authenticator, &mut manifest).expect("seal legacy manifest");
+
+    assert_eq!(
+        manifest.checksum,
+        "dac0b97b714c4d739f7e0a056eb1ea9ec7a86addbe948f6c463a74ac11c4a78d"
+    );
+    assert_eq!(
+        manifest.authentication.as_ref().expect("manifest seal").mac,
+        "3b1cb68fc395a5ff2eb731c5b70877970994893019e23b87318c89f04d5dd5e8"
+    );
+    graphql_orm_backup::verify_manifest_authenticity(&authenticator, &manifest)
+        .expect("pinned legacy seal verifies");
+    let reencoded = serde_json::to_string(&manifest).expect("re-encode legacy manifest");
+    assert!(
+        !reencoded.contains("\"metadata\""),
+        "re-encoded legacy manifest must omit empty metadata"
+    );
+}
+
+#[test]
 fn manifest_deserialization_defaults_missing_compression_to_none() {
     let json = r#"{
         "export_format": "jsonl",

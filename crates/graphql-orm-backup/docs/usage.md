@@ -112,6 +112,9 @@ For restore and incremental backups, implement:
 covered by the manifest checksum and HMAC-SHA256 seal. When empty, the field is
 omitted from JSON and canonical bytes so existing manifests remain unchanged;
 explicit empty `"metadata": {}` objects are rejected during deserialization.
+Older `graphql-orm-backup` releases (before 0.41.0) use `deny_unknown_fields`
+and cannot read manifests that carry non-empty `metadata` (they fail closed
+with `unknown field \`metadata\``).
 
 - Keys must use canonical lowercase `<namespace>/<name>` form (at least two
   dot-separated namespace segments, at most 128 bytes).

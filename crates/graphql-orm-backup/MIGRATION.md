@@ -115,7 +115,9 @@ should return `Ok(BTreeMap::new())` and `Ok(())` explicitly.
   checksum/MAC bytes when empty; covered by both the checksum and the
   host-keyed seal when non-empty). Explicit empty `"metadata": {}` objects are
   rejected during deserialization so sealed legacy manifests cannot be mutated
-  with an empty object. Keys must use canonical lowercase ASCII
+  with an empty object. Older `graphql-orm-backup` releases (before 0.41.0)
+  reject unknown manifest fields and therefore cannot read manifests that carry
+  non-empty `metadata` (failing closed with `unknown field \`metadata\``). Keys must use canonical lowercase ASCII
   `<namespace>/<name>` form (for example
   `com.example.module/schema-identity`, at most
   `MAX_MANIFEST_METADATA_KEY_BYTES` = 128 bytes), values must be control-free

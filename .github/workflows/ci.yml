@@ -249,6 +249,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1
+        with:
+          components: clippy
       - uses: ./.github/actions/ci-rust-test-tools
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
       # Keep the fixture binaries sequential because they share target/fixtures.
@@ -256,6 +258,10 @@ jobs:
       - run: cargo nextest run -p graphql-orm --test cross_crate_fixtures
       - name: Check backup adapter backend selection
         run: bash scripts/check-backup-backend-fixture.sh
+      - name: Test and lint AI backup restore preflight end-to-end fixture
+        run: |
+          cargo test --manifest-path crates/graphql-orm/tests/fixtures/ai-backup-preflight/Cargo.toml --target-dir target/fixtures --locked
+          cargo clippy --manifest-path crates/graphql-orm/tests/fixtures/ai-backup-preflight/Cargo.toml --target-dir target/fixtures --locked --all-targets -- -D warnings
       - name: Run the graphql-orm-usage skill examples and behaviour contract
         run: cargo test --manifest-path skills/verify/Cargo.toml --target-dir target/fixtures --locked
 

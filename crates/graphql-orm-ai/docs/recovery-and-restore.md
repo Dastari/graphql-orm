@@ -126,11 +126,33 @@ snapshot as the rows):
 
 ```rust,ignore
 use std::collections::BTreeMap;
-use graphql_orm_ai::{AI_BACKUP_SCHEMA_MODULE_IDENTITY_KEY, AiBackupRestorePreflight};
-use graphql_orm_backup::{BackupError, RestoreMetadataValidator};
+use std::sync::{Arc, Mutex};
+use graphql_orm_ai::{
+    AI_BACKUP_SCHEMA_MODULE_IDENTITY_KEY, AiBackupRestorePreflight,
+    AiBackupRestorePreflightDecision, AiBackupSchemaModuleIdentity,
+    OrmAiRestoreFactCollector, OrmAiRuntimeRecoveryService,
+};
+use graphql_orm_backup::{
+    BackupError, RestoreMetadataValidator, RestoreSnapshotConfig,
+    restore_snapshot_with_config,
+};
 
 struct AiModuleRestoreValidator {
     preflight: AiBackupRestorePreflight,
+    last_decision: Mutex<Option<AiBackupRestorePreflightDecision>>,
+}
+
+impl AiModuleRestoreValidator {
+    fn new(preflight: AiBackupRestorePreflight) -> Self {
+        Self {
+            preflight,
+            last_decision: Mutex::new(None),
+        }
+    }
+
+    fn take_decision(&self) -> Option<AiBackupRestorePreflightDecision> {
+        self.last_decision.lock().expect("decision lock").take()
+    }
 }
 
 impl RestoreMetadataValidator for AiModuleRestoreValidator {
@@ -138,16 +160,62 @@ impl RestoreMetadataValidator for AiModuleRestoreValidator {
         &self,
         metadata: &BTreeMap<String, String>,
     ) -> Result<(), BackupError> {
-        self.preflight.check_metadata(metadata).map(|_| ()).map_err(|err| {
-            BackupError::restore_metadata_rejected_with_source(
+        match self.preflight.check_metadata(metadata) {
+            Ok(decision) => {
+                *self.last_decision.lock().expect("decision lock") = Some(decision);
+                Ok(())
+            }
+            Err(err) => Err(BackupError::restore_metadata_rejected_with_source(
                 AI_BACKUP_SCHEMA_MODULE_IDENTITY_KEY,
                 err.to_string(),
                 err,
-            )
-        })
+            )),
+        }
     }
 }
+
+// After restore_snapshot_with_config succeeds, pass the validated backup
+// fingerprint from `decision` into `reconcile_restore` so any
+// `OlderModule` or `SameVersionFingerprintMismatch` surfaces
+// `AI_RESTORE_SCHEMA_FINGERPRINT_MISMATCH` to the operator:
+let validator = Arc::new(AiModuleRestoreValidator::new(
+    AiBackupRestorePreflight::for_current_module()?,
+));
+restore_snapshot_with_config(
+    &repository,
+    &adapter,
+    snapshot_id,
+    context,
+    &RestoreSnapshotConfig::new()
+        .with_metadata_validator(Arc::clone(&validator) as Arc<dyn RestoreMetadataValidator>),
+)
+.await?;
+let decision = validator
+    .take_decision()
+    .expect("validator ran before restore_full");
+let snapshot_fingerprint = match decision.snapshot_module_fingerprint() {
+    Some(recorded) => recorded.to_owned(),
+    // `LegacyWithoutIdentity`: pass any out-of-band recorded module fingerprint
+    // for that legacy archive, or fall back to the running fingerprint when
+    // none existed (reconcile_restore still requires explicit operator review
+    // and `acknowledge_reviewed_restore`).
+    None => AiBackupSchemaModuleIdentity::current()?.fingerprint,
+};
+let applied = recovery
+    .reconcile_restore(&collector, snapshot_fingerprint, Some("operator".to_owned()))
+    .await?;
 ```
+
+Always retain the `AiBackupRestorePreflightDecision` returned by
+`check_metadata` and feed `decision.snapshot_module_fingerprint()` into
+`OrmAiRuntimeRecoveryService::reconcile_restore` rather than substituting the
+running build's fingerprint; otherwise `OlderModule` and
+`SameVersionFingerprintMismatch` restores will not display
+`AI_RESTORE_SCHEMA_FINGERPRINT_MISMATCH` during operator review. For
+`LegacyWithoutIdentity` backups (which predate manifest identity recording),
+supply any out-of-band recorded fingerprint if available or fall back to
+`AiBackupSchemaModuleIdentity::current()?.fingerprint` under the existing
+post-restore review flow.
 
 Custom `GraphqlOrmBackupAdapter` wrappers must explicitly forward
 `backup_metadata` and `validate_restore_metadata`. Because `restore_objects`
@@ -201,7 +269,9 @@ Preflight decisions and recovery procedures:
 
 To downgrade a deployment to an older `graphql-orm-ai` build, never restore a
 newer-module backup onto the older build and never roll back a database in
-place. Provision a fresh empty staging database at the older build's physical
+place. Note also that older `graphql-orm-backup` releases (before 0.41.0)
+reject manifests containing `"metadata"` (`unknown field \`metadata\``) and
+cannot read snapshots recorded with identity metadata. Provision a fresh empty staging database at the older build's physical
 schema, restore a backup taken by that older (or earlier compatible) module
 version, and run `reconcile_restore` and `acknowledge_reviewed_restore` before
 cutover. If only a newer-module backup is available, upgrade the target build

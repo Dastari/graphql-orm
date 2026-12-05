@@ -77,7 +77,10 @@ migration is needed (`AI_SCHEMA_MODULE_VERSION` remains `0.88.0`).
   - *Downgrading to an older `graphql-orm-ai` build:* never restore a backup
     taken by a newer AI schema module onto an older `graphql-orm-ai` build and
     never roll back a database in place onto an older build (older builds can
-    misinterpret new persistent states or rows). Stop all workers/writers on
+    misinterpret new persistent states or rows). Note also that older
+    `graphql-orm-backup` releases (before 0.41.0) reject manifests containing
+    `"metadata"` (`unknown field \`metadata\``) and cannot read snapshots
+    recorded with identity metadata. Stop all workers/writers on
     the newer deployment, provision a fresh empty staging database at the older
     build's physical schema, restore a backup taken by that older (or earlier
     compatible) module version before the upgrade, and run `reconcile_restore`
