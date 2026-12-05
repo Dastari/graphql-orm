@@ -244,13 +244,15 @@ async fn claude_code_real_jsonl_format_consent_host_owner_and_bounds() {
     assert_eq!(report.records, second.records);
 }
 
-/// B4 regression test: real Codex rollout JSONL format (`session_meta`,
-/// `turn_context`, `event_msg` `token_count` `last_token_usage`), exact OpenAI
-/// cached & reasoning token subtraction (ZERO double-counting), duplicate
-/// `total_token_usage` collapse, and automatic skipping of Codex `app-server`
-/// sessions already logged by `graphql-orm-ai`.
+/// R2-B1, R2-S4, R2-S5, N1 regression test: real Codex rollout JSONL format
+/// (`source: "vscode"`, `turn_context`, `event_msg` `token_count`), exact
+/// OpenAI cached & reasoning token math (both `last_usage_includes_reasoning:
+/// true` and `false`), duplicate `total_token_usage` collapse, explicit
+/// `excluded_session_ids` exclusion for `graphql-orm-ai` sessions, forked
+/// subagent child-first `session_meta` preservation, and non-blocking FIFO
+/// skipping via `O_NONBLOCK` + `fstat`.
 #[tokio::test]
-async fn codex_real_rollout_jsonl_subtracts_cached_tokens_and_skips_app_server_sessions() {
+async fn codex_real_rollout_jsonl_subtracts_cached_tokens_handles_forks_exclusions_and_fifos() {
     let dir = tempdir().expect("tempdir");
     let day_dir = dir.path().join("2026").join("11").join("15");
     fs::create_dir_all(&day_dir).unwrap();
@@ -258,8 +260,12 @@ async fn codex_real_rollout_jsonl_subtracts_cached_tokens_and_skips_app_server_s
     let ts0 = rfc3339_utc("2026-11-15", 10, 0, 0);
     let ts1 = rfc3339_utc("2026-11-15", 10, 0, 5);
     let ts2 = rfc3339_utc("2026-11-15", 10, 0, 8);
+    let ts3 = rfc3339_utc("2026-11-15", 10, 0, 12);
 
-    // 1. Real CLI Codex rollout file
+    // 1. Real CLI Codex rollout file with two turns:
+    //    - turn 1: last_usage_includes_reasoning = true (output_tokens=250 includes 100 reasoning -> 150 + 100)
+    //    - duplicate consecutive total_token_usage (must be collapsed)
+    //    - turn 2: last_usage_includes_reasoning = false (output_tokens=80 is disjoint from 40 reasoning -> 80 + 40)
     let cli_meta = json!({
         "timestamp": ts0,
         "type": "session_meta",
@@ -276,6 +282,7 @@ async fn codex_real_rollout_jsonl_subtracts_cached_tokens_and_skips_app_server_s
         "payload": {
             "type": "token_count",
             "info": {
+                "last_usage_includes_reasoning": true,
                 "last_token_usage": {
                     "input_tokens": 1000,
                     "cached_input_tokens": 600,
@@ -293,13 +300,13 @@ async fn codex_real_rollout_jsonl_subtracts_cached_tokens_and_skips_app_server_s
             }
         }
     });
-    // Duplicate token_count event with identical total_token_usage must not double-count
     let cli_usage_dup = json!({
         "timestamp": ts2,
         "type": "event_msg",
         "payload": {
             "type": "token_count",
             "info": {
+                "last_usage_includes_reasoning": true,
                 "last_token_usage": {
                     "input_tokens": 1000,
                     "cached_input_tokens": 600,
@@ -317,23 +324,83 @@ async fn codex_real_rollout_jsonl_subtracts_cached_tokens_and_skips_app_server_s
             }
         }
     });
+    let cli_usage_non_inclusive = json!({
+        "timestamp": ts3,
+        "type": "event_msg",
+        "payload": {
+            "type": "token_count",
+            "info": {
+                "last_usage_includes_reasoning": false,
+                "last_token_usage": {
+                    "input_tokens": 500,
+                    "cached_input_tokens": 200,
+                    "output_tokens": 80,
+                    "reasoning_output_tokens": 40,
+                    "total_tokens": 620
+                },
+                "total_token_usage": {
+                    "input_tokens": 1500,
+                    "cached_input_tokens": 800,
+                    "output_tokens": 370,
+                    "reasoning_output_tokens": 140,
+                    "total_tokens": 1870
+                }
+            }
+        }
+    });
     fs::write(
-        day_dir.join("rollout-cli.jsonl"),
-        format!("{cli_meta}\n{cli_turn}\n{cli_usage}\n{cli_usage_dup}\n"),
+        day_dir.join("rollout-1-cli.jsonl"),
+        format!(
+            "{cli_meta}\n{cli_turn}\n{cli_usage}\n{cli_usage_dup}\n{cli_usage_non_inclusive}\n"
+        ),
     )
     .unwrap();
 
-    // 2. Codex app-server rollout file (already logged by graphql-orm-ai -> must be skipped!)
-    let app_server_meta = json!({
+    // 2. Real-shaped Codex app-server rollout (real Codex writes `source: "vscode"`
+    //    with the host's clientInfo.name; excluded via `excluded_session_ids`).
+    let orm_logged_meta = json!({
         "timestamp": ts0,
         "type": "session_meta",
-        "payload": { "id": "codex-orm-sess-2", "source": "app-server", "originator": "graphql-orm-ai" }
+        "payload": { "id": "codex-orm-sess-2", "source": "vscode", "originator": "host-app-client" }
     });
     fs::write(
-        day_dir.join("rollout-app-server.jsonl"),
-        format!("{app_server_meta}\n{cli_turn}\n{cli_usage}\n"),
+        day_dir.join("rollout-2-orm.jsonl"),
+        format!("{orm_logged_meta}\n{cli_turn}\n{cli_usage}\n"),
     )
     .unwrap();
+
+    // 3. Forked Codex subagent rollout: line 0 carries the child session_meta
+    //    and line 1 carries the parent's session_meta (`codex-orm-sess-2`, which
+    //    is in `excluded_session_ids`). The child rollout MUST keep its own ID
+    //    and MUST NOT be dropped when the parent is excluded (R2-S5).
+    let child_fork_meta = json!({
+        "timestamp": ts0,
+        "type": "session_meta",
+        "payload": { "id": "codex-child-fork-3", "source": { "subagent": "fork" }, "originator": "codex-cli" }
+    });
+    fs::write(
+        day_dir.join("rollout-3-fork.jsonl"),
+        format!("{child_fork_meta}\n{orm_logged_meta}\n{cli_turn}\n{cli_usage}\n"),
+    )
+    .unwrap();
+
+    // 4. R2-S4: Real Unix FIFO named `rollout-4-fifo.jsonl` must never hang
+    //    `open()` (defeated by O_NONBLOCK + fstat regular-file verification).
+    #[cfg(unix)]
+    {
+        let fifo_path = day_dir.join("rollout-4-fifo.jsonl");
+        let status = std::process::Command::new("/usr/bin/mkfifo")
+            .arg(&fifo_path)
+            .status()
+            .or_else(|_| {
+                std::process::Command::new("/bin/mkfifo")
+                    .arg(&fifo_path)
+                    .status()
+            });
+        if let Ok(st) = status {
+            assert!(st.success(), "mkfifo failed");
+        }
+    }
 
     let grok_dir = tempdir().unwrap();
     let host = LocalHarnessControlPlaneHost::builder()
@@ -361,30 +428,51 @@ async fn codex_real_rollout_jsonl_subtracts_cached_tokens_and_skips_app_server_s
         .build()
         .expect("build host");
 
-    let report = host
-        .scan_instance_transcripts(
+    let mut excluded = BTreeSet::new();
+    excluded.insert("codex-orm-sess-2".to_owned());
+
+    let report = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        host.scan_instance_transcripts(
             &admin_caller(),
             AiScope::new("org", "acme"),
             AiHarnessInstanceId::new("codex-local").unwrap(),
-            &BTreeSet::new(),
+            &excluded,
             &TranscriptScanLimits::default(),
-        )
-        .await
-        .expect("codex scan");
+        ),
+    )
+    .await
+    .expect("transcript scan must not hang on a FIFO")
+    .expect("codex scan");
 
     assert_eq!(report.files_skipped_already_logged, 1);
-    assert_eq!(report.records.len(), 1);
-    let rec = &report.records[0];
-    assert_eq!(rec.owner_subject, "codex-owner-1");
-    assert_eq!(rec.session_id, "codex-cli-sess-1");
-    assert_eq!(rec.model_id, "o3");
-    // OpenAI inclusive tokens subtracted cleanly -> zero double counting!
-    assert_eq!(rec.uncached_input_tokens, 400);
-    assert_eq!(rec.cached_input_tokens, 600);
-    assert_eq!(rec.cache_write_input_tokens, 0);
-    assert_eq!(rec.output_tokens, 150);
-    assert_eq!(rec.reasoning_output_tokens, 100);
-    assert_eq!(rec.total_tokens, 1250);
+    assert_eq!(report.records.len(), 3);
+
+    // Record 0: CLI turn 1 (last_usage_includes_reasoning: true)
+    let r0 = &report.records[0];
+    assert_eq!(r0.owner_subject, "codex-owner-1");
+    assert_eq!(r0.session_id, "codex-cli-sess-1");
+    assert_eq!(r0.model_id, "o3");
+    assert_eq!(r0.uncached_input_tokens, 400);
+    assert_eq!(r0.cached_input_tokens, 600);
+    assert_eq!(r0.cache_write_input_tokens, 0);
+    assert_eq!(r0.output_tokens, 150);
+    assert_eq!(r0.reasoning_output_tokens, 100);
+    assert_eq!(r0.total_tokens, 1250);
+
+    // Record 1: CLI turn 2 (last_usage_includes_reasoning: false -> no subtraction)
+    let r1 = &report.records[1];
+    assert_eq!(r1.session_id, "codex-cli-sess-1");
+    assert_eq!(r1.uncached_input_tokens, 300);
+    assert_eq!(r1.cached_input_tokens, 200);
+    assert_eq!(r1.output_tokens, 80);
+    assert_eq!(r1.reasoning_output_tokens, 40);
+    assert_eq!(r1.total_tokens, 620);
+
+    // Record 2: Forked subagent retains child session_id even though parent was excluded
+    let r2 = &report.records[2];
+    assert_eq!(r2.session_id, "codex-child-fork-3");
+    assert_eq!(r2.total_tokens, 1250);
 
     // Unsupported driver (Grok ACP) fails closed
     let unsupported = host

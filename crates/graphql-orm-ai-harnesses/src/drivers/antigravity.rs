@@ -1,9 +1,11 @@
-//! Local-CLI control-plane driver for Antigravity (`antigravity`).
+//! Local-CLI control-plane driver for Antigravity (`antigravity` / `agy`).
 //!
-//! The `antigravity` CLI was not installed on the verification host, so no
-//! update, logout, auth, model, or quota subcommands are assumed or executed.
-//! Only `--version` discovery, install-origin classification, and read-only
-//! profile fingerprinting are performed; every unverified operation fails
+//! No verified subcommands or credential-file layout are assumed for this
+//! driver (the local `agy` binary does not document a stable `ANTIGRAVITY_HOME`
+//! credential store or non-interactive update/logout contract). Only
+//! `--version` discovery and install-origin classification are performed when
+//! an executable is configured; account status, auto-update, logout,
+//! interactive login, model catalog, quota, and transcript scanning all fail
 //! closed as unsupported or manual-only.
 
 use async_trait::async_trait;
@@ -19,15 +21,12 @@ use crate::driver::{
     ReviewedCliCommands,
 };
 use crate::drivers::{
-    probe_cli_discovery, probe_profile_account_readonly, run_vendor_logout,
-    unsupported_interactive_auth_error, unsupported_model_catalog_error,
-    unsupported_quota_snapshot,
+    probe_cli_discovery, run_vendor_logout, unsupported_interactive_auth_error,
+    unsupported_model_catalog_error, unsupported_quota_snapshot,
 };
 use crate::process::AiHarnessCommandRunner;
 
 const ANTIGRAVITY_ENV_HOME: &str = "ANTIGRAVITY_HOME";
-const ANTIGRAVITY_AUTH_FILE: &str = "credentials.json";
-const ANTIGRAVITY_FINGERPRINT_FILES: &[&str] = &["credentials.json"];
 
 /// Reviewed CLI command table for Antigravity (unverified on verification host;
 /// all subcommands fail closed as unsupported/manual-only).
@@ -68,6 +67,10 @@ impl LocalHarnessDriver for AntigravityHarnessDriver {
         ANTIGRAVITY_REVIEWED_COMMANDS
     }
 
+    fn supports_account_status(&self) -> bool {
+        false
+    }
+
     async fn probe_discovery(
         &self,
         config: &AiHarnessInstanceConfig,
@@ -79,6 +82,7 @@ impl LocalHarnessDriver for AntigravityHarnessDriver {
             ANTIGRAVITY_ENV_HOME,
             ANTIGRAVITY_REVIEWED_COMMANDS,
             None,
+            false,
             runner,
             limits,
         )
@@ -119,16 +123,14 @@ impl LocalHarnessDriver for AntigravityHarnessDriver {
 
     async fn probe_account(
         &self,
-        config: &AiHarnessInstanceConfig,
+        _config: &AiHarnessInstanceConfig,
         _runner: &dyn AiHarnessCommandRunner,
-        limits: &AiHarnessCommandLimits,
+        _limits: &AiHarnessCommandLimits,
     ) -> Result<DriverAccountProbe, AiError> {
-        probe_profile_account_readonly(
-            config,
-            ANTIGRAVITY_AUTH_FILE,
-            ANTIGRAVITY_FINGERPRINT_FILES,
-            limits,
-        )
+        Err(AiError::InvalidConfiguration(
+            "account status probing is unsupported for the unverified `antigravity` local CLI driver"
+                .to_owned(),
+        ))
     }
 
     async fn start_auth_flow(

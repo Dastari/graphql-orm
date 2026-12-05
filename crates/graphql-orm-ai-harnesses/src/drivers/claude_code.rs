@@ -96,6 +96,7 @@ impl LocalHarnessDriver for ClaudeCodeHarnessDriver {
             CLAUDE_ENV_HOME,
             CLAUDE_CODE_REVIEWED_COMMANDS,
             Some(CLAUDE_MISE_TOOL),
+            true,
             runner,
             limits,
         )

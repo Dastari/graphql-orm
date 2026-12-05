@@ -249,7 +249,7 @@ async fn vendor_credential_files_are_byte_identical_after_every_auth_call_and_no
     let codex_auth_path = codex_home.join("auth.json");
     let claude_auth_path = claude_home.join(".credentials.json");
     let antigravity_auth_path = antigravity_home.join("credentials.json");
-    let grok_auth_path = grok_home.join("credentials.json");
+    let grok_auth_path = grok_home.join("auth.json");
 
     fs::write(&codex_auth_path, codex_bytes).unwrap();
     fs::write(&claude_auth_path, claude_bytes).unwrap();
@@ -301,7 +301,7 @@ async fn vendor_credential_files_are_byte_identical_after_every_auth_call_and_no
     let principal = admin_principal();
     let scope = test_scope();
 
-    // Discovery must truthfully report supports_interactive_login = false on all 4 drivers
+    // Discovery must truthfully report capabilities on all 4 drivers
     let harnesses = host
         .list_harnesses(&principal, scope.clone())
         .await
@@ -323,20 +323,46 @@ async fn vendor_credential_files_are_byte_identical_after_every_auth_call_and_no
             "{} must not advertise unsupported quota probe",
             harness.instance_id
         );
+        if harness.instance_id == "antigravity-1" {
+            assert!(
+                !harness.capabilities.supports_account_status,
+                "unverified antigravity must report supports_account_status = false"
+            );
+        } else {
+            assert!(
+                harness.capabilities.supports_account_status,
+                "{} should support read-only account status",
+                harness.instance_id
+            );
+        }
     }
 
     // Every auth flow call must fail closed (never fabricate OAuth URLs/device codes or fake success)
     for id_str in ["codex-1", "claude-1", "antigravity-1", "grok-1"] {
         let id = AiHarnessInstanceId::new(id_str).unwrap();
 
-        let status = host
-            .account_status(&principal, scope.clone(), id.clone())
-            .await
-            .expect("read-only account status succeeds");
-        assert!(
-            status.signed_in,
-            "{id_str} should detect existing real credentials read-only"
-        );
+        if id_str == "antigravity-1" {
+            // R2-B2: Antigravity account status is unverified -> fails closed as unsupported
+            assert!(matches!(
+                host.account_status(&principal, scope.clone(), id.clone())
+                    .await,
+                Err(AiError::InvalidConfiguration(_))
+            ));
+        } else {
+            // R2-B2: Grok reads $GROK_HOME/auth.json; Codex reads auth.json; Claude reads .credentials.json
+            let status = host
+                .account_status(&principal, scope.clone(), id.clone())
+                .await
+                .expect("read-only account status succeeds");
+            assert!(
+                status.signed_in,
+                "{id_str} should detect existing real credentials read-only"
+            );
+            assert_eq!(
+                status.credential_owner,
+                AiHarnessCredentialOwner::HarnessProfileDir
+            );
+        }
 
         assert!(
             matches!(
@@ -768,6 +794,73 @@ async fn tokio_command_runner_uses_empty_working_dir_and_kills_process_group_on_
             "grandchild process {grandchild_pid} survived process-group timeout kill"
         );
     }
+
+    // R2-S3: Cancelling/dropping an in-flight command future must also kill
+    // the entire Unix process group (including grandchildren).
+    let cancel_pid_file = dir.path().join("cancel-grandchild.pid");
+    let cancel_script = dir.path().join("spawn-cancel-grandchild");
+    fs::write(
+        &cancel_script,
+        format!(
+            "#!/bin/sh\nsleep 30 &\necho $! > {}\nwait\n",
+            cancel_pid_file.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&cancel_script, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let handle = tokio::spawn(async move {
+        let runner = TokioHarnessCommandRunner;
+        let _ = runner
+            .run(AiHarnessCommandRequest {
+                executable: cancel_script,
+                args: Vec::new(),
+                env: BTreeMap::new(),
+                current_dir: None,
+                timeout: Duration::from_secs(30),
+                maximum_stdout_bytes: 1024,
+                maximum_stderr_bytes: 1024,
+            })
+            .await;
+    });
+
+    // Wait until the grandchild PID file appears, then abort the task.
+    for _ in 0..40 {
+        if cancel_pid_file.exists()
+            && fs::read_to_string(&cancel_pid_file)
+                .ok()
+                .is_some_and(|text| !text.trim().is_empty())
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    handle.abort();
+    let _ = handle.await;
+
+    if let Ok(raw_pid) = fs::read_to_string(&cancel_pid_file)
+        && let Ok(grandchild_pid) = raw_pid.trim().parse::<u32>()
+    {
+        let proc_dir = PathBuf::from(format!("/proc/{grandchild_pid}"));
+        let mut alive = true;
+        for _ in 0..20 {
+            if !proc_dir.exists() {
+                alive = false;
+                break;
+            }
+            if let Ok(stat) = fs::read_to_string(proc_dir.join("stat"))
+                && stat.contains(") Z ")
+            {
+                alive = false;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(
+            !alive,
+            "grandchild process {grandchild_pid} survived task cancellation drop"
+        );
+    }
 }
 
 /// S4 & S5 regression test: `apply_update` verifies SHA-256, requires actual
@@ -846,6 +939,7 @@ async fn apply_update_requires_version_change_single_flight_no_home_override_and
                 .unwrap()
                 .with_executable_path(&codex_bin)
                 .with_profile_dir(&codex_home)
+                .with_usage_access(AiHarnessUsageAccess::Allowed)
                 .with_auto_update(true)
                 .with_latest_known_version("0.175.0"),
             )
@@ -874,6 +968,25 @@ async fn apply_update_requires_version_change_single_flight_no_home_override_and
         .await;
     assert!(matches!(second_attempt, Err(AiError::Conflict)));
 
+    // R2-S1: Revoking consent (Denied) must succeed immediately even while
+    // `apply_update` holds the single-flight per-instance lock.
+    let revoked_view = host
+        .set_usage_access(
+            &admin_principal(),
+            test_scope(),
+            AiHarnessInstanceId::new("codex-native").unwrap(),
+            AiHarnessUsageAccess::Denied,
+        )
+        .await
+        .expect("consent revocation must succeed during an active update");
+    assert_eq!(revoked_view.usage_access, AiHarnessUsageAccess::Denied);
+    assert_eq!(
+        host.usage_access(&AiHarnessInstanceId::new("codex-native").unwrap())
+            .await
+            .unwrap(),
+        AiHarnessUsageAccess::Denied
+    );
+
     gate.notify_one();
     let outcome = first_task
         .await
@@ -887,14 +1000,18 @@ async fn apply_update_requires_version_change_single_flight_no_home_override_and
         sha256_file_bounded(&codex_bin, 1024 * 1024).unwrap()
     );
 
-    // Check updater command args == ["update"], CODEX_HOME set, and HOME NOT overridden
+    // R2-S2: Updater command args == ["update"], and NEITHER CODEX_HOME NOR
+    // HOME is redirected to profile_dir.
     {
         let calls = runner.calls.lock().await;
         let update_call = calls
             .iter()
             .find(|c| c.args == vec!["update"])
             .expect("codex update call recorded");
-        assert!(update_call.env.contains_key("CODEX_HOME"));
+        assert!(
+            !update_call.env.contains_key("CODEX_HOME"),
+            "updater must not redirect CODEX_HOME into the credential profile_dir"
+        );
         assert!(
             !update_call.env.contains_key("HOME"),
             "updater must not hijack HOME to profile_dir"

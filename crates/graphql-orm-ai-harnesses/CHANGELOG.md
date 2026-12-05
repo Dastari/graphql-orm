@@ -27,24 +27,29 @@ supersedes: []
   `grok update` on `grok 1.0.100`, plus verified non-symlink `mise upgrade`;
   `Npm` and unverified `antigravity` remain manual-only).
 - Implement read-only external account inspection and 64-char hex SHA-256
-  `credential_fingerprint` computation (plus read-only `codex login status` and
-  `claude auth status --json`) and vendor-delegated logout (`codex logout`,
-  `claude auth logout`, `grok logout`). Never writes to or truncates vendor
-  credential files; interactive login flows, standalone CLI model catalogs, and
-  standalone CLI quota probes fail closed honestly as unsupported while
-  supporting real in-band quota ingestion via
+  `credential_fingerprint` computation for Codex (`CODEX_HOME/auth.json` +
+  `codex login status`), Claude Code (`CLAUDE_CONFIG_DIR/.credentials.json` +
+  `claude auth status --json`), and Grok (`GROK_HOME/auth.json`), plus
+  vendor-delegated logout (`codex logout`, `claude auth logout`, `grok logout`).
+  Unverified `antigravity` account status, interactive login flows, standalone
+  CLI model catalogs, and standalone CLI quota probes fail closed honestly as
+  unsupported while supporting real in-band quota ingestion via
   `LocalHarnessControlPlaneHost::apply_in_band_quota_update`.
 - Harden subprocess and filesystem handling: shell-free execution in an
   ephemeral empty working directory with `env_clear()` (without hijacking
-  `HOME`), Unix process-group timeout termination, atomic `O_NOFOLLOW` regular
-  file opens, symlink and directory-chain world-writable checks, mandatory
-  post-update version-change and binary SHA-256 verification, and post-probe
-  consent re-checks.
+  `HOME` or passing `profile_env_key` into native updaters), Unix process-group
+  termination on both timeout and request cancellation/drop, atomic
+  `O_NOFOLLOW | O_NONBLOCK` regular-file opens with `fstat` and canonical-root
+  containment checks, non-blocking consent revocation even while an update holds
+  the per-instance lock, mandatory post-update version-change and binary SHA-256
+  verification, and post-probe consent re-checks.
 - Add deferred opt-in Cargo feature `local-transcript-scan` (off by default),
   reachable only through
-  `LocalHarnessControlPlaneHost::scan_instance_transcripts` using host-bound
-  `transcript_root` and `transcript_owner_subject`, parsing real Claude Code
-  and Codex JSONL transcript schemas with exact OpenAI cached/reasoning token
-  subtraction and automatic exclusion of `graphql-orm-ai` / Codex `app-server`
-  sessions and caller-supplied `excluded_session_ids`.
+  `LocalHarnessControlPlaneHost::scan_instance_transcripts` (running inside
+  `tokio::task::spawn_blocking`) using host-bound `transcript_root` and
+  `transcript_owner_subject`, parsing real Claude Code and Codex JSONL
+  transcript schemas with first-`session_meta` forked-subagent attribution,
+  exact OpenAI cached/reasoning token accounting (honouring
+  `last_usage_includes_reasoning`), and caller-supplied `excluded_session_ids`
+  deduplication for sessions already logged by `graphql-orm-ai`.
   [Migration](MIGRATION.md#010-initial-release)

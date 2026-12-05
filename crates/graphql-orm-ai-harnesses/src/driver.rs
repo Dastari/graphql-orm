@@ -112,6 +112,12 @@ pub trait LocalHarnessDriver: Send + Sync {
     /// Returns the fixed, `--help`-verified CLI command table for this driver.
     fn reviewed_commands(&self) -> ReviewedCliCommands;
 
+    /// Returns whether this driver supports verified read-only account status
+    /// inspection. Drivers for unverified CLIs return `false`.
+    fn supports_account_status(&self) -> bool {
+        true
+    }
+
     /// Probes whether this instance's configured binary is installed, its
     /// observed version, verified install origin, and informational capabilities.
     ///

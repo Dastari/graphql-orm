@@ -50,11 +50,12 @@ pub(crate) fn now_unix_secs() -> i64 {
         .unwrap_or(0)
 }
 
-/// Builds a minimal isolated environment for a local harness subprocess.
+/// Builds a minimal isolated environment for a local harness status/logout
+/// subprocess.
 ///
 /// Sets only `NO_COLOR=1`, `CI=1`, and the driver's own `profile_env_key`.
-/// Deliberately does **not** override `HOME` so native self-updaters cannot be
-/// redirected into installing binaries into an isolated profile directory.
+/// Deliberately does **not** override `HOME` so subprocesses are not
+/// redirected into using `profile_dir` as a generic home directory.
 pub(crate) fn isolated_env(
     profile_env_key: &str,
     config: &AiHarnessInstanceConfig,
@@ -71,6 +72,20 @@ pub(crate) fn isolated_env(
     env
 }
 
+/// Builds a minimal environment for reviewed updater subprocesses without
+/// setting `profile_env_key` or `HOME`.
+///
+/// Native self-updaters such as `codex update` and `grok update` install
+/// standalone packages relative to `CODEX_HOME` / `GROK_HOME`; passing an
+/// isolated credential `profile_dir` would redirect updates into the profile
+/// directory rather than updating the configured binary.
+pub(crate) fn updater_env() -> BTreeMap<String, String> {
+    let mut env = BTreeMap::new();
+    env.insert("NO_COLOR".to_owned(), "1".to_owned());
+    env.insert("CI".to_owned(), "1".to_owned());
+    env
+}
+
 /// Probes an instance's executable on disk, classifies its install origin, and
 /// invokes the driver's verified `--version` argv in an isolated empty working
 /// directory.
@@ -79,6 +94,7 @@ pub(crate) async fn probe_cli_discovery(
     profile_env_key: &str,
     commands: ReviewedCliCommands,
     mise_tool: Option<&str>,
+    supports_account_status: bool,
     runner: &dyn AiHarnessCommandRunner,
     limits: &AiHarnessCommandLimits,
 ) -> Result<DriverDiscoveryProbe, AiError> {
@@ -87,7 +103,7 @@ pub(crate) async fn probe_cli_discovery(
         supports_model_catalog: false,
         supports_update_check: true,
         supports_auto_update,
-        supports_account_status: true,
+        supports_account_status,
         supports_interactive_login: false,
         supports_quota_probe: false,
         supports_local_execution: config.supports_local_execution,

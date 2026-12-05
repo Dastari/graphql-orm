@@ -136,7 +136,7 @@ impl AiHarnessCommandRunner for TokioHarnessCommandRunner {
         let mut child = command.spawn().map_err(|_| {
             AiError::InvalidConfiguration("failed to spawn AI harness executable".to_owned())
         })?;
-        let child_pid = child.id();
+        let mut pg_guard = ProcessGroupDropGuard::new(child.id());
         let stdout_pipe = child.stdout.take();
         let stderr_pipe = child.stderr.take();
 
@@ -170,40 +170,72 @@ impl AiHarnessCommandRunner for TokioHarnessCommandRunner {
         };
 
         match tokio::time::timeout(request.timeout, execution).await {
-            Ok(result) => result,
+            Ok(result) => {
+                pg_guard.disarm();
+                result
+            }
             Err(_) => {
-                kill_process_group_then_child(child_pid, &mut child).await;
+                pg_guard.kill_group_now();
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                pg_guard.disarm();
                 Err(AiError::ProviderFailed)
             }
         }
     }
 }
 
-async fn kill_process_group_then_child(pid: Option<u32>, child: &mut tokio::process::Child) {
-    #[cfg(unix)]
-    if let Some(pgid) = pid {
-        // Send SIGKILL to the entire process group (-pgid) without `unsafe`
-        // (workspace enforces `unsafe_code = "forbid"`).
-        let target = format!("-{pgid}");
-        for kill_bin in ["/bin/kill", "/usr/bin/kill"] {
-            if Path::new(kill_bin).is_file() {
-                let _ = Command::new(kill_bin)
-                    .args(["-KILL", "--", &target])
-                    .env_clear()
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status()
-                    .await;
-                break;
-            }
+/// RAII guard that terminates the child's entire Unix process group on drop
+/// (covering async future cancellation as well as timeouts) without `unsafe`.
+struct ProcessGroupDropGuard {
+    pgid: Option<u32>,
+    disarmed: bool,
+}
+
+impl ProcessGroupDropGuard {
+    const fn new(pgid: Option<u32>) -> Self {
+        Self {
+            pgid,
+            disarmed: false,
         }
     }
-    #[cfg(not(unix))]
-    let _ = pid;
 
-    let _ = child.kill().await;
-    let _ = child.wait().await;
+    fn disarm(&mut self) {
+        self.disarmed = true;
+    }
+
+    fn kill_group_now(&mut self) {
+        if self.disarmed {
+            return;
+        }
+        #[cfg(unix)]
+        if let Some(pgid) = self.pgid {
+            send_sigkill_to_process_group(pgid);
+        }
+    }
+}
+
+impl Drop for ProcessGroupDropGuard {
+    fn drop(&mut self) {
+        self.kill_group_now();
+    }
+}
+
+#[cfg(unix)]
+fn send_sigkill_to_process_group(pgid: u32) {
+    let target = format!("-{pgid}");
+    for kill_bin in ["/bin/kill", "/usr/bin/kill"] {
+        if Path::new(kill_bin).is_file() {
+            let _ = std::process::Command::new(kill_bin)
+                .args(["-KILL", "--", &target])
+                .env_clear()
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            break;
+        }
+    }
 }
 
 async fn read_bounded<R: AsyncRead + Unpin>(
@@ -243,23 +275,27 @@ async fn read_bounded<R: AsyncRead + Unpin>(
     Ok((output, truncated))
 }
 
-/// Atomically opens a regular, non-symlink file using `O_NOFOLLOW` on Unix and
-/// verifies via FD metadata that it is a regular file not exceeding `max_bytes`.
+/// Atomically opens a regular, non-symlink file using `O_NOFOLLOW | O_NONBLOCK`
+/// on Unix and verifies via FD metadata (`fstat`) that it is a regular file not
+/// exceeding `max_bytes`.
 ///
-/// Eliminates stat-then-open symlink TOCTOU races.
+/// Using `O_NONBLOCK` prevents an attacker-swapped FIFO from hanging `open()`;
+/// `fstat` immediately rejects non-regular files (FIFOs, sockets, devices,
+/// directories), and `O_NOFOLLOW` eliminates final-component symlink TOCTOU
+/// races.
 ///
 /// # Errors
 ///
 /// Returns [`AiError::NotFound`] if the file does not exist, or
-/// [`AiError::InvalidConfiguration`] if the path is a symlink, not a regular
-/// file, exceeds `max_bytes`, or cannot be opened.
+/// [`AiError::InvalidConfiguration`] if the path is a symlink, FIFO, or other
+/// non-regular file, exceeds `max_bytes`, or cannot be opened.
 pub(crate) fn open_regular_file_nofollow(path: &Path, max_bytes: u64) -> Result<File, AiError> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW);
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
 
     let file = match options.open(path) {

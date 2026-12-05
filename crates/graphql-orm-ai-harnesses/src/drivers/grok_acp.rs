@@ -31,8 +31,8 @@ use crate::drivers::{
 use crate::process::AiHarnessCommandRunner;
 
 const GROK_ENV_HOME: &str = "GROK_HOME";
-const GROK_AUTH_FILE: &str = "credentials.json";
-const GROK_FINGERPRINT_FILES: &[&str] = &["credentials.json"];
+const GROK_AUTH_FILE: &str = "auth.json";
+const GROK_FINGERPRINT_FILES: &[&str] = &["auth.json"];
 
 /// Reviewed, `--help`-verified subcommands for `grok 1.0.100`.
 pub const GROK_ACP_REVIEWED_COMMANDS: ReviewedCliCommands = ReviewedCliCommands {
@@ -83,6 +83,7 @@ impl LocalHarnessDriver for GrokAcpHarnessDriver {
             GROK_ENV_HOME,
             GROK_ACP_REVIEWED_COMMANDS,
             None,
+            true,
             runner,
             limits,
         )

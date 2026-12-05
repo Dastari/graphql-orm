@@ -15,21 +15,26 @@
 //!   cache_read_input_tokens, output_tokens}}`. Anthropic `input_tokens` is
 //!   already uncached (disjoint from cache read/write counts).
 //! - **Codex (`codex`)**: real rollout JSONL lines with `session_meta`
-//!   (`payload.{id, source, originator}`), `turn_context` (`payload.model`),
-//!   and `event_msg` (`payload.type == "token_count"`,
-//!   `payload.info.last_token_usage`). Subtracts `cached_input_tokens` from
-//!   `input_tokens` and `reasoning_output_tokens` from `output_tokens` so
-//!   OpenAI-style inclusive counters are never double-counted. Automatically
-//!   skips Codex `app-server` / `graphql-orm-ai` sessions and any caller-passed
-//!   `excluded_session_ids` so sessions already logged by `graphql-orm-ai` are
-//!   not re-imported.
+//!   (`payload.id` taken from the first `session_meta` so forked subagent
+//!   rollouts keep the child session ID rather than inheriting the parent's),
+//!   `turn_context` (`payload.model`), and `event_msg`
+//!   (`payload.type == "token_count"`, `payload.info.last_token_usage`).
+//!   Subtracts `cached_input_tokens` from `input_tokens`, and subtracts
+//!   `reasoning_output_tokens` from `output_tokens` unless
+//!   `payload.info.last_usage_includes_reasoning` is explicitly `false`.
+//!   Because real Codex app-server sessions record `source: "vscode"` with
+//!   whatever `clientInfo.name` the host configures, hosts running Codex
+//!   through `graphql-orm-ai` in the same `CODEX_HOME` **must** pass those
+//!   Codex thread IDs in `excluded_session_ids` to avoid double-counting.
 //! - **Other drivers (`antigravity`, `grok_acp`, custom)**: fail closed as
 //!   unsupported until verified against real transcript schemas.
 //!
 //! # Security boundaries
 //!
-//! - Opens every `.jsonl` file atomically with `O_NOFOLLOW` on Unix (eliminating
-//!   stat-then-open symlink TOCTOU races).
+//! - Opens every `.jsonl` file atomically with `O_NOFOLLOW | O_NONBLOCK` on
+//!   Unix, `fstat`-verifies a regular file before reading (preventing FIFO
+//!   hangs), and verifies that the opened descriptor stays within the canonical
+//!   `transcript_root` (blocking intermediate-directory symlink swaps).
 //! - Caps directory entries inspected per directory and bounds single-line
 //!   buffering to 256 KiB before dropping oversized lines.
 //! - Extracts only token accounting, identifiers, timestamps, and host-bound
@@ -169,8 +174,8 @@ pub struct TranscriptScanReport {
     pub files_scanned: usize,
     /// Number of entries skipped because they were symlinks or exceeded size limits.
     pub files_skipped_symlink_or_oversize: usize,
-    /// Number of session files skipped because they belonged to
-    /// `excluded_session_ids` or `graphql-orm-ai` / Codex `app-server`.
+    /// Number of session files skipped because their session ID matched
+    /// `excluded_session_ids`.
     pub files_skipped_already_logged: usize,
     /// Number of JSONL lines skipped because they were malformed or oversized.
     pub lines_skipped_malformed: usize,
@@ -227,6 +232,9 @@ pub(crate) fn scan_local_transcripts(
             "transcript_root must be a real non-symlink directory".to_owned(),
         ));
     }
+    let canonical_root = fs::canonicalize(transcript_root).map_err(|_| {
+        AiError::InvalidConfiguration("failed to canonicalize transcript_root".to_owned())
+    })?;
 
     let mut report = TranscriptScanReport::default();
     let mut candidate_files = Vec::new();
@@ -249,7 +257,9 @@ pub(crate) fn scan_local_transcripts(
             report.truncated = true;
             break;
         }
-        // Atomic O_NOFOLLOW open eliminates stat-then-open symlink TOCTOU races.
+        // Atomic O_NOFOLLOW | O_NONBLOCK open eliminates final-component
+        // symlink TOCTOU races and prevents FIFO open hangs; verify afterwards
+        // that the opened descriptor still resides within canonical_root.
         let file = match open_regular_file_nofollow(&full_path, limits.max_file_bytes) {
             Ok(file) => file,
             Err(_) => {
@@ -257,6 +267,10 @@ pub(crate) fn scan_local_transcripts(
                 continue;
             }
         };
+        if !opened_file_within_root(&file, &full_path, &canonical_root) {
+            report.files_skipped_symlink_or_oversize += 1;
+            continue;
+        }
         report.files_scanned += 1;
 
         let bounded_reader = file.take(limits.max_file_bytes);
@@ -522,6 +536,7 @@ fn scan_codex_file<R: BufRead>(
     report: &mut TranscriptScanReport,
 ) {
     let mut line_number = 0_usize;
+    let mut saw_session_meta = false;
     let mut current_session_id = sanitize_bounded_token(relative_path.trim_end_matches(".jsonl"))
         .unwrap_or_else(|| "codex-session".to_owned());
     let mut current_model_id: Option<String> = None;
@@ -568,6 +583,15 @@ fn scan_codex_file<R: BufRead>(
         let line_type = value.get("type").and_then(Value::as_str);
         match line_type {
             Some("session_meta") => {
+                // Forked Codex rollouts emit the child session_meta on line 0
+                // followed by the parent's session_meta on line 1. Keep only
+                // the first session_meta ID so child usage is attributed to
+                // the child session and excluding the parent never drops child
+                // turns.
+                if saw_session_meta {
+                    continue;
+                }
+                saw_session_meta = true;
                 let Some(payload) = value.get("payload") else {
                     continue;
                 };
@@ -581,21 +605,6 @@ fn scan_codex_file<R: BufRead>(
                         return;
                     }
                     current_session_id = id;
-                }
-                // Skip sessions driven via Codex app-server or graphql-orm-ai
-                // so calls already logged by graphql-orm-ai are never
-                // re-imported.
-                let source = payload.get("source").and_then(Value::as_str).unwrap_or("");
-                let originator = payload
-                    .get("originator")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                if source.eq_ignore_ascii_case("app-server")
-                    || source.eq_ignore_ascii_case("app_server")
-                    || originator.to_ascii_lowercase().contains("graphql-orm-ai")
-                {
-                    report.files_skipped_already_logged += 1;
-                    return;
                 }
             }
             Some("turn_context") => {
@@ -648,14 +657,22 @@ fn scan_codex_file<R: BufRead>(
                 let raw_reasoning =
                     non_negative_i64(last_usage.get("reasoning_output_tokens")).unwrap_or(0);
 
-                // OpenAI / Codex `input_tokens` INCLUDES `cached_input_tokens`,
-                // and `output_tokens` INCLUDES `reasoning_output_tokens`.
-                // Subtract inclusive subsets so all five channels are disjoint
-                // and sum cleanly without double-counting.
+                // OpenAI / Codex `input_tokens` includes `cached_input_tokens`.
+                // `output_tokens` includes `reasoning_output_tokens` unless
+                // `last_usage_includes_reasoning` is explicitly `false`.
+                let includes_reasoning = info
+                    .get("last_usage_includes_reasoning")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+
                 let cached_input = raw_cached.min(raw_input);
                 let uncached_input = raw_input.saturating_sub(cached_input);
-                let reasoning_output = raw_reasoning.min(raw_output);
-                let output = raw_output.saturating_sub(reasoning_output);
+                let (output, reasoning_output) = if includes_reasoning {
+                    let reasoning = raw_reasoning.min(raw_output);
+                    (raw_output.saturating_sub(reasoning), reasoning)
+                } else {
+                    (raw_output, raw_reasoning)
+                };
                 let total_tokens = uncached_input
                     .saturating_add(cached_input)
                     .saturating_add(output)
@@ -716,6 +733,23 @@ fn scan_codex_file<R: BufRead>(
             report.records.push(record);
         }
     }
+}
+
+fn opened_file_within_root(file: &std::fs::File, full_path: &Path, canonical_root: &Path) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        let fd_link = format!("/proc/self/fd/{}", file.as_raw_fd());
+        if let Ok(resolved) = fs::read_link(fd_link) {
+            return resolved.starts_with(canonical_root);
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = file;
+
+    fs::canonicalize(full_path)
+        .map(|resolved| resolved.starts_with(canonical_root))
+        .unwrap_or(false)
 }
 
 fn non_negative_i64(value: Option<&Value>) -> Option<i64> {

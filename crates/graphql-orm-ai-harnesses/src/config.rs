@@ -132,9 +132,16 @@ pub struct AiHarnessInstanceConfig {
     /// Explicit absolute path to a verified `mise` updater binary for
     /// [`AiHarnessInstallOrigin::Mise`] installs.
     pub updater_executable_path: Option<PathBuf>,
-    /// Isolated per-instance profile/config directory (for example `CODEX_HOME`
-    /// or `CLAUDE_CONFIG_DIR`). Read-only inspection only; never overwritten by
-    /// this crate.
+    /// Isolated per-instance profile/config directory (for example `CODEX_HOME`,
+    /// `CLAUDE_CONFIG_DIR`, or `GROK_HOME`).
+    ///
+    /// Effectively required for multi-instance isolation: without `profile_dir`,
+    /// vendor CLI subcommands such as `codex login status`, `claude auth status
+    /// --json`, or `sign_out` fall back to the OS service user's default home
+    /// directory. This crate inspects files under `profile_dir` read-only and
+    /// never writes or truncates vendor credential files directly (note that
+    /// vendor CLI probes such as `claude auth status --json` may still maintain
+    /// their own `.claude.json` or `backups/` files inside `CLAUDE_CONFIG_DIR`).
     pub profile_dir: Option<PathBuf>,
     /// External credential custody owner reported in account status views.
     pub credential_owner: AiHarnessCredentialOwner,

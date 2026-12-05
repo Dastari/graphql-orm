@@ -85,6 +85,7 @@ impl LocalHarnessDriver for CodexHarnessDriver {
             CODEX_ENV_HOME,
             CODEX_REVIEWED_COMMANDS,
             Some(CODEX_MISE_TOOL),
+            true,
             runner,
             limits,
         )

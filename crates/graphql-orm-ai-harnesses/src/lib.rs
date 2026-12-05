@@ -23,15 +23,17 @@
 //!     [`LocalHarnessControlPlaneHost::apply_in_band_quota_update`].
 //!   - Deferred opt-in `local-transcript-scan` feature parsing real Claude Code
 //!     and Codex JSONL transcript schemas with exact OpenAI cached-token math
-//!     and `graphql-orm-ai` / Codex `app-server` deduplication.
+//!     and caller-supplied `excluded_session_ids` deduplication (hosts must pass
+//!     the provider session / Codex thread IDs already logged by
+//!     `graphql-orm-ai`).
 //! - **Fail-closed unsupported (never faked)**:
 //!   - Interactive sign-in flows (`start_auth_flow`, `submit_auth_callback`,
 //!     `submit_auth_credentials`) refuse as unsupported; this crate never writes
 //!     to or truncates vendor credential stores.
 //!   - Standalone CLI model catalog and standalone CLI quota probes refuse or
 //!     report [`graphql_orm_ai::AiQuotaUnavailableReason::Unsupported`].
-//!   - Antigravity (not present on the verification host) fails closed on
-//!     auto-update, logout, and transcript scanning.
+//!   - Antigravity (unverified CLI/account layout) fails closed on account
+//!     status, auto-update, logout, and transcript scanning.
 //!   - `Npm` installs remain manual-only display commands.
 
 #[cfg(not(any(feature = "sqlite", feature = "postgres", feature = "mssql")))]

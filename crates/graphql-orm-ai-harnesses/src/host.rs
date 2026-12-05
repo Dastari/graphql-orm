@@ -24,8 +24,8 @@ use tokio::sync::RwLock;
 use uuid::Uuid;
 
 use crate::config::{AiHarnessCommandLimits, AiHarnessInstanceConfig};
-use crate::driver::{LocalHarnessDriver, LocalHarnessDriverRegistry};
-use crate::drivers::{isolated_env, now_unix_secs};
+use crate::driver::{DriverAccountProbe, LocalHarnessDriver, LocalHarnessDriverRegistry};
+use crate::drivers::{now_unix_secs, updater_env};
 use crate::process::{
     AiHarnessCommandRequest, AiHarnessCommandRunner, TokioHarnessCommandRunner,
     sha256_file_bounded, verify_executable_on_disk,
@@ -323,9 +323,13 @@ impl LocalHarnessControlPlaneHost {
     ///   (never from a caller-supplied path) and attributes records to the
     ///   host-configured `transcript_owner_subject` (never to the admin who
     ///   triggered the scan).
-    /// - Excludes any session IDs passed in `excluded_session_ids` (for example
-    ///   sessions already logged by `graphql-orm-ai`) as well as Codex
-    ///   `app-server` sessions automatically.
+    /// - Excludes any session/thread IDs passed in `excluded_session_ids`.
+    ///   Hosts that run Codex app-server or Claude Code through `graphql-orm-ai`
+    ///   against the same profile/transcript directory **must** supply the
+    ///   provider session / Codex thread IDs already logged by `graphql-orm-ai`
+    ///   in `excluded_session_ids` to avoid double-counting.
+    /// - Executes blocking filesystem I/O inside [`tokio::task::spawn_blocking`]
+    ///   so async Tokio worker threads are never pinned.
     ///
     /// # Errors
     ///
@@ -358,12 +362,18 @@ impl LocalHarnessControlPlaneHost {
         if !usage_access.is_allowed() {
             return Err(AiError::Forbidden);
         }
-        let report = crate::transcript_scan::scan_local_transcripts(
-            &config,
-            usage_access,
-            excluded_session_ids,
-            limits,
-        )?;
+        let excluded = excluded_session_ids.clone();
+        let limits = *limits;
+        let report = tokio::task::spawn_blocking(move || {
+            crate::transcript_scan::scan_local_transcripts(
+                &config,
+                usage_access,
+                &excluded,
+                &limits,
+            )
+        })
+        .await
+        .map_err(|_| AiError::ProviderFailed)??;
         // Re-check live consent before returning in case consent was revoked
         // while the filesystem scan was running.
         let still_allowed = {
@@ -417,6 +427,8 @@ impl LocalHarnessControlPlaneHost {
             AiHarnessReadiness::Disabled
         } else if !probe.installed {
             AiHarnessReadiness::NotInstalled
+        } else if !driver.supports_account_status() {
+            AiHarnessReadiness::Unavailable
         } else {
             let account = driver
                 .probe_account(config, self.runner.as_ref(), &self.limits)
@@ -457,9 +469,19 @@ impl LocalHarnessControlPlaneHost {
             return build_needs_usage_access_snapshot(&config, now);
         }
 
-        let account = driver
-            .probe_account(&config, self.runner.as_ref(), &self.limits)
-            .await?;
+        let account = if driver.supports_account_status() {
+            driver
+                .probe_account(&config, self.runner.as_ref(), &self.limits)
+                .await?
+        } else {
+            DriverAccountProbe {
+                signed_in: false,
+                account_label: None,
+                plan_tier: None,
+                credential_owner: graphql_orm_ai::AiHarnessCredentialOwner::None,
+                credential_fingerprint: None,
+            }
+        };
         let probed = driver
             .probe_quota(&config, &account, now, self.runner.as_ref(), &self.limits)
             .await?;
@@ -581,7 +603,14 @@ impl AiHarnessDiscoveryService for LocalHarnessControlPlaneHost {
             AiHarnessControlPlaneAction::ManageUsageAccess,
         )
         .await?;
-        let _lease = self.locks.try_acquire(&instance_id)?;
+        // Consent revocation (Denied or Unset) must never be refused with
+        // Conflict while a long-running update or sign-out holds the
+        // single-flight instance lease. Only enabling consent acquires it.
+        let _lease = if usage_access.is_allowed() {
+            Some(self.locks.try_acquire(&instance_id)?)
+        } else {
+            None
+        };
 
         let (config, driver) = {
             let mut guard = self.instances.write().await;
@@ -720,10 +749,13 @@ impl AiHarnessMaintenanceService for LocalHarnessControlPlaneHost {
         // non-symlink, non-world-writable executable in a safe directory chain.
         let verified_updater = verify_executable_on_disk(Path::new(plan.executable()), true)?;
 
+        // Do not set profile_env_key (e.g. CODEX_HOME/GROK_HOME) or HOME on
+        // updater runs so native self-updaters do not install a stray build
+        // inside the isolated credential profile directory.
         let request = AiHarnessCommandRequest {
             executable: verified_updater,
             args: plan.args().to_vec(),
-            env: isolated_env(driver.profile_env_key(), &config),
+            env: updater_env(),
             current_dir: None,
             timeout: self.limits.update_timeout,
             maximum_stdout_bytes: self.limits.maximum_stdout_bytes,
