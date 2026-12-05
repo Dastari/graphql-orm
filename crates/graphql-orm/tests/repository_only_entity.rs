@@ -785,8 +785,17 @@ async fn repository_only_sensitive_primary_key_is_redacted_in_every_hook_event_i
                 .into_iter()
                 .flatten()
                 .any(|state| state.as_json().to_string().contains("sealed-"));
-            if event.id != "[redacted]" || state_leaks {
-                unredacted.push((operation, event.phase, event.id, state_leaks));
+            let changes_leak = event
+                .changes
+                .iter()
+                .any(|change| format!("{:?}", change.value).contains("sealed-"));
+            if event.id != "[redacted]" || state_leaks || changes_leak {
+                unredacted.push((
+                    operation,
+                    event.phase,
+                    event.id,
+                    state_leaks || changes_leak,
+                ));
             }
         }
     };

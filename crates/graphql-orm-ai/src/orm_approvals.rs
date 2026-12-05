@@ -5729,4 +5729,120 @@ mod tests {
             assert_delegated_wait_closed(&fixture, kind, run_id, approval_id, tool_call_id.0).await;
         }
     }
+
+    struct AllowTriageAccess;
+
+    #[async_trait]
+    impl crate::AiAccessPolicy for AllowTriageAccess {
+        async fn can_access_scope(
+            &self,
+            _: &AuthPrincipal,
+            _: &AiScope,
+            _: crate::AiSessionAction,
+        ) -> crate::AiAccessDecision {
+            crate::AiAccessDecision::allow("approval-triage-test", "v1")
+        }
+
+        async fn can_access_session(
+            &self,
+            _: &AuthPrincipal,
+            _: AiSessionId,
+            _: crate::AiSessionAction,
+        ) -> crate::AiAccessDecision {
+            crate::AiAccessDecision::allow("approval-triage-test", "v1")
+        }
+    }
+
+    #[tokio::test]
+    async fn triage_pending_turn_end_unsettles_when_real_approval_is_requested_and_refuses_settle()
+    {
+        use crate::{AiSessionSettledOverride, AiSessionTriageService, SettleAiSessionInput};
+
+        let fixture = fixture().await;
+        let (lease, tool_call_id) = seed_running_tool(&fixture).await;
+        let session_id = lease.session_id();
+        let triage = crate::OrmAiSessionTriageService::new(
+            fixture.database.clone(),
+            Arc::new(AllowTriageAccess),
+            fixture.clock.clone(),
+        );
+
+        let pending = triage
+            .settle_session(
+                &fixture.principal,
+                SettleAiSessionInput {
+                    session_id: session_id.0,
+                },
+            )
+            .await
+            .expect("active running session should record PendingTurnEnd");
+        assert!(!pending.settled);
+        assert_eq!(
+            pending.settled_override,
+            Some(AiSessionSettledOverride::PendingTurnEnd)
+        );
+
+        // Trigger the real approval request path (OrmAiApprovalService::request_approval ->
+        // OrmAiRunService::request_approval_inner -> on_pending_approval).
+        let (binding, preview) = approval_binding(&fixture, &lease, tool_call_id);
+        let expiry = fixture.now + Duration::minutes(10);
+        let requested = fixture
+            .approval_service
+            .request_approval(&lease, binding, preview, expiry, false)
+            .await
+            .expect("real approval request should succeed with triage row present");
+        assert_eq!(requested.lease().run_id(), lease.run_id());
+
+        let run = AiRunRecord::find_by_id(&fixture.database, &lease.run_id().0)
+            .await
+            .expect("run lookup")
+            .expect("run should exist");
+        assert_eq!(run.state, crate::AiRunState::WaitingApproval.as_str());
+
+        let after_approval = triage
+            .session_triage(&fixture.principal, session_id)
+            .await
+            .expect("triage read should succeed")
+            .expect("session should remain visible");
+        assert!(!after_approval.settled);
+        assert_eq!(after_approval.settled_at, None);
+        assert_eq!(
+            after_approval.settled_override,
+            Some(AiSessionSettledOverride::Unsettled)
+        );
+        assert!(after_approval.unsettled_at.is_some());
+
+        // Settling while waiting on a real approval must be refused with Conflict.
+        let refused = triage
+            .settle_session(
+                &fixture.principal,
+                SettleAiSessionInput {
+                    session_id: session_id.0,
+                },
+            )
+            .await
+            .expect_err("waiting_approval session must refuse settle");
+        assert!(matches!(refused, AiError::Conflict));
+
+        // Verify the inbox recorded the pending_approval auto-unsettle event.
+        let events = AiInboxEventRecord::query(fixture.database.pool())
+            .filter(AiInboxEventRecordWhereInput {
+                session_id: Some(UuidFilter {
+                    eq: Some(session_id.0),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .limit(20)
+            .fetch_all()
+            .await
+            .expect("inbox events should load");
+        assert!(events.iter().any(|event| {
+            event.event_type == crate::orm_session_triage::SESSION_TRIAGE_CHANGED_EVENT
+                && event.protected_payload.as_ref().is_some_and(|payload| {
+                    payload["value"]["action"] == "unsettled"
+                        && payload["value"]["reason"] == "pending_approval"
+                })
+        }));
+    }
 }

@@ -524,12 +524,102 @@ fn sql_value_relation_key_part_kind(
     }
 }
 
-fn search_relation_key_alias(index: usize, existing_columns: &[&str]) -> String {
-    let mut alias = format!("__gom_search_rel_key_{index}");
-    while existing_columns.contains(&alias.as_str()) {
+fn search_relation_unique_alias(prefix: &str, index: usize, existing: &[&str]) -> String {
+    let mut alias = format!("{prefix}{index}");
+    while existing.iter().any(|column| {
+        *column == alias || column.trim_matches(|ch| ch == '"' || ch == '[' || ch == ']') == alias
+    }) {
         alias.push('_');
     }
     alias
+}
+
+fn search_relation_key_alias(index: usize, existing_columns: &[&str]) -> String {
+    search_relation_unique_alias("__gom_search_rel_key_", index, existing_columns)
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+struct TargetPrimaryKey(Vec<String>);
+
+struct TargetPrimaryKeyProjection {
+    aliases: Vec<String>,
+    projections: Vec<String>,
+}
+
+fn build_target_primary_key_projection<Target, B>(
+    existing_aliases: &[&str],
+) -> Option<TargetPrimaryKeyProjection>
+where
+    Target: Entity + DatabaseEntity,
+    B: OrmBackend,
+{
+    use super::core::BackupValueKind;
+    use crate::graphql::loaders::{RelationKeyPartKind, relation_key_projection};
+
+    if Target::PRIMARY_KEYS.is_empty() {
+        return None;
+    }
+    let mut aliases = Vec::with_capacity(Target::PRIMARY_KEYS.len());
+    let mut projections = Vec::with_capacity(Target::PRIMARY_KEYS.len());
+    let mut base_existing: Vec<&str> = Target::column_names().to_vec();
+    base_existing.extend_from_slice(existing_aliases);
+    for (index, pk_column) in Target::PRIMARY_KEYS.iter().enumerate() {
+        let normalized_pk = B::DIALECT.quote_identifier_path(pk_column);
+        let column_def = Target::columns()
+            .iter()
+            .find(|column| B::DIALECT.quote_identifier_path(column.name) == normalized_pk)?;
+        // Never cache nullable primary-key columns so SQL NULLs can never
+        // alias or collide across rows.
+        if column_def.nullable {
+            return None;
+        }
+        let rendered_pk = B::DIALECT.render_identifier_path(pk_column);
+        let projected_expr = match column_def.logical_type {
+            BackupValueKind::String | BackupValueKind::Uuid | BackupValueKind::Integer => {
+                B::DIALECT.relation_key_cast(&rendered_pk)
+            }
+            BackupValueKind::Bool => {
+                relation_key_projection(B::DIALECT, &rendered_pk, RelationKeyPartKind::Bool)
+            }
+            BackupValueKind::Bytes => match B::DIALECT {
+                super::DatabaseBackend::Postgres => format!("encode({rendered_pk}, 'hex')"),
+                super::DatabaseBackend::Mssql => {
+                    format!("CONVERT(NVARCHAR(MAX), {rendered_pk}, 2)")
+                }
+                super::DatabaseBackend::Sqlite | super::DatabaseBackend::Mysql => {
+                    format!("lower(hex({rendered_pk}))")
+                }
+            },
+            // Fail closed (disable PK caching) for float, decimal, temporal,
+            // JSON, or unknown primary-key types whose text projection may not
+            // be strictly injective across backends.
+            _ => return None,
+        };
+        let mut existing_with_pk = base_existing.clone();
+        existing_with_pk.extend(aliases.iter().map(String::as_str));
+        let alias = search_relation_unique_alias("__gom_search_rel_pk_", index, &existing_with_pk);
+        projections.push(format!("{projected_expr} AS {alias}"));
+        aliases.push(alias);
+    }
+    Some(TargetPrimaryKeyProjection {
+        aliases,
+        projections,
+    })
+}
+
+fn extract_target_primary_key<B: OrmBackend>(
+    row: &B::Row,
+    pk_aliases: &[String],
+) -> async_graphql::Result<Option<TargetPrimaryKey>> {
+    let mut parts = Vec::with_capacity(pk_aliases.len());
+    for alias in pk_aliases {
+        let Some(part) = B::try_get_optional_string(row, alias).map_err(graphql_error_from_sqlx)?
+        else {
+            return Ok(None);
+        };
+        parts.push(part);
+    }
+    Ok(Some(TargetPrimaryKey(parts)))
 }
 
 struct SearchRelationTargetAuth<'a, 'ctx, B: OrmBackend> {
@@ -537,6 +627,7 @@ struct SearchRelationTargetAuth<'a, 'ctx, B: OrmBackend> {
     ctx: Option<&'a async_graphql::Context<'ctx>>,
     auth: Option<&'a DbAuthContext>,
     per_key_sql: &'a str,
+    pk_aliases: &'a [String],
     mssql_types: &'a [&'static str],
     target_entity_name: &'static str,
     row_dependent_fields: &'a [(&'static str, Option<&'static str>)],
@@ -548,6 +639,7 @@ async fn authorize_search_relation_target_rows_for_key<Target, B>(
     allowed_hits: &mut [bool],
     key: &crate::graphql::loaders::RelationKey,
     values: &[SqlValue],
+    mut row_policy_cache: Option<&mut std::collections::HashMap<TargetPrimaryKey, bool>>,
 ) -> async_graphql::Result<()>
 where
     Target: Entity + DatabaseEntity + FromSqlRow<B> + Send + Sync + 'static,
@@ -574,16 +666,37 @@ where
         .db
         .observe_read(target_auth.per_key_sql, rows.len());
     for row in rows {
-        let target = Target::from_row(&row).map_err(graphql_error_from_sqlx)?;
-        if !evaluate_search_relation_target_row(
-            target_auth.db,
-            target_auth.ctx,
-            target_auth.target_entity_name,
-            target_auth.row_dependent_fields,
-            &target,
-        )
-        .await?
+        let row_pk = if row_policy_cache.is_some() && !target_auth.pk_aliases.is_empty() {
+            extract_target_primary_key::<B>(&row, target_auth.pk_aliases)?
+        } else {
+            None
+        };
+        let row_allowed = if let (Some(cache), Some(pk)) =
+            (row_policy_cache.as_deref(), row_pk.as_ref())
+            && let Some(&cached_allowed) = cache.get(pk)
         {
+            cached_allowed
+        } else {
+            let target = Target::from_row(&row).map_err(graphql_error_from_sqlx)?;
+            let evaluated = evaluate_search_relation_target_row(
+                target_auth.db,
+                target_auth.ctx,
+                target_auth.target_entity_name,
+                target_auth.row_dependent_fields,
+                &target,
+            )
+            .await?;
+            if let (Some(cache), Some(pk)) = (row_policy_cache.as_deref_mut(), row_pk) {
+                // Monotonic deny-wins update: a denied decision for a target
+                // primary key can never be overwritten with an allow.
+                cache
+                    .entry(pk)
+                    .and_modify(|cached_allowed| *cached_allowed &= evaluated)
+                    .or_insert(evaluated);
+            }
+            evaluated
+        };
+        if !row_allowed {
             if let Some(hit_indices) = key_to_hits.get(key) {
                 for &hit_index in hit_indices {
                     allowed_hits[hit_index] = false;
@@ -675,11 +788,13 @@ where
 ///
 /// Runs one observed `WHERE key IN (…)` (or composite disjunction) read per
 /// backend-bind-bounded chunk per relation per candidate batch. When every
-/// returned target row in a chunk is allowed and maps exactly to a chunk key,
-/// no further queries run for that chunk. When a chunk contains a denied row
-/// or an unmatched returned row, each remaining not-yet-denied key in that
-/// chunk is re-checked with a per-key `WHERE key = ?` query so the database's
-/// own equality decides attribution.
+/// returned target row in a chunk is allowed, no further queries run for that
+/// chunk (even when projected keys differ byte-for-byte from chunk keys under a
+/// case-insensitive, padded, or custom collation). When a chunk contains a
+/// denied row, each remaining not-yet-denied key in that chunk is re-checked
+/// with a per-key `WHERE key = ?` query so the database's own equality decides
+/// attribution, reusing the chunk-local field-policy decisions cached by target
+/// primary key so rows already evaluated in the batch are not re-evaluated.
 #[doc(hidden)]
 pub async fn authorize_search_relation_target_rows_batch<Target, B>(
     db: &Database<B>,
@@ -805,15 +920,6 @@ where
         .collect::<Vec<_>>()
         .join(" AND ");
     let per_key_sql = format!("SELECT {columns} FROM {table} WHERE {per_key_predicates}");
-    let target_auth = SearchRelationTargetAuth {
-        db,
-        ctx,
-        auth,
-        per_key_sql: &per_key_sql,
-        mssql_types: &mssql_types,
-        target_entity_name,
-        row_dependent_fields: &row_dependent_fields,
-    };
 
     if let Some(kinds) = batch_kinds {
         let key_aliases = (0..target_columns.len())
@@ -830,7 +936,44 @@ where
                 )
             })
             .collect::<Vec<_>>();
-        let select_list = format!("{columns}, {}", key_projections.join(", "));
+        let key_alias_refs = key_aliases.iter().map(String::as_str).collect::<Vec<_>>();
+        // Only GraphQL (`ctx.is_some()`) chunks can trigger per-key rechecks:
+        // repository reads (`ctx.is_none()`) abort immediately with an error on
+        // the first denied row, so they never consult a recheck cache.
+        let pk_projection = if ctx.is_some() {
+            build_target_primary_key_projection::<Target, B>(&key_alias_refs)
+        } else {
+            None
+        };
+        let select_list = if let Some(pk_proj) = &pk_projection {
+            format!(
+                "{columns}, {}, {}",
+                key_projections.join(", "),
+                pk_proj.projections.join(", ")
+            )
+        } else {
+            format!("{columns}, {}", key_projections.join(", "))
+        };
+        let recheck_per_key_sql = if let Some(pk_proj) = &pk_projection {
+            format!(
+                "SELECT {columns}, {} FROM {table} WHERE {per_key_predicates}",
+                pk_proj.projections.join(", ")
+            )
+        } else {
+            per_key_sql.clone()
+        };
+        let recheck_target_auth = SearchRelationTargetAuth {
+            db,
+            ctx,
+            auth,
+            per_key_sql: &recheck_per_key_sql,
+            pk_aliases: pk_projection
+                .as_ref()
+                .map_or(&[][..], |pk_proj| pk_proj.aliases.as_slice()),
+            mssql_types: &mssql_types,
+            target_entity_name,
+            row_dependent_fields: &row_dependent_fields,
+        };
         let max_keys_per_chunk =
             (SqlDialect::max_statement_binds(&B::DIALECT) / target_columns.len()).max(1);
 
@@ -878,6 +1021,11 @@ where
 
             let chunk_keys: HashSet<&RelationKey> = chunk.iter().map(|(key, _)| key).collect();
             let mut denied_chunk_keys: HashSet<RelationKey> = HashSet::new();
+            // Chunk-local cache of field-policy decisions keyed by target
+            // primary key. Allocated per chunk within one call (one `ctx`,
+            // principal, request, `auth`, `Target`, and `row_dependent_fields`),
+            // so it can never cross principals or requests.
+            let mut row_policy_cache: HashMap<TargetPrimaryKey, bool> = HashMap::new();
             let mut needs_per_key_recheck = false;
 
             for row in rows {
@@ -887,22 +1035,65 @@ where
                 }
                 let row_key = RelationKey::from_projected_parts(parts, &kinds);
                 let exact_match = chunk_keys.contains(&row_key);
-                if !exact_match {
-                    needs_per_key_recheck = true;
-                }
                 if ctx.is_some() && exact_match && denied_chunk_keys.contains(&row_key) {
                     continue;
                 }
+                let row_pk = if let Some(pk_proj) = &pk_projection {
+                    extract_target_primary_key::<B>(&row, &pk_proj.aliases)?
+                } else {
+                    None
+                };
                 let target = Target::from_row(&row).map_err(graphql_error_from_sqlx)?;
-                if !evaluate_search_relation_target_row(
+                let row_allowed = evaluate_search_relation_target_row(
                     db,
                     ctx,
                     target_entity_name,
                     &row_dependent_fields,
                     &target,
                 )
-                .await?
-                {
+                .await?;
+                if let Some(pk) = row_pk {
+                    // Always evaluate every row in the batch pass and merge
+                    // with monotonic deny-wins (`&=`), so a denied decision can
+                    // never be turned into an allow even on duplicate keys.
+                    row_policy_cache
+                        .entry(pk)
+                        .and_modify(|cached_allowed| *cached_allowed &= row_allowed)
+                        .or_insert(row_allowed);
+                }
+                if !row_allowed {
+                    // Soundness of setting `needs_per_key_recheck` ONLY on a
+                    // denied row (and NOT on an allowed non-exact row):
+                    //
+                    // Let `=_DB` be the database's own equality under the
+                    // target column's collation and type, `K` the keys in this
+                    // chunk, and `R` the rows returned by the batched query.
+                    // On SQLite (`a IN (x, y)` ≡ `a = +x OR a = +y`, applying
+                    // `a`'s collation), SQL Server (`IN` expands to an OR of
+                    // `=`, where the column's implicit collation wins), and
+                    // PostgreSQL (`ScalarArrayOp` over the same `=` operator
+                    // and bind types, where column collation wins, including
+                    // citext and ICU), as well as composite `(c1 = ? AND ...)
+                    // OR ...`, the batched query has no DISTINCT and no LIMIT
+                    // and runs under the same `auth` context. Therefore `R` is
+                    // exactly `⋃_{k ∈ K} { t : t.key =_DB k }`.
+                    //
+                    // Pre-batching denies `k ∈ K` iff some denied `t` has
+                    // `t.key =_DB k`.
+                    // 1. If no row in `R` is denied, every row DB-equal to any
+                    //    `k ∈ K` is in `R` and is allowed—even when a row's
+                    //    projected key bytes differ from `k` (e.g. mixed-case
+                    //    keys under a case-insensitive collation, or SQL Server
+                    //    `NCHAR(n)` padding kept by `CAST(... AS NVARCHAR(MAX))`)
+                    //    or when `IN` returns one row matching multiple chunk
+                    //    keys. A per-key recheck over `K` can only inspect
+                    //    subsets of `R` and can never deny any key in `K`.
+                    // 2. If any row in `R` is denied, setting
+                    //    `needs_per_key_recheck = true` here ensures every
+                    //    chunk key not already denied by exact match is
+                    //    re-checked with `WHERE key = ?` so the database's own
+                    //    equality attributes the denial identically to
+                    //    pre-batching.
                     needs_per_key_recheck = true;
                     if exact_match {
                         if let Some(hit_indices) = key_to_hits.get(&row_key) {
@@ -918,17 +1109,20 @@ where
             if needs_per_key_recheck {
                 // Re-check every remaining not-yet-denied key in this chunk
                 // using the database's own `WHERE key = ?` equality so any
-                // collation- or type-equated keys match pre-batching behavior.
+                // collation- or type-equated keys match pre-batching behavior,
+                // reusing `row_policy_cache` to avoid re-evaluating rows
+                // already evaluated in this chunk's batch query.
                 for (chunk_key, values) in chunk {
                     if denied_chunk_keys.contains(chunk_key) {
                         continue;
                     }
                     authorize_search_relation_target_rows_for_key::<Target, B>(
-                        &target_auth,
+                        &recheck_target_auth,
                         &key_to_hits,
                         allowed_hits,
                         chunk_key,
                         values,
+                        Some(&mut row_policy_cache),
                     )
                     .await?;
                 }
@@ -937,13 +1131,24 @@ where
         return Ok(());
     }
 
+    let fallback_target_auth = SearchRelationTargetAuth {
+        db,
+        ctx,
+        auth,
+        per_key_sql: &per_key_sql,
+        pk_aliases: &[],
+        mssql_types: &mssql_types,
+        target_entity_name,
+        row_dependent_fields: &row_dependent_fields,
+    };
     for (key, values) in &unique_keys {
         authorize_search_relation_target_rows_for_key::<Target, B>(
-            &target_auth,
+            &fallback_target_auth,
             &key_to_hits,
             allowed_hits,
             key,
             values,
+            None,
         )
         .await?;
     }

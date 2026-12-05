@@ -534,6 +534,14 @@ impl OrmAiRunDispositionService {
                             },
                         )
                         .await?;
+                        if disposition == AiRunDisposition::Retried {
+                            crate::orm_support::heap_future(|| {
+                                crate::orm_session_triage::on_user_input_queued(
+                                    tx, &session, now_unix,
+                                )
+                            })
+                            .await?;
+                        }
                         Ok(Ok(record))
                     })
                 })

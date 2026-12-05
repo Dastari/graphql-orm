@@ -1,6 +1,6 @@
 //! Regression tests for the deferred opt-in `local-transcript-scan` feature
 //! covering real Claude Code & Codex JSONL formats, OpenAI cached/reasoning
-//! token subtraction, `graphql-orm-ai` / Codex `app-server` exclusion,
+//! token accounting, explicit `excluded_session_ids` deduplication,
 //! host-bound roots & owner attribution (S2), `O_NOFOLLOW` symlink skipping,
 //! and bounded single-line buffering (B4, S2, S4).
 
@@ -244,13 +244,13 @@ async fn claude_code_real_jsonl_format_consent_host_owner_and_bounds() {
     assert_eq!(report.records, second.records);
 }
 
-/// R2-B1, R2-S4, R2-S5, N1 regression test: real Codex rollout JSONL format
+/// R2-B1, R2-S4, R2-S5, R3-L2 regression test: real Codex rollout JSONL format
 /// (`source: "vscode"`, `turn_context`, `event_msg` `token_count`), exact
-/// OpenAI cached & reasoning token math (both `last_usage_includes_reasoning:
-/// true` and `false`), duplicate `total_token_usage` collapse, explicit
-/// `excluded_session_ids` exclusion for `graphql-orm-ai` sessions, forked
-/// subagent child-first `session_meta` preservation, and non-blocking FIFO
-/// skipping via `O_NONBLOCK` + `fstat`.
+/// OpenAI cached & reasoning token math derived from `total_tokens`, duplicate
+/// `total_token_usage` collapse, explicit `excluded_session_ids` exclusion for
+/// `graphql-orm-ai` sessions, forked subagent child-first `session_meta`
+/// preservation, and non-blocking FIFO skipping during directory walk (the
+/// direct `O_NONBLOCK` open path is unit-tested in `src/process.rs`).
 #[tokio::test]
 async fn codex_real_rollout_jsonl_subtracts_cached_tokens_handles_forks_exclusions_and_fifos() {
     let dir = tempdir().expect("tempdir");
@@ -263,9 +263,9 @@ async fn codex_real_rollout_jsonl_subtracts_cached_tokens_handles_forks_exclusio
     let ts3 = rfc3339_utc("2026-11-15", 10, 0, 12);
 
     // 1. Real CLI Codex rollout file with two turns:
-    //    - turn 1: last_usage_includes_reasoning = true (output_tokens=250 includes 100 reasoning -> 150 + 100)
+    //    - turn 1: inclusive total_tokens = 1250 (output_tokens=250 includes 100 reasoning -> 150 + 100)
     //    - duplicate consecutive total_token_usage (must be collapsed)
-    //    - turn 2: last_usage_includes_reasoning = false (output_tokens=80 is disjoint from 40 reasoning -> 80 + 40)
+    //    - turn 2: disjoint total_tokens = 620 == 500 + 80 + 40 (output_tokens=80 is disjoint from 40 reasoning -> 80 + 40)
     let cli_meta = json!({
         "timestamp": ts0,
         "type": "session_meta",
@@ -384,8 +384,9 @@ async fn codex_real_rollout_jsonl_subtracts_cached_tokens_handles_forks_exclusio
     )
     .unwrap();
 
-    // 4. R2-S4: Real Unix FIFO named `rollout-4-fifo.jsonl` must never hang
-    //    `open()` (defeated by O_NONBLOCK + fstat regular-file verification).
+    // 4. Real Unix FIFO named `rollout-4-fifo.jsonl` in the scan directory must
+    //    never hang the scan (skipped by walker; direct O_NONBLOCK open path is
+    //    exercised in `process::tests::open_regular_file_nofollow_rejects_fifo_without_blocking`).
     #[cfg(unix)]
     {
         let fifo_path = day_dir.join("rollout-4-fifo.jsonl");
@@ -460,7 +461,7 @@ async fn codex_real_rollout_jsonl_subtracts_cached_tokens_handles_forks_exclusio
     assert_eq!(r0.reasoning_output_tokens, 100);
     assert_eq!(r0.total_tokens, 1250);
 
-    // Record 1: CLI turn 2 (last_usage_includes_reasoning: false -> no subtraction)
+    // Record 1: CLI turn 2 (disjoint total_tokens == 500 + 80 + 40 -> no subtraction)
     let r1 = &report.records[1];
     assert_eq!(r1.session_id, "codex-cli-sess-1");
     assert_eq!(r1.uncached_input_tokens, 300);
@@ -485,4 +486,295 @@ async fn codex_real_rollout_jsonl_subtracts_cached_tokens_handles_forks_exclusio
         )
         .await;
     assert!(matches!(unsupported, Err(AiError::InvalidConfiguration(_))));
+}
+
+/// R3-L2 regression test: Codex reasoning-token accounting derives inclusive
+/// vs. disjoint semantics from each event's own `last_token_usage.total_tokens`
+/// rather than guessing the unverified meaning of
+/// `last_usage_includes_reasoning = false`. Covers flag `true`, flag absent,
+/// and flag `false` (both inclusive and disjoint `total_tokens`, plus absent
+/// `total_tokens`).
+#[tokio::test]
+async fn codex_reasoning_accounting_derives_from_total_tokens_across_flag_states() {
+    let dir = tempdir().expect("tempdir");
+    let ts0 = rfc3339_utc("2026-11-16", 9, 0, 0);
+    let ts1 = rfc3339_utc("2026-11-16", 9, 0, 1);
+    let ts2 = rfc3339_utc("2026-11-16", 9, 0, 2);
+    let ts3 = rfc3339_utc("2026-11-16", 9, 0, 3);
+    let ts4 = rfc3339_utc("2026-11-16", 9, 0, 4);
+    let ts5 = rfc3339_utc("2026-11-16", 9, 0, 5);
+    let ts6 = rfc3339_utc("2026-11-16", 9, 0, 6);
+
+    let meta = json!({
+        "timestamp": ts0,
+        "type": "session_meta",
+        "payload": { "id": "codex-reasoning-cases", "source": "cli", "originator": "codex-cli" }
+    });
+    let turn_ctx = json!({
+        "timestamp": ts0,
+        "type": "turn_context",
+        "payload": { "model": "o3" }
+    });
+
+    // 1. flag = true, inclusive total_tokens (1000 + 250 = 1250) -> output 150, reasoning 100
+    let e1_flag_true = json!({
+        "timestamp": ts1,
+        "type": "event_msg",
+        "payload": {
+            "type": "token_count",
+            "info": {
+                "last_usage_includes_reasoning": true,
+                "last_token_usage": {
+                    "input_tokens": 1000,
+                    "cached_input_tokens": 600,
+                    "output_tokens": 250,
+                    "reasoning_output_tokens": 100,
+                    "total_tokens": 1250
+                },
+                "total_token_usage": {
+                    "input_tokens": 1000, "cached_input_tokens": 600,
+                    "output_tokens": 250, "reasoning_output_tokens": 100
+                }
+            }
+        }
+    });
+
+    // 2. flag absent, inclusive total_tokens (1000 + 250 = 1250) -> output 150, reasoning 100
+    let e2_flag_absent = json!({
+        "timestamp": ts2,
+        "type": "event_msg",
+        "payload": {
+            "type": "token_count",
+            "info": {
+                "last_token_usage": {
+                    "input_tokens": 1000,
+                    "cached_input_tokens": 600,
+                    "output_tokens": 250,
+                    "reasoning_output_tokens": 100,
+                    "total_tokens": 1250
+                },
+                "total_token_usage": {
+                    "input_tokens": 2000, "cached_input_tokens": 1200,
+                    "output_tokens": 500, "reasoning_output_tokens": 200
+                }
+            }
+        }
+    });
+
+    // 3. flag = false, but total_tokens == input + output (1000 + 250 = 1250) ->
+    //    MUST NOT double-count reasoning! output = 150, reasoning = 100, total = 1250
+    let e3_flag_false_inclusive_total = json!({
+        "timestamp": ts3,
+        "type": "event_msg",
+        "payload": {
+            "type": "token_count",
+            "info": {
+                "last_usage_includes_reasoning": false,
+                "last_token_usage": {
+                    "input_tokens": 1000,
+                    "cached_input_tokens": 600,
+                    "output_tokens": 250,
+                    "reasoning_output_tokens": 100,
+                    "total_tokens": 1250
+                },
+                "total_token_usage": {
+                    "input_tokens": 3000, "cached_input_tokens": 1800,
+                    "output_tokens": 750, "reasoning_output_tokens": 300
+                }
+            }
+        }
+    });
+
+    // 4. flag = false AND total_tokens == input + output + reasoning (500 + 80 + 40 = 620) ->
+    //    total_tokens proves disjointness: output = 80, reasoning = 40, total = 620
+    let e4_flag_false_disjoint_total = json!({
+        "timestamp": ts4,
+        "type": "event_msg",
+        "payload": {
+            "type": "token_count",
+            "info": {
+                "last_usage_includes_reasoning": false,
+                "last_token_usage": {
+                    "input_tokens": 500,
+                    "cached_input_tokens": 200,
+                    "output_tokens": 80,
+                    "reasoning_output_tokens": 40,
+                    "total_tokens": 620
+                },
+                "total_token_usage": {
+                    "input_tokens": 3500, "cached_input_tokens": 2000,
+                    "output_tokens": 830, "reasoning_output_tokens": 340
+                }
+            }
+        }
+    });
+
+    // 5. flag = false with total_tokens ABSENT -> keeps OpenAI-standard inclusive
+    //    default so reasoning tokens are never double-counted: output = 150, reasoning = 100, total = 1250
+    let e5_flag_false_no_total = json!({
+        "timestamp": ts5,
+        "type": "event_msg",
+        "payload": {
+            "type": "token_count",
+            "info": {
+                "last_usage_includes_reasoning": false,
+                "last_token_usage": {
+                    "input_tokens": 1000,
+                    "cached_input_tokens": 600,
+                    "output_tokens": 250,
+                    "reasoning_output_tokens": 100
+                },
+                "total_token_usage": {
+                    "input_tokens": 4500, "cached_input_tokens": 2600,
+                    "output_tokens": 1080, "reasoning_output_tokens": 440
+                }
+            }
+        }
+    });
+
+    // 6. flag absent with total_tokens ABSENT -> keeps inclusive default:
+    //    output = 150, reasoning = 100, total = 1250
+    let e6_flag_absent_no_total = json!({
+        "timestamp": ts6,
+        "type": "event_msg",
+        "payload": {
+            "type": "token_count",
+            "info": {
+                "last_token_usage": {
+                    "input_tokens": 1000,
+                    "cached_input_tokens": 600,
+                    "output_tokens": 250,
+                    "reasoning_output_tokens": 100
+                },
+                "total_token_usage": {
+                    "input_tokens": 5500, "cached_input_tokens": 3200,
+                    "output_tokens": 1330, "reasoning_output_tokens": 540
+                }
+            }
+        }
+    });
+
+    fs::write(
+        dir.path().join("rollout-reasoning.jsonl"),
+        format!(
+            "{meta}\n{turn_ctx}\n{e1_flag_true}\n{e2_flag_absent}\n{e3_flag_false_inclusive_total}\n{e4_flag_false_disjoint_total}\n{e5_flag_false_no_total}\n{e6_flag_absent_no_total}\n"
+        ),
+    )
+    .unwrap();
+
+    let host = LocalHarnessControlPlaneHost::builder()
+        .with_access_policy(Arc::new(AllowAll))
+        .with_instance(
+            AiHarnessInstanceConfig::new(
+                AiHarnessInstanceId::new("codex-reasoning").unwrap(),
+                AiHarnessDriverKind::codex(),
+                "Codex Reasoning",
+            )
+            .unwrap()
+            .with_usage_access(AiHarnessUsageAccess::Allowed)
+            .with_transcript_root(dir.path(), "codex-owner-reasoning"),
+        )
+        .build()
+        .expect("build host");
+
+    let report = host
+        .scan_instance_transcripts(
+            &admin_caller(),
+            AiScope::new("org", "acme"),
+            AiHarnessInstanceId::new("codex-reasoning").unwrap(),
+            &BTreeSet::new(),
+            &TranscriptScanLimits::default(),
+        )
+        .await
+        .expect("codex reasoning scan");
+
+    assert_eq!(report.records.len(), 6);
+
+    // 1. flag = true, inclusive total
+    assert_eq!(report.records[0].output_tokens, 150);
+    assert_eq!(report.records[0].reasoning_output_tokens, 100);
+    assert_eq!(report.records[0].total_tokens, 1250);
+
+    // 2. flag absent, inclusive total
+    assert_eq!(report.records[1].output_tokens, 150);
+    assert_eq!(report.records[1].reasoning_output_tokens, 100);
+    assert_eq!(report.records[1].total_tokens, 1250);
+
+    // 3. flag = false, inclusive total -> NO double-counting
+    assert_eq!(report.records[2].output_tokens, 150);
+    assert_eq!(report.records[2].reasoning_output_tokens, 100);
+    assert_eq!(report.records[2].total_tokens, 1250);
+
+    // 4. flag = false, disjoint total -> derived disjoint from total_tokens
+    assert_eq!(report.records[3].output_tokens, 80);
+    assert_eq!(report.records[3].reasoning_output_tokens, 40);
+    assert_eq!(report.records[3].total_tokens, 620);
+
+    // 5. flag = false, total_tokens absent -> safe inclusive default
+    assert_eq!(report.records[4].output_tokens, 150);
+    assert_eq!(report.records[4].reasoning_output_tokens, 100);
+    assert_eq!(report.records[4].total_tokens, 1250);
+
+    // 6. flag absent, total_tokens absent -> safe inclusive default
+    assert_eq!(report.records[5].output_tokens, 150);
+    assert_eq!(report.records[5].reasoning_output_tokens, 100);
+    assert_eq!(report.records[5].total_tokens, 1250);
+}
+
+/// R3-N2 regression test: symlinked or non-directory `transcript_root` is
+/// refused atomically fail-closed via `O_DIRECTORY | O_NOFOLLOW`.
+#[cfg(unix)]
+#[tokio::test]
+async fn transcript_root_rejects_symlink_and_non_directory() {
+    use std::os::unix::fs::symlink;
+
+    let dir = tempdir().expect("tempdir");
+    let real_dir = dir.path().join("real-root");
+    fs::create_dir_all(&real_dir).unwrap();
+    let symlink_root = dir.path().join("link-root");
+    symlink(&real_dir, &symlink_root).unwrap();
+
+    let file_root = dir.path().join("file-root");
+    fs::write(&file_root, b"not a dir").unwrap();
+
+    let host = LocalHarnessControlPlaneHost::builder()
+        .with_access_policy(Arc::new(AllowAll))
+        .with_instance(
+            AiHarnessInstanceConfig::new(
+                AiHarnessInstanceId::new("codex-sym").unwrap(),
+                AiHarnessDriverKind::codex(),
+                "Codex Symlink Root",
+            )
+            .unwrap()
+            .with_usage_access(AiHarnessUsageAccess::Allowed)
+            .with_transcript_root(&symlink_root, "owner-1"),
+        )
+        .with_instance(
+            AiHarnessInstanceConfig::new(
+                AiHarnessInstanceId::new("codex-file").unwrap(),
+                AiHarnessDriverKind::codex(),
+                "Codex File Root",
+            )
+            .unwrap()
+            .with_usage_access(AiHarnessUsageAccess::Allowed)
+            .with_transcript_root(&file_root, "owner-1"),
+        )
+        .build()
+        .expect("build host");
+
+    for id in ["codex-sym", "codex-file"] {
+        let err = host
+            .scan_instance_transcripts(
+                &admin_caller(),
+                AiScope::new("org", "acme"),
+                AiHarnessInstanceId::new(id).unwrap(),
+                &BTreeSet::new(),
+                &TranscriptScanLimits::default(),
+            )
+            .await;
+        assert!(
+            matches!(err, Err(AiError::InvalidConfiguration(_))),
+            "{id} must refuse symlink or non-directory transcript_root"
+        );
+    }
 }

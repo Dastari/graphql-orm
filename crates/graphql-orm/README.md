@@ -10,6 +10,24 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.281.0 optimizes batched `search_relation` field-policy checks by
+triggering per-key database-equality rechecks only when a chunk contains a
+denied target row and caching batch field-policy results per chunk by target
+primary key.
+[Migration](../../MIGRATION.md#02810-batched-search-relation-recheck-and-primary-key-policy-cache).
+
+Version 0.280.0 redacts every `#[graphql_orm(sensitive)]` primary-key and
+non-key field value in hook-facing `event.changes`, `event.id`, and
+`EntityState::as_json()` across all mutation kinds for both GraphQL-generated
+and repository-only entities (while keeping typed `event.before::<T>()` /
+`event.after::<T>()` unredacted for GraphQL entities and preserving real row
+keys in the SQLite change journal), and hardens doc-hidden
+`graphql_orm::__private` helper functions with a closed per-backend
+`RowLockMode`, explicit generated-code call marker (`GeneratedCallToken`), and
+reduced visibility so no `__private` helper function accepts free-form SQL
+fragment arguments.
+[Migration](../../MIGRATION.md#02800-sensitive-mutation-hook-change-redaction-and-hardened-internal-write-helpers)
+
 Version 0.278.0 adds periodic authority rechecks to idle runtime live streams,
 rechecks `where`-filter field policies on derived `Changed` authority ticks,
 binds PostgreSQL full-text search language as a `regconfig` parameter while

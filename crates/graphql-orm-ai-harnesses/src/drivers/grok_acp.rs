@@ -13,10 +13,11 @@
 
 use async_trait::async_trait;
 use graphql_orm_ai::{
-    AiError, AiHarnessAuthCallbackSubmission, AiHarnessAuthCredentialEntry, AiHarnessDriverKind,
-    AiHarnessInstallOrigin, AiHarnessModelCatalogEntry, AiHarnessQuotaSnapshot,
-    AiHarnessUpdateArgvPlan,
+    AiError, AiHarnessAuthCallbackSubmission, AiHarnessAuthCredentialEntry,
+    AiHarnessCredentialOwner, AiHarnessDriverKind, AiHarnessInstallOrigin,
+    AiHarnessModelCatalogEntry, AiHarnessQuotaSnapshot, AiHarnessUpdateArgvPlan,
 };
+use serde_json::Value;
 
 use crate::config::{AiHarnessCommandLimits, AiHarnessInstanceConfig};
 use crate::driver::{
@@ -24,11 +25,13 @@ use crate::driver::{
     ReviewedCliCommands,
 };
 use crate::drivers::{
-    build_verified_update_plan, probe_cli_discovery, probe_profile_account_readonly,
-    run_vendor_logout, unsupported_interactive_auth_error, unsupported_model_catalog_error,
+    build_verified_update_plan, probe_cli_discovery, run_vendor_logout, sanitize_display_label,
+    unsupported_interactive_auth_error, unsupported_model_catalog_error,
     unsupported_quota_snapshot,
 };
-use crate::process::AiHarnessCommandRunner;
+use crate::process::{
+    AiHarnessCommandRunner, compute_profile_credential_fingerprint, read_bounded_profile_file,
+};
 
 const GROK_ENV_HOME: &str = "GROK_HOME";
 const GROK_AUTH_FILE: &str = "auth.json";
@@ -128,7 +131,7 @@ impl LocalHarnessDriver for GrokAcpHarnessDriver {
         _runner: &dyn AiHarnessCommandRunner,
         limits: &AiHarnessCommandLimits,
     ) -> Result<DriverAccountProbe, AiError> {
-        probe_profile_account_readonly(config, GROK_AUTH_FILE, GROK_FINGERPRINT_FILES, limits)
+        probe_grok_account_readonly(config, limits)
     }
 
     async fn start_auth_flow(
@@ -194,4 +197,115 @@ impl LocalHarnessDriver for GrokAcpHarnessDriver {
     ) -> Result<AiHarnessQuotaSnapshot, AiError> {
         Ok(unsupported_quota_snapshot(config, account, checked_at))
     }
+}
+
+/// Strictly read-only inspection of `$GROK_HOME/auth.json`.
+///
+/// Real Grok 1.0.100 `auth.json` is a JSON object keyed by
+/// `"<issuer>::<uuid>"`, where each entry is an object holding credential
+/// fields (`key`, `refresh_token`) alongside non-secret metadata (`email`,
+/// etc.).
+///
+/// Reports `signed_in = true` only when at least one top-level credential
+/// entry object holds a non-empty `key` or `refresh_token`, so an emptied
+/// `auth.json` (for example `{}` left behind after logout) reports
+/// `signed_in = false`. Never persists, logs, or returns raw credential values.
+fn probe_grok_account_readonly(
+    config: &AiHarnessInstanceConfig,
+    limits: &AiHarnessCommandLimits,
+) -> Result<DriverAccountProbe, AiError> {
+    let Some(profile_dir) = &config.profile_dir else {
+        return Ok(DriverAccountProbe {
+            signed_in: false,
+            account_label: None,
+            plan_tier: None,
+            credential_owner: config.credential_owner,
+            credential_fingerprint: None,
+        });
+    };
+
+    let raw_metadata = read_bounded_profile_file(
+        profile_dir,
+        GROK_AUTH_FILE,
+        limits.maximum_profile_file_bytes,
+    )?;
+    let Some(raw_text) = raw_metadata else {
+        return Ok(DriverAccountProbe {
+            signed_in: false,
+            account_label: None,
+            plan_tier: None,
+            credential_owner: AiHarnessCredentialOwner::None,
+            credential_fingerprint: None,
+        });
+    };
+
+    let (signed_in, account_label) = parse_grok_auth_json(&raw_text);
+    let credential_fingerprint = if signed_in {
+        compute_profile_credential_fingerprint(
+            profile_dir,
+            GROK_FINGERPRINT_FILES,
+            limits.maximum_profile_file_bytes,
+        )
+    } else {
+        None
+    };
+
+    Ok(DriverAccountProbe {
+        signed_in,
+        account_label,
+        plan_tier: None,
+        credential_owner: if signed_in {
+            if config.credential_owner == AiHarnessCredentialOwner::None {
+                AiHarnessCredentialOwner::HarnessProfileDir
+            } else {
+                config.credential_owner
+            }
+        } else {
+            AiHarnessCredentialOwner::None
+        },
+        credential_fingerprint,
+    })
+}
+
+fn parse_grok_auth_json(raw_text: &str) -> (bool, Option<String>) {
+    let Ok(Value::Object(entries)) = serde_json::from_str::<Value>(raw_text) else {
+        return (false, None);
+    };
+
+    // Sort top-level entry keys so redacted label selection is deterministic
+    // when multiple credential entries are present.
+    let mut keys: Vec<&String> = entries.keys().collect();
+    keys.sort();
+
+    let mut signed_in = false;
+    let mut account_label = None;
+
+    for key in keys {
+        if key.trim().is_empty() {
+            continue;
+        }
+        let Some(entry) = entries.get(key).and_then(Value::as_object) else {
+            continue;
+        };
+        let has_credential =
+            has_non_empty_str(entry.get("key")) || has_non_empty_str(entry.get("refresh_token"));
+        if !has_credential {
+            continue;
+        }
+        signed_in = true;
+        if account_label.is_none() {
+            account_label = entry
+                .get("email")
+                .and_then(Value::as_str)
+                .and_then(sanitize_display_label);
+        }
+    }
+
+    (signed_in, account_label)
+}
+
+fn has_non_empty_str(value: Option<&Value>) -> bool {
+    value
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty())
 }

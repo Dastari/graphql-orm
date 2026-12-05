@@ -5683,12 +5683,12 @@ fn generate_graphql_operations_unfiltered(
                     let input = change_input;
                     let mut bind_values: ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue> = ::std::vec::Vec::new();
                     #(#upsert_change_binds_repo)*
-                    ::graphql_orm::graphql::orm::mutation_changes(&[#(#upsert_change_field_literals),*], &bind_values)
+                    ::graphql_orm::graphql::orm::mutation_changes_for_entity::<Self>(&[#(#upsert_change_field_literals),*], &bind_values)
                 } else {
-                    ::graphql_orm::graphql::orm::mutation_changes(&[#(#create_mutation_field_literals),*], &bind_values)
+                    ::graphql_orm::graphql::orm::mutation_changes_for_entity::<Self>(&[#(#create_mutation_field_literals),*], &bind_values)
                 };
 
-                hook_ctx.run_mutation_hook(
+                hook_ctx.__run_entity_mutation_hook::<Self>(
                     ::std::option::Option::None,
                     &::graphql_orm::graphql::orm::MutationEvent {
                         phase: ::graphql_orm::graphql::orm::MutationPhase::Before,
@@ -5713,7 +5713,7 @@ fn generate_graphql_operations_unfiltered(
                 Self::__gom_require_managed_version_advanced(current_entity.as_ref(), &entity)?;
                 let after_state = ::std::option::Option::Some(Self::__gom_capture_entity_state(&entity)?);
 
-                hook_ctx.run_mutation_hook(
+                hook_ctx.__run_entity_mutation_hook::<Self>(
                     ::std::option::Option::None,
                     &::graphql_orm::graphql::orm::MutationEvent {
                         phase: ::graphql_orm::graphql::orm::MutationPhase::After,
@@ -6276,7 +6276,7 @@ fn generate_graphql_operations_unfiltered(
                         .as_ref()
                         .map(Self::__gom_capture_entity_state)
                         .transpose()?;
-                    let mutation_changes = ::graphql_orm::graphql::orm::mutation_changes(&changed_fields, &values);
+                    let mutation_changes = ::graphql_orm::graphql::orm::mutation_changes_for_entity::<Self>(&changed_fields, &values);
                     let expected_clause = if expected.is_empty() {
                         ::std::option::Option::None
                     } else {
@@ -6327,7 +6327,7 @@ fn generate_graphql_operations_unfiltered(
                         // The savepoint is undone below; the context also stays uncommittable.
                         return ::std::result::Result::Err(::graphql_orm::graphql::errors::sqlx_error_from_graphql(error));
                     }
-                    hook_ctx.run_mutation_hook(
+                    hook_ctx.__run_entity_mutation_hook::<Self>(
                         ::std::option::Option::None,
                         &::graphql_orm::graphql::orm::MutationEvent {
                             phase: ::graphql_orm::graphql::orm::MutationPhase::Before,
@@ -6341,7 +6341,7 @@ fn generate_graphql_operations_unfiltered(
                             after_state: ::std::option::Option::None,
                         },
                     ).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                    hook_ctx.run_mutation_hook(
+                    hook_ctx.__run_entity_mutation_hook::<Self>(
                         ::std::option::Option::None,
                         &::graphql_orm::graphql::orm::MutationEvent {
                             phase: ::graphql_orm::graphql::orm::MutationPhase::After,
@@ -7176,14 +7176,14 @@ fn generate_graphql_operations_unfiltered(
                     let mut bind_values: ::std::vec::Vec<SqlValue> = ::std::vec::Vec::new();
                     #prepend_pk_bind
                     #(#insert_binds_repo)*
-                    hook_ctx.run_mutation_hook(::std::option::Option::None, &::graphql_orm::graphql::orm::MutationEvent {
+                    hook_ctx.__run_entity_mutation_hook::<Self>(::std::option::Option::None, &::graphql_orm::graphql::orm::MutationEvent {
                         phase: ::graphql_orm::graphql::orm::MutationPhase::Before,
                         action: ::graphql_orm::graphql::orm::ChangeAction::Created,
                         entity_name: #entity_name_lit,
                         table_name: #table_name,
                         metadata: <Self as ::graphql_orm::graphql::orm::Entity>::metadata(),
                         id: #created_key_id,
-                        changes: ::graphql_orm::graphql::orm::mutation_changes(&[#(#create_mutation_field_literals),*], &bind_values),
+                        changes: ::graphql_orm::graphql::orm::mutation_changes_for_entity::<Self>(&[#(#create_mutation_field_literals),*], &bind_values),
                         before_state: ::std::option::Option::None,
                         after_state: ::std::option::Option::None,
                     }).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
@@ -7191,16 +7191,16 @@ fn generate_graphql_operations_unfiltered(
                     let entity = Self::__gom_fetch_created_by_id_on(hook_ctx, &created_pk).await?
                         .ok_or(::graphql_orm::sqlx::Error::RowNotFound)?;
                     #repository_post_image_check
-                    hook_ctx.run_mutation_hook(::std::option::Option::None, &::graphql_orm::graphql::orm::MutationEvent {
+                    hook_ctx.__run_entity_mutation_hook::<Self>(::std::option::Option::None, &::graphql_orm::graphql::orm::MutationEvent {
                         phase: ::graphql_orm::graphql::orm::MutationPhase::After,
                         action: ::graphql_orm::graphql::orm::ChangeAction::Created,
                         entity_name: #entity_name_lit,
                         table_name: #table_name,
                         metadata: <Self as ::graphql_orm::graphql::orm::Entity>::metadata(),
                         id: #created_key_id,
-                        changes: ::graphql_orm::graphql::orm::mutation_changes(&[#(#create_mutation_field_literals),*], &bind_values),
+                        changes: ::graphql_orm::graphql::orm::mutation_changes_for_entity::<Self>(&[#(#create_mutation_field_literals),*], &bind_values),
                         before_state: ::std::option::Option::None,
-                        after_state: ::std::option::Option::Some(::graphql_orm::graphql::orm::entity_state(&entity)?),
+                        after_state: ::std::option::Option::Some(::graphql_orm::graphql::orm::entity_state_for_entity(&entity)?),
                     }).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
                     Self::__gom_queue_changed_event(
                         hook_ctx,
@@ -7219,7 +7219,12 @@ fn generate_graphql_operations_unfiltered(
                     hook_ctx: &mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
                     id: &#key_type,
                 ) -> ::graphql_orm::Result<::std::option::Option<Self>> {
-                    Self::__gom_fetch_by_id_locking(hook_ctx, id, #write_read_lock_suffix).await
+                    Self::__gom_fetch_by_id_locking(
+                        hook_ctx,
+                        id,
+                        ::graphql_orm::__private::repository_write::RowLockMode::ForUpdate,
+                    )
+                    .await
                 }
 
                 // PostgreSQL `SELECT ... FOR UPDATE` returns a row only when it also passes
@@ -7232,7 +7237,12 @@ fn generate_graphql_operations_unfiltered(
                     hook_ctx: &mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
                     id: &#key_type,
                 ) -> ::graphql_orm::Result<::std::option::Option<Self>> {
-                    Self::__gom_fetch_by_id_locking(hook_ctx, id, "").await
+                    Self::__gom_fetch_by_id_locking(
+                        hook_ctx,
+                        id,
+                        ::graphql_orm::__private::repository_write::RowLockMode::CreatedRowReadback,
+                    )
+                    .await
                 }
 
                 #[doc(hidden)]
@@ -7240,16 +7250,17 @@ fn generate_graphql_operations_unfiltered(
                 async fn __gom_fetch_by_id_locking(
                     hook_ctx: &mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
                     id: &#key_type,
-                    lock_suffix: &str,
+                    lock_mode: ::graphql_orm::__private::repository_write::RowLockMode,
                 ) -> ::graphql_orm::Result<::std::option::Option<Self>> {
-                    use ::graphql_orm::graphql::orm::{DatabaseEntity, FromSqlRow};
+                    use ::graphql_orm::graphql::orm::{DatabaseEntity, FromSqlRow, OrmBackend};
+                    let dialect = <#backend_marker as OrmBackend>::DIALECT;
                     let sql = Self::__gom_rebind_sql(&::std::format!(
                         "SELECT {} FROM {}{} WHERE {}{}",
                         Self::column_names().join(", "),
                         #sql_table_name,
-                        #upsert_read_lock_hint,
+                        lock_mode.__gom_table_hint(dialect),
                         Self::__gom_key_where_clause(),
-                        lock_suffix,
+                        lock_mode.__gom_suffix(dialect),
                     ), 1);
                     let rows = hook_ctx.fetch_rows(&sql, &Self::__gom_key_values(id)).await?;
                     rows.first().map(<Self as FromSqlRow<#backend_marker>>::from_row).transpose()
@@ -7385,7 +7396,12 @@ fn generate_graphql_operations_unfiltered(
                     hook_ctx: &mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
                     key: &#key_type,
                 ) -> ::graphql_orm::Result<::std::option::Option<Self>> {
-                    Self::__gom_fetch_by_key_locking(hook_ctx, key, #write_read_lock_suffix).await
+                    Self::__gom_fetch_by_key_locking(
+                        hook_ctx,
+                        key,
+                        ::graphql_orm::__private::repository_write::RowLockMode::ForUpdate,
+                    )
+                    .await
                 }
 
                 // PostgreSQL `SELECT ... FOR UPDATE` returns a row only when it also passes
@@ -7397,14 +7413,19 @@ fn generate_graphql_operations_unfiltered(
                     hook_ctx: &mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
                     key: &#key_type,
                 ) -> ::graphql_orm::Result<::std::option::Option<Self>> {
-                    Self::__gom_fetch_by_key_locking(hook_ctx, key, "").await
+                    Self::__gom_fetch_by_key_locking(
+                        hook_ctx,
+                        key,
+                        ::graphql_orm::__private::repository_write::RowLockMode::CreatedRowReadback,
+                    )
+                    .await
                 }
 
                 #[doc(hidden)]
                 async fn __gom_fetch_by_key_locking(
                     hook_ctx: &mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
                     key: &#key_type,
-                    lock_suffix: &str,
+                    lock_mode: ::graphql_orm::__private::repository_write::RowLockMode,
                 ) -> ::graphql_orm::Result<::std::option::Option<Self>> {
                     use ::graphql_orm::graphql::orm::{DatabaseEntity, FromSqlRow, OrmBackend, SqlDialect};
                     let dialect = <#backend_marker as OrmBackend>::DIALECT;
@@ -7420,9 +7441,9 @@ fn generate_graphql_operations_unfiltered(
                     let sql = ::std::format!(
                         "SELECT {columns} FROM {}{} WHERE {}{}",
                         dialect.render_table_identifier_path(#table_name),
-                        #upsert_read_lock_hint,
+                        lock_mode.__gom_table_hint(dialect),
                         Self::__gom_key_where_clause_at(1),
-                        lock_suffix,
+                        lock_mode.__gom_suffix(dialect),
                     );
                     let rows = hook_ctx.fetch_rows(&sql, &Self::__gom_key_values(key)).await?;
                     if rows.len() > 1 {
@@ -7458,7 +7479,7 @@ fn generate_graphql_operations_unfiltered(
 
                 #[doc(hidden)]
                 fn __gom_capture_entity_state(entity: &Self) -> ::graphql_orm::Result<::graphql_orm::graphql::orm::EntityState> {
-                    ::graphql_orm::graphql::orm::entity_state(entity)
+                    ::graphql_orm::graphql::orm::entity_state_for_entity(entity)
                 }
 
                 #[doc(hidden)]
@@ -7493,8 +7514,8 @@ fn generate_graphql_operations_unfiltered(
                     ), 1);
                     let mut bind_values: ::std::vec::Vec<SqlValue> = ::std::vec::Vec::new();
                     #(#insert_binds_repo)*
-                    let changes = ::graphql_orm::graphql::orm::mutation_changes(&[#(#create_mutation_field_literals),*], &bind_values);
-                    hook_ctx.run_mutation_hook(::std::option::Option::None, &::graphql_orm::graphql::orm::MutationEvent {
+                    let changes = ::graphql_orm::graphql::orm::mutation_changes_for_entity::<Self>(&[#(#create_mutation_field_literals),*], &bind_values);
+                    hook_ctx.__run_entity_mutation_hook::<Self>(::std::option::Option::None, &::graphql_orm::graphql::orm::MutationEvent {
                         phase: ::graphql_orm::graphql::orm::MutationPhase::Before,
                         action: ::graphql_orm::graphql::orm::ChangeAction::Created,
                         entity_name: #entity_name_lit, table_name: #table_name,
@@ -7513,7 +7534,7 @@ fn generate_graphql_operations_unfiltered(
                         ::graphql_orm::graphql::orm::EntityAccessSurface::Repository,
                         &entity as &(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync),
                     ).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                    hook_ctx.run_mutation_hook(::std::option::Option::None, &::graphql_orm::graphql::orm::MutationEvent {
+                    hook_ctx.__run_entity_mutation_hook::<Self>(::std::option::Option::None, &::graphql_orm::graphql::orm::MutationEvent {
                         phase: ::graphql_orm::graphql::orm::MutationPhase::After,
                         action: ::graphql_orm::graphql::orm::ChangeAction::Created,
                         entity_name: #entity_name_lit, table_name: #table_name,
@@ -7562,8 +7583,8 @@ fn generate_graphql_operations_unfiltered(
                     ), 1);
                     let mut bind_values: ::std::vec::Vec<SqlValue> = ::std::vec::Vec::new();
                     #(#insert_binds_repo)*
-                    let changes = ::graphql_orm::graphql::orm::mutation_changes(&[#(#create_mutation_field_literals),*], &bind_values);
-                    hook_ctx.run_mutation_hook(::std::option::Option::None, &::graphql_orm::graphql::orm::MutationEvent {
+                    let changes = ::graphql_orm::graphql::orm::mutation_changes_for_entity::<Self>(&[#(#create_mutation_field_literals),*], &bind_values);
+                    hook_ctx.__run_entity_mutation_hook::<Self>(::std::option::Option::None, &::graphql_orm::graphql::orm::MutationEvent {
                         phase: ::graphql_orm::graphql::orm::MutationPhase::Before,
                         action: ::graphql_orm::graphql::orm::ChangeAction::Created,
                         entity_name: #entity_name_lit, table_name: #table_name,
@@ -7593,7 +7614,7 @@ fn generate_graphql_operations_unfiltered(
                         ::graphql_orm::graphql::orm::EntityAccessSurface::Repository,
                         &entity as &(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync),
                     ).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
-                    hook_ctx.run_mutation_hook(::std::option::Option::None, &::graphql_orm::graphql::orm::MutationEvent {
+                    hook_ctx.__run_entity_mutation_hook::<Self>(::std::option::Option::None, &::graphql_orm::graphql::orm::MutationEvent {
                         phase: ::graphql_orm::graphql::orm::MutationPhase::After,
                         action: ::graphql_orm::graphql::orm::ChangeAction::Created,
                         entity_name: #entity_name_lit, table_name: #table_name,
@@ -7667,8 +7688,8 @@ fn generate_graphql_operations_unfiltered(
                     }
                     Self::__gom_require_managed_version_headroom(&current_entity)?;
                     let before_state = Self::__gom_capture_entity_state(&current_entity)?;
-                    let changes = ::graphql_orm::graphql::orm::mutation_changes(&changed_fields, &values);
-                    hook_ctx.run_mutation_hook(::std::option::Option::None, &::graphql_orm::graphql::orm::MutationEvent {
+                    let changes = ::graphql_orm::graphql::orm::mutation_changes_for_entity::<Self>(&changed_fields, &values);
+                    hook_ctx.__run_entity_mutation_hook::<Self>(::std::option::Option::None, &::graphql_orm::graphql::orm::MutationEvent {
                         phase: ::graphql_orm::graphql::orm::MutationPhase::Before,
                         action: ::graphql_orm::graphql::orm::ChangeAction::Updated,
                         entity_name: #entity_name_lit, table_name: #table_name,
@@ -7694,7 +7715,7 @@ fn generate_graphql_operations_unfiltered(
                     let entity = Self::__gom_fetch_by_key_on(hook_ctx, key).await?
                         .ok_or(::graphql_orm::sqlx::Error::RowNotFound)?;
                     #repository_post_image_check
-                    hook_ctx.run_mutation_hook(::std::option::Option::None, &::graphql_orm::graphql::orm::MutationEvent {
+                    hook_ctx.__run_entity_mutation_hook::<Self>(::std::option::Option::None, &::graphql_orm::graphql::orm::MutationEvent {
                         phase: ::graphql_orm::graphql::orm::MutationPhase::After,
                         action: ::graphql_orm::graphql::orm::ChangeAction::Updated,
                         entity_name: #entity_name_lit, table_name: #table_name,
@@ -7729,7 +7750,7 @@ fn generate_graphql_operations_unfiltered(
                         &entity as &(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync),
                     ).await.map_err(::graphql_orm::graphql::errors::sqlx_error_from_graphql)?;
                     let before_state = Self::__gom_capture_entity_state(&entity)?;
-                    hook_ctx.run_mutation_hook(::std::option::Option::None, &::graphql_orm::graphql::orm::MutationEvent {
+                    hook_ctx.__run_entity_mutation_hook::<Self>(::std::option::Option::None, &::graphql_orm::graphql::orm::MutationEvent {
                         phase: ::graphql_orm::graphql::orm::MutationPhase::Before,
                         action: ::graphql_orm::graphql::orm::ChangeAction::Deleted,
                         entity_name: #entity_name_lit, table_name: #table_name,
@@ -7750,7 +7771,7 @@ fn generate_graphql_operations_unfiltered(
                         1 => {}
                         _ => return ::std::result::Result::Err(Self::__gom_runtime_error("complete composite key deleted more than one row")),
                     }
-                    hook_ctx.run_mutation_hook(::std::option::Option::None, &::graphql_orm::graphql::orm::MutationEvent {
+                    hook_ctx.__run_entity_mutation_hook::<Self>(::std::option::Option::None, &::graphql_orm::graphql::orm::MutationEvent {
                         phase: ::graphql_orm::graphql::orm::MutationPhase::After,
                         action: ::graphql_orm::graphql::orm::ChangeAction::Deleted,
                         entity_name: #entity_name_lit, table_name: #table_name,
@@ -7946,8 +7967,8 @@ fn generate_graphql_operations_unfiltered(
                         .ok_or_else(|| Self::__gom_runtime_error("conditional predicate rendered empty SQL"))?;
                     Self::__gom_require_managed_version_headroom(&current_entity)?;
                     let before_state = Self::__gom_capture_entity_state(&current_entity)?;
-                    let changes = ::graphql_orm::graphql::orm::mutation_changes(&changed_fields, &values);
-                    hook_ctx.run_mutation_hook(::std::option::Option::None, &::graphql_orm::graphql::orm::MutationEvent {
+                    let changes = ::graphql_orm::graphql::orm::mutation_changes_for_entity::<Self>(&changed_fields, &values);
+                    hook_ctx.__run_entity_mutation_hook::<Self>(::std::option::Option::None, &::graphql_orm::graphql::orm::MutationEvent {
                         phase: ::graphql_orm::graphql::orm::MutationPhase::Before,
                         action: ::graphql_orm::graphql::orm::ChangeAction::Updated,
                         entity_name: #entity_name_lit, table_name: #table_name,
@@ -7982,7 +8003,7 @@ fn generate_graphql_operations_unfiltered(
                     let entity = Self::__gom_fetch_by_key_on(hook_ctx, key).await?
                         .ok_or(::graphql_orm::sqlx::Error::RowNotFound)?;
                     #repository_post_image_check
-                    hook_ctx.run_mutation_hook(::std::option::Option::None, &::graphql_orm::graphql::orm::MutationEvent {
+                    hook_ctx.__run_entity_mutation_hook::<Self>(::std::option::Option::None, &::graphql_orm::graphql::orm::MutationEvent {
                         phase: ::graphql_orm::graphql::orm::MutationPhase::After,
                         action: ::graphql_orm::graphql::orm::ChangeAction::Updated,
                         entity_name: #entity_name_lit, table_name: #table_name,
@@ -8250,6 +8271,7 @@ fn generate_graphql_operations_unfiltered(
                 limit: ::graphql_orm::graphql::orm::MutationLimit,
             ) -> ::graphql_orm::Result<::graphql_orm::graphql::orm::BoundedMutationOutcome> {
                 ::graphql_orm::__private::repository_write::__update_where_bounded_in_context::<Self, #backend_marker>(
+                    ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
                     hook_ctx,
                     where_input,
                     input,
@@ -8265,6 +8287,7 @@ fn generate_graphql_operations_unfiltered(
                 limit: ::graphql_orm::graphql::orm::MutationLimit,
             ) -> ::graphql_orm::Result<::graphql_orm::graphql::orm::BoundedMutationOutcome> {
                 ::graphql_orm::__private::repository_write::__delete_where_bounded_in_context::<Self, #backend_marker>(
+                    ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
                     hook_ctx,
                     where_input,
                     limit,
@@ -9135,7 +9158,6 @@ fn generate_graphql_operations_unfiltered(
             // The `Before` event names the locked row, as `After` does.
             pk_id_for_current: &pk_id_for_current,
             sql_table_name: &sql_table_name,
-            write_read_lock_suffix: &write_read_lock_suffix,
             graphql_post_image_check: &graphql_post_image_check,
             pk_id_for_entity: &pk_id_for_entity,
             notify_on_updated: &notify_on_updated,
@@ -9559,12 +9581,7 @@ fn generate_graphql_operations_unfiltered(
             fn __gom_capture_entity_state(
                 entity: &Self,
             ) -> ::graphql_orm::Result<::graphql_orm::graphql::orm::EntityState> {
-                ::graphql_orm::graphql::orm::entity_state(entity)
-            }
-
-            #[doc(hidden)]
-            fn __gom_hook_event_id(id: ::std::string::String) -> ::std::string::String {
-                id
+                ::graphql_orm::graphql::orm::entity_state_for_entity(entity)
             }
 
             #[doc(hidden)]
@@ -9573,7 +9590,12 @@ fn generate_graphql_operations_unfiltered(
                 hook_ctx: &mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
                 id: &#pk_type_ty,
             ) -> ::graphql_orm::Result<::std::option::Option<Self>> {
-                Self::__gom_fetch_by_id_locking(hook_ctx, id, #write_read_lock_suffix).await
+                Self::__gom_fetch_by_id_locking(
+                    hook_ctx,
+                    id,
+                    ::graphql_orm::__private::repository_write::RowLockMode::ForUpdate,
+                )
+                .await
             }
 
             // PostgreSQL `SELECT ... FOR UPDATE` returns a row only when it also passes the
@@ -9586,7 +9608,12 @@ fn generate_graphql_operations_unfiltered(
                 hook_ctx: &mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
                 id: &#pk_type_ty,
             ) -> ::graphql_orm::Result<::std::option::Option<Self>> {
-                Self::__gom_fetch_by_id_locking(hook_ctx, id, "").await
+                Self::__gom_fetch_by_id_locking(
+                    hook_ctx,
+                    id,
+                    ::graphql_orm::__private::repository_write::RowLockMode::CreatedRowReadback,
+                )
+                .await
             }
 
             #[doc(hidden)]
@@ -9594,21 +9621,22 @@ fn generate_graphql_operations_unfiltered(
             async fn __gom_fetch_by_id_locking(
                 hook_ctx: &mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
                 id: &#pk_type_ty,
-                lock_suffix: &str,
+                lock_mode: ::graphql_orm::__private::repository_write::RowLockMode,
             ) -> ::graphql_orm::Result<::std::option::Option<Self>> {
-                Self::__gom_fetch_by_bound_id(hook_ctx, #pk_bind_value_ref, lock_suffix).await
+                Self::__gom_fetch_by_bound_id(hook_ctx, #pk_bind_value_ref, lock_mode).await
             }
 
             #[doc(hidden)]
             async fn __gom_fetch_by_bound_id(
                 hook_ctx: &mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
                 key: ::graphql_orm::graphql::orm::SqlValue,
-                lock_suffix: &str,
+                lock_mode: ::graphql_orm::__private::repository_write::RowLockMode,
             ) -> ::graphql_orm::Result<::std::option::Option<Self>> {
                 ::graphql_orm::__private::repository_write::__fetch_by_bound_id::<Self, #backend_marker>(
+                    ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
                     hook_ctx,
                     key,
-                    lock_suffix,
+                    lock_mode,
                 )
                 .await
             }
@@ -9619,6 +9647,7 @@ fn generate_graphql_operations_unfiltered(
                 input: #create_input,
             ) -> ::graphql_orm::Result<Self> {
                 ::graphql_orm::__private::repository_write::__insert_in_context::<Self, #backend_marker>(
+                    ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
                     hook_ctx,
                     input,
                 )
@@ -9636,6 +9665,7 @@ fn generate_graphql_operations_unfiltered(
                 input: #update_input,
             ) -> ::graphql_orm::Result<::std::option::Option<Self>> {
                 ::graphql_orm::__private::repository_write::__update_by_id_in_context::<Self, #backend_marker>(
+                    ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
                     hook_ctx,
                     id,
                     input,
@@ -9650,6 +9680,7 @@ fn generate_graphql_operations_unfiltered(
                 input: #update_input,
             ) -> ::graphql_orm::Result<i64> {
                 ::graphql_orm::__private::repository_write::__update_where_in_context::<Self, #backend_marker>(
+                    ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
                     hook_ctx,
                     where_input,
                     input,
@@ -9663,6 +9694,7 @@ fn generate_graphql_operations_unfiltered(
                 id: &#pk_type_ty,
             ) -> ::graphql_orm::Result<bool> {
                 ::graphql_orm::__private::repository_write::__delete_by_id_in_context::<Self, #backend_marker>(
+                    ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
                     hook_ctx,
                     id,
                 )
@@ -9675,6 +9707,7 @@ fn generate_graphql_operations_unfiltered(
                 where_input: #where_input,
             ) -> ::graphql_orm::Result<i64> {
                 ::graphql_orm::__private::repository_write::__delete_where_in_context::<Self, #backend_marker>(
+                    ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
                     hook_ctx,
                     where_input,
                 )
@@ -9690,6 +9723,7 @@ fn generate_graphql_operations_unfiltered(
                 P: ::graphql_orm::graphql::orm::PoolProvider<#backend_marker> + ::std::any::Any,
             {
                 ::graphql_orm::__private::repository_write::__insert::<Self, #backend_marker, P>(
+                    ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
                     provider,
                     input,
                 )
@@ -9705,6 +9739,7 @@ fn generate_graphql_operations_unfiltered(
                 I: ::std::iter::IntoIterator<Item = #create_input>,
             {
                 ::graphql_orm::__private::repository_write::__insert_many::<Self, #backend_marker, I>(
+                    ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
                     db,
                     inputs,
                 )
@@ -9753,6 +9788,7 @@ fn generate_graphql_operations_unfiltered(
                 input: #update_input,
             ) -> ::graphql_orm::Result<::std::option::Option<Self>> {
                 ::graphql_orm::__private::repository_write::__update_by_id::<Self, #backend_marker>(
+                    ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
                     db,
                     id,
                     input,
@@ -9766,27 +9802,11 @@ fn generate_graphql_operations_unfiltered(
                 where_input: #where_input,
                 input: #update_input,
             ) -> ::graphql_orm::Result<i64> {
-                Self::__gom_update_where_with_auth(db, where_input, input, ::std::option::Option::None, ::std::option::Option::None, ::std::option::Option::None, ::std::option::Option::None).await
-            }
-
-            #[doc(hidden)]
-            pub(crate) async fn __gom_update_where_with_auth(
-                db: &::graphql_orm::db::Database<#backend_marker>,
-                where_input: #where_input,
-                input: #update_input,
-                auth_context: ::std::option::Option<&::graphql_orm::graphql::orm::DbAuthContext>,
-                __gom_request: ::std::option::Option<::graphql_orm::graphql::orm::__GeneratedWriteRequestAuthority<'_, '_>>,
-                notification_rows: ::std::option::Option<&mut ::std::vec::Vec<Self>>,
-                __gom_outcome: ::std::option::Option<&::graphql_orm::graphql::errors::MutationOutcomeTracker>,
-            ) -> ::graphql_orm::Result<i64> {
-                ::graphql_orm::__private::repository_write::__update_where_with_auth::<Self, #backend_marker>(
+                ::graphql_orm::__private::repository_write::__update_where::<Self, #backend_marker>(
+                    ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
                     db,
                     where_input,
                     input,
-                    auth_context,
-                    __gom_request,
-                    notification_rows,
-                    __gom_outcome,
                 )
                 .await
             }
@@ -9798,6 +9818,7 @@ fn generate_graphql_operations_unfiltered(
                 id: &#pk_type_ty,
             ) -> ::graphql_orm::Result<bool> {
                 ::graphql_orm::__private::repository_write::__delete_by_id::<Self, #backend_marker>(
+                    ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
                     db,
                     id,
                 )
@@ -9809,7 +9830,12 @@ fn generate_graphql_operations_unfiltered(
                 db: &::graphql_orm::db::Database<#backend_marker>,
                 where_input: #where_input,
             ) -> ::graphql_orm::Result<i64> {
-                Self::__gom_delete_where_with_auth(db, where_input, ::std::option::Option::None, ::std::option::Option::None, ::std::option::Option::None, ::std::option::Option::None).await
+                ::graphql_orm::__private::repository_write::__delete_where::<Self, #backend_marker>(
+                    ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
+                    db,
+                    where_input,
+                )
+                .await
             }
 
             /// Delete every row for this entity.
@@ -9820,7 +9846,11 @@ fn generate_graphql_operations_unfiltered(
             pub async fn delete_all(
                 db: &::graphql_orm::db::Database<#backend_marker>,
             ) -> ::graphql_orm::Result<i64> {
-                Self::__gom_delete_matching_with_auth(db, #where_input::default(), ::std::option::Option::None, ::std::option::Option::None, true, ::std::option::Option::None, ::std::option::Option::None).await
+                ::graphql_orm::__private::repository_write::__delete_all::<Self, #backend_marker>(
+                    ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
+                    db,
+                )
+                .await
             }
 
             /// Replace every row for this entity in one transaction.
@@ -9837,42 +9867,9 @@ fn generate_graphql_operations_unfiltered(
                 I: ::std::iter::IntoIterator<Item = #create_input>,
             {
                 ::graphql_orm::__private::repository_write::__replace_all::<Self, #backend_marker, I>(
+                    ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
                     db,
                     inputs,
-                )
-                .await
-            }
-
-            #[doc(hidden)]
-            pub(crate) async fn __gom_delete_where_with_auth(
-                db: &::graphql_orm::db::Database<#backend_marker>,
-                where_input: #where_input,
-                auth_context: ::std::option::Option<&::graphql_orm::graphql::orm::DbAuthContext>,
-                __gom_request: ::std::option::Option<::graphql_orm::graphql::orm::__GeneratedWriteRequestAuthority<'_, '_>>,
-                notification_rows: ::std::option::Option<&mut ::std::vec::Vec<Self>>,
-                __gom_outcome: ::std::option::Option<&::graphql_orm::graphql::errors::MutationOutcomeTracker>,
-            ) -> ::graphql_orm::Result<i64> {
-                Self::__gom_delete_matching_with_auth(db, where_input, auth_context, __gom_request, false, notification_rows, __gom_outcome).await
-            }
-
-            #[doc(hidden)]
-            pub(crate) async fn __gom_delete_matching_with_auth(
-                db: &::graphql_orm::db::Database<#backend_marker>,
-                where_input: #where_input,
-                auth_context: ::std::option::Option<&::graphql_orm::graphql::orm::DbAuthContext>,
-                __gom_request: ::std::option::Option<::graphql_orm::graphql::orm::__GeneratedWriteRequestAuthority<'_, '_>>,
-                allow_empty_filter: bool,
-                notification_rows: ::std::option::Option<&mut ::std::vec::Vec<Self>>,
-                __gom_outcome: ::std::option::Option<&::graphql_orm::graphql::errors::MutationOutcomeTracker>,
-            ) -> ::graphql_orm::Result<i64> {
-                ::graphql_orm::__private::repository_write::__delete_matching_with_auth::<Self, #backend_marker>(
-                    db,
-                    where_input,
-                    auth_context,
-                    __gom_request,
-                    allow_empty_filter,
-                    notification_rows,
-                    __gom_outcome,
                 )
                 .await
             }
@@ -9950,7 +9947,16 @@ fn generate_graphql_operations_unfiltered(
                     #where_input,
                     #order_by_input,
                     #backend_marker,
-                >(pool, field, query, threshold, filter, limit, Self::get_searchable_field)
+                >(
+                    ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
+                    pool,
+                    field,
+                    query,
+                    threshold,
+                    filter,
+                    limit,
+                    Self::get_searchable_field,
+                )
                 .await
             }
 
@@ -9968,13 +9974,9 @@ fn generate_graphql_operations_unfiltered(
             type UpdateInput = #update_input;
             type WhereInput = #where_input;
 
-            const __GOM_ENTITY_NAME: &'static str = #entity_name_lit;
-            const __GOM_TABLE_NAME: &'static str = #table_name;
-            const __GOM_SQL_TABLE_NAME: &'static str = #sql_table_name;
             const __GOM_INSERT_SQL: &'static str = #insert_sql;
             const __GOM_CREATE_MUTATION_FIELDS: &'static [&'static str] = &[#(#create_mutation_field_literals),*];
-            const __GOM_WRITE_READ_LOCK_SUFFIX: &'static str = #write_read_lock_suffix;
-            const __GOM_UPSERT_READ_LOCK_HINT: &'static str = #upsert_read_lock_hint;
+            const __GOM_MANAGED_VERSION_COLUMN: ::std::option::Option<&'static str> = #managed_version_column_option;
             const __GOM_HAS_NOTIFY_HANDLER: bool = #has_notify_handler;
             const __GOM_CREATE_FIELDS: &'static [::graphql_orm::graphql::orm::GeneratedCreateField<#create_input>] = Self::__GOM_CREATE_FIELDS;
             const __GOM_UPDATE_FIELDS: &'static [::graphql_orm::graphql::orm::GeneratedUpdateField<#update_input>] = Self::__GOM_UPDATE_FIELDS;
@@ -9988,7 +9990,7 @@ fn generate_graphql_operations_unfiltered(
             }
 
             fn __gom_id_string(id: &Self::Id) -> ::std::string::String {
-                Self::__gom_hook_event_id(#pk_id_for_ref)
+                #pk_id_for_ref
             }
 
             fn __gom_capture_state(&self) -> ::graphql_orm::Result<::graphql_orm::graphql::orm::EntityState> {
@@ -10041,10 +10043,6 @@ fn generate_graphql_operations_unfiltered(
                 #repository_updated_at
                 #repository_version_assignment
                 ::std::result::Result::Ok((set_clauses, changed_fields, values))
-            }
-
-            fn __gom_managed_version_guard_sql() -> ::std::string::String {
-                Self::__gom_managed_version_guard()
             }
 
             fn __gom_require_version_headroom(&self) -> ::graphql_orm::Result<()> {

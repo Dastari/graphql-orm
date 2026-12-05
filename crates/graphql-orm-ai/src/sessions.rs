@@ -738,6 +738,74 @@ impl AiQueryRoot {
             .await
             .map_err(extend)
     }
+
+    /// Returns the calling principal's triage and visit/unread state for one
+    /// visible session.
+    async fn ai_session_triage(
+        &self,
+        context: &Context<'_>,
+        session_id: Uuid,
+    ) -> async_graphql::Result<Option<crate::AiSessionTriageView>> {
+        let principal = agql_auth::principal_from_ctx(context)?;
+        triage_service(context)?
+            .session_triage(&principal, AiSessionId(session_id))
+            .await
+            .map_err(extend)
+    }
+
+    /// Returns the calling principal's triage and visit/unread state for up to
+    /// 200 distinct sessions in submission order, identically omitting
+    /// nonexistent, non-owned, deleted, and policy-denied sessions.
+    async fn ai_sessions_triage(
+        &self,
+        context: &Context<'_>,
+        session_ids: Vec<Uuid>,
+    ) -> async_graphql::Result<Vec<crate::AiSessionTriageView>> {
+        let principal = agql_auth::principal_from_ctx(context)?;
+        if session_ids.len() > 200 {
+            return Err(AiError::InvalidInput(
+                "session triage batch exceeds 200 sessions".to_owned(),
+            )
+            .extend());
+        }
+        triage_service(context)?
+            .sessions_triage(
+                &principal,
+                session_ids.into_iter().map(AiSessionId).collect(),
+            )
+            .await
+            .map_err(extend)
+    }
+
+    /// Returns a bounded page of visible sessions paired with the calling
+    /// principal's triage and visit/unread state, ordered deterministically
+    /// with pinned sessions first.
+    ///
+    /// The caller's pinned and currently-snoozed rows are always driven from
+    /// the triage table under the same access policy so old pinned or snoozed
+    /// sessions outside the recent-activity scan window (default 500 sessions)
+    /// are never silently dropped. Queries that can match sessions without
+    /// triage rows (such as unfiltered or `unread` lists) scan up to the
+    /// configured session bound and report `scanTruncated` when additional
+    /// older sessions or triage rows remain outside that scan window.
+    async fn ai_triage_sessions(
+        &self,
+        context: &Context<'_>,
+        #[graphql(default)] filter: crate::AiSessionTriageFilterInput,
+        limit: Option<i64>,
+    ) -> async_graphql::Result<crate::AiSessionTriagePage> {
+        let principal = agql_auth::principal_from_ctx(context)?;
+        let limit = limit.unwrap_or(50);
+        if !(1..=200).contains(&limit) {
+            return Err(
+                AiError::InvalidInput("invalid session triage list limit".to_owned()).extend(),
+            );
+        }
+        triage_service(context)?
+            .list_triage_sessions(&principal, filter, limit)
+            .await
+            .map_err(extend)
+    }
 }
 
 /// Composable AI mutation root.
@@ -893,6 +961,113 @@ impl AiMutationRoot {
             .await
             .map_err(extend)
     }
+
+    /// Settles an active session (or defers cleanly until turn end while a run
+    /// is active).
+    async fn settle_ai_session(
+        &self,
+        context: &Context<'_>,
+        input: crate::SettleAiSessionInput,
+    ) -> async_graphql::Result<crate::AiSessionTriageView> {
+        let principal = agql_auth::principal_from_ctx(context)?;
+        triage_service(context)?
+            .settle_session(&principal, input)
+            .await
+            .map_err(extend)
+    }
+
+    /// Unsettles an active session and clears any pending turn-end settle.
+    async fn unsettle_ai_session(
+        &self,
+        context: &Context<'_>,
+        input: crate::UnsettleAiSessionInput,
+    ) -> async_graphql::Result<crate::AiSessionTriageView> {
+        let principal = agql_auth::principal_from_ctx(context)?;
+        triage_service(context)?
+            .unsettle_session(&principal, input)
+            .await
+            .map_err(extend)
+    }
+
+    /// Pins an active session with an explicit or deterministic sort key.
+    async fn pin_ai_session(
+        &self,
+        context: &Context<'_>,
+        input: crate::PinAiSessionInput,
+    ) -> async_graphql::Result<crate::AiSessionTriageView> {
+        let principal = agql_auth::principal_from_ctx(context)?;
+        triage_service(context)?
+            .pin_session(&principal, input)
+            .await
+            .map_err(extend)
+    }
+
+    /// Unpins an active session.
+    async fn unpin_ai_session(
+        &self,
+        context: &Context<'_>,
+        input: crate::UnpinAiSessionInput,
+    ) -> async_graphql::Result<crate::AiSessionTriageView> {
+        let principal = agql_auth::principal_from_ctx(context)?;
+        triage_service(context)?
+            .unpin_session(&principal, input)
+            .await
+            .map_err(extend)
+    }
+
+    /// Snoozes an active session until a bounded future Unix timestamp.
+    async fn snooze_ai_session(
+        &self,
+        context: &Context<'_>,
+        input: crate::SnoozeAiSessionInput,
+    ) -> async_graphql::Result<crate::AiSessionTriageView> {
+        let principal = agql_auth::principal_from_ctx(context)?;
+        triage_service(context)?
+            .snooze_session(&principal, input)
+            .await
+            .map_err(extend)
+    }
+
+    /// Wakes a snoozed active session immediately.
+    async fn unsnooze_ai_session(
+        &self,
+        context: &Context<'_>,
+        input: crate::UnsnoozeAiSessionInput,
+    ) -> async_graphql::Result<crate::AiSessionTriageView> {
+        let principal = agql_auth::principal_from_ctx(context)?;
+        triage_service(context)?
+            .unsnooze_session(&principal, input)
+            .await
+            .map_err(extend)
+    }
+
+    /// Records the calling principal's lightweight visit/read cursor without
+    /// mutating session timestamps or event streams.
+    async fn mark_ai_session_visited(
+        &self,
+        context: &Context<'_>,
+        input: crate::MarkAiSessionVisitedInput,
+    ) -> async_graphql::Result<crate::AiSessionVisitView> {
+        let principal = agql_auth::principal_from_ctx(context)?;
+        triage_service(context)?
+            .mark_session_visited(&principal, input)
+            .await
+            .map_err(extend)
+    }
+
+    /// Explicitly marks a visible session unread for the calling principal
+    /// without mutating session timestamps or event streams.
+    async fn mark_ai_session_unread(
+        &self,
+        context: &Context<'_>,
+        input: crate::MarkAiSessionUnreadInput,
+    ) -> async_graphql::Result<crate::AiSessionVisitView> {
+        let principal = agql_auth::principal_from_ctx(context)?;
+        triage_service(context)?
+            .mark_session_unread(&principal, input)
+            .await
+            .map_err(extend)
+    }
 }
 
 fn service(context: &Context<'_>) -> async_graphql::Result<Arc<dyn AiSessionService>> {
@@ -948,6 +1123,18 @@ fn tool_result_preview_service(
                 "AI tool result preview service is not installed".to_owned(),
             )
             .extend()
+        })
+}
+
+fn triage_service(
+    context: &Context<'_>,
+) -> async_graphql::Result<Arc<dyn crate::AiSessionTriageService>> {
+    context
+        .data_opt::<Arc<dyn crate::AiSessionTriageService>>()
+        .cloned()
+        .ok_or_else(|| {
+            AiError::InvalidConfiguration("AI session triage service is not installed".to_owned())
+                .extend()
         })
 }
 

@@ -8,7 +8,7 @@ error: cannot construct `graphql_orm::prelude::GeneratedWriteEntity` with struct
 12 |         table_name: "orders",
    |         -------------------- private field
    |
-   = note: ...and other private fields `type_id` and `metadata` that were not provided
+   = note: ...and other private fields `type_id`, `metadata` and `field_policies` that were not provided
 help: you might have meant to use the `of` associated function
    |
 10 -     let _entity = GeneratedWriteEntity {
