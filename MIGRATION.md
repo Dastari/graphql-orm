@@ -10,6 +10,14 @@ supersedes: []
 
 # Migration Guide
 
+## 0.276.0: Transactional runtime point reads
+
+**No action.** Upgrade ORM and macros together. Runtime write authorities that
+need to check a referenced row can opt in to
+[locked point reads](docs/reference/graphql-orm/runtime-queries.md#transactional-locked-point-reads)
+on the active mutation transaction. Use `RuntimeRowLockMode::ForShare` when the
+decision depends on a parent row's non-key fields.
+
 ## 0.275.0: Reduced per-entity macro expansion and shared repository write runtime
 
 **No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together.

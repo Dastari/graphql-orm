@@ -14,6 +14,17 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.276.0
+
+- **No action** (refs #1077). Runtime write authorities can read or check the
+  existence of a referenced row on their active mutation transaction with
+  `MutationContext::execute_runtime_key_read_locked` and
+  `MutationContext::execute_runtime_key_exists_locked`. The methods apply the
+  checked key and host-provided read restrictions under the active transaction's
+  database authority on SQLite, PostgreSQL and SQL Server.
+
+[Migration](MIGRATION.md#02760-transactional-runtime-point-reads)
+
 ## Unreleased - ORM/macros 0.275.0
 
 - **No action** (refs #677, #1030). Reduce per-entity macro expansion size,

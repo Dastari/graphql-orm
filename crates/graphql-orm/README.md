@@ -10,6 +10,10 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.276.0 adds
+[transactional runtime point reads](../../docs/reference/graphql-orm/runtime-queries.md#transactional-locked-point-reads)
+for write authorization on SQLite, PostgreSQL and SQL Server.
+
 Version 0.275.0 adds shared generic runtime helpers for single-key repository
 writes, bulk GraphQL mutations, per-field write policy tables, hand-emitted
 input/enum/scalar-object dispatch, and reproducible macro-expansion

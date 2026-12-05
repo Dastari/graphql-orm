@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.276.0 aligns with
+[ORM 0.276.0](../../MIGRATION.md#02760-transactional-runtime-point-reads).
+
 Version 0.275.0 reduces per-entity macro expansion size and compile-time memory
 by delegating single-key repository writes, bulk GraphQL mutations, and
 per-field write policy checks to shared runtime helpers, hand-emitting
