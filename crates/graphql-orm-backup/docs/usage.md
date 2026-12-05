@@ -110,26 +110,35 @@ For restore and incremental backups, implement:
 
 `BackupSnapshotManifest::metadata` stores opaque, namespaced key/value metadata
 covered by the manifest checksum and HMAC-SHA256 seal. When empty, the field is
-omitted from JSON and canonical bytes so existing manifests remain unchanged.
+omitted from JSON and canonical bytes so existing manifests remain unchanged;
+explicit empty `"metadata": {}` objects are rejected during deserialization.
 
 - Keys must use canonical lowercase `<namespace>/<name>` form (at least two
   dot-separated namespace segments, at most 128 bytes).
 - Values must be control-free UTF-8 text (at most 4096 bytes each).
 - A manifest accepts at most 64 entries and 16384 combined key/value bytes.
 - Incremental snapshots must match their parent's metadata, and `compact_chain`
-  preserves metadata on synthesized full snapshots.
+  preserves metadata on synthesized full snapshots. Enabling metadata on an
+  existing chain requires taking a new full backup before the next incremental.
 
-Record metadata via `BackupSnapshotConfig` with
-`create_full_backup_with_config` / `create_incremental_backup_with_config`, or
-via `OrmBackupAdapter::with_backup_metadata_entry` / `with_backup_metadata`.
-Enforce pre-import compatibility checks by implementing
-`RestoreMetadataValidator` and registering it on
-`RestoreSnapshotConfig::with_metadata_validator` or
-`OrmBackupAdapter::with_restore_metadata_validator`. Validators run in
-`RestoreFailurePhase::Validation` immediately after authenticating the manifest
-chain and before checking target emptiness or calling `restore_full`, returning
-`BackupError::RestoreMetadataRejected` (optionally preserving a typed
-`Error::source`) with zero rows imported.
+For security-relevant metadata and preflight checks, prefer passing
+`BackupSnapshotConfig::with_metadata_entry` / `with_metadata` to
+`create_full_backup_with_config` / `create_incremental_backup_with_config` and
+registering a `RestoreMetadataValidator` (`Send + Sync + RefUnwindSafe`) on
+`RestoreSnapshotConfig::with_metadata_validator`. Config-level wiring runs
+independently of adapter wrappers. Adapter-level configuration is also
+available via `OrmBackupAdapter::with_backup_metadata_entry` /
+`with_backup_metadata` / `with_restore_metadata_validator`; custom
+`GraphqlOrmBackupAdapter` wrappers must explicitly forward `backup_metadata`
+and `validate_restore_metadata` to their inner adapter.
+
+Validators run in `RestoreFailurePhase::Validation` immediately after
+authenticating the manifest chain and before checking target emptiness or
+calling `restore_full`, returning `BackupError::RestoreMetadataRejected`
+(optionally preserving a typed `Error::source`) with zero rows imported.
+`restore_objects` does not run metadata validators; hosts restoring both
+database rows and object blobs should run (or dry-run)
+`restore_snapshot_with_config` before `restore_objects`.
 
 ## Object Index Responsibilities
 

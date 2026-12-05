@@ -25,19 +25,24 @@ pub trait GraphqlOrmBackupAdapter: Send + Sync {
     }
 
     /// Returns opaque, namespaced key/value metadata to record in manifests
-    /// produced from this adapter. The default returns an empty map.
+    /// produced from this adapter.
+    ///
+    /// Delegating wrappers must forward this method explicitly so inner
+    /// metadata is never silently dropped. Implementations with no adapter
+    /// metadata should return `Ok(BTreeMap::new())`.
     ///
     /// # Errors
     ///
     /// Returns [`BackupError::InvalidManifestMetadata`] if adapter-configured
     /// metadata violates key, value, or size bounds.
-    fn backup_metadata(&self) -> Result<BTreeMap<String, String>, BackupError> {
-        Ok(BTreeMap::new())
-    }
+    fn backup_metadata(&self) -> Result<BTreeMap<String, String>, BackupError>;
 
     /// Validates authenticated manifest metadata during restore preflight,
-    /// before checking target emptiness or importing any rows. The default
-    /// accepts any metadata.
+    /// before checking target emptiness or importing any rows.
+    ///
+    /// Delegating wrappers must forward this method explicitly so inner
+    /// preflight validators are never silently dropped. Implementations with
+    /// no adapter-level metadata validation should return `Ok(())`.
     ///
     /// # Errors
     ///
@@ -45,10 +50,8 @@ pub trait GraphqlOrmBackupAdapter: Send + Sync {
     /// [`BackupError`]) to refuse the restore before any writes occur.
     fn validate_restore_metadata(
         &self,
-        _metadata: &BTreeMap<String, String>,
-    ) -> Result<(), BackupError> {
-        Ok(())
-    }
+        metadata: &BTreeMap<String, String>,
+    ) -> Result<(), BackupError>;
 
     /// Returns backup-relevant schema metadata.
     ///

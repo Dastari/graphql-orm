@@ -106,18 +106,10 @@ fn sample_manifest() -> BackupSnapshotManifest {
     let table_hash = bytes_sha256_hex(table_bytes);
     let object_hash = bytes_sha256_hex(object_bytes);
 
-    BackupSnapshotManifest {
-        format_version: BACKUP_FORMAT_VERSION,
-        snapshot_id: snapshot_id(),
-        parent_snapshot_id: None,
-        created_at: 1_775_174_400,
-        app_id: "example-app".to_string(),
-        app_version: "0.1.0".to_string(),
-        graphql_orm_schema_version: "20260514000000".to_string(),
-        graphql_orm_schema_hash: "schema-hash".to_string(),
-        database_backend: "sqlite".to_string(),
-        backup_kind: BackupKind::Full,
-        database: DatabaseBackupManifest {
+    BackupSnapshotManifest::builder(
+        snapshot_id(),
+        BackupKind::Full,
+        DatabaseBackupManifest {
             export_format: "jsonl".to_string(),
             compression: BackupCompression::Zstd,
             row_count: 1,
@@ -130,24 +122,29 @@ fn sample_manifest() -> BackupSnapshotManifest {
             }],
             changes: Vec::new(),
         },
-        objects: vec![ObjectBackupEntry {
-            object_id: object_id(),
-            storage_key: "originals/aa/bb/object.txt".to_string(),
-            content_key: object_content_key(&object_hash),
-            sha256_hex: object_hash,
-            size_bytes: 6,
-            mime_type: Some("text/plain".to_string()),
-        }],
-        tombstones: vec![BackupTombstone {
-            table_name: Some("storage".to_string()),
-            primary_key: Some("deleted-row".to_string()),
-            object_id: None,
-            deleted_at: 1_775_174_401,
-        }],
-        metadata: Default::default(),
-        checksum: String::new(),
-        authentication: None,
-    }
+    )
+    .format_version(BACKUP_FORMAT_VERSION)
+    .created_at(1_775_174_400)
+    .app_id("example-app")
+    .app_version("0.1.0")
+    .graphql_orm_schema_version("20260514000000")
+    .graphql_orm_schema_hash("schema-hash")
+    .database_backend("sqlite")
+    .objects(vec![ObjectBackupEntry {
+        object_id: object_id(),
+        storage_key: "originals/aa/bb/object.txt".to_string(),
+        content_key: object_content_key(&object_hash),
+        sha256_hex: object_hash,
+        size_bytes: 6,
+        mime_type: Some("text/plain".to_string()),
+    }])
+    .tombstones(vec![BackupTombstone {
+        table_name: Some("storage".to_string()),
+        primary_key: Some("deleted-row".to_string()),
+        object_id: None,
+        deleted_at: 1_775_174_401,
+    }])
+    .build()
 }
 
 fn snapshot_id() -> Uuid {
@@ -162,6 +159,17 @@ struct MockDatabase;
 
 #[async_trait]
 impl GraphqlOrmBackupAdapter for MockDatabase {
+    fn backup_metadata(&self) -> Result<std::collections::BTreeMap<String, String>, BackupError> {
+        Ok(std::collections::BTreeMap::new())
+    }
+
+    fn validate_restore_metadata(
+        &self,
+        _metadata: &std::collections::BTreeMap<String, String>,
+    ) -> Result<(), BackupError> {
+        Ok(())
+    }
+
     async fn schema_snapshot(&self) -> Result<GraphqlOrmBackupSchema, BackupError> {
         Ok(GraphqlOrmBackupSchema {
             backend: "sqlite".to_string(),
@@ -385,4 +393,24 @@ fn manifest_metadata_round_trips_and_is_covered_by_checksum_and_seal() {
         validate_manifest_metadata(&too_large_total),
         Err(BackupError::InvalidManifestMetadata { .. })
     ));
+
+    // Explicit empty `"metadata": {}` must be rejected during deserialization so
+    // sealed legacy manifests cannot have an empty object injected undetected.
+    let mut legacy = sample_manifest();
+    set_manifest_checksum(&mut legacy).expect("set checksum");
+    let mut legacy_json: serde_json::Value =
+        serde_json::to_value(&legacy).expect("serialize legacy manifest");
+    assert!(
+        legacy_json.get("metadata").is_none(),
+        "empty metadata must be omitted when serializing"
+    );
+    legacy_json["metadata"] = serde_json::json!({});
+    let raw_with_empty = serde_json::to_vec(&legacy_json).expect("encode json");
+    let err = serde_json::from_slice::<BackupSnapshotManifest>(&raw_with_empty)
+        .expect_err("explicit empty metadata object must be rejected");
+    assert!(
+        err.to_string()
+            .contains("explicit empty manifest metadata object"),
+        "unexpected error: {err}"
+    );
 }

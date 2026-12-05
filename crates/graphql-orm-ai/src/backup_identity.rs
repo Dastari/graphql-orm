@@ -6,12 +6,13 @@
 //! build to refuse a backup created by a newer schema module **before** any
 //! database import, transaction, or partial write occurs.
 //!
-//! Backups created by an older schema module keep the existing reviewed
+//! Backups created by an older schema module or carrying a different compiled
+//! fingerprint for the same schema module version keep the existing reviewed
 //! mismatch path (`OrmAiRuntimeRecoveryService::reconcile_restore` and
 //! `OrmAiRuntimeRecoveryService::acknowledge_reviewed_restore`). Backups taken
 //! before this identity existed carry no entry under
 //! [`AI_BACKUP_SCHEMA_MODULE_IDENTITY_KEY`] and continue through the existing
-//! path.
+//! path unless [`AiBackupRestorePreflight::require_identity`] is enabled.
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -44,6 +45,7 @@ const MAX_SCHEMA_MODULE_FINGERPRINT_HEX_LEN: usize = 64;
 /// [`MAX_AI_BACKUP_SCHEMA_MODULE_IDENTITY_BYTES`], rejects unknown or duplicate
 /// fields and control characters, and validates the format version, module ID,
 /// canonical `MAJOR.MINOR.PATCH` version, and lowercase hex fingerprint.
+#[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct AiBackupSchemaModuleIdentity {
@@ -278,20 +280,17 @@ pub enum AiBackupRestorePreflightError {
         /// Schema module fingerprint compiled into the running build.
         running_fingerprint: String,
     },
-    /// Backup metadata declares the same AI schema module version as the
-    /// running build, but a different compiled fingerprint.
+    /// Backup metadata lacks the required AI schema module identity entry while
+    /// strict identity mode ([`AiBackupRestorePreflight::require_identity`]) is
+    /// enabled.
     #[error(
-        "backup schema module {module_id} version {version} fingerprint {backup_fingerprint} does not match running fingerprint {running_fingerprint}; restore refused before import"
+        "backup metadata is missing required AI schema module identity for {module_id} under key {expected_key}; restore refused before import"
     )]
-    FingerprintMismatchForCurrentVersion {
-        /// Stable schema module identifier.
+    MissingModuleIdentity {
+        /// Stable schema module identifier expected by the running build.
         module_id: String,
-        /// Shared schema module version string.
-        version: String,
-        /// Schema module fingerprint recorded in the backup.
-        backup_fingerprint: String,
-        /// Schema module fingerprint compiled into the running build.
-        running_fingerprint: String,
+        /// Manifest metadata key that was required to be present.
+        expected_key: String,
     },
     /// Backup metadata carries a malformed, oversized, or unsupported AI schema
     /// module identity entry.
@@ -326,6 +325,19 @@ pub enum AiBackupRestorePreflightDecision {
         /// Validated module identity parsed from backup metadata.
         backup_identity: AiBackupSchemaModuleIdentity,
     },
+    /// Backup metadata declares the same schema module version as the running
+    /// build, but a different compiled fingerprint.
+    ///
+    /// Row import may proceed on a compatible physical schema, and post-restore
+    /// reconciliation routes through the existing reviewed-mismatch path
+    /// (`AI_RESTORE_SCHEMA_FINGERPRINT_MISMATCH` and explicit
+    /// [`crate::OrmAiRuntimeRecoveryService::acknowledge_reviewed_restore`]).
+    SameVersionFingerprintMismatch {
+        /// Validated module identity parsed from backup metadata.
+        backup_identity: AiBackupSchemaModuleIdentity,
+        /// Compiled schema module fingerprint of the running build.
+        running_fingerprint: String,
+    },
     /// Backup metadata declares an older schema module version than the
     /// running build. Row import may proceed on a compatible physical schema,
     /// and post-restore reconciliation keeps the reviewed-mismatch path.
@@ -334,8 +346,9 @@ pub enum AiBackupRestorePreflightDecision {
         backup_identity: AiBackupSchemaModuleIdentity,
     },
     /// Backup metadata has no AI schema module identity entry (for example a
-    /// backup taken before identity recording existed). Restore falls back to
-    /// the existing post-restore reconciliation path.
+    /// backup taken before identity recording existed) and strict identity mode
+    /// is disabled. Restore falls back to the existing post-restore
+    /// reconciliation path.
     LegacyWithoutIdentity,
 }
 
@@ -343,9 +356,11 @@ impl AiBackupRestorePreflightDecision {
     /// Returns the parsed backup module identity, when one was recorded.
     pub fn backup_identity(&self) -> Option<&AiBackupSchemaModuleIdentity> {
         match self {
-            Self::ExactMatch { backup_identity } | Self::OlderModule { backup_identity } => {
-                Some(backup_identity)
+            Self::ExactMatch { backup_identity }
+            | Self::SameVersionFingerprintMismatch {
+                backup_identity, ..
             }
+            | Self::OlderModule { backup_identity } => Some(backup_identity),
             Self::LegacyWithoutIdentity => None,
         }
     }
@@ -394,11 +409,17 @@ pub enum AiBackupRestoreError {
 pub struct AiBackupRestorePreflight {
     running: AiBackupSchemaModuleIdentity,
     running_version: (u64, u64, u64),
+    require_identity: bool,
 }
 
 impl AiBackupRestorePreflight {
     /// Builds a preflight gate for the running build's compiled
     /// [`crate::AiSchemaModule`].
+    ///
+    /// By default, backups lacking [`AI_BACKUP_SCHEMA_MODULE_IDENTITY_KEY`] are
+    /// admitted as [`AiBackupRestorePreflightDecision::LegacyWithoutIdentity`].
+    /// Call [`Self::require_identity`] to refuse missing identities once all
+    /// retained backups record one.
     ///
     /// # Errors
     ///
@@ -423,7 +444,27 @@ impl AiBackupRestorePreflight {
         Ok(Self {
             running,
             running_version,
+            require_identity: false,
         })
+    }
+
+    /// Controls whether backups lacking [`AI_BACKUP_SCHEMA_MODULE_IDENTITY_KEY`]
+    /// are refused before import.
+    ///
+    /// Defaults to `false` so pre-identity backups continue through the
+    /// existing reviewed-restore path. Enable `require_identity(true)` only
+    /// after deploying identity recording on all writers and aging out older
+    /// pre-identity backups.
+    #[must_use]
+    pub fn require_identity(mut self, required: bool) -> Self {
+        self.require_identity = required;
+        self
+    }
+
+    /// Returns whether backups lacking [`AI_BACKUP_SCHEMA_MODULE_IDENTITY_KEY`]
+    /// are refused before import.
+    pub fn requires_identity(&self) -> bool {
+        self.require_identity
     }
 
     /// Returns the running build's schema module identity used for comparison.
@@ -433,16 +474,27 @@ impl AiBackupRestorePreflight {
 
     /// Evaluates an untrusted backup metadata map before any rows are imported.
     ///
+    /// Callers must pass the **authenticated** manifest metadata from the same
+    /// snapshot whose rows are about to be restored (not an unsealed sidecar or
+    /// metadata from a different snapshot). Wiring this check inside
+    /// `graphql-orm-backup`'s `RestoreMetadataValidator` receives authenticated
+    /// manifest-chain metadata automatically.
+    ///
     /// - Absent [`AI_BACKUP_SCHEMA_MODULE_IDENTITY_KEY`] returns
-    ///   [`AiBackupRestorePreflightDecision::LegacyWithoutIdentity`].
+    ///   [`AiBackupRestorePreflightDecision::LegacyWithoutIdentity`] when
+    ///   `requires_identity()` is `false`, or fails closed with
+    ///   [`AiBackupRestorePreflightError::MissingModuleIdentity`] when
+    ///   `requires_identity()` is `true`.
     /// - Malformed values fail closed with
     ///   [`AiBackupRestorePreflightError::MalformedModuleIdentity`].
     /// - Newer module versions fail closed with
     ///   [`AiBackupRestorePreflightError::NewerSchemaModule`].
-    /// - Equal module versions with a mismatched fingerprint fail closed with
-    ///   [`AiBackupRestorePreflightError::FingerprintMismatchForCurrentVersion`].
     /// - Equal module versions with a matching fingerprint return
     ///   [`AiBackupRestorePreflightDecision::ExactMatch`].
+    /// - Equal module versions with a mismatched fingerprint return
+    ///   [`AiBackupRestorePreflightDecision::SameVersionFingerprintMismatch`]
+    ///   so restore proceeds through the existing reviewed-mismatch path
+    ///   (`reconcile_restore` / `acknowledge_reviewed_restore`).
     /// - Older module versions return
     ///   [`AiBackupRestorePreflightDecision::OlderModule`].
     ///
@@ -461,10 +513,13 @@ impl AiBackupRestorePreflight {
     /// Evaluates one optional raw metadata value stored under
     /// [`AI_BACKUP_SCHEMA_MODULE_IDENTITY_KEY`].
     ///
+    /// Callers must supply the value read from the authenticated manifest of
+    /// the same snapshot whose rows are being restored.
+    ///
     /// # Errors
     ///
-    /// Returns [`AiBackupRestorePreflightError`] when `raw` is malformed or
-    /// names an incompatible schema module.
+    /// Returns [`AiBackupRestorePreflightError`] when `raw` is malformed,
+    /// missing under strict identity mode, or names a newer schema module.
     pub fn check_metadata_value(
         &self,
         raw: Option<&str>,
@@ -481,13 +536,19 @@ impl AiBackupRestorePreflight {
     /// # Errors
     ///
     /// Returns [`AiBackupRestorePreflightError`] when `backup` fails
-    /// validation, declares a newer schema module version, or declares the
-    /// current version with a different fingerprint.
+    /// validation, is absent while [`Self::requires_identity`] is `true`, or
+    /// declares a newer schema module version.
     pub fn check_identity(
         &self,
         backup: Option<&AiBackupSchemaModuleIdentity>,
     ) -> Result<AiBackupRestorePreflightDecision, AiBackupRestorePreflightError> {
         let Some(backup) = backup else {
+            if self.require_identity {
+                return Err(AiBackupRestorePreflightError::MissingModuleIdentity {
+                    module_id: self.running.module_id.clone(),
+                    expected_key: AI_BACKUP_SCHEMA_MODULE_IDENTITY_KEY.to_owned(),
+                });
+            }
             return Ok(AiBackupRestorePreflightDecision::LegacyWithoutIdentity);
         };
         backup.validate()?;
@@ -509,11 +570,9 @@ impl AiBackupRestorePreflight {
                         backup_identity: backup.clone(),
                     })
                 } else {
-                    Err(
-                        AiBackupRestorePreflightError::FingerprintMismatchForCurrentVersion {
-                            module_id: backup.module_id.clone(),
-                            version: backup.version.clone(),
-                            backup_fingerprint: backup.fingerprint.clone(),
+                    Ok(
+                        AiBackupRestorePreflightDecision::SameVersionFingerprintMismatch {
+                            backup_identity: backup.clone(),
                             running_fingerprint: self.running.fingerprint.clone(),
                         },
                     )
@@ -525,8 +584,10 @@ impl AiBackupRestorePreflight {
     /// Evaluates backup metadata before invoking a caller-supplied async import
     /// operation.
     ///
-    /// When preflight refuses the backup, `import` is never called and no
-    /// database transaction or partial write occurs.
+    /// Callers must pass the **authenticated** manifest metadata from the same
+    /// snapshot that `import` will restore. When preflight refuses the backup,
+    /// `import` is never called and no database transaction or partial write
+    /// occurs.
     ///
     /// # Errors
     ///
@@ -552,9 +613,10 @@ impl AiBackupRestorePreflight {
     /// Validates backup metadata and, only when admitted, restores rows through
     /// [`graphql_orm::graphql::orm::GraphqlOrmBackupRuntime::restore_backup_rows`].
     ///
-    /// Refuses newer-module, same-version-fingerprint-mismatch, and malformed
-    /// backup metadata before opening any transaction or touching target
-    /// tables.
+    /// Callers must pass the **authenticated** manifest metadata from the same
+    /// snapshot as `backup_schema` and `rows_by_table`. Refuses newer-module,
+    /// malformed, and (when `require_identity(true)` is set) missing backup
+    /// metadata before opening any transaction or touching target tables.
     ///
     /// # Errors
     ///
@@ -683,11 +745,40 @@ mod tests {
     }
 
     #[test]
+    fn preflight_is_send_sync_and_ref_unwind_safe() {
+        fn assert_bounds<T: Send + Sync + std::panic::UnwindSafe + std::panic::RefUnwindSafe>() {}
+        assert_bounds::<AiBackupSchemaModuleIdentity>();
+        assert_bounds::<AiBackupRestorePreflight>();
+    }
+
+    #[test]
+    fn compiled_schema_module_fingerprint_matches_pinned_golden_for_current_version() {
+        const PINNED_AI_SCHEMA_MODULE_VERSION: &str = "0.88.0";
+        #[cfg(not(feature = "mssql"))]
+        const PINNED_AI_SCHEMA_MODULE_FINGERPRINT: &str = "6e4dcae480ee25c7";
+        #[cfg(feature = "mssql")]
+        const PINNED_AI_SCHEMA_MODULE_FINGERPRINT: &str = "f0d6a5812e2a6af4";
+
+        let current = AiBackupSchemaModuleIdentity::current().expect("current identity");
+        assert_eq!(
+            current.version, PINNED_AI_SCHEMA_MODULE_VERSION,
+            "AI_SCHEMA_MODULE_VERSION changed; update PINNED_AI_SCHEMA_MODULE_VERSION and \
+             PINNED_AI_SCHEMA_MODULE_FINGERPRINT together"
+        );
+        assert_eq!(
+            current.fingerprint, PINNED_AI_SCHEMA_MODULE_FINGERPRINT,
+            "compiled AI schema module fingerprint drifted while AI_SCHEMA_MODULE_VERSION is still \
+             {PINNED_AI_SCHEMA_MODULE_VERSION}; bump AI_SCHEMA_MODULE_VERSION when the schema \
+             module fingerprint changes (do not ship a new fingerprint under an unchanged version)"
+        );
+    }
+
+    #[test]
     fn newer_module_versions_are_refused_with_numeric_semver_ordering() {
-        let running = sample_identity("0.85.0", "1111111111111111");
+        let running = sample_identity("0.88.0", "1111111111111111");
         let preflight = AiBackupRestorePreflight::for_module(running.clone()).expect("preflight");
 
-        for newer_version in ["0.85.1", "0.86.0", "0.100.0", "1.0.0", "2.0.0"] {
+        for newer_version in ["0.88.1", "0.89.0", "0.100.0", "1.0.0", "2.0.0"] {
             let backup = sample_identity(newer_version, "2222222222222222");
             let mut metadata = BTreeMap::new();
             backup
@@ -701,7 +792,7 @@ mod tests {
                 AiBackupRestorePreflightError::NewerSchemaModule {
                     module_id: AI_SCHEMA_MODULE_ID.to_owned(),
                     backup_version: newer_version.to_owned(),
-                    running_version: "0.85.0".to_owned(),
+                    running_version: "0.88.0".to_owned(),
                     backup_fingerprint: "2222222222222222".to_owned(),
                     running_fingerprint: running.fingerprint.clone(),
                 }
@@ -710,12 +801,12 @@ mod tests {
     }
 
     #[test]
-    fn older_module_and_legacy_without_identity_are_admitted_and_same_version_mismatch_is_refused()
-    {
-        let running = sample_identity("0.85.0", "1111111111111111");
+    fn older_same_version_mismatch_and_legacy_modes_route_as_configured() {
+        let running = sample_identity("0.88.0", "1111111111111111");
         let preflight = AiBackupRestorePreflight::for_module(running.clone()).expect("preflight");
+        assert!(!preflight.requires_identity());
 
-        let older = sample_identity("0.84.9", "aaaaaaaaaaaaaaaa");
+        let older = sample_identity("0.87.9", "aaaaaaaaaaaaaaaa");
         let mut older_meta = BTreeMap::new();
         older
             .write_to_metadata(&mut older_meta)
@@ -733,25 +824,40 @@ mod tests {
         assert_eq!(
             preflight
                 .check_metadata(&empty_meta)
-                .expect("legacy backup without identity admitted"),
+                .expect("legacy backup without identity admitted by default"),
             AiBackupRestorePreflightDecision::LegacyWithoutIdentity
         );
 
-        let divergent = sample_identity("0.85.0", "bbbbbbbbbbbbbbbb");
+        let strict_preflight = preflight.clone().require_identity(true);
+        assert!(strict_preflight.requires_identity());
+        assert_eq!(
+            strict_preflight
+                .check_metadata(&empty_meta)
+                .expect_err("strict mode must refuse backups lacking identity"),
+            AiBackupRestorePreflightError::MissingModuleIdentity {
+                module_id: AI_SCHEMA_MODULE_ID.to_owned(),
+                expected_key: AI_BACKUP_SCHEMA_MODULE_IDENTITY_KEY.to_owned(),
+            }
+        );
+
+        let divergent = sample_identity("0.88.0", "bbbbbbbbbbbbbbbb");
         let mut divergent_meta = BTreeMap::new();
         divergent
             .write_to_metadata(&mut divergent_meta)
             .expect("write same-version mismatched fingerprint");
+        let decision = preflight
+            .check_metadata(&divergent_meta)
+            .expect("same version with mismatched fingerprint routes to reviewed mismatch path");
         assert_eq!(
-            preflight
-                .check_metadata(&divergent_meta)
-                .expect_err("same version with mismatched fingerprint must fail closed"),
-            AiBackupRestorePreflightError::FingerprintMismatchForCurrentVersion {
-                module_id: AI_SCHEMA_MODULE_ID.to_owned(),
-                version: "0.85.0".to_owned(),
-                backup_fingerprint: "bbbbbbbbbbbbbbbb".to_owned(),
+            decision,
+            AiBackupRestorePreflightDecision::SameVersionFingerprintMismatch {
+                backup_identity: divergent,
                 running_fingerprint: running.fingerprint,
             }
+        );
+        assert_eq!(
+            decision.snapshot_module_fingerprint(),
+            Some("bbbbbbbbbbbbbbbb")
         );
     }
 
@@ -994,38 +1100,109 @@ mod tests {
             ));
             assert_all_ai_tables_empty(&newer_target).await;
 
-            // 2. Malformed identity and same-version fingerprint mismatch are refused with zero rows.
+            // 2. Malformed identity is refused before import with zero rows written.
             let current_preflight =
                 AiBackupRestorePreflight::for_current_module().expect("current preflight");
-            for bad_meta in [
-                BTreeMap::from([(
-                    AI_BACKUP_SCHEMA_MODULE_IDENTITY_KEY.to_owned(),
-                    "{not-json".to_owned(),
-                )]),
-                {
-                    let mut map = BTreeMap::new();
-                    sample_identity(AI_SCHEMA_MODULE_VERSION, "0000000000000000")
-                        .write_to_metadata(&mut map)
-                        .expect("write mismatched current-version identity");
-                    map
-                },
-            ] {
-                let bad_target = migrated_sqlite().await;
-                let bad_schema = bad_target.schema_snapshot("ai-backup-preflight-v1", &entities);
-                let err = current_preflight
-                    .restore_backup_rows(
-                        &bad_target,
-                        &bad_meta,
-                        &backup_schema,
-                        &bad_schema,
-                        &exported_rows,
-                        &RestoreContext::empty_database(),
-                    )
-                    .await
-                    .expect_err("malformed or mismatched identity must be refused");
-                assert!(matches!(err, AiBackupRestoreError::Preflight(_)));
-                assert_all_ai_tables_empty(&bad_target).await;
-            }
+            let bad_meta = BTreeMap::from([(
+                AI_BACKUP_SCHEMA_MODULE_IDENTITY_KEY.to_owned(),
+                "{not-json".to_owned(),
+            )]);
+            let bad_target = migrated_sqlite().await;
+            let bad_schema = bad_target.schema_snapshot("ai-backup-preflight-v1", &entities);
+            let err = current_preflight
+                .restore_backup_rows(
+                    &bad_target,
+                    &bad_meta,
+                    &backup_schema,
+                    &bad_schema,
+                    &exported_rows,
+                    &RestoreContext::empty_database(),
+                )
+                .await
+                .expect_err("malformed identity must be refused");
+            assert!(matches!(
+                err,
+                AiBackupRestoreError::Preflight(
+                    AiBackupRestorePreflightError::MalformedModuleIdentity { .. }
+                )
+            ));
+            assert_all_ai_tables_empty(&bad_target).await;
+
+            // 2b. Same-version fingerprint mismatch routes to the existing reviewed-mismatch path.
+            let mut same_ver_mismatch_meta = BTreeMap::new();
+            sample_identity(AI_SCHEMA_MODULE_VERSION, "0000000000000000")
+                .write_to_metadata(&mut same_ver_mismatch_meta)
+                .expect("write same-version mismatched identity");
+            let same_ver_target = migrated_sqlite().await;
+            let same_ver_schema =
+                same_ver_target.schema_snapshot("ai-backup-preflight-v1", &entities);
+            let same_ver_decision = current_preflight
+                .restore_backup_rows(
+                    &same_ver_target,
+                    &same_ver_mismatch_meta,
+                    &backup_schema,
+                    &same_ver_schema,
+                    &exported_rows,
+                    &RestoreContext::empty_database(),
+                )
+                .await
+                .expect("same-version fingerprint mismatch routes to reviewed path");
+            assert!(matches!(
+                same_ver_decision,
+                AiBackupRestorePreflightDecision::SameVersionFingerprintMismatch { .. }
+            ));
+            let same_ver_recovery =
+                OrmAiRuntimeRecoveryService::new(same_ver_target.clone(), clock.clone());
+            let same_ver_applied = same_ver_recovery
+                .reconcile_restore(
+                    &OrmAiRestoreFactCollector::new(same_ver_target.clone()),
+                    same_ver_decision
+                        .snapshot_module_fingerprint()
+                        .expect("backup fingerprint"),
+                    Some("operator".to_owned()),
+                )
+                .await
+                .expect("reconcile same-version mismatch restore");
+            assert!(same_ver_applied.plan().plan().issues.iter().any(|issue| {
+                issue.severity == AiRestoreIssueSeverity::Fatal
+                    && issue.code == "AI_RESTORE_SCHEMA_FINGERPRINT_MISMATCH"
+            }));
+            let same_ver_proof = same_ver_recovery
+                .acknowledge_reviewed_restore(
+                    same_ver_applied.epoch_id(),
+                    "operator",
+                    "reviewed same-version fingerprint mismatch",
+                )
+                .await
+                .expect("acknowledge same-version mismatch restore");
+            AiRuntimeStartGate::new(
+                crate::runtime::ai_schema_module_fingerprint().expect("fingerprint"),
+            )
+            .open(&same_ver_proof)
+            .expect("open start gate after reviewed same-version mismatch");
+
+            // 2c. Strict require_identity(true) refuses backups lacking identity with zero rows.
+            let strict_preflight = current_preflight.clone().require_identity(true);
+            let strict_target = migrated_sqlite().await;
+            let strict_schema = strict_target.schema_snapshot("ai-backup-preflight-v1", &entities);
+            let err = strict_preflight
+                .restore_backup_rows(
+                    &strict_target,
+                    &BTreeMap::new(),
+                    &backup_schema,
+                    &strict_schema,
+                    &exported_rows,
+                    &RestoreContext::empty_database(),
+                )
+                .await
+                .expect_err("strict preflight must refuse legacy backup without identity");
+            assert!(matches!(
+                err,
+                AiBackupRestoreError::Preflight(
+                    AiBackupRestorePreflightError::MissingModuleIdentity { .. }
+                )
+            ));
+            assert_all_ai_tables_empty(&strict_target).await;
 
             // 3. Older-module backup takes the existing reviewed-mismatch path.
             let older_backup_id = simulated_module_identity("0.84.0");

@@ -143,13 +143,14 @@ pub use lock::{
     RepositoryLockOwner, RepositoryLockStatus, break_repository_lock, read_repository_lock,
 };
 pub use manifest::{
-    BACKUP_FORMAT_VERSION, BackupCompression, BackupKind, BackupSnapshotManifest, BackupTombstone,
-    DatabaseBackupManifest, LEGACY_BACKUP_FORMAT_VERSION, ManifestMac, ManifestMacAlgorithm,
-    ObjectBackupEntry, REPOSITORY_ID_KEY, TableBackupEntry, authenticate_manifest,
-    compress_payload, decompress_payload, decompress_payload_with_limit,
-    initialize_repository_identity, load_manifest, load_manifest_chain, manifest_checksum,
-    set_manifest_checksum, validate_manifest_chain, validate_manifest_entries,
-    verify_manifest_authenticity, verify_manifest_checksum,
+    BACKUP_FORMAT_VERSION, BackupCompression, BackupKind, BackupSnapshotManifest,
+    BackupSnapshotManifestBuilder, BackupTombstone, DatabaseBackupManifest,
+    LEGACY_BACKUP_FORMAT_VERSION, ManifestMac, ManifestMacAlgorithm, ObjectBackupEntry,
+    REPOSITORY_ID_KEY, TableBackupEntry, authenticate_manifest, compress_payload,
+    decompress_payload, decompress_payload_with_limit, initialize_repository_identity,
+    load_manifest, load_manifest_chain, manifest_checksum, set_manifest_checksum,
+    validate_manifest_chain, validate_manifest_entries, verify_manifest_authenticity,
+    verify_manifest_checksum,
 };
 pub use metadata::{
     MAX_MANIFEST_METADATA_ENTRIES, MAX_MANIFEST_METADATA_KEY_BYTES,

@@ -175,6 +175,11 @@ where
                     return Err(serde::de::Error::custom("duplicate manifest metadata key"));
                 }
             }
+            if map.is_empty() {
+                return Err(serde::de::Error::custom(
+                    "explicit empty manifest metadata object is not permitted; omit the field instead",
+                ));
+            }
             Ok(map)
         }
     }

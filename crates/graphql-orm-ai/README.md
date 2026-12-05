@@ -11,11 +11,14 @@ supersedes: []
 # graphql-orm-ai
 
 AI 0.193.0 adds `AiBackupSchemaModuleIdentity` and `AiBackupRestorePreflight`
-so hosts record the AI schema module ID, version, and compiled fingerprint in
-backup metadata and refuse backups taken by a newer AI schema module (or
-carrying a malformed identity) with a typed error before any rows are imported,
-while keeping the existing reviewed-mismatch path for older-module backups and
-pre-identity backups. No schema or data migration is needed.
+(with opt-in `require_identity` strict mode) so hosts record the AI schema
+module ID, version, and compiled fingerprint in backup metadata and refuse
+backups taken by a newer AI schema module (or carrying a malformed identity, or
+lacking an identity under strict mode) with a typed error before any rows are
+imported, while routing older-module backups, same-version fingerprint
+mismatches, and default pre-identity backups through the existing
+reviewed-mismatch path. No schema or data migration is needed
+(`AI_SCHEMA_MODULE_VERSION` remains `0.88.0`).
 See the [migration guide](MIGRATION.md#01900-to-01930-backup-schema-module-identity-and-pre-import-newer-module-refusal).
 
 AI 0.190.0 adds per-principal session triage (`AiSessionTriageService`,

@@ -72,6 +72,28 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.278.0; `graphql-orm-macros` 0.278.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.25.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.34.0; `graphql-orm-ai` 0.189.0; `graphql-orm-ai-harnesses` 0.1.0; `graphql-orm-router-protocol` 0.6.0; `graphql-orm-router` 0.26.0.
 
+- **Action needed** — AI 0.193.0 adds `AiBackupSchemaModuleIdentity` and
+  `AiBackupRestorePreflight` (with opt-in `require_identity` strict mode) so
+  hosts record the AI schema module ID, version, and compiled fingerprint in
+  backup metadata and refuse newer-module, malformed-identity, or (under strict
+  mode) missing-identity backups with a typed error before importing any rows,
+  while routing older-module backups, same-version fingerprint mismatches, and
+  default pre-identity backups through the existing reviewed-mismatch path;
+  take a new full backup immediately after enabling identity recording; no
+  schema or data migration is needed (`AI_SCHEMA_MODULE_VERSION` remains
+  `0.88.0`).
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01900-to-01930-backup-schema-module-identity-and-pre-import-newer-module-refusal)
+- **Action needed** — Backup 0.41.0 marks `BackupSnapshotManifest`
+  `#[non_exhaustive]` (adding `BackupSnapshotManifest::builder`), adds bounded,
+  opaque, namespaced key/value `metadata` covered by the checksum and
+  HMAC-SHA256 seal (rejecting explicit empty `"metadata": {}`, preserved by
+  `compact_chain`, and checked across incremental chains), adds
+  `BackupSnapshotConfig` and `RestoreMetadataValidator`
+  (`Send + Sync + RefUnwindSafe`), and adds required
+  `GraphqlOrmBackupAdapter::{backup_metadata, validate_restore_metadata}`
+  methods; action is needed for code constructing/destructuring
+  `BackupSnapshotManifest` literals or implementing `GraphqlOrmBackupAdapter`.
+  [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0390-to-0410-opaque-manifest-metadata-non_exhaustive-manifests-and-pre-restore-metadata-validation)
 - **No action** — ORM/macros 0.281.0 optimizes batched `search_relation`
   field-policy checks by running per-key rechecks only on chunks that contain a
   denied target row and caching batch field-policy decisions per chunk by
@@ -119,22 +141,6 @@ Commit `5af71672e853` · [release notes](https://github.com/Dastari/graphql-orm/
 
 Packages (changed in bold): **`graphql-orm` 0.278.0**; **`graphql-orm-macros` 0.278.0**; **`graphql-orm-operation-catalog` 0.21.0**; `graphql-orm-storage` 0.25.0; **`graphql-orm-backup` 0.39.0**; `graphql-orm-ai-tool-profiles` 0.34.0; **`graphql-orm-ai` 0.189.0**; **`graphql-orm-ai-harnesses` 0.1.0**; **`graphql-orm-router-protocol` 0.6.0**; **`graphql-orm-router` 0.26.0**.
 
-- **Action needed** — AI 0.193.0 adds `AiBackupSchemaModuleIdentity` and
-  `AiBackupRestorePreflight` so hosts record the AI schema module ID, version,
-  and compiled fingerprint in backup metadata and refuse newer-module or
-  malformed-identity backups with a typed error before importing any rows,
-  while keeping the existing reviewed-mismatch path for older-module backups
-  and pre-identity backups; no schema or data migration is needed
-  (`AI_SCHEMA_MODULE_VERSION` remains `0.85.0`).
-  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01890-to-01930-backup-schema-module-identity-and-pre-import-newer-module-refusal)
-- **Action needed** — Backup 0.41.0 adds bounded, opaque, namespaced key/value
-  `metadata` on `BackupSnapshotManifest` (covered by the checksum and
-  HMAC-SHA256 seal, preserved by `compact_chain`, and checked across
-  incremental chains), `BackupSnapshotConfig`, and pre-import
-  `RestoreMetadataValidator` hooks; action is needed only for code that
-  hand-constructs `BackupSnapshotManifest` literals or destructures it without
-  `..`.
-  [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0390-to-0410-opaque-manifest-metadata-and-pre-restore-metadata-validation)
 - **No action** — AI 0.189.0 forwards
   `FieldPolicy::is_read_field_row_independent` through `CustodyFieldPolicy` so a
   host's row-independence opt-in survives the custody database handle.

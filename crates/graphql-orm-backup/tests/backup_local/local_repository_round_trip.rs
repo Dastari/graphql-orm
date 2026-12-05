@@ -260,18 +260,11 @@ fn sample_manifest_with_object_hash(object_hash: String) -> BackupSnapshotManife
     let object_blob_key = object_content_key(&object_hash);
     let table_bytes = b"";
     let table_hash = bytes_sha256_hex(table_bytes);
-    let mut manifest = BackupSnapshotManifest {
-        format_version: BACKUP_FORMAT_VERSION,
-        snapshot_id: Uuid::parse_str("bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb").expect("valid uuid"),
-        parent_snapshot_id: None,
-        created_at: 1_775_174_400,
-        app_id: "example-app".to_string(),
-        app_version: "0.1.0".to_string(),
-        graphql_orm_schema_version: "20260514000000".to_string(),
-        graphql_orm_schema_hash: "schema-hash".to_string(),
-        database_backend: "sqlite".to_string(),
-        backup_kind: BackupKind::Full,
-        database: DatabaseBackupManifest {
+    let snapshot_id = Uuid::parse_str("bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb").expect("valid uuid");
+    let mut manifest = BackupSnapshotManifest::builder(
+        snapshot_id,
+        BackupKind::Full,
+        DatabaseBackupManifest {
             export_format: "jsonl".to_string(),
             compression: BackupCompression::Zstd,
             row_count: 0,
@@ -279,27 +272,28 @@ fn sample_manifest_with_object_hash(object_hash: String) -> BackupSnapshotManife
             tables: vec![TableBackupEntry {
                 table_name: "storage".to_string(),
                 row_count: 0,
-                content_key: graphql_orm_backup::database_table_key(
-                    Uuid::parse_str("bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb").expect("valid uuid"),
-                    "storage",
-                ),
+                content_key: graphql_orm_backup::database_table_key(snapshot_id, "storage"),
                 sha256_hex: table_hash,
             }],
             changes: Vec::new(),
         },
-        objects: vec![ObjectBackupEntry {
-            object_id: Uuid::parse_str("aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa").expect("valid uuid"),
-            storage_key: "originals/aa/bb/object.txt".to_string(),
-            content_key: object_blob_key,
-            sha256_hex: object_hash,
-            size_bytes: 6,
-            mime_type: Some("text/plain".to_string()),
-        }],
-        tombstones: Vec::new(),
-        metadata: Default::default(),
-        checksum: String::new(),
-        authentication: None,
-    };
+    )
+    .format_version(BACKUP_FORMAT_VERSION)
+    .created_at(1_775_174_400)
+    .app_id("example-app")
+    .app_version("0.1.0")
+    .graphql_orm_schema_version("20260514000000")
+    .graphql_orm_schema_hash("schema-hash")
+    .database_backend("sqlite")
+    .objects(vec![ObjectBackupEntry {
+        object_id: Uuid::parse_str("aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa").expect("valid uuid"),
+        storage_key: "originals/aa/bb/object.txt".to_string(),
+        content_key: object_blob_key,
+        sha256_hex: object_hash,
+        size_bytes: 6,
+        mime_type: Some("text/plain".to_string()),
+    }])
+    .build();
     set_manifest_checksum(&mut manifest).expect("set checksum");
     manifest
 }

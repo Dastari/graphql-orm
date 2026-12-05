@@ -10,18 +10,112 @@ supersedes: []
 
 # Migration Guide
 
-## 0.39.0 to 0.41.0: opaque manifest metadata and pre-restore metadata validation
+## 0.39.0 to 0.41.0: opaque manifest metadata, `#[non_exhaustive]` manifests, and pre-restore metadata validation
 
-**Action needed** only for code that constructs `BackupSnapshotManifest` with a
-struct literal or destructures it without `..`: add `metadata: BTreeMap::new()`
-(or `..` in patterns). **No action** for all other hosts and existing
-manifests: manifests without metadata serialize identically, keep unchanged
-checksums and HMAC-SHA256 seals, and require no repository migration.
+**Action needed** for code that:
+1. constructs `BackupSnapshotManifest` with a struct literal or destructures it
+   without `..`; or
+2. implements `GraphqlOrmBackupAdapter` directly (including delegating wrappers
+   around `OrmBackupAdapter`).
+
+**No action** for existing repositories and manifests: manifests without
+metadata omit `"metadata"` from JSON and canonical checksum/MAC bytes, keep
+unchanged checksums and HMAC-SHA256 seals, and require no repository migration.
+
+### `BackupSnapshotManifest` is now `#[non_exhaustive]` and adds `metadata`
+
+`BackupSnapshotManifest` is marked `#[non_exhaustive]` and adds
+`pub metadata: BTreeMap<String, String>`. Construct manifests with
+`BackupSnapshotManifest::builder` (`BackupSnapshotManifestBuilder`) instead of
+struct literals, and add `..` when destructuring.
+
+Before:
+
+```rust
+let manifest = BackupSnapshotManifest {
+    format_version: BACKUP_FORMAT_VERSION,
+    snapshot_id,
+    parent_snapshot_id: None,
+    created_at,
+    app_id: "example-app".to_string(),
+    app_version: "1.0.0".to_string(),
+    graphql_orm_schema_version: "1".to_string(),
+    graphql_orm_schema_hash: schema_hash,
+    database_backend: "sqlite".to_string(),
+    backup_kind: BackupKind::Full,
+    database,
+    objects: Vec::new(),
+    tombstones: Vec::new(),
+    checksum: String::new(),
+    authentication: None,
+};
+```
+
+After:
+
+```rust
+let manifest = BackupSnapshotManifest::builder(snapshot_id, BackupKind::Full, database)
+    .created_at(created_at)
+    .app_id("example-app")
+    .app_version("1.0.0")
+    .graphql_orm_schema_version("1")
+    .graphql_orm_schema_hash(schema_hash)
+    .database_backend("sqlite")
+    .build();
+```
+
+### `GraphqlOrmBackupAdapter` requires `backup_metadata` and `validate_restore_metadata`
+
+`GraphqlOrmBackupAdapter` adds two required methods (with no default bodies so
+delegating wrappers cannot silently drop inner metadata or preflight
+validators).
+
+Before:
+
+```rust
+#[async_trait]
+impl GraphqlOrmBackupAdapter for MyWrapper {
+    async fn schema_snapshot(&self) -> Result<GraphqlOrmBackupSchema, BackupError> {
+        self.inner.schema_snapshot().await
+    }
+    // ... other adapter methods ...
+}
+```
+
+After:
+
+```rust
+#[async_trait]
+impl GraphqlOrmBackupAdapter for MyWrapper {
+    fn backup_metadata(&self) -> Result<BTreeMap<String, String>, BackupError> {
+        self.inner.backup_metadata()
+    }
+
+    fn validate_restore_metadata(
+        &self,
+        metadata: &BTreeMap<String, String>,
+    ) -> Result<(), BackupError> {
+        self.inner.validate_restore_metadata(metadata)
+    }
+
+    async fn schema_snapshot(&self) -> Result<GraphqlOrmBackupSchema, BackupError> {
+        self.inner.schema_snapshot().await
+    }
+    // ... other adapter methods ...
+}
+```
+
+Standalone adapters that do not carry metadata or adapter-level validators
+should return `Ok(BTreeMap::new())` and `Ok(())` explicitly.
+
+### Metadata contract and pre-import validation
 
 - **Bounded, opaque, namespaced manifest metadata:** `BackupSnapshotManifest`
   adds `metadata: BTreeMap<String, String>` (omitted from JSON and canonical
   checksum/MAC bytes when empty; covered by both the checksum and the
-  host-keyed seal when non-empty). Keys must use canonical lowercase ASCII
+  host-keyed seal when non-empty). Explicit empty `"metadata": {}` objects are
+  rejected during deserialization so sealed legacy manifests cannot be mutated
+  with an empty object. Keys must use canonical lowercase ASCII
   `<namespace>/<name>` form (for example
   `com.example.module/schema-identity`, at most
   `MAX_MANIFEST_METADATA_KEY_BYTES` = 128 bytes), values must be control-free
@@ -31,22 +125,30 @@ checksums and HMAC-SHA256 seals, and require no repository migration.
   enforces these bounds incrementally and rejects duplicate keys. Incremental
   chains require identical metadata across parent and child snapshots, and
   `compact_chain` preserves metadata on synthesized full snapshots.
-- **Recording metadata:** pass `BackupSnapshotConfig` to
-  `create_full_backup_with_config` or `create_incremental_backup_with_config`,
-  or configure `OrmBackupAdapter::with_backup_metadata_entry` /
+- **Recording metadata:** prefer `BackupSnapshotConfig::with_metadata_entry` /
+  `with_metadata` passed to `create_full_backup_with_config` or
+  `create_incremental_backup_with_config` (which does not depend on adapter
+  forwarding), or configure `OrmBackupAdapter::with_backup_metadata_entry` /
   `with_backup_metadata` (or implement
   `GraphqlOrmBackupAdapter::backup_metadata`). Conflicting values for the same
-  key fail closed with `BackupError::InvalidManifestMetadata`.
-- **Pre-import restore validation:** implement `RestoreMetadataValidator` and
-  register it via `RestoreSnapshotConfig::with_metadata_validator` or
-  `OrmBackupAdapter::with_restore_metadata_validator` (or override
-  `GraphqlOrmBackupAdapter::validate_restore_metadata`). Validators run in
+  key fail closed with `BackupError::InvalidManifestMetadata`. Enabling
+  metadata on an existing chain makes the next incremental fail with
+  `BackupError::InvalidManifestChain` until a new full backup is taken.
+- **Pre-import restore validation:** implement `RestoreMetadataValidator`
+  (`Send + Sync + std::panic::RefUnwindSafe`, keeping `RestoreSnapshotConfig`
+  `UnwindSafe` and `RefUnwindSafe`) and prefer registering it via
+  `RestoreSnapshotConfig::with_metadata_validator` (which runs regardless of
+  adapter wrapping), or via
+  `OrmBackupAdapter::with_restore_metadata_validator` /
+  `GraphqlOrmBackupAdapter::validate_restore_metadata`. Validators run in
   `RestoreFailurePhase::Validation` immediately after authenticating the
   manifest chain and before payload verification, target emptiness checks, or
   `restore_full`. Rejections return `BackupError::RestoreMetadataRejected`
   (detectable with `BackupError::is_restore_metadata_rejected()`, preserving any
-  typed cause through `std::error::Error::source`) with zero rows imported. See
-  the [usage guide](docs/usage.md#manifest-metadata-and-pre-restore-validation).
+  typed cause through `std::error::Error::source`) with zero rows imported.
+  `restore_objects` does not run metadata validators; run or dry-run
+  `restore_snapshot_with_config` before `restore_objects`. See the
+  [usage guide](docs/usage.md#manifest-metadata-and-pre-restore-validation).
 
 ## 0.38.0 to 0.39.0: reject trailing bytes beyond authenticated object sizes
 

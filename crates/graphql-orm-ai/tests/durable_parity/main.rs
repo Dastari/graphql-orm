@@ -2180,6 +2180,27 @@ async fn owned_postgres_backup_restore_preflight_enforces_module_identity_before
     ));
     assert_target_empty().await;
 
+    // 2b. Strict require_identity(true) refuses pre-identity backup with zero rows written.
+    let strict_preflight = current_preflight.clone().require_identity(true);
+    let err = strict_preflight
+        .restore_backup_rows(
+            &target_db,
+            &BTreeMap::new(),
+            &backup_schema,
+            &target_schema,
+            &exported_rows,
+            &RestoreContext::empty_database(),
+        )
+        .await
+        .expect_err("strict preflight must refuse backup without identity on PostgreSQL");
+    assert!(matches!(
+        err,
+        AiBackupRestoreError::Preflight(
+            AiBackupRestorePreflightError::MissingModuleIdentity { .. }
+        )
+    ));
+    assert_target_empty().await;
+
     // 3. Older-module backup takes the reviewed-mismatch path.
     let older_backup = simulated_backup_identity("0.84.0");
     let mut older_meta = BTreeMap::new();
@@ -2267,6 +2288,56 @@ async fn owned_postgres_backup_restore_preflight_enforces_module_identity_before
         .await
         .expect("acknowledge same-version PostgreSQL restore");
 
+    // 4b. Same-version fingerprint mismatch routes to the existing reviewed-mismatch path.
+    clear_target().await;
+    let divergent_same_version = AiBackupSchemaModuleIdentity::new(
+        AI_SCHEMA_MODULE_ID,
+        AI_SCHEMA_MODULE_VERSION,
+        "0000000000000000",
+    )
+    .expect("valid divergent same-version identity");
+    let mut divergent_meta = BTreeMap::new();
+    divergent_same_version
+        .write_to_metadata(&mut divergent_meta)
+        .expect("write divergent same-version metadata");
+    let decision = current_preflight
+        .restore_backup_rows(
+            &target_db,
+            &divergent_meta,
+            &backup_schema,
+            &target_schema,
+            &exported_rows,
+            &RestoreContext::empty_database(),
+        )
+        .await
+        .expect("same-version fingerprint mismatch routes to reviewed path on PostgreSQL");
+    assert!(matches!(
+        decision,
+        AiBackupRestorePreflightDecision::SameVersionFingerprintMismatch { .. }
+    ));
+    let divergent_applied = recovery
+        .reconcile_restore(
+            &OrmAiRestoreFactCollector::new(target_db.clone()),
+            decision
+                .snapshot_module_fingerprint()
+                .expect("divergent backup fingerprint"),
+            Some("operator".to_owned()),
+        )
+        .await
+        .expect("reconcile same-version fingerprint mismatch on PostgreSQL");
+    assert!(divergent_applied.plan().plan().issues.iter().any(|issue| {
+        issue.severity == AiRestoreIssueSeverity::Fatal
+            && issue.code == "AI_RESTORE_SCHEMA_FINGERPRINT_MISMATCH"
+    }));
+    recovery
+        .acknowledge_reviewed_restore(
+            divergent_applied.epoch_id(),
+            "operator",
+            "reviewed same-version fingerprint mismatch",
+        )
+        .await
+        .expect("acknowledge same-version fingerprint mismatch on PostgreSQL");
+
     // 5. Backup with no identity takes the existing path.
     clear_target().await;
     let decision = current_preflight
@@ -2339,6 +2410,10 @@ async fn owned_mssql_backup_restore_preflight_enforces_module_identity_before_im
         .write_to_metadata(&mut current_meta)
         .expect("write current metadata");
 
+    // SQL Server does not implement `GraphqlOrmBackupRuntime::restore_backup_rows`;
+    // hosts wire their SQL Server restore stage through `guard_import`, simulated
+    // here by a seeded session insert so we prove preflight blocks writes before
+    // the callback runs and preserves reconciliation after admitted writes.
     let insert_session = |session_id: Uuid| {
         let db = database.clone();
         async move {
@@ -2415,6 +2490,26 @@ async fn owned_mssql_backup_restore_preflight_enforces_module_identity_before_im
     assert!(!ran_bad.load(Ordering::SeqCst));
     assert_eq!(session_count().await, 0);
 
+    // 2b. Strict require_identity(true) refuses pre-identity backup before import.
+    let strict_preflight = current_preflight.clone().require_identity(true);
+    let ran_strict = Arc::new(AtomicBool::new(false));
+    let ran_strict_clone = Arc::clone(&ran_strict);
+    let err = strict_preflight
+        .guard_import(&BTreeMap::new(), |_| async move {
+            ran_strict_clone.store(true, Ordering::SeqCst);
+            insert_session(Uuid::new_v4()).await
+        })
+        .await
+        .expect_err("strict preflight must refuse backup without identity on SQL Server");
+    assert!(matches!(
+        err,
+        AiGuardedRestoreError::Preflight(
+            AiBackupRestorePreflightError::MissingModuleIdentity { .. }
+        )
+    ));
+    assert!(!ran_strict.load(Ordering::SeqCst));
+    assert_eq!(session_count().await, 0);
+
     // 3. Older-module backup takes the reviewed-mismatch path.
     let older_backup = simulated_backup_identity("0.84.0");
     let mut older_meta = BTreeMap::new();
@@ -2489,6 +2584,55 @@ async fn owned_mssql_backup_restore_preflight_enforces_module_identity_before_im
         .acknowledge_reviewed_restore(same_applied.epoch_id(), "operator", "reviewed same restore")
         .await
         .expect("acknowledge same-version SQL Server restore");
+
+    // 4b. Same-version fingerprint mismatch routes to the existing reviewed-mismatch path.
+    durable_database::execute_sql_server_batch(
+        &server,
+        "DELETE FROM [graphql_orm_ai_sessions]; DELETE FROM [graphql_orm_ai_runtime_recovery];",
+    )
+    .await
+    .expect("reset SQL Server target tables for same-version mismatch case");
+    let divergent_same_version = AiBackupSchemaModuleIdentity::new(
+        AI_SCHEMA_MODULE_ID,
+        AI_SCHEMA_MODULE_VERSION,
+        "0000000000000000",
+    )
+    .expect("valid divergent same-version identity");
+    let mut divergent_meta = BTreeMap::new();
+    divergent_same_version
+        .write_to_metadata(&mut divergent_meta)
+        .expect("write divergent same-version metadata");
+    let divergent_session_id = Uuid::new_v4();
+    let (decision, _) = current_preflight
+        .guard_import(&divergent_meta, |_| insert_session(divergent_session_id))
+        .await
+        .expect("same-version fingerprint mismatch routes to reviewed path on SQL Server");
+    assert!(matches!(
+        decision,
+        AiBackupRestorePreflightDecision::SameVersionFingerprintMismatch { .. }
+    ));
+    let divergent_applied = recovery
+        .reconcile_restore(
+            &OrmAiRestoreFactCollector::new(database.clone()),
+            decision
+                .snapshot_module_fingerprint()
+                .expect("divergent backup fingerprint"),
+            Some("operator".to_owned()),
+        )
+        .await
+        .expect("reconcile same-version fingerprint mismatch on SQL Server");
+    assert!(divergent_applied.plan().plan().issues.iter().any(|issue| {
+        issue.severity == AiRestoreIssueSeverity::Fatal
+            && issue.code == "AI_RESTORE_SCHEMA_FINGERPRINT_MISMATCH"
+    }));
+    recovery
+        .acknowledge_reviewed_restore(
+            divergent_applied.epoch_id(),
+            "operator",
+            "reviewed same-version fingerprint mismatch",
+        )
+        .await
+        .expect("acknowledge same-version fingerprint mismatch on SQL Server");
 
     // 5. Backup with no identity takes the existing path.
     durable_database::execute_sql_server_batch(

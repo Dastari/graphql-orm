@@ -541,7 +541,11 @@ pub enum RestoreObjectVerification {
 /// Called by [`restore_snapshot_with_config`] in [`RestoreFailurePhase::Validation`]
 /// after authenticating the manifest chain and before payload verification,
 /// target emptiness checks, or any database import.
-pub trait RestoreMetadataValidator: Send + Sync {
+///
+/// Note that [`restore_objects`] does not run manifest metadata validators;
+/// hosts restoring both database rows and object blobs should run
+/// [`restore_snapshot_with_config`] (or dry-run it) before restoring objects.
+pub trait RestoreMetadataValidator: Send + Sync + std::panic::RefUnwindSafe {
     /// Validates the authenticated metadata map carried by a manifest in the
     /// restore chain.
     ///

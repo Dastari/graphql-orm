@@ -164,18 +164,10 @@ fn sample_manifest(
     parent_snapshot_id: Option<Uuid>,
     backup_kind: BackupKind,
 ) -> BackupSnapshotManifest {
-    let mut manifest = BackupSnapshotManifest {
-        format_version: BACKUP_FORMAT_VERSION,
+    let mut manifest = BackupSnapshotManifest::builder(
         snapshot_id,
-        parent_snapshot_id,
-        created_at: 1_775_174_400,
-        app_id: "example-app".to_string(),
-        app_version: "0.1.0".to_string(),
-        graphql_orm_schema_version: "20260514000000".to_string(),
-        graphql_orm_schema_hash: "schema-hash".to_string(),
-        database_backend: "sqlite".to_string(),
         backup_kind,
-        database: DatabaseBackupManifest {
+        DatabaseBackupManifest {
             export_format: "jsonl".to_string(),
             compression: BackupCompression::Zstd,
             row_count: 0,
@@ -183,12 +175,16 @@ fn sample_manifest(
             tables: Vec::new(),
             changes: Vec::new(),
         },
-        objects: Vec::new(),
-        tombstones: Vec::new(),
-        metadata: Default::default(),
-        checksum: String::new(),
-        authentication: None,
-    };
+    )
+    .format_version(BACKUP_FORMAT_VERSION)
+    .parent_snapshot_id(parent_snapshot_id)
+    .created_at(1_775_174_400)
+    .app_id("example-app")
+    .app_version("0.1.0")
+    .graphql_orm_schema_version("20260514000000")
+    .graphql_orm_schema_hash("schema-hash")
+    .database_backend("sqlite")
+    .build();
     if graphql_orm_backup::validate_manifest_entries(&manifest).is_ok() {
         graphql_orm_backup::authenticate_manifest(&TEST_AUTHENTICATOR, &mut manifest)
             .expect("seal manifest");
@@ -280,4 +276,49 @@ impl BackupRepository for RecordingRepository {
         self.blobs.lock().expect("blobs lock").remove(key);
         Ok(())
     }
+}
+
+#[test]
+fn validate_manifest_chain_enforces_parent_child_metadata_equality() {
+    let full_id = Uuid::parse_str("11111111-1111-4111-8111-111111111111").expect("full uuid");
+    let inc_id = Uuid::parse_str("22222222-2222-4222-8222-222222222222").expect("inc uuid");
+
+    let mut full = sample_manifest(full_id, None, BackupKind::Full);
+    full.metadata.insert(
+        "com.example.module/schema-identity".to_string(),
+        r#"{"version":"1.0.0"}"#.to_string(),
+    );
+    graphql_orm_backup::authenticate_manifest(&TEST_AUTHENTICATOR, &mut full)
+        .expect("seal full manifest");
+
+    let mut matching_inc = sample_manifest(inc_id, Some(full_id), BackupKind::Incremental);
+    matching_inc.metadata = full.metadata.clone();
+    graphql_orm_backup::authenticate_manifest(&TEST_AUTHENTICATOR, &mut matching_inc)
+        .expect("seal matching incremental manifest");
+
+    validate_manifest_chain(&[full.clone(), matching_inc])
+        .expect("chain with identical parent and child metadata must validate");
+
+    let mut differing_inc = sample_manifest(inc_id, Some(full_id), BackupKind::Incremental);
+    differing_inc.metadata.insert(
+        "com.example.module/schema-identity".to_string(),
+        r#"{"version":"1.1.0"}"#.to_string(),
+    );
+    graphql_orm_backup::authenticate_manifest(&TEST_AUTHENTICATOR, &mut differing_inc)
+        .expect("seal differing incremental manifest");
+
+    let err = validate_manifest_chain(&[full.clone(), differing_inc])
+        .expect_err("incremental manifest with different metadata must be rejected");
+    assert!(
+        matches!(err, BackupError::InvalidManifestChain { .. }),
+        "expected InvalidManifestChain, got {err:?}"
+    );
+
+    let empty_inc = sample_manifest(inc_id, Some(full_id), BackupKind::Incremental);
+    let err = validate_manifest_chain(&[full, empty_inc])
+        .expect_err("incremental manifest dropping parent metadata must be rejected");
+    assert!(
+        matches!(err, BackupError::InvalidManifestChain { .. }),
+        "expected InvalidManifestChain, got {err:?}"
+    );
 }
