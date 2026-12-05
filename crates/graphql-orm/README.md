@@ -10,6 +10,17 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.276.0 adds
+[transactional runtime point reads](../../docs/reference/graphql-orm/runtime-queries.md#transactional-locked-point-reads)
+for write authorization on SQLite, PostgreSQL and SQL Server.
+
+Version 0.275.0 adds shared generic runtime helpers for single-key repository
+writes, bulk GraphQL mutations, per-field write policy tables, hand-emitted
+input/enum/scalar-object dispatch, and reproducible macro-expansion
+measurement (`scripts/measure-macro-expansion.py`) without changing generated
+public APIs, GraphQL SDL, or SQL.
+[Migration](../../MIGRATION.md#02750-reduced-per-entity-macro-expansion-and-shared-repository-write-runtime)
+
 Version 0.274.0 adds 200-entity generated semantic extension scale and
 cap-enforcement regression coverage aligned with
 `graphql-orm-operation-catalog` 0.21.0 and `graphql-orm-router-protocol`

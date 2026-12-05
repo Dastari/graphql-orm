@@ -761,6 +761,42 @@ pub(crate) fn node_id_json_part(
 /// A `NodeId` discloses every primary-key value. Its key fields declare no
 /// read policy key, so the field read decision is asked without one: for the
 /// `NodeId` field itself and for each key field it encodes.
+pub(crate) fn node_id_scalar_field(
+    struct_name_str: &str,
+    entity_name: &proc_macro2::TokenStream,
+    parts: &[NodeIdPart],
+) -> crate::scalar_object::Field {
+    let values = parts.iter().map(|part| {
+        let ident = &part.ident;
+        node_id_json_part(part.kind, quote! { this.#ident })
+    });
+    let disclosed = parts.iter().map(|part| &part.graphql_name);
+    let description = format!(
+        "Opaque global identity of this {struct_name_str}: base64url (no padding) of the compact JSON array of its type name and complete primary key."
+    );
+    crate::scalar_object::Field {
+        name: "NodeId".to_owned(),
+        description,
+        output_type: quote! { ::graphql_orm::async_graphql::ID },
+        read_this: quote! {
+            ::std::result::Result::Ok(
+                ::graphql_orm::graphql::wrapper_object::ScalarValue::Owned(
+                    ::std::boxed::Box::new(::graphql_orm::graphql::federation::encode_node_id(
+                        #struct_name_str,
+                        ::std::vec![#(#values),*],
+                    )),
+                ),
+            )
+        },
+        auth: quote! {
+            ::graphql_orm::graphql::wrapper_object::ScalarFieldAuth::NodeId {
+                entity: #entity_name,
+                disclosed: &[#(#disclosed),*],
+            }
+        },
+    }
+}
+
 pub(crate) fn node_id_field_tokens(
     struct_name_str: &str,
     entity_name: &proc_macro2::TokenStream,

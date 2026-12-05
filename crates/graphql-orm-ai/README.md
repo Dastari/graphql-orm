@@ -10,6 +10,11 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.187.0 rejects Unicode line and paragraph separators in local harness
+paths, arguments, and executable versions. The same rule applies to reviewed
+updater paths and arguments and to display-only manual update commands.
+See the [migration guide](MIGRATION.md#01870-harness-configuration-characters).
+
 AI 0.185.0 enforces per-instance `AiHarnessControlPlaneAccessPolicy` filtering
 on `aiHarnesses`, `aiHarnessQuotas`, and `aiHarnessPooledQuota` (after the
 scope-level `instance_id == None` check), adds deterministic

@@ -13,12 +13,13 @@ use async_trait::async_trait;
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 
+use crate::harness_text::is_control_or_format;
 use crate::{AiError, AiScope};
 
 use super::{
     AiHarnessAuthUrl, AiHarnessHttpsUrl, AiHarnessInstanceId, MAX_AI_HARNESS_CREDENTIAL_FIELDS,
-    MAX_AI_HARNESS_SECRET_INPUT_BYTES, MAX_AI_HARNESS_TERMINAL_OUTPUT_BYTES, is_control_or_format,
-    validate_display_text, validate_driver_kind, validate_identifier, validate_instance_id,
+    MAX_AI_HARNESS_SECRET_INPUT_BYTES, MAX_AI_HARNESS_TERMINAL_OUTPUT_BYTES, validate_display_text,
+    validate_driver_kind, validate_identifier, validate_instance_id,
     validate_optional_display_text, validate_timestamp,
 };
 

@@ -1,20 +1,25 @@
-//! Thin output impls for entities whose generated resolvers read stored values.
+//! Thin output impls for entities whose generated resolvers read stored values,
+//! spatial values, `RecordVersion`, or `NodeId`.
+//!
+//! Emits one static `ScalarObjectField<Self>` table shared by `OutputType` and
+//! `ContainerType` — no dead private `async fn` getters and no per-field
+//! closure monomorphizations (#677, #1030).
 
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::Ident;
 
 use crate::naming::async_graphql_rename;
-use crate::wrapper_object::output_impl;
 
 pub(crate) struct Field {
-    pub getter: Ident,
     pub name: String,
     pub description: String,
     pub output_type: TokenStream,
-    // The getter body after authorization, including fallible output validation.
-    pub read: TokenStream,
-    pub policy: TokenStream,
+    /// Expression reading from `this: &Self` returning
+    /// `async_graphql::Result<wrapper_object::ScalarValue<'_>>`.
+    pub read_this: TokenStream,
+    /// `wrapper_object::ScalarFieldAuth` expression.
+    pub auth: TokenStream,
 }
 
 pub(crate) fn expand(
@@ -23,62 +28,38 @@ pub(crate) fn expand(
     backend: &TokenStream,
     fields: &[Field],
 ) -> TokenStream {
-    let getters = fields.iter().map(|field| {
+    let table_entries = fields.iter().map(|field| {
         let Field {
-            getter,
+            name,
             description,
             output_type,
-            read,
-            policy,
-            ..
+            read_this,
+            auth,
         } = field;
-        quote! {
-            #[doc = #description]
-            #[allow(dead_code)]
-            async fn #getter(
-                &self,
-                ctx: &::graphql_orm::async_graphql::Context<'_>,
-            ) -> ::graphql_orm::async_graphql::Result<#output_type> {
-                (#policy).authorize::<#backend>(ctx, self).await?;
-                #read
-            }
-        }
-    });
-    let resolvers = fields.iter().map(|field| {
-        let Field { name, output_type, read, policy, .. } = field;
-        quote! {
-            #name => ::graphql_orm::graphql::wrapper_object::resolve_scalar::<#backend, #output_type>(
-                ctx, #policy, self, || { #read },
-            ).await,
-        }
-    });
-    let schema_fields = fields.iter().map(|field| {
-        let Field { name, description, output_type, .. } = field;
         // The Object derive trims the entire single generated doc string.
         let description = description.trim();
         quote! {
-            ::graphql_orm::graphql::wrapper_object::WrapperField {
+            ::graphql_orm::graphql::wrapper_object::ScalarObjectField {
                 name: #name,
                 description: ::std::option::Option::Some(#description),
                 type_info: <#output_type as ::graphql_orm::async_graphql::OutputType>::create_type_info,
+                auth: #auth,
+                read: |this: &#entity| { #read_this },
             }
         }
     });
     let type_name = async_graphql_rename(&entity.to_string(), Some("PascalCase"));
     let description = entity_description.trim();
-    let output = output_impl(
-        entity,
-        &type_name,
-        &quote!(::std::option::Option::Some(#description)),
-        schema_fields,
-    );
 
     quote! {
-        #[doc = #entity_description]
-        impl #entity {
-            #(#getters)*
+        #[allow(clippy::all, clippy::pedantic)]
+        impl ::graphql_orm::graphql::wrapper_object::GeneratedScalarObjectFields for #entity {
+            const FIELDS: &'static [::graphql_orm::graphql::wrapper_object::ScalarObjectField<Self>] = &[
+                #(#table_entries),*
+            ];
         }
 
+        #[allow(clippy::all, clippy::pedantic)]
         impl ::graphql_orm::async_graphql::resolver_utils::ContainerType for #entity {
             async fn resolve_field(
                 &self,
@@ -86,10 +67,12 @@ pub(crate) fn expand(
             ) -> ::graphql_orm::async_graphql::ServerResult<
                 ::std::option::Option<::graphql_orm::async_graphql::Value>,
             > {
-                match ctx.item.node.name.node.as_str() {
-                    #(#resolvers)*
-                    _ => ::std::result::Result::Ok(::std::option::Option::None),
-                }
+                ::graphql_orm::graphql::wrapper_object::resolve_scalar_object::<#backend, Self>(
+                    self,
+                    ctx,
+                    <Self as ::graphql_orm::graphql::wrapper_object::GeneratedScalarObjectFields>::FIELDS,
+                )
+                .await
             }
 
             async fn find_entity(
@@ -103,6 +86,34 @@ pub(crate) fn expand(
             }
         }
 
-        #output
+        #[allow(clippy::all, clippy::pedantic)]
+        impl ::graphql_orm::async_graphql::OutputType for #entity {
+            fn type_name() -> ::std::borrow::Cow<'static, ::std::primitive::str> {
+                ::std::borrow::Cow::Borrowed(#type_name)
+            }
+
+            fn create_type_info(
+                registry: &mut ::graphql_orm::async_graphql::registry::Registry,
+            ) -> ::std::string::String {
+                ::graphql_orm::graphql::wrapper_object::create_scalar_type_info::<Self>(
+                    registry,
+                    #type_name,
+                    ::std::option::Option::Some(#description),
+                    <Self as ::graphql_orm::graphql::wrapper_object::GeneratedScalarObjectFields>::FIELDS,
+                )
+            }
+
+            async fn resolve(
+                &self,
+                ctx: &::graphql_orm::async_graphql::ContextSelectionSet<'_>,
+                _field: &::graphql_orm::async_graphql::Positioned<
+                    ::graphql_orm::async_graphql::parser::types::Field,
+                >,
+            ) -> ::graphql_orm::async_graphql::ServerResult<::graphql_orm::async_graphql::Value> {
+                ::graphql_orm::async_graphql::resolver_utils::resolve_container(ctx, self).await
+            }
+        }
+
+        impl ::graphql_orm::async_graphql::ObjectType for #entity {}
     }
 }
