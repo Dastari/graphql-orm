@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.281.0 aligns with
+[ORM 0.281.0](../../MIGRATION.md#02810-batched-search-relation-recheck-and-primary-key-policy-cache).
+
 Version 0.278.0 validates static `search(language = ...)` identifiers, excludes
 hidden or output-restricted fields on externally owned `SimpleObject` /
 `schema_only` entities from `searchable` and `search_json` declarations,

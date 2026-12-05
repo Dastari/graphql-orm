@@ -72,6 +72,11 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.273.0; `graphql-orm-macros` 0.273.0; `graphql-orm-operation-catalog` 0.20.0; `graphql-orm-storage` 0.25.0; `graphql-orm-backup` 0.38.0; `graphql-orm-ai-tool-profiles` 0.34.0; `graphql-orm-ai` 0.185.0; `graphql-orm-router-protocol` 0.5.0; `graphql-orm-router` 0.25.0.
 
+- **No action** — ORM/macros 0.281.0 optimizes batched `search_relation`
+  field-policy checks by running per-key rechecks only on chunks that contain a
+  denied target row and caching batch field-policy decisions per chunk by
+  target primary key.
+  [Migration](../../MIGRATION.md#02810-batched-search-relation-recheck-and-primary-key-policy-cache)
 - **No action** — AI 0.189.0 forwards
   `FieldPolicy::is_read_field_row_independent` through `CustodyFieldPolicy` so a
   host's row-independence opt-in survives the custody database handle.
