@@ -2804,7 +2804,7 @@ async fn owned_database_0_88_0_to_0_90_0_usage_upgrade_is_non_destructive() {
             && !index
                 .columns
                 .iter()
-                .any(|col| matches!(col.as_ref(), "harness_kind" | "provider_instance_id"))
+                .any(|col| matches!(*col, "harness_kind" | "provider_instance_id"))
     });
     #[cfg(feature = "mssql")]
     for legacy_col in ["scope_kind", "scope_id", "tenant_id"] {
