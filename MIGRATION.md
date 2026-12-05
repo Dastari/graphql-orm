@@ -12,6 +12,116 @@ supersedes: []
 
 ## Breaking release (unreleased)
 
+### Backup schema module identity, non-exhaustive manifests, and required adapter hooks (#1097)
+
+**Action needed** in Backup 0.42.0 for code that constructs
+`BackupSnapshotManifest` with a struct literal (or destructures it without `..`)
+or implements `GraphqlOrmBackupAdapter` directly (including delegating wrappers
+around `OrmBackupAdapter`), and in AI 0.198.0 for hosts taking or restoring
+portable AI backups that want newer-module backups refused automatically before
+any row import. No schema or data migration is needed (`AI_SCHEMA_MODULE_VERSION`
+remains `0.89.0`, and existing manifests without metadata remain byte-identical).
+
+- **`BackupSnapshotManifest` is now `#[non_exhaustive]` and adds `metadata`
+  (Backup 0.42.0):** construct manifests with `BackupSnapshotManifest::builder`
+  (`BackupSnapshotManifestBuilder`) instead of struct literals, and add `..`
+  when destructuring.
+
+  Before:
+
+  ```rust
+  let manifest = BackupSnapshotManifest {
+      format_version: BACKUP_FORMAT_VERSION,
+      snapshot_id,
+      parent_snapshot_id: None,
+      created_at,
+      app_id: "example-app".to_string(),
+      app_version: "1.0.0".to_string(),
+      graphql_orm_schema_version: "1".to_string(),
+      graphql_orm_schema_hash: schema_hash,
+      database_backend: "sqlite".to_string(),
+      backup_kind: BackupKind::Full,
+      database,
+      objects: Vec::new(),
+      tombstones: Vec::new(),
+      checksum: String::new(),
+      authentication: None,
+  };
+  ```
+
+  After:
+
+  ```rust
+  let manifest = BackupSnapshotManifest::builder(snapshot_id, BackupKind::Full, database)
+      .created_at(created_at)
+      .app_id("example-app")
+      .app_version("1.0.0")
+      .graphql_orm_schema_version("1")
+      .graphql_orm_schema_hash(schema_hash)
+      .database_backend("sqlite")
+      .build();
+  ```
+
+- **`GraphqlOrmBackupAdapter` requires `backup_metadata` and
+  `validate_restore_metadata` (Backup 0.42.0):** default bodies are omitted so
+  delegating wrappers must forward both methods explicitly (standalone adapters
+  return `Ok(BTreeMap::new())` and `Ok(())`).
+
+  Before:
+
+  ```rust
+  #[async_trait]
+  impl GraphqlOrmBackupAdapter for MyWrapper {
+      async fn schema_snapshot(&self) -> Result<GraphqlOrmBackupSchema, BackupError> {
+          self.inner.schema_snapshot().await
+      }
+      // ... other adapter methods ...
+  }
+  ```
+
+  After:
+
+  ```rust
+  #[async_trait]
+  impl GraphqlOrmBackupAdapter for MyWrapper {
+      fn backup_metadata(&self) -> Result<BTreeMap<String, String>, BackupError> {
+          self.inner.backup_metadata()
+      }
+
+      fn validate_restore_metadata(
+          &self,
+          metadata: &BTreeMap<String, String>,
+      ) -> Result<(), BackupError> {
+          self.inner.validate_restore_metadata(metadata)
+      }
+
+      async fn schema_snapshot(&self) -> Result<GraphqlOrmBackupSchema, BackupError> {
+          self.inner.schema_snapshot().await
+      }
+      // ... other adapter methods ...
+  }
+  ```
+
+- **AI schema module backup identity and pre-import refusal (AI 0.198.0):**
+  record `AiBackupSchemaModuleIdentity::current_metadata_entry()` under
+  `AI_BACKUP_SCHEMA_MODULE_IDENTITY_KEY` via
+  `BackupSnapshotConfig::with_metadata_entry` (and immediately take a new full
+  backup because incremental chains require identical parent/child metadata),
+  and validate on restore via `AiBackupRestorePreflight::for_current_module()`
+  in a `RestoreMetadataValidator` registered on
+  `RestoreSnapshotConfig::with_metadata_validator` (retaining the returned
+  `AiBackupRestorePreflightDecision` so `decision.snapshot_module_fingerprint()`
+  is passed to `reconcile_restore`). Newer-module backups, malformed metadata,
+  and (under opt-in `require_identity(true)`) missing identities fail closed
+  before any import or partial write; older-module backups, same-version
+  fingerprint mismatches, and default pre-identity backups continue through
+  `reconcile_restore` / `acknowledge_reviewed_restore`. Older
+  `graphql-orm-backup` releases (before 0.42.0) reject manifests carrying
+  `"metadata"` (`unknown field \`metadata\``). See the
+  [backup migration](crates/graphql-orm-backup/MIGRATION.md#0410-to-0420-opaque-manifest-metadata-non_exhaustive-manifests-and-pre-restore-metadata-validation)
+  and
+  [AI migration](crates/graphql-orm-ai/MIGRATION.md#backup-schema-module-identity-and-pre-import-newer-module-refusal-1097).
+
 ### Sync main 0.281.0 into the breaking release
 
 **Action needed** for graphql-orm-ai ORM deployments: apply AI schema module
@@ -190,10 +300,10 @@ and
 
 ### Wrap S3 secret access keys (#1045)
 
-**Action needed** in Storage 0.26.0. Convert the value assigned to
+**Action needed** in Storage 0.30.0. Convert the value assigned to
 `S3StorageConfig::secret_access_key` with `.into()` or pass a
 `secrecy::SecretString`. See the
-[storage migration](crates/graphql-orm-storage/MIGRATION.md#0260-zeroizing-s3-secret-access-keys).
+[storage migration](crates/graphql-orm-storage/MIGRATION.md#0300-zeroizing-s3-secret-access-keys).
 
 ### Limit semantic type reference nesting (#1047)
 

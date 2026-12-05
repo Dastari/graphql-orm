@@ -109,7 +109,175 @@ restore claim weaker, not more complete.
 
 `AiSchemaModule` exposes all private entity metadata, backup descriptors, the
 module fingerprint, and ordered preflight/reconcile/validate/readiness hook
-declarations. `AiRestoreReconciler` already produces a side-effect-free plan:
+declarations.
+
+### Schema-module backup identity and pre-import refusal
+
+Hosts taking portable backups should record the AI schema module identity
+(`AiBackupSchemaModuleIdentity::current_metadata_entry()` under
+`AI_BACKUP_SCHEMA_MODULE_IDENTITY_KEY`) in sealed backup metadata (preferring
+`graphql-orm-backup`'s `BackupSnapshotConfig::with_metadata_entry` so wiring
+does not depend on adapter forwarding) and enforce
+`AiBackupRestorePreflight::for_current_module()` before importing any rows
+(preferring `RestoreSnapshotConfig::with_metadata_validator` with a
+`RestoreMetadataValidator` bridge, or calling `guard_import` /
+`restore_backup_rows` with authenticated manifest metadata from the same
+snapshot as the rows):
+
+```rust,ignore
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use graphql_orm_ai::{
+    AI_BACKUP_SCHEMA_MODULE_IDENTITY_KEY, AiBackupRestorePreflight,
+    AiBackupRestorePreflightDecision, AiBackupSchemaModuleIdentity,
+    OrmAiRestoreFactCollector, OrmAiRuntimeRecoveryService,
+};
+use graphql_orm_backup::{
+    BackupError, RestoreMetadataValidator, RestoreSnapshotConfig,
+    restore_snapshot_with_config,
+};
+
+struct AiModuleRestoreValidator {
+    preflight: AiBackupRestorePreflight,
+    last_decision: Mutex<Option<AiBackupRestorePreflightDecision>>,
+}
+
+impl AiModuleRestoreValidator {
+    fn new(preflight: AiBackupRestorePreflight) -> Self {
+        Self {
+            preflight,
+            last_decision: Mutex::new(None),
+        }
+    }
+
+    fn take_decision(&self) -> Option<AiBackupRestorePreflightDecision> {
+        self.last_decision.lock().expect("decision lock").take()
+    }
+}
+
+impl RestoreMetadataValidator for AiModuleRestoreValidator {
+    fn validate_restore_metadata(
+        &self,
+        metadata: &BTreeMap<String, String>,
+    ) -> Result<(), BackupError> {
+        match self.preflight.check_metadata(metadata) {
+            Ok(decision) => {
+                *self.last_decision.lock().expect("decision lock") = Some(decision);
+                Ok(())
+            }
+            Err(err) => Err(BackupError::restore_metadata_rejected_with_source(
+                AI_BACKUP_SCHEMA_MODULE_IDENTITY_KEY,
+                err.to_string(),
+                err,
+            )),
+        }
+    }
+}
+
+// After restore_snapshot_with_config succeeds, pass the validated backup
+// fingerprint from `decision` into `reconcile_restore` so any
+// `OlderModule` or `SameVersionFingerprintMismatch` surfaces
+// `AI_RESTORE_SCHEMA_FINGERPRINT_MISMATCH` to the operator:
+let validator = Arc::new(AiModuleRestoreValidator::new(
+    AiBackupRestorePreflight::for_current_module()?,
+));
+restore_snapshot_with_config(
+    &repository,
+    &adapter,
+    snapshot_id,
+    context,
+    &RestoreSnapshotConfig::new()
+        .with_metadata_validator(Arc::clone(&validator) as Arc<dyn RestoreMetadataValidator>),
+)
+.await?;
+let decision = validator
+    .take_decision()
+    .expect("validator ran before restore_full");
+let snapshot_fingerprint = match decision.snapshot_module_fingerprint() {
+    Some(recorded) => recorded.to_owned(),
+    // `LegacyWithoutIdentity`: pass any out-of-band recorded module fingerprint
+    // for that legacy archive, or fall back to the running fingerprint when
+    // none existed (reconcile_restore still requires explicit operator review
+    // and `acknowledge_reviewed_restore`).
+    None => AiBackupSchemaModuleIdentity::current()?.fingerprint,
+};
+let applied = recovery
+    .reconcile_restore(&collector, snapshot_fingerprint, Some("operator".to_owned()))
+    .await?;
+```
+
+Always retain the `AiBackupRestorePreflightDecision` returned by
+`check_metadata` and feed `decision.snapshot_module_fingerprint()` into
+`OrmAiRuntimeRecoveryService::reconcile_restore` rather than substituting the
+running build's fingerprint; otherwise `OlderModule` and
+`SameVersionFingerprintMismatch` restores will not display
+`AI_RESTORE_SCHEMA_FINGERPRINT_MISMATCH` during operator review. For
+`LegacyWithoutIdentity` backups (which predate manifest identity recording),
+supply any out-of-band recorded fingerprint if available or fall back to
+`AiBackupSchemaModuleIdentity::current()?.fingerprint` under the existing
+post-restore review flow.
+
+Custom `GraphqlOrmBackupAdapter` wrappers must explicitly forward
+`backup_metadata` and `validate_restore_metadata`. Because `restore_objects`
+does not run manifest metadata validators, run or dry-run
+`restore_snapshot_with_config` before restoring object blobs.
+
+**Important rollout step for incremental chains:** `graphql-orm-backup`
+requires incremental snapshots to carry the exact same manifest metadata as
+their parent snapshot. Turning on identity recording for an existing backup
+chain makes the next `create_incremental_backup*` fail with
+`BackupError::InvalidManifestChain` until a new full backup is taken. Take a
+new full backup immediately after enabling identity recording.
+
+Preflight decisions and recovery procedures:
+
+- **Same module version and fingerprint (`ExactMatch`):** row import proceeds
+  normally, followed by `reconcile_restore` and `acknowledge_reviewed_restore`.
+- **Same module version, different fingerprint
+  (`SameVersionFingerprintMismatch`):** row import proceeds on a compatible
+  physical schema and routes through the existing reviewed-mismatch path
+  (`reconcile_restore` reports fatal `AI_RESTORE_SCHEMA_FINGERPRINT_MISMATCH`,
+  and the operator either restores with the exact build that produced the
+  backup or explicitly confirms compatibility via
+  `acknowledge_reviewed_restore`). A pinned golden fingerprint test guards
+  against shipping a changed fingerprint under an unchanged
+  `AI_SCHEMA_MODULE_VERSION`.
+- **Older module version (`OlderModule`):** row import proceeds on a compatible
+  physical schema and keeps the existing reviewed-mismatch path
+  (`reconcile_restore` reports `AI_RESTORE_SCHEMA_FINGERPRINT_MISMATCH`, and
+  `acknowledge_reviewed_restore` records operator review).
+- **No recorded identity (`LegacyWithoutIdentity` vs `MissingModuleIdentity`):**
+  backups taken before identity recording have no entry under
+  `AI_BACKUP_SCHEMA_MODULE_IDENTITY_KEY`. By default (`require_identity(false)`),
+  preflight returns `LegacyWithoutIdentity` and continues through the existing
+  post-restore reconciliation path. Once all writers record identity metadata
+  and all pre-identity backups have aged out, opt in to
+  `AiBackupRestorePreflight::for_current_module()?.require_identity(true)` so
+  backups missing an identity are refused before import with
+  `AiBackupRestorePreflightError::MissingModuleIdentity` (zero rows written).
+  To restore a legitimate historical pre-identity archive after strict mode is
+  enabled, restore it explicitly with `require_identity(false)` and complete
+  full reviewed reconciliation.
+- **Newer module version (`NewerSchemaModule`):** refused with a typed error
+  before any import, transaction, or partial write; target tables remain
+  untouched.
+- **Malformed or oversized metadata (`MalformedModuleIdentity`):** metadata
+  from a backup file is treated as untrusted input, parsed within
+  `MAX_AI_BACKUP_SCHEMA_MODULE_IDENTITY_BYTES` (512 bytes), and refused
+  fail-closed before any import. Verify manifest authenticity and obtain an
+  untampered snapshot before retrying.
+
+To downgrade a deployment to an older `graphql-orm-ai` build, never restore a
+newer-module backup onto the older build and never roll back a database in
+place. Note also that older `graphql-orm-backup` releases (before 0.42.0)
+reject manifests containing `"metadata"` (`unknown field \`metadata\``) and
+cannot read snapshots recorded with identity metadata. Provision a fresh empty staging database at the older build's physical
+schema, restore a backup taken by that older (or earlier compatible) module
+version, and run `reconcile_restore` and `acknowledge_reviewed_restore` before
+cutover. If only a newer-module backup is available, upgrade the target build
+to at least that schema module version before restoring.
+
+`AiRestoreReconciler` already produces a side-effect-free plan:
 
 - terminal runs stay terminal;
 - safe pre-effect or exact adopted-batch states may receive a new attempt;

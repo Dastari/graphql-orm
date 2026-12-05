@@ -12,6 +12,97 @@ supersedes: []
 
 ## Breaking release (unreleased)
 
+### Backup schema module identity and pre-import newer-module refusal (#1097)
+
+**Action needed** in AI 0.198.0 for hosts that take or restore portable AI
+backups if you want newer-module backups refused automatically before any row
+import. **No action** for hosts that do not use portable backups, and no schema
+or data migration is needed (`AI_SCHEMA_MODULE_VERSION` remains `0.89.0`).
+
+- **Record AI schema module identity in backup metadata:** call
+  `AiBackupSchemaModuleIdentity::current_metadata_entry()` (or
+  `write_current_to_metadata`) and pass the `(key, value)` entry under
+  `AI_BACKUP_SCHEMA_MODULE_IDENTITY_KEY`
+  (`com.dastari.graphql-orm-ai/schema-module-identity`) into backup manifest
+  metadata. Prefer `graphql-orm-backup` 0.42.0's
+  `BackupSnapshotConfig::with_metadata_entry` (which does not depend on adapter
+  forwarding), or `OrmBackupAdapter::with_backup_metadata_entry` (custom
+  `GraphqlOrmBackupAdapter` wrappers must forward `backup_metadata` and
+  `validate_restore_metadata`). The entry records the module ID, canonical
+  `MAJOR.MINOR.PATCH` version, and compiled fingerprint inside the sealed
+  manifest.
+- **Take a new full backup immediately after enabling identity recording:**
+  `graphql-orm-backup` requires every incremental snapshot to carry the same
+  manifest metadata as its parent. Enabling identity recording on an existing
+  chain makes the next `create_incremental_backup*` fail with
+  `BackupError::InvalidManifestChain` until a new full backup is taken.
+- **Refuse newer-module and malformed backups before import:** construct
+  `AiBackupRestorePreflight::for_current_module()` and enforce it before row
+  import via `check_metadata` (prefer registering a `RestoreMetadataValidator`
+  on `RestoreSnapshotConfig::with_metadata_validator` so adapter wrappers
+  cannot drop it), `guard_import`, or `restore_backup_rows` (SQLite and
+  PostgreSQL). When calling `check_metadata`, `guard_import`, or
+  `restore_backup_rows` directly, pass only the authenticated manifest metadata
+  from the same snapshot whose rows are being imported, and run (or dry-run)
+  database restore before `restore_objects`.
+  - **Newer module version (`NewerSchemaModule`):** refused **before** any
+    import, transaction, or partial write with
+    `AiBackupRestorePreflightError::NewerSchemaModule` (zero rows written).
+  - **Malformed or oversized identity (`MalformedModuleIdentity`):** metadata
+    is treated as untrusted input; values exceeding
+    `MAX_AI_BACKUP_SCHEMA_MODULE_IDENTITY_BYTES` (512 bytes), containing
+    control characters, unknown or duplicate JSON fields, unsupported format
+    versions, unexpected module IDs, non-canonical versions, or invalid
+    fingerprints fail closed before import.
+  - **Same version, different compiled fingerprint
+    (`SameVersionFingerprintMismatch`):** admitted to the existing
+    reviewed-mismatch path (`reconcile_restore` reports fatal
+    `AI_RESTORE_SCHEMA_FINGERPRINT_MISMATCH`, requiring explicit operator review
+    and `acknowledge_reviewed_restore`) rather than hard-refusing disaster
+    recovery. A pinned golden fingerprint test guards against accidental
+    fingerprint drift without a module version bump.
+  - **Older module version (`OlderModule`):** admitted (on a compatible
+    physical schema) through the existing reviewed-mismatch path
+    (`reconcile_restore` reporting `AI_RESTORE_SCHEMA_FINGERPRINT_MISMATCH` and
+    `acknowledge_reviewed_restore`).
+  - **Pre-identity backups and opt-in strict mode (`require_identity`):**
+    backups taken before identity recording carry no entry under
+    `AI_BACKUP_SCHEMA_MODULE_IDENTITY_KEY`. By default
+    (`require_identity(false)`), preflight returns
+    `AiBackupRestorePreflightDecision::LegacyWithoutIdentity` and restore
+    continues through the existing post-restore reconciliation path. Once every
+    writer records identity metadata and all pre-identity backups have aged
+    out, enable `AiBackupRestorePreflight::for_current_module()?.require_identity(true)`
+    to refuse backups missing an identity entry before import with
+    `AiBackupRestorePreflightError::MissingModuleIdentity`.
+- **Recovery and downgrade procedures:**
+  - *Downgrading to an older `graphql-orm-ai` build:* never restore a backup
+    taken by a newer AI schema module onto an older `graphql-orm-ai` build and
+    never roll back a database in place onto an older build (older builds can
+    misinterpret new persistent states or rows). Note also that older
+    `graphql-orm-backup` releases (before 0.42.0) reject manifests containing
+    `"metadata"` (`unknown field \`metadata\``) and cannot read snapshots
+    recorded with identity metadata. Stop all workers/writers on
+    the newer deployment, provision a fresh empty staging database at the older
+    build's physical schema, restore a backup taken by that older (or earlier
+    compatible) module version before the upgrade, and run `reconcile_restore`
+    and `acknowledge_reviewed_restore` before opening the start gate and
+    cutting over. If only a newer-module backup is available, upgrade the
+    target deployment to a `graphql-orm-ai` build carrying at least that schema
+    module version before restoring.
+  - *Same-version fingerprint mismatch:* verify why the compiled fingerprint
+    differs (for example an ORM descriptor hash or restore-hook change), inspect
+    the `reconcile_restore` plan's `AI_RESTORE_SCHEMA_FINGERPRINT_MISMATCH`
+    issue, and either restore with the exact build that produced the backup or
+    explicitly confirm compatibility via `acknowledge_reviewed_restore`.
+  - *Missing identity under strict mode or malformed identity:* for a legitimate
+    pre-identity archive, temporarily restore with `require_identity(false)`
+    and complete full reviewed reconciliation; for malformed identity metadata,
+    verify manifest authenticity and obtain an untampered snapshot before
+    retrying.
+
+See [recovery and restore](docs/recovery-and-restore.md#schema-module-backup-identity-and-pre-import-refusal).
+
 ### Sync main AI 0.190.0 into the breaking release
 
 **Action needed** for ORM deployments: apply AI schema module `0.89.0`.
@@ -122,12 +213,12 @@ See also the
 
 ### Align storage types used by attachment APIs
 
-**Action needed** in AI 0.186.0. If your host supplies a `BlobStore` to
-`OrmAiAttachmentService` or uses `StorageByteStream` in the attachment APIs,
-upgrade the host's direct `graphql-orm-storage` dependency to 0.26 from the
-same release or workspace revision as AI. Hosts that construct S3 configs
-should follow the
-[storage migration](../graphql-orm-storage/MIGRATION.md#0260-zeroizing-s3-secret-access-keys).
+**Action needed** in AI 0.186.0 (updated to storage 0.30 in AI 0.198.0). If
+your host supplies a `BlobStore` to `OrmAiAttachmentService` or uses
+`StorageByteStream` in the attachment APIs, upgrade the host's direct
+`graphql-orm-storage` dependency to 0.30 from the same release or workspace
+revision as AI. Hosts that construct S3 configs should follow the
+[storage migration](../graphql-orm-storage/MIGRATION.md#0300-zeroizing-s3-secret-access-keys).
 No attachment data or schema migration is needed.
 
 ### Validate AI tools against finished SDL (#912)

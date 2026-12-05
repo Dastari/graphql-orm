@@ -10,6 +10,17 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.198.0 adds `AiBackupSchemaModuleIdentity` and `AiBackupRestorePreflight`
+(with opt-in `require_identity` strict mode) so hosts record the AI schema
+module ID, version, and compiled fingerprint in backup metadata and refuse
+backups taken by a newer AI schema module (or carrying a malformed identity, or
+lacking an identity under strict mode) with a typed error before any rows are
+imported, while routing older-module backups, same-version fingerprint
+mismatches, and default pre-identity backups through the existing
+reviewed-mismatch path. No schema or data migration is needed
+(`AI_SCHEMA_MODULE_VERSION` remains `0.89.0`).
+See the [migration guide](MIGRATION.md#backup-schema-module-identity-and-pre-import-newer-module-refusal-1097).
+
 AI 0.188.0 clamps the fixed broker's Changed predicate ceiling to the runtime's
 deployment egress boundary, closes audited egress-denied durable waits at
 queueing or adoption with terminal code `subscription_egress_denied` (advancing

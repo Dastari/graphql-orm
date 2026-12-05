@@ -144,18 +144,11 @@ fn corrupted_compressed_payload_returns_error() {
 }
 
 fn manifest_with_table_hash(table_hash: String) -> BackupSnapshotManifest {
-    BackupSnapshotManifest {
-        format_version: BACKUP_FORMAT_VERSION,
-        snapshot_id: Uuid::parse_str("bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb").expect("valid uuid"),
-        parent_snapshot_id: None,
-        created_at: 1_775_174_400,
-        app_id: "example-app".to_string(),
-        app_version: "0.1.0".to_string(),
-        graphql_orm_schema_version: "20260514000000".to_string(),
-        graphql_orm_schema_hash: "schema-hash".to_string(),
-        database_backend: "sqlite".to_string(),
-        backup_kind: BackupKind::Full,
-        database: DatabaseBackupManifest {
+    let snapshot_id = Uuid::parse_str("bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb").expect("valid uuid");
+    BackupSnapshotManifest::builder(
+        snapshot_id,
+        BackupKind::Full,
+        DatabaseBackupManifest {
             export_format: "jsonl".to_string(),
             compression: BackupCompression::Zstd,
             row_count: 1,
@@ -163,17 +156,18 @@ fn manifest_with_table_hash(table_hash: String) -> BackupSnapshotManifest {
             tables: vec![TableBackupEntry {
                 table_name: "users".to_string(),
                 row_count: 1,
-                content_key: graphql_orm_backup::database_table_key(
-                    Uuid::parse_str("bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb").expect("valid uuid"),
-                    "users",
-                ),
+                content_key: graphql_orm_backup::database_table_key(snapshot_id, "users"),
                 sha256_hex: table_hash,
             }],
             changes: Vec::new(),
         },
-        objects: Vec::new(),
-        tombstones: Vec::new(),
-        checksum: String::new(),
-        authentication: None,
-    }
+    )
+    .format_version(BACKUP_FORMAT_VERSION)
+    .created_at(1_775_174_400)
+    .app_id("example-app")
+    .app_version("0.1.0")
+    .graphql_orm_schema_version("20260514000000")
+    .graphql_orm_schema_hash("schema-hash")
+    .database_backend("sqlite")
+    .build()
 }
