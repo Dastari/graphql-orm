@@ -314,19 +314,37 @@ pub struct DescriptorExtension {
 }
 
 impl DescriptorExtension {
-    /// Creates and fingerprints a validated optional extension.
+    /// Creates and fingerprints a validated optional extension using
+    /// [`DEFAULT_MAX_EXTENSION_PAYLOAD_BYTES`].
     pub fn new(
         name: impl Into<String>,
         version: u16,
         payload: Value,
     ) -> Result<Self, ProtocolError> {
+        Self::new_with_max_payload_bytes(
+            name,
+            version,
+            payload,
+            DEFAULT_MAX_EXTENSION_PAYLOAD_BYTES,
+        )
+    }
+
+    /// Creates and fingerprints a validated optional extension with an explicit
+    /// bounded payload byte cap up to [`MAX_CONFIGURABLE_EXTENSION_PAYLOAD_BYTES`].
+    pub fn new_with_max_payload_bytes(
+        name: impl Into<String>,
+        version: u16,
+        payload: Value,
+        max_payload_bytes: usize,
+    ) -> Result<Self, ProtocolError> {
+        let max_payload_bytes = validate_extension_payload_limit(max_payload_bytes)?;
         let mut extension = Self {
             name: name.into(),
             version,
             payload,
             fingerprint: Fingerprint::sha256("pending descriptor extension"),
         };
-        extension.validate_shape()?;
+        extension.validate_shape_with_max_payload_bytes(max_payload_bytes)?;
         extension.canonicalize();
         extension.fingerprint = extension.compute_fingerprint();
         Ok(extension)
@@ -345,7 +363,10 @@ impl DescriptorExtension {
         self.payload = canonical_json_value(std::mem::take(&mut self.payload));
     }
 
-    fn validate_shape(&self) -> Result<(), ProtocolError> {
+    fn validate_shape_with_max_payload_bytes(
+        &self,
+        max_payload_bytes: usize,
+    ) -> Result<(), ProtocolError> {
         validate_token(&self.name, "descriptor extension name")
             .map_err(|detail| ProtocolError::new(ProtocolErrorKind::InvalidDescriptor, detail))?;
         if self.name.bytes().any(|byte| byte.is_ascii_uppercase()) || self.version == 0 {
@@ -357,14 +378,21 @@ impl DescriptorExtension {
         validate_json_depth(&self.payload, MAX_EXTENSION_JSON_DEPTH)?;
         let mut counter = BoundedByteCounter {
             written: 0,
-            limit: MAX_EXTENSION_PAYLOAD_BYTES,
+            limit: max_payload_bytes,
             exceeded: false,
         };
         if serde_json::to_writer(&mut counter, &self.payload).is_err() {
             if counter.exceeded {
+                let message = if max_payload_bytes == DEFAULT_MAX_EXTENSION_PAYLOAD_BYTES {
+                    "descriptor extension payload exceeds one mebibyte".to_string()
+                } else {
+                    format!(
+                        "descriptor extension payload exceeds configured limit of {max_payload_bytes} bytes"
+                    )
+                };
                 return Err(ProtocolError::new(
                     ProtocolErrorKind::InvalidDescriptor,
-                    "descriptor extension payload exceeds one mebibyte",
+                    message,
                 ));
             }
             return Err(ProtocolError::new(
@@ -423,6 +451,7 @@ pub struct SubgraphDescriptor {
 #[derive(Clone, Debug)]
 pub struct SubgraphDescriptorBuilder {
     descriptor: SubgraphDescriptor,
+    max_extension_payload_bytes: usize,
 }
 
 impl SubgraphDescriptorBuilder {
@@ -463,6 +492,7 @@ impl SubgraphDescriptorBuilder {
                     combined: Fingerprint::sha256("pending combined"),
                 },
             },
+            max_extension_payload_bytes: DEFAULT_MAX_EXTENSION_PAYLOAD_BYTES,
         })
     }
 
@@ -504,36 +534,75 @@ impl SubgraphDescriptorBuilder {
         self
     }
 
+    /// Overrides the maximum serialized extension payload size enforced by
+    /// [`Self::build`], bounded by [`MAX_CONFIGURABLE_EXTENSION_PAYLOAD_BYTES`].
+    #[must_use]
+    pub fn max_extension_payload_bytes(mut self, max_payload_bytes: usize) -> Self {
+        self.max_extension_payload_bytes = max_payload_bytes;
+        self
+    }
+
     /// Canonicalizes, fingerprints, and validates the complete descriptor.
     pub fn build(mut self) -> Result<SubgraphDescriptor, ProtocolError> {
+        let max_payload_bytes = validate_extension_payload_limit(self.max_extension_payload_bytes)?;
         for extension in &self.descriptor.extensions {
-            extension.validate_shape()?;
+            extension.validate_shape_with_max_payload_bytes(max_payload_bytes)?;
         }
         self.descriptor.canonicalize();
         self.descriptor.fingerprints.authorization = self.descriptor.authorization_fingerprint();
         self.descriptor.fingerprints.combined = self.descriptor.combined_fingerprint();
-        self.descriptor.validate_compatible()?;
+        self.descriptor
+            .validate_compatible_with_max_extension_payload_bytes(max_payload_bytes)?;
         Ok(self.descriptor)
     }
 }
 
 impl SubgraphDescriptor {
-    /// Decodes and validates a descriptor against this crate's supported version.
+    /// Decodes and validates a descriptor against this crate's supported version
+    /// using [`DEFAULT_MAX_EXTENSION_PAYLOAD_BYTES`].
     pub fn from_json_compatible(json: &str) -> Result<Self, ProtocolError> {
+        Self::from_json_compatible_with_max_extension_payload_bytes(
+            json,
+            DEFAULT_MAX_EXTENSION_PAYLOAD_BYTES,
+        )
+    }
+
+    /// Decodes and validates a descriptor against this crate's supported version
+    /// using an explicit bounded extension payload cap up to
+    /// [`MAX_CONFIGURABLE_EXTENSION_PAYLOAD_BYTES`].
+    pub fn from_json_compatible_with_max_extension_payload_bytes(
+        json: &str,
+        max_payload_bytes: usize,
+    ) -> Result<Self, ProtocolError> {
+        let max_payload_bytes = validate_extension_payload_limit(max_payload_bytes)?;
         let descriptor: Self = serde_json::from_str(json).map_err(|error| {
             ProtocolError::new(ProtocolErrorKind::MalformedPayload, error.to_string())
         })?;
-        descriptor.validate_compatible()?;
+        descriptor.validate_compatible_with_max_extension_payload_bytes(max_payload_bytes)?;
         Ok(descriptor)
     }
 
-    /// Validates version compatibility and all protocol v1 invariants.
+    /// Validates version compatibility and all protocol v1 invariants using
+    /// [`DEFAULT_MAX_EXTENSION_PAYLOAD_BYTES`].
     pub fn validate_compatible(&self) -> Result<(), ProtocolError> {
+        self.validate_compatible_with_max_extension_payload_bytes(
+            DEFAULT_MAX_EXTENSION_PAYLOAD_BYTES,
+        )
+    }
+
+    /// Validates version compatibility and all protocol v1 invariants using an
+    /// explicit bounded extension payload cap up to
+    /// [`MAX_CONFIGURABLE_EXTENSION_PAYLOAD_BYTES`].
+    pub fn validate_compatible_with_max_extension_payload_bytes(
+        &self,
+        max_payload_bytes: usize,
+    ) -> Result<(), ProtocolError> {
+        let max_payload_bytes = validate_extension_payload_limit(max_payload_bytes)?;
         self.protocol_version
             .ensure_compatible_with(SUPPORTED_PROTOCOL_VERSION)?;
         self.validate_required_semantics()?;
         self.validate_operations()?;
-        self.validate_extensions()?;
+        self.validate_extensions(max_payload_bytes)?;
         self.validate_fingerprints()
     }
 
@@ -648,10 +717,10 @@ impl SubgraphDescriptor {
         Ok(())
     }
 
-    fn validate_extensions(&self) -> Result<(), ProtocolError> {
+    fn validate_extensions(&self, max_payload_bytes: usize) -> Result<(), ProtocolError> {
         let mut names = BTreeSet::new();
         for extension in &self.extensions {
-            extension.validate_shape()?;
+            extension.validate_shape_with_max_payload_bytes(max_payload_bytes)?;
             if !names.insert(extension.name.as_str()) {
                 return Err(ProtocolError::new(
                     ProtocolErrorKind::InvalidDescriptor,
@@ -728,7 +797,25 @@ fn fingerprint_json(value: &impl Serialize) -> Fingerprint {
     Fingerprint::sha256(bytes)
 }
 
-const MAX_EXTENSION_PAYLOAD_BYTES: usize = 1024 * 1024;
+/// Default serialized byte limit for one [`DescriptorExtension::payload`]
+/// (1 MiB).
+pub const DEFAULT_MAX_EXTENSION_PAYLOAD_BYTES: usize = 1024 * 1024;
+
+/// Hard upper ceiling for a host-configured [`DescriptorExtension::payload`]
+/// byte limit (16 MiB). Limits above this ceiling or equal to zero are refused.
+pub const MAX_CONFIGURABLE_EXTENSION_PAYLOAD_BYTES: usize = 16 * 1024 * 1024;
+
+fn validate_extension_payload_limit(max_payload_bytes: usize) -> Result<usize, ProtocolError> {
+    if max_payload_bytes == 0 || max_payload_bytes > MAX_CONFIGURABLE_EXTENSION_PAYLOAD_BYTES {
+        return Err(ProtocolError::new(
+            ProtocolErrorKind::InvalidDescriptor,
+            format!(
+                "descriptor extension payload limit must be between 1 and {MAX_CONFIGURABLE_EXTENSION_PAYLOAD_BYTES} bytes"
+            ),
+        ));
+    }
+    Ok(max_payload_bytes)
+}
 /// `serde_json` begins deserializing a JSON document with a recursion budget
 /// of 128 and rejects once the counter reaches 0, so a whole document may nest
 /// at most 127 JSON containers.

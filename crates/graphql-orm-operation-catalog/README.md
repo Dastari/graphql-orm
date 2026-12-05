@@ -10,6 +10,14 @@ supersedes: []
 
 # `graphql-orm-operation-catalog`
 
+Version 0.21.0 adds a deduplicated, memory-bounded compact wire encoding
+(`encoding: "compact-v1"`) for `GraphqlSemanticCatalog` router extensions so
+large schemas (200+ entities) stay comfortably below the default 1 MiB
+descriptor extension cap while preserving legacy inline v3 JSON for smaller
+catalogues and identical canonical fingerprints; upgrade semantic catalogue
+readers before enabling compact emission (#1067).
+[Migration](../../MIGRATION.md#operation-catalog-0210-compact-semantic-extension-encoding)
+
 Version 0.20.0 makes RFC 8785 canonicalization and legacy canonical JSON
 hashing iterative and streaming directly into SHA-256 (with an RFC 8785
 safe-integer fast path and no `Value` tree cloning), parses

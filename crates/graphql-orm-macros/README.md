@@ -18,6 +18,9 @@ dead private scalar getters, and collapsing no-op filter/order traversals. It
 aligns with ORM 0.275.0.
 [Migration](../../MIGRATION.md#02750-reduced-per-entity-macro-expansion-and-shared-repository-write-runtime)
 
+Version 0.274.0 aligns with
+[ORM 0.274.0](../../MIGRATION.md#02740-semantic-extension-scale-coverage).
+
 Version 0.273.0 aligns generated writes and relations with ORM 0.273.0.
 [Migration](../../MIGRATION.md#02730-generated-write-dispatch-and-transaction-bound-policies).
 
