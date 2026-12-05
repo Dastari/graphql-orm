@@ -1478,7 +1478,7 @@ impl AiSupervisedAgentCoordinator {
                 .await)
                     .map(SupervisedTurnStep::Finished);
             };
-            match service.reclaim_after_wait(&lease).await {
+            match crate::orm_support::heap_future(|| service.reclaim_after_wait(&lease)).await {
                 Ok(claim) => Some((service.clone(), claim)),
                 Err(_) => {
                     return (crate::orm_support::heap_future(|| {
@@ -1501,19 +1501,23 @@ impl AiSupervisedAgentCoordinator {
         // this turn delivers or replays: after rule resolution, consumption
         // and provider-session reclaim, and with nothing awaited between its
         // answer and the provider executor below.
+        let subscription_admission = crate::orm_support::heap_future(|| {
+            self.checkpoint_control.admit_subscription_results(&lease)
+        })
+        .await;
         if let Err(code) = crate::orm_coordinator::apply_subscription_admission(
-            self.checkpoint_control
-                .admit_subscription_results(&lease)
-                .await,
+            subscription_admission,
             &mut provider_plan,
             &mut guard,
         ) {
             if let Some((service, claim)) = &reclaimed {
-                let _ = service
-                    .require_cleanup(claim, "provider_session_reclaimed_handoff_failed")
-                    .await;
+                let _ = crate::orm_support::heap_future(|| {
+                    service.require_cleanup(claim, "provider_session_reclaimed_handoff_failed")
+                })
+                .await;
             }
-            return (self.finish_failed(&lease, &guard, code).await)
+            return (crate::orm_support::heap_future(|| self.finish_failed(&lease, &guard, code))
+                .await)
                 .map(SupervisedTurnStep::Finished);
         }
         let native_execution = if native_mode {
@@ -1651,10 +1655,12 @@ impl AiSupervisedAgentCoordinator {
                         ));
                     }
                     let cleanup_is_current = if let Some(service) = &self.provider_session_service {
-                        context
-                            .validate_unstarted_cleanup(&lease, service.as_ref(), self.clock.now())
-                            .await
-                            .is_ok()
+                        let now = self.clock.now();
+                        crate::orm_support::heap_future(|| {
+                            context.validate_unstarted_cleanup(&lease, service.as_ref(), now)
+                        })
+                        .await
+                        .is_ok()
                     } else {
                         false
                     };
@@ -1888,40 +1894,41 @@ impl AiSupervisedAgentCoordinator {
             let pending = execution.state.lock().await.pending.clone();
             if let Some(pending) = pending {
                 // Keep generated-write finalization out of every turn frame.
-                let prepared = Box::pin(async {
-                    let renewed = execution
-                        .services
-                        .checkpoints
-                        .persist_native_approval_provider_turn(
-                            &lease,
-                            &result,
-                            &pending,
-                            &scope,
-                            &correlation_id,
-                            &route,
-                            &planned_rules,
-                            rule_usage,
-                            guard.provider_turns(),
-                            guard.total_tool_calls(),
-                        )
-                        .await?;
+                let prepared = crate::orm_support::heap_future(|| async {
+                    let renewed = crate::orm_support::heap_future(|| {
+                        execution
+                            .services
+                            .checkpoints
+                            .persist_native_approval_provider_turn(
+                                &lease,
+                                &result,
+                                &pending,
+                                &scope,
+                                &correlation_id,
+                                &route,
+                                &planned_rules,
+                                rule_usage,
+                                guard.provider_turns(),
+                                guard.total_tool_calls(),
+                            )
+                    })
+                    .await?;
                     lease = renewed;
                     let expires = self
                         .clock
                         .now()
                         .checked_add(self.limits.approval_ttl)
                         .ok_or(AiError::PersistenceFailed)?;
-                    execution
-                        .services
-                        .consequential
-                        .finalize_prepared_approval(
+                    crate::orm_support::heap_future(|| {
+                        execution.services.consequential.finalize_prepared_approval(
                             &lease,
                             &result,
                             &pending,
                             expires,
                             self.limits.recent_mfa_required,
                         )
-                        .await
+                    })
+                    .await
                 })
                 .await;
                 return (match prepared {

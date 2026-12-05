@@ -3381,7 +3381,10 @@ impl OrmAiConsequentialToolCallService {
             .await?;
         let resolved = ResolvedApplicationCall::from_record(&call, arguments)?;
         let brokered = if resolved.is_brokered() {
-            Box::pin(self.brokered_approval_rules_admit(lease, &scope, &resolved)).await?;
+            crate::orm_support::heap_future(|| {
+                self.brokered_approval_rules_admit(lease, &scope, &resolved)
+            })
+            .await?;
             Some(resolved)
         } else {
             None
@@ -4181,15 +4184,17 @@ impl OrmAiConsequentialToolCallService {
             if reservation.attempt_id != lease.attempt_id()
                 || reservation.lease_generation != lease.lease_generation()
             {
-                self.application_tools
-                    .run_service
-                    .validate_native_approved_budget(
-                        lease,
-                        approval_id,
-                        tool_call_id,
-                        budget_reservation_id,
-                    )
-                    .await?;
+                crate::orm_support::heap_future(|| {
+                    self.application_tools
+                        .run_service
+                        .validate_native_approved_budget(
+                            lease,
+                            approval_id,
+                            tool_call_id,
+                            budget_reservation_id,
+                        )
+                })
+                .await?;
             }
             if reservation.session_id != lease.session_id().0
                 || reservation.run_id != lease.run_id().0
@@ -4231,7 +4236,10 @@ impl OrmAiConsequentialToolCallService {
             // clear columns must agree, so it cannot be run as a direct row.
             let resolved = ResolvedApplicationCall::from_record(&call, arguments)?;
             let brokered = if resolved.is_brokered() {
-                Box::pin(self.brokered_approval_rules_admit(lease, &scope, &resolved)).await?;
+                crate::orm_support::heap_future(|| {
+                    self.brokered_approval_rules_admit(lease, &scope, &resolved)
+                })
+                .await?;
                 Some(resolved.clone())
             } else {
                 None
@@ -4471,24 +4479,26 @@ impl OrmAiConsequentialToolCallService {
                 }),
                 None => None,
             };
-            let approved_execution = async {
+            let approved_execution = crate::orm_support::heap_future(|| async {
                 if let Some(prepared) = prepared {
                     tokio::time::timeout(
                         self.application_tools
                             .limits
                             .maximum_execution_time
                             .unsigned_abs(),
-                        self.application_tools
-                            .runtime
-                            .execute_approved_prepared_mutation_admitted(
-                                running_lease.principal_reference(),
-                                prepared,
-                                &approval,
-                                &binding,
-                                admission.as_ref().map(|admission| {
-                                    admission as &dyn crate::execution::AiFinalAdmission
-                                }),
-                            ),
+                        crate::orm_support::heap_future(|| {
+                            self.application_tools
+                                .runtime
+                                .execute_approved_prepared_mutation_admitted(
+                                    running_lease.principal_reference(),
+                                    prepared,
+                                    &approval,
+                                    &binding,
+                                    admission.as_ref().map(|admission| {
+                                        admission as &dyn crate::execution::AiFinalAdmission
+                                    }),
+                                )
+                        }),
                     )
                     .await
                 } else {
@@ -4497,25 +4507,27 @@ impl OrmAiConsequentialToolCallService {
                             .limits
                             .maximum_execution_time
                             .unsigned_abs(),
-                        self.application_tools
-                            .runtime
-                            .execute_approved_tool_with_provenance(
-                                running_lease.principal_reference(),
-                                &descriptor.id,
-                                request,
-                                &approval,
-                                &binding,
-                                provenance.clone(),
-                            ),
+                        crate::orm_support::heap_future(|| {
+                            self.application_tools
+                                .runtime
+                                .execute_approved_tool_with_provenance(
+                                    running_lease.principal_reference(),
+                                    &descriptor.id,
+                                    request,
+                                    &approval,
+                                    &binding,
+                                    provenance.clone(),
+                                )
+                        }),
                     )
                     .await
                 }
-            };
-            let (execution, running_lease) = Box::pin(
+            });
+            let (execution, running_lease) = crate::orm_support::heap_future(|| {
                 self.application_tools
                     .run_service
-                    .run_with_lease_heartbeat(&running_lease, Box::pin(approved_execution)),
-            )
+                    .run_with_lease_heartbeat(&running_lease, approved_execution)
+            })
             .await;
             let ApprovedExecutionOutcome {
                 model_output,
@@ -4596,17 +4608,19 @@ impl OrmAiConsequentialToolCallService {
                     })
                     .await;
                 };
-                let retained = Box::pin(self.application_tools.retain_disclosure_source(
-                    &running_lease,
-                    &descriptor,
-                    origin,
-                    &context,
-                    &policy,
-                    &model_output,
-                    &disclosure_schema_fingerprint,
-                    classification,
-                    source_trust,
-                ))
+                let retained = crate::orm_support::heap_future(|| {
+                    self.application_tools.retain_disclosure_source(
+                        &running_lease,
+                        &descriptor,
+                        origin,
+                        &context,
+                        &policy,
+                        &model_output,
+                        &disclosure_schema_fingerprint,
+                        classification,
+                        source_trust,
+                    )
+                })
                 .await;
                 match retained {
                     Ok(retained) => Some(retained),

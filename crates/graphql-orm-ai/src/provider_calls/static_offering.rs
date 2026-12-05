@@ -277,15 +277,11 @@ impl AiProviderCallExecutor {
         {
             return Err(AiError::Conflict);
         }
-        // Reset includes generated fenced writes. Keep its state machine out of
-        // this retained-provider polling frame, which can already be deeply nested.
-        let (fresh_claim, cursor) = Box::pin(self.reset_static_offering(
-            &current,
-            &mut safe,
-            planned,
-            sessions,
-            Some(claim),
-        ))
+        // Reset includes generated fenced writes. Build its state machine on
+        // the heap so it never materializes in this deeply nested poll frame.
+        let (fresh_claim, cursor) = heap_future(|| {
+            self.reset_static_offering(&current, &mut safe, planned, sessions, Some(claim))
+        })
         .await?;
         let binding = crate::AiProviderRunBinding::from_lease(&current)?;
         let opened = sessions
@@ -294,14 +290,9 @@ impl AiProviderCallExecutor {
             .activate_newly_bound_empty(binding, &cursor)?;
         drop(current);
         let shared_claim = Arc::new(Mutex::new(fresh_claim.clone()));
-        let outcome = Box::pin(self.execute_inner(
-            lease_state,
-            safe,
-            None,
-            Some(opened),
-            Some(shared_claim),
-            0,
-        ))
+        let outcome = heap_future(|| {
+            self.execute_inner(lease_state, safe, None, Some(opened), Some(shared_claim), 0)
+        })
         .await;
         match outcome {
             Ok(mut result) => {
@@ -350,24 +341,27 @@ impl AiProviderCallExecutor {
             definitely_unstarted_budget_denial: true,
         };
         let binding = crate::AiProviderRunBinding::from_lease(lease)?;
-        let operation = async {
-            sources
-                .validate_task_continuation_context(lease, &plan.budget.scope, context)
-                .await?;
+        let operation = heap_future(move || async move {
+            heap_future(|| {
+                sources.validate_task_continuation_context(lease, &plan.budget.scope, context)
+            })
+            .await?;
             let (cleanup, deletion_request) = sessions
                 .prepare_static_offering_reset(lease, claim, &request)
                 .await?;
-            self.runtime
-                .close_all_provider_runs(&binding, crate::AiProviderRunCloseReason::Completed)
-                .await
-                .map_err(|_| AiError::ProviderFailed)?;
+            heap_future(|| {
+                self.runtime
+                    .close_all_provider_runs(&binding, crate::AiProviderRunCloseReason::Completed)
+            })
+            .await
+            .map_err(|_| AiError::ProviderFailed)?;
             let absence = deletion
                 .delete_or_confirm_absent(&deletion_request)
                 .await
                 .map_err(|_| AiError::ProviderFailed)?;
             sessions.complete_cleanup(&cleanup, absence).await?;
             Ok::<(), AiError>(())
-        };
+        });
         let seconds = u64::try_from(
             (lease.lease_expires_at() - self.clock.now())
                 .whole_seconds()
