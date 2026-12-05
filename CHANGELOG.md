@@ -20,8 +20,9 @@ for historical context.
   field-policy coverage for targets with Uuid, Bool, Bytes and composite
   primary keys on SQLite, PostgreSQL and SQL Server, and correct the notes on
   the chunk-local primary-key policy cache: rows written outside the ORM can
-  share a cache key, which can only over-deny, and under concurrent writes one
-  chunk can combine its batch and recheck snapshots.
+  share a cache key, which can only over-deny unless a concurrent write also
+  adds a colliding row between the batch read and a recheck, and under
+  concurrent writes one chunk can combine its batch and recheck snapshots.
   [Migration](MIGRATION.md#02820-search-relation-primary-key-cache-coverage)
 
 ## Unreleased - ORM/macros 0.281.0

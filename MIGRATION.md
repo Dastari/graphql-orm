@@ -18,8 +18,11 @@ supersedes: []
   is now tested for targets with Uuid, Bool, Bytes and composite primary keys
   on SQLite, PostgreSQL and SQL Server.
 - Rows written outside the ORM can share a cache key (for example a non-STRICT
-  SQLite `TEXT` key holding both `'a'` and `x'61'`). Shared entries merge
-  deny-wins, so this can only over-deny.
+  SQLite `TEXT` key holding both `'a'` and `x'61'`). The batch read merges
+  shared entries deny-wins, so without concurrent writes this can only
+  over-deny. A row that first appears in a recheck, such as one inserted
+  between the two reads, can reuse a colliding allowed row's decision; that
+  needs both such a collision and a concurrent write.
 - The batch read and the per-key rechecks of one chunk are separate
   statements. Under concurrent writes, a recheck row whose primary key is
   cached keeps the decision made on the version the batch read. The per-key

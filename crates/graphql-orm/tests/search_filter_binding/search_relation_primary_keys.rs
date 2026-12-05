@@ -78,11 +78,11 @@ impl<T: LabelRecord + Send + Sync + 'static> FieldPolicy for DenyRestrictedLabel
 }
 
 #[derive(Clone, Default)]
-struct CaptureSql(Arc<Mutex<Vec<String>>>);
+struct CaptureSql(Arc<Mutex<Vec<(String, usize)>>>);
 
 impl ReadQueryObserver for CaptureSql {
-    fn on_read(&self, sql: &str, _: usize) {
-        self.0.lock().unwrap().push(sql.to_owned());
+    fn on_read(&self, sql: &str, rows: usize) {
+        self.0.lock().unwrap().push((sql.to_owned(), rows));
     }
 }
 
@@ -245,10 +245,14 @@ struct Expected {
     root: &'static str,
     label_table: &'static str,
     visible: &'static [&'static str],
-    /// One batched read plus one recheck per key not already denied by an
-    /// exact match.
-    label_reads: usize,
-    /// One evaluation per target row.
+    /// Target primary-key columns, each projected by every target read.
+    key_columns: usize,
+    /// Catalog keys, all carried by the one batched `IN (...)` read.
+    batch_keys: usize,
+    /// Sorted row counts of the per-key rechecks: one recheck for every key
+    /// not already denied by an exact match in the batched read.
+    recheck_rows: &'static [usize],
+    /// One evaluation per target row, all of them returned by the batched read.
     label_checks: usize,
 }
 
@@ -289,13 +293,47 @@ where
         .lock()
         .unwrap()
         .iter()
-        .filter(|sql| sql.contains(expected.label_table))
+        .filter(|(sql, _)| sql.contains(expected.label_table))
         .cloned()
         .collect::<Vec<_>>();
+    for (sql, _) in &reads {
+        for column in 0..expected.key_columns {
+            assert!(
+                sql.contains(&format!(" AS __gom_search_rel_pk_{column}")),
+                "every target read must project the whole primary key: {sql}"
+            );
+        }
+        assert!(
+            !sql.contains(&format!("__gom_search_rel_pk_{}", expected.key_columns)),
+            "unexpected primary-key projection: {sql}"
+        );
+    }
+    let ((batch_sql, batch_rows), rechecks) = reads.split_first().expect("no target read");
+    let dialect = current_backend();
+    let placeholders = (1..=expected.batch_keys)
+        .map(|index| dialect.placeholder(index))
+        .collect::<Vec<_>>()
+        .join(", ");
+    assert!(
+        batch_sql.ends_with(&format!(" IN ({placeholders})")),
+        "the first target read must batch every key in one chunk: {batch_sql}"
+    );
     assert_eq!(
-        reads.len(),
-        expected.label_reads,
-        "one chunk must run its batched read and per-key rechecks: {reads:?}"
+        *batch_rows, expected.label_checks,
+        "the batched read must return every target row"
+    );
+    let by_key = format!(" = {}", dialect.placeholder(1));
+    assert!(
+        rechecks
+            .iter()
+            .all(|(sql, _)| !sql.contains(" IN (") && sql.ends_with(&by_key)),
+        "later target reads must be per-key rechecks: {rechecks:?}"
+    );
+    let mut recheck_rows = rechecks.iter().map(|(_, rows)| *rows).collect::<Vec<_>>();
+    recheck_rows.sort_unstable();
+    assert_eq!(
+        recheck_rows, expected.recheck_rows,
+        "one recheck must run for each key not denied by an exact match: {rechecks:?}"
     );
     assert_eq!(
         checks.load(Ordering::SeqCst),
@@ -307,25 +345,27 @@ where
 
 /// The searched entity and schema roots, which differ between fixtures only in
 /// names.
+// rustfmt re-indents multi-line attributes here on every run.
+#[rustfmt::skip]
 macro_rules! searched_catalog {
     ($catalog:ident, $label:ident, $target:literal, $table:literal, $plural:literal, $create:ident) => {
         #[derive(
             GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize,
         )]
         #[cfg_attr(
-                                    not(feature = "mssql"),
-                                    graphql_entity(table = $table, plural = $plural, auth = "none"),
-                                    graphql_orm(search(index = true))
-                                )]
+            not(feature = "mssql"),
+            graphql_entity(table = $table, plural = $plural, auth = "none"),
+            graphql_orm(search(index = true))
+        )]
         #[cfg_attr(
-                                    feature = "mssql",
-                                    graphql_entity(
-                                        table = $table,
-                                        plural = $plural,
-                                        auth = "none",
-                                        schema_policy = "external_writable"
-                                    )
-                                )]
+            feature = "mssql",
+            graphql_entity(
+                table = $table,
+                plural = $plural,
+                auth = "none",
+                schema_policy = "external_writable"
+            )
+        )]
         pub struct $catalog {
             #[primary_key]
             #[graphql_orm(auto_generated = false)]
@@ -335,12 +375,12 @@ macro_rules! searched_catalog {
             pub title: String,
             #[graphql_orm(search_relation(fields = ["label"], weight = "B"))]
             #[relation(
-                                        target = $target,
-                                        from = "id",
-                                        to = "catalog_id",
-                                        multiple,
-                                        emit_fk = false
-                                    )]
+                target = $target,
+                from = "id",
+                to = "catalog_id",
+                multiple,
+                emit_fk = false
+            )]
             pub labels: Vec<$label>,
         }
 
@@ -457,7 +497,9 @@ mod uuid_key {
                 root: "uuidKeyCatalogsSearch",
                 label_table: "uuid_key_labels",
                 visible: &["Alpha", "Delta"],
-                label_reads: 4,
+                key_columns: 1,
+                batch_keys: 4,
+                recheck_rows: &[1, 1, 1],
                 label_checks: 4,
             },
         )
@@ -543,7 +585,9 @@ mod bool_key {
                     label_table: "bool_key_labels",
                     // `Gamma` has no target row.
                     visible: &["Alpha", "Gamma"],
-                    label_reads: 4,
+                    key_columns: 1,
+                    batch_keys: 3,
+                    recheck_rows: &[0, 1, 1],
                     label_checks: 2,
                 },
             )
@@ -631,7 +675,9 @@ mod bytes_key {
                 root: "bytesKeyCatalogsSearch",
                 label_table: "bytes_key_labels",
                 visible: &["Alpha", "Delta"],
-                label_reads: 4,
+                key_columns: 1,
+                batch_keys: 4,
+                recheck_rows: &[1, 1, 1],
                 label_checks: 4,
             },
         )
@@ -702,16 +748,17 @@ mod composite_key {
         )
         .await?;
         seed_catalogs(&fixture.db, &["Alpha", "Beta", "Gamma", "Delta"]).await?;
-        // Each allowed row shares one key part with a denied row, so a cache key
-        // that dropped either part would withhold an allowed hit. Composite
-        // repository inserts need an entity policy, so seed with SQL.
+        // Allowed and denied rows form a checkerboard: each allowed row shares
+        // its region with one denied row and its number with the other, so a
+        // cache key that dropped either part would withhold an allowed hit.
+        // Composite repository inserts need an entity policy, so seed with SQL.
         fixture
             .execute(
                 "INSERT INTO composite_key_labels (region, number, catalog_id, label) VALUES \
                     ('north', 1, 'Alpha', 'public alpha'), \
                     ('north', 2, 'Beta', 'restricted beta'), \
-                    ('south', 2, 'gamma', 'restricted gamma'), \
-                    ('south', 1, 'delta', 'public delta')",
+                    ('south', 1, 'gamma', 'restricted gamma'), \
+                    ('south', 2, 'delta', 'public delta')",
             )
             .await?;
         #[cfg(not(feature = "mssql"))]
@@ -726,7 +773,9 @@ mod composite_key {
                 root: "compositeKeyCatalogsSearch",
                 label_table: "composite_key_labels",
                 visible: &["Alpha", "Delta"],
-                label_reads: 4,
+                key_columns: 2,
+                batch_keys: 4,
+                recheck_rows: &[1, 1, 1],
                 label_checks: 4,
             },
         )

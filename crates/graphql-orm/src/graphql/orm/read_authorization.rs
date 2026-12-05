@@ -595,8 +595,13 @@ where
             // distinct keys on some backends. The projections above are not
             // injective for every stored row either: rows written outside the
             // ORM can share a cache key (a non-STRICT SQLite TEXT key holding
-            // both 'a' and x'61' projects both as 'a'). Shared entries merge
-            // deny-wins, so that can only over-deny.
+            // both 'a' and x'61' projects both as 'a'). The batch pass merges
+            // its decisions into an entry deny-wins, so without concurrent
+            // writes a shared key can only over-deny. A recheck row that the
+            // batch pass never merged, such as a denied row inserted between
+            // the two reads, can instead reuse a colliding allowed row's
+            // decision. That needs both such a key collision from outside the
+            // ORM and a concurrent write.
             _ => return None,
         };
         let mut existing_with_pk = base_existing.clone();
