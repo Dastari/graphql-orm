@@ -270,6 +270,7 @@ async fn compact_chain_inner(
         },
         objects: object_entries,
         tombstones: Vec::new(),
+        metadata: latest.metadata.clone(),
         checksum: String::new(),
         authentication: None,
     };

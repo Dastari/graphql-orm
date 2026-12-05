@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -68,6 +68,15 @@ pub struct BackupSnapshotManifest {
     pub objects: Vec<ObjectBackupEntry>,
     /// Delete tombstones included in the snapshot.
     pub tombstones: Vec<BackupTombstone>,
+    /// Opaque, namespaced key/value metadata covered by the checksum and seal.
+    ///
+    /// Absent from manifests written before metadata support or when empty.
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "crate::metadata::deserialize_manifest_metadata"
+    )]
+    pub metadata: BTreeMap<String, String>,
     /// Manifest checksum. The checksum field itself is cleared while hashing.
     ///
     /// This plain SHA-256 detects accidental corruption only. Anyone who can
@@ -440,6 +449,8 @@ pub fn validate_manifest_entries(manifest: &BackupSnapshotManifest) -> Result<()
             )));
         }
     }
+    crate::validate_manifest_metadata(&manifest.metadata)
+        .map_err(|error| invalid(error.to_string()))?;
     Ok(())
 }
 
@@ -658,6 +669,15 @@ pub fn validate_manifest_chain(chain: &[BackupSnapshotManifest]) -> Result<(), B
                 ),
             });
         }
+
+        if child.metadata != parent.metadata {
+            return Err(BackupError::InvalidManifestChain {
+                reason: format!(
+                    "snapshot {} metadata does not match parent {}",
+                    child.snapshot_id, parent.snapshot_id
+                ),
+            });
+        }
     }
 
     Ok(())
@@ -710,6 +730,8 @@ struct ChecksumManifestView<'a> {
     database: &'a DatabaseBackupManifest,
     objects: &'a [ObjectBackupEntry],
     tombstones: &'a [BackupTombstone],
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    metadata: &'a BTreeMap<String, String>,
     checksum: &'static str,
 }
 
@@ -729,6 +751,7 @@ impl<'a> From<&'a BackupSnapshotManifest> for ChecksumManifestView<'a> {
             database: &manifest.database,
             objects: &manifest.objects,
             tombstones: &manifest.tombstones,
+            metadata: &manifest.metadata,
             checksum: "",
         }
     }

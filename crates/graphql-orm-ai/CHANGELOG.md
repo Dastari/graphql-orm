@@ -10,6 +10,29 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.193.0
+
+- **Added (#1097):** AI schema module backup identity and pre-import
+  compatibility gate so an older `graphql-orm-ai` build refuses a backup taken
+  by a newer schema module before any import, transaction, or partial write:
+  - `AiBackupSchemaModuleIdentity`, `AI_BACKUP_SCHEMA_MODULE_IDENTITY_KEY`,
+    `AI_BACKUP_SCHEMA_MODULE_IDENTITY_FORMAT_VERSION`, and
+    `MAX_AI_BACKUP_SCHEMA_MODULE_IDENTITY_BYTES` to record and boundedly parse
+    the AI schema module ID, canonical `MAJOR.MINOR.PATCH` version, and
+    compiled fingerprint in neutral backup metadata.
+  - `AiBackupRestorePreflight`, `AiBackupRestorePreflightDecision`,
+    `AiBackupRestorePreflightError` (`NewerSchemaModule`,
+    `FingerprintMismatchForCurrentVersion`, `MalformedModuleIdentity`),
+    `AiGuardedRestoreError`, and (on SQLite/PostgreSQL)
+    `AiBackupRestoreError` + `AiBackupRestorePreflight::restore_backup_rows`.
+  - Older-module backups continue through the existing reviewed-mismatch path
+    (`reconcile_restore` / `acknowledge_reviewed_restore`), and backups taken
+    before identity recording (`LegacyWithoutIdentity`) continue through the
+    existing path.
+  - No schema or data migration is needed (`AI_SCHEMA_MODULE_VERSION` remains
+    `0.85.0`).
+  - [Migration](MIGRATION.md#01890-to-01930-backup-schema-module-identity-and-pre-import-newer-module-refusal)
+
 ## Unreleased - 0.189.0
 
 - **Fixed:** Forward `FieldPolicy::is_read_field_row_independent` through

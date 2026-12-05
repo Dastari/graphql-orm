@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use async_trait::async_trait;
 use serde_json::Value;
 use uuid::Uuid;
@@ -19,6 +21,32 @@ pub trait GraphqlOrmBackupAdapter: Send + Sync {
     /// Returns a refusal when the adapter is configured to disallow backup
     /// and restore. Implementations must perform this check without I/O.
     fn ensure_backup_restore_allowed(&self) -> Result<(), BackupError> {
+        Ok(())
+    }
+
+    /// Returns opaque, namespaced key/value metadata to record in manifests
+    /// produced from this adapter. The default returns an empty map.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackupError::InvalidManifestMetadata`] if adapter-configured
+    /// metadata violates key, value, or size bounds.
+    fn backup_metadata(&self) -> Result<BTreeMap<String, String>, BackupError> {
+        Ok(BTreeMap::new())
+    }
+
+    /// Validates authenticated manifest metadata during restore preflight,
+    /// before checking target emptiness or importing any rows. The default
+    /// accepts any metadata.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackupError::RestoreMetadataRejected`] (or another
+    /// [`BackupError`]) to refuse the restore before any writes occur.
+    fn validate_restore_metadata(
+        &self,
+        _metadata: &BTreeMap<String, String>,
+    ) -> Result<(), BackupError> {
         Ok(())
     }
 

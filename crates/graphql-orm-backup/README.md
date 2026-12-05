@@ -10,6 +10,14 @@ supersedes: []
 
 # graphql-orm-backup
 
+Version 0.41.0 adds bounded, opaque, namespaced key/value metadata on
+`BackupSnapshotManifest` (covered by the manifest checksum and HMAC-SHA256
+seal, preserved across compaction, and checked for equality across incremental
+chains) together with `BackupSnapshotConfig`, `RestoreMetadataValidator`, and
+adapter hooks so hosts and schema modules can reject incompatible snapshots in
+`RestoreFailurePhase::Validation` before any rows are imported.
+[Migration](MIGRATION.md#0390-to-0410-opaque-manifest-metadata-and-pre-restore-metadata-validation).
+
 Version 0.39.0 fixes opt-in authenticated object-size limits
 (`ManifestAuthenticator::with_object_size_limits_for_key`) so verification,
 restore, and compaction pass object streams through and reject trailing bytes

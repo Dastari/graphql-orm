@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     fmt,
     pin::Pin,
     sync::{
@@ -535,8 +536,27 @@ pub enum RestoreObjectVerification {
     SkipObjects,
 }
 
+/// Application- or module-supplied pre-restore validator for manifest metadata.
+///
+/// Called by [`restore_snapshot_with_config`] in [`RestoreFailurePhase::Validation`]
+/// after authenticating the manifest chain and before payload verification,
+/// target emptiness checks, or any database import.
+pub trait RestoreMetadataValidator: Send + Sync {
+    /// Validates the authenticated metadata map carried by a manifest in the
+    /// restore chain.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackupError::RestoreMetadataRejected`] (or another
+    /// [`BackupError`]) to refuse the restore before any rows are imported.
+    fn validate_restore_metadata(
+        &self,
+        metadata: &BTreeMap<String, String>,
+    ) -> Result<(), BackupError>;
+}
+
 /// Extended options for [`restore_snapshot_with_config`].
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone)]
 #[non_exhaustive]
 pub struct RestoreSnapshotConfig {
     /// Lock and cancellation options shared with
@@ -549,7 +569,36 @@ pub struct RestoreSnapshotConfig {
     /// preflight validation. Defaults to [`DEFAULT_OBJECT_CONCURRENCY`] (8).
     /// Values below `1` are normalized to `1`.
     pub blob_concurrency: usize,
+    metadata_validators: Vec<Arc<dyn RestoreMetadataValidator>>,
 }
+
+impl fmt::Debug for RestoreSnapshotConfig {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("RestoreSnapshotConfig")
+            .field("restore", &self.restore)
+            .field("object_verification", &self.object_verification)
+            .field("blob_concurrency", &self.blob_concurrency)
+            .field("metadata_validator_count", &self.metadata_validators.len())
+            .finish()
+    }
+}
+
+impl PartialEq for RestoreSnapshotConfig {
+    fn eq(&self, other: &Self) -> bool {
+        self.restore == other.restore
+            && self.object_verification == other.object_verification
+            && self.blob_concurrency == other.blob_concurrency
+            && self.metadata_validators.len() == other.metadata_validators.len()
+            && self
+                .metadata_validators
+                .iter()
+                .zip(&other.metadata_validators)
+                .all(|(left, right)| Arc::ptr_eq(left, right))
+    }
+}
+
+impl Eq for RestoreSnapshotConfig {}
 
 impl Default for RestoreSnapshotConfig {
     fn default() -> Self {
@@ -557,6 +606,7 @@ impl Default for RestoreSnapshotConfig {
             restore: RestoreOptions::default(),
             object_verification: RestoreObjectVerification::VerifyBeforeWrite,
             blob_concurrency: DEFAULT_OBJECT_CONCURRENCY,
+            metadata_validators: Vec::new(),
         }
     }
 }
@@ -590,6 +640,15 @@ impl RestoreSnapshotConfig {
     #[must_use]
     pub fn with_blob_concurrency(mut self, blob_concurrency: usize) -> Self {
         self.blob_concurrency = blob_concurrency.max(1);
+        self
+    }
+
+    /// Registers a pre-restore validator invoked on each authenticated
+    /// manifest's metadata before any payload reads, target checks, or row
+    /// imports run.
+    #[must_use]
+    pub fn with_metadata_validator(mut self, validator: Arc<dyn RestoreMetadataValidator>) -> Self {
+        self.metadata_validators.push(validator);
         self
     }
 }
@@ -845,6 +904,32 @@ async fn restore_snapshot_locked(
                 source,
             )
         })?;
+    for manifest in &chain {
+        database
+            .validate_restore_metadata(&manifest.metadata)
+            .map_err(|source| {
+                restore_stage_error(
+                    snapshot_id,
+                    Some(manifest.snapshot_id),
+                    RestoreFailurePhase::Validation,
+                    &[],
+                    source,
+                )
+            })?;
+        for validator in &config.metadata_validators {
+            validator
+                .validate_restore_metadata(&manifest.metadata)
+                .map_err(|source| {
+                    restore_stage_error(
+                        snapshot_id,
+                        Some(manifest.snapshot_id),
+                        RestoreFailurePhase::Validation,
+                        &[],
+                        source,
+                    )
+                })?;
+        }
+    }
     let authenticator = required_authenticator(repository).map_err(|source| {
         restore_stage_error(
             snapshot_id,

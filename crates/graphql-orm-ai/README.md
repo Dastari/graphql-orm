@@ -10,6 +10,14 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.193.0 adds `AiBackupSchemaModuleIdentity` and `AiBackupRestorePreflight`
+so hosts record the AI schema module ID, version, and compiled fingerprint in
+backup metadata and refuse backups taken by a newer AI schema module (or
+carrying a malformed identity) with a typed error before any rows are imported,
+while keeping the existing reviewed-mismatch path for older-module backups and
+pre-identity backups. No schema or data migration is needed.
+See the [migration guide](MIGRATION.md#01890-to-01930-backup-schema-module-identity-and-pre-import-newer-module-refusal).
+
 AI 0.189.0 forwards `FieldPolicy::is_read_field_row_independent` through
 `CustodyFieldPolicy` so a host's row-independence declaration survives the
 custody database wrapper. No schema or data migration is needed.

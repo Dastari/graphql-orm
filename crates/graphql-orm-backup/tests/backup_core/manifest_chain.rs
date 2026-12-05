@@ -185,6 +185,7 @@ fn sample_manifest(
         },
         objects: Vec::new(),
         tombstones: Vec::new(),
+        metadata: Default::default(),
         checksum: String::new(),
         authentication: None,
     };

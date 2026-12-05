@@ -1318,3 +1318,138 @@ async fn trailing_bytes_on_restore_sink_read_rejected_before_forwarding_to_sink(
         }
     }
 }
+
+#[tokio::test]
+async fn restore_metadata_validator_refuses_before_import_and_preserves_typed_source() {
+    use std::collections::BTreeMap;
+    use std::error::Error as _;
+
+    use graphql_orm_backup::{
+        BackupSnapshotConfig, CompactChainRequest, RestoreMetadataValidator, RestoreSnapshotConfig,
+        compact_chain, create_full_backup_with_config, restore_snapshot_with_config,
+    };
+
+    #[derive(Debug)]
+    struct TypedModuleRefusal(&'static str);
+
+    impl std::fmt::Display for TypedModuleRefusal {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "newer module {}", self.0)
+        }
+    }
+
+    impl std::error::Error for TypedModuleRefusal {}
+
+    struct RejectNewerVersion {
+        expected_version: &'static str,
+    }
+
+    impl RestoreMetadataValidator for RejectNewerVersion {
+        fn validate_restore_metadata(
+            &self,
+            metadata: &BTreeMap<String, String>,
+        ) -> Result<(), BackupError> {
+            match metadata.get("com.example.module/version") {
+                Some(version) if version != self.expected_version => {
+                    Err(BackupError::restore_metadata_rejected_with_source(
+                        "com.example.module/version",
+                        "newer schema module version",
+                        TypedModuleRefusal("0.86.0"),
+                    ))
+                }
+                _ => Ok(()),
+            }
+        }
+    }
+
+    let temp = TempDir::new().expect("owned repository");
+    let repository = LocalBackupRepository::new(temp.path())
+        .with_manifest_authenticator(test_manifest_authenticator());
+    let source = MockDatabase::with_tables(vec![BackupTableExport {
+        table_name: "items".to_string(),
+        rows: vec![backup_row("items", "item-1", &[("name", "alpha")])],
+    }]);
+    let objects = MockObjectIndex::default();
+
+    let created = create_full_backup_with_config(
+        &repository,
+        &source,
+        &objects,
+        backup_request(),
+        &BackupSnapshotConfig::new().with_metadata_entry("com.example.module/version", "0.86.0"),
+    )
+    .await
+    .expect("create full backup with metadata");
+    assert_eq!(
+        created
+            .manifest
+            .metadata
+            .get("com.example.module/version")
+            .map(String::as_str),
+        Some("0.86.0")
+    );
+
+    // Compaction preserves manifest metadata on synthetic fulls.
+    let compacted = compact_chain(
+        &repository,
+        CompactChainRequest {
+            snapshot_id: Uuid::new_v4(),
+            source_snapshot_id: created.manifest.snapshot_id,
+            created_at: 1_775_174_500,
+            app_id: "example-app".to_string(),
+            app_version: "0.1.0".to_string(),
+        },
+    )
+    .await
+    .expect("compact chain preserves metadata");
+    assert_eq!(compacted.manifest.metadata, created.manifest.metadata);
+
+    // Refused metadata fails in Validation before any restore_full call and keeps the typed cause.
+    let refused_target = MockDatabase::empty_restore_target();
+    let refused_config =
+        RestoreSnapshotConfig::new().with_metadata_validator(Arc::new(RejectNewerVersion {
+            expected_version: "0.85.0",
+        }));
+    let err = restore_snapshot_with_config(
+        &repository,
+        &refused_target,
+        compacted.manifest.snapshot_id,
+        RestoreContext::empty_database(),
+        &refused_config,
+    )
+    .await
+    .expect_err("newer metadata must be refused before import");
+    assert!(err.is_restore_metadata_rejected());
+    let source_err = validation_source(err);
+    assert!(matches!(
+        source_err,
+        BackupError::RestoreMetadataRejected { .. }
+    ));
+    let typed = source_err
+        .source()
+        .and_then(|cause| cause.downcast_ref::<TypedModuleRefusal>())
+        .expect("typed source must be preserved");
+    assert_eq!(typed.0, "0.86.0");
+    assert!(
+        refused_target.restored_full().is_empty(),
+        "refused restore must never call restore_full"
+    );
+
+    // Matching validator admits restore normally.
+    let admitted_target = MockDatabase::empty_restore_target();
+    let admitted_config =
+        RestoreSnapshotConfig::new().with_metadata_validator(Arc::new(RejectNewerVersion {
+            expected_version: "0.86.0",
+        }));
+    let restored = restore_snapshot_with_config(
+        &repository,
+        &admitted_target,
+        compacted.manifest.snapshot_id,
+        RestoreContext::empty_database(),
+        &admitted_config,
+    )
+    .await
+    .expect("matching metadata restores");
+    assert_eq!(restored.full_row_count, 1);
+    assert_eq!(admitted_target.restored_full().len(), 1);
+}

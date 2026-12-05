@@ -72,6 +72,22 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.273.0; `graphql-orm-macros` 0.273.0; `graphql-orm-operation-catalog` 0.20.0; `graphql-orm-storage` 0.25.0; `graphql-orm-backup` 0.38.0; `graphql-orm-ai-tool-profiles` 0.34.0; `graphql-orm-ai` 0.185.0; `graphql-orm-router-protocol` 0.5.0; `graphql-orm-router` 0.25.0.
 
+- **Action needed** — AI 0.193.0 adds `AiBackupSchemaModuleIdentity` and
+  `AiBackupRestorePreflight` so hosts record the AI schema module ID, version,
+  and compiled fingerprint in backup metadata and refuse newer-module or
+  malformed-identity backups with a typed error before importing any rows,
+  while keeping the existing reviewed-mismatch path for older-module backups
+  and pre-identity backups; no schema or data migration is needed
+  (`AI_SCHEMA_MODULE_VERSION` remains `0.85.0`).
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01890-to-01930-backup-schema-module-identity-and-pre-import-newer-module-refusal)
+- **Action needed** — Backup 0.41.0 adds bounded, opaque, namespaced key/value
+  `metadata` on `BackupSnapshotManifest` (covered by the checksum and
+  HMAC-SHA256 seal, preserved by `compact_chain`, and checked across
+  incremental chains), `BackupSnapshotConfig`, and pre-import
+  `RestoreMetadataValidator` hooks; action is needed only for code that
+  hand-constructs `BackupSnapshotManifest` literals or destructures it without
+  `..`.
+  [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0390-to-0410-opaque-manifest-metadata-and-pre-restore-metadata-validation)
 - **No action** — AI 0.189.0 forwards
   `FieldPolicy::is_read_field_row_independent` through `CustodyFieldPolicy` so a
   host's row-independence opt-in survives the custody database handle.

@@ -35,6 +35,7 @@ mod access;
 mod agent_loop;
 mod approvals;
 mod attachments;
+mod backup_identity;
 mod sha256;
 use sha256::valid_sha256;
 mod budget;
@@ -138,6 +139,7 @@ pub use access::*;
 pub use agent_loop::*;
 pub use approvals::*;
 pub use attachments::*;
+pub use backup_identity::*;
 pub use budget::*;
 pub use capability_delivery::*;
 pub use configuration::*;
@@ -304,22 +306,23 @@ pub mod prelude {
         AiApprovalWaitPolicyContext, AiApprovalWaitPolicyDecision,
         AiApprovalWaitReconciliationLimits, AiApprovalWaitReconciliationPolicy,
         AiApprovalWaitReconciliationReport, AiApprovedRunClaim, AiAttachmentCleanupLimits,
-        AiAttachmentServiceLimits, AiBudgetServiceLimits, AiCanonicalActionPreviewBuilder,
-        AiConsequentialToolCallOutcome, AiContextCompactionLimits, AiContextSourceMessage,
-        AiCoordinatorCheckpointLimits, AiCurrentRuleResolverLimits, AiInboxPruningLimits,
-        AiLiveDeltaPersistenceContext, AiLiveDeltaPersistenceLimits, AiLiveDeltaSink,
-        AiLoadedContextCheckpoint, AiPersistedContextCheckpoint, AiPreparedContextCompaction,
-        AiProposalServiceLimits, AiProtectedSupervisedToolBatch,
-        AiProviderAttachmentResolutionLimits, AiProviderCallExecutor, AiProviderCallLimits,
-        AiProviderOutputLimits, AiProviderUsageAccounting, AiReadOnlyAgentCoordinator,
-        AiReadOnlyAgentCoordinatorLimits, AiReadOnlyAgentTurnPlan, AiReadOnlyAgentTurnPlanner,
-        AiRequestedConsequentialToolCall, AiRestoreAttachmentMetadataAuditLimits,
-        AiRestoreCollectorLimits, AiRestorePolicyAuditLimits, AiRunCancellationLimits,
-        AiRunServiceLimits, AiSessionRetentionLimits, AiSessionTitleWorkLimits,
-        AiSupervisedAgentCoordinator, AiSupervisedAgentCoordinatorLimits,
-        AiSupervisedAgentRunOutcome, AiSupervisedAgentTurnPlan, AiSupervisedAgentTurnPlanner,
-        AiSupervisedApprovalWait, AiSupervisedResumeOutcome, AiUiIntentDeliveryLimits,
-        AiUiIntentDeliveryService, DeploymentAiCurrentRuleResolver,
+        AiAttachmentServiceLimits, AiBackupRestorePreflight, AiBackupRestorePreflightDecision,
+        AiBackupRestorePreflightError, AiBackupSchemaModuleIdentity, AiBudgetServiceLimits,
+        AiCanonicalActionPreviewBuilder, AiConsequentialToolCallOutcome, AiContextCompactionLimits,
+        AiContextSourceMessage, AiCoordinatorCheckpointLimits, AiCurrentRuleResolverLimits,
+        AiGuardedRestoreError, AiInboxPruningLimits, AiLiveDeltaPersistenceContext,
+        AiLiveDeltaPersistenceLimits, AiLiveDeltaSink, AiLoadedContextCheckpoint,
+        AiPersistedContextCheckpoint, AiPreparedContextCompaction, AiProposalServiceLimits,
+        AiProtectedSupervisedToolBatch, AiProviderAttachmentResolutionLimits,
+        AiProviderCallExecutor, AiProviderCallLimits, AiProviderOutputLimits,
+        AiProviderUsageAccounting, AiReadOnlyAgentCoordinator, AiReadOnlyAgentCoordinatorLimits,
+        AiReadOnlyAgentTurnPlan, AiReadOnlyAgentTurnPlanner, AiRequestedConsequentialToolCall,
+        AiRestoreAttachmentMetadataAuditLimits, AiRestoreCollectorLimits,
+        AiRestorePolicyAuditLimits, AiRunCancellationLimits, AiRunServiceLimits,
+        AiSessionRetentionLimits, AiSessionTitleWorkLimits, AiSupervisedAgentCoordinator,
+        AiSupervisedAgentCoordinatorLimits, AiSupervisedAgentRunOutcome, AiSupervisedAgentTurnPlan,
+        AiSupervisedAgentTurnPlanner, AiSupervisedApprovalWait, AiSupervisedResumeOutcome,
+        AiUiIntentDeliveryLimits, AiUiIntentDeliveryService, DeploymentAiCurrentRuleResolver,
         OrmAiApplicationToolCallService, OrmAiApprovalService,
         OrmAiApprovalWaitReconciliationService, OrmAiAttachmentService, OrmAiBudgetService,
         OrmAiConsequentialToolCallService, OrmAiContextCompactionService,

@@ -973,6 +973,7 @@ async fn compact_chain_ignores_create_or_update_change_without_row() {
             },
             objects: Vec::new(),
             tombstones: Vec::new(),
+            metadata: Default::default(),
             checksum: String::new(),
             authentication: None,
         };

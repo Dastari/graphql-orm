@@ -144,6 +144,7 @@ fn sample_manifest() -> BackupSnapshotManifest {
             object_id: None,
             deleted_at: 1_775_174_401,
         }],
+        metadata: Default::default(),
         checksum: String::new(),
         authentication: None,
     }
@@ -247,4 +248,141 @@ impl BackupObjectIndex for MockObjectIndex {
     async fn load_object(&self, _object: &BackupObjectRef) -> Result<Bytes, BackupError> {
         Ok(Bytes::from_static(b"object"))
     }
+}
+
+#[test]
+fn manifest_metadata_round_trips_and_is_covered_by_checksum_and_seal() {
+    use std::collections::BTreeMap;
+
+    use graphql_orm_backup::{
+        MAX_MANIFEST_METADATA_ENTRIES, MAX_MANIFEST_METADATA_KEY_BYTES,
+        MAX_MANIFEST_METADATA_TOTAL_BYTES, MAX_MANIFEST_METADATA_VALUE_BYTES,
+        ManifestAuthenticator, ManifestKey, authenticate_manifest, validate_manifest_metadata,
+        verify_manifest_authenticity,
+    };
+
+    let authenticator = ManifestAuthenticator::new(
+        ManifestKey::from_bytes(&[0x5a; 32]).expect("valid manifest key"),
+    )
+    .with_repository_identity(Uuid::new_v4());
+
+    // Empty metadata omits the JSON key and preserves exact historical checksums.
+    let mut empty = sample_manifest();
+    authenticate_manifest(&authenticator, &mut empty).expect("empty metadata seals");
+    let empty_json = serde_json::to_string(&empty).expect("serialize empty manifest");
+    assert!(!empty_json.contains("\"metadata\""));
+    let decoded_empty: BackupSnapshotManifest =
+        serde_json::from_str(&empty_json).expect("deserialize legacy manifest without metadata");
+    assert!(decoded_empty.metadata.is_empty());
+    verify_manifest_authenticity(&authenticator, &decoded_empty)
+        .expect("manifest without metadata verifies");
+
+    // Non-empty metadata is serialized, covered by checksum + HMAC, and detects tampering.
+    let mut with_meta = sample_manifest();
+    with_meta.metadata.insert(
+        "com.example.module/schema-identity".to_string(),
+        r#"{"version":"0.85.0"}"#.to_string(),
+    );
+    authenticate_manifest(&authenticator, &mut with_meta).expect("metadata seals");
+    assert_ne!(with_meta.checksum, empty.checksum);
+    let meta_json = serde_json::to_string(&with_meta).expect("serialize manifest with metadata");
+    let decoded_meta: BackupSnapshotManifest =
+        serde_json::from_str(&meta_json).expect("deserialize manifest with metadata");
+    assert_eq!(decoded_meta, with_meta);
+    verify_manifest_authenticity(&authenticator, &decoded_meta)
+        .expect("manifest with metadata verifies");
+
+    let mut stripped = decoded_meta.clone();
+    stripped.metadata.clear();
+    assert!(matches!(
+        verify_manifest_authenticity(&authenticator, &stripped),
+        Err(BackupError::ChecksumMismatch { .. })
+    ));
+
+    let mut altered = decoded_meta.clone();
+    altered.metadata.insert(
+        "com.example.module/schema-identity".to_string(),
+        r#"{"version":"0.84.0"}"#.to_string(),
+    );
+    assert!(matches!(
+        verify_manifest_authenticity(&authenticator, &altered),
+        Err(BackupError::ChecksumMismatch { .. })
+    ));
+
+    // Reject duplicate keys during untrusted JSON deserialization.
+    let dup_json = meta_json.replace(
+        r#""com.example.module/schema-identity":"{\"version\":\"0.85.0\"}""#,
+        r#""com.example.module/schema-identity":"{\"version\":\"0.85.0\"}","com.example.module/schema-identity":"{\"version\":\"0.84.0\"}""#,
+    );
+    assert!(
+        serde_json::from_str::<BackupSnapshotManifest>(&dup_json).is_err(),
+        "duplicate metadata keys must fail deserialization"
+    );
+
+    // Key, value, entry-count, and aggregate byte bounds fail closed.
+    for bad_key in [
+        "",
+        "bare",
+        "single/name",
+        "/name",
+        "com.example/",
+        "com.example/a/b",
+        "Com.Example/name",
+        "com..example/name",
+        "com.example/bad..name",
+        "com.example/-bad",
+        "com.example/bad-",
+        "com.example/has space",
+        &format!(
+            "com.example/{}",
+            "a".repeat(MAX_MANIFEST_METADATA_KEY_BYTES)
+        ),
+    ] {
+        let mut map = BTreeMap::new();
+        map.insert(bad_key.to_string(), "ok".to_string());
+        assert!(
+            matches!(
+                validate_manifest_metadata(&map),
+                Err(BackupError::InvalidManifestMetadata { .. })
+            ),
+            "bad key {bad_key:?} must be rejected"
+        );
+    }
+
+    for bad_val in [
+        "line\nbreak".to_string(),
+        "has\0nul".to_string(),
+        "sep\u{2028}char".to_string(),
+        "x".repeat(MAX_MANIFEST_METADATA_VALUE_BYTES + 1),
+    ] {
+        let mut map = BTreeMap::new();
+        map.insert("com.example/key".to_string(), bad_val);
+        assert!(matches!(
+            validate_manifest_metadata(&map),
+            Err(BackupError::InvalidManifestMetadata { .. })
+        ));
+    }
+
+    let mut too_many = BTreeMap::new();
+    for index in 0..=MAX_MANIFEST_METADATA_ENTRIES {
+        too_many.insert(format!("com.example/k{index}"), "v".to_string());
+    }
+    assert!(matches!(
+        validate_manifest_metadata(&too_many),
+        Err(BackupError::InvalidManifestMetadata { .. })
+    ));
+
+    let mut too_large_total = BTreeMap::new();
+    let chunk = "v".repeat(MAX_MANIFEST_METADATA_VALUE_BYTES);
+    for index in 0..5 {
+        too_large_total.insert(format!("com.example/chunk{index}"), chunk.clone());
+    }
+    assert!(
+        too_large_total.values().map(String::len).sum::<usize>()
+            > MAX_MANIFEST_METADATA_TOTAL_BYTES
+    );
+    assert!(matches!(
+        validate_manifest_metadata(&too_large_total),
+        Err(BackupError::InvalidManifestMetadata { .. })
+    ));
 }

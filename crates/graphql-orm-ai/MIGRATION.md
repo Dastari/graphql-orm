@@ -10,6 +10,70 @@ supersedes: []
 
 # Migration Guide
 
+## 0.189.0 to 0.193.0: backup schema module identity and pre-import newer-module refusal
+
+**Action needed** for hosts that take or restore portable AI backups if you
+want newer-module backups refused automatically before any row import.
+**No action** for hosts that do not use portable backups, and no schema or data
+migration is needed (`AI_SCHEMA_MODULE_VERSION` remains `0.85.0`).
+
+- **Record AI schema module identity in backup metadata:** call
+  `AiBackupSchemaModuleIdentity::current_metadata_entry()` (or
+  `write_current_to_metadata`) and pass the `(key, value)` entry under
+  `AI_BACKUP_SCHEMA_MODULE_IDENTITY_KEY`
+  (`com.dastari.graphql-orm-ai/schema-module-identity`) into backup manifest
+  metadata (for example via `graphql-orm-backup` 0.41.0's
+  `OrmBackupAdapter::with_backup_metadata_entry` or
+  `BackupSnapshotConfig::with_metadata_entry`). The entry records the module ID,
+  canonical `MAJOR.MINOR.PATCH` version, and compiled fingerprint inside the
+  sealed manifest.
+- **Refuse newer-module and malformed backups before import:** construct
+  `AiBackupRestorePreflight::for_current_module()` and enforce it before row
+  import via `check_metadata` (for example inside a
+  `graphql-orm-backup::RestoreMetadataValidator`), `guard_import`, or
+  `restore_backup_rows` (SQLite and PostgreSQL).
+  - A backup whose recorded module version is newer than the running build is
+    refused **before** any import, transaction, or partial write with
+    `AiBackupRestorePreflightError::NewerSchemaModule`.
+  - A backup declaring the same module version with a different compiled
+    fingerprint is refused before import with
+    `AiBackupRestorePreflightError::FingerprintMismatchForCurrentVersion`.
+  - Metadata is treated as untrusted input: oversized values (over
+    `MAX_AI_BACKUP_SCHEMA_MODULE_IDENTITY_BYTES` = 512 bytes), control
+    characters, unknown or duplicate JSON fields, unsupported format versions,
+    unexpected module IDs, non-canonical versions, or invalid fingerprints fail
+    closed before import with
+    `AiBackupRestorePreflightError::MalformedModuleIdentity`.
+- **Older-module backups keep the reviewed-mismatch path:** a backup whose
+  recorded module version is older than the running build is admitted as
+  `AiBackupRestorePreflightDecision::OlderModule` (on a compatible physical
+  schema) and continues through `OrmAiRuntimeRecoveryService::reconcile_restore`
+  (reporting `AI_RESTORE_SCHEMA_FINGERPRINT_MISMATCH`) and
+  `acknowledge_reviewed_restore`.
+- **Pre-identity backups:** backups taken before identity recording carry no
+  entry under `AI_BACKUP_SCHEMA_MODULE_IDENTITY_KEY`. Preflight returns
+  `AiBackupRestorePreflightDecision::LegacyWithoutIdentity` and restore
+  continues through the existing post-restore reconciliation path.
+- **Downgrade procedure:** never restore a backup taken by a newer AI schema
+  module onto an older `graphql-orm-ai` build and never roll back a database
+  in place onto an older build (older builds can misinterpret new persistent
+  states or rows). To roll back a deployment to an older `graphql-orm-ai`
+  version:
+  1. Stop all workers and writers on the newer deployment.
+  2. Provision a fresh empty staging database at the older build's physical
+     schema.
+  3. Restore a backup taken by that older schema module version (or an earlier
+     compatible module version through the reviewed-mismatch path) before the
+     upgrade.
+  4. Run `reconcile_restore`, review the plan, and call
+     `acknowledge_reviewed_restore` before opening the start gate and cutting
+     over.
+  5. If the only available backup was taken by a newer schema module, upgrade
+     the target deployment to a `graphql-orm-ai` build carrying at least that
+     schema module version before restoring.
+
+See [recovery and restore](docs/recovery-and-restore.md#schema-module-backup-identity-and-pre-import-refusal).
+
 ## 0.185.0 to 0.189.0 custody field policy row-independence forwarding
 
 **No action** for existing hosts. `CustodyFieldPolicy` now forwards

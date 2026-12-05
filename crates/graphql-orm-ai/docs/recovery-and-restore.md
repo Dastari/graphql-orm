@@ -109,7 +109,45 @@ restore claim weaker, not more complete.
 
 `AiSchemaModule` exposes all private entity metadata, backup descriptors, the
 module fingerprint, and ordered preflight/reconcile/validate/readiness hook
-declarations. `AiRestoreReconciler` already produces a side-effect-free plan:
+declarations.
+
+### Schema-module backup identity and pre-import refusal
+
+Hosts taking portable backups should record the AI schema module identity
+(`AiBackupSchemaModuleIdentity::current_metadata_entry()` under
+`AI_BACKUP_SCHEMA_MODULE_IDENTITY_KEY`) in sealed backup metadata (for example
+through `graphql-orm-backup`'s manifest metadata map) and enforce
+`AiBackupRestorePreflight::for_current_module()` before importing any rows
+(`check_metadata` inside a `RestoreMetadataValidator`, `guard_import`, or
+`restore_backup_rows`):
+
+- **Same module version and fingerprint (`ExactMatch`):** row import proceeds
+  normally, followed by `reconcile_restore` and `acknowledge_reviewed_restore`.
+- **Older module version (`OlderModule`):** row import proceeds on a compatible
+  physical schema and keeps the existing reviewed-mismatch path
+  (`reconcile_restore` reports `AI_RESTORE_SCHEMA_FINGERPRINT_MISMATCH`, and
+  `acknowledge_reviewed_restore` records operator review).
+- **No recorded identity (`LegacyWithoutIdentity`):** backups taken before
+  identity recording have no entry under `AI_BACKUP_SCHEMA_MODULE_IDENTITY_KEY`
+  and continue through the existing post-restore reconciliation path.
+- **Newer module version (`NewerSchemaModule`):** refused with a typed error
+  before any import, transaction, or partial write; target tables remain
+  untouched.
+- **Same version with different fingerprint
+  (`FingerprintMismatchForCurrentVersion`) or malformed/oversized metadata
+  (`MalformedModuleIdentity`):** metadata from a backup file is treated as
+  untrusted input, parsed within `MAX_AI_BACKUP_SCHEMA_MODULE_IDENTITY_BYTES`
+  (512 bytes), and refused fail-closed before any import.
+
+To downgrade a deployment to an older `graphql-orm-ai` build, never restore a
+newer-module backup onto the older build and never roll back a database in
+place. Provision a fresh empty staging database at the older build's physical
+schema, restore a backup taken by that older (or earlier compatible) module
+version, and run `reconcile_restore` and `acknowledge_reviewed_restore` before
+cutover. If only a newer-module backup is available, upgrade the target build
+to at least that schema module version before restoring.
+
+`AiRestoreReconciler` already produces a side-effect-free plan:
 
 - terminal runs stay terminal;
 - safe pre-effect or exact adopted-batch states may receive a new attempt;

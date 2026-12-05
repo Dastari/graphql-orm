@@ -10,6 +10,44 @@ supersedes: []
 
 # Migration Guide
 
+## 0.39.0 to 0.41.0: opaque manifest metadata and pre-restore metadata validation
+
+**Action needed** only for code that constructs `BackupSnapshotManifest` with a
+struct literal or destructures it without `..`: add `metadata: BTreeMap::new()`
+(or `..` in patterns). **No action** for all other hosts and existing
+manifests: manifests without metadata serialize identically, keep unchanged
+checksums and HMAC-SHA256 seals, and require no repository migration.
+
+- **Bounded, opaque, namespaced manifest metadata:** `BackupSnapshotManifest`
+  adds `metadata: BTreeMap<String, String>` (omitted from JSON and canonical
+  checksum/MAC bytes when empty; covered by both the checksum and the
+  host-keyed seal when non-empty). Keys must use canonical lowercase ASCII
+  `<namespace>/<name>` form (for example
+  `com.example.module/schema-identity`, at most
+  `MAX_MANIFEST_METADATA_KEY_BYTES` = 128 bytes), values must be control-free
+  UTF-8 text of at most `MAX_MANIFEST_METADATA_VALUE_BYTES` = 4096 bytes, and a
+  manifest holds at most `MAX_MANIFEST_METADATA_ENTRIES` = 64 entries and
+  `MAX_MANIFEST_METADATA_TOTAL_BYTES` = 16384 combined bytes. Deserialization
+  enforces these bounds incrementally and rejects duplicate keys. Incremental
+  chains require identical metadata across parent and child snapshots, and
+  `compact_chain` preserves metadata on synthesized full snapshots.
+- **Recording metadata:** pass `BackupSnapshotConfig` to
+  `create_full_backup_with_config` or `create_incremental_backup_with_config`,
+  or configure `OrmBackupAdapter::with_backup_metadata_entry` /
+  `with_backup_metadata` (or implement
+  `GraphqlOrmBackupAdapter::backup_metadata`). Conflicting values for the same
+  key fail closed with `BackupError::InvalidManifestMetadata`.
+- **Pre-import restore validation:** implement `RestoreMetadataValidator` and
+  register it via `RestoreSnapshotConfig::with_metadata_validator` or
+  `OrmBackupAdapter::with_restore_metadata_validator` (or override
+  `GraphqlOrmBackupAdapter::validate_restore_metadata`). Validators run in
+  `RestoreFailurePhase::Validation` immediately after authenticating the
+  manifest chain and before payload verification, target emptiness checks, or
+  `restore_full`. Rejections return `BackupError::RestoreMetadataRejected`
+  (detectable with `BackupError::is_restore_metadata_rejected()`, preserving any
+  typed cause through `std::error::Error::source`) with zero rows imported. See
+  the [usage guide](docs/usage.md#manifest-metadata-and-pre-restore-validation).
+
 ## 0.38.0 to 0.39.0: reject trailing bytes beyond authenticated object sizes
 
 **No action** for untampered repositories. Manifest formats, repository layout,

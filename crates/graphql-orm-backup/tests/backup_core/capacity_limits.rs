@@ -257,6 +257,7 @@ async fn verify_rejects_oversized_table_and_change_payloads_before_draining() {
         },
         objects: Vec::new(),
         tombstones: Vec::new(),
+        metadata: Default::default(),
         checksum: String::new(),
         authentication: None,
     };
@@ -328,6 +329,7 @@ async fn verify_rejects_oversized_table_and_change_payloads_before_draining() {
         },
         objects: Vec::new(),
         tombstones: Vec::new(),
+        metadata: Default::default(),
         checksum: String::new(),
         authentication: None,
     };

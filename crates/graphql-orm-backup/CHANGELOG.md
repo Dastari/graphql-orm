@@ -10,6 +10,35 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.41.0
+
+- **Added (refs #1097):** neutral, bounded, opaque namespaced key/value
+  metadata on `BackupSnapshotManifest::metadata` covered by the manifest
+  checksum and HMAC-SHA256 seal (omitted when empty so existing manifests keep
+  identical canonical bytes and seals):
+  - Validation helpers and constants (`MAX_MANIFEST_METADATA_ENTRIES`,
+    `MAX_MANIFEST_METADATA_KEY_BYTES`, `MAX_MANIFEST_METADATA_VALUE_BYTES`,
+    `MAX_MANIFEST_METADATA_TOTAL_BYTES`, `validate_manifest_metadata`,
+    `validate_manifest_metadata_key`, `validate_manifest_metadata_value`),
+    bounded streaming deserialization rejecting duplicate keys, chain equality
+    enforcement on incrementals, and preservation across `compact_chain`.
+  - `BackupSnapshotConfig`, `create_full_backup_with_config`,
+    `create_incremental_backup_with_config`,
+    `GraphqlOrmBackupAdapter::backup_metadata`, and
+    `OrmBackupAdapter::with_backup_metadata_entry` / `with_backup_metadata`.
+  - `RestoreMetadataValidator`,
+    `RestoreSnapshotConfig::with_metadata_validator`,
+    `GraphqlOrmBackupAdapter::validate_restore_metadata`,
+    `OrmBackupAdapter::with_restore_metadata_validator`, and
+    `BackupError::InvalidManifestMetadata` /
+    `BackupError::RestoreMetadataRejected` (with
+    `BackupError::restore_metadata_rejected`,
+    `BackupError::restore_metadata_rejected_with_source`, and
+    `BackupError::is_restore_metadata_rejected`) enforced in
+    `RestoreFailurePhase::Validation` before payload verification or row
+    import.
+  - [Migration](MIGRATION.md#0390-to-0410-opaque-manifest-metadata-and-pre-restore-metadata-validation).
+
 ## Unreleased - 0.39.0
 
 - **Reject trailing bytes under opt-in authenticated object-size limits (No

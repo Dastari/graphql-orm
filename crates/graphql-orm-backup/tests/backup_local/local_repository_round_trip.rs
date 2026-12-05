@@ -296,6 +296,7 @@ fn sample_manifest_with_object_hash(object_hash: String) -> BackupSnapshotManife
             mime_type: Some("text/plain".to_string()),
         }],
         tombstones: Vec::new(),
+        metadata: Default::default(),
         checksum: String::new(),
         authentication: None,
     };

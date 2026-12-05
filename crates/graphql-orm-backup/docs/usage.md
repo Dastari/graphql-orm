@@ -106,6 +106,31 @@ For restore and incremental backups, implement:
   table exports.
 - `restore_incremental`: apply incremental changes in manifest-chain order.
 
+## Manifest Metadata And Pre-Restore Validation
+
+`BackupSnapshotManifest::metadata` stores opaque, namespaced key/value metadata
+covered by the manifest checksum and HMAC-SHA256 seal. When empty, the field is
+omitted from JSON and canonical bytes so existing manifests remain unchanged.
+
+- Keys must use canonical lowercase `<namespace>/<name>` form (at least two
+  dot-separated namespace segments, at most 128 bytes).
+- Values must be control-free UTF-8 text (at most 4096 bytes each).
+- A manifest accepts at most 64 entries and 16384 combined key/value bytes.
+- Incremental snapshots must match their parent's metadata, and `compact_chain`
+  preserves metadata on synthesized full snapshots.
+
+Record metadata via `BackupSnapshotConfig` with
+`create_full_backup_with_config` / `create_incremental_backup_with_config`, or
+via `OrmBackupAdapter::with_backup_metadata_entry` / `with_backup_metadata`.
+Enforce pre-import compatibility checks by implementing
+`RestoreMetadataValidator` and registering it on
+`RestoreSnapshotConfig::with_metadata_validator` or
+`OrmBackupAdapter::with_restore_metadata_validator`. Validators run in
+`RestoreFailurePhase::Validation` immediately after authenticating the manifest
+chain and before checking target emptiness or calling `restore_full`, returning
+`BackupError::RestoreMetadataRejected` (optionally preserving a typed
+`Error::source`) with zero rows imported.
+
 ## Object Index Responsibilities
 
 `BackupObjectIndex` lets an application expose externally stored objects without
