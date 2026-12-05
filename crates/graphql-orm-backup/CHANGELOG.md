@@ -43,6 +43,10 @@ supersedes: []
     `BackupError::is_restore_metadata_rejected`) enforced in
     `RestoreFailurePhase::Validation` before payload verification or row
     import.
+- **Breaking (Action needed):** Align repository and restore adapters that
+  expose `BlobStore` with `graphql-orm-storage` 0.30.0 (superseding unreleased
+  0.41.0's 0.27.0 pin).
+  [Migration](MIGRATION.md#0410-storage-027-compatibility)
   - [Migration](MIGRATION.md#0410-to-0420-opaque-manifest-metadata-non_exhaustive-manifests-and-pre-restore-metadata-validation).
 
 ## Unreleased - 0.41.0

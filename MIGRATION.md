@@ -300,10 +300,10 @@ and
 
 ### Wrap S3 secret access keys (#1045)
 
-**Action needed** in Storage 0.26.0. Convert the value assigned to
+**Action needed** in Storage 0.30.0. Convert the value assigned to
 `S3StorageConfig::secret_access_key` with `.into()` or pass a
 `secrecy::SecretString`. See the
-[storage migration](crates/graphql-orm-storage/MIGRATION.md#0260-zeroizing-s3-secret-access-keys).
+[storage migration](crates/graphql-orm-storage/MIGRATION.md#0300-zeroizing-s3-secret-access-keys).
 
 ### Limit semantic type reference nesting (#1047)
 

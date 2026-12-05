@@ -3,12 +3,24 @@ title: "Changelog"
 kind: reference
 status: active
 owner: graphql-orm-storage-maintainers
-last_reviewed: 2026-12-03
+last_reviewed: 2026-12-05
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.30.0 (breaking release)
+
+- **Breaking (#1045):** `S3StorageConfig::secret_access_key` is a
+  `secrecy::SecretString` that redacts its debug output and zeroizes on drop.
+  Version 0.28.0 shipped on `main` and 0.29.0 is reserved there, so the
+  breaking release advances to 0.30.0.
+  [Migration](MIGRATION.md#0300-zeroizing-s3-secret-access-keys)
+- Add Serde `Deserialize` for `S3StorageConfig`. The config remains
+  unavailable for Serde serialization.
+- Compare S3 secret bytes in constant time for equal-length keys when
+  comparing configs.
 
 ## Unreleased - 0.28.0
 
@@ -19,16 +31,6 @@ supersedes: []
 - CI checks the semver of the `local`, `s3` and `smb` features together, and
   builds consumers of `smb`, `smb` with `s3`, `s3`, and backup with `smb`
   without a lockfile, on every change and weekly.
-
-## Unreleased - 0.26.0
-
-- **Breaking (#1045):** `S3StorageConfig::secret_access_key` is a
-  `secrecy::SecretString` that redacts its debug output and zeroizes on drop.
-  [Migration](MIGRATION.md#0260-zeroizing-s3-secret-access-keys)
-- Add Serde `Deserialize` for `S3StorageConfig`. The config remains
-  unavailable for Serde serialization.
-- Compare S3 secret bytes in constant time for equal-length keys when
-  comparing configs.
 
 ## Unreleased - 0.25.0
 

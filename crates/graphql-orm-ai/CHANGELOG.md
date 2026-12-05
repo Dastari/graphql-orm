@@ -39,6 +39,9 @@ supersedes: []
   - No schema or data migration is needed (`AI_SCHEMA_MODULE_VERSION` remains
     `0.89.0`).
   - [Migration](MIGRATION.md#backup-schema-module-identity-and-pre-import-newer-module-refusal-1097)
+- **Breaking (Action needed):** Attachment APIs that expose `BlobStore` or
+  `StorageByteStream` align with `graphql-orm-storage` 0.30.0.
+  [Migration](MIGRATION.md#align-storage-types-used-by-attachment-apis)
 
 ## Unreleased - 0.197.0 (breaking release)
 
