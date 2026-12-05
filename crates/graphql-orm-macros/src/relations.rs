@@ -1,11 +1,11 @@
 use super::*;
 use crate::backend::{backend_marker_tokens, backend_render_identifier_path, resolve_backend};
 use crate::entity::{
-    RelationConditionMetadata, RelationConditionValue, collect_parsed_fields,
-    graphql_relation_target_checks, has_graphql_complex, parse_entity_metadata,
-    relation_certified_columns, relation_change_propagation_tokens, relation_delete_policy_tokens,
-    relation_key_disclosure_mask, relation_target_ident, resolver_auth_mode_tokens,
-    validate_graphql_relation_keys,
+    RelationConditionMetadata, RelationConditionValue, RelationKeyDisclosure,
+    collect_parsed_fields, graphql_relation_target_checks, has_graphql_complex,
+    parse_entity_metadata, relation_certified_columns, relation_change_propagation_tokens,
+    relation_delete_policy_tokens, relation_key_disclosure_mask, relation_target_ident,
+    resolver_auth_mode_tokens, validate_graphql_relation_keys,
 };
 use crate::naming::graphql_field_name;
 use crate::relationship_contract::GeneratedRelationshipArgumentContract;
@@ -31,6 +31,8 @@ struct RelationDef {
     target_condition: Option<RelationConditionMetadata>,
     /// A server-only key: batched rows associate by database match identity.
     associate_by_match: bool,
+    /// Whether any key pair is declared with `server_only_key`.
+    has_server_only_keys: bool,
 }
 
 struct ResolvedSourceCondition {
@@ -486,6 +488,7 @@ pub(crate) fn generate_graphql_relations(
             source_condition,
             target_condition: meta.relation_target_condition.clone(),
             associate_by_match: key_disclosures.iter().any(|kind| kind.is_non_public()),
+            has_server_only_keys: key_disclosures.contains(&RelationKeyDisclosure::ServerOnly),
         });
     }
 
@@ -510,7 +513,7 @@ pub(crate) fn generate_graphql_relations(
             let is_readable = r.read_policy.is_none();
             let has_source_condition = r.source_condition.is_some();
             let has_target_condition = r.target_condition.is_some();
-            let has_server_only_keys = r.associate_by_match;
+            let has_server_only_keys = r.has_server_only_keys;
             quote! {
                 ::graphql_orm::graphql::orm::RelationMetadata {
                     has_source_condition: #has_source_condition,

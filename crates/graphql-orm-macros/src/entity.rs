@@ -2118,14 +2118,22 @@ pub(crate) fn relation_key_disclosure_mask(
             "a server_only_key relation needs at least one public, GraphQL-readable key pair; server-only keys only narrow a complete-tuple join".to_owned(),
         );
     }
-    if !metadata.relation_multiple && metadata.relation_emit_foreign_key != Some(false) {
+    // `internal_key`-only relations reach their own `emit_fk` refusal below.
+    let has_server_only_decls = !server_only_decls.is_empty();
+    if has_server_only_decls
+        && !metadata.relation_multiple
+        && metadata.relation_emit_foreign_key != Some(false)
+    {
         return refuse(
-            "to-one relations with server_only_key require `emit_fk = false`: a foreign key over a server-only key can reveal whether a target row exists",
+            "to-one relations with server_only_key require `emit_fk = false`: a foreign key over a server-only key can reveal whether a target row exists".to_owned(),
         );
     }
-    if metadata.relation_multiple && metadata.relation_emit_foreign_key == Some(true) {
+    if has_server_only_decls
+        && metadata.relation_multiple
+        && metadata.relation_emit_foreign_key == Some(true)
+    {
         return refuse(
-            "relations with server_only_key cannot set `emit_fk = true`: a foreign key over a server-only key can reveal whether a target row exists",
+            "relations with server_only_key cannot set `emit_fk = true`: a foreign key over a server-only key can reveal whether a target row exists".to_owned(),
         );
     }
     if metadata.relation_filter {
@@ -6172,7 +6180,8 @@ fn generate_entity_tokens(
                     scalar_output_is_readable(field, &field_meta, true, &input.attrs);
                 let has_source_condition = field_meta.relation_source_condition.is_some();
                 let has_target_condition = field_meta.relation_target_condition.is_some();
-                let has_server_only_keys = server_only_keys.iter().any(|server_only| *server_only);
+                let has_server_only_keys =
+                    key_disclosures.contains(&RelationKeyDisclosure::ServerOnly);
                 relation_metadata_defs.push(quote! {
                     ::graphql_orm::graphql::orm::RelationMetadata {
                         has_source_condition: #has_source_condition,
