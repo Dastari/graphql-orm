@@ -68,14 +68,19 @@ changelog to decide.
 
 ### Unreleased
 
-- **Action needed** (ORM/macros 0.283.0 and AI 0.192.0). Sync of main into the
-  breaking release: apply AI schema module `0.89.0` (main's `0.88.0` session
-  triage plus the breaking line's tool-call columns and `"failed"` adoptions)
-  and follow main's 0.274.0 to 0.281.0 entries below.
+- **Action needed** (ORM/macros 0.283.0, AI 0.197.0, backup 0.41.0 and
+  operation catalog 0.24.0). Sync of main into the breaking release: apply AI
+  schema module `0.89.0` (main's `0.88.0` session triage plus the breaking
+  line's tool-call columns and `"failed"` adoptions) and follow main's 0.274.0
+  to 0.281.0 entries below.
   [Migration](../../MIGRATION.md#sync-main-02810-into-the-breaking-release) ·
   [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#sync-main-ai-01900-into-the-breaking-release)
 
-- **Action needed** (Backup 0.40.0, #1074). Authenticated format-3 manifests now
+- **No action** (Router 0.27.0). Renumbered for the next/breaking line with no
+  changes beyond router 0.26.0.
+  [Migration](../../crates/graphql-orm-router/MIGRATION.md#0260-to-0270-renumbered-for-the-nextbreaking-line)
+
+- **Action needed** (Backup 0.41.0, #1074). Authenticated format-3 manifests now
   enforce recorded `ObjectBackupEntry::size_bytes` read ceilings by default
   across verification, restore, and deduplicated compaction reads (rejecting
   trailing bytes past the recorded size with `BackupError::CapacityExceeded`).
@@ -83,7 +88,7 @@ changelog to decide.
   `ManifestAuthenticator::with_object_size_limits_for_key`, and hosts that seal
   format-3 manifests with advisory sizes must opt each affected key out via
   `ManifestAuthenticator::without_object_size_limits_for_key`.
-  [Migration](../../MIGRATION.md#enforce-format-3-manifest-object-size-bounds-by-default-1074) · [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0390-to-0400-default-on-manifest-object-size-bounds-and-compaction-reads)
+  [Migration](../../MIGRATION.md#enforce-format-3-manifest-object-size-bounds-by-default-1074) · [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0390-to-0410-default-on-manifest-object-size-bounds-and-compaction-reads)
 
 - **Action needed** (ORM/macros 0.277.0, #1082). Set `emit_fk = false` on
   to-one relations with a `server_only_key`, remove any deployed foreign-key
@@ -115,12 +120,12 @@ changelog to decide.
   `S3StorageConfig::secret_access_key` to `secrecy::SecretString` in Rust
   config builders. [Migration](../../MIGRATION.md#wrap-s3-secret-access-keys-1045)
 
-- **Action needed** — Backup 0.40.0 and AI 0.186.0 use storage 0.27 in public
+- **Action needed** — Backup 0.41.0 and AI 0.186.0 use storage 0.27 in public
   adapter and attachment APIs. Align the host's direct storage dependency
   when it passes a storage trait object or byte stream to these APIs.
-  [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0400-storage-027-compatibility) · [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#align-storage-types-used-by-attachment-apis)
+  [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0410-storage-027-compatibility) · [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#align-storage-types-used-by-attachment-apis)
 
-- **Action needed** — Operation catalog 0.23.0 (ORM/macros 0.266.0) refuses to
+- **Action needed** — Operation catalog 0.24.0 (ORM/macros 0.266.0) refuses to
   parse, decode or serialize semantic type references with more than 16 nested
   lists, and `GraphqlSemanticTypeRef` fields can no longer be moved out by
   value.

@@ -18,9 +18,10 @@ supersedes: []
 `0.89.0`. **No action** otherwise beyond the main sections named here.
 
 ORM/macros 0.283.0 merge main's 0.274.0 to 0.281.0 changes into the breaking
-line, with operation catalog 0.23.0 (including main's 0.21.0), backup 0.40.0
-(including main's 0.39.0), AI 0.192.0 (including main's 0.189.0 and 0.190.0),
-router-protocol 0.6.0 and AI harnesses 0.2.0. Hosts moving to the breaking
+line, with operation catalog 0.24.0 (including main's 0.21.0), backup 0.41.0
+(including main's 0.39.0), AI 0.197.0 (including main's 0.189.0 and 0.190.0),
+router 0.27.0 (main's 0.26.0, renumbered), router-protocol 0.6.0 and AI
+harnesses 0.2.0. Hosts moving to the breaking
 release also follow the main sections below
 ([0.274.0](#02740-semantic-extension-scale-coverage) to
 [0.281.0](#02810-batched-search-relation-recheck-and-primary-key-policy-cache),
@@ -34,7 +35,7 @@ for the upgrade, downgrade and restore rules.
 
 ### Enforce format-3 manifest object-size bounds by default (#1074)
 
-**Action needed** in Backup 0.40.0 for hosts that seal format-3 manifests
+**Action needed** in Backup 0.41.0 for hosts that seal format-3 manifests
 directly through `authenticate_manifest` with advisory or unmeasured
 `ObjectBackupEntry::size_bytes` values, or that previously called the opt-in
 `ManifestAuthenticator::with_object_size_limits_for_key`.
@@ -61,7 +62,7 @@ directly through `authenticate_manifest` with advisory or unmeasured
   `ManifestAuthenticator::without_object_size_limits_for_key(&key)?` (and keep
   that opt-out while historical manifests sealed under that key remain
   readable). See the
-  [backup migration](crates/graphql-orm-backup/MIGRATION.md#0390-to-0400-default-on-manifest-object-size-bounds-and-compaction-reads).
+  [backup migration](crates/graphql-orm-backup/MIGRATION.md#0390-to-0410-default-on-manifest-object-size-bounds-and-compaction-reads).
 
 ### Disable foreign-key emission for server-only relations (#1082)
 
@@ -196,7 +197,7 @@ and
 
 ### Limit semantic type reference nesting (#1047)
 
-**Action needed** in operation catalog 0.23.0, which ORM 0.266.0 re-exports, for
+**Action needed** in operation catalog 0.24.0, which ORM 0.266.0 re-exports, for
 code that moves a field out of a `GraphqlSemanticTypeRef` by value, or that
 parses, decodes or serializes standalone types with more than 16 nested lists.
 Upgrade ORM and macros together. Valid catalogues already meet the limit and

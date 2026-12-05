@@ -14,13 +14,13 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
-## Unreleased - ORM/macros 0.283.0 (breaking release)
+## Unreleased - ORM/macros 0.283.0, operation catalog 0.24.0 (breaking release)
 
 - Merge main's ORM/macros 0.274.0 to 0.281.0, operation catalog 0.21.0 and
   Backup 0.39.0 changes into the breaking line. The SQL Server temporal-storage
   checks (#521) now run in the shared single-key repository write runtime, and
   read-snapshot hook key reads (#833) keep their own path beside the
-  transaction-locked key fetch. Operation catalog 0.23.0 includes both the
+  transaction-locked key fetch. Operation catalog 0.24.0 includes both the
   compact semantic extension encoding and the 16-list nesting limit.
   [Migration](MIGRATION.md#sync-main-02810-into-the-breaking-release)
 
@@ -43,7 +43,7 @@ for historical context.
   `StaticDependentDeletes` runs with `DependentDeleteGuard`.
   [Migration](MIGRATION.md#disable-foreign-key-emission-for-server-only-relations-1082)
 
-## Unreleased - ORM/macros 0.266.0, operation catalog 0.23.0 (breaking release)
+## Unreleased - ORM/macros 0.266.0, operation catalog 0.24.0 (breaking release)
 
 - **Breaking (#1047).** Semantic type references enforce the catalogue's
   16-list nesting limit: decoding stops before reading a deeper item,

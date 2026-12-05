@@ -1308,7 +1308,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-ai"
-version = "0.192.0"
+version = "0.197.0"
 dependencies = [
  "agql-auth",
  "async-graphql",
@@ -1367,7 +1367,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-operation-catalog"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "serde",
  "serde_json",

@@ -10,7 +10,7 @@ supersedes: []
 
 # Changelog
 
-## Unreleased - 0.40.0
+## Unreleased - 0.41.0
 
 - **Breaking (Action needed):** Enforce authenticated format-3 manifest
   `ObjectBackupEntry::size_bytes` read ceilings by default without opt-in across
@@ -28,11 +28,11 @@ supersedes: []
     sizes; keep `ManifestAuthenticator::with_object_size_limits_for_key` as a
     deprecated validated no-op. Historical format-1 and format-2 manifests keep
     using `BackupCapacityLimits::object_bytes`.
-  - [Migration](MIGRATION.md#0390-to-0400-default-on-manifest-object-size-bounds-and-compaction-reads)
+  - [Migration](MIGRATION.md#0390-to-0410-default-on-manifest-object-size-bounds-and-compaction-reads)
 - **Breaking (Action needed):** Upgrade to `graphql-orm-storage` 0.27.0 for
   repository and restore adapters that expose `BlobStore`. Storage 0.26 and
   later use `secrecy::SecretString` for S3 secret access keys.
-  [Migration](MIGRATION.md#0400-storage-027-compatibility)
+  [Migration](MIGRATION.md#0410-storage-027-compatibility)
 
 ## Unreleased - 0.39.0
 

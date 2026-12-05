@@ -16,7 +16,7 @@ supersedes: []
 
 **Action needed** for ORM deployments: apply AI schema module `0.89.0`.
 
-AI 0.192.0 includes main's
+AI 0.197.0 includes main's
 [0.189.0 custody forwarding](#01850-to-01890-custody-field-policy-row-independence-forwarding)
 and [0.190.0 session triage](#01890-to-01900-session-triage-and-visit-tracking).
 Where those sections name module `0.88.0`, a host on the breaking release

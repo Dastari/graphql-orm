@@ -10,7 +10,7 @@ supersedes: []
 
 # `graphql-orm-operation-catalog`
 
-Version 0.23.0 applies the catalogue's 16-list nesting limit in
+Version 0.24.0 applies the catalogue's 16-list nesting limit in
 `parse_graphql_type` and when serializing and deserializing
 `GraphqlSemanticTypeRef`, including standalone values, and the type implements
 `Drop`, so its fields cannot be moved out by value. Valid catalogue bytes and

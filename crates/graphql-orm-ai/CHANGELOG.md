@@ -10,7 +10,7 @@ supersedes: []
 
 # Changelog
 
-## Unreleased - 0.192.0 (breaking release)
+## Unreleased - 0.197.0 (breaking release)
 
 - Merge main's AI 0.189.0 and 0.190.0 changes (custody field-policy
   row-independence forwarding and per-principal session triage) into the

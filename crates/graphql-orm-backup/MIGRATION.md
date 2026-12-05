@@ -10,7 +10,7 @@ supersedes: []
 
 # Migration Guide
 
-## 0.39.0 to 0.40.0: default-on manifest object-size bounds and compaction reads
+## 0.39.0 to 0.41.0: default-on manifest object-size bounds and compaction reads
 
 **Action needed** for hosts that seal format-3 manifests directly through
 `authenticate_manifest` with advisory or unmeasured `ObjectBackupEntry::size_bytes`
@@ -66,7 +66,7 @@ values, or for hosts upgrading from `0.37.0`, `0.38.0` or `0.39.0` that called
 See the [usage guide](docs/usage.md#object-verification-restore-and-compaction-ceilings)
 for configuration details.
 
-## 0.40.0: Storage 0.27 compatibility
+## 0.41.0: Storage 0.27 compatibility
 
 **Action needed** for hosts that pass a storage backend to
 `BlobStoreBackupRepository` or `BlobStoreRestoreObjectSink`. Upgrade the
