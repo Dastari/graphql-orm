@@ -41,6 +41,14 @@ Build docs with warnings denied:
 RUSTDOCFLAGS="-D warnings" cargo doc -p graphql-orm-storage --no-deps
 ```
 
+Standalone consumers of the optional providers must also build without this
+repository's lockfiles. CI runs this on every change and weekly; run it after
+changing a provider dependency:
+
+```bash
+python3 scripts/check-storage-fresh-consumers.py
+```
+
 ## S3 Integration Tests
 
 The real-service round trip is opt-in: it returns without contacting a service
@@ -182,6 +190,9 @@ cargo test -p graphql-orm-storage --no-default-features --features s3 \
 The child entry point is an implementation detail; invoke the parent fixture
 above. No Docker, cloud account, external endpoint or application secret is used.
 The HTTP loopback regressions run from the `s3_integration` module in `storage_s3`.
+The [buffer budget tests](../tests/storage_s3/s3_buffer_budget.rs) hold part
+responses on their own loopback server to check how many parts an automatic
+multipart write keeps in flight, and that refused or cancelled writes abort.
 
 The all-targets provider Clippy command above enables local defaults and Azure
 so its local example and Azure placeholder test helpers are compiled in their
