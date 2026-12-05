@@ -10,6 +10,14 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.192.0 (breaking release)
+
+- Merge main's AI 0.189.0 and 0.190.0 changes (custody field-policy
+  row-independence forwarding and per-principal session triage) into the
+  breaking line. `AI_SCHEMA_MODULE_VERSION` is `0.89.0`, combining main's
+  `0.88.0` triage tables with the breaking line's `0.87.0` additions.
+  [Migration](MIGRATION.md#sync-main-ai-01900-into-the-breaking-release)
+
 ## Unreleased - 0.188.0 (breaking release)
 
 - **Breaking (#1043).** Clamp the fixed broker's Changed predicate ceiling to
@@ -22,15 +30,15 @@ supersedes: []
   terminal code `subscription_egress_denied` (and both read-only and supervised
   coordinators report `Failed` instead of entering `RecoveryRequired`), while
   audit-sink or pre-decision failures never close as
-  `subscription_egress_denied`. Advances `AI_SCHEMA_MODULE_VERSION` to `0.87.0`
-  (upgrading from released `0.85.0` combines `#551`'s two additive nullable
-  tool-call columns with `#1043`'s new persisted `"failed"` adoption state, with
-  no row backfill and zero additional DDL steps from the unreleased `0.86.0`
-  integration module; restoring an older backup onto `0.87.0` passes the
-  verified backup manifest's authentic module fingerprint to
+  `subscription_egress_denied`. Advances `AI_SCHEMA_MODULE_VERSION` to `0.89.0`
+  (combining `#551`'s two additive nullable tool-call columns, with no row
+  backfill, and `#1043`'s new persisted `"failed"` adoption state with the
+  session-triage tables of module `0.88.0`; restoring an older backup onto
+  `0.89.0` restores into the schema it was taken from, applies the `0.89.0`
+  plan, passes the verified backup manifest's authentic module fingerprint to
   `reconcile_restore`, reviews the expected
   `AI_RESTORE_SCHEMA_FINGERPRINT_MISMATCH` fatal issue with clean checkpoint
-  audits, and opens a live `0.87.0` epoch via `acknowledge_reviewed_restore`;
+  audits, and opens a live `0.89.0` epoch via `acknowledge_reviewed_restore`;
   older builds report fatal issues at reconcile and acknowledgement accepts
   them by design, so operators must never acknowledge a newer-backup mismatch
   or roll back in place). Removes the default implementation of
@@ -359,6 +367,81 @@ supersedes: []
   triggers a forced tree kill, and attempted writes retire their request IDs.
   The protocol actor still allowlists lifecycle metadata in thread and turn
   snapshots and user-message echoes. No data migration is needed.
+
+## Unreleased - 0.190.0
+
+- **Added:** per-principal session triage and lightweight visit/unread tracking
+  (#1057), bumping `AI_SCHEMA_MODULE_VERSION` from `0.85.0` to `0.88.0` with
+  two additive tables (`graphql_orm_ai_session_triage` and
+  `graphql_orm_ai_session_visits`) and no column changes to existing tables:
+  - Added `AiSessionTriageService`, `AiSessionSnoozeWakeupService`,
+    `OrmAiSessionTriageService`, `AiSessionTriageLimits`,
+    `AiSessionSnoozeWakeupReport`, `AiSessionSettledOverride`,
+    `AiSessionTriageView`, `AiSessionVisitView`, `AiSessionTriageEntry`,
+    `AiSessionTriagePage`, `AiSessionTriageFilterInput`, and typed triage/visit
+    inputs.
+  - Added composable GraphQL fields on `AiQueryRoot` (`aiSessionTriage`,
+    `aiSessionsTriage`, `aiTriageSessions` returning `AiSessionTriagePage` with
+    `entries`, `hasMore`, and `scanTruncated`) and `AiMutationRoot`
+    (`settleAiSession`, `unsettleAiSession`, `pinAiSession`, `unpinAiSession`,
+    `snoozeAiSession`, `unsnoozeAiSession`, `markAiSessionVisited`,
+    `markAiSessionUnread`), automatically registered as AI control-plane roots
+    and respecting camelCase/PascalCase build conventions.
+  - **Triage listing & batch reads:** `aiTriageSessions` drives `pinned: true`,
+    `snoozed: true`, and `settled: true` queries directly from the caller's
+    triage rows under the same `AiAccessPolicy` and always merges the caller's
+    pinned and currently-snoozed rows into unfiltered/other queries so old
+    pinned or snoozed sessions outside the recent-activity scan window
+    (`maximum_list_scan_sessions`, default `500`, paged via `(last_activity_at
+    DESC, id DESC)` keyset cursors) are never dropped. Bounded scans report
+    `scan_truncated` / `scanTruncated` when the configured scan window is
+    reached. `aiSessionsTriage` identically omits nonexistent, non-owned,
+    deleted, and policy-denied IDs without failing the batch (no existence
+    oracle).
+  - **Settle / Unsettle:** settling an idle active session applies immediately
+    without overloading `archived`; settling during an active run records
+    `PendingTurnEnd` and applies cleanly when the turn completes with no
+    remaining active/waiting runs; failed, cancelled, and recovery-required
+    runs (including claim-quarantine and subscription-wait quarantine paths),
+    pending approvals, and newly queued user messages or retries automatically
+    unsettle the session back to active; archiving clears active snoozes and
+    pending turn-end markers.
+  - **Pin & Snooze:** pinning supports explicit UTF-8 lexicographic
+    `pin_order_key` sorting or deterministic `~`-prefixed chronological default
+    keys (`~<20-digit unix timestamp>:<session_id>`) so explicit ASCII
+    alphanumeric keys sort before default-pinned sessions; snoozing accepts
+    bounded future timestamps and wakes sessions back to active with durable
+    `session_snooze_woke` inbox events when `snoozed_until` elapses
+    (`wake_expired_snoozes`) or when new user input or a retry arrives.
+  - **Lightweight per-principal visit / unread tracking:** `markAiSessionVisited`
+    and `markAiSessionUnread` update `graphql_orm_ai_session_visits` strictly
+    for the authenticated `AuthPrincipal` without mutating `AiSessionRecord`
+    timestamps, `stream_head`, `row_version`, or session/inbox event streams.
+  - **Security & Retention:** all triage and visit APIs refuse delegated
+    credentials, enforce `AiAccessPolicy` and ownership/scope boundaries, and
+    isolate rows strictly by `(session_id, principal_kind, principal_subject)`;
+    session deletion retention (`OrmAiSessionRetentionService`) purges triage
+    and visit rows in dedicated bounded passes in the same transaction that
+    finalizes deleted sessions.
+  [Migration](MIGRATION.md#01890-to-01900-session-triage-and-visit-tracking)
+
+## Unreleased - 0.189.0
+
+- **Fixed:** Forward `FieldPolicy::is_read_field_row_independent` through
+  `CustodyFieldPolicy` to the host `FieldPolicy` so row-independence opt-ins
+  configured on the host policy are preserved on the custody database handle.
+  [Migration](MIGRATION.md#01850-to-01890-custody-field-policy-row-independence-forwarding)
+
+## Unreleased - 0.187.0
+
+- **Changed:** Local harness registration and reviewed updater plans reject
+  Unicode line and paragraph separators in executable paths and arguments.
+  The same validation applies to the local harness working directory and
+  executable version. Configuration errors identify the field and omit its
+  value (#1064).
+  [Migration](MIGRATION.md#01870-harness-configuration-characters)
+- **Changed:** Harness update advisories reject U+2028 and U+2029 in
+  display-only manual update commands.
 
 ## Unreleased - 0.185.0
 

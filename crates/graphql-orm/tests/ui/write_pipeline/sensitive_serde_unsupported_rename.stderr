@@ -1,0 +1,5 @@
+error: unsupported #[serde(rename(...))] option on #[graphql_orm(sensitive)] field; expected serialize or deserialize
+  --> tests/ui/write_pipeline/sensitive_serde_unsupported_rename.rs:16:20
+   |
+16 |     #[serde(rename(unsupported = "wire_secret"))]
+   |                    ^^^^^^^^^^^

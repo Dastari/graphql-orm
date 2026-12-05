@@ -13,7 +13,7 @@ supersedes: []
 AI 0.188.0 clamps the fixed broker's Changed predicate ceiling to the runtime's
 deployment egress boundary, closes audited egress-denied durable waits at
 queueing or adoption with terminal code `subscription_egress_denied` (advancing
-`AI_SCHEMA_MODULE_VERSION` to `0.87.0` for the persisted `"failed"` adoption
+`AI_SCHEMA_MODULE_VERSION` to `0.89.0` for the persisted `"failed"` adoption
 state and requiring custom checkpoint adapters/wrappers to implement
 `subscription_adoption_egress_denied_closed`), and validates hidden and unknown
 predicate fields through the same pre-compilation path with uniform
@@ -80,7 +80,7 @@ retained entities keep their grouped roots.
 
 Under the classified native supervised coordinator, a fixed-broker session
 can also reach generated mutations, which are classified, rule-checked and
-approved as the resolved mutation. Apply AI schema module 0.87.0 (superseding unreleased 0.86.0).
+approved as the resolved mutation. Apply AI schema module 0.89.0 (superseding unreleased 0.86.0 and 0.87.0).
 [Generated mutations through the broker](docs/capability-discovery-and-execution.md#generated-mutations-through-the-fixed-broker) ·
 [migration](MIGRATION.md#generated-mutations-through-the-capability-broker-551)
 
@@ -89,6 +89,35 @@ host registers as durable waits classified by the resolved subscription;
 the wait answers the provider's broker call.
 [Generated subscriptions through the broker](docs/capability-discovery-and-execution.md#generated-subscriptions-through-the-fixed-broker) ·
 [migration](MIGRATION.md#generated-subscriptions-through-the-capability-broker-551)
+
+AI 0.190.0 adds per-principal session triage (`AiSessionTriageService`,
+`OrmAiSessionTriageService`, `AiSessionSnoozeWakeupService`) for
+settle/unsettle (`settled_at`, `settled_override`, `unsettled_at`, including
+deferred `PendingTurnEnd` settling and automatic unsettle on failed, cancelled,
+or recovery-required/quarantined turns, pending approvals, or new user
+messages/retries), deterministic pinning (`pinned_at`, `pin_order_key`, with
+`~`-prefixed chronological defaults so explicit ASCII keys sort first), timed
+snooze with automatic inbox wakeups (`snoozed_until`, `last_snooze_wake_at`),
+bounded triage listing (`AiSessionTriagePage` with `entries`, `has_more`, and
+`scan_truncated`, always driving pinned/snoozed rows from the triage table under
+`AiAccessPolicy`), no-oracle batch reads (`aiSessionsTriage`), and lightweight
+per-principal visit/unread tracking (`last_visited_at`, `marked_unread_at`)
+stored separately from `AiSessionRecord` so read/unread updates never mutate
+conversation timestamps or event streams.
+Bumps `AI_SCHEMA_MODULE_VERSION` to `0.88.0` (additive tables
+`graphql_orm_ai_session_triage` and `graphql_orm_ai_session_visits`; existing
+tables and backups remain untouched).
+See the [migration guide](MIGRATION.md#01890-to-01900-session-triage-and-visit-tracking).
+
+AI 0.189.0 forwards `FieldPolicy::is_read_field_row_independent` through
+`CustodyFieldPolicy` so a host's row-independence declaration survives the
+custody database wrapper. No schema or data migration is needed.
+See the [migration guide](MIGRATION.md#01850-to-01890-custody-field-policy-row-independence-forwarding).
+
+AI 0.187.0 rejects Unicode line and paragraph separators in local harness
+paths, arguments, and executable versions. The same rule applies to reviewed
+updater paths and arguments and to display-only manual update commands.
+See the [migration guide](MIGRATION.md#01870-harness-configuration-characters).
 
 AI 0.185.0 enforces per-instance `AiHarnessControlPlaneAccessPolicy` filtering
 on `aiHarnesses`, `aiHarnessQuotas`, and `aiHarnessPooledQuota` (after the

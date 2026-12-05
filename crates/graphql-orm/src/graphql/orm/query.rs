@@ -307,6 +307,13 @@ pub trait Entity: DatabaseEntity + DatabaseSchema + EntityRelations + DatabaseSe
         &[]
     }
 
+    /// Serialized JSON keys for sensitive persisted fields, including any
+    /// `#[serde(rename = "...")]` or `#[serde(rename_all = "...")]` names.
+    #[doc(hidden)]
+    fn __gom_sensitive_json_keys() -> &'static [&'static str] {
+        &[]
+    }
+
     /// Handwritten resolver fields hosted by the generated GraphQL object,
     /// declared with `#[graphql_orm(object_fields)]` and
     /// `#[graphql_orm::graphql_object_fields]`. They are computed and

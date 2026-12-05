@@ -7,11 +7,12 @@ use async_graphql::{Enum, SimpleObject};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
+use crate::harness_text::is_invalid_command_character;
 use crate::{AiError, AiScope, valid_sha256};
 
 use super::{
     AiHarnessInstanceId, MAX_AI_HARNESS_COMMAND_BYTES, MAX_AI_HARNESS_UPDATE_ARGV,
-    is_control_or_format, validate_display_text, validate_driver_kind, validate_instance_id,
+    validate_display_text, validate_driver_kind, validate_instance_id,
     validate_optional_display_text, validate_timestamp,
 };
 
@@ -121,7 +122,8 @@ const FORBIDDEN_LAUNCHER_OR_INTERPRETER_STEMS: &[&str] = &[
 ///
 /// Constructed exclusively by reviewed host/driver code—never from user or
 /// GraphQL input. Rejects non-updatable origins, relative paths, `.`/`..`
-/// path segments, control/Unicode format characters, over-limit arguments,
+/// path segments, control and Unicode format characters, Unicode line and
+/// paragraph separators, over-limit arguments,
 /// shell interpreters (including suffixed names such as `bash.real`),
 /// launchers (`env`, `busybox`, `toybox`, `sudo`, `doas`, `su`, etc.), and
 /// scripting interpreters (`python*`, `perl*`, `ruby*`, `node*`, etc.). For
@@ -151,7 +153,8 @@ impl AiHarnessUpdateArgvPlan {
     /// Returns [`AiError::InvalidConfiguration`] when `install_origin` does
     /// not permit reviewed auto-updates, `executable` is not a clean absolute
     /// allowlisted/non-shell/non-launcher/non-interpreter path, or `args`
-    /// violate count, length, or control/format-character bounds.
+    /// exceed count or length bounds or contain control or format characters
+    /// or the Unicode line (U+2028) or paragraph (U+2029) separator.
     pub fn new(
         install_origin: AiHarnessInstallOrigin,
         executable: impl Into<String>,
@@ -165,7 +168,7 @@ impl AiHarnessUpdateArgvPlan {
         let executable = executable.into();
         if executable.is_empty()
             || executable.len() > MAX_AI_HARNESS_COMMAND_BYTES
-            || executable.chars().any(is_control_or_format)
+            || executable.chars().any(is_invalid_command_character)
         {
             return Err(AiError::InvalidConfiguration(
                 "invalid AI harness updater executable".to_owned(),
@@ -225,7 +228,8 @@ impl AiHarnessUpdateArgvPlan {
         let args: Vec<String> = args.into_iter().collect();
         if args.len() > MAX_AI_HARNESS_UPDATE_ARGV
             || args.iter().any(|arg| {
-                arg.len() > MAX_AI_HARNESS_COMMAND_BYTES || arg.chars().any(is_control_or_format)
+                arg.len() > MAX_AI_HARNESS_COMMAND_BYTES
+                    || arg.chars().any(is_invalid_command_character)
             })
         {
             return Err(AiError::InvalidConfiguration(
@@ -274,6 +278,9 @@ pub struct AiHarnessUpdateAdvisory {
     /// Whether admin-triggered reviewed auto-update is supported for this origin.
     pub can_auto_update: bool,
     /// Display-only manual update command for operator reference; never executed.
+    ///
+    /// Validation rejects control and format characters and the Unicode line
+    /// and paragraph separators.
     pub manual_command_display_only: Option<String>,
     /// Advisory check time in Unix seconds.
     pub checked_at: i64,
@@ -297,7 +304,7 @@ impl AiHarnessUpdateAdvisory {
         if let Some(command) = &self.manual_command_display_only
             && (command.trim().is_empty()
                 || command.len() > MAX_AI_HARNESS_COMMAND_BYTES
-                || command.chars().any(is_control_or_format))
+                || command.chars().any(is_invalid_command_character))
         {
             return Err(AiError::InvalidInput(
                 "invalid AI harness manual update command".to_owned(),

@@ -38,6 +38,7 @@ packages=(
   graphql-orm-storage
   graphql-orm-backup
   graphql-orm-ai
+  graphql-orm-ai-harnesses
   graphql-orm-router-protocol
   graphql-orm-router
 )

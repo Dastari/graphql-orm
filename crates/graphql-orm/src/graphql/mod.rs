@@ -31,6 +31,9 @@ pub mod __policy_object {
     /// Asserts that `T` was rewritten by `graphql_policy_object`.
     pub fn assert_installed<T: Installed>() {}
 }
+/// Shared input-object and enum glue for generated GraphQL types; generated code only.
+#[doc(hidden)]
+pub mod input_object;
 pub mod structural_auth;
 pub mod subscriptions;
 /// Shared output glue for generated wrapper objects; generated code only.

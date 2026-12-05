@@ -1668,9 +1668,9 @@ pub(crate) fn emit_filter_struct(
         None => quote! { ::graphql_orm::graphql::orm::SqlValue::String(value.clone()) },
     };
 
-    quote! {
+    let filter_struct = crate::input_object::input_object(quote! {
         #[doc = #doc]
-        #[derive(::graphql_orm::async_graphql::InputObject, Default, Clone, Debug)]
+        #[derive(Default, Clone, Debug)]
         #[graphql(name = #filter_name_str, rename_fields = #field_case_rule)]
         pub struct #filter_name {
             pub eq: ::core::option::Option<#value_ty>,
@@ -1678,6 +1678,9 @@ pub(crate) fn emit_filter_struct(
             pub in_list: ::core::option::Option<::std::vec::Vec<#value_ty>>,
             pub not_in: ::core::option::Option<::std::vec::Vec<#value_ty>>,
         }
+    });
+    quote! {
+        #filter_struct
 
         impl #filter_name {
             /// Validate operand list bounds and dialect parameter limits.

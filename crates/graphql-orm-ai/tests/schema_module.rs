@@ -10,8 +10,8 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
 
     assert_eq!(catalog.modules().len(), 1);
     assert_eq!(catalog.modules()[0].version, AI_SCHEMA_MODULE_VERSION);
-    assert_eq!(AI_SCHEMA_MODULE_VERSION, "0.87.0");
-    assert_eq!(catalog.entities().len(), 50);
+    assert_eq!(AI_SCHEMA_MODULE_VERSION, "0.89.0");
+    assert_eq!(catalog.entities().len(), 52);
     // The stored-response ledger keeps its identifiers in backups so a
     // restored deletion debt is not lost.
     let ledger = catalog
@@ -441,6 +441,84 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
             .iter()
             .any(|column| column.name == "protected_state" && column.nullable)
     );
+    let session_triage = schema
+        .tables
+        .iter()
+        .find(|table| table.table_name == "graphql_orm_ai_session_triage")
+        .expect("session triage table should exist");
+    for required_column in [
+        "session_id",
+        "principal_kind",
+        "principal_subject",
+        "settled_at",
+        "settled_override",
+        "unsettled_at",
+        "pinned_at",
+        "pin_order_key",
+        "snoozed_until",
+        "last_snooze_wake_at",
+        "last_updated_at",
+        "row_version",
+    ] {
+        assert!(
+            session_triage
+                .columns
+                .iter()
+                .any(|column| column.name == required_column),
+            "missing session triage column {required_column}"
+        );
+    }
+    assert!(session_triage.indexes.iter().any(|index| {
+        index.is_unique && index.columns == ["session_id", "principal_kind", "principal_subject"]
+    }));
+    let session_triage_metadata = catalog
+        .entities()
+        .iter()
+        .find(|entity| entity.table_name == "graphql_orm_ai_session_triage")
+        .expect("session triage metadata should exist");
+    assert!(
+        session_triage_metadata
+            .fields
+            .iter()
+            .all(|field| field.backup_policy == ColumnBackupPolicy::Include)
+    );
+    let session_visits = schema
+        .tables
+        .iter()
+        .find(|table| table.table_name == "graphql_orm_ai_session_visits")
+        .expect("session visits table should exist");
+    for required_column in [
+        "session_id",
+        "principal_kind",
+        "principal_subject",
+        "last_visited_at",
+        "last_visited_stream_head",
+        "marked_unread_at",
+        "last_updated_at",
+        "row_version",
+    ] {
+        assert!(
+            session_visits
+                .columns
+                .iter()
+                .any(|column| column.name == required_column),
+            "missing session visits column {required_column}"
+        );
+    }
+    assert!(session_visits.indexes.iter().any(|index| {
+        index.is_unique && index.columns == ["session_id", "principal_kind", "principal_subject"]
+    }));
+    let session_visits_metadata = catalog
+        .entities()
+        .iter()
+        .find(|entity| entity.table_name == "graphql_orm_ai_session_visits")
+        .expect("session visits metadata should exist");
+    assert!(
+        session_visits_metadata
+            .fields
+            .iter()
+            .all(|field| field.backup_policy == ColumnBackupPolicy::Include)
+    );
 }
 
 #[test]
@@ -809,13 +887,14 @@ async fn tool_call_provider_identity_upgrade_is_additive_and_keeps_rows_direct()
     assert_eq!(tool_id, "records.update");
 }
 
-/// Schema module 0.87.0 introduces the persisted `"failed"` subscription wait
-/// adoption state with no physical DDL changes. Its advertised module version
-/// and fingerprint must differ from 0.86.0 so older 0.86.0 restore code rejects
-/// 0.87.0 backups by module version/fingerprint instead of treating `"failed"`
-/// as an unknown state value, while `protected_outcome` stays backup-redacted.
+/// Schema module 0.89.0 carries the persisted `"failed"` subscription wait
+/// adoption state, which has no physical DDL of its own. Its advertised module
+/// version and fingerprint must differ from 0.86.0 so older 0.86.0 restore code
+/// rejects 0.89.0 backups by module version/fingerprint instead of treating
+/// `"failed"` as an unknown state value, while `protected_outcome` stays
+/// backup-redacted.
 #[test]
-fn schema_module_0_87_0_advertises_new_version_and_refuses_downgrade_by_fingerprint() {
+fn schema_module_0_89_0_advertises_new_version_and_refuses_downgrade_by_fingerprint() {
     use graphql_orm::graphql::orm::{
         EntityMetadata, OrmSchemaModule, SchemaModuleDescriptor, SchemaModuleRestoreHook,
     };
@@ -841,13 +920,13 @@ fn schema_module_0_87_0_advertises_new_version_and_refuses_downgrade_by_fingerpr
     }
 
     let current_catalog =
-        SchemaModuleCatalog::compose(&[&AiSchemaModule]).expect("0.87.0 AI module should compose");
+        SchemaModuleCatalog::compose(&[&AiSchemaModule]).expect("0.89.0 AI module should compose");
     let legacy_catalog = SchemaModuleCatalog::compose(&[&LegacyAiSchemaModule086])
         .expect("0.86.0 AI module should compose");
     let current = &current_catalog.modules()[0];
     let legacy = &legacy_catalog.modules()[0];
 
-    assert_eq!(current.version, "0.87.0");
+    assert_eq!(current.version, "0.89.0");
     assert_eq!(legacy.version, "0.86.0");
     assert_ne!(
         current.fingerprint, legacy.fingerprint,
@@ -869,7 +948,7 @@ fn schema_module_0_87_0_advertises_new_version_and_refuses_downgrade_by_fingerpr
         ColumnBackupPolicy::Redact
     );
 
-    // An older 0.86.0 reconciler refuses a 0.87.0 backup snapshot by module
+    // An older 0.86.0 reconciler refuses a 0.89.0 backup snapshot by module
     // fingerprint mismatch.
     let legacy_reconciler = AiRestoreReconciler::new(legacy.fingerprint.clone());
     let plan = legacy_reconciler.plan(&AiRestoreSnapshotFacts {
@@ -899,7 +978,7 @@ fn schema_module_0_87_0_advertises_new_version_and_refuses_downgrade_by_fingerpr
         plan.issues
             .iter()
             .any(|issue| issue.code == "AI_RESTORE_SCHEMA_FINGERPRINT_MISMATCH"),
-        "0.86.0 reconciler must refuse 0.87.0 backup by fingerprint: {:?}",
+        "0.86.0 reconciler must refuse 0.89.0 backup by fingerprint: {:?}",
         plan.issues
     );
 }

@@ -576,3 +576,85 @@ fn extension_payload_rejects_nesting_depth_above_limit() {
         assert_eq!(error.kind(), ProtocolErrorKind::InvalidDescriptor);
     }
 }
+
+#[test]
+fn extension_payload_byte_cap_refuses_oversized_and_bounds_configured_limits() {
+    use graphql_orm_router_protocol::{
+        DEFAULT_MAX_EXTENSION_PAYLOAD_BYTES, MAX_CONFIGURABLE_EXTENSION_PAYLOAD_BYTES,
+    };
+
+    // An extension payload exceeding the default 1 MiB cap is refused across
+    // constructor, builder, wire decode, and validation.
+    let oversized_default = serde_json::json!({
+        "blob": "x".repeat(DEFAULT_MAX_EXTENSION_PAYLOAD_BYTES)
+    });
+    assert!(
+        serde_json::to_vec(&oversized_default).unwrap().len() > DEFAULT_MAX_EXTENSION_PAYLOAD_BYTES
+    );
+    let error = DescriptorExtension::new("oversized", 1, oversized_default.clone())
+        .expect_err("payload above default 1 MiB cap must be rejected");
+    assert_eq!(error.kind(), ProtocolErrorKind::InvalidDescriptor);
+
+    // An explicit bounded limit up to 16 MiB accepts the 1+ MiB payload while
+    // default decoding still refuses it and higher limits still enforce their cap.
+    let two_mib = 2 * 1024 * 1024;
+    let extension = DescriptorExtension::new_with_max_payload_bytes(
+        "bounded-large",
+        1,
+        oversized_default,
+        two_mib,
+    )
+    .expect("payload within explicit 2 MiB cap must be accepted");
+    let built = SubgraphDescriptorBuilder::new(
+        "inventory-service",
+        "inventory",
+        "https://inventory.example/graphql",
+        "https://inventory.example/schema.graphql",
+        Fingerprint::sha256("schema"),
+    )
+    .unwrap()
+    .max_extension_payload_bytes(two_mib)
+    .extension(extension)
+    .build()
+    .expect("builder with matching 2 MiB cap must succeed");
+    let wire_json = serde_json::to_string(&built).unwrap();
+
+    let default_rejected = SubgraphDescriptor::from_json_compatible(&wire_json)
+        .expect_err("default 1 MiB decode must reject >1 MiB extension");
+    assert_eq!(
+        default_rejected.kind(),
+        ProtocolErrorKind::InvalidDescriptor
+    );
+
+    let decoded = SubgraphDescriptor::from_json_compatible_with_max_extension_payload_bytes(
+        &wire_json, two_mib,
+    )
+    .expect("decode with 2 MiB cap must succeed");
+    assert_eq!(decoded, built);
+
+    // A payload exceeding the configured cap is still refused.
+    let above_two_mib = serde_json::json!({ "blob": "y".repeat(two_mib) });
+    let error =
+        DescriptorExtension::new_with_max_payload_bytes("still-too-big", 1, above_two_mib, two_mib)
+            .expect_err("payload above configured cap must be rejected");
+    assert_eq!(error.kind(), ProtocolErrorKind::InvalidDescriptor);
+
+    // Zero and limits above MAX_CONFIGURABLE_EXTENSION_PAYLOAD_BYTES are refused.
+    for invalid_limit in [0, MAX_CONFIGURABLE_EXTENSION_PAYLOAD_BYTES + 1] {
+        let error = DescriptorExtension::new_with_max_payload_bytes(
+            "invalid-limit",
+            1,
+            serde_json::json!({"ok": true}),
+            invalid_limit,
+        )
+        .expect_err("invalid byte limit must be rejected");
+        assert_eq!(error.kind(), ProtocolErrorKind::InvalidDescriptor);
+
+        let error = SubgraphDescriptor::from_json_compatible_with_max_extension_payload_bytes(
+            &wire_json,
+            invalid_limit,
+        )
+        .expect_err("decode with invalid byte limit must be rejected");
+        assert_eq!(error.kind(), ProtocolErrorKind::InvalidDescriptor);
+    }
+}

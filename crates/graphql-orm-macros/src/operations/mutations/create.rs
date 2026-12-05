@@ -107,14 +107,17 @@ pub(in crate::operations) fn create(
     // Only a create input with a public member is a valid GraphQL input. Upsert
     // shares it and is generated only where create is.
     let graphql_create_input_definition = if generates_public_create {
-        quote! {
-            #nested_assertions
-            #[derive(::graphql_orm::async_graphql::InputObject, Clone, Debug)]
+        let input_struct = crate::input_object::input_object(quote! {
+            #[derive(Clone, Debug)]
             #[graphql(name = #create_input_str, rename_fields = #field_case_rule)]
             struct #graphql_create_input {
                 #(#graphql_create_input_fields)*
                 #nested_fields
             }
+        });
+        quote! {
+            #nested_assertions
+            #input_struct
 
             impl ::std::convert::From<#graphql_create_input> for #create_input {
                 fn from(input: #graphql_create_input) -> Self {
@@ -211,7 +214,7 @@ pub(in crate::operations) fn create(
                     #check_binding
                     #graphql_post_image_check
                     let after_state = ::std::option::Option::Some(
-                        ::graphql_orm::graphql::orm::entity_state(&entity)
+                        ::graphql_orm::graphql::orm::entity_state_for_entity(&entity)
                             .map_err(::graphql_orm::graphql::errors::graphql_error_from_sqlx)?
                     );
 
@@ -285,7 +288,7 @@ pub(in crate::operations) fn create(
             hook_ctx.commit_and_emit_tracked(::std::option::Option::Some(&__gom_outcome)).await.map_err(::graphql_orm::graphql::errors::graphql_error_from_sqlx)?;
         }
     } else if generates_public_create {
-        let insert = prepare_insert(&rebind_insert);
+        let insert = prepare_insert(&TokenStream::new());
         let adapter_name = quote::format_ident!("__Gom{}CreateAdapter", struct_name);
         let adapter = quote! {
             // Keep the key type private even when the entity is public.
@@ -304,6 +307,7 @@ pub(in crate::operations) fn create(
                 type Input = #create_input;
                 type Key = #create_key_type;
 
+                const __GOM_INSERT_SQL: &'static str = #insert_sql;
                 const __GOM_CREATE_MUTATION_FIELDS: &'static [&'static str] = &[#(#create_mutation_field_literals),*];
 
                 #[allow(unused_variables)]
@@ -329,7 +333,6 @@ pub(in crate::operations) fn create(
                     #insert
                     ::std::result::Result::Ok(::graphql_orm::__private::write_pipeline::GeneratedCreateInsert {
                         key: created_pk,
-                        sql,
                         values: bind_values,
                     })
                 }

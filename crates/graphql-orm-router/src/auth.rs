@@ -8,7 +8,7 @@ use std::{
 use futures::future::BoxFuture;
 use graphql_orm_router_protocol::{
     ArgumentDescriptor, AuthorizationRequirement, OperationDescriptor, RootOperationType,
-    ScopeTemplate, SubgraphDescriptor,
+    ScopeTemplate,
 };
 use hive_router::{
     query_planner::{
@@ -339,20 +339,24 @@ pub(crate) struct AuthorizationCatalog {
 impl AuthorizationCatalog {
     pub(crate) fn build(
         graph: &ActiveGraph,
-        descriptors: &[SubgraphDescriptor],
+        descriptors: &[crate::lifecycle::ValidatedSubgraphDescriptor],
+        max_extension_payload_bytes: usize,
     ) -> Result<Self, RouterError> {
         let expected = graph_root_contract(graph)?;
         let mut operations = BTreeMap::new();
-        for descriptor in descriptors {
-            descriptor.validate_compatible().map_err(|error| {
-                RouterError::new(
-                    RouterErrorKind::AuthorizationMetadata,
-                    format!(
-                        "authorization descriptor for subgraph `{}` is invalid: {error}",
-                        descriptor.subgraph.name.as_str()
-                    ),
-                )
-            })?;
+        for validated in descriptors {
+            let descriptor = validated.descriptor();
+            validated
+                .revalidate_for_limit(max_extension_payload_bytes)
+                .map_err(|error| {
+                    RouterError::new(
+                        RouterErrorKind::AuthorizationMetadata,
+                        format!(
+                            "authorization descriptor for subgraph `{}` is invalid: {error}",
+                            descriptor.subgraph.name.as_str()
+                        ),
+                    )
+                })?;
             if !descriptor.capabilities.authorization_metadata {
                 return Err(RouterError::new(
                     RouterErrorKind::AuthorizationMetadata,
@@ -982,7 +986,8 @@ mod tests {
     use super::*;
     use graphql_orm_router_protocol::{
         AdvertisedEndpoint, CapabilitySet, DescriptorFingerprints, Fingerprint, GraphqlEndpoints,
-        ProtocolVersion, SchemaAdvertisement, SubgraphId, SubgraphIdentity, SubgraphName,
+        ProtocolVersion, SchemaAdvertisement, SubgraphDescriptor, SubgraphId, SubgraphIdentity,
+        SubgraphName,
     };
 
     const POLICY_SDL: &str = r#"
@@ -996,6 +1001,25 @@ mod tests {
         assert!(AuthenticatedPrincipal::new("subject", ["records read"], None).is_err());
         assert!(ExactScopeMatcher.matches("records.read", "records.read"));
         assert!(!ExactScopeMatcher.matches("records.*", "records.read"));
+    }
+
+    fn build_default_catalog(
+        graph: &ActiveGraph,
+        descriptors: &[SubgraphDescriptor],
+    ) -> Result<AuthorizationCatalog, RouterError> {
+        let limit = graphql_orm_router_protocol::DEFAULT_MAX_EXTENSION_PAYLOAD_BYTES;
+        let validated = descriptors
+            .iter()
+            .cloned()
+            .map(|descriptor| {
+                crate::lifecycle::ValidatedSubgraphDescriptor::validate(descriptor, limit).map_err(
+                    |error| {
+                        RouterError::new(RouterErrorKind::AuthorizationMetadata, error.to_string())
+                    },
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        AuthorizationCatalog::build(graph, &validated, limit)
     }
 
     #[test]
@@ -1026,11 +1050,11 @@ mod tests {
                 authorization: AuthorizationRequirement::Public,
             },
         ]);
-        assert!(AuthorizationCatalog::build(&graph, std::slice::from_ref(&complete)).is_ok());
+        assert!(build_default_catalog(&graph, std::slice::from_ref(&complete)).is_ok());
 
         let missing = descriptor(vec![complete.operations[0].clone()]);
         assert_eq!(
-            AuthorizationCatalog::build(&graph, &[missing])
+            build_default_catalog(&graph, &[missing])
                 .unwrap_err()
                 .kind(),
             RouterErrorKind::AuthorizationMetadata
@@ -1040,14 +1064,12 @@ mod tests {
         stale_operations[0].arguments[0].graphql_type = "String!".to_owned();
         let stale = descriptor(stale_operations);
         assert_eq!(
-            AuthorizationCatalog::build(&graph, &[stale])
-                .unwrap_err()
-                .kind(),
+            build_default_catalog(&graph, &[stale]).unwrap_err().kind(),
             RouterErrorKind::AuthorizationMetadata
         );
 
         assert_eq!(
-            AuthorizationCatalog::build(&graph, &[complete.clone(), complete.clone()])
+            build_default_catalog(&graph, &[complete.clone(), complete.clone()])
                 .unwrap_err()
                 .kind(),
             RouterErrorKind::AuthorizationMetadata
@@ -1057,7 +1079,7 @@ mod tests {
         incapable.capabilities.authorization_metadata = false;
         incapable.fingerprints.combined = incapable.combined_fingerprint();
         assert_eq!(
-            AuthorizationCatalog::build(&graph, &[incapable])
+            build_default_catalog(&graph, &[incapable])
                 .unwrap_err()
                 .kind(),
             RouterErrorKind::AuthorizationMetadata
@@ -1108,7 +1130,7 @@ mod tests {
         let mut descriptor = descriptor(operations);
         descriptor.fingerprints.schema = Fingerprint::sha256(ENTITY_SDL);
         descriptor.fingerprints.combined = descriptor.combined_fingerprint();
-        AuthorizationCatalog::build(&entity_graph(), &[descriptor]).unwrap()
+        build_default_catalog(&entity_graph(), &[descriptor]).unwrap()
     }
 
     fn normalized(graph: &ActiveGraph, query: &str) -> OperationDefinition {
@@ -1170,7 +1192,7 @@ mod tests {
         undescribed.fingerprints.schema = Fingerprint::sha256(ENTITY_SDL);
         undescribed.fingerprints.combined = undescribed.combined_fingerprint();
         assert_eq!(
-            AuthorizationCatalog::build(&graph, &[undescribed])
+            build_default_catalog(&graph, &[undescribed])
                 .unwrap_err()
                 .kind(),
             RouterErrorKind::AuthorizationMetadata,

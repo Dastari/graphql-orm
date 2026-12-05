@@ -1873,6 +1873,87 @@ async fn replay_rechecks_entity_access_at_the_tick(db: &Database) -> TestResult 
     Ok(())
 }
 
+async fn changed_where_field_policy_revocation_ends_idle_stream_on_recheck_tick(
+    db: &Database,
+) -> TestResult {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    struct WhereLabelPolicy(Arc<AtomicBool>);
+
+    impl FieldPolicy for WhereLabelPolicy {
+        fn can_read_field<'a>(
+            &'a self,
+            _: &'a async_graphql::Context<'_>,
+            _: &'a Database,
+            _: &'static str,
+            field: &'static str,
+            _: Option<&'static str>,
+            _: Option<&'a (dyn std::any::Any + Send + Sync)>,
+        ) -> graphql_orm::futures::future::BoxFuture<'a, async_graphql::Result<bool>> {
+            Box::pin(async move {
+                if field.eq_ignore_ascii_case("label") {
+                    Ok(self.0.load(Ordering::SeqCst))
+                } else {
+                    Ok(true)
+                }
+            })
+        }
+
+        fn can_write_field<'a>(
+            &'a self,
+            _: &'a async_graphql::Context<'_>,
+            _: &'a Database,
+            _: &'static str,
+            _: &'static str,
+            _: Option<&'static str>,
+            _: Option<&'a (dyn std::any::Any + Send + Sync)>,
+            _: Option<&'a (dyn std::any::Any + Send + Sync)>,
+        ) -> graphql_orm::futures::future::BoxFuture<'a, async_graphql::Result<bool>> {
+            Box::pin(async { Ok(true) })
+        }
+    }
+
+    let allowed = Arc::new(AtomicBool::new(true));
+    let mut db = db
+        .clone()
+        .with_subscription_authority_recheck_interval(Duration::from_secs(1));
+    db.set_field_policy(WhereLabelPolicy(allowed.clone()));
+    let root = resolver_name("keyedTicketChanged");
+    let where_arg = argument_name("where");
+    let label = field_name("label");
+    let eq = field_name("eq");
+    let id = field_name("id");
+    let query = format!(
+        r#"subscription {{ {root}({where_arg}: {{ {label}: {{ {eq}: "visible" }} }}) {{ {id} }} }}"#
+    );
+
+    let clock = subscription_time::ManualTime::pause();
+    let mut stream = open(&db, query, "alice");
+    admitted(&mut stream).await;
+    allowed.store(false, Ordering::SeqCst);
+    tokio::time::advance(Duration::from_millis(1150)).await;
+    drop(clock);
+    let next = tokio::time::timeout(Duration::from_millis(500), stream.next())
+        .await
+        .expect("revoking a where-filter field policy must end an idle Changed stream on the tick")
+        .expect("stream must yield a terminal error");
+    assert_eq!(next.data, async_graphql::Value::Null, "{next:?}");
+    assert_eq!(next.errors.len(), 1, "{next:?}");
+    assert_eq!(
+        next.errors[0]
+            .extensions
+            .as_ref()
+            .and_then(|ext| ext.get("code")),
+        Some(&async_graphql::Value::from("FORBIDDEN")),
+        "{next:?}"
+    );
+    assert!(stream.next().await.is_none());
+    Ok(())
+}
+
 async fn replay_resets_an_age_expired_cursor_immediately(db: &Database) -> TestResult {
     use graphql_orm::graphql::subscriptions::SUBSCRIPTION_REPLAY_RESET;
     let root = resolver_name("keyedTicketChanged");
@@ -2125,6 +2206,7 @@ scenarios![
     replay_and_live_visibility_and_reset_ticks_match,
     replay_refuses_cursors_from_another_handle_or_action_filter,
     replay_binds_and_reapplies_scalar_where,
+    changed_where_field_policy_revocation_ends_idle_stream_on_recheck_tick,
     replay_rechecks_entity_access_at_the_tick,
     replay_resets_an_age_expired_cursor_immediately,
     eviction_during_replay_ends_with_continuity_lost,

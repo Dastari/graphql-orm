@@ -977,6 +977,7 @@ mod tests {
             "x-auth-request-user",
             "x-authenticated-userid",
             "x-graphql-orm-router-internal",
+            "x-graphql-orm-router-connection",
             "x-http-method-override",
             "x-envoy-original-path",
             "cf-connecting-ip",

@@ -1177,6 +1177,21 @@ pub(super) fn append_only_name(table_name: &str) -> String {
     format!("{}_{}", &full[..39], format_args!("{hash:016x}"))
 }
 
+fn postgres_dollar_quote(default_tag: &str, body: &str) -> String {
+    let default_delim = format!("${default_tag}$");
+    if !body.contains(&default_delim) {
+        return format!("{default_delim}{body}{default_delim}");
+    }
+    let mut counter = 0usize;
+    loop {
+        let delim = format!("$graphql_orm_{counter}$");
+        if !body.contains(&delim) {
+            return format!("{delim}{body}{delim}");
+        }
+        counter += 1;
+    }
+}
+
 fn render_append_only_statements(
     backend: DatabaseBackend,
     table_name: &str,
@@ -1184,11 +1199,10 @@ fn render_append_only_statements(
     retention_purge: bool,
 ) -> Vec<String> {
     let name = append_only_name(table_name);
-    let table_literal = table_name.replace('\'', "''");
     let table = backend.render_identifier_path(table_name);
-    let table_regclass = table.replace('\'', "''");
     match (backend, enabled) {
         (DatabaseBackend::Sqlite, true) => {
+            let table_literal = sql_string_literal(table_name);
             let mut statements = Vec::new();
             if retention_purge {
                 statements.push("DROP TABLE IF EXISTS __graphql_orm_retention_context".to_string());
@@ -1205,7 +1219,7 @@ fn render_append_only_statements(
                 ),
                 if retention_purge {
                     format!(
-                        "CREATE TRIGGER {name}_delete BEFORE DELETE ON {table} WHEN NOT EXISTS (SELECT 1 FROM __graphql_orm_retention_context WHERE table_name = '{table_literal}') BEGIN SELECT RAISE(ABORT, 'append-only entity'); END"
+                        "CREATE TRIGGER {name}_delete BEFORE DELETE ON {table} WHEN NOT EXISTS (SELECT 1 FROM __graphql_orm_retention_context WHERE table_name = {table_literal}) BEGIN SELECT RAISE(ABORT, 'append-only entity'); END"
                     )
                 } else {
                     format!(
@@ -1219,26 +1233,34 @@ fn render_append_only_statements(
             format!("DROP TRIGGER IF EXISTS {name}_update"),
             format!("DROP TRIGGER IF EXISTS {name}_delete"),
         ],
-        (DatabaseBackend::Postgres, true) => vec![
-            format!("DROP TRIGGER IF EXISTS {name} ON {table}"),
-            format!("DROP FUNCTION IF EXISTS {name}()"),
-            if retention_purge {
+        (DatabaseBackend::Postgres, true) => {
+            let function_body = if retention_purge {
                 format!(
-                    "CREATE OR REPLACE FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$ BEGIN IF TG_OP = 'DELETE' AND current_setting('graphql_orm.retention_entity', true) = '{table_literal}' THEN RETURN OLD; END IF; RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'append-only entity'; END $$"
+                    " BEGIN IF TG_OP = 'DELETE' AND current_setting('graphql_orm.retention_entity', true) = {} THEN RETURN OLD; END IF; RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'append-only entity'; END ",
+                    postgres_sql_string_literal(table_name)
                 )
             } else {
+                " BEGIN RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'append-only entity'; END "
+                    .to_string()
+            };
+            let owner_body = format!(
+                " DECLARE target_owner pg_catalog.name; BEGIN SELECT pg_catalog.pg_get_userbyid(c.relowner) INTO target_owner FROM pg_catalog.pg_class c WHERE c.oid OPERATOR(pg_catalog.=) {}::pg_catalog.regclass::pg_catalog.oid; EXECUTE pg_catalog.format('ALTER FUNCTION {name}() OWNER TO %I', target_owner); END ",
+                postgres_sql_string_literal(&table)
+            );
+            vec![
+                format!("DROP TRIGGER IF EXISTS {name} ON {table}"),
+                format!("DROP FUNCTION IF EXISTS {name}()"),
                 format!(
-                    "CREATE OR REPLACE FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$ BEGIN RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'append-only entity'; END $$"
-                )
-            },
-            format!("REVOKE ALL ON FUNCTION {name}() FROM PUBLIC"),
-            format!(
-                "CREATE TRIGGER {name} BEFORE UPDATE OR DELETE ON {table} FOR EACH ROW EXECUTE FUNCTION {name}()"
-            ),
-            format!(
-                "DO $graphql_orm$ DECLARE target_owner pg_catalog.name; BEGIN SELECT pg_catalog.pg_get_userbyid(c.relowner) INTO target_owner FROM pg_catalog.pg_class c WHERE c.oid OPERATOR(pg_catalog.=) '{table_regclass}'::pg_catalog.regclass::pg_catalog.oid; EXECUTE pg_catalog.format('ALTER FUNCTION {name}() OWNER TO %I', target_owner); END $graphql_orm$"
-            ),
-        ],
+                    "CREATE OR REPLACE FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS {}",
+                    postgres_dollar_quote("", &function_body)
+                ),
+                format!("REVOKE ALL ON FUNCTION {name}() FROM PUBLIC"),
+                format!(
+                    "CREATE TRIGGER {name} BEFORE UPDATE OR DELETE ON {table} FOR EACH ROW EXECUTE FUNCTION {name}()"
+                ),
+                format!("DO {}", postgres_dollar_quote("graphql_orm", &owner_body)),
+            ]
+        }
         (DatabaseBackend::Postgres, false) => vec![
             format!("DROP TRIGGER IF EXISTS {name} ON {table}"),
             format!("DROP FUNCTION IF EXISTS {name}()"),
@@ -3162,6 +3184,8 @@ fn render_index_predicate(backend: DatabaseBackend, predicate: &IndexPredicateRe
         .map(|value| {
             if backend == DatabaseBackend::Mssql {
                 render_mssql_index_literal(value)
+            } else if backend == DatabaseBackend::Postgres {
+                postgres_sql_string_literal(value)
             } else {
                 sql_string_literal(value)
             }
@@ -3248,7 +3272,7 @@ fn render_composite_unique_changes(
             DatabaseBackend::Postgres => {
                 let members = columns
                     .iter()
-                    .map(|c| sql_string_literal(c))
+                    .map(|c| postgres_sql_string_literal(c))
                     .collect::<Vec<_>>()
                     .join(", ");
                 let body = format!(
@@ -3260,10 +3284,10 @@ fn render_composite_unique_changes(
                      AND a.attnum OPERATOR(pg_catalog.=) k.num) OPERATOR(pg_catalog.=) ARRAY[{members}]::pg_catalog.text[] LOOP \
                      EXECUTE pg_catalog.format('ALTER TABLE %s DROP CONSTRAINT %I', {}::pg_catalog.regclass, r.conname); \
                      END LOOP; END",
-                    sql_string_literal(&table),
-                    sql_string_literal(&table)
+                    postgres_sql_string_literal(&table),
+                    postgres_sql_string_literal(&table)
                 );
-                format!("DO {}", sql_string_literal(&body))
+                format!("DO {}", postgres_sql_string_literal(&body))
             }
             DatabaseBackend::Mssql => {
                 let members = columns
@@ -3322,6 +3346,12 @@ fn render_composite_unique_changes(
 
 fn sql_string_literal(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
+}
+
+fn postgres_sql_string_literal(value: &str) -> String {
+    DatabaseBackend::Postgres
+        .render_string_literal(value)
+        .expect("PostgreSQL renders string literals")
 }
 
 fn render_mssql_index_literal(value: &str) -> String {
@@ -3665,9 +3695,9 @@ pub(super) fn sqlite_retention_delete_trigger_matches(
     expected_table: &str,
 ) -> bool {
     let expected = format!(
-        "CREATE TRIGGER {expected_name} BEFORE DELETE ON {} WHEN NOT EXISTS (SELECT 1 FROM __graphql_orm_retention_context WHERE table_name = '{}') BEGIN SELECT RAISE(ABORT, 'append-only entity'); END",
+        "CREATE TRIGGER {expected_name} BEFORE DELETE ON {} WHEN NOT EXISTS (SELECT 1 FROM __graphql_orm_retention_context WHERE table_name = {}) BEGIN SELECT RAISE(ABORT, 'append-only entity'); END",
         DatabaseBackend::Sqlite.render_identifier_path(expected_table),
-        expected_table.replace('\'', "''"),
+        sql_string_literal(expected_table),
     );
     matches!(
         (tokenize_structural_sql(sql), tokenize_structural_sql(&expected)),
@@ -3705,8 +3735,8 @@ fn postgres_append_only_function_body_matches(body: &str) -> bool {
 #[cfg(feature = "postgres")]
 fn postgres_retention_function_body_matches(body: &str, expected_table: &str) -> bool {
     let expected = format!(
-        "BEGIN IF TG_OP = 'DELETE' AND current_setting('graphql_orm.retention_entity', true) = '{}' THEN RETURN OLD; END IF; RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'append-only entity'; END",
-        expected_table.replace('\'', "''"),
+        "BEGIN IF TG_OP = 'DELETE' AND current_setting('graphql_orm.retention_entity', true) = {} THEN RETURN OLD; END IF; RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'append-only entity'; END",
+        postgres_sql_string_literal(expected_table),
     );
     matches!(
         (
@@ -3733,20 +3763,12 @@ pub(crate) fn search_index_config_json(index: &SearchIndexModel) -> String {
         .iter()
         .map(|field| {
             format!(
-                "{{\"field\":\"{}\",\"column\":\"{}\",\"weight\":\"{}\",\"alias\":{},\"policy\":{}}}",
-                field.field_name.replace('"', "\\\""),
-                field.column_name.replace('"', "\\\""),
+                "{{\"field\":{},\"column\":{},\"weight\":\"{}\",\"alias\":{},\"policy\":{}}}",
+                json_string(&field.field_name),
+                json_string(&field.column_name),
                 field.weight.as_str(),
-                field
-                    .alias
-                    .as_ref()
-                    .map(|value| format!("\"{}\"", value.replace('"', "\\\"")))
-                    .unwrap_or_else(|| "null".to_string()),
-                field
-                    .policy
-                    .as_ref()
-                    .map(|value| format!("\"{}\"", value.replace('"', "\\\"")))
-                    .unwrap_or_else(|| "null".to_string())
+                json_option_string(field.alias.as_ref()),
+                json_option_string(field.policy.as_ref())
             )
         })
         .collect::<Vec<_>>()
@@ -3756,10 +3778,10 @@ pub(crate) fn search_index_config_json(index: &SearchIndexModel) -> String {
         .iter()
         .map(|json_path| {
             format!(
-                "{{\"field\":\"{}\",\"column\":\"{}\",\"path\":\"{}\",\"weight\":\"{}\",\"policy\":{}}}",
-                json_path.field_name.replace('"', "\\\""),
-                json_path.column_name.replace('"', "\\\""),
-                json_path.path.replace('"', "\\\""),
+                "{{\"field\":{},\"column\":{},\"path\":{},\"weight\":\"{}\",\"policy\":{}}}",
+                json_string(&json_path.field_name),
+                json_string(&json_path.column_name),
+                json_string(&json_path.path),
                 json_path.weight.as_str(),
                 json_option_string(json_path.policy.as_ref())
             )
@@ -3771,22 +3793,18 @@ pub(crate) fn search_index_config_json(index: &SearchIndexModel) -> String {
         .iter()
         .map(|relation| {
             format!(
-                "{{\"relation\":\"{}\",\"target\":\"{}\",\"fields\":[{}],\"weight\":\"{}\",\"max_items\":{},\"policy\":{}}}",
-                relation.relation_field.replace('"', "\\\""),
-                relation.target_type.replace('"', "\\\""),
+                "{{\"relation\":{},\"target\":{},\"fields\":[{}],\"weight\":\"{}\",\"max_items\":{},\"policy\":{}}}",
+                json_string(&relation.relation_field),
+                json_string(&relation.target_type),
                 relation
                     .fields
                     .iter()
-                    .map(|field| format!("\"{}\"", field.replace('"', "\\\"")))
+                    .map(|field| json_string(field))
                     .collect::<Vec<_>>()
                     .join(","),
                 relation.weight.as_str(),
                 relation.max_items,
-                relation
-                    .policy
-                    .as_ref()
-                    .map(|value| format!("\"{}\"", value.replace('"', "\\\"")))
-                    .unwrap_or_else(|| "null".to_string())
+                json_option_string(relation.policy.as_ref())
             )
         })
         .collect::<Vec<_>>()
@@ -3799,14 +3817,14 @@ pub(crate) fn search_index_config_json(index: &SearchIndexModel) -> String {
         ""
     };
     format!(
-        "{{\"name\":\"{}\",\"table\":\"{}\",\"entity\":\"{}\",\"primary_key\":\"{}\",\"strategy\":\"{}\",\"language\":\"{}\",\"tokenizer\":\"{}\",\"min_token_len\":{},\"fallback_enabled\":{},\"fields\":[{}],\"json_paths\":[{}],\"relations\":[{}]{readiness}}}",
-        index.name.replace('"', "\\\""),
-        index.table_name.replace('"', "\\\""),
-        index.entity_name.replace('"', "\\\""),
-        index.primary_key.replace('"', "\\\""),
+        "{{\"name\":{},\"table\":{},\"entity\":{},\"primary_key\":{},\"strategy\":\"{}\",\"language\":{},\"tokenizer\":{},\"min_token_len\":{},\"fallback_enabled\":{},\"fields\":[{}],\"json_paths\":[{}],\"relations\":[{}]{readiness}}}",
+        json_string(&index.name),
+        json_string(&index.table_name),
+        json_string(&index.entity_name),
+        json_string(&index.primary_key),
         index.strategy.as_str(),
-        index.language.replace('"', "\\\""),
-        index.tokenizer.replace('"', "\\\""),
+        json_string(&index.language),
+        json_string(&index.tokenizer),
         index.min_token_len,
         index.fallback_enabled,
         fields,
@@ -3858,10 +3876,10 @@ fn render_search_metadata_upsert(
     let insert = match backend {
         DatabaseBackend::Postgres => format!(
             "INSERT INTO {metadata_table} (entity_name, table_name, strategy, config_json, updated_at) VALUES ({}, {}, {}, {}::jsonb, {now_expr}) ON CONFLICT (entity_name) DO UPDATE SET table_name = EXCLUDED.table_name, strategy = EXCLUDED.strategy, config_json = EXCLUDED.config_json, updated_at = EXCLUDED.updated_at",
-            sql_string_literal(&index.entity_name),
-            sql_string_literal(&index.table_name),
-            sql_string_literal(index.strategy.as_str()),
-            sql_string_literal(&config)
+            postgres_sql_string_literal(&index.entity_name),
+            postgres_sql_string_literal(&index.table_name),
+            postgres_sql_string_literal(index.strategy.as_str()),
+            postgres_sql_string_literal(&config)
         ),
         DatabaseBackend::Sqlite | DatabaseBackend::Mysql | DatabaseBackend::Mssql => format!(
             "INSERT OR REPLACE INTO {metadata_table} (entity_name, table_name, strategy, config_json, updated_at) VALUES ({}, {}, {}, {}, {now_expr})",
@@ -3943,7 +3961,7 @@ fn render_drop_search_index_statement(
             format!("DROP TABLE IF EXISTS {table}"),
             format!(
                 "DELETE FROM {metadata_table} WHERE table_name = {}",
-                sql_string_literal(table_name)
+                postgres_sql_string_literal(table_name)
             ),
         ],
         DatabaseBackend::Sqlite => vec![
@@ -8200,5 +8218,118 @@ mod backend_risk_regressions {
             "INTEGER",
             "DOUBLE PRECISION"
         ));
+    }
+
+    #[test]
+    fn postgres_search_metadata_ddl_escapes_backslashes_and_json_strings() {
+        use crate::graphql::orm::{SearchFieldModel, SearchJsonPathModel, SearchWeight};
+
+        let index = SearchIndexModel {
+            name: "idx_notes".into(),
+            table_name: "notes".into(),
+            entity_name: "Note".into(),
+            primary_key: "id".into(),
+            strategy: SearchIndexStrategy::PostgresTsvector,
+            language: "english".into(),
+            tokenizer: "unicode61".into(),
+            min_token_len: 2,
+            fallback_enabled: false,
+            readiness_tracked: false,
+            fields: vec![SearchFieldModel {
+                field_name: "body".into(),
+                column_name: "body".into(),
+                weight: SearchWeight::A,
+                alias: Some(r#"a\b"c'd"#.into()),
+                policy: Some(r#"notes\read"#.into()),
+            }],
+            json_paths: vec![SearchJsonPathModel {
+                field_name: "payload".into(),
+                column_name: "payload".into(),
+                path: r#"$.a\b"#.into(),
+                weight: SearchWeight::B,
+                policy: None,
+            }],
+            relations: Vec::new(),
+        };
+        let config_json = search_index_config_json(&index);
+        let parsed: serde_json::Value =
+            serde_json::from_str(&config_json).expect("search config JSON must be valid JSON");
+        assert_eq!(parsed["fields"][0]["alias"], r#"a\b"c'd"#);
+        assert_eq!(parsed["fields"][0]["policy"], r#"notes\read"#);
+        assert_eq!(parsed["json_paths"][0]["path"], r#"$.a\b"#);
+
+        let statements = render_search_metadata_upsert(DatabaseBackend::Postgres, &index);
+        assert_eq!(statements.len(), 2);
+        let insert = &statements[1];
+        assert!(
+            insert.contains("E'{"),
+            "PostgreSQL literal containing backslashes must use E'...' escape syntax: {insert}"
+        );
+        assert!(
+            insert.contains("\\\\"),
+            "PostgreSQL escape string must double backslashes: {insert}"
+        );
+    }
+
+    #[test]
+    fn sqlite_drop_search_index_uses_sqlite_string_literal() {
+        let statements = render_drop_search_index_statement(
+            DatabaseBackend::Sqlite,
+            r"audit\notes'1",
+            "idx_audit_notes",
+        );
+        let delete = statements.last().expect("delete metadata statement");
+        assert!(
+            delete.ends_with(r"WHERE table_name = 'audit\notes''1'"),
+            "SQLite drop-search-index must use SQLite literal syntax without E'...' prefix: {delete}"
+        );
+        assert!(
+            !delete.contains("E'"),
+            "SQLite DDL must never emit PostgreSQL E'...' literals: {delete}"
+        );
+    }
+
+    #[test]
+    fn postgres_append_only_retention_ddl_escapes_literals_and_dollar_quotes() {
+        let plain =
+            render_append_only_statements(DatabaseBackend::Postgres, "gold_children", true, true);
+        assert!(plain[2].contains("AS $$ BEGIN IF TG_OP = 'DELETE'"));
+        assert!(plain[2].contains("= 'gold_children' THEN"));
+        assert!(plain[5].starts_with("DO $graphql_orm$ "));
+        assert!(plain[5].contains("'gold_children'::pg_catalog.regclass"));
+
+        let tricky_table = r#"audit\logs$$$graphql_orm$'x"#;
+        let statements =
+            render_append_only_statements(DatabaseBackend::Postgres, tricky_table, true, true);
+        let create_fn = &statements[2];
+        assert!(
+            create_fn.contains("AS $graphql_orm_0$ ") && create_fn.ends_with(" $graphql_orm_0$"),
+            "function body containing $$ must switch away from $$ delimiter: {create_fn}"
+        );
+        assert!(
+            create_fn.contains(r"= E'audit\\logs$$$graphql_orm$''x' THEN"),
+            "retention entity literal must escape backslashes and single quotes: {create_fn}"
+        );
+        let owner_do = &statements[5];
+        assert!(
+            owner_do.starts_with("DO $graphql_orm_0$ ") && owner_do.ends_with(" $graphql_orm_0$"),
+            "DO body containing $graphql_orm$ must switch away from $graphql_orm$ delimiter: {owner_do}"
+        );
+        assert!(
+            owner_do.contains(r#"E'"audit\\logs$$$graphql_orm$''x"'::pg_catalog.regclass"#),
+            "regclass literal must escape backslashes and single quotes: {owner_do}"
+        );
+
+        #[cfg(feature = "postgres")]
+        {
+            let body = create_fn
+                .split_once("AS $graphql_orm_0$")
+                .and_then(|(_, rest)| rest.strip_suffix("$graphql_orm_0$"))
+                .expect("extract dollar-quoted body");
+            assert!(
+                postgres_retention_function_body_matches(body, tricky_table),
+                "drift matcher must match escaped retention function body: {body}"
+            );
+        }
     }
 }

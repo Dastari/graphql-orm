@@ -322,9 +322,11 @@ jobs:
         env:
           CARGO_BUILD_JOBS: "1"
         run: |
-          cargo nextest run --profile ci-postgres -p graphql-orm --locked --no-default-features --features postgres --test full_text_search --test search_helper_conflicts --test like_escape_matrix --test loader_chunks_postgres --test query_loader_batch --test order_aggregate_visibility --test owned_postgres_lifecycle --test computed_field_invalidation --test postgres_rls --test postgres_rls_drift --test write_assurance_contracts --test empty_filter_semantics --test keyed_changed_subscriptions --test node_ids --test point_read_visibility_backends --test server_only_relation_keys --test internal_relation_keys --test principal_bound_upserts --test postgres_table_case --test migration_safety --test migration_composite_uniques --test postgres_table_contracts --test temporal_bind_compatibility --test mutation_hook_public_errors --test visible_row_pages --test write_scope_contracts --test ordered_sort --test keyset_decimals --test page_limit_contract --test client_error_contract --test client_facing_metadata --run-ignored all
+          cargo nextest run --profile ci-postgres -p graphql-orm --locked --no-default-features --features postgres --test full_text_search --test search_helper_conflicts --test like_escape_matrix --test loader_chunks_postgres --test query_loader_batch --test order_aggregate_visibility --test owned_postgres_lifecycle --test computed_field_invalidation --test postgres_rls --test postgres_rls_drift --test write_assurance_contracts --test empty_filter_semantics --test keyed_changed_subscriptions --test node_ids --test point_read_visibility_backends --test runtime_locked_point_read --test server_only_relation_keys --test internal_relation_keys --test principal_bound_upserts --test postgres_table_case --test migration_safety --test migration_composite_uniques --test postgres_table_contracts --test temporal_bind_compatibility --test mutation_hook_public_errors --test visible_row_pages --test write_scope_contracts --test ordered_sort --test keyset_decimals --test page_limit_contract --test client_error_contract --test client_facing_metadata --run-ignored all
+          cargo nextest run --profile ci-postgres -p graphql-orm --locked --no-default-features --features postgres --test runtime_read_contracts postgres_non_superuser_rls_isolation
           cargo nextest run --profile ci-postgres -p graphql-orm --locked --no-default-features --features postgres,change-journal --test postgres_rls_coverage --test postgres_change_journal_paths --test postgres_change_journal_truncate --test ordinary_write_pipeline --test dependent_delete_repro --test backup_roundtrip --run-ignored all
           cargo nextest run --profile ci-postgres -p graphql-orm --locked --no-default-features --features postgres,change-journal --lib catalog_read_cancellation --run-ignored all
+          cargo nextest run --profile ci-postgres -p graphql-orm --locked --no-default-features --features postgres --lib search::postgres_tests --run-ignored all
           cargo nextest run -p graphql-orm --locked --no-default-features --features sqlite,change-journal --test ordinary_write_pipeline --test dependent_delete_repro --test backup_roundtrip --test generated_error_sanitization
       - name: Execute the global node lookup through the router on owned PostgreSQL
         env:
@@ -602,7 +604,18 @@ jobs:
           GRAPHQL_ORM_FIELD_CASE: PascalCase
       - run: cargo clippy -p graphql-orm-ai --all-targets --features provider-openai,provider-anthropic,provider-xai,provider-ollama,provider-openai-compatible,provider-chat-completions,local-harness -- -D warnings
       - run: cargo clippy -p graphql-orm-operation-catalog -p graphql-orm-ai-tool-profiles --all-targets -- -D warnings
-      - run: RUSTDOCFLAGS="-D warnings -D missing_docs" cargo doc -p graphql-orm-ai -p graphql-orm-operation-catalog -p graphql-orm-ai-tool-profiles --features graphql-orm-ai/provider-openai,graphql-orm-ai/provider-anthropic,graphql-orm-ai/provider-xai,graphql-orm-ai/provider-ollama,graphql-orm-ai/provider-openai-compatible,graphql-orm-ai/provider-chat-completions,graphql-orm-ai/local-harness --no-deps
+      - run: cargo nextest run -p graphql-orm-ai-harnesses --locked
+      - run: cargo nextest run -p graphql-orm-ai-harnesses --locked --features local-transcript-scan
+      - run: cargo test -p graphql-orm-ai-harnesses --locked --doc
+      - run: cargo nextest run -p graphql-orm-ai-harnesses --locked --test graphql_control_plane
+        env:
+          GRAPHQL_ORM_AI_CASE: PascalCase
+          GRAPHQL_ORM_RESOLVER_CASE: PascalCase
+          GRAPHQL_ORM_ARGUMENT_CASE: PascalCase
+          GRAPHQL_ORM_FIELD_CASE: PascalCase
+      - run: cargo clippy -p graphql-orm-ai-harnesses --all-targets --locked -- -D warnings
+      - run: cargo clippy -p graphql-orm-ai-harnesses --all-targets --locked --features local-transcript-scan -- -D warnings
+      - run: RUSTDOCFLAGS="-D warnings -D missing_docs" cargo doc -p graphql-orm-ai -p graphql-orm-ai-harnesses -p graphql-orm-operation-catalog -p graphql-orm-ai-tool-profiles --features graphql-orm-ai/provider-openai,graphql-orm-ai/provider-anthropic,graphql-orm-ai/provider-xai,graphql-orm-ai/provider-ollama,graphql-orm-ai/provider-openai-compatible,graphql-orm-ai/provider-chat-completions,graphql-orm-ai/local-harness,graphql-orm-ai-harnesses/local-transcript-scan --no-deps
 
   ai-provider-tls:
     runs-on: ubuntu-latest
@@ -708,6 +721,8 @@ jobs:
           for backend in postgres mssql; do
             cargo check -p graphql-orm -p graphql-orm-macros -p graphql-orm-ai --locked --no-default-features --features "$backend,runtime-graphql" --all-targets
             cargo clippy -p graphql-orm-ai --locked --no-default-features --features "$backend" --all-targets -- -D warnings
+            cargo check -p graphql-orm-ai-harnesses --locked --no-default-features --features "$backend" --all-targets
+            cargo check -p graphql-orm-ai-harnesses --locked --no-default-features --features "$backend,local-transcript-scan" --all-targets
           done
       - name: Check standalone library graphs without dev-dependency feature unification
         run: |
@@ -809,6 +824,14 @@ jobs:
           else
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
+      - id: ai-harnesses-baseline
+        name: Detect graphql-orm-ai-harnesses in the baseline
+        run: |
+          if git cat-file -e "${BASE_SHA}:crates/graphql-orm-ai-harnesses/Cargo.toml"; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
       - uses: obi1kenobi/cargo-semver-checks-action@6b69fcf40e9b5fb17adeb57e4b6ecd020649a239 # v2
         with:
           manifest-path: crates/graphql-orm/Cargo.toml
@@ -867,6 +890,15 @@ jobs:
           verbose: true
           rust-toolchain: 1.97.1
           baseline-root: ../graphql-orm-baseline/crates/graphql-orm-ai
+          feature-group: default-features
+      - if: steps.ai-harnesses-baseline.outputs.exists == 'true'
+        uses: obi1kenobi/cargo-semver-checks-action@6b69fcf40e9b5fb17adeb57e4b6ecd020649a239 # v2
+        with:
+          manifest-path: crates/graphql-orm-ai-harnesses/Cargo.toml
+          package: graphql-orm-ai-harnesses
+          verbose: true
+          rust-toolchain: 1.97.1
+          baseline-root: ../graphql-orm-baseline/crates/graphql-orm-ai-harnesses
           feature-group: default-features
       - if: steps.router-baseline.outputs.exists == 'true'
         uses: obi1kenobi/cargo-semver-checks-action@6b69fcf40e9b5fb17adeb57e4b6ecd020649a239 # v2

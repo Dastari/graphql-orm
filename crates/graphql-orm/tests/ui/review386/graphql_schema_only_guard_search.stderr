@@ -1,0 +1,5 @@
+error: unreadable fields cannot be full-text searchable
+  --> tests/ui/review386/graphql_schema_only_guard_search.rs:24:5
+   |
+24 |     #[graphql(guard = "AllowGuard")]
+   |     ^

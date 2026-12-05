@@ -134,6 +134,54 @@ pub(crate) fn apply_rename_rule(name: &str, rule: &str) -> String {
         .unwrap_or_else(|| name.to_string())
 }
 
+/// Apply Serde's exact field-renaming rules (`#[serde(rename_all = "...")]` /
+/// `#[serde(rename_all(serialize = "..."))]`) so sensitive-field JSON redaction
+/// matches the keys emitted by `serde::Serialize`.
+pub(crate) fn serde_apply_rename_rule(field: &str, rule: &str) -> Option<String> {
+    fn to_pascal_case(field: &str) -> String {
+        let mut pascal = String::new();
+        let mut capitalize = true;
+        for ch in field.chars() {
+            if ch == '_' {
+                capitalize = true;
+            } else if capitalize {
+                pascal.push(ch.to_ascii_uppercase());
+                capitalize = false;
+            } else {
+                pascal.push(ch);
+            }
+        }
+        pascal
+    }
+
+    match rule {
+        // serde leaves field names unchanged for `lowercase` and uses ASCII
+        // uppercasing for `UPPERCASE`; matching it exactly keeps non-ASCII
+        // sensitive field names redacted under the key serde actually emits.
+        "lowercase" => Some(field.to_owned()),
+        "UPPERCASE" => Some(field.to_ascii_uppercase()),
+        "PascalCase" => Some(to_pascal_case(field)),
+        "camelCase" => {
+            let pascal = to_pascal_case(field);
+            if pascal.is_empty() {
+                Some(pascal)
+            } else {
+                let mut chars = pascal.chars();
+                let first = chars.next().expect("non-empty").to_ascii_lowercase();
+                let mut out = String::with_capacity(pascal.len());
+                out.push(first);
+                out.push_str(chars.as_str());
+                Some(out)
+            }
+        }
+        "snake_case" => Some(field.to_owned()),
+        "SCREAMING_SNAKE_CASE" => Some(field.to_ascii_uppercase()),
+        "kebab-case" => Some(field.replace('_', "-")),
+        "SCREAMING-KEBAB-CASE" => Some(field.to_ascii_uppercase().replace('_', "-")),
+        _ => None,
+    }
+}
+
 pub(crate) fn graphql_field_name(
     meta: &FieldMetadata,
     rust_name: &str,
@@ -176,4 +224,54 @@ pub(crate) fn derived_field_name(
         graphql_rename_fields,
         serde_rename_all,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::serde_apply_rename_rule;
+
+    #[test]
+    fn serde_apply_rename_rule_matches_serde_field_rules() {
+        assert_eq!(
+            serde_apply_rename_rule("secret_token", "lowercase").as_deref(),
+            Some("secret_token")
+        );
+        assert_eq!(
+            serde_apply_rename_rule("secret_token", "UPPERCASE").as_deref(),
+            Some("SECRET_TOKEN")
+        );
+        assert_eq!(
+            serde_apply_rename_rule("clé_secrète", "UPPERCASE").as_deref(),
+            Some("CLé_SECRèTE")
+        );
+        assert_eq!(
+            serde_apply_rename_rule("clé_secrète", "lowercase").as_deref(),
+            Some("clé_secrète")
+        );
+        assert_eq!(
+            serde_apply_rename_rule("secret_token", "PascalCase").as_deref(),
+            Some("SecretToken")
+        );
+        assert_eq!(
+            serde_apply_rename_rule("secret_token", "camelCase").as_deref(),
+            Some("secretToken")
+        );
+        assert_eq!(
+            serde_apply_rename_rule("secret_token", "snake_case").as_deref(),
+            Some("secret_token")
+        );
+        assert_eq!(
+            serde_apply_rename_rule("secret_token", "SCREAMING_SNAKE_CASE").as_deref(),
+            Some("SECRET_TOKEN")
+        );
+        assert_eq!(
+            serde_apply_rename_rule("secret_token", "kebab-case").as_deref(),
+            Some("secret-token")
+        );
+        assert_eq!(
+            serde_apply_rename_rule("secret_token", "SCREAMING-KEBAB-CASE").as_deref(),
+            Some("SECRET-TOKEN")
+        );
+        assert_eq!(serde_apply_rename_rule("secret_token", "unknown"), None);
+    }
 }

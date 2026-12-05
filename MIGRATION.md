@@ -12,6 +12,26 @@ supersedes: []
 
 ## Breaking release (unreleased)
 
+### Sync main 0.281.0 into the breaking release
+
+**Action needed** for graphql-orm-ai ORM deployments: apply AI schema module
+`0.89.0`. **No action** otherwise beyond the main sections named here.
+
+ORM/macros 0.283.0 merge main's 0.274.0 to 0.281.0 changes into the breaking
+line, with operation catalog 0.23.0 (including main's 0.21.0), backup 0.40.0
+(including main's 0.39.0), AI 0.192.0 (including main's 0.189.0 and 0.190.0),
+router-protocol 0.6.0 and AI harnesses 0.2.0. Hosts moving to the breaking
+release also follow the main sections below
+([0.274.0](#02740-semantic-extension-scale-coverage) to
+[0.281.0](#02810-batched-search-relation-recheck-and-primary-key-policy-cache),
+including [sensitive hook-change redaction](#02800-sensitive-mutation-hook-change-redaction-and-hardened-internal-write-helpers))
+and the [AI session-triage migration](crates/graphql-orm-ai/MIGRATION.md#01890-to-01900-session-triage-and-visit-tracking).
+
+AI schema module `0.89.0` combines main's `0.88.0` session-triage tables with
+the breaking line's tool-call columns and `"failed"` adoption state; see
+[Clamp broker Changed predicate ceiling](#clamp-broker-changed-predicate-ceiling-and-unify-registration-errors-1043)
+for the upgrade, downgrade and restore rules.
+
 ### Enforce format-3 manifest object-size bounds by default (#1074)
 
 **Action needed** in Backup 0.40.0 for hosts that seal format-3 manifests
@@ -103,34 +123,35 @@ inspecting `has_server_only_keys`. In exhaustive matches on
 ### Clamp broker Changed predicate ceiling and unify registration errors (#1043)
 
 **Action needed** in AI 0.188.0 and tool profiles 0.48.0 for ORM deployments
-(AI schema module `0.87.0`), custom `AiAgentCheckpointAdopter` /
+(AI schema module `0.89.0`), custom `AiAgentCheckpointAdopter` /
 `AiAgentSupervisedCheckpointControl` implementations and wrappers, and callers
 that match `AiError::EgressDenied` on brokered Changed subscription registration
 or `check_changed_where_ceiling`, or inspect durable wait terminal codes.
 
-- **AI schema module `0.87.0`.** This breaking release advances
-  `AI_SCHEMA_MODULE_VERSION` from released `0.85.0` (on `main` / AI `0.181.0`)
-  to `0.87.0`, combining `#551`'s two additive nullable tool-call columns
-  (`provider_tool_id`, `provider_tool_fingerprint`, no backfill) with `#1043`'s
-  new persisted `"failed"` adoption state on
-  `graphql_orm_ai_subscription_wait_adoptions` (zero additional DDL steps from
-  the unreleased `0.86.0` integration module). On in-place upgrade, apply
-  `AiSchemaModule` `0.87.0` and let in-flight runs finish before
-  `readiness_proof()` records the live `0.87.0` successor epoch. Older builds
-  report fatal `AI_RESTORE_SCHEMA_FINGERPRINT_MISMATCH` at `reconcile_restore`
-  on `0.87.0` backups (and `AI_RESTORE_COORDINATOR_CHECKPOINT_INVALID` for
-  `"failed"` adoptions if the fingerprint check were bypassed); because
+- **AI schema module `0.89.0`.** This breaking release advances
+  `AI_SCHEMA_MODULE_VERSION` to `0.89.0`, combining `#551`'s two additive
+  nullable tool-call columns (`provider_tool_id`,
+  `provider_tool_fingerprint`, no backfill) and `#1043`'s new persisted
+  `"failed"` adoption state on `graphql_orm_ai_subscription_wait_adoptions`
+  with the two additive session-triage tables of module `0.88.0` (AI
+  `0.190.0`). Upgrading from released `0.88.0` adds only the two columns; from
+  released `0.85.0` it adds the columns and the two tables; from the
+  unreleased `0.86.0` or `0.87.0` integration modules it adds only the two
+  tables. On in-place upgrade, apply `AiSchemaModule` `0.89.0` and let
+  in-flight runs finish before `readiness_proof()` records the live `0.89.0`
+  successor epoch. Older builds report fatal
+  `AI_RESTORE_SCHEMA_FINGERPRINT_MISMATCH` at `reconcile_restore` on `0.89.0`
+  backups (and `AI_RESTORE_COORDINATOR_CHECKPOINT_INVALID` for `"failed"`
+  adoptions if the fingerprint check were bypassed); because
   `acknowledge_reviewed_restore` accepts fatal issues by design, operators must
   never acknowledge a newer-backup mismatch or roll back in place. To restore
-  an older (`0.85.0` or unreleased `0.86.0`) backup onto `0.87.0`, restore the
-  tables, apply the `AiSchemaModule` `0.87.0` migration plan (zero DDL from
-  `0.86.0`), run `reconcile_restore` with the **authentic module fingerprint
-  from the verified backup manifest**, review the expected fingerprint
-  mismatch, and call `acknowledge_reviewed_restore` to open a live `0.87.0`
-  epoch. A `0.85.0` backup must first be restored into a target that still has
-  the older schema it was taken from, because the portable restore requires the
-  backup's schema hash to match the target's exactly; apply the `0.87.0` plan
-  after that restore. A backup without pending waiters should show no
+  an older backup onto `0.89.0`, first restore it into a target that still has
+  the schema it was taken from, because the portable restore requires the
+  backup's schema hash to match the target's exactly; then apply the
+  `AiSchemaModule` `0.89.0` migration plan, run `reconcile_restore` with the
+  **authentic module fingerprint from the verified backup manifest**, review
+  the expected fingerprint mismatch, and call `acknowledge_reviewed_restore` to
+  open a live `0.89.0` epoch. A backup without pending waiters should show no
   coordinator-checkpoint issue. A backup with pending waiters (`waiting`,
   `claimed`, or `adopted` without a `consumed` adoption) always reports
   `AI_RESTORE_COORDINATOR_CHECKPOINT_INVALID`, because closure does not rewrite
@@ -522,11 +543,11 @@ catalogue, index and existing plan fingerprints are unchanged, and approvals
 stay valid. See the [AI migration guide](crates/graphql-orm-ai/MIGRATION.md#capability-broker-version-3-551).
 No data migration is needed.
 
-### 8. Apply AI schema module 0.87.0 for brokered generated mutations (#551)
+### 8. Apply AI schema module 0.89.0 for brokered generated mutations (#551)
 
 **Action needed** for hosts of the graphql-orm-ai ORM services. Apply AI
-schema module 0.87.0 (superseding the unreleased 0.86.0 module in this breaking
-release): upgrading from released 0.85.0 adds two nullable tool-call columns to
+schema module 0.89.0 (superseding the unreleased 0.86.0 and 0.87.0 modules in
+this breaking release): upgrading from released 0.85.0 or 0.88.0 adds two nullable tool-call columns to
 record the provider-facing identity of a call routed through the fixed broker
 alongside `#1043`'s persisted `"failed"` adoption state. There is
 no backfill and existing rows stay direct calls. A fixed-broker session can
@@ -616,7 +637,7 @@ the host's broker at every claim, delivery and resumption. Configure the
 broker with `with_revocation_version` and implement admission on checkpoint
 adapters. Host-driven turns must apply final admission before dispatch.
 The wait is classified by the resolved subscription's own fingerprint, keeps the
-schema module 0.86.0 dual identity, and answers the provider's broker call.
+schema module 0.89.0 dual identity, and answers the provider's broker call.
 The discover and execute broker fingerprints change in this same release.
 Rule allowlists now admit a subscription by its capability fingerprint, and
 a removed or replaced subscription, or broker entry, closes its wait as
@@ -628,6 +649,220 @@ No schema or data migration is needed.
 
 This batch also adds [typed Changed filters for eligible brokered waits](#refresh-changed-subscription-schema-pins-1004).
 Direct GraphQL clients can continue using the opt-in scalar Changed `where` filter.
+
+## 0.281.0: Batched search-relation recheck and primary-key policy cache
+
+**No action.** Upgrade ORM and macros together.
+
+- **Denial-only per-key rechecks on batched `search_relation` lookups:**
+  batched `search_relation` target field-policy checks now run per-key
+  `WHERE key = ?` rechecks only when at least one returned target row in the
+  chunk is denied. Allowed chunks whose projected target keys differ
+  byte-for-byte from chunk keys (for example under case-insensitive collations
+  with mixed-case keys or SQL Server `NCHAR(n)` columns whose values retain
+  trailing spaces) stay on the single batched query with identical semantics.
+- **Chunk-local target primary-key policy cache:** when a chunk contains a
+  denied row and runs per-key rechecks, target rows already evaluated in the
+  batch are cached by their non-nullable primary key for the duration of that
+  chunk (scoped strictly to the current request and principal, with monotonic
+  deny-wins updates) so per-key rechecks avoid redundant field-policy
+  evaluations.
+
+## 0.280.0: Sensitive mutation-hook change redaction and hardened internal write helpers
+
+**Action needed** if a `MutationHook` reads raw `#[graphql_orm(sensitive)]`
+values from `event.id`, `event.changes`, or `EntityState::as_json()`, or if an
+entity uses unsupported `#[serde(rename(...))]` / `#[serde(rename_all(...))]`
+forms or `#[serde(flatten)]` on a sensitive field. Upgrade `graphql-orm` and
+`graphql-orm-macros` together. Generated public APIs, GraphQL SDL, operation
+catalogues, semantic catalogues, and SQL statements remain unchanged.
+
+- Mutation-hook events (`MutationEvent`) dispatched to user hooks now redact
+  every field marked `#[graphql_orm(sensitive)]` — both primary-key and non-key
+  fields — in `event.changes` (`SqlValue::String("[redacted]")`), `event.id`
+  (when any primary-key column is sensitive), and `EntityState::as_json()`
+  across every mutation kind (`insert`, `update`, `update_where`, `upsert`,
+  `delete`, `delete_where`, `delete_all`, set deletes, and retention purges)
+  for both GraphQL-generated and repository-only entities.
+- Typed hook state (`event.before::<T>()` and `event.after::<T>()`) continues
+  to return the unredacted host struct for GraphQL entities; update hooks that
+  previously parsed raw sensitive values from `event.id`, `event.changes`, or
+  `as_json()` to read typed rows where host access is intended, or expect
+  `"[redacted]"`. Repository-only entities with sensitive fields keep their
+  existing redacted JSON-only state.
+- Internal consumers such as the SQLite change journal continue to receive the
+  real, distinct primary key for both GraphQL and repository-only entities.
+- `#[serde(rename(serialize = "..."))]` and
+  `#[serde(rename_all(serialize = "..."))]` are recognized when computing
+  redacted JSON keys; unsupported serde rename options and `#[serde(flatten)]`
+  on sensitive fields are rejected at derive time.
+- Doc-hidden helper functions under `graphql_orm::__private` no longer accept
+  free-form SQL lock clauses or `WHERE` fragments, require an explicit
+  generated-code call marker (`GeneratedCallToken`) with a closed per-backend
+  `RowLockMode` enum, and keep auth-bearing bulk write helpers crate-private
+  (`pub(crate)`). Compile-time macro-emitted `const __GOM_INSERT_SQL` remains
+  on the internal traits because `INSERT` templates embed backend-specific
+  column expressions and are never caller-supplied at runtime. Application code
+  must continue to call generated entity methods rather than
+  `graphql_orm::__private`.
+
+## 0.278.0: Live subscription rechecks and search field policies
+
+**Action needed** for hosts that index hidden or output-restricted fields on
+externally owned `SimpleObject` / `schema_only` entities, configure
+non-identifier static `search(language = ...)` values, rely on hand-written
+`SearchableEntity` / `schema_only` `search_relation` sources with a
+`FieldPolicy`, or rely on row-independent `FieldPolicy` implementations serving
+large native full-text search result sets without per-hit scans. Upgrade ORM
+and macros together.
+
+- **Periodic authority rechecks on runtime live subscriptions:** open runtime
+  live subscription streams now evaluate authority on the database's jittered
+  `subscription_authority_recheck_interval` even when no matching events arrive
+  or traffic only targets non-subscribed keys. Lag endings continue to hold
+  until the next independent tick and let lost authority take precedence.
+- **Derived `Changed` `where`-filter field rechecks:** periodic authority ticks
+  for generated `Changed` subscriptions now recheck field read policies for all
+  fields referenced by a `where` filter, matching the initial admission and
+  replay-resume checks.
+- **Parameterized PostgreSQL search language, compile-time validation, and DDL
+  escaping:** static `#[graphql_orm(search(language = "..."))]` values are now
+  validated at compile time against the same lowercase ASCII identifier rule
+  used by runtime schemas (`a-z`, `0-9`, `_`, max 63 characters). PostgreSQL
+  search document upserts and full-text queries bind the configured search
+  language as a `regconfig` query parameter instead of interpolating it into
+  SQL. PostgreSQL RLS, change-journal, and migration DDL string literals
+  (including append-only and retention function/owner statements with dynamic
+  dollar-quote tags when needed) delegate to
+  `DatabaseBackend::Postgres.render_string_literal` so backslashes are escaped
+  consistently, SQLite drop-search-index metadata statements keep SQLite string
+  literal syntax, and `search_index_config_json` serializes string fields with
+  `serde_json`.
+- **Exclude hidden or restricted externally owned object fields from search
+  documents:** declaring `#[graphql_orm(searchable(...))]` or
+  `#[graphql_orm(search_json(...))]` on a field whose GraphQL output is hidden
+  or restricted on an externally owned `SimpleObject` (`#[graphql(complex)]`)
+  or `schema_only` entity — including `#[graphql(skip)]`,
+  `#[graphql(skip = true)]`, `#[graphql(skip_output)]`,
+  `#[graphql(visible = false)]`, `#[graphql(visible = "<fn>")]`,
+  `#[graphql(guard = ...)]`, `#[graphql(inaccessible)]`, and
+  `#[graphql(flatten)]` (as well as object-level `visible` / `guard`
+  restrictions) — now produces a compile error. Plain ORM `GraphQLEntity`
+  structs where the ORM emits the GraphQL getter, explicitly un-hidden
+  attributes such as `#[graphql(skip = false)]`, and fields gated by
+  `#[graphql_orm(read_policy = "...")]` paired with a search policy remain
+  accepted. Remove the search attribute or expose the field in GraphQL so only
+  readable fields enter search documents.
+- **Per-row field policies on local and `search_relation` search hits:**
+  generated GraphQL searches evaluate installed `FieldPolicy` callbacks per
+  candidate hit for local search sources (`searchable`, `search_json`, and local
+  `search_relation` policies) and batch-load matching target rows of
+  `search_relation` sources once per relation per candidate batch through the
+  observed read path, keeping the batched lookup when every returned target row
+  is allowed and maps exactly to a chunk key, re-checking each remaining
+  not-yet-denied key in a chunk per key (`WHERE key = ?`) so the database's own
+  equality attributes denied or unmatched target rows (matching pre-batching
+  per-key behavior without hiding unrelated allowed hits), and omitting denied
+  hits from both edges and `totalCount`.
+  Repository searches (`Entity::search_db`) also check local search source
+  policy keys and batch-check matching `search_relation` target rows per
+  candidate batch. Relation-target rows that the caller cannot see under
+  database RLS are not returned by the target lookup and therefore are not
+  evaluated by per-hit field policies (pre-existing behavior; tracked with
+  #905). Hand-written `SearchableEntity` implementations and `schema_only`
+  entities that declare `search_relation` sources fail closed with
+  `AUTHORIZATION_MISCONFIGURED` when a `FieldPolicy` is installed and any
+  copied target field is not declared row-independent. When a field-policy-only
+  search scan exceeds its scan budget, GraphQL search returns
+  `PAGE_LIMIT_EXCEEDED`; when no `AuthorizedScanConfig` is set, it honours
+  `PaginationConfig::max_scanned_rows` (including `None` for unbounded scans).
+- **Opt-in single-query native fast path for row-independent field policies:**
+  implement `FieldPolicy::is_read_field_row_independent` returning `true` for
+  fields whose read decisions depend only on request or authority context and
+  never inspect `record`. When every local and `search_relation` search source
+  of an entity is declared row-independent, generated GraphQL search avoids
+  batched target-table lookups and uses the single-query native connection path
+  after the upfront source preflight check.
+
+## 0.276.0: Transactional runtime point reads
+
+**No action.** Upgrade ORM and macros together. Runtime write authorities that
+need to check a referenced row can opt in to
+[locked point reads](docs/reference/graphql-orm/runtime-queries.md#transactional-locked-point-reads)
+on the active mutation transaction. Use `RuntimeRowLockMode::ForShare` when the
+decision depends on a parent row's non-key fields.
+
+## 0.275.0: Reduced per-entity macro expansion and shared repository write runtime
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together.
+Generated public Rust APIs, GraphQL SDL, operation catalogues, semantic
+catalogues, and SQL statements remain unchanged.
+
+The generated private per-field `async fn` getters of plain entities (including
+those with `spatial`, managed `RecordVersion`, or `NodeId` fields) are no longer
+emitted, so host code in the entity's own module that called one must read the
+field directly (before: `record.count(ctx).await?`; after:
+`record.count.clone()`), which does not run the field read check that the getter
+ran.
+
+- Single-key repository writes, `find_by_key`, `search_similar`, and GraphQL
+  bulk mutations (`updateMany` / `deleteMany`) now delegate to shared generic
+  runtime helpers in `graphql-orm`, and create/update field-write policy checks
+  iterate over static per-entity field descriptor tables instead of expanding
+  per-field `.await` chains in every method body.
+- Generated `InputObject`, `Enum`, and remaining wrapper `SimpleObject` types
+  are hand-emitted over shared runtime helpers in `graphql_orm::graphql`, and
+  plain entity scalar dispatch uses static field tables covering `spatial`,
+  managed `RecordVersion`, and `NodeId` fields without generating unused
+  private async getters.
+- Entities that do not declare related, derived-scalar, clock-dependent, or
+  spatial filters emit no-op stubs for those helper checks rather than
+  recursive traversals and boxed async state machines.
+
+## Backup 0.39.0: Reject trailing bytes beyond authenticated object sizes
+
+**No action** for untampered repositories. `graphql-orm-backup` 0.39.0 fixes
+opt-in authenticated object-size limits
+(`ManifestAuthenticator::with_object_size_limits_for_key`) so verification,
+restore (both preflight and sink reads), and compaction pass the object stream
+through after the up-front size-hint check instead of ending it at `size_bytes`.
+Trailing bytes appended beyond the recorded size (including immediately after a
+read chunk boundary) are now rejected with `BackupError::CapacityExceeded`
+before hashing or forwarding to a sink, and compacted manifests record true
+verified object sizes. The check still applies only when object-size limits are
+enabled with `ManifestAuthenticator::with_object_size_limits_for_key`. See
+[graphql-orm-backup MIGRATION.md](crates/graphql-orm-backup/MIGRATION.md#0380-to-0390-reject-trailing-bytes-beyond-authenticated-object-sizes).
+
+## Operation catalog 0.21.0: Compact semantic extension encoding
+
+**Action needed** for hosts that decode `graphql-orm.semantic-catalog`
+extensions from producers emitting `compact-v1` payloads: upgrade semantic
+catalogue readers to `graphql-orm-operation-catalog` 0.21.0+ before enabling
+compact emission or publishing catalogues above 1 MiB inline. Older routers
+accept an in-budget compact payload as opaque optional extension data, but
+older semantic catalogue readers reject the `compact-v1` layout under extension
+version 3.
+
+**No action** for inline-only hosts whose catalogues stay within 1 MiB. Small
+semantic catalogues continue to serialize in the existing inline v3 JSON
+layout, so older readers decode them unchanged. Larger catalogues (above 1 MiB
+inline, such as 60–200+ generated entities) automatically emit the deduplicated,
+memory-bounded `compact-v1` v3 wire layout in
+`GraphqlSemanticCatalog::extension_payload()` and `router_protocol_extension()`,
+interning repeated filter grammars, type references, arguments, and strings so
+200+ entities stay comfortably below the default 1 MiB router-protocol
+extension cap. The encoder and decoder share compact table, aggregate, and
+expanded-memory bounds; `router_protocol_extension_with_max_payload_bytes`
+falls back to inline v3 when compact bounds cannot be met and the caller's
+carrier budget allows inline encoding, and otherwise returns an encoding error.
+`from_extension_payload` accepts both layouts and validates the identical
+canonical `GraphqlSemanticCatalog` fingerprint.
+
+## 0.274.0: Semantic extension scale coverage
+
+**No action.** Upgrade ORM and macros together. Adds 200-entity generated
+semantic extension scale and oversized-payload cap regression tests using
+`graphql-orm-operation-catalog` 0.21.0 and `graphql-orm-router-protocol` 0.6.0.
 
 ## 0.273.0: Generated write dispatch and transaction-bound policies
 

@@ -1130,6 +1130,21 @@ impl<B: OrmBackend> Database<B> {
         self.field_policy.as_ref()
     }
 
+    /// Return whether read decisions for `(entity_name, field_name, policy_key)`
+    /// are declared independent of the loaded record.
+    ///
+    /// Returns `true` when no field policy provider is installed.
+    pub fn is_read_field_row_independent(
+        &self,
+        entity_name: &'static str,
+        field_name: &'static str,
+        policy_key: Option<&'static str>,
+    ) -> bool {
+        self.field_policy.as_ref().is_none_or(|policy| {
+            policy.is_read_field_row_independent(entity_name, field_name, policy_key)
+        })
+    }
+
     /// Install or replace the row access policy on this handle.
     pub fn set_row_policy<H>(&mut self, policy: H)
     where

@@ -195,6 +195,7 @@ mod custom_operations;
 mod derived_scalar;
 mod entity;
 mod federation;
+mod input_object;
 mod mutation_result;
 mod naming;
 mod object_fields;

@@ -1267,7 +1267,13 @@ impl OrmAiSubscriptionWaitService {
                                 || waiter.protected_request.is_none()
                                 || waiter.protected_cursor.is_none()
                             {
-                                quarantine_waiter_candidate(tx, &waiter, None).await?;
+                                quarantine_waiter_candidate(
+                                    tx,
+                                    &waiter,
+                                    None,
+                                    now.unix_timestamp(),
+                                )
+                                .await?;
                                 continue;
                             }
                             let Some(run) = tx
@@ -1275,7 +1281,13 @@ impl OrmAiSubscriptionWaitService {
                                 .await
                                 .map_err(OrmPublicError::from)?
                             else {
-                                quarantine_waiter_candidate(tx, &waiter, None).await?;
+                                quarantine_waiter_candidate(
+                                    tx,
+                                    &waiter,
+                                    None,
+                                    now.unix_timestamp(),
+                                )
+                                .await?;
                                 continue;
                             };
                             let Some(session) = tx
@@ -1283,7 +1295,13 @@ impl OrmAiSubscriptionWaitService {
                                 .await
                                 .map_err(OrmPublicError::from)?
                             else {
-                                quarantine_waiter_candidate(tx, &waiter, Some(&run)).await?;
+                                quarantine_waiter_candidate(
+                                    tx,
+                                    &waiter,
+                                    Some(&run),
+                                    now.unix_timestamp(),
+                                )
+                                .await?;
                                 continue;
                             };
                             let Some(call) = tx
@@ -1291,7 +1309,13 @@ impl OrmAiSubscriptionWaitService {
                                 .await
                                 .map_err(OrmPublicError::from)?
                             else {
-                                quarantine_waiter_candidate(tx, &waiter, Some(&run)).await?;
+                                quarantine_waiter_candidate(
+                                    tx,
+                                    &waiter,
+                                    Some(&run),
+                                    now.unix_timestamp(),
+                                )
+                                .await?;
                                 continue;
                             };
                             let adoptions = tx
@@ -1323,7 +1347,13 @@ impl OrmAiSubscriptionWaitService {
                                 || call.completed_at.is_some()
                                 || !adoptions.is_empty()
                             {
-                                quarantine_waiter_candidate(tx, &waiter, Some(&run)).await?;
+                                quarantine_waiter_candidate(
+                                    tx,
+                                    &waiter,
+                                    Some(&run),
+                                    now.unix_timestamp(),
+                                )
+                                .await?;
                                 continue;
                             }
                             let generation = waiter
@@ -4674,6 +4704,7 @@ async fn quarantine_waiter_candidate(
     tx: &mut graphql_orm::graphql::orm::MutationContext<'_, AiOrmBackend>,
     waiter: &AiSubscriptionWaiterRecord,
     run: Option<&AiRunRecord>,
+    now: i64,
 ) -> Result<(), OrmPublicError> {
     let waiter_state = if run.is_some_and(|run| {
         AiRunState::from_persisted(&run.state).is_some_and(AiRunState::is_terminal)
@@ -4702,7 +4733,8 @@ async fn quarantine_waiter_candidate(
     }
     if let Some(run) = run
         && run.state == AiRunState::WaitingSubscription.as_str()
-        && !matches!(
+    {
+        if !matches!(
             tx.compare_and_swap::<AiRunRecord>(
                 &run.id,
                 run.row_version,
@@ -4717,9 +4749,28 @@ async fn quarantine_waiter_candidate(
             .await
             .map_err(OrmPublicError::from)?,
             ConditionalUpdateOutcome::Updated(_)
-        )
-    {
-        return Err(OrmPublicError::new(OrmErrorCode::Conflict));
+        ) {
+            return Err(OrmPublicError::new(OrmErrorCode::Conflict));
+        }
+        // Reconcile per-principal triage state when the owning session row is
+        // present so a deferred `PendingTurnEnd` settle or settled marker never
+        // stays stuck behind a quarantined subscription-wait run.
+        if let Some(session) = tx
+            .find_by_id::<AiSessionRecord>(&run.session_id)
+            .await
+            .map_err(OrmPublicError::from)?
+        {
+            crate::orm_support::heap_future(|| {
+                crate::orm_session_triage::on_run_terminal(
+                    tx,
+                    &session,
+                    run.id,
+                    AiRunState::RecoveryRequired,
+                    now,
+                )
+            })
+            .await?;
+        }
     }
     Ok(())
 }
@@ -6656,5 +6707,133 @@ mod tests {
             ),
             Err(AiError::ToolExecutionFailed)
         ));
+    }
+
+    #[tokio::test]
+    async fn quarantining_invalid_subscription_wait_unsettles_pending_turn_end_triage() {
+        use crate::{
+            AiAccessDecision, AiAccessPolicy, AiScope, AiSessionAction, AiSessionId,
+            AiSessionSettledOverride, AiSessionTriageService, OrmAiSessionTriageService,
+            SettleAiSessionInput,
+        };
+
+        struct AllowTriage;
+
+        #[async_trait]
+        impl AiAccessPolicy for AllowTriage {
+            async fn can_access_scope(
+                &self,
+                _: &AuthPrincipal,
+                _: &AiScope,
+                _: AiSessionAction,
+            ) -> AiAccessDecision {
+                AiAccessDecision::allow("sub-wait-quarantine-triage-test", "v1")
+            }
+
+            async fn can_access_session(
+                &self,
+                _: &AuthPrincipal,
+                _: AiSessionId,
+                _: AiSessionAction,
+            ) -> AiAccessDecision {
+                AiAccessDecision::allow("sub-wait-quarantine-triage-test", "v1")
+            }
+        }
+
+        let fixture = wait_fixture().await;
+        let parked = fixture
+            .register_mode(false)
+            .await
+            .expect("subscription wait should park");
+        let run = AiRunRecord::find_by_id(&fixture.database, &parked.run_id().0)
+            .await
+            .expect("run lookup")
+            .expect("parked run should exist");
+        let session_id = run.session_id;
+        let triage = OrmAiSessionTriageService::new(
+            fixture.database.clone(),
+            Arc::new(AllowTriage),
+            fixture.clock.clone(),
+        );
+        let pending = triage
+            .settle_session(&fixture.principal, SettleAiSessionInput { session_id })
+            .await
+            .expect("waiting_subscription session should record PendingTurnEnd");
+        assert_eq!(
+            pending.settled_override,
+            Some(AiSessionSettledOverride::PendingTurnEnd)
+        );
+
+        // Break the parked waiter graph so claim_next quarantines both the waiter
+        // and the WaitingSubscription run into RecoveryRequired.
+        fixture
+            .database
+            .transaction(TransactionMode::Default, move |tx| {
+                Box::pin(async move {
+                    tx.compare_and_swap::<AiRunRecord>(
+                        &run.id,
+                        run.row_version,
+                        AiRunRecordWhereInput::default(),
+                        UpdateAiRunRecordInput {
+                            latest_checkpoint_id: Some(None),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .map_err(OrmPublicError::from)
+                })
+            })
+            .await
+            .expect("test corruption should commit");
+
+        let claimed = fixture
+            .service
+            .claim_next("quarantine-wait-triage-worker")
+            .await
+            .expect("claim_next should quarantine invalid waiter graph cleanly");
+        assert!(claimed.is_none());
+
+        let quarantined = AiRunRecord::find_by_id(&fixture.database, &parked.run_id().0)
+            .await
+            .expect("run lookup")
+            .expect("run should exist");
+        assert_eq!(quarantined.state, AiRunState::RecoveryRequired.as_str());
+        assert_eq!(
+            quarantined.error_code.as_deref(),
+            Some("subscription_wait_graph_invalid")
+        );
+
+        let after = triage
+            .session_triage(&fixture.principal, AiSessionId(session_id))
+            .await
+            .expect("triage read should succeed")
+            .expect("session should be visible");
+        assert!(!after.settled);
+        assert_eq!(after.settled_at, None);
+        assert_eq!(
+            after.settled_override,
+            Some(AiSessionSettledOverride::Unsettled)
+        );
+        assert!(after.unsettled_at.is_some());
+
+        let events = AiInboxEventRecord::query(fixture.database.pool())
+            .filter(AiInboxEventRecordWhereInput {
+                session_id: Some(UuidFilter {
+                    eq: Some(session_id),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .limit(20)
+            .fetch_all()
+            .await
+            .expect("inbox events should load");
+        assert!(events.iter().any(|event| {
+            event.event_type == crate::orm_session_triage::SESSION_TRIAGE_CHANGED_EVENT
+                && event.protected_payload.as_ref().is_some_and(|payload| {
+                    payload["value"]["action"] == "unsettled"
+                        && payload["value"]["reason"] == "run_recovery_required"
+                })
+        }));
     }
 }

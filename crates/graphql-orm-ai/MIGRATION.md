@@ -12,47 +12,60 @@ supersedes: []
 
 ## Breaking release (unreleased)
 
+### Sync main AI 0.190.0 into the breaking release
+
+**Action needed** for ORM deployments: apply AI schema module `0.89.0`.
+
+AI 0.192.0 includes main's
+[0.189.0 custody forwarding](#01850-to-01890-custody-field-policy-row-independence-forwarding)
+and [0.190.0 session triage](#01890-to-01900-session-triage-and-visit-tracking).
+Where those sections name module `0.88.0`, a host on the breaking release
+applies `0.89.0`, which also carries the breaking line's tool-call columns and
+`"failed"` adoption state. Follow the
+[module upgrade, downgrade and restore rules](#clamp-broker-changed-predicate-ceiling-and-unify-registration-errors-1043).
+
 ### Clamp broker Changed predicate ceiling and unify registration errors (#1043)
 
-**Action needed** in AI 0.188.0 for ORM deployments (AI schema module `0.87.0`),
+**Action needed** in AI 0.188.0 for ORM deployments (AI schema module `0.89.0`),
 custom `AiAgentCheckpointAdopter` / `AiAgentSupervisedCheckpointControl`
 implementations and wrappers, and callers that match `AiError::EgressDenied` on
 `OrmAiSubscriptionWaitService::register_wait` or inspect durable wait terminal
 codes.
 
-- **AI schema module `0.87.0` (upgrade from released `0.85.0`, downgrade
-  boundary, and older backup restore).** This breaking release advances
-  `AI_SCHEMA_MODULE_VERSION` from the last released module `0.85.0` (on `main`
-  / `graphql-orm-ai-v0.181.0`) to `0.87.0`, combining `#551`'s two additive
+- **AI schema module `0.89.0` (upgrade path, downgrade boundary, and older
+  backup restore).** This breaking release advances
+  `AI_SCHEMA_MODULE_VERSION` to `0.89.0`, combining `#551`'s two additive
   nullable columns on `graphql_orm_ai_tool_calls` (`provider_tool_id` and
-  `provider_tool_fingerprint`, no row backfill) with `#1043`'s new persisted
-  `"failed"` adoption state on `graphql_orm_ai_subscription_wait_adoptions`.
-  Upgrading from the unreleased `0.86.0` integration module adds zero DDL steps
-  (`plan_migration_to_entities` emits an empty plan). Let in-flight runs finish
-  before upgrading so the new live `0.87.0` successor epoch recorded by
-  `readiness_proof()` does not invalidate active leases.
-  - **Downgrade boundary:** Because `0.87.0` changes the module fingerprint,
-    older builds (`0.85.0` or unreleased `0.86.0`) report fatal
-    `AI_RESTORE_SCHEMA_FINGERPRINT_MISMATCH` during `reconcile_restore` when
-    passed the verified backup manifest fingerprint (and
+  `provider_tool_fingerprint`, no row backfill) and `#1043`'s new persisted
+  `"failed"` adoption state on `graphql_orm_ai_subscription_wait_adoptions`
+  with the session-triage tables of released module `0.88.0`
+  (`graphql_orm_ai_session_triage` and `graphql_orm_ai_session_visits`, AI
+  `0.190.0`). `plan_migration_to_entities` plans only what is missing: the two
+  columns from released `0.88.0`; the two columns and the two tables from
+  released `0.85.0` (`graphql-orm-ai-v0.181.0` to `v0.189.0`); and only the two
+  tables from the unreleased `0.86.0` or `0.87.0` integration modules. Let
+  in-flight runs finish before upgrading so the new live `0.89.0` successor
+  epoch recorded by `readiness_proof()` does not invalidate active leases.
+  - **Downgrade boundary:** Because `0.89.0` changes the module fingerprint,
+    older builds (`0.85.0`, `0.88.0`, or unreleased `0.86.0`/`0.87.0`) report
+    fatal `AI_RESTORE_SCHEMA_FINGERPRINT_MISMATCH` during `reconcile_restore`
+    when passed the verified backup manifest fingerprint (and
     `AI_RESTORE_COORDINATOR_CHECKPOINT_INVALID` for `"failed"` adoption rows if
     the fingerprint comparison were bypassed). Because
     `acknowledge_reviewed_restore` accepts unresolved fatal issues by design,
     operators must **never** acknowledge a module fingerprint mismatch from a
-    newer backup on an older build, and must **not** roll back a live `0.87.0`
+    newer backup on an older build, and must **not** roll back a live `0.89.0`
     store in place (older `readiness_proof()` treats any live fingerprint change
     as a module upgrade).
-  - **Restoring an older backup onto `0.87.0`:** Restore the tables from the
-    older (`0.85.0`, or unreleased `0.86.0`) backup. The portable
-    `graphql-orm-backup` restore requires the target's schema hash to equal the
-    backup's exactly, so a `0.85.0` backup must first be restored into a target
-    that still has the older schema it was taken from; a target that already
-    has the `0.87.0` columns is refused with
+  - **Restoring an older backup onto `0.89.0`:** Restore the tables from the
+    older backup. The portable `graphql-orm-backup` restore requires the
+    target's schema hash to equal the backup's exactly, so first restore it
+    into a target that still has the schema it was taken from; a target that
+    already has the `0.89.0` additions is refused with
     `BackupError::RestoreSchemaMismatch`. Then apply the `AiSchemaModule`
-    `0.87.0` migration plan (two additive nullable columns from `0.85.0`, or
-    verify zero DDL steps from unreleased `0.86.0`), run `reconcile_restore`
-    passing the **authentic module fingerprint from the verified backup
-    manifest** (never substitute the destination `0.87.0` fingerprint), and
+    `0.89.0` migration plan, run `reconcile_restore` passing the **authentic
+    module fingerprint from the verified backup manifest** (never substitute
+    the destination `0.89.0` fingerprint), and
     review the issues. For a backup without pending waiters (described below),
     confirm that no coordinator-checkpoint errors are reported
     (`invalid_coordinator_checkpoint_count == 0`, no
@@ -60,9 +73,9 @@ codes.
     `AI_RESTORE_SCHEMA_FINGERPRINT_MISMATCH` is the single expected fatal issue
     (alongside any `AI_RESTORE_AUDIT_INCOMPLETE` items for unimplemented
     audits). After that review, call `acknowledge_reviewed_restore` to open a
-    live `0.87.0` epoch. Previously
+    live `0.89.0` epoch. Previously
     valid settled states (`adopted` with `consumed` adoption, `cancelled`, and
-    `recovery_required`) remain valid under `0.87.0` alongside `"failed"`.
+    `recovery_required`) remain valid under `0.89.0` alongside `"failed"`.
     Pending waiters (`waiting`, `claimed`, and `adopted` without a `consumed`
     adoption) are **not** rewritten by closure: `OrmAiRestoreFactCollector`
     still counts them as `AI_RESTORE_COORDINATOR_CHECKPOINT_INVALID` while
@@ -464,7 +477,7 @@ Direct GraphQL clients can continue using the opt-in scalar Changed `where` filt
    execute definition. A broker call without the delivery, or on a session
    that did not opt in, is refused.
 5. **Reading tool-call and waiter rows.** A broker-routed wait's tool-call
-   row has the dual identity of AI schema module 0.86.0, exactly as a
+   row has the dual identity of AI schema module 0.89.0, exactly as a
    brokered mutation: `tool_id` and `tool_fingerprint` are the subscription,
    `provider_tool_id` and `provider_tool_fingerprint` the broker execute
    definition, and the protected arguments are the
@@ -658,12 +671,12 @@ transaction. No data backfill is required.
 **Action needed** for every host of the ORM services, and for fixed-broker
 hosts.
 
-1. **Apply AI schema module 0.87.0 (superseding unreleased 0.86.0).** Upgrading
-   from released module `0.85.0` adds two nullable columns to
-   `graphql_orm_ai_tool_calls`: `provider_tool_id` and
+1. **Apply AI schema module 0.89.0 (superseding unreleased 0.86.0 and
+   0.87.0).** Upgrading from released module `0.85.0` or `0.88.0` adds two
+   nullable columns to `graphql_orm_ai_tool_calls`: `provider_tool_id` and
    `provider_tool_fingerprint`, alongside the `#1043` persisted `"failed"`
-   adoption state. The DDL change is two additive column steps with no
-   backfill. Existing rows keep both columns null and stay direct calls. SQL
+   adoption state. The column change is two additive steps with no backfill;
+   from `0.85.0` the same plan also adds the session-triage tables. Existing rows keep both columns null and stay direct calls. SQL
    Server deployments with the external schema policy apply the reviewed DDL as
    for any column addition.
 2. **Reading tool-call rows.** For a call routed through the fixed broker,
@@ -831,6 +844,82 @@ No GraphQL SDL, AI schema-module or data migration is needed.
 **No action.** The breaking branch's test and benchmark fixtures select their
 ORM backends explicitly. Continue selecting one AI persistence backend. No
 schema or data migration is needed.
+
+## 0.189.0 to 0.190.0: session triage and visit tracking
+
+**Action needed** to apply the additive `AiSchemaModule` `0.88.0` migration and
+(optionally) install `Arc<dyn AiSessionTriageService>` and schedule
+`AiSessionSnoozeWakeupService::wake_expired_snoozes`.
+**No action** for existing Rust callers of `AiSessionView`, `AiSessionService`,
+or existing data rows (no data migration is needed).
+
+- **Additive schema module `0.88.0`:** apply `AiSchemaModule` `0.88.0` through
+  `Database::schema().plan_migration_to_entities` with
+  `AiSchemaModule.entities()`. The upgrade adds two tables —
+  `graphql_orm_ai_session_triage` and `graphql_orm_ai_session_visits` — and
+  their indexes without altering `graphql_orm_ai_sessions` or any existing
+  table. Pre-0.88.0 (`0.85.0`) portable backups remain compatible: existing
+  sessions start with default unsettled, unpinned, unsnoozed triage state and
+  unread status derived from existing session heads. No data backfill is
+  required.
+- **GraphQL and service wiring (additive):** `AiQueryRoot` adds
+  `aiSessionTriage`, `aiSessionsTriage`, and `aiTriageSessions` (returning
+  `AiSessionTriagePage` with `entries`, `hasMore`, and `scanTruncated`);
+  `AiMutationRoot` adds `settleAiSession`, `unsettleAiSession`, `pinAiSession`,
+  `unpinAiSession`, `snoozeAiSession`, `unsnoozeAiSession`,
+  `markAiSessionVisited`, and `markAiSessionUnread`. Hosts that want to serve
+  these fields install `Arc::new(OrmAiSessionTriageService::new(...)) as
+  Arc<dyn AiSessionTriageService>` in the GraphQL schema context and schedule
+  `OrmAiSessionTriageService::wake_expired_snoozes` on a background interval so
+  elapsed snoozes emit durable `session_snooze_woke` inbox events. Re-approve
+  any pinned GraphQL SDL or operation catalog snapshots.
+- **Triage listing bounds, pin-key ordering, and batch omission:**
+  `aiTriageSessions` drives `pinned: true`, `snoozed: true`, and `settled: true`
+  queries directly from `graphql_orm_ai_session_triage` and always merges the
+  caller's pinned and currently-snoozed rows into unfiltered/other queries under
+  the same `AiAccessPolicy`. Queries that can match sessions without triage rows
+  (such as unfiltered or `unread` lists) scan at most
+  `AiSessionTriageLimits::maximum_list_scan_sessions` (default `500`) most
+  recently active owned sessions in `(last_activity_at DESC, id DESC)` keyset
+  order and set `scan_truncated` / `scanTruncated` whenever the recent-session
+  or triage-row scan reaches that bound. Default `pin_order_key` values use a
+  `~`-prefixed chronological format (`~<20-digit unix timestamp>:<session_id>`)
+  so explicit ASCII alphanumeric keys (e.g., `"01"`, `"a"`, `"high"`) sort
+  before default-pinned sessions. `aiSessionsTriage` omits nonexistent,
+  non-owned, deleted, and policy-denied IDs identically without failing the
+  batch.
+- **Authorization, transaction serialization, and per-principal isolation:** all
+  triage and visit queries and mutations refuse delegated credentials, enforce
+  `AiAccessPolicy` plus session ownership/scope checks, and scope state strictly
+  to the authenticated `AuthPrincipal` (`principal_kind`, `principal_subject`).
+  Marking a session visited or unread never modifies
+  `AiSessionRecord.last_activity_at`, `stream_head`, or durable event streams.
+  Lifecycle triage hooks run inside the primary operation's
+  `TransactionMode::StateMachine` transaction, so under `SERIALIZABLE`
+  isolation (such as PostgreSQL), a concurrent `pinAiSession` or
+  `settleAiSession` mutation on the same session can produce a retryable
+  serialization failure on `sendAiMessage`, run completion/cancellation, retry,
+  or `archiveAiSession`; any hook failure rolls back the primary transaction
+  atomically without partial writes.
+
+## 0.185.0 to 0.189.0 custody field policy row-independence forwarding
+
+**No action** for existing hosts. `CustodyFieldPolicy` now forwards
+`FieldPolicy::is_read_field_row_independent` to the host `FieldPolicy` rather
+than inheriting the `false` trait default. No schema or data migration is
+needed (`AI_SCHEMA_MODULE_VERSION` is unchanged).
+
+## 0.187.0 harness configuration characters
+
+**Action needed** if a configured executable path, working directory,
+argument, or executable version contains U+2028 or U+2029. Rename affected
+files or directories and update their configuration paths. Replace either
+separator in configured arguments or version strings with permitted text.
+This also applies to the executable path and arguments in host-provided
+reviewed updater plans and to display-only manual update commands in
+host-provided update advisories.
+
+No schema or data migration is needed.
 
 ## 0.182.0 to 0.185.0 AI harness list policy filtering and secret-channel docs
 

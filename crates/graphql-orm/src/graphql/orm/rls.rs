@@ -944,7 +944,9 @@ fn render_change_journal_trigger_sql(table: &ChangeJournalTable) -> String {
 }
 
 pub(super) fn sql_string_literal(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "''"))
+    DatabaseBackend::Postgres
+        .render_string_literal(value)
+        .expect("PostgreSQL renders string literals")
 }
 
 /// Render deterministic RLS statements for one PostgreSQL entity.
@@ -2663,6 +2665,13 @@ mod identifier_path_tests {
                 "{path}"
             );
         }
+    }
+
+    #[test]
+    fn sql_string_literal_escapes_backslashes_for_postgres() {
+        assert_eq!(super::sql_string_literal("plain"), "'plain'");
+        assert_eq!(super::sql_string_literal("o'clock"), "'o''clock'");
+        assert_eq!(super::sql_string_literal(r"a\'b"), r"E'a\\''b'");
     }
 }
 
