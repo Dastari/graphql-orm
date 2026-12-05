@@ -13,12 +13,17 @@ supersedes: []
 AI 0.190.0 adds per-principal session triage (`AiSessionTriageService`,
 `OrmAiSessionTriageService`, `AiSessionSnoozeWakeupService`) for
 settle/unsettle (`settled_at`, `settled_override`, `unsettled_at`, including
-deferred `PendingTurnEnd` settling and automatic unsettle on failed turns,
-pending approvals, or new user messages), deterministic pinning (`pinned_at`,
-`pin_order_key`), timed snooze with automatic inbox wakeups (`snoozed_until`,
-`last_snooze_wake_at`), and lightweight per-principal visit/unread tracking
-(`last_visited_at`, `marked_unread_at`) stored separately from `AiSessionRecord`
-so read/unread updates never mutate conversation timestamps or event streams.
+deferred `PendingTurnEnd` settling and automatic unsettle on failed, cancelled,
+or recovery-required/quarantined turns, pending approvals, or new user
+messages/retries), deterministic pinning (`pinned_at`, `pin_order_key`, with
+`~`-prefixed chronological defaults so explicit ASCII keys sort first), timed
+snooze with automatic inbox wakeups (`snoozed_until`, `last_snooze_wake_at`),
+bounded triage listing (`AiSessionTriagePage` with `entries`, `has_more`, and
+`scan_truncated`, always driving pinned/snoozed rows from the triage table under
+`AiAccessPolicy`), no-oracle batch reads (`aiSessionsTriage`), and lightweight
+per-principal visit/unread tracking (`last_visited_at`, `marked_unread_at`)
+stored separately from `AiSessionRecord` so read/unread updates never mutate
+conversation timestamps or event streams.
 Bumps `AI_SCHEMA_MODULE_VERSION` to `0.88.0` (additive tables
 `graphql_orm_ai_session_triage` and `graphql_orm_ai_session_visits`; existing
 tables and backups remain untouched).

@@ -4805,7 +4805,13 @@ impl OrmAiRunService {
                             // One malformed queued row must not block every
                             // other run. Close it without a lease or attempt;
                             // it is never replayed.
-                            quarantine_unclaimable_run(tx, &current, &worker_id).await?;
+                            quarantine_unclaimable_run(
+                                tx,
+                                &current,
+                                &worker_id,
+                                now.unix_timestamp(),
+                            )
+                            .await?;
                             continue;
                         };
                         let delegated =
@@ -7133,6 +7139,7 @@ async fn quarantine_unclaimable_run(
     tx: &mut MutationContext<'_, AiOrmBackend>,
     current: &AiRunRecord,
     worker_id: &str,
+    now: i64,
 ) -> Result<(), OrmPublicError> {
     const CODE: &str = "claim_state_invalid";
     let update = tx
@@ -7158,6 +7165,25 @@ async fn quarantine_unclaimable_run(
         return Err(OrmPublicError::new(OrmErrorCode::Conflict));
     }
     close_run_dependents(tx, current).await?;
+    // Reconcile per-principal triage state when the owning session row is still
+    // present so a deferred `PendingTurnEnd` settle or settled marker never
+    // stays stuck behind a quarantined run.
+    if let Some(session) = tx
+        .find_by_id::<AiSessionRecord>(&current.session_id)
+        .await
+        .map_err(OrmPublicError::from)?
+    {
+        crate::orm_support::heap_future(|| {
+            crate::orm_session_triage::on_run_terminal(
+                tx,
+                &session,
+                current.id,
+                AiRunState::RecoveryRequired,
+                now,
+            )
+        })
+        .await?;
+    }
     // No terminal event or attempt outcome is written: both validate the very
     // linkage that is malformed here. The audit row and the run state are the
     // durable record; clients observe the state on their next read.
@@ -8821,6 +8847,142 @@ mod tests {
             quarantined.error_code.as_deref(),
             Some("claim_state_invalid")
         );
+    }
+
+    #[tokio::test]
+    async fn quarantining_unclaimable_run_unsettles_pending_turn_end_triage() {
+        use crate::{
+            AiAccessDecision, AiAccessPolicy, AiScope, AiSessionAction, AiSessionSettledOverride,
+            AiSessionTriageService, OrmAiSessionTriageService, SettleAiSessionInput,
+        };
+        use agql_auth::{AccessTokenMetadata, AuthPrincipal, AuthUser, SessionContext};
+
+        struct AllowTriage;
+
+        #[async_trait::async_trait]
+        impl AiAccessPolicy for AllowTriage {
+            async fn can_access_scope(
+                &self,
+                _: &AuthPrincipal,
+                _: &AiScope,
+                _: AiSessionAction,
+            ) -> AiAccessDecision {
+                AiAccessDecision::allow("run-quarantine-triage-test", "v1")
+            }
+
+            async fn can_access_session(
+                &self,
+                _: &AuthPrincipal,
+                _: AiSessionId,
+                _: AiSessionAction,
+            ) -> AiAccessDecision {
+                AiAccessDecision::allow("run-quarantine-triage-test", "v1")
+            }
+        }
+
+        let fixture = fixture().await;
+        let broken = seed_queued_with_id(&fixture, Uuid::from_u128(101)).await;
+        let current = run_record(&fixture, broken).await;
+        let broken_session_id = current.session_id;
+        let owner = AuthPrincipal::User(AuthUser {
+            user_id: "run-user".to_owned(),
+            session_id: Uuid::new_v4(),
+            roles: vec![],
+            scopes: vec!["ai:chat".to_owned()],
+            session: SessionContext::default(),
+            token_claims: AccessTokenMetadata {
+                tenant_id: Some("tenant-run".to_owned()),
+                ..AccessTokenMetadata::default()
+            },
+        });
+        let triage = OrmAiSessionTriageService::new(
+            fixture.database.clone(),
+            Arc::new(AllowTriage),
+            Arc::new(fixture.clock.clone()),
+        );
+        let pending = triage
+            .settle_session(
+                &owner,
+                SettleAiSessionInput {
+                    session_id: broken_session_id,
+                },
+            )
+            .await
+            .expect("queued run session should record PendingTurnEnd");
+        assert_eq!(
+            pending.settled_override,
+            Some(AiSessionSettledOverride::PendingTurnEnd)
+        );
+
+        // Corrupt claim linkage so claim_next must quarantine this run into RecoveryRequired.
+        fixture
+            .database
+            .transaction(TransactionMode::Default, move |tx| {
+                Box::pin(async move {
+                    tx.compare_and_swap::<AiRunRecord>(
+                        &current.id,
+                        current.row_version,
+                        AiRunRecordWhereInput::default(),
+                        UpdateAiRunRecordInput {
+                            lease_owner: Some(Some("ghost-worker".to_owned())),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .map_err(OrmPublicError::from)
+                })
+            })
+            .await
+            .expect("test corruption should commit");
+
+        let healthy = seed_queued_with_id(&fixture, Uuid::from_u128(102)).await;
+        let lease = fixture
+            .service
+            .claim_next("worker-quarantine-triage")
+            .await
+            .expect("claim_next should quarantine the malformed run and proceed")
+            .expect("healthy run should still be claimed");
+        assert_eq!(lease.run_id(), healthy);
+
+        let quarantined = run_record(&fixture, broken).await;
+        assert_eq!(quarantined.state, AiRunState::RecoveryRequired.as_str());
+        assert_eq!(
+            quarantined.error_code.as_deref(),
+            Some("claim_state_invalid")
+        );
+
+        let after = triage
+            .session_triage(&owner, AiSessionId(broken_session_id))
+            .await
+            .expect("triage read should succeed")
+            .expect("session should be visible");
+        assert!(!after.settled);
+        assert_eq!(after.settled_at, None);
+        assert_eq!(
+            after.settled_override,
+            Some(AiSessionSettledOverride::Unsettled)
+        );
+        assert!(after.unsettled_at.is_some());
+
+        let events = AiInboxEventRecord::query(fixture.database.pool())
+            .filter(AiInboxEventRecordWhereInput {
+                session_id: Some(UuidFilter {
+                    eq: Some(broken_session_id),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .limit(20)
+            .fetch_all()
+            .await
+            .expect("inbox events should load");
+        assert!(events.iter().any(|event| {
+            event.event_type == crate::orm_session_triage::SESSION_TRIAGE_CHANGED_EVENT
+                && event.protected_payload.as_ref().is_some_and(|payload| {
+                    payload["value"]["action"] == "unsettled"
+                        && payload["value"]["reason"] == "run_recovery_required"
+                })
+        }));
     }
 
     async fn insert_tool_call(

@@ -754,7 +754,8 @@ impl AiQueryRoot {
     }
 
     /// Returns the calling principal's triage and visit/unread state for up to
-    /// 200 distinct sessions.
+    /// 200 distinct sessions in submission order, identically omitting
+    /// nonexistent, non-owned, deleted, and policy-denied sessions.
     async fn ai_sessions_triage(
         &self,
         context: &Context<'_>,
@@ -776,14 +777,23 @@ impl AiQueryRoot {
             .map_err(extend)
     }
 
-    /// Returns visible sessions paired with the calling principal's triage and
-    /// visit/unread state, ordered deterministically with pinned sessions first.
+    /// Returns a bounded page of visible sessions paired with the calling
+    /// principal's triage and visit/unread state, ordered deterministically
+    /// with pinned sessions first.
+    ///
+    /// The caller's pinned and currently-snoozed rows are always driven from
+    /// the triage table under the same access policy so old pinned or snoozed
+    /// sessions outside the recent-activity scan window (default 500 sessions)
+    /// are never silently dropped. Queries that can match sessions without
+    /// triage rows (such as unfiltered or `unread` lists) scan up to the
+    /// configured session bound and report `scanTruncated` when additional
+    /// older sessions or triage rows remain outside that scan window.
     async fn ai_triage_sessions(
         &self,
         context: &Context<'_>,
         #[graphql(default)] filter: crate::AiSessionTriageFilterInput,
         limit: Option<i64>,
-    ) -> async_graphql::Result<Vec<crate::AiSessionTriageEntry>> {
+    ) -> async_graphql::Result<crate::AiSessionTriagePage> {
         let principal = agql_auth::principal_from_ctx(context)?;
         let limit = limit.unwrap_or(50);
         if !(1..=200).contains(&limit) {

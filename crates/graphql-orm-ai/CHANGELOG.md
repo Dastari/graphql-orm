@@ -20,24 +20,41 @@ supersedes: []
     `OrmAiSessionTriageService`, `AiSessionTriageLimits`,
     `AiSessionSnoozeWakeupReport`, `AiSessionSettledOverride`,
     `AiSessionTriageView`, `AiSessionVisitView`, `AiSessionTriageEntry`,
-    `AiSessionTriageFilterInput`, and typed triage/visit inputs.
+    `AiSessionTriagePage`, `AiSessionTriageFilterInput`, and typed triage/visit
+    inputs.
   - Added composable GraphQL fields on `AiQueryRoot` (`aiSessionTriage`,
-    `aiSessionsTriage`, `aiTriageSessions`) and `AiMutationRoot`
+    `aiSessionsTriage`, `aiTriageSessions` returning `AiSessionTriagePage` with
+    `entries`, `hasMore`, and `scanTruncated`) and `AiMutationRoot`
     (`settleAiSession`, `unsettleAiSession`, `pinAiSession`, `unpinAiSession`,
     `snoozeAiSession`, `unsnoozeAiSession`, `markAiSessionVisited`,
     `markAiSessionUnread`), automatically registered as AI control-plane roots
     and respecting camelCase/PascalCase build conventions.
+  - **Triage listing & batch reads:** `aiTriageSessions` drives `pinned: true`,
+    `snoozed: true`, and `settled: true` queries directly from the caller's
+    triage rows under the same `AiAccessPolicy` and always merges the caller's
+    pinned and currently-snoozed rows into unfiltered/other queries so old
+    pinned or snoozed sessions outside the recent-activity scan window
+    (`maximum_list_scan_sessions`, default `500`, paged via `(last_activity_at
+    DESC, id DESC)` keyset cursors) are never dropped. Bounded scans report
+    `scan_truncated` / `scanTruncated` when the configured scan window is
+    reached. `aiSessionsTriage` identically omits nonexistent, non-owned,
+    deleted, and policy-denied IDs without failing the batch (no existence
+    oracle).
   - **Settle / Unsettle:** settling an idle active session applies immediately
     without overloading `archived`; settling during an active run records
     `PendingTurnEnd` and applies cleanly when the turn completes with no
-    remaining active/waiting runs; failed/cancelled/recovery runs, pending
-    approvals, and newly queued user messages or retries automatically unsettle
-    the session back to active.
-  - **Pin & Snooze:** pinning supports explicit or deterministic chronological
-    `pin_order_key` sorting; snoozing accepts bounded future timestamps and
-    wakes sessions back to active with durable `session_snooze_woke` inbox
-    events when `snoozed_until` elapses (`wake_expired_snoozes`) or when new
-    user input arrives.
+    remaining active/waiting runs; failed, cancelled, and recovery-required
+    runs (including claim-quarantine and subscription-wait quarantine paths),
+    pending approvals, and newly queued user messages or retries automatically
+    unsettle the session back to active; archiving clears active snoozes and
+    pending turn-end markers.
+  - **Pin & Snooze:** pinning supports explicit UTF-8 lexicographic
+    `pin_order_key` sorting or deterministic `~`-prefixed chronological default
+    keys (`~<20-digit unix timestamp>:<session_id>`) so explicit ASCII
+    alphanumeric keys sort before default-pinned sessions; snoozing accepts
+    bounded future timestamps and wakes sessions back to active with durable
+    `session_snooze_woke` inbox events when `snoozed_until` elapses
+    (`wake_expired_snoozes`) or when new user input or a retry arrives.
   - **Lightweight per-principal visit / unread tracking:** `markAiSessionVisited`
     and `markAiSessionUnread` update `graphql_orm_ai_session_visits` strictly
     for the authenticated `AuthPrincipal` without mutating `AiSessionRecord`
@@ -46,7 +63,8 @@ supersedes: []
     credentials, enforce `AiAccessPolicy` and ownership/scope boundaries, and
     isolate rows strictly by `(session_id, principal_kind, principal_subject)`;
     session deletion retention (`OrmAiSessionRetentionService`) purges triage
-    and visit rows when finalizing deleted sessions.
+    and visit rows in dedicated bounded passes in the same transaction that
+    finalizes deleted sessions.
   [Migration](MIGRATION.md#01850-to-01900-session-triage-and-visit-tracking)
 
 ## Unreleased - 0.185.0

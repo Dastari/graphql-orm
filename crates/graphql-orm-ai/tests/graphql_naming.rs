@@ -126,6 +126,7 @@ fn configured_graphql_case_is_coherent_without_aliases() {
         assert!(sdl.contains("aiSessionTriage(sessionId:"));
         assert!(sdl.contains("aiSessionsTriage(sessionIds:"));
         assert!(sdl.contains("aiTriageSessions("));
+        assert!(sdl.contains("scanTruncated: Boolean!"));
         assert!(sdl.contains("settleAiSession(input:"));
         assert!(sdl.contains("unsettleAiSession(input:"));
         assert!(sdl.contains("pinAiSession(input:"));
@@ -193,6 +194,7 @@ fn configured_graphql_case_is_coherent_without_aliases() {
         assert!(sdl.contains("AiSessionTriage(SessionId:"));
         assert!(sdl.contains("AiSessionsTriage(SessionIds:"));
         assert!(sdl.contains("AiTriageSessions("));
+        assert!(sdl.contains("ScanTruncated: Boolean!"));
         assert!(sdl.contains("SettleAiSession(Input:"));
         assert!(sdl.contains("UnsettleAiSession(Input:"));
         assert!(sdl.contains("PinAiSession(Input:"));

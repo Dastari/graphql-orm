@@ -2148,8 +2148,10 @@ async fn owned_database_session_triage_and_visit_tracking_roundtrip() {
         .list_triage_sessions(&alice, AiSessionTriageFilterInput::default(), 50)
         .await
         .expect("list triage sessions should succeed");
-    assert_eq!(listed.len(), 2);
-    assert_eq!(listed[0].session.id, s2.id);
+    assert_eq!(listed.entries.len(), 2);
+    assert_eq!(listed.entries[0].session.id, s2.id);
+    assert!(!listed.has_more);
+    assert!(!listed.scan_truncated);
 
     // Cross-user isolation on owned PostgreSQL / MSSQL.
     assert_eq!(

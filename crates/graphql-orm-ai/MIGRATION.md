@@ -28,7 +28,8 @@ or existing data rows (no data migration is needed).
   unread status derived from existing session heads. No data backfill is
   required.
 - **GraphQL and service wiring (additive):** `AiQueryRoot` adds
-  `aiSessionTriage`, `aiSessionsTriage`, and `aiTriageSessions`;
+  `aiSessionTriage`, `aiSessionsTriage`, and `aiTriageSessions` (returning
+  `AiSessionTriagePage` with `entries`, `hasMore`, and `scanTruncated`);
   `AiMutationRoot` adds `settleAiSession`, `unsettleAiSession`, `pinAiSession`,
   `unpinAiSession`, `snoozeAiSession`, `unsnoozeAiSession`,
   `markAiSessionVisited`, and `markAiSessionUnread`. Hosts that want to serve
@@ -37,12 +38,34 @@ or existing data rows (no data migration is needed).
   `OrmAiSessionTriageService::wake_expired_snoozes` on a background interval so
   elapsed snoozes emit durable `session_snooze_woke` inbox events. Re-approve
   any pinned GraphQL SDL or operation catalog snapshots.
-- **Authorization and per-principal isolation:** all triage and visit queries
-  and mutations refuse delegated credentials, enforce `AiAccessPolicy` plus
-  session ownership/scope checks, and scope state strictly to the authenticated
-  `AuthPrincipal` (`principal_kind`, `principal_subject`). Marking a session
-  visited or unread never modifies `AiSessionRecord.last_activity_at`,
-  `stream_head`, or durable event streams.
+- **Triage listing bounds, pin-key ordering, and batch omission:**
+  `aiTriageSessions` drives `pinned: true`, `snoozed: true`, and `settled: true`
+  queries directly from `graphql_orm_ai_session_triage` and always merges the
+  caller's pinned and currently-snoozed rows into unfiltered/other queries under
+  the same `AiAccessPolicy`. Queries that can match sessions without triage rows
+  (such as unfiltered or `unread` lists) scan at most
+  `AiSessionTriageLimits::maximum_list_scan_sessions` (default `500`) most
+  recently active owned sessions in `(last_activity_at DESC, id DESC)` keyset
+  order and set `scan_truncated` / `scanTruncated` whenever the recent-session
+  or triage-row scan reaches that bound. Default `pin_order_key` values use a
+  `~`-prefixed chronological format (`~<20-digit unix timestamp>:<session_id>`)
+  so explicit ASCII alphanumeric keys (e.g., `"01"`, `"a"`, `"high"`) sort
+  before default-pinned sessions. `aiSessionsTriage` omits nonexistent,
+  non-owned, deleted, and policy-denied IDs identically without failing the
+  batch.
+- **Authorization, transaction serialization, and per-principal isolation:** all
+  triage and visit queries and mutations refuse delegated credentials, enforce
+  `AiAccessPolicy` plus session ownership/scope checks, and scope state strictly
+  to the authenticated `AuthPrincipal` (`principal_kind`, `principal_subject`).
+  Marking a session visited or unread never modifies
+  `AiSessionRecord.last_activity_at`, `stream_head`, or durable event streams.
+  Lifecycle triage hooks run inside the primary operation's
+  `TransactionMode::StateMachine` transaction, so under `SERIALIZABLE`
+  isolation (such as PostgreSQL), a concurrent `pinAiSession` or
+  `settleAiSession` mutation on the same session can produce a retryable
+  serialization failure on `sendAiMessage`, run completion/cancellation, retry,
+  or `archiveAiSession`; any hook failure rolls back the primary transaction
+  atomically without partial writes.
 
 ## 0.182.0 to 0.185.0 AI harness list policy filtering and secret-channel docs
 

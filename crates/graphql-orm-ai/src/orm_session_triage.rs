@@ -11,6 +11,7 @@ use graphql_orm::graphql::filters::{Int64Filter, StringFilter, UuidFilter};
 use graphql_orm::graphql::orm::{
     ConditionalUpdateOutcome, MutationContext, OrderDirection, TransactionMode,
 };
+use graphql_orm::graphql::pagination::KeysetConnectionInput;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -24,10 +25,10 @@ use crate::persistence::*;
 use crate::{
     AiAccessPolicy, AiError, AiRunState, AiScope, AiSessionAction, AiSessionId,
     AiSessionSettledOverride, AiSessionSnoozeWakeupReport, AiSessionSnoozeWakeupService,
-    AiSessionTriageEntry, AiSessionTriageFilterInput, AiSessionTriageService, AiSessionTriageView,
-    AiSessionVisitView, MarkAiSessionUnreadInput, MarkAiSessionVisitedInput, PinAiSessionInput,
-    ProtectedContentEnvelope, SettleAiSessionInput, SnoozeAiSessionInput, UnpinAiSessionInput,
-    UnsettleAiSessionInput, UnsnoozeAiSessionInput,
+    AiSessionTriageEntry, AiSessionTriageFilterInput, AiSessionTriagePage, AiSessionTriageService,
+    AiSessionTriageView, AiSessionVisitView, MarkAiSessionUnreadInput, MarkAiSessionVisitedInput,
+    PinAiSessionInput, ProtectedContentEnvelope, SettleAiSessionInput, SnoozeAiSessionInput,
+    UnpinAiSessionInput, UnsettleAiSessionInput, UnsnoozeAiSessionInput,
 };
 
 /// Closed metadata format for content-free triage inbox events.
@@ -235,6 +236,40 @@ impl OrmAiSessionTriageService {
         Ok(Some(record))
     }
 
+    async fn visible_session_for_batch(
+        &self,
+        principal: &AuthPrincipal,
+        session_id: AiSessionId,
+        action: AiSessionAction,
+    ) -> Result<Option<AiSessionRecord>, AiError> {
+        if !self
+            .access_policy
+            .can_access_session(principal, session_id, action)
+            .await
+            .is_allowed()
+        {
+            return Ok(None);
+        }
+        let Some(record) = AiSessionRecord::find_by_id(&self.database, &session_id.0)
+            .await
+            .map_err(|error| map_orm(OrmPublicError::from(error)))?
+        else {
+            return Ok(None);
+        };
+        if !is_owner(principal, &record) || record.deleted_at.is_some() {
+            return Ok(None);
+        }
+        if !self
+            .access_policy
+            .can_access_scope(principal, &record_scope(&record), action)
+            .await
+            .is_allowed()
+        {
+            return Ok(None);
+        }
+        Ok(Some(record))
+    }
+
     async fn load_triage_and_visit_maps(
         &self,
         principal_kind: &str,
@@ -344,69 +379,158 @@ impl OrmAiSessionTriageService {
         principal_kind: &str,
         principal_subject: &str,
         states: Vec<String>,
-    ) -> Result<Vec<AiSessionRecord>, AiError> {
+    ) -> Result<(Vec<AiSessionRecord>, bool), AiError> {
+        let max_scan = i64::try_from(self.limits.maximum_list_scan_sessions)
+            .map_err(|_| AiError::PersistenceFailed)?;
+        let filter = AiSessionRecordWhereInput {
+            owner_principal_kind: Some(StringFilter {
+                eq: Some(principal_kind.to_owned()),
+                ..Default::default()
+            }),
+            owner_subject: Some(StringFilter {
+                eq: Some(principal_subject.to_owned()),
+                ..Default::default()
+            }),
+            state: Some(StringFilter {
+                in_list: Some(states),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let connection = crate::orm_read_bounds::keyset_window(
+            self.database.pagination_config().max_limit,
+            KeysetConnectionInput {
+                first: Some(max_scan),
+                ..Default::default()
+            },
+            move |chunk| {
+                AiSessionRecord::keyset_connection_page(&self.database, filter.clone(), chunk)
+            },
+        )
+        .await
+        .map_err(map_orm)?;
+        let mut seen = BTreeSet::new();
+        let mut rows = Vec::with_capacity(connection.edges.len());
+        for edge in connection.edges {
+            let row = edge.node;
+            if row.owner_principal_kind != principal_kind || row.owner_subject != principal_subject
+            {
+                return Err(AiError::PersistenceFailed);
+            }
+            if seen.insert(row.id) && row.deleted_at.is_none() {
+                rows.push(row);
+            }
+        }
+        Ok((rows, connection.page_info.has_next_page))
+    }
+
+    async fn load_principal_triage_rows_bounded(
+        &self,
+        principal_kind: &str,
+        principal_subject: &str,
+        mut filter: AiSessionTriageRecordWhereInput,
+    ) -> Result<(Vec<AiSessionTriageRecord>, bool), AiError> {
         let max_scan = self.limits.maximum_list_scan_sessions;
-        let page_maximum = self
+        let query_limit =
+            i64::try_from(max_scan.saturating_add(1)).map_err(|_| AiError::PersistenceFailed)?;
+        filter.principal_kind = Some(StringFilter {
+            eq: Some(principal_kind.to_owned()),
+            ..Default::default()
+        });
+        filter.principal_subject = Some(StringFilter {
+            eq: Some(principal_subject.to_owned()),
+            ..Default::default()
+        });
+        let mut rows = self
             .database
-            .pagination_config()
-            .max_limit
-            .map(|maximum| maximum.max(1));
-        let kind = principal_kind.to_owned();
-        let subject = principal_subject.to_owned();
-        self.database
             .transaction(TransactionMode::Default, move |tx| {
                 Box::pin(async move {
-                    let filter = AiSessionRecordWhereInput {
-                        owner_principal_kind: Some(StringFilter {
-                            eq: Some(kind),
-                            ..Default::default()
-                        }),
-                        owner_subject: Some(StringFilter {
-                            eq: Some(subject),
-                            ..Default::default()
-                        }),
-                        state: Some(StringFilter {
-                            in_list: Some(states),
-                            ..Default::default()
-                        }),
-                        ..Default::default()
-                    };
-                    let mut rows = Vec::new();
-                    let mut seen = BTreeSet::new();
-                    let window = i64::try_from(max_scan)
-                        .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?;
-                    loop {
-                        let read = i64::try_from(rows.len())
-                            .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?;
-                        let remaining = window - read;
-                        if remaining <= 0 {
-                            break;
-                        }
-                        let size = page_maximum.map_or(remaining, |maximum| maximum.min(remaining));
-                        let page = tx
-                            .query::<AiSessionRecord>()
-                            .filter(filter.clone())
-                            .default_order()
-                            .offset(read)
-                            .limit(size)
-                            .fetch_all()
-                            .await
-                            .map_err(OrmPublicError::from)?;
-                        let page_len = page.len();
-                        for row in page {
-                            if seen.insert(row.id) && row.deleted_at.is_none() {
-                                rows.push(row);
-                            }
-                        }
-                        if i64::try_from(page_len).unwrap_or(i64::MAX) < size {
-                            break;
-                        }
-                    }
-                    Ok(rows)
+                    tx.query::<AiSessionTriageRecord>()
+                        .filter(filter)
+                        .default_order()
+                        .internal_limit(query_limit)
+                        .fetch_all()
+                        .await
+                        .map_err(OrmPublicError::from)
                 })
             })
             .await
-            .map_err(map_transaction)
+            .map_err(map_transaction)?;
+        let truncated = rows.len() > max_scan;
+        if truncated {
+            rows.truncate(max_scan);
+        }
+        for row in &rows {
+            if row.principal_kind != principal_kind || row.principal_subject != principal_subject {
+                return Err(AiError::PersistenceFailed);
+            }
+        }
+        Ok((rows, truncated))
+    }
+
+    async fn load_owned_sessions_by_ids(
+        &self,
+        principal_kind: &str,
+        principal_subject: &str,
+        states: &[String],
+        session_ids: &[Uuid],
+    ) -> Result<Vec<AiSessionRecord>, AiError> {
+        if session_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut sessions = Vec::with_capacity(session_ids.len());
+        for chunk in session_ids.chunks(MAXIMUM_BATCH_SESSION_IDS) {
+            let chunk_ids = chunk.to_vec();
+            let kind = principal_kind.to_owned();
+            let subject = principal_subject.to_owned();
+            let states_vec = states.to_vec();
+            let chunk_limit =
+                i64::try_from(chunk_ids.len()).map_err(|_| AiError::PersistenceFailed)?;
+            let page = self
+                .database
+                .transaction(TransactionMode::Default, move |tx| {
+                    Box::pin(async move {
+                        tx.query::<AiSessionRecord>()
+                            .filter(AiSessionRecordWhereInput {
+                                id: Some(UuidFilter {
+                                    in_list: Some(chunk_ids),
+                                    ..Default::default()
+                                }),
+                                owner_principal_kind: Some(StringFilter {
+                                    eq: Some(kind),
+                                    ..Default::default()
+                                }),
+                                owner_subject: Some(StringFilter {
+                                    eq: Some(subject),
+                                    ..Default::default()
+                                }),
+                                state: Some(StringFilter {
+                                    in_list: Some(states_vec),
+                                    ..Default::default()
+                                }),
+                                ..Default::default()
+                            })
+                            .default_order()
+                            .internal_limit(chunk_limit)
+                            .fetch_all()
+                            .await
+                            .map_err(OrmPublicError::from)
+                    })
+                })
+                .await
+                .map_err(map_transaction)?;
+            for row in page {
+                if row.owner_principal_kind != principal_kind
+                    || row.owner_subject != principal_subject
+                {
+                    return Err(AiError::PersistenceFailed);
+                }
+                if row.deleted_at.is_none() {
+                    sessions.push(row);
+                }
+            }
+        }
+        Ok(sessions)
     }
 
     async fn mutate_active_triage(
@@ -759,7 +883,7 @@ impl AiSessionTriageService for OrmAiSessionTriageService {
         let mut visible = Vec::with_capacity(session_ids.len());
         for session_id in session_ids {
             if let Some(session) = self
-                .visible_session(principal, session_id, AiSessionAction::Read)
+                .visible_session_for_batch(principal, session_id, AiSessionAction::Read)
                 .await?
             {
                 visible.push(session);
@@ -788,7 +912,7 @@ impl AiSessionTriageService for OrmAiSessionTriageService {
         principal: &AuthPrincipal,
         filter: AiSessionTriageFilterInput,
         limit: i64,
-    ) -> Result<Vec<AiSessionTriageEntry>, AiError> {
+    ) -> Result<AiSessionTriagePage, AiError> {
         crate::principal_projection::refuse_delegated_request(principal)?;
         if !(1..=MAXIMUM_LIST_LIMIT).contains(&limit) {
             return Err(AiError::InvalidInput(
@@ -801,11 +925,111 @@ impl AiSessionTriageService for OrmAiSessionTriageService {
         } else {
             vec!["active".to_owned()]
         };
-        let owned = self
-            .load_owned_sessions_bounded(&principal_kind, principal_subject, states)
-            .await?;
-        let mut visible = Vec::with_capacity(owned.len());
-        for session in owned {
+        let now = self.now_unix();
+        let triage_driven_only = filter.pinned == Some(true)
+            || filter.snoozed == Some(true)
+            || filter.settled == Some(true);
+        let mut scan_truncated = false;
+        let mut candidates: BTreeMap<Uuid, AiSessionRecord> = BTreeMap::new();
+        let mut extra_session_ids: BTreeSet<Uuid> = BTreeSet::new();
+
+        if triage_driven_only {
+            let mut triage_filter = AiSessionTriageRecordWhereInput::default();
+            if let Some(want_pinned) = filter.pinned {
+                triage_filter.pinned_at = Some(Int64Filter {
+                    is_null: Some(!want_pinned),
+                    ..Default::default()
+                });
+            }
+            if filter.snoozed == Some(true) {
+                triage_filter.snoozed_until = Some(Int64Filter {
+                    is_null: Some(false),
+                    gt: Some(now),
+                    ..Default::default()
+                });
+            }
+            if let Some(want_settled) = filter.settled {
+                triage_filter.settled_at = Some(Int64Filter {
+                    is_null: Some(!want_settled),
+                    ..Default::default()
+                });
+            }
+            let (triage_rows, triage_truncated) = self
+                .load_principal_triage_rows_bounded(
+                    &principal_kind,
+                    principal_subject,
+                    triage_filter,
+                )
+                .await?;
+            scan_truncated |= triage_truncated;
+            for row in triage_rows {
+                extra_session_ids.insert(row.session_id);
+            }
+        } else {
+            let (recent_rows, recent_truncated) = self
+                .load_owned_sessions_bounded(&principal_kind, principal_subject, states.clone())
+                .await?;
+            scan_truncated |= recent_truncated;
+            for row in recent_rows {
+                candidates.insert(row.id, row);
+            }
+            if filter.pinned != Some(false) {
+                let (pinned_rows, pinned_truncated) = self
+                    .load_principal_triage_rows_bounded(
+                        &principal_kind,
+                        principal_subject,
+                        AiSessionTriageRecordWhereInput {
+                            pinned_at: Some(Int64Filter {
+                                is_null: Some(false),
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        },
+                    )
+                    .await?;
+                scan_truncated |= pinned_truncated;
+                for row in pinned_rows {
+                    if !candidates.contains_key(&row.session_id) {
+                        extra_session_ids.insert(row.session_id);
+                    }
+                }
+            }
+            if filter.snoozed != Some(false) {
+                let (snoozed_rows, snoozed_truncated) = self
+                    .load_principal_triage_rows_bounded(
+                        &principal_kind,
+                        principal_subject,
+                        AiSessionTriageRecordWhereInput {
+                            snoozed_until: Some(Int64Filter {
+                                is_null: Some(false),
+                                gt: Some(now),
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        },
+                    )
+                    .await?;
+                scan_truncated |= snoozed_truncated;
+                for row in snoozed_rows {
+                    if !candidates.contains_key(&row.session_id) {
+                        extra_session_ids.insert(row.session_id);
+                    }
+                }
+            }
+        }
+
+        if !extra_session_ids.is_empty() {
+            let extra_ids = extra_session_ids.into_iter().collect::<Vec<_>>();
+            let extra_sessions = self
+                .load_owned_sessions_by_ids(&principal_kind, principal_subject, &states, &extra_ids)
+                .await?;
+            for session in extra_sessions {
+                candidates.insert(session.id, session);
+            }
+        }
+
+        let mut visible = Vec::with_capacity(candidates.len());
+        for session in candidates.into_values() {
             if self
                 .access_policy
                 .can_access_scope(principal, &record_scope(&session), AiSessionAction::List)
@@ -819,7 +1043,6 @@ impl AiSessionTriageService for OrmAiSessionTriageService {
         let (triage_map, visit_map) = self
             .load_triage_and_visit_maps(&principal_kind, principal_subject, &visible_ids)
             .await?;
-        let now = self.now_unix();
         let mut entries = Vec::with_capacity(visible.len());
         for session in &visible {
             let triage = build_triage_view(
@@ -841,8 +1064,14 @@ impl AiSessionTriageService for OrmAiSessionTriageService {
             });
         }
         entries.sort_by(compare_triage_entries);
-        entries.truncate(usize::try_from(limit).unwrap_or(0));
-        Ok(entries)
+        let limit_usize = usize::try_from(limit).unwrap_or(0);
+        let has_more = entries.len() > limit_usize;
+        entries.truncate(limit_usize);
+        Ok(AiSessionTriagePage {
+            entries,
+            has_more,
+            scan_truncated,
+        })
     }
 
     async fn settle_session(
@@ -1375,6 +1604,18 @@ async fn session_active_run_status(
 
 /// Automatically unsettles a session (clearing any pending turn-end settle) and
 /// wakes an active snooze when a new user message or retry run is queued.
+///
+/// # Transaction invariant
+///
+/// Callers must invoke this hook inside the primary operation's
+/// [`TransactionMode::StateMachine`] transaction (`BEGIN IMMEDIATE` on SQLite;
+/// `SERIALIZABLE` on PostgreSQL and SQL Server). Because the transaction
+/// serializes writers across the read-then-CAS sequence, the defensive
+/// `NotUpdated -> Conflict` branch cannot trigger from a mid-transaction race;
+/// concurrent triage writes instead block or surface a retryable database
+/// serialization failure. Propagating any error rolls back the entire caller
+/// transaction so neither the primary write nor the triage update can commit
+/// partially.
 pub(crate) async fn on_user_input_queued(
     tx: &mut MutationContext<'_, AiOrmBackend>,
     session: &AiSessionRecord,
@@ -1456,6 +1697,12 @@ pub(crate) async fn on_user_input_queued(
 /// Automatically unsettles a session (and clears any pending turn-end settle)
 /// when a run enters a pending approval/reauth wait that requires user
 /// attention.
+///
+/// # Transaction invariant
+///
+/// Must run inside the caller's [`TransactionMode::StateMachine`] transaction
+/// (see [`on_user_input_queued`]). Any hook error aborts and rolls back the
+/// entire approval-park transaction without leaving a partial write.
 pub(crate) async fn on_pending_approval(
     tx: &mut MutationContext<'_, AiOrmBackend>,
     session: &AiSessionRecord,
@@ -1515,6 +1762,12 @@ pub(crate) async fn on_pending_approval(
 
 /// Reconciles pending turn-end settle or auto-unsettle when a run reaches a
 /// terminal state inside the run-transition transaction.
+///
+/// # Transaction invariant
+///
+/// Must run inside the caller's [`TransactionMode::StateMachine`] transaction
+/// (see [`on_user_input_queued`]). Any hook error aborts and rolls back the
+/// entire terminal run transition without leaving a partial write.
 pub(crate) async fn on_run_terminal(
     tx: &mut MutationContext<'_, AiOrmBackend>,
     session: &AiSessionRecord,
@@ -1664,6 +1917,12 @@ pub(crate) async fn on_run_terminal(
 
 /// Clears active snooze and pending turn-end settle markers when a session is
 /// archived so an archived session cannot wake back up into active triage.
+///
+/// # Transaction invariant
+///
+/// Must run inside the caller's [`TransactionMode::StateMachine`] transaction
+/// (see [`on_user_input_queued`]). Any hook error aborts and rolls back the
+/// entire archive transaction without leaving a partial write.
 pub(crate) async fn on_session_archived(
     tx: &mut MutationContext<'_, AiOrmBackend>,
     session: &AiSessionRecord,
@@ -1934,7 +2193,7 @@ fn normalize_pin_order_key(key: String, max_bytes: usize) -> Result<String, AiEr
 }
 
 fn default_pin_order_key(pinned_at: i64, session_id: Uuid) -> String {
-    format!("{:020}:{session_id}", pinned_at.max(0))
+    format!("~{:020}:{session_id}", pinned_at.max(0))
 }
 
 fn is_owner(principal: &AuthPrincipal, session: &AiSessionRecord) -> bool {

@@ -70,7 +70,12 @@ pub struct AiSessionTriageView {
     pub pinned: bool,
     /// Unix timestamp when the session was pinned.
     pub pinned_at: Option<i64>,
-    /// Deterministic lexicographic sort key for pinned sessions.
+    /// Deterministic UTF-8 lexicographic sort key for pinned sessions.
+    ///
+    /// Pinned sessions sort by bytewise UTF-8 `pin_order_key ASC`, then
+    /// `pinned_at ASC`, then `session_id ASC`. Default chronological keys use a
+    /// `~` prefix (`~<20-digit unix timestamp>:<session_id>`) so explicit
+    /// alphanumeric/ASCII custom keys sort before default-pinned sessions.
     pub pin_order_key: Option<String>,
     /// Whether the session is currently snoozed relative to server time.
     pub snoozed: bool,
@@ -119,6 +124,24 @@ pub struct AiSessionTriageEntry {
     pub triage: AiSessionTriageView,
 }
 
+/// Bounded page returned by [`AiSessionTriageService::list_triage_sessions`].
+#[derive(Clone, Debug, SimpleObject)]
+#[cfg_attr(graphql_case_pascal, graphql(rename_fields = "PascalCase"))]
+pub struct AiSessionTriagePage {
+    /// Matching visible sessions paired with the calling principal's triage and
+    /// visit state, sorted deterministically with pinned sessions first.
+    pub entries: Vec<AiSessionTriageEntry>,
+    /// Whether additional matching sessions exist beyond the requested `limit`
+    /// within the scanned candidate set.
+    pub has_more: bool,
+    /// Whether the underlying scan reached the configured scan bound
+    /// (`AiSessionTriageLimits::maximum_list_scan_sessions`), meaning older
+    /// unpinned/unsnoozed sessions outside the recent activity window (such as
+    /// older unread sessions) or additional triage rows beyond the scan bound
+    /// were not examined.
+    pub scan_truncated: bool,
+}
+
 /// Bounded filter for [`AiSessionTriageService::list_triage_sessions`].
 #[derive(Clone, Debug, Default, PartialEq, Eq, InputObject)]
 #[cfg_attr(graphql_case_pascal, graphql(rename_fields = "PascalCase"))]
@@ -158,9 +181,16 @@ pub struct UnsettleAiSessionInput {
 pub struct PinAiSessionInput {
     /// Target session identifier.
     pub session_id: Uuid,
-    /// Optional lexicographic sort key for pinned sessions (at most 128 UTF-8
-    /// bytes, no control characters). When omitted, preserves an existing pin
-    /// key or assigns a deterministic chronological key.
+    /// Optional UTF-8 lexicographic sort key for pinned sessions (at most 128
+    /// UTF-8 bytes, no control characters).
+    ///
+    /// Pinned sessions sort by bytewise UTF-8 `pin_order_key ASC`, then
+    /// `pinned_at ASC`, then `session_id ASC`. When omitted, preserves an
+    /// existing pin key or assigns a deterministic `~`-prefixed chronological
+    /// key (`~<20-digit unix timestamp>:<session_id>`) so explicit ASCII
+    /// alphanumeric keys (such as `"01"`, `"a"`, or `"high"`) sort before
+    /// default-pinned sessions while default-pinned sessions sort
+    /// chronologically after them.
     pub pin_order_key: Option<String>,
 }
 
@@ -247,13 +277,15 @@ pub trait AiSessionTriageService: Send + Sync {
     ) -> Result<Option<AiSessionTriageView>, AiError>;
 
     /// Returns the calling principal's triage and visit state for up to 200
-    /// distinct sessions in submission order, omitting invisible sessions.
+    /// distinct sessions in submission order, identically omitting nonexistent,
+    /// non-owned, deleted, and policy-denied sessions so one denied ID never
+    /// fails the batch and callers cannot distinguish denied IDs from
+    /// nonexistent ones.
     ///
     /// # Errors
     ///
     /// Returns [`AiError::InvalidInput`] for more than 200 or duplicate IDs,
-    /// [`AiError::ReauthorizationFailed`] for a delegated credential,
-    /// [`AiError::Forbidden`] when host policy denies read access, or a safe
+    /// [`AiError::ReauthorizationFailed`] for a delegated credential, or a safe
     /// persistence error.
     async fn sessions_triage(
         &self,
@@ -266,6 +298,21 @@ pub trait AiSessionTriageService: Send + Sync {
     /// pinned sessions first (`pin_order_key ASC`, `pinned_at ASC`, `id ASC`)
     /// followed by unpinned sessions (`last_activity_at DESC`, `id DESC`).
     ///
+    /// Pinned (`filter.pinned == Some(true)`), snoozed
+    /// (`filter.snoozed == Some(true)`), and settled
+    /// (`filter.settled == Some(true)`) filters drive directly from the
+    /// principal's triage rows under the same access policy, and unfiltered or
+    /// other queries always merge the caller's pinned and currently-snoozed
+    /// triage rows into the candidate set so old pinned or snoozed sessions
+    /// outside the recent-activity window are still included.
+    ///
+    /// Queries that can match sessions without triage rows (such as unfiltered
+    /// or `unread` filters) scan at most
+    /// [`crate::AiSessionTriageLimits::maximum_list_scan_sessions`] (default
+    /// `500`) most recently active owned sessions in `(last_activity_at DESC,
+    /// id DESC)` keyset order and set [`AiSessionTriagePage::scan_truncated`]
+    /// whenever the session or triage-row scan reaches that bound.
+    ///
     /// # Errors
     ///
     /// Returns [`AiError::InvalidInput`] for an out-of-range limit (`1..=200`),
@@ -276,7 +323,7 @@ pub trait AiSessionTriageService: Send + Sync {
         principal: &AuthPrincipal,
         filter: AiSessionTriageFilterInput,
         limit: i64,
-    ) -> Result<Vec<AiSessionTriageEntry>, AiError>;
+    ) -> Result<AiSessionTriagePage, AiError>;
 
     /// Settles an active session, or marks `PendingTurnEnd` when an active run
     /// is still executing. Refuses sessions waiting on approval or reauth.

@@ -46,6 +46,8 @@ const PROTECTED_RUN_CHECKPOINT_KINDS: [&str; 7] = [
     native_checkpoints::OUTCOME,
 ];
 const MAXIMUM_TITLE_MUTATION_DELETES_PER_PASS: i64 = 5_000;
+const MAXIMUM_SESSION_TRIAGE_DELETES_PER_PASS: i64 = 5_000;
+const MAXIMUM_SESSION_VISIT_DELETES_PER_PASS: i64 = 5_000;
 const MAXIMUM_RETENTION_QUERY_PAGE: i64 = 100;
 
 struct BoundedRetentionRows<T> {
@@ -2585,12 +2587,12 @@ impl OrmAiSessionRetentionService {
                             ..Default::default()
                         })
                         .default_order()
-                        .internal_limit(MAXIMUM_TITLE_MUTATION_DELETES_PER_PASS)
+                        .internal_limit(MAXIMUM_SESSION_TRIAGE_DELETES_PER_PASS)
                         .fetch_all()
                         .await
                         .map_err(OrmPublicError::from)?;
                     let triage_page_was_full = i64::try_from(triage_rows.len()).ok()
-                        == Some(MAXIMUM_TITLE_MUTATION_DELETES_PER_PASS);
+                        == Some(MAXIMUM_SESSION_TRIAGE_DELETES_PER_PASS);
                     for triage in triage_rows {
                         if !tx
                             .delete_by_id::<AiSessionTriageRecord>(&triage.id)
@@ -2613,12 +2615,12 @@ impl OrmAiSessionRetentionService {
                             ..Default::default()
                         })
                         .default_order()
-                        .internal_limit(MAXIMUM_TITLE_MUTATION_DELETES_PER_PASS)
+                        .internal_limit(MAXIMUM_SESSION_VISIT_DELETES_PER_PASS)
                         .fetch_all()
                         .await
                         .map_err(OrmPublicError::from)?;
                     let visit_page_was_full = i64::try_from(visit_rows.len()).ok()
-                        == Some(MAXIMUM_TITLE_MUTATION_DELETES_PER_PASS);
+                        == Some(MAXIMUM_SESSION_VISIT_DELETES_PER_PASS);
                     for visit in visit_rows {
                         if !tx
                             .delete_by_id::<AiSessionVisitRecord>(&visit.id)
