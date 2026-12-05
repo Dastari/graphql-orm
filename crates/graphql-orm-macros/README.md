@@ -10,10 +10,7 @@ supersedes: []
 
 # `graphql-orm-macros`
 
-Version 0.266.0 aligns with
-[ORM 0.266.0](../../MIGRATION.md#limit-semantic-type-reference-nesting-1047).
-
-The breaking release (0.265.0) extends SQL Server `mssql_type` to temporal
+The breaking release (0.267.0) extends SQL Server `mssql_type` to temporal
 columns and requires it on ambiguous writable date-annotated String fields.
 [Field migration](../../MIGRATION.md#declare-sql-server-temporal-storage-521).
 
@@ -33,6 +30,9 @@ Version 0.268.0 adds the `internal_key(from, to, side = "source" | "target" | "b
 relation option for asymmetric server-side join keys.
 See [asymmetric internal relation keys](../../docs/reference/graphql-orm/entities-and-relations.md#asymmetric-internal-relation-keys) ·
 [Migration](../../MIGRATION.md#02680-asymmetric-internal-relation-keys).
+
+Version 0.266.0 aligns with
+[ORM 0.266.0](../../MIGRATION.md#limit-semantic-type-reference-nesting-1047).
 
 Version 0.265.0 adds compile-time parsing, portability validation, and code
 generation for opt-in `#[graphql_orm(derived_scalar(...))]` server-derived

@@ -46,7 +46,7 @@ for historical context.
   The compilers refuse mapped transient arguments and nested input fields.
   [Migration](MIGRATION.md#validate-ai-tools-against-finished-sdl-912)
 
-## Unreleased - ORM/macros 0.265.0 (breaking release)
+## Unreleased - ORM/macros 0.267.0 (breaking release)
 
 - **Breaking (#521).** Generated SQL Server insert, update and upsert bind
   declared temporal columns natively on every pool. Date-annotated writable
@@ -80,9 +80,10 @@ for historical context.
   engine. [Migration](MIGRATION.md#opt-into-chrono-host-fields-768)
 
 - **Fixed (#942).** Batched relation loads preserve default ordering by
-  columns whose names contain escaped identifier delimiters. On SQL Server,
-  runtime-schema default orders inferred from primary keys use field IDs
-  such as `table.id` in place of `table.[id]`.
+  columns whose names contain escaped identifier delimiters. Owned PostgreSQL
+  and SQL Server regressions cover query and search ordering by escaped
+  primary-key columns. On SQL Server, runtime-schema default orders inferred
+  from primary keys use field IDs such as `table.id` in place of `table.[id]`.
   [Migration](MIGRATION.md#10-validate-default-sorts-against-persisted-columns-542-942)
 
 - **Breaking (#542):** Entity derives validate `default_sort` against persisted
