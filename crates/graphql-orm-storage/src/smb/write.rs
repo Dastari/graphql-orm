@@ -14,8 +14,48 @@ use super::*;
 const WRITE_BATCH_DELAY: Duration = Duration::from_millis(5);
 // Bound per-upload concurrent SMB2 WRITE requests so a single stream can hide
 // network RTTs without exhausting the shared transfer limiter or memory budget
-// (at most 4 * 1 MiB = 4 MiB in flight per upload).
+// (at most 4 * 1 MiB = 4 MiB of WRITE payloads in flight per upload, plus the
+// active coalescing batch, current source frame, and any partial-write
+// remainder).
 pub(super) const WRITE_PIPELINE_DEPTH: usize = 4;
+
+/// Failure returned by [`write_stream_to_writer`].
+#[derive(Debug)]
+pub(super) struct WriteStreamError {
+    pub(super) error: StorageError,
+    /// True when the failed write or any drained sibling hit a retryable
+    /// transport/timeout error so the caller must recover the SMB connection.
+    pub(super) recover_connection: bool,
+}
+
+/// Marks `cancelled_in_flight` if a polled SMB2 WRITE request is dropped before
+/// completing, signalling `WriteCleanupGuard::drop` to schedule connection
+/// recovery so leaked SMB2 credits cannot starve the shared connection.
+struct InFlightWriteGuard<'a> {
+    cancelled_in_flight: &'a AtomicBool,
+    finished: bool,
+}
+
+impl<'a> InFlightWriteGuard<'a> {
+    fn new(cancelled_in_flight: &'a AtomicBool) -> Self {
+        Self {
+            cancelled_in_flight,
+            finished: false,
+        }
+    }
+
+    fn finish(&mut self) {
+        self.finished = true;
+    }
+}
+
+impl Drop for InFlightWriteGuard<'_> {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.cancelled_in_flight.store(true, Ordering::Release);
+        }
+    }
+}
 
 #[async_trait]
 pub(super) trait SmbBlockWriter: Send + Sync {
@@ -56,6 +96,7 @@ async fn write_batch<W: SmbBlockWriter + ?Sized>(
     bytes: Arc<[u8]>,
     mut offset: u64,
     diagnostics: &SmbDiagnosticCounters,
+    cancelled_in_flight: &AtomicBool,
 ) -> Result<u64, StorageError> {
     let total_len = bytes.len();
     let mut written = 0_usize;
@@ -67,7 +108,10 @@ async fn write_batch<W: SmbBlockWriter + ?Sized>(
             Arc::<[u8]>::from(&bytes[written..])
         };
         diagnostics.write_requests.fetch_add(1, Ordering::Relaxed);
-        let count = writer.write_block(payload, offset).await?;
+        let mut in_flight = InFlightWriteGuard::new(cancelled_in_flight);
+        let result = writer.write_block(payload, offset).await;
+        in_flight.finish();
+        let count = result?;
         if count == 0 {
             return Err(remote_error(
                 StorageProviderErrorKind::Protocol,
@@ -128,21 +172,22 @@ async fn write_batch<W: SmbBlockWriter + ?Sized>(
     })
 }
 
-async fn drain_pending_writes<Fut>(pending: &mut FuturesUnordered<Fut>)
+/// Waits for remaining in-flight writes on a healthy connection so SMB2
+/// credits are returned cleanly and no write races with handle close.
+/// Returns `true` when any drained write hit a retryable transport or timeout
+/// error (stopping early so the caller can recover the connection).
+async fn drain_pending_writes<Fut>(pending: &mut FuturesUnordered<Fut>) -> bool
 where
     Fut: std::future::Future<Output = Result<u64, StorageError>>,
 {
-    // Wait for remaining in-flight writes on a healthy connection so SMB2
-    // credits are returned cleanly and no write races with handle close.
-    // Stop early if any in-flight request hits a retryable transport error
-    // because the caller will replace the connection.
     while let Some(result) = pending.next().await {
         if let Err(error) = result
             && error.is_retryable()
         {
-            break;
+            return true;
         }
     }
+    false
 }
 
 pub(super) async fn write_stream_to_writer<W: SmbBlockWriter + ?Sized>(
@@ -152,14 +197,18 @@ pub(super) async fn write_stream_to_writer<W: SmbBlockWriter + ?Sized>(
     pipeline_depth: usize,
     diagnostics: &SmbDiagnosticCounters,
     progress_key: Option<&str>,
-) -> Result<BlobWriteOutcome, StorageError> {
+    cancelled_in_flight: &AtomicBool,
+) -> Result<BlobWriteOutcome, WriteStreamError> {
     if request_limit == 0 {
-        return Err(remote_error(
-            StorageProviderErrorKind::Protocol,
-            "write",
-            "negotiated maximum write size is zero",
-            false,
-        ));
+        return Err(WriteStreamError {
+            error: remote_error(
+                StorageProviderErrorKind::Protocol,
+                "write",
+                "negotiated maximum write size is zero",
+                false,
+            ),
+            recover_connection: false,
+        });
     }
 
     let max_in_flight = pipeline_depth.max(1);
@@ -195,10 +244,12 @@ pub(super) async fn write_stream_to_writer<W: SmbBlockWriter + ?Sized>(
             match completed {
                 Ok(batch_len) => record_completed(batch_len),
                 Err(error) => {
-                    if !error.is_retryable() {
-                        drain_pending_writes(&mut pending).await;
-                    }
-                    return Err(error);
+                    let recover_connection =
+                        error.is_retryable() || drain_pending_writes(&mut pending).await;
+                    return Err(WriteStreamError {
+                        error,
+                        recover_connection,
+                    });
                 }
             }
         }
@@ -218,10 +269,12 @@ pub(super) async fn write_stream_to_writer<W: SmbBlockWriter + ?Sized>(
                             match completed.expect("non-empty pending writes") {
                                 Ok(batch_len) => record_completed(batch_len),
                                 Err(error) => {
-                                    if !error.is_retryable() {
-                                        drain_pending_writes(&mut pending).await;
-                                    }
-                                    return Err(error);
+                                    let recover_connection = error.is_retryable()
+                                        || drain_pending_writes(&mut pending).await;
+                                    return Err(WriteStreamError {
+                                        error,
+                                        recover_connection,
+                                    });
                                 }
                             }
                         }
@@ -231,8 +284,11 @@ pub(super) async fn write_stream_to_writer<W: SmbBlockWriter + ?Sized>(
             match next_item {
                 Some(Ok(bytes)) => chunk = bytes,
                 Some(Err(error)) => {
-                    drain_pending_writes(&mut pending).await;
-                    return Err(error);
+                    let recover_connection = drain_pending_writes(&mut pending).await;
+                    return Err(WriteStreamError {
+                        error,
+                        recover_connection,
+                    });
                 }
                 None => {
                     eof = true;
@@ -271,10 +327,12 @@ pub(super) async fn write_stream_to_writer<W: SmbBlockWriter + ?Sized>(
                                 match completed.expect("non-empty pending writes") {
                                     Ok(batch_len) => record_completed(batch_len),
                                     Err(error) => {
-                                        if !error.is_retryable() {
-                                            drain_pending_writes(&mut pending).await;
-                                        }
-                                        return Err(error);
+                                        let recover_connection = error.is_retryable()
+                                            || drain_pending_writes(&mut pending).await;
+                                        return Err(WriteStreamError {
+                                            error,
+                                            recover_connection,
+                                        });
                                     }
                                 }
                             }
@@ -284,8 +342,11 @@ pub(super) async fn write_stream_to_writer<W: SmbBlockWriter + ?Sized>(
                 match next_item {
                     Ok(Some(Ok(bytes))) => chunk = bytes,
                     Ok(Some(Err(error))) => {
-                        drain_pending_writes(&mut pending).await;
-                        return Err(error);
+                        let recover_connection = drain_pending_writes(&mut pending).await;
+                        return Err(WriteStreamError {
+                            error,
+                            recover_connection,
+                        });
                     }
                     Ok(None) => {
                         eof = true;
@@ -294,35 +355,53 @@ pub(super) async fn write_stream_to_writer<W: SmbBlockWriter + ?Sized>(
                     Err(_) => break,
                 }
             }
-            Arc::from(std::mem::take(&mut batch))
+            let payload = Arc::<[u8]>::from(batch.as_slice());
+            batch.clear();
+            payload
         };
 
-        let batch_len = u64::try_from(payload.len()).map_err(|_| {
-            remote_error(
-                StorageProviderErrorKind::Protocol,
-                "write",
-                "write count exceeded the supported range",
-                false,
-            )
-        })?;
+        let Ok(batch_len) = u64::try_from(payload.len()) else {
+            let recover_connection = drain_pending_writes(&mut pending).await;
+            return Err(WriteStreamError {
+                error: remote_error(
+                    StorageProviderErrorKind::Protocol,
+                    "write",
+                    "write count exceeded the supported range",
+                    false,
+                ),
+                recover_connection,
+            });
+        };
         let batch_offset = offset;
-        offset = offset.checked_add(batch_len).ok_or_else(|| {
-            remote_error(
-                StorageProviderErrorKind::Protocol,
-                "write",
-                "remote file offset overflowed",
-                false,
-            )
-        })?;
+        let Some(next_offset) = offset.checked_add(batch_len) else {
+            let recover_connection = drain_pending_writes(&mut pending).await;
+            return Err(WriteStreamError {
+                error: remote_error(
+                    StorageProviderErrorKind::Protocol,
+                    "write",
+                    "remote file offset overflowed",
+                    false,
+                ),
+                recover_connection,
+            });
+        };
+        offset = next_offset;
         // Hash in strict stream order before dispatching concurrently.
         hasher.update(&payload);
-        pending.push(write_batch(writer, payload, batch_offset, diagnostics));
+        pending.push(write_batch(
+            writer,
+            payload,
+            batch_offset,
+            diagnostics,
+            cancelled_in_flight,
+        ));
         if eof {
             break;
         }
     }
 
     let mut first_error: Option<StorageError> = None;
+    let mut recover_connection = false;
     while let Some(result) = pending.next().await {
         match result {
             Ok(batch_len) => record_completed(batch_len),
@@ -332,13 +411,17 @@ pub(super) async fn write_stream_to_writer<W: SmbBlockWriter + ?Sized>(
                     first_error = Some(error);
                 }
                 if retryable {
+                    recover_connection = true;
                     break;
                 }
             }
         }
     }
     if let Some(error) = first_error {
-        return Err(error);
+        return Err(WriteStreamError {
+            error,
+            recover_connection,
+        });
     }
 
     Ok(BlobWriteOutcome {

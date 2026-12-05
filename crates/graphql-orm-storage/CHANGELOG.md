@@ -15,12 +15,14 @@ supersedes: []
 - Pipeline up to four non-overlapping SMB2 WRITE requests per upload (bounded
   by `max_transfer_concurrency`) using zero-copy `write_block_zc`, draining
   in-flight writes cleanly on non-retryable and stream errors before closing
-  the handle.
-- Guard `LocalStorageBackend::ensure_internal_dir` with a shared `AtomicBool`
-  after initial setup succeeds, avoid an extra copy in
-  `LocalStorageBackend::get_object`, and add a single-thread runtime
-  regression test verifying blocking local filesystem helpers never run on
-  async worker threads.
+  the handle, propagating retryable drain failures to connection recovery, and
+  recovering the shared SMB connection if an upload future is cancelled
+  mid-pipeline.
+- Avoid an extra copy in `LocalStorageBackend::get_object`, add a single-thread
+  runtime regression test verifying instrumented blocking local filesystem
+  helpers stay off async worker threads, and add a regression test confirming
+  writes recreate a removed `.graphql-orm-storage` directory before alias
+  checks.
 - Split `src/smb.rs` into focused private submodules (`config`, `listing`,
   `sweep`, `write`, `tests`). No public API changes.
 

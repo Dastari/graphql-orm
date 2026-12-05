@@ -55,9 +55,6 @@ pub struct LocalStorageBackend {
     /// Whether new writes must use canonical keys; see
     /// [`Self::with_canonical_keys`].
     canonical_keys: bool,
-    /// Set once the root and internal namespace directory have been created
-    /// and opened, avoiding repeated setup syscalls on later writes.
-    internal_dir_ready: Arc<AtomicBool>,
     /// Directories below the root whose entries, and every ancestor's entry up
     /// to the root, this backend (or a clone) has synced.
     durable_dirs: Arc<Mutex<HashSet<PathBuf>>>,
@@ -99,7 +96,6 @@ impl LocalStorageBackend {
             root,
             multipart_max_part_size: crate::local_multipart::DEFAULT_MAX_PART_SIZE,
             canonical_keys: false,
-            internal_dir_ready: Arc::new(AtomicBool::new(false)),
             durable_dirs: Arc::default(),
         }
     }
@@ -259,20 +255,16 @@ impl LocalStorageBackend {
     pub(crate) fn ensure_internal_dir(&self) {
         #[cfg(test)]
         async_poll_guard::assert_off_async_worker("ensure_internal_dir");
-        if self.internal_dir_ready.load(Ordering::Acquire) {
-            return;
-        }
         if let Err(error) = std::fs::create_dir_all(&self.root) {
             tracing::warn!(kind = ?error.kind(), "local storage root setup failed");
             return;
         }
         match Dir::open_root(&self.root) {
-            Ok(Some(root)) => match root.create_dir(INTERNAL_STORAGE_DIR) {
-                Ok(_) => self.internal_dir_ready.store(true, Ordering::Release),
-                Err(error) => {
+            Ok(Some(root)) => {
+                if let Err(error) = root.create_dir(INTERNAL_STORAGE_DIR) {
                     tracing::warn!(kind = ?error.kind(), "local storage internal directory setup failed");
                 }
-            },
+            }
             Ok(None) => {}
             Err(error) => {
                 tracing::warn!(kind = ?error.kind(), "local storage root could not be opened during setup");
@@ -454,6 +446,8 @@ impl LocalStorageBackend {
         rel: &str,
         key: &str,
     ) -> Result<Option<Located>, StorageError> {
+        #[cfg(test)]
+        async_poll_guard::assert_off_async_worker("locate_blocking");
         let (dirs, leaf) = split_rel(rel);
         let located = self.open_dir_blocking(&dirs, key)?.map(|dir| Located {
             dir: Arc::new(dir),
@@ -467,6 +461,8 @@ impl LocalStorageBackend {
     /// Creates the directory holding `rel` durably (see
     /// [`Self::prepare_dir_blocking`]) and refuses a leaf that is a link.
     pub(crate) fn prepare_blocking(&self, rel: &str, key: &str) -> Result<Located, StorageError> {
+        #[cfg(test)]
+        async_poll_guard::assert_off_async_worker("prepare_blocking");
         let (dirs, leaf) = split_rel(rel);
         let located = Located {
             dir: self.prepare_dir_blocking(&dirs, key)?,
@@ -1557,6 +1553,8 @@ async fn sync_file(file: &tokio::fs::File, path: &Path) -> Result<(), StorageErr
 /// directory `dir` durable; see [`sync_dir_blocking`] for the platforms and
 /// errors.
 pub(crate) fn sync_dir(dir: &Dir) -> Result<(), StorageError> {
+    #[cfg(test)]
+    async_poll_guard::assert_off_async_worker("sync_dir");
     #[cfg(unix)]
     {
         #[cfg(test)]
@@ -1588,6 +1586,8 @@ pub(crate) fn sync_dir(dir: &Dir) -> Result<(), StorageError> {
 /// PostgreSQL treats it; any other error, including failing to open the
 /// directory, fails the operation.
 pub(crate) fn sync_dir_blocking(dir: &Path) -> Result<(), StorageError> {
+    #[cfg(test)]
+    async_poll_guard::assert_off_async_worker("sync_dir_blocking");
     #[cfg(unix)]
     {
         #[cfg(test)]

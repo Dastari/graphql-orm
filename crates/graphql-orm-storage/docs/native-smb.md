@@ -537,13 +537,27 @@ request at 1 MiB and rounds larger limits down to a 64 KiB SMB2 credit
 boundary. It handles partial acknowledgements per batch by advancing both the
 slice and file offset without overlapping sibling writes, rejects a zero-byte
 acknowledgement for a non-empty request, and drains in-flight writes on
-non-retryable or source-stream errors before closing the handle.
+non-retryable or source-stream errors before closing the handle. If any
+drained sibling hits a retryable timeout or transport error, the upload still
+returns the root error while scheduling connection recovery so a degraded
+connection is not kept.
 
 New files are marked delete-on-close until the complete body is hashed and
 flushed. Cancellation guards close and remove owned temporary files. A
 temporary file remains guarded through publication; cancellation during the
 rename or link removes only the unique temporary name, never a published
-target or another writer's object.
+target or another writer's object. Because the vendored `smb-rs` client
+charges SMB2 credits on send (16 credits per 1 MiB WRITE) and only returns
+them when the awaiting request future receives its response, dropping an
+upload future while pipelined WRITE requests are in flight can leak up to 64
+credits on that connection. To prevent cancelled uploads from starving the
+shared 128-credit connection, the write cleanup guard schedules connection
+recovery alongside handle close and temporary-file removal whenever an upload
+is dropped with WRITE requests in flight. The trade-off is that cancelling an
+upload mid-pipeline triggers a reconnect (replacing the shared client for
+later operations and clearing the directory cache), whereas cancelling an
+upload with no WRITE requests in flight closes and removes the temporary file
+without reconnecting.
 
 Parent directories use a bounded 4,096-entry per-backend cache and a per-path
 single-flight coordinator. The first object opens or creates each ancestor;

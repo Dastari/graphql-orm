@@ -558,31 +558,27 @@ async fn local_blob_reads_report_lengths_and_use_larger_frames() {
     );
 }
 
+/// Verifies that the instrumented blocking filesystem helpers
+/// (`ensure_internal_dir`, `aliases_internal_dir`, `open_root`,
+/// `Dir::open_root`, `Dir::open_root_nofollow`, `locate_blocking`,
+/// `prepare_blocking`, `sync_dir`, and `sync_dir_blocking`) never run inline on
+/// the async runtime thread across local `BlobStore`, `MultipartBlobStore`,
+/// `StreamingObjectStore`, and `sweep_temp_files` operations.
 #[tokio::test(flavor = "current_thread")]
-async fn local_operations_never_run_blocking_fs_helpers_on_async_worker() {
-    use std::sync::atomic::Ordering;
+async fn local_operations_keep_instrumented_blocking_fs_helpers_off_async_worker() {
+    use std::time::Duration;
 
     use super::async_poll_guard::run_guarded;
 
     let temp = TempDir::new().expect("temp dir");
     let backend = LocalStorageBackend::new(temp.path());
-    assert!(
-        !backend.internal_dir_ready.load(Ordering::Acquire),
-        "internal dir flag starts unset"
-    );
 
     run_guarded(backend.put_blob("dir/a.bin", body(), BlobPutOptions::default()))
         .await
         .expect("put_blob");
-    assert!(
-        backend.internal_dir_ready.load(Ordering::Acquire),
-        "first write marks internal dir ready"
-    );
-    let cloned = backend.clone();
-    assert!(
-        cloned.internal_dir_ready.load(Ordering::Acquire),
-        "clones share the internal dir guard"
-    );
+    let _ = run_guarded(backend.sweep_temp_files(Duration::ZERO))
+        .await
+        .expect("sweep_temp_files");
 
     run_guarded(backend.put_blob_if_not_exists("dir/b.bin", body(), BlobPutOptions::default()))
         .await
@@ -658,4 +654,72 @@ async fn local_operations_never_run_blocking_fs_helpers_on_async_worker() {
     run_guarded(backend.delete_object("media", "clip.bin"))
         .await
         .expect("delete_object");
+}
+
+#[tokio::test]
+async fn writes_recreate_removed_internal_dir_before_alias_checks() {
+    let temp = TempDir::new().expect("temp dir");
+    let backend = LocalStorageBackend::new(temp.path());
+    let cloned = backend.clone();
+    let internal = temp.path().join(super::INTERNAL_STORAGE_DIR);
+
+    backend
+        .put_blob("dir/first.bin", body(), BlobPutOptions::default())
+        .await
+        .expect("first write");
+    assert!(internal.is_dir(), "first write creates internal dir");
+
+    // Remove only the internal directory and verify a subsequent write via a
+    // clone still recreates it so alias checks detect the internal namespace.
+    std::fs::remove_dir_all(&internal).expect("remove internal dir");
+    assert!(!internal.exists());
+    assert!(
+        !cloned.aliases_internal_dir(super::INTERNAL_STORAGE_DIR),
+        "missing internal dir cannot be compared for aliasing"
+    );
+
+    cloned
+        .put_blob("dir/second.bin", body(), BlobPutOptions::default())
+        .await
+        .expect("second write");
+    assert!(
+        internal.is_dir(),
+        "subsequent write must recreate removed internal dir"
+    );
+    assert!(
+        cloned.aliases_internal_dir(super::INTERNAL_STORAGE_DIR),
+        "recreated internal dir must restore alias detection"
+    );
+    assert!(matches!(
+        cloned.check_root_name(super::INTERNAL_STORAGE_DIR),
+        Err(StorageError::InvalidStorageKey { .. })
+    ));
+
+    // Wipe and recreate the entire storage root (for example during a restore),
+    // then verify a write targeting the internal namespace recreates the
+    // internal directory before name/alias checks and rejects the key.
+    std::fs::remove_dir_all(temp.path()).expect("wipe storage root");
+    std::fs::create_dir(temp.path()).expect("recreate storage root");
+    assert!(!internal.exists());
+
+    let rejected = backend
+        .put_blob(
+            ".graphql-orm-storage/object-metadata/media/clip.bin.metadata.json",
+            body(),
+            BlobPutOptions::default(),
+        )
+        .await;
+    assert!(matches!(
+        rejected,
+        Err(StorageError::InvalidStorageKey { .. })
+    ));
+    assert!(
+        internal.is_dir(),
+        "write after root wipe must recreate internal dir before name checks"
+    );
+    assert!(matches!(
+        backend
+            .check_root_name(".graphql-orm-storage/object-metadata/media/clip.bin.metadata.json"),
+        Err(StorageError::InvalidStorageKey { .. })
+    ));
 }

@@ -5,7 +5,7 @@ use std::{
     fmt,
     sync::{
         Arc, Weak,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant, SystemTime},
 };
@@ -72,6 +72,10 @@ const READ_REQUEST_CAP: u32 = 1024 * 1024;
 const CONSERVATIVE_WRITE_REQUEST_CAP: usize = 1024 * 1024;
 const SMB2_CREDIT_UNIT: usize = 64 * 1024;
 const WRITE_PROGRESS_INTERVAL: u64 = 64 * 1024 * 1024;
+/// Bound how long a dropped mid-pipeline upload waits to close its handle on a
+/// connection that is already being replaced because dropped WRITE futures may
+/// have exhausted its credits.
+const CANCELLED_PIPELINE_CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 
 struct ConnectedClient {
     client: Arc<Client>,
@@ -977,12 +981,13 @@ impl SmbStorageBackend {
             pipeline_depth,
             &self.inner.diagnostics,
             Some(key),
+            cleanup.cancelled_in_flight(),
         )
         .await
         {
             Ok(outcome) => outcome,
-            Err(error) => {
-                if error.is_retryable() {
+            Err(failure) => {
+                if failure.recover_connection {
                     self.recover_connection(generation).await;
                 }
                 cleanup.cleanup().await;
@@ -990,9 +995,9 @@ impl SmbStorageBackend {
                     target: "graphql_orm_storage::smb",
                     event = "upload_failed",
                     key,
-                    error_kind = ?provider_error_kind(&error),
+                    error_kind = ?provider_error_kind(&failure.error),
                 );
-                return Err(error);
+                return Err(failure.error);
             }
         };
 
@@ -1293,11 +1298,55 @@ where
     let _ = remove(temp_key).await;
 }
 
+/// Closes a dropped write's handle and removes its temporary file. When the
+/// upload was cancelled while pipelined SMB2 WRITE requests were in flight,
+/// schedules connection recovery concurrently with the close so leaked SMB2
+/// credits cannot starve the shared connection while the old handle closes.
+async fn cleanup_dropped_write<'a, C, Rec, RecFut, R, RFut>(
+    temp_key: &'a str,
+    recover_in_flight: bool,
+    close: C,
+    recover: Rec,
+    remove: R,
+) where
+    C: std::future::Future<Output = Result<(), StorageError>>,
+    Rec: Fn() -> RecFut,
+    RecFut: std::future::Future<Output = ()>,
+    R: FnOnce(&'a str) -> RFut,
+    RFut: std::future::Future<Output = Result<(), StorageError>>,
+{
+    if recover_in_flight {
+        let recover_now = recover();
+        let close_and_remove = cleanup_write_target(
+            temp_key,
+            async {
+                let _ = close.await;
+            },
+            remove,
+        );
+        futures_util::future::join(recover_now, close_and_remove).await;
+    } else {
+        cleanup_write_target(
+            temp_key,
+            async {
+                if let Err(error) = close.await
+                    && error.is_retryable()
+                {
+                    recover().await;
+                }
+            },
+            remove,
+        )
+        .await;
+    }
+}
+
 struct WriteCleanupGuard {
     backend: SmbStorageBackend,
     target: String,
     file: Option<File>,
     generation: u64,
+    cancelled_in_flight: Arc<AtomicBool>,
     armed: bool,
 }
 
@@ -1352,6 +1401,7 @@ impl WriteCleanupGuard {
             target,
             file: Some(file),
             generation,
+            cancelled_in_flight: Arc::new(AtomicBool::new(false)),
             armed: true,
         }
     }
@@ -1360,6 +1410,10 @@ impl WriteCleanupGuard {
         self.file
             .as_ref()
             .expect("write cleanup guard must own a file while armed")
+    }
+
+    fn cancelled_in_flight(&self) -> &AtomicBool {
+        &self.cancelled_in_flight
     }
 
     async fn cleanup(&mut self) {
@@ -1402,18 +1456,35 @@ impl Drop for WriteCleanupGuard {
         let backend = self.backend.clone();
         let target = self.target.clone();
         let generation = self.generation;
+        let recover_in_flight = self.cancelled_in_flight.load(Ordering::Acquire);
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
-                cleanup_write_target(
+                let close_timeout = if recover_in_flight {
+                    backend
+                        .inner
+                        .config
+                        .operation_timeout
+                        .min(CANCELLED_PIPELINE_CLOSE_TIMEOUT)
+                } else {
+                    backend.inner.config.operation_timeout
+                };
+                cleanup_dropped_write(
                     &target,
+                    recover_in_flight,
                     async {
-                        let close = backend.with_timeout("close", file.close()).await;
-                        if let Err(error) = close
-                            && error.is_retryable()
-                        {
-                            backend.recover_connection(generation).await;
-                        }
+                        tokio::time::timeout(close_timeout, file.close())
+                            .await
+                            .map_err(|_| {
+                                remote_error(
+                                    StorageProviderErrorKind::Timeout,
+                                    "close",
+                                    "operation timed out",
+                                    true,
+                                )
+                            })?
+                            .map_err(|error| map_smb_error("close", error))
                     },
+                    || backend.recover_connection(generation),
                     |key| backend.remove_file(key),
                 )
                 .await;
