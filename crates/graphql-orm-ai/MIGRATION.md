@@ -10,6 +10,12 @@ supersedes: []
 
 # Migration Guide
 
+## 0.190.0 to 0.196.0: session triage test clock
+
+**No action.** Only the crate's tests changed. No library behaviour, public
+Rust API, GraphQL SDL, configuration or persisted data changes, and
+`AI_SCHEMA_MODULE_VERSION` stays `0.88.0`.
+
 ## 0.189.0 to 0.190.0: session triage and visit tracking
 
 **Action needed** to apply the additive `AiSchemaModule` `0.88.0` migration and

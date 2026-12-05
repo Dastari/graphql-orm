@@ -10,6 +10,14 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.196.0
+
+- **Fixed (tests only):** the session triage integration tests no longer fail
+  intermittently when a wall-clock second boundary passes between fixture
+  setup and a sent message. The fixture clock is moved up to the wall clock
+  after the session service stamps rows that clock-driven services compare. No
+  library behaviour, API, SDL or schema changes.
+
 ## Unreleased - 0.190.0
 
 - **Added:** per-principal session triage and lightweight visit/unread tracking

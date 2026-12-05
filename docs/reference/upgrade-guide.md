@@ -72,6 +72,10 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.278.0; `graphql-orm-macros` 0.278.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.25.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.34.0; `graphql-orm-ai` 0.189.0; `graphql-orm-ai-harnesses` 0.1.0; `graphql-orm-router-protocol` 0.6.0; `graphql-orm-router` 0.26.0.
 
+- **No action** — AI 0.196.0 changes tests only: the session triage tests no
+  longer fail intermittently on a wall-clock second boundary. No library,
+  API, SDL or schema changes.
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01900-to-01960-session-triage-test-clock)
 - **No action** — ORM/macros 0.282.0 changes no behaviour: it adds
   `search_relation` primary-key policy-cache coverage for Uuid, Bool, Bytes and
   composite target keys and corrects the notes on that cache.
