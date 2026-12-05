@@ -70,7 +70,13 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.265.0**; **`graphql-orm-macros` 0.265.0**; `graphql-orm-operation-catalog` 0.20.0; **`graphql-orm-storage` 0.24.0**; **`graphql-orm-backup` 0.37.0**; `graphql-orm-ai-tool-profiles` 0.34.0; `graphql-orm-ai` 0.181.0; **`graphql-orm-router-protocol` 0.5.0**; **`graphql-orm-router` 0.25.0**.
+Versions on main (bold where they differ from the latest release): `graphql-orm` 0.273.0; `graphql-orm-macros` 0.273.0; `graphql-orm-operation-catalog` 0.20.0; `graphql-orm-storage` 0.25.0; `graphql-orm-backup` 0.38.0; `graphql-orm-ai-tool-profiles` 0.34.0; `graphql-orm-ai` 0.185.0; `graphql-orm-router-protocol` 0.5.0; `graphql-orm-router` 0.25.0.
+
+### workspace-2026.12.04.2
+
+Commit `04f3de3f7591` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.04.2)
+
+Packages (changed in bold): **`graphql-orm` 0.273.0**; **`graphql-orm-macros` 0.273.0**; `graphql-orm-operation-catalog` 0.20.0; **`graphql-orm-storage` 0.25.0**; **`graphql-orm-backup` 0.38.0**; `graphql-orm-ai-tool-profiles` 0.34.0; **`graphql-orm-ai` 0.185.0**; **`graphql-orm-router-protocol` 0.5.0**; **`graphql-orm-router` 0.25.0**.
 
 - **Action needed** for custom non-reentrant `RestoreObjectSink`
   implementations (or buffered-default sinks needing a single-object memory
@@ -133,6 +139,13 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   `connect_timeout` of `min(timeout, 60s)` on shared HTTP provider clients
   while keeping connection pooling (Refs #1064).
   [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01820-to-01830-http-provider-dns-pinning-and-connect-timeout)
+- **No action** — AI 0.182.0 adds Phase 1 of the provider-neutral AI harness
+  control plane: opt-in discovery, model catalog, maintenance, account and quota
+  service traits, and composable `AiHarnessQueryRoot` /
+  `AiHarnessMutationRoot` that fail closed without a host
+  `AiHarnessControlPlaneAccessPolicy`, with no persistence or
+  `AI_SCHEMA_MODULE_VERSION` change (#1054).
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01810-to-01820-ai-harness-control-plane-phase-1)
 - **Action needed** for keys that depend on Windows filename aliases. Storage 0.24.0 refuses them and skips nonportable entries during local listing and multipart cleanup. [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0230-to-0240-portable-windows-local-keys)
 - **No action** for existing manifests. Backup 0.37.0 adds opt-in read ceilings for authenticated format-3 manifests. Hosts can designate their current key for library-written manifests with measured sizes. [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0360-to-0370-authenticated-object-read-ceilings-and-index-limits)
 - **No action** for deduplication. Backup 0.37.0 bounds dedupe comparison reads by the confirmed source size. [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0360-to-0370-authenticated-object-read-ceilings-and-index-limits)
