@@ -76,6 +76,17 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   longer fail intermittently on a wall-clock second boundary. No library,
   API, SDL or schema changes.
   [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01900-to-01960-session-triage-test-clock)
+- **No action** — AI 0.194.0 isolates per-candidate subscription-wait
+  quarantine and claiming in `OrmAiSubscriptionWaitService::claim_next` into
+  separate state-machine transactions, orders all waiting/expired-claimed
+  candidates on a unified `(updated_at, row_version, id)` key with
+  overdue-timeout priority so rotated waiters and timeouts cannot be starved,
+  and records redacted durable audit events once per failure episode
+  (`ai.subscription_wait.claim_quarantine_failed` /
+  `ai.subscription_wait.claim_candidate_failed`, plus
+  `ai.subscription_wait.claim_quarantined` on quarantine) across SQLite,
+  PostgreSQL, and MSSQL (#1108; `AI_SCHEMA_MODULE_VERSION` remains `0.88.0`).
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01900-to-01940-subscription-wait-quarantine-isolation)
 - **No action** — ORM/macros 0.282.0 changes no behaviour: it adds
   `search_relation` primary-key policy-cache coverage for Uuid, Bool, Bytes and
   composite target keys and corrects the notes on that cache.

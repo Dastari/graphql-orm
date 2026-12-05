@@ -15,6 +15,18 @@ depends on where a wall-clock second boundary falls. Library behaviour, public
 API, GraphQL SDL and schema are unchanged from 0.190.0.
 See the [migration guide](MIGRATION.md#01900-to-01960-session-triage-test-clock).
 
+AI 0.194.0 isolates per-candidate subscription-wait claiming and quarantine in
+`OrmAiSubscriptionWaitService::claim_next` into separate state-machine
+transactions, orders all waiting/expired-claimed candidates on a unified
+`(updated_at, row_version, id)` key with overdue-timeout priority so rotated
+waiters and timeouts cannot be starved, and records redacted durable audit
+events once per failure episode (`ai.subscription_wait.claim_quarantine_failed`
+and `ai.subscription_wait.claim_candidate_failed`, plus
+`ai.subscription_wait.claim_quarantined` on quarantine) across SQLite,
+PostgreSQL, and MSSQL. No schema or data migration is needed
+(`AI_SCHEMA_MODULE_VERSION` remains `0.88.0`).
+See the [migration guide](MIGRATION.md#01900-to-01940-subscription-wait-quarantine-isolation).
+
 AI 0.190.0 adds per-principal session triage (`AiSessionTriageService`,
 `OrmAiSessionTriageService`, `AiSessionSnoozeWakeupService`) for
 settle/unsettle (`settled_at`, `settled_override`, `unsettled_at`, including
