@@ -113,6 +113,13 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   rejecting trailing bytes beyond the recorded size before hashing or forwarding
   to a sink and recording true verified sizes in compacted manifests (#1103).
   [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0380-to-0390-reject-trailing-bytes-beyond-authenticated-object-sizes)
+- **No action** for existing hosts — AI harnesses 0.1.0 introduces the opt-in
+  `graphql-orm-ai-harnesses` companion crate (`graphql-orm-ai-harnesses ->
+  graphql-orm-ai`) with local-CLI discovery, verified update advisories and
+  fixed-argv native/mise updaters, read-only account fingerprinting,
+  `LocalHarnessControlPlaneHost`, and the deferred opt-in `local-transcript-scan`
+  Cargo feature (#1056).
+  [AI harnesses migration](../../crates/graphql-orm-ai-harnesses/MIGRATION.md#010-initial-release)
 - **No action** — Router 0.26.0 adds an operation-scoped Hive subscription loss
   hook (attributing client WebSocket broadcast lag and HTTP SSE / multipart
   subgraph drops to the affected operation while leaving unrelated subscribers'
