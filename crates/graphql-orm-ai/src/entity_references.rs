@@ -1328,7 +1328,11 @@ pub fn is_entity_reference_block_kind(kind: &str) -> bool {
 mod tests {
     use super::*;
 
-    #[cfg(any(feature = "local-harness", feature = "provider-grok-acp"))]
+    #[cfg(any(
+        feature = "local-harness",
+        feature = "provider-grok-acp",
+        feature = "provider-codex-app-server"
+    ))]
     #[tokio::test]
     async fn a_resolved_write_starts_only_before_its_deadline_and_expiry_wins_over_more_writing() {
         use std::sync::atomic::{AtomicUsize, Ordering};

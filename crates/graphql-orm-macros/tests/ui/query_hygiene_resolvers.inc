@@ -713,13 +713,15 @@ impl RecordMutations {
                     #[allow(unused_variables)]
                     fn __gom_create_client_supplied(
                         input: &Self::Input,
-                    ) -> ::std::collections::HashSet<&'static str> {
+                    ) -> ::graphql_orm::async_graphql::Result<
+                        ::std::collections::HashSet<&'static str>,
+                    > {
                         let __gom_client_supplied: ::std::collections::HashSet<&'static str> = {
                             let input = &input;
                             let fields: &[::std::option::Option<&'static str>] = &[];
                             fields.iter().flatten().copied().collect()
                         };
-                        __gom_client_supplied
+                        ::std::result::Result::Ok(__gom_client_supplied)
                     }
                     #[allow(unused_mut, unused_variables, unused_imports)]
                     async fn __gom_prepare_create<'a>(

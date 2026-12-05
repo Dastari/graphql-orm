@@ -269,7 +269,7 @@ Preflight decisions and recovery procedures:
 
 To downgrade a deployment to an older `graphql-orm-ai` build, never restore a
 newer-module backup onto the older build and never roll back a database in
-place. Note also that older `graphql-orm-backup` releases (before 0.41.0)
+place. Note also that older `graphql-orm-backup` releases (before 0.42.0)
 reject manifests containing `"metadata"` (`unknown field \`metadata\``) and
 cannot read snapshots recorded with identity metadata. Provision a fresh empty staging database at the older build's physical
 schema, restore a backup taken by that older (or earlier compatible) module

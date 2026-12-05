@@ -17,6 +17,17 @@ use std::any::Any;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
+/// One default order term of a static entity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DefaultSortTerm {
+    /// The column declaration as recorded in `FieldMetadata::name`.
+    pub column: &'static str,
+    /// The rendered column reference, including any table qualifier.
+    pub expression: &'static str,
+    /// Whether the values sort in descending order.
+    pub descending: bool,
+}
+
 pub trait DatabaseEntity {
     const TABLE_NAME: &'static str;
     const PLURAL_NAME: &'static str;
@@ -26,6 +37,10 @@ pub trait DatabaseEntity {
     const PRIMARY_KEYS: &'static [&'static str] = &[Self::PRIMARY_KEY];
     const SCHEMA_POLICY: Option<SchemaPolicy> = None;
     const DEFAULT_SORT: &'static str;
+    /// Structured counterparts of the SQL terms in `DEFAULT_SORT`.
+    /// Handwritten entities with a default order supply these for runtime conversion.
+    /// With no structured terms, query helpers use the order text directly.
+    const DEFAULT_SORT_TERMS: &'static [DefaultSortTerm] = &[];
 
     /// Explicit SQL Server column types keyed by rendered column name.
     #[doc(hidden)]
@@ -484,7 +499,7 @@ pub trait DatabaseFilter {
     fn matches_entity_at_clock(
         &self,
         entity: &(dyn Any + Send + Sync),
-        calendar_today: chrono::NaiveDate,
+        calendar_today: super::CalendarDate,
         _clock: Option<super::PolicyClock>,
     ) -> crate::Result<bool> {
         self.matches_entity_at(entity, calendar_today)
@@ -536,7 +551,7 @@ pub trait DatabaseFilter {
     fn matches_entity_at(
         &self,
         entity: &(dyn Any + Send + Sync),
-        _calendar_today: chrono::NaiveDate,
+        _calendar_today: super::CalendarDate,
     ) -> crate::Result<bool> {
         self.matches_entity(entity)
     }
@@ -1202,15 +1217,55 @@ impl SortExpression {
 /// `CASE WHEN id > 0 THEN 0 ELSE 1 END`, does not order by it, so callers that
 /// append a primary-key tiebreak still append one.
 pub(crate) fn sort_clause_orders_by_column(clause: &str, column: &str) -> bool {
-    let expected = unquote_identifier(column);
+    let expected = column
+        .starts_with(['"', '[', '`'])
+        .then(|| identifier_segment(column))
+        .flatten()
+        .filter(|(_, rest)| rest.is_empty())
+        .map(|(name, _)| name);
+    let expected = expected.as_deref().unwrap_or(column);
     split_sort_terms(clause)
         .into_iter()
         .any(|term| sort_term_column(term).is_some_and(|name| name == expected))
 }
 
+/// Prefer the declared columns when an order came from a generated default.
+pub(crate) fn entity_sort_orders_by_column<T: DatabaseEntity>(
+    dialect: DatabaseBackend,
+    clause: &str,
+    column: &str,
+) -> bool {
+    if clause == T::DEFAULT_SORT && !T::DEFAULT_SORT_TERMS.is_empty() {
+        T::DEFAULT_SORT_TERMS
+            .iter()
+            .any(|term| dialect.same_identifier_part(term.column, column))
+    } else {
+        sort_clause_orders_by_column(clause, column)
+    }
+}
+
+pub(crate) fn postgres_default_sort_uses_projected_columns<T: DatabaseEntity>(
+    columns: &[&str],
+) -> bool {
+    use super::dialect::{postgres_resolved_identifier, postgres_resolved_identifier_parts};
+
+    if T::DEFAULT_SORT_TERMS.is_empty() {
+        return postgres_sort_uses_projected_columns(T::DEFAULT_SORT, columns);
+    }
+    T::DEFAULT_SORT_TERMS.iter().all(|term| {
+        let parts = postgres_resolved_identifier_parts(term.expression);
+        let [name] = parts.as_slice() else {
+            return false;
+        };
+        columns
+            .iter()
+            .any(|column| postgres_resolved_identifier(column) == *name)
+    })
+}
+
 /// Whether a default sort can be evaluated against a projection of these
 /// physical columns. Keep arbitrary SQL on the original table scope.
-pub(crate) fn postgres_sort_uses_projected_columns(clause: &str, columns: &[&str]) -> bool {
+fn postgres_sort_uses_projected_columns(clause: &str, columns: &[&str]) -> bool {
     use super::dialect::{SqlTokenKind, postgres_resolved_identifier, scan_sql};
 
     clause.trim().is_empty()
@@ -1235,32 +1290,37 @@ pub(crate) fn postgres_sort_uses_projected_columns(clause: &str, columns: &[&str
         })
 }
 
-/// The terms of `clause` that do not order directly by a column one of
-/// `ordered` already orders by, or `None` when no term is left.
-///
-/// SQL Server refuses an `ORDER BY` list that names a column twice, so a
-/// default order is appended to existing terms through this.
-pub(crate) fn sort_terms_not_ordered_by(
-    clause: &str,
-    ordered: &[SortExpression],
-) -> Option<String> {
-    let terms = split_sort_terms(clause)
+/// The default terms left after removing columns already used for grouping.
+pub(crate) fn default_sort_terms_not_ordered_by<T: DatabaseEntity>(
+    dialect: DatabaseBackend,
+    grouped_columns: &[&str],
+) -> Vec<SortExpression> {
+    if !T::DEFAULT_SORT_TERMS.is_empty() {
+        return T::DEFAULT_SORT_TERMS
+            .iter()
+            .filter(|term| {
+                !grouped_columns
+                    .iter()
+                    .any(|column| dialect.same_identifier_part(term.column, column))
+            })
+            .map(|term| {
+                let direction = if term.descending { " DESC" } else { "" };
+                SortExpression::unbound(format!("{}{direction}", term.expression))
+            })
+            .collect();
+    }
+
+    split_sort_terms(T::DEFAULT_SORT)
         .into_iter()
         .map(str::trim)
-        .filter(|term| !term.is_empty())
         .filter(|term| {
-            sort_term_column(term).is_none_or(|column| {
-                !ordered
+            !term.is_empty()
+                && !grouped_columns
                     .iter()
-                    .any(|sort| sort_clause_orders_by_column(&sort.clause, &column))
-            })
+                    .any(|column| sort_clause_orders_by_column(term, column))
         })
-        .collect::<Vec<_>>();
-    (!terms.is_empty()).then(|| terms.join(", "))
-}
-
-fn unquote_identifier(identifier: &str) -> &str {
-    identifier.trim_matches(|character| matches!(character, '"' | '[' | ']' | '`'))
+        .map(SortExpression::unbound)
+        .collect()
 }
 
 /// Split an `ORDER BY` list on top-level commas, outside parentheses and
@@ -1270,12 +1330,17 @@ fn split_sort_terms(clause: &str) -> Vec<&str> {
     let mut depth = 0_usize;
     let mut quote: Option<char> = None;
     let mut start = 0;
-    for (index, character) in clause.char_indices() {
+    let mut characters = clause.char_indices().peekable();
+    while let Some((index, character)) = characters.next() {
         match quote {
             Some(open) => {
                 let close = if open == '[' { ']' } else { open };
                 if character == close {
-                    quote = None;
+                    if characters.peek().is_some_and(|&(_, next)| next == close) {
+                        characters.next();
+                    } else {
+                        quote = None;
+                    }
                 }
             }
             None => match character {
@@ -2870,6 +2935,7 @@ pub struct KeysetOrderColumn {
     pub column: &'static str,
     pub direction: KeysetDirection,
     pub nulls: KeysetNulls,
+    temporal_text: bool,
 }
 
 impl KeysetOrderColumn {
@@ -2878,6 +2944,7 @@ impl KeysetOrderColumn {
             column,
             direction: KeysetDirection::Asc,
             nulls: KeysetNulls::Last,
+            temporal_text: false,
         }
     }
 
@@ -2886,12 +2953,24 @@ impl KeysetOrderColumn {
             column,
             direction: KeysetDirection::Desc,
             nulls: KeysetNulls::Last,
+            temporal_text: false,
         }
     }
 
     pub const fn nulls_first(mut self) -> Self {
         self.nulls = KeysetNulls::First;
         self
+    }
+
+    /// Mark a String-valued temporal column for SQL Server keyset validation.
+    pub const fn temporal_text(mut self) -> Self {
+        self.temporal_text = true;
+        self
+    }
+
+    #[cfg(feature = "mssql")]
+    pub(crate) const fn is_temporal_text(self) -> bool {
+        self.temporal_text
     }
 
     /// Reverses direction and null placement for a backward database read.
@@ -5236,7 +5315,9 @@ pub fn build_upsert_sql_with_managed_version(
     )
 }
 type EntityMatcher<T> = Arc<
-    dyn Fn(&T, chrono::NaiveDate, Option<super::PolicyClock>) -> crate::Result<bool> + Send + Sync,
+    dyn Fn(&T, super::CalendarDate, Option<super::PolicyClock>) -> crate::Result<bool>
+        + Send
+        + Sync,
 >;
 type ClockFilterFn = Arc<dyn Fn(super::PolicyClock) -> (Vec<String>, Vec<SqlValue>) + Send + Sync>;
 
@@ -5405,10 +5486,9 @@ where
             self.order_sorts.clone()
         };
         for primary_key in <P::Entity as DatabaseEntity>::PRIMARY_KEYS {
-            if !sorts
-                .iter()
-                .any(|sort| sort_clause_orders_by_column(&sort.clause, primary_key))
-            {
+            if !sorts.iter().any(|sort| {
+                entity_sort_orders_by_column::<P::Entity>(B::DIALECT, &sort.clause, primary_key)
+            }) {
                 sorts.push(SortExpression {
                     clause: format!("{} ASC", B::DIALECT.render_identifier_path(primary_key)),
                     values: Vec::new(),
@@ -5792,7 +5872,7 @@ where
         self.state.validate()?;
         let bound = self
             .state
-            .bound(self.context.database().pagination_config(), read)?;
+            .bound(self.context.policy_database().pagination_config(), read)?;
         let rendered = self.state.render(
             bound,
             self.state
@@ -5801,10 +5881,10 @@ where
         );
         let rows = self
             .context
-            .fetch_rows(&rendered.sql, &rendered.values)
+            .fetch_read_rows(&rendered.sql, &rendered.values)
             .await?;
         self.context
-            .database()
+            .policy_database()
             .observe_read(&rendered.sql, rows.len());
         bound.check_overflow(rows.len())?;
         ProjectionQueryState::<P, B>::decode(rows)
@@ -6394,10 +6474,9 @@ where
             })
             .collect::<Vec<_>>();
         for primary_key in T::PRIMARY_KEYS {
-            if !sorts
-                .iter()
-                .any(|sort| sort_clause_orders_by_column(&sort.clause, primary_key))
-            {
+            if !sorts.iter().any(|sort| {
+                entity_sort_orders_by_column::<T>(B::DIALECT, &sort.clause, primary_key)
+            }) {
                 sorts.push(SortExpression::unbound(format!(
                     "{} ASC",
                     B::DIALECT.render_identifier_path(primary_key)
@@ -6475,7 +6554,11 @@ where
         !self.entity_matchers.is_empty()
     }
 
-    fn matches_entity(&self, entity: &T, calendar_today: chrono::NaiveDate) -> crate::Result<bool> {
+    fn matches_entity(
+        &self,
+        entity: &T,
+        calendar_today: super::CalendarDate,
+    ) -> crate::Result<bool> {
         let clock = self.policy_clock;
         self.entity_matchers
             .iter()
@@ -6500,7 +6583,7 @@ where
             .collect::<Result<Vec<_>, _>>()?;
 
         if self.requires_in_memory_filtering() {
-            let calendar_today = crate::temporal::calendar_today();
+            let calendar_today = super::CalendarDate::today_utc();
             entities = entities
                 .into_iter()
                 .filter_map(
@@ -6606,7 +6689,7 @@ where
     /// residual in-memory predicates. Rows are never dropped, so a caller can
     /// count every candidate it read.
     fn decode_candidates(&self, rows: &[B::Row]) -> crate::Result<Vec<(T, bool)>> {
-        let calendar_today = crate::temporal::calendar_today();
+        let calendar_today = super::CalendarDate::today_utc();
         rows.iter()
             .map(|row| {
                 let entity = T::from_row(row)?;
@@ -6658,7 +6741,9 @@ where
         if expected == Some(0) {
             return Ok(Vec::new());
         }
-        let rows = context.fetch_rows(&rendered.sql, &rendered.values).await?;
+        let rows = context
+            .fetch_read_rows(&rendered.sql, &rendered.values)
+            .await?;
         if expected.is_some_and(|expected| rows.len() != expected) {
             return Err(Self::payload_budget_error());
         }
@@ -6739,7 +6824,7 @@ where
         selection.columns = vec![format!("CAST(({lengths}) AS BIGINT) AS row_bytes")];
         let sizes_query = render_select_query(B::DIALECT, &selection);
         let sizes = context
-            .fetch_rows(&sizes_query.sql, &sizes_query.values)
+            .fetch_read_rows(&sizes_query.sql, &sizes_query.values)
             .await?;
         for row in &sizes {
             let bytes = usize::try_from(B::try_get_i64(row, "row_bytes")?)
@@ -6803,9 +6888,120 @@ where
         self.apply_in_memory_filtering(rows, pagination, false)
     }
 
+    /// Execute a generated keyset window using the entity's configured order.
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    #[doc(hidden)]
+    pub async fn __fetch_keyset_window_in_transaction(
+        context: &mut MutationContext<'_, B>,
+        filter: &impl DatabaseFilter,
+        clock: Option<super::PolicyClock>,
+        cursor: Option<&[crate::graphql::pagination::KeysetValue]>,
+        direction: crate::graphql::pagination::KeysetWindowDirection,
+        fetch: i64,
+        include_total_count: bool,
+    ) -> Result<(Vec<T>, Option<i64>), crate::graphql::errors::OrmPublicError>
+    where
+        B: WriteBackend,
+        T: super::AuthorizedKeysetEntity,
+    {
+        use crate::graphql::errors::{OrmErrorCode, OrmPublicError};
+        use crate::graphql::pagination::KeysetWindowDirection;
+
+        let order = T::KEYSET_ORDER;
+        context.validate_keyset_order(order)?;
+        if filter.requires_in_memory_filtering(B::DIALECT) {
+            return Err(OrmPublicError::new(OrmErrorCode::InvalidInput));
+        }
+        let mut query = Self::new();
+        if let Some(clock) = clock {
+            query = query.with_policy_clock(clock);
+        }
+        query = query.filter(filter);
+        let total_count = if include_total_count {
+            Some(
+                query
+                    .count_with_visibility_in_transaction(context, None)
+                    .await?,
+            )
+        } else {
+            None
+        };
+        let backward = direction == KeysetWindowDirection::Backward;
+        let resolved_terms = order
+            .iter()
+            .map(|part| {
+                if let Some((expr, binds, nullable)) =
+                    T::render_derived_keyset_column(B::DIALECT, part.column, clock).map_err(
+                        |_| OrmPublicError::new(OrmErrorCode::AuthorizationMisconfigured),
+                    )?
+                {
+                    Ok(ResolvedKeysetTerm {
+                        expr,
+                        binds,
+                        nullable,
+                        direction: part.direction,
+                        nulls: part.nulls,
+                    })
+                } else {
+                    Ok(ResolvedKeysetTerm::physical(*part))
+                }
+            })
+            .collect::<Result<Vec<_>, OrmPublicError>>()?;
+        if let Some(values) = cursor {
+            let binds_cursor = values
+                .iter()
+                .map(|value| match value {
+                    crate::graphql::pagination::KeysetValue::Null => Ok(None),
+                    other => super::keyset_sql_value(other)
+                        .map(Some)
+                        .ok_or_else(|| OrmPublicError::new(OrmErrorCode::CursorInvalid)),
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let (predicate, binds) = render_keyset_bound_terms(
+                B::DIALECT,
+                &resolved_terms,
+                &binds_cursor,
+                query.values.len() + 1,
+                backward,
+            )?;
+            query = query.where_values(&predicate, binds);
+        }
+        query.order_clauses.clear();
+        query.order_values.clear();
+        for term in &resolved_terms {
+            let sort = if backward {
+                term.reversed().to_sort_expression()
+            } else {
+                term.to_sort_expression()
+            };
+            query.order_clauses.push(sort.clause);
+            query.order_values.push(sort.values);
+        }
+        let rows = query
+            .paginate(&PageInput {
+                limit: Some(fetch),
+                offset: Some(0),
+            })
+            .fetch_read_query_in_transaction(context)
+            .await?;
+        Ok((rows, total_count))
+    }
+
     #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
     #[doc(hidden)]
     pub async fn fetch_all_in_transaction(
+        &self,
+        context: &mut MutationContext<'_, B>,
+    ) -> crate::Result<Vec<T>>
+    where
+        B: WriteBackend,
+    {
+        context.transaction_mode().require_write()?;
+        self.fetch_read_query_in_transaction(context).await
+    }
+
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    pub(crate) async fn fetch_read_query_in_transaction(
         &self,
         context: &mut MutationContext<'_, B>,
     ) -> crate::Result<Vec<T>>
@@ -6820,7 +7016,9 @@ where
             B::DIALECT,
             &self.build_select_query_with_config(pagination, false)?,
         );
-        let rows = context.fetch_rows(&rendered.sql, &rendered.values).await?;
+        let rows = context
+            .fetch_read_rows(&rendered.sql, &rendered.values)
+            .await?;
         self.apply_in_memory_filtering(rows, pagination, false)
     }
 
@@ -6894,7 +7092,9 @@ where
             &query.candidate_select(offset, Some(limit.max(0)))?,
         );
         let rows = context.fetch_rows(&rendered.sql, &rendered.values).await?;
-        context.database().observe_read(&rendered.sql, rows.len());
+        context
+            .policy_database()
+            .observe_read(&rendered.sql, rows.len());
         query.decode_candidates(&rows)
     }
 
@@ -7013,7 +7213,9 @@ where
             SelectLock::MssqlReadCommitted,
         );
         let rows = context.fetch_rows(&rendered.sql, &rendered.values).await?;
-        context.database().observe_read(&rendered.sql, rows.len());
+        context
+            .policy_database()
+            .observe_read(&rendered.sql, rows.len());
         let candidates = query.decode_candidates(&rows)?;
         Ok(WriteCandidateKeys {
             read: i64::try_from(candidates.len()).unwrap_or(i64::MAX),
@@ -7093,7 +7295,7 @@ where
                 placeholders(1, keys.len()).join(", ")
             );
             let rows = context.fetch_rows(&lock, keys).await?;
-            context.database().observe_read(&lock, rows.len());
+            context.policy_database().observe_read(&lock, rows.len());
             let held = rows
                 .iter()
                 .map(|row| T::from_row(row).map(|row| key_value(&row)))
@@ -7125,7 +7327,7 @@ where
                  ORDER BY __gom_locked.{key_column}"
             );
             let rows = context.fetch_rows(&check, &values).await?;
-            context.database().observe_read(&check, rows.len());
+            context.policy_database().observe_read(&check, rows.len());
             for (row, (entity, residual)) in rows.iter().zip(self.decode_candidates(&rows)?) {
                 let still_matches = B::try_get_i64(row, &still_matches)? == 1;
                 locked.push((entity, residual && still_matches));
@@ -7522,6 +7724,7 @@ where
     where
         B: WriteBackend,
     {
+        context.transaction_mode().require_write()?;
         self.count_with_visibility_in_transaction(context, None)
             .await
     }
@@ -7543,7 +7746,7 @@ where
             }
             let mut query = self.clone();
             query.page = None;
-            return Ok(query.fetch_all_in_transaction(context).await?.len() as i64);
+            return Ok(query.fetch_read_query_in_transaction(context).await?.len() as i64);
         }
         // The policy is attached before the statement is built, so the
         // caller's clauses are validated beside it rather than passed
@@ -7557,7 +7760,9 @@ where
         query.pagination = None;
         query.sorts.clear();
         let rendered = render_select_query(B::DIALECT, &query);
-        let rows = context.fetch_rows(&rendered.sql, &rendered.values).await?;
+        let rows = context
+            .fetch_read_rows(&rendered.sql, &rendered.values)
+            .await?;
         let row = rows.first().ok_or(sqlx::Error::RowNotFound)?;
         B::try_get_i64(row, "count")
     }
@@ -8690,6 +8895,18 @@ mod visible_row_scan_tests {
             "\"page_rows\" . \"id ASC",
         ] {
             assert!(!sort_clause_orders_by_column(clause, "id"), "{clause}");
+        }
+    }
+
+    #[test]
+    fn text_only_sorts_keep_commas_inside_escaped_identifiers() {
+        for (clause, identifier) in [
+            ("[a]],[parent_id] DESC, [id]", "[a]],[parent_id]"),
+            (r#""a"",""parent_id" DESC, "id""#, r#""a"",""parent_id""#),
+        ] {
+            assert!(sort_clause_orders_by_column(clause, identifier));
+            assert!(sort_clause_orders_by_column(clause, "id"));
+            assert!(!sort_clause_orders_by_column(clause, "parent_id"));
         }
     }
 

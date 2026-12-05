@@ -1220,7 +1220,7 @@ pub(super) fn decode(
             subscription_observation: operation.so,
             fingerprint: String::new(),
         };
-        descriptor.fingerprint = descriptor.compute_fingerprint();
+        descriptor.fingerprint = descriptor.compute_fingerprint()?;
         operations.push(descriptor);
     }
 

@@ -84,9 +84,10 @@ pub struct PartitionedEndpoint {
     #[cfg(feature = "server-only-public-alias")]
     #[graphql_orm(db_column = "partition_id")]
     pub partition_alias: String,
-    // The same column through its own-table qualifier.
+    // The same column spelled with an explicit identifier delimiter.
     #[cfg(feature = "server-only-qualified-alias")]
-    #[graphql_orm(db_column = "cross_partitioned_endpoints.partition_id")]
+    #[cfg_attr(not(feature = "mssql"), graphql_orm(db_column = "\"partition_id\""))]
+    #[cfg_attr(feature = "mssql", graphql_orm(db_column = "[partition_id]"))]
     pub qualified_alias: String,
     // The same column through a bare name that PostgreSQL case-folds and the
     // other backends compare without case.

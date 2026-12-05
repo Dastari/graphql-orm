@@ -1,6 +1,6 @@
 //! Durable per-principal session triage (settle/unsettle, pin, snooze),
 //! lightweight visit/unread tracking, authorization denial, GraphQL wiring,
-//! and 0.85.0 -> 0.88.0 backup/restore compatibility.
+//! and pre-triage -> 0.89.0 backup/restore compatibility.
 
 #![cfg(feature = "sqlite")]
 
@@ -1183,9 +1183,9 @@ async fn graphql_triage_roots_execute_end_to_end_and_enforce_auth() {
 }
 
 #[tokio::test]
-async fn backup_085_upgrades_and_restores_cleanly_and_088_backup_preserves_triage_state() {
+async fn pre_triage_backup_upgrades_and_restores_cleanly_and_089_backup_preserves_triage_state() {
     let module = AiSchemaModule;
-    let pre_088_entities = module
+    let pre_triage_entities = module
         .entities()
         .iter()
         .copied()
@@ -1194,22 +1194,22 @@ async fn backup_085_upgrades_and_restores_cleanly_and_088_backup_preserves_triag
                 && entity.table_name != "graphql_orm_ai_session_visits"
         })
         .collect::<Vec<_>>();
-    assert_eq!(pre_088_entities.len(), 50);
+    assert_eq!(pre_triage_entities.len(), 50);
 
-    // 1. Seed a simulated 0.85.0 (current main) database and export a portable backup.
+    // 1. Seed a database without the triage tables and export a portable backup.
     let old_db = Database::<SqliteBackend>::connect_sqlite("sqlite::memory:")
         .await
         .expect("old SQLite should open");
     let old_plan = old_db
         .schema()
-        .plan_migration_to_entities("ai-085", "AI 0.85.0", &pre_088_entities)
+        .plan_migration_to_entities("ai-pre-triage", "AI before triage", &pre_triage_entities)
         .await
-        .expect("0.85.0 plan");
+        .expect("pre-triage plan");
     old_db
         .schema()
         .apply_migration(&old_plan, ApplyOptions::default())
         .await
-        .expect("0.85.0 apply");
+        .expect("pre-triage apply");
 
     let access: Arc<dyn AiAccessPolicy> =
         Arc::new(ConfigurableAccess(Arc::new(PolicyFlags::allow_all())));
@@ -1222,12 +1222,12 @@ async fn backup_085_upgrades_and_restores_cleanly_and_088_backup_preserves_triag
         protection_policy.clone(),
         protector.clone(),
     );
-    let seeded = create_session(&old_sessions, &alice, "0.85.0 session").await;
+    let seeded = create_session(&old_sessions, &alice, "pre-triage session").await;
 
-    let old_snapshot_schema = old_db.schema_snapshot("ai-085", &pre_088_entities);
+    let old_snapshot_schema = old_db.schema_snapshot("ai-pre-triage", &pre_triage_entities);
     let mut snap = old_db.begin_consistent_snapshot().await.unwrap();
     let mut old_rows = BTreeMap::new();
-    for descriptor in old_db.list_backup_entities(&pre_088_entities) {
+    for descriptor in old_db.list_backup_entities(&pre_triage_entities) {
         let rows = old_db
             .export_table_rows(&mut snap, &descriptor)
             .await
@@ -1236,14 +1236,14 @@ async fn backup_085_upgrades_and_restores_cleanly_and_088_backup_preserves_triag
     }
     drop(snap);
 
-    // 2. Restore the old 50-table 0.85.0 backup into a fresh 0.85.0 DB, then upgrade
-    // to 0.88.0 and verify strictly additive DDL and clean restore collection.
+    // 2. Restore the 50-table pre-triage backup into a fresh pre-triage DB, then upgrade
+    // to 0.89.0 and verify strictly additive DDL and clean restore collection.
     let upgraded_db = Database::<SqliteBackend>::connect_sqlite("sqlite::memory:")
         .await
         .unwrap();
     let dest_old_plan = upgraded_db
         .schema()
-        .plan_migration_to_entities("ai-085", "AI 0.85.0", &pre_088_entities)
+        .plan_migration_to_entities("ai-pre-triage", "AI before triage", &pre_triage_entities)
         .await
         .unwrap();
     upgraded_db
@@ -1251,7 +1251,7 @@ async fn backup_085_upgrades_and_restores_cleanly_and_088_backup_preserves_triag
         .apply_migration(&dest_old_plan, ApplyOptions::default())
         .await
         .unwrap();
-    let dest_old_schema = upgraded_db.schema_snapshot("ai-085", &pre_088_entities);
+    let dest_old_schema = upgraded_db.schema_snapshot("ai-pre-triage", &pre_triage_entities);
     upgraded_db
         .restore_backup_rows(
             &old_snapshot_schema,
@@ -1260,13 +1260,13 @@ async fn backup_085_upgrades_and_restores_cleanly_and_088_backup_preserves_triag
             &RestoreContext::empty_database(),
         )
         .await
-        .expect("0.85.0 backup should restore into 0.85.0 schema");
+        .expect("pre-triage backup should restore into pre-triage schema");
 
     let upgrade_plan = upgraded_db
         .schema()
-        .plan_migration_to_entities("ai-088", "AI 0.88.0 triage tables", module.entities())
+        .plan_migration_to_entities("ai-089", "AI 0.89.0 triage tables", module.entities())
         .await
-        .expect("upgrade to 0.88.0 should plan");
+        .expect("upgrade to 0.89.0 should plan");
     assert!(
         upgrade_plan
             .statements
@@ -1279,10 +1279,10 @@ async fn backup_085_upgrades_and_restores_cleanly_and_088_backup_preserves_triag
         .schema()
         .apply_migration(&upgrade_plan, ApplyOptions::default())
         .await
-        .expect("additive 0.88.0 upgrade should apply");
+        .expect("additive 0.89.0 upgrade should apply");
     let replan = upgraded_db
         .schema()
-        .plan_migration_to_entities("ai-088-replan", "replan", module.entities())
+        .plan_migration_to_entities("ai-089-replan", "replan", module.entities())
         .await
         .unwrap();
     assert!(replan.steps.is_empty(), "{:?}", replan.statements);
@@ -1293,17 +1293,17 @@ async fn backup_085_upgrades_and_restores_cleanly_and_088_backup_preserves_triag
     let facts = OrmAiRestoreFactCollector::new(upgraded_db.clone())
         .collect(&fingerprint)
         .await
-        .expect("restore fact collector should succeed after 0.88.0 upgrade");
+        .expect("restore fact collector should succeed after 0.89.0 upgrade");
     assert_eq!(facts.run_count(), 0);
 
-    // Also verify the 50 old 0.85.0 table backups import directly into a fresh 0.88.0 DB
+    // Also verify the 50 pre-triage table backups import directly into a fresh 0.89.0 DB
     // because no existing table's column descriptors changed!
     let direct_088_db = Database::<SqliteBackend>::connect_sqlite("sqlite::memory:")
         .await
         .unwrap();
     let full_088_plan = direct_088_db
         .schema()
-        .plan_migration_to_entities("ai-088", "AI 0.88.0", module.entities())
+        .plan_migration_to_entities("ai-089", "AI 0.89.0", module.entities())
         .await
         .unwrap();
     direct_088_db
@@ -1311,7 +1311,7 @@ async fn backup_085_upgrades_and_restores_cleanly_and_088_backup_preserves_triag
         .apply_migration(&full_088_plan, ApplyOptions::default())
         .await
         .unwrap();
-    for descriptor in direct_088_db.list_backup_entities(&pre_088_entities) {
+    for descriptor in direct_088_db.list_backup_entities(&pre_triage_entities) {
         let rows = old_rows
             .get(&descriptor.table_name)
             .cloned()
@@ -1321,7 +1321,7 @@ async fn backup_085_upgrades_and_restores_cleanly_and_088_backup_preserves_triag
             .await
             .unwrap_or_else(|err| {
                 panic!(
-                    "old 0.85.0 backup table {} should import into 0.88.0 schema: {err}",
+                    "pre-triage backup table {} should import into 0.89.0 schema: {err}",
                     descriptor.table_name
                 )
             });
@@ -1381,8 +1381,8 @@ async fn backup_085_upgrades_and_restores_cleanly_and_088_backup_preserves_triag
         .await
         .unwrap();
 
-    // 3. Full 0.88.0 portable backup & restore roundtrip preserves all triage + visit state.
-    let new_snapshot_schema = upgraded_db.schema_snapshot("ai-088", module.entities());
+    // 3. Full 0.89.0 portable backup & restore roundtrip preserves all triage + visit state.
+    let new_snapshot_schema = upgraded_db.schema_snapshot("ai-089", module.entities());
     let mut new_snap = upgraded_db.begin_consistent_snapshot().await.unwrap();
     let mut new_rows = BTreeMap::new();
     for descriptor in upgraded_db.list_backup_entities(module.entities()) {
@@ -1399,7 +1399,7 @@ async fn backup_085_upgrades_and_restores_cleanly_and_088_backup_preserves_triag
         .unwrap();
     let restored_plan = restored_088_db
         .schema()
-        .plan_migration_to_entities("ai-088", "AI 0.88.0", module.entities())
+        .plan_migration_to_entities("ai-089", "AI 0.89.0", module.entities())
         .await
         .unwrap();
     restored_088_db
@@ -1407,7 +1407,7 @@ async fn backup_085_upgrades_and_restores_cleanly_and_088_backup_preserves_triag
         .apply_migration(&restored_plan, ApplyOptions::default())
         .await
         .unwrap();
-    let restored_schema = restored_088_db.schema_snapshot("ai-088", module.entities());
+    let restored_schema = restored_088_db.schema_snapshot("ai-089", module.entities());
     restored_088_db
         .restore_backup_rows(
             &new_snapshot_schema,
@@ -1416,7 +1416,7 @@ async fn backup_085_upgrades_and_restores_cleanly_and_088_backup_preserves_triag
             &RestoreContext::empty_database(),
         )
         .await
-        .expect("0.88.0 backup should restore cleanly");
+        .expect("0.89.0 backup should restore cleanly");
 
     let restored_triage = OrmAiSessionTriageService::new(restored_088_db, access, clock);
     let roundtripped = restored_triage

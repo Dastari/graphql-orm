@@ -154,7 +154,11 @@ impl AiSupervisedAgentTurnPlan {
     /// Attaches one exact crate-owned capability delivery turn to native execution.
     ///
     /// Broker callbacks use the durable read-only broker. Static bootstrap mutations keep
-    /// their classified path. The immutable retained-session fingerprint binds delivery
+    /// their classified path. When the session brokers generated mutations
+    /// ([`crate::AiCapabilityBrokerSession::with_brokered_mutations`]), this turn's rules
+    /// are bound to it: a mutation is discoverable only while they admit its exact
+    /// fingerprint, and an execute that resolves to one is classified, rule-checked,
+    /// approved and run as that mutation. The immutable retained-session fingerprint binds delivery
     /// mode, index, bootstrap tools, provider projection and model across approval waits.
     /// Loaded broker references remain fenced to their original run attempt.
     /// Client-deferred delivery is unavailable here because native callbacks cannot
@@ -181,6 +185,9 @@ impl AiSupervisedAgentTurnPlan {
         {
             return Err(AiError::Conflict);
         }
+        // Brokered mutations follow exactly this turn's rules, on this
+        // turn's own delivery value only.
+        let delivery = delivery.with_mutation_rules(&self.rules)?;
         self.capability_delivery = Some(delivery);
         Ok(self)
     }
@@ -445,6 +452,28 @@ pub trait AiAgentSupervisedCheckpointControl: Send + Sync {
             .map(|adopted| adopted.map(AiAdoptedClassifiedMutationBatch::Subscription))
     }
 
+    /// Reports whether an [`AiError::EgressDenied`] returned by
+    /// [`Self::adopt_classified`] already durably closed the subscription
+    /// wait, adoption, tool call, step, and run with terminal code
+    /// `subscription_egress_denied`.
+    ///
+    /// This method is required with no default implementation so every adapter
+    /// decides it explicitly: an adapter that resumes no durable waits returns
+    /// `Ok(false)`; the bundled durable-wait adapter verifies durable closure
+    /// for the exact lease; and any wrapper around a durable-wait adapter must
+    /// forward this call to the inner adapter. Otherwise the coordinator would
+    /// attempt a second terminal `RecoveryRequired` transition against a run
+    /// already closed as `Failed`, surfacing `AiError::Conflict` and reporting
+    /// `LeaseLost` to provider cleanup.
+    ///
+    /// # Errors
+    ///
+    /// Returns a safe error if the durable closure check cannot be read.
+    async fn subscription_adoption_egress_denied_closed(
+        &self,
+        lease: &AiRunLease,
+    ) -> Result<bool, AiError>;
+
     /// Reopens the exact linked supervised result under current authority.
     ///
     /// # Errors
@@ -513,10 +542,49 @@ pub trait AiAgentSupervisedCheckpointControl: Send + Sync {
     ) -> Result<AiRunLease, AiError> {
         Err(AiError::Conflict)
     }
+
+    /// Final admission of the durable-wait results a provider turn delivers
+    /// or replays.
+    ///
+    /// The coordinator calls this before every provider turn, after
+    /// cancellation, rule resolution and (for the supervised coordinator)
+    /// provider-session reclaim, with no await between its answer and the
+    /// hand-off to the provider executor. A returned result that the turn
+    /// would deliver now fails the run with the result's code; one in
+    /// stateless replay history is replaced with a fixed withheld marker.
+    /// It is required so every adapter decides it explicitly: an adapter
+    /// that resumes no durable waits returns no results; the durable-wait
+    /// adapters re-admit every adopted broker-routed wait, and an adapter
+    /// that wraps one must delegate to it.
+    ///
+    /// # Errors
+    ///
+    /// Returns a safe error when admission cannot be decided; the
+    /// coordinator then fails the run closed.
+    async fn admit_subscription_results(
+        &self,
+        lease: &AiRunLease,
+    ) -> Result<Vec<crate::AiWithheldSubscriptionResult>, AiError>;
 }
 
 #[async_trait]
 impl AiAgentSupervisedCheckpointControl for OrmAiCoordinatorCheckpointService {
+    /// The canonical adapter resumes no durable waits, so it withholds no
+    /// subscription result.
+    async fn admit_subscription_results(
+        &self,
+        _lease: &AiRunLease,
+    ) -> Result<Vec<crate::AiWithheldSubscriptionResult>, AiError> {
+        Ok(Vec::new())
+    }
+
+    async fn subscription_adoption_egress_denied_closed(
+        &self,
+        _lease: &AiRunLease,
+    ) -> Result<bool, AiError> {
+        Ok(false)
+    }
+
     async fn adopt_classified(
         &self,
         lease: &AiRunLease,
@@ -773,7 +841,8 @@ impl AiSupervisedAgentCoordinator {
             });
         }
         if lease.latest_checkpoint_id().is_some() {
-            match self.checkpoint_control.adopt_classified(&lease).await {
+            let adopted = self.checkpoint_control.adopt_classified(&lease).await;
+            match adopted {
                 Ok(Some(AiAdoptedClassifiedMutationBatch::Supervised(adopted))) => {
                     self.continue_from_adopted(lease, adopted).await
                 }
@@ -783,13 +852,27 @@ impl AiSupervisedAgentCoordinator {
                 Ok(Some(AiAdoptedClassifiedMutationBatch::Subscription(adopted))) => {
                     self.continue_from_subscription(lease, adopted).await
                 }
+                Err(AiError::EgressDenied)
+                    if self
+                        .checkpoint_control
+                        .subscription_adoption_egress_denied_closed(&lease)
+                        .await? =>
+                {
+                    Ok(AiSupervisedAgentRunOutcome::Failed {
+                        provider_turns: 0,
+                        total_tool_calls: 0,
+                    })
+                }
                 Ok(None) | Err(_) => {
                     let guard = AiAgentLoopGuard::new(&lease, self.limits.loop_limits);
                     self.finish_recovery(
                         &lease,
                         &guard,
                         AiAgentRecoveryPhase::ApplicationTool,
-                        "classified_mutation_checkpoint_adoption_failed",
+                        crate::orm_coordinator::adoption_failure_code(
+                            &adopted,
+                            "classified_mutation_checkpoint_adoption_failed",
+                        ),
                         None,
                     )
                     .await
@@ -1147,7 +1230,7 @@ impl AiSupervisedAgentCoordinator {
         }
         let native_mode = plan.native;
         let (
-            provider_plan,
+            mut provider_plan,
             provider_session,
             scope,
             correlation_id,
@@ -1303,12 +1386,12 @@ impl AiSupervisedAgentCoordinator {
                     .map(SupervisedTurnStep::Finished);
             }
         } else if let Some(adopted) = adopted_subscription {
-            lease = match crate::orm_support::heap_future(|| {
+            let consumed = crate::orm_support::heap_future(|| {
                 self.checkpoint_control
                     .consume_subscription(&lease, adopted)
             })
-            .await
-            {
+            .await;
+            lease = match consumed {
                 Ok(renewed) => renewed,
                 Err(_) => {
                     return (crate::orm_support::heap_future(|| {
@@ -1316,7 +1399,10 @@ impl AiSupervisedAgentCoordinator {
                             &lease,
                             &guard,
                             AiAgentRecoveryPhase::ApplicationTool,
-                            "subscription_checkpoint_consumption_failed",
+                            crate::orm_coordinator::adoption_failure_code(
+                                &consumed,
+                                "subscription_checkpoint_consumption_failed",
+                            ),
                             None,
                         )
                     })
@@ -1392,7 +1478,7 @@ impl AiSupervisedAgentCoordinator {
                 .await)
                     .map(SupervisedTurnStep::Finished);
             };
-            match service.reclaim_after_wait(&lease).await {
+            match crate::orm_support::heap_future(|| service.reclaim_after_wait(&lease)).await {
                 Ok(claim) => Some((service.clone(), claim)),
                 Err(_) => {
                     return (crate::orm_support::heap_future(|| {
@@ -1411,6 +1497,29 @@ impl AiSupervisedAgentCoordinator {
         } else {
             None
         };
+        // The authoritative final admission of every durable-wait result
+        // this turn delivers or replays: after rule resolution, consumption
+        // and provider-session reclaim, and with nothing awaited between its
+        // answer and the provider executor below.
+        let subscription_admission = crate::orm_support::heap_future(|| {
+            self.checkpoint_control.admit_subscription_results(&lease)
+        })
+        .await;
+        if let Err(code) = crate::orm_coordinator::apply_subscription_admission(
+            subscription_admission,
+            &mut provider_plan,
+            &mut guard,
+        ) {
+            if let Some((service, claim)) = &reclaimed {
+                let _ = crate::orm_support::heap_future(|| {
+                    service.require_cleanup(claim, "provider_session_reclaimed_handoff_failed")
+                })
+                .await;
+            }
+            return (crate::orm_support::heap_future(|| self.finish_failed(&lease, &guard, code))
+                .await)
+                .map(SupervisedTurnStep::Finished);
+        }
         let native_execution = if native_mode {
             let services = self
                 .native_services
@@ -1546,10 +1655,12 @@ impl AiSupervisedAgentCoordinator {
                         ));
                     }
                     let cleanup_is_current = if let Some(service) = &self.provider_session_service {
-                        context
-                            .validate_unstarted_cleanup(&lease, service.as_ref(), self.clock.now())
-                            .await
-                            .is_ok()
+                        let now = self.clock.now();
+                        crate::orm_support::heap_future(|| {
+                            context.validate_unstarted_cleanup(&lease, service.as_ref(), now)
+                        })
+                        .await
+                        .is_ok()
                     } else {
                         false
                     };
@@ -1783,40 +1894,41 @@ impl AiSupervisedAgentCoordinator {
             let pending = execution.state.lock().await.pending.clone();
             if let Some(pending) = pending {
                 // Keep generated-write finalization out of every turn frame.
-                let prepared = Box::pin(async {
-                    let renewed = execution
-                        .services
-                        .checkpoints
-                        .persist_native_approval_provider_turn(
-                            &lease,
-                            &result,
-                            &pending,
-                            &scope,
-                            &correlation_id,
-                            &route,
-                            &planned_rules,
-                            rule_usage,
-                            guard.provider_turns(),
-                            guard.total_tool_calls(),
-                        )
-                        .await?;
+                let prepared = crate::orm_support::heap_future(|| async {
+                    let renewed = crate::orm_support::heap_future(|| {
+                        execution
+                            .services
+                            .checkpoints
+                            .persist_native_approval_provider_turn(
+                                &lease,
+                                &result,
+                                &pending,
+                                &scope,
+                                &correlation_id,
+                                &route,
+                                &planned_rules,
+                                rule_usage,
+                                guard.provider_turns(),
+                                guard.total_tool_calls(),
+                            )
+                    })
+                    .await?;
                     lease = renewed;
                     let expires = self
                         .clock
                         .now()
                         .checked_add(self.limits.approval_ttl)
                         .ok_or(AiError::PersistenceFailed)?;
-                    execution
-                        .services
-                        .consequential
-                        .finalize_prepared_approval(
+                    crate::orm_support::heap_future(|| {
+                        execution.services.consequential.finalize_prepared_approval(
                             &lease,
                             &result,
                             &pending,
                             expires,
                             self.limits.recent_mfa_required,
                         )
-                        .await
+                    })
+                    .await
                 })
                 .await;
                 return (match prepared {
@@ -3018,6 +3130,20 @@ mod tests {
 
     #[async_trait]
     impl AiAgentSupervisedCheckpointControl for TestCheckpointControl {
+        async fn admit_subscription_results(
+            &self,
+            _lease: &AiRunLease,
+        ) -> Result<Vec<crate::AiWithheldSubscriptionResult>, AiError> {
+            Ok(Vec::new())
+        }
+
+        async fn subscription_adoption_egress_denied_closed(
+            &self,
+            _lease: &AiRunLease,
+        ) -> Result<bool, AiError> {
+            Ok(false)
+        }
+
         async fn adopt(
             &self,
             lease: &AiRunLease,
@@ -3058,6 +3184,20 @@ mod tests {
 
     #[async_trait]
     impl AiAgentSupervisedCheckpointControl for TestSubscriptionCheckpointControl {
+        async fn admit_subscription_results(
+            &self,
+            _lease: &AiRunLease,
+        ) -> Result<Vec<crate::AiWithheldSubscriptionResult>, AiError> {
+            Ok(Vec::new())
+        }
+
+        async fn subscription_adoption_egress_denied_closed(
+            &self,
+            _lease: &AiRunLease,
+        ) -> Result<bool, AiError> {
+            Ok(false)
+        }
+
         async fn adopt(
             &self,
             _lease: &AiRunLease,
@@ -3227,6 +3367,20 @@ mod tests {
 
     #[async_trait]
     impl AiAgentSupervisedCheckpointControl for TestAutomaticCheckpointControl {
+        async fn admit_subscription_results(
+            &self,
+            _lease: &AiRunLease,
+        ) -> Result<Vec<crate::AiWithheldSubscriptionResult>, AiError> {
+            Ok(Vec::new())
+        }
+
+        async fn subscription_adoption_egress_denied_closed(
+            &self,
+            _lease: &AiRunLease,
+        ) -> Result<bool, AiError> {
+            Ok(false)
+        }
+
         async fn adopt(
             &self,
             _lease: &AiRunLease,
@@ -4421,6 +4575,322 @@ mod tests {
             )]
         );
         assert_eq!(run.final_states(), vec![AiRunState::Completed]);
+    }
+
+    /// Subscription checkpoint control whose final durable-wait admission
+    /// refuses `test-call` once `refuse` is set.
+    struct GatedSubscriptionCheckpointControl {
+        inner: TestSubscriptionCheckpointControl,
+        refuse: Arc<AtomicBool>,
+        refuse_on_consume: bool,
+        admissions: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl AiAgentSupervisedCheckpointControl for GatedSubscriptionCheckpointControl {
+        async fn adopt(
+            &self,
+            lease: &AiRunLease,
+        ) -> Result<Option<AiAdoptedSupervisedToolBatch>, AiError> {
+            self.inner.adopt(lease).await
+        }
+
+        async fn consume(
+            &self,
+            lease: &AiRunLease,
+            adopted: &AiAdoptedSupervisedToolBatch,
+        ) -> Result<AiRunLease, AiError> {
+            self.inner.consume(lease, adopted).await
+        }
+
+        async fn adopt_subscription(
+            &self,
+            lease: &AiRunLease,
+        ) -> Result<Option<crate::AiAdoptedReadOnlyToolBatch>, AiError> {
+            self.inner.adopt_subscription(lease).await
+        }
+
+        async fn consume_subscription(
+            &self,
+            lease: &AiRunLease,
+            adopted: &crate::AiAdoptedReadOnlyToolBatch,
+        ) -> Result<AiRunLease, AiError> {
+            let consumed = self.inner.consume_subscription(lease, adopted).await;
+            if self.refuse_on_consume {
+                self.refuse.store(true, Ordering::SeqCst);
+            }
+            consumed
+        }
+
+        async fn admit_subscription_results(
+            &self,
+            _lease: &AiRunLease,
+        ) -> Result<Vec<crate::AiWithheldSubscriptionResult>, AiError> {
+            self.admissions.fetch_add(1, Ordering::SeqCst);
+            Ok(if self.refuse.load(Ordering::SeqCst) {
+                vec![crate::AiWithheldSubscriptionResult::new(
+                    "test-call",
+                    crate::AiSubscriptionResultRefusal::AuthorityRevoked,
+                )]
+            } else {
+                Vec::new()
+            })
+        }
+
+        async fn subscription_adoption_egress_denied_closed(
+            &self,
+            lease: &AiRunLease,
+        ) -> Result<bool, AiError> {
+            self.inner
+                .subscription_adoption_egress_denied_closed(lease)
+                .await
+        }
+    }
+
+    /// The final durable-wait admission runs after consumption, the
+    /// post-consumption rule resolution and the provider-session reclaim,
+    /// immediately before provider dispatch. A change committed during
+    /// consumption, or during the reclaim of a retained session (which is
+    /// then cleaned up), refuses the resumed delivery and nothing reaches the
+    /// provider.
+    #[tokio::test]
+    async fn a_change_after_consumption_or_reclaim_refuses_the_resumed_subscription() {
+        for retained in [false, true] {
+            let base = AiRunLease::test_running(principal_reference());
+            let checkpoint_id = Uuid::new_v4();
+            let claimed = base.test_with_checkpoint(checkpoint_id);
+            let run = Arc::new(TestRunControl::new());
+            let reclaimed = Arc::new(AtomicBool::new(false));
+            let refuse = if retained {
+                reclaimed.clone()
+            } else {
+                Arc::new(AtomicBool::new(false))
+            };
+            let control = Arc::new(GatedSubscriptionCheckpointControl {
+                inner: TestSubscriptionCheckpointControl {
+                    adopted: Mutex::new(Some(adopted_subscription_checkpoint(
+                        &base,
+                        checkpoint_id,
+                    ))),
+                    consumed: AtomicBool::new(false),
+                },
+                refuse,
+                refuse_on_consume: !retained,
+                admissions: AtomicUsize::new(0),
+            });
+            let stager = Arc::new(TestApprovalStager {
+                calls: AtomicUsize::new(0),
+                saw_checkpoint: AtomicBool::new(false),
+            });
+            let checkpoints = Arc::new(TestCheckpointWriter {
+                provider_checkpoints: AtomicUsize::new(0),
+            });
+            let (coordinator, provider_calls, sessions) = if retained {
+                let descriptor = retained_descriptor();
+                let claim = retained_claim(&claimed, descriptor.clone());
+                let provider = Arc::new(RetainedSupervisedProviderExecutor {
+                    result: Mutex::new(None),
+                    claim: claim.clone(),
+                    reclaimed: reclaimed.clone(),
+                    calls: AtomicUsize::new(0),
+                });
+                let sessions = Arc::new(RetainedSupervisedSessionService {
+                    claim: Mutex::new(Some(claim)),
+                    run: run.clone(),
+                    reclaimed: reclaimed.clone(),
+                    commits: AtomicUsize::new(0),
+                    cleanups: AtomicUsize::new(0),
+                });
+                let coordinator = AiSupervisedAgentCoordinator::new(
+                    run.clone(),
+                    provider.clone(),
+                    Arc::new(TestOutputWriter),
+                    checkpoints,
+                    control.clone(),
+                    stager,
+                    unused_automatic(),
+                    unused_resume(),
+                    Arc::new(TestRuleResolver),
+                    Arc::new(RetainedSupervisedPlanner {
+                        scope: test_scope(),
+                        route: test_route(),
+                        provider_session: crate::AiProviderSessionTurnPlan::new(
+                            descriptor,
+                            "c".repeat(64),
+                        )
+                        .expect("retained plan should validate"),
+                        continuation_count: AtomicUsize::new(0),
+                    }),
+                    Arc::new(FixedClock::new(time::OffsetDateTime::now_utc())),
+                    limits(),
+                )
+                .with_provider_session_service(sessions.clone());
+                let calls: Box<dyn Fn() -> usize> =
+                    Box::new(move || provider.calls.load(Ordering::SeqCst));
+                (coordinator, calls, Some(sessions))
+            } else {
+                let provider = Arc::new(TestProviderExecutor {
+                    responses: Mutex::new(VecDeque::new()),
+                    require_checkpoint_cleared: true,
+                    calls: AtomicUsize::new(0),
+                    closed: Mutex::new(Vec::new()),
+                });
+                let coordinator = AiSupervisedAgentCoordinator::new(
+                    run.clone(),
+                    provider.clone(),
+                    Arc::new(TestOutputWriter),
+                    checkpoints,
+                    control.clone(),
+                    stager,
+                    unused_automatic(),
+                    unused_resume(),
+                    Arc::new(TestRuleResolver),
+                    Arc::new(TestPlanner {
+                        scope: test_scope(),
+                        route: test_route(),
+                        continuation_count: AtomicUsize::new(0),
+                    }),
+                    Arc::new(FixedClock::new(time::OffsetDateTime::now_utc())),
+                    limits(),
+                );
+                let calls: Box<dyn Fn() -> usize> =
+                    Box::new(move || provider.calls.load(Ordering::SeqCst));
+                (coordinator, calls, None)
+            };
+            let outcome = coordinator
+                .execute_claimed(&claimed)
+                .await
+                .expect("a refused delivery closes the run");
+            assert!(
+                matches!(outcome, AiSupervisedAgentRunOutcome::Failed { .. }),
+                "retained {retained}: {outcome:?}"
+            );
+            assert!(control.inner.consumed.load(Ordering::SeqCst));
+            assert_eq!(control.admissions.load(Ordering::SeqCst), 1);
+            assert_eq!(run.final_states(), vec![AiRunState::Failed]);
+            assert_eq!(
+                run.final_codes(),
+                vec![(
+                    "subscription_authority_revoked".to_owned(),
+                    Some("subscription_authority_revoked".to_owned())
+                )]
+            );
+            assert_eq!(provider_calls(), 0, "nothing reached the provider");
+            if let Some(sessions) = sessions {
+                assert!(sessions.reclaimed.load(Ordering::SeqCst));
+                assert_eq!(sessions.cleanups.load(Ordering::SeqCst), 1);
+            }
+        }
+    }
+
+    /// Checkpoint control whose subscription adoption fails with one fixed
+    /// error, as a wait service does for a removed or replaced capability.
+    struct RefusingSubscriptionCheckpointControl {
+        stale: bool,
+    }
+
+    #[async_trait]
+    impl AiAgentSupervisedCheckpointControl for RefusingSubscriptionCheckpointControl {
+        async fn admit_subscription_results(
+            &self,
+            _lease: &AiRunLease,
+        ) -> Result<Vec<crate::AiWithheldSubscriptionResult>, AiError> {
+            Ok(Vec::new())
+        }
+
+        async fn subscription_adoption_egress_denied_closed(
+            &self,
+            _lease: &AiRunLease,
+        ) -> Result<bool, AiError> {
+            Ok(false)
+        }
+
+        async fn adopt(
+            &self,
+            _lease: &AiRunLease,
+        ) -> Result<Option<AiAdoptedSupervisedToolBatch>, AiError> {
+            Ok(None)
+        }
+
+        async fn consume(
+            &self,
+            _lease: &AiRunLease,
+            _adopted: &AiAdoptedSupervisedToolBatch,
+        ) -> Result<AiRunLease, AiError> {
+            Err(AiError::Conflict)
+        }
+
+        async fn adopt_subscription(
+            &self,
+            _lease: &AiRunLease,
+        ) -> Result<Option<crate::AiAdoptedReadOnlyToolBatch>, AiError> {
+            Err(if self.stale {
+                AiError::InvalidInput(crate::AI_CAPABILITY_STALE.to_owned())
+            } else {
+                AiError::Conflict
+            })
+        }
+    }
+
+    /// A resumed subscription whose capability became stale records
+    /// `capability_stale` as its durable recovery code; every other adoption
+    /// failure keeps the generic code.
+    #[tokio::test]
+    async fn a_stale_subscription_at_adoption_records_capability_stale() {
+        for (stale, expected) in [
+            (true, "capability_stale"),
+            (false, "classified_mutation_checkpoint_adoption_failed"),
+        ] {
+            let base = AiRunLease::test_running(principal_reference());
+            let claimed = base.test_with_checkpoint(Uuid::new_v4());
+            let provider = Arc::new(TestProviderExecutor {
+                responses: Mutex::new(VecDeque::new()),
+                require_checkpoint_cleared: true,
+                calls: AtomicUsize::new(0),
+                closed: Mutex::new(Vec::new()),
+            });
+            let run = Arc::new(TestRunControl::new());
+            let coordinator = AiSupervisedAgentCoordinator::new(
+                run.clone(),
+                provider.clone(),
+                Arc::new(TestOutputWriter),
+                Arc::new(TestCheckpointWriter {
+                    provider_checkpoints: AtomicUsize::new(0),
+                }),
+                Arc::new(RefusingSubscriptionCheckpointControl { stale }),
+                Arc::new(TestApprovalStager {
+                    calls: AtomicUsize::new(0),
+                    saw_checkpoint: AtomicBool::new(false),
+                }),
+                unused_automatic(),
+                unused_resume(),
+                Arc::new(TestRuleResolver),
+                Arc::new(TestPlanner {
+                    scope: test_scope(),
+                    route: test_route(),
+                    continuation_count: AtomicUsize::new(0),
+                }),
+                Arc::new(FixedClock::new(time::OffsetDateTime::now_utc())),
+                limits(),
+            );
+            let outcome = coordinator
+                .execute_claimed(&claimed)
+                .await
+                .expect("a refused adoption closes the run");
+            assert!(
+                matches!(
+                    outcome,
+                    AiSupervisedAgentRunOutcome::RecoveryRequired { .. }
+                ),
+                "{outcome:?}"
+            );
+            assert_eq!(run.final_states(), vec![AiRunState::RecoveryRequired]);
+            assert_eq!(
+                run.final_codes(),
+                vec![(expected.to_owned(), Some(expected.to_owned()))]
+            );
+            assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+        }
     }
 
     #[tokio::test]

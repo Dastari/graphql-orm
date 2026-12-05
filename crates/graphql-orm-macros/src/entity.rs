@@ -18,7 +18,7 @@ pub(crate) struct EntityMetadata {
     pub(crate) plural_name: Option<syn::LitStr>,
     pub(crate) description: Option<String>,
     pub(crate) classification: String,
-    pub(crate) default_sort: Option<String>,
+    pub(crate) default_sort: Option<syn::LitStr>,
     pub(crate) exact_string_filters: bool,
     pub(crate) order_expressions: Vec<OrderExpressionMetadata>,
     pub(crate) derived_scalars: Vec<crate::derived_scalar::DerivedScalarMetadata>,
@@ -326,9 +326,7 @@ pub(crate) fn parse_entity_metadata(attrs: &[syn::Attribute]) -> syn::Result<Ent
                     validate_semantic_classification(&lit.value(), lit.span())?;
                     metadata.classification = lit.value();
                 } else if meta.path.is_ident("default_sort") {
-                    let value = meta.value()?;
-                    let lit: syn::LitStr = value.parse()?;
-                    metadata.default_sort = Some(lit.value());
+                    metadata.default_sort = Some(meta.value()?.parse()?);
                 } else if meta.path.is_ident("schema_policy") {
                     let value = meta.value()?;
                     let lit: syn::LitStr = value.parse()?;
@@ -2220,6 +2218,24 @@ pub(crate) fn relation_key_disclosure_mask(
             "a server_only_key relation needs at least one public, GraphQL-readable key pair; server-only keys only narrow a complete-tuple join".to_owned(),
         );
     }
+    // `internal_key`-only relations reach their own `emit_fk` refusal below.
+    let has_server_only_decls = !server_only_decls.is_empty();
+    if has_server_only_decls
+        && !metadata.relation_multiple
+        && metadata.relation_emit_foreign_key != Some(false)
+    {
+        return refuse(
+            "to-one relations with server_only_key require `emit_fk = false`: a foreign key over a server-only key can reveal whether a target row exists".to_owned(),
+        );
+    }
+    if has_server_only_decls
+        && metadata.relation_multiple
+        && metadata.relation_emit_foreign_key == Some(true)
+    {
+        return refuse(
+            "relations with server_only_key cannot set `emit_fk = true`: a foreign key over a server-only key can reveal whether a target row exists".to_owned(),
+        );
+    }
     if metadata.relation_filter {
         let join_label = if internal_decls.is_empty() {
             "server-only"
@@ -2296,9 +2312,10 @@ pub(crate) fn relation_certified_columns(
             .iter()
             .filter(|parsed| !parsed.meta.is_relation && !parsed.meta.skip_db)
     };
-    // Resolve every mapping as the generated SQL does: table qualifiers
-    // dropped, quoting removed and bare PostgreSQL names case-folded, so an
-    // alias that reaches the same column through other spelling is found.
+    // Resolve every mapping as the generated SQL does: quoting removed and
+    // bare PostgreSQL names case-folded (qualified db_column names are
+    // refused at compile time), so an alias that reaches the same column
+    // through other spelling is found.
     let physical = |parsed: &ParsedField| {
         // These fields were collected from syn::Fields::Named.
         let rust_name = parsed.field.ident.as_ref().unwrap().to_string();
@@ -2832,6 +2849,7 @@ pub(crate) struct FieldMetadata {
     /// the Rust entity, and generated trusted Rust Create/Update input structs.
     pub(crate) skip_input: bool,
     pub(crate) is_private: bool,
+    pub(crate) allow_search_document: bool,
     pub(crate) sensitive: bool,
     pub(crate) is_date_field: bool,
     pub(crate) time_offset_datetime: bool,
@@ -3045,6 +3063,7 @@ impl Default for FieldMetadata {
             skip_db: false,
             skip_input: false,
             is_private: false,
+            allow_search_document: false,
             sensitive: false,
             is_date_field: false,
             time_offset_datetime: false,
@@ -3494,6 +3513,8 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
                             meta.order = false;
                             meta.subscribe = false;
                             meta.skip_input = true;
+                        } else if nested.path.is_ident("allow_search_document") {
+                            meta.allow_search_document = true;
                         } else if nested.path.is_ident("propagate_change_action") {
                             return Err(nested.error("propagate_change_action belongs inside #[relation(...)]"));
                         } else if nested.path.is_ident("sensitive") {
@@ -4260,6 +4281,18 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
     }
 
     let field_type = option_inner_type(&field.ty).unwrap_or(&field.ty);
+    if !cfg!(feature = "chrono")
+        && !meta.skip_db
+        && !meta.is_relation
+        && !meta.is_json_field
+        && chrono_temporal_type(field_type).is_some()
+        && !meta.mssql_type.as_deref().is_some_and(is_mssql_string_type)
+    {
+        return Err(syn::Error::new_spanned(
+            &field.ty,
+            "persisted chrono fields require the graphql-orm chrono feature",
+        ));
+    }
     if meta.time_offset_datetime
         && (!type_path_last_ident(field_type).is_some_and(|name| name == "OffsetDateTime")
             || meta.skip_db
@@ -4279,28 +4312,25 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
     }
     if let Some(sql_type) = &meta.mssql_type {
         let field_kind = type_path_last_ident(field_type).map(|name| name.to_string());
-        let compatible = if sql_type.contains("VARCHAR(") {
-            field_kind.as_deref() == Some("String")
-        } else {
-            matches!(
+        let is_string_storage = is_mssql_string_type(sql_type);
+        let compatible = is_string_storage
+            || matches!(
                 field_kind.as_deref(),
                 Some(
                     "i8" | "i16" | "i32" | "i64" | "isize" | "u8" | "u16" | "u32" | "u64" | "usize"
                 )
-            )
-        };
+            );
         if !compatible
             || meta.skip_db
             || meta.is_relation
             || meta.is_boolean_field
             || meta.is_json_field
-            || meta.is_date_field
-            || meta.filterable.as_deref() == Some("date")
+            || (!is_string_storage && is_temporal_annotation(&meta))
             || meta.spatial.is_some()
         {
             return Err(syn::Error::new_spanned(
                 field,
-                "mssql_type requires a persisted String for VARCHAR/NVARCHAR or an integer for TINYINT/SMALLINT/INT/BIGINT",
+                "mssql_type requires a persisted String for text or temporal columns, or an integer for TINYINT/SMALLINT/INT/BIGINT",
             ));
         }
     }
@@ -4551,6 +4581,7 @@ impl FieldMetadata {
             && !(self.sortable && self.order)
             && !self.subscribe
             && self.search.is_none()
+            && !self.allow_search_document
             && self.search_json.is_empty()
             && !self.is_version
     }
@@ -4957,48 +4988,90 @@ pub(crate) fn default_relation_source_field(parsed_fields: &[ParsedField]) -> St
         .unwrap_or_else(|| "id".to_string())
 }
 
-/// `ORDER BY` text for an explicit SQL Server `default_sort` written without
-/// whitespace, such as `a,b`: each comma-separated column is quoted on its
-/// own. A comma inside `[...]`, `"..."` or parentheses belongs to its term,
-/// and a doubled closing delimiter (`]]`, `""`) is an escaped character of the
-/// quoted name, as in the identifier-path parser.
-fn mssql_bare_default_sort(raw: &str) -> String {
+struct DefaultSort {
+    sql: String,
+    terms: Vec<(String, String, bool)>,
+}
+
+/// Render physical columns with optional ASC or DESC. Validate every term
+/// before passing it to the dialect's identifier renderer.
+fn render_default_sort(
+    backend: BackendKind,
+    table: &str,
+    literal: &syn::LitStr,
+    columns: &[String],
+) -> syn::Result<DefaultSort> {
+    use crate::backend::{identifier_path_parts, identifier_path_prefix, same_identifier_part};
+
+    let malformed = || {
+        syn::Error::new(
+            literal.span(),
+            "default_sort expects comma-separated columns with optional ASC or DESC",
+        )
+    };
+    let raw = literal.value();
+    let mut rest = raw.trim_start();
+    let mut sql = Vec::new();
     let mut terms = Vec::new();
-    let mut term = String::new();
-    let mut depth = 0usize;
-    let mut closing = None;
-    let mut chars = raw.chars().peekable();
-    while let Some(ch) = chars.next() {
-        match (closing, ch) {
-            (Some(end), _) if ch == end => {
-                if chars.peek() == Some(&end) {
-                    // Escaped delimiter: keep both characters in the name.
-                    term.push(ch);
-                    chars.next();
-                } else {
-                    closing = None;
-                }
+    let table_parts: Vec<_> = identifier_path_parts(backend, table).collect();
+    loop {
+        let (column, after_column) = identifier_path_prefix(backend, rest).ok_or_else(malformed)?;
+        let trimmed = after_column.trim_start();
+        let (direction, next) = match trimmed.split_once(',') {
+            Some((term, next)) => (term.trim_end(), Some(next)),
+            None => (trimmed.trim_end(), None),
+        };
+        if !direction.is_empty() {
+            if trimmed.len() == after_column.len() || direction.contains(char::is_whitespace) {
+                return Err(malformed());
             }
-            (Some(_), _) => {}
-            (None, '[') => closing = Some(']'),
-            (None, '"') => closing = Some('"'),
-            (None, '(') => depth += 1,
-            (None, ')') => depth = depth.saturating_sub(1),
-            (None, ',') if depth == 0 => {
-                terms.push(std::mem::take(&mut term));
-                continue;
+            if !direction.eq_ignore_ascii_case("ASC") && !direction.eq_ignore_ascii_case("DESC") {
+                return Err(syn::Error::new(
+                    literal.span(),
+                    format!("default_sort direction `{direction}` must be ASC or DESC"),
+                ));
             }
-            _ => {}
         }
-        term.push(ch);
+
+        let mut parts: Vec<_> = identifier_path_parts(backend, column).collect();
+        let part = parts.pop().ok_or_else(malformed)?;
+        let qualified_by_entity = parts.len() <= table_parts.len()
+            && parts
+                .iter()
+                .rev()
+                .zip(table_parts.iter().rev())
+                .all(|(actual, expected)| same_identifier_part(backend, actual, expected));
+        let declared = columns
+            .iter()
+            .find(|declared| same_identifier_part(backend, declared, part))
+            .filter(|_| qualified_by_entity)
+            .ok_or_else(|| {
+                syn::Error::new(
+                    literal.span(),
+                    format!(
+                        "default_sort column `{column}` is not a persisted column of this entity"
+                    ),
+                )
+            })?;
+        let expression = backend_render_identifier_path(backend, column);
+        let mut term = expression.clone();
+        if !direction.is_empty() {
+            term.push(' ');
+            term.push_str(direction);
+        }
+        sql.push(term);
+        terms.push((
+            declared.clone(),
+            expression,
+            direction.eq_ignore_ascii_case("DESC"),
+        ));
+        let Some(next) = next else { break };
+        rest = next.trim_start();
     }
-    terms.push(term);
-    terms
-        .iter()
-        .filter(|term| !term.is_empty())
-        .map(|term| backend_quote_identifier_path(BackendKind::Mssql, term))
-        .collect::<Vec<_>>()
-        .join(", ")
+    Ok(DefaultSort {
+        sql: sql.join(", "),
+        terms,
+    })
 }
 
 /// `ORDER BY` text for an omitted `default_sort`: every primary-key column in
@@ -5206,10 +5279,13 @@ fn generate_entity_tokens(
         }
     }
 
+    let parsed_fields = collect_parsed_fields(fields.iter())?;
+    let mut mssql_resolved_type_checks = Vec::new();
     // Generated updates target the physical updated_at column, including aliases.
-    let current_updated_at_runtime = fields.iter().find_map(|field| {
+    let current_updated_at_runtime = parsed_fields.iter().find_map(|parsed| {
+        let field = &parsed.field;
         let ident = field.ident.as_ref()?;
-        let meta = parse_field_metadata(field).ok()?;
+        let meta = &parsed.meta;
         if !meta
             .timestamp_behavior(&ident.to_string())
             .update_updated_at
@@ -5218,8 +5294,13 @@ fn generate_entity_tokens(
         }
         if meta.time_offset_datetime {
             Some(backend_current_offset_datetime_expr(backend))
-        } else if is_string_type(&field.ty) {
-            Some(backend_current_timestamp_expr(backend, meta.is_date_field))
+        } else if is_string_type(&field.ty)
+            || meta.mssql_type.as_deref().is_some_and(is_mssql_string_type)
+        {
+            Some(backend_current_timestamp_expr(
+                backend,
+                native_timestamp_column(meta),
+            ))
         } else {
             None
         }
@@ -5228,9 +5309,10 @@ fn generate_entity_tokens(
         current_updated_at_runtime.unwrap_or_else(|| backend_current_epoch_expr(backend));
 
     let entity_name_lit = struct_name.to_string();
-    if backend != BackendKind::Mssql {
-        for field in fields {
-            let meta = parse_field_metadata(field)?;
+    for parsed in &parsed_fields {
+        let field = &parsed.field;
+        let meta = &parsed.meta;
+        if backend != BackendKind::Mssql {
             if meta.mssql_type.is_some() {
                 return Err(syn::Error::new_spanned(
                     field,
@@ -5243,6 +5325,48 @@ fn generate_entity_tokens(
                     "mssql_money requires backend = \"mssql\"",
                 ));
             }
+        } else if is_temporal_annotation(meta)
+            && !meta.time_offset_datetime
+            && meta.write
+            && !meta.skip_db
+            && !meta.is_relation
+            && entity_meta.schema_policy.as_deref() != Some("external_read_only")
+            && meta.mssql_type.is_none()
+        {
+            let ty = option_inner_type(&field.ty).unwrap_or(&field.ty);
+            // A path name can nominate an inferred type. The generated
+            // function signature requires it to resolve to that exact type.
+            let expected = cfg!(feature = "chrono")
+                .then(|| chrono_temporal_type(ty))
+                .flatten()
+                .map(|sql_type| match sql_type {
+                    "DATE" => quote! { ::graphql_orm::__chrono::NaiveDate },
+                    "DATETIMEOFFSET" => quote! {
+                        ::graphql_orm::__chrono::DateTime<::graphql_orm::__chrono::FixedOffset>
+                    },
+                    _ if type_path_last_ident(ty).is_some_and(|name| name == "NaiveDateTime") => {
+                        quote! { ::graphql_orm::__chrono::NaiveDateTime }
+                    }
+                    _ => quote! { ::graphql_orm::__chrono::DateTime<::graphql_orm::__chrono::Utc> },
+                });
+            if let Some(expected) = expected {
+                mssql_resolved_type_checks.push(quote::quote_spanned! {ty.span()=>
+                    const _: fn(#ty) -> #expected = |value| value;
+                });
+            } else {
+                return Err(syn::Error::new_spanned(
+                    field,
+                    "SQL Server writable date-annotated field needs its physical column type. Add #[graphql_orm(mssql_type = \"DATETIME2\")] or the actual temporal type, or #[graphql_orm(mssql_type = \"NVARCHAR(MAX)\")] for text storage",
+                ));
+            }
+        }
+        if meta.mssql_type.as_deref().is_some_and(is_mssql_string_type) {
+            let ty = option_inner_type(&field.ty).unwrap_or(&field.ty);
+            // Rust resolves aliases after macro expansion. The function result
+            // requires the declared text/temporal field to resolve to String.
+            mssql_resolved_type_checks.push(quote::quote_spanned! {ty.span()=>
+                const _: fn(#ty) -> ::std::string::String = |value| value;
+            });
         }
     }
     let schema_only = schema_only_override || entity_meta.schema_only;
@@ -5630,6 +5754,8 @@ fn generate_entity_tokens(
     let mut column_defs: Vec<proc_macro2::TokenStream> = Vec::new();
     let mut constraint_defs: Vec<proc_macro2::TokenStream> = Vec::new();
     let mut primary_key_cols: Vec<String> = Vec::new();
+    let mut primary_key_declarations = Vec::new();
+    let mut persisted_columns = Vec::new();
     let mut where_input_fields = Vec::new();
     let mut order_by_fields = Vec::new();
     let mut filter_to_sql = Vec::new();
@@ -5681,6 +5807,7 @@ fn generate_entity_tokens(
     let mut repository_field_policy_defs = Vec::new();
     let mut sensitive_json_keys = std::collections::BTreeSet::new();
     let mut persisted_field_rust_names = Vec::new();
+    let mut search_document_field_names = Vec::new();
     let mut search_relation_field_checks = Vec::new();
     let mut search_relation_traversal_checks = Vec::new();
     let mut search_relation_hit_checks = Vec::new();
@@ -5732,16 +5859,13 @@ fn generate_entity_tokens(
     }
     for parsed in &parsed_fields {
         if let Some(column) = parsed.meta.db_column.as_deref() {
-            let span = parsed
-                .meta
-                .db_column_span
-                .unwrap_or_else(|| parsed.field.span());
-            crate::backend::validate_declared_identifier_path(backend, column, span, "db_column")?;
-            crate::backend::validate_declared_column_qualifier(
+            crate::backend::validate_declared_column(
                 backend,
-                entity_meta.table_name.as_deref().unwrap_or("unknown"),
                 column,
-                span,
+                parsed
+                    .meta
+                    .db_column_span
+                    .unwrap_or_else(|| parsed.field.span()),
             )?;
         }
     }
@@ -6100,22 +6224,36 @@ fn generate_entity_tokens(
                         }
                     });
                     // The target is another derive's output: check each copied
-                    // field against its persisted field names at compile time.
+                    // field against its persisted names and search eligibility.
                     for search_field in &search_fields {
                         let message = format!(
                             "search_relation field `{}` is not a persisted field of `{}`",
                             search_field.value(),
                             target_type,
                         );
+                        let unreadable = format!(
+                            "search_relation field `{}` of `{}` is not GraphQL-readable; remove it from fields, make it readable, or add #[graphql_orm(allow_search_document)] to the target field",
+                            search_field.value(),
+                            target_type,
+                        );
                         search_relation_field_checks.push(
                             ::quote::quote_spanned! {search_field.span()=>
-                                const _: () = ::std::assert!(
-                                    ::graphql_orm::graphql::orm::generated_field_names_contain(
-                                        #search_target::__GOM_PERSISTED_FIELD_NAMES,
-                                        #search_field,
-                                    ),
-                                    #message,
-                                );
+                                const _: () = {
+                                    ::std::assert!(
+                                        ::graphql_orm::graphql::orm::generated_field_names_contain(
+                                            #search_target::__GOM_PERSISTED_FIELD_NAMES,
+                                            #search_field,
+                                        ),
+                                        #message,
+                                    );
+                                    ::std::assert!(
+                                        ::graphql_orm::graphql::orm::generated_field_names_contain(
+                                            #search_target::__GOM_SEARCH_DOCUMENT_FIELD_NAMES,
+                                            #search_field,
+                                        ),
+                                        #unreadable,
+                                    );
+                                };
                             },
                         );
                     }
@@ -6241,10 +6379,13 @@ fn generate_entity_tokens(
                     scalar_output_is_readable(field, &field_meta, true, &input.attrs);
                 let has_source_condition = field_meta.relation_source_condition.is_some();
                 let has_target_condition = field_meta.relation_target_condition.is_some();
+                let has_server_only_keys =
+                    key_disclosures.contains(&RelationKeyDisclosure::ServerOnly);
                 relation_metadata_defs.push(quote! {
                     ::graphql_orm::graphql::orm::RelationMetadata {
                         has_source_condition: #has_source_condition,
                         has_target_condition: #has_target_condition,
+                        has_server_only_keys: #has_server_only_keys,
                         is_readable: #delegated_readable || (#generated_readable && _generated_output.contains(&#graphql_name)),
                         field_name: #graphql_name,
                         target_type: #target_type,
@@ -6759,6 +6900,9 @@ fn generate_entity_tokens(
                 }
             }
             persisted_field_rust_names.push(rust_name.clone());
+            if field_meta.graphql_readable() || field_meta.allow_search_document {
+                search_document_field_names.push(rust_name.clone());
+            }
             repository_field_policy_defs.push(quote! {
                 ::graphql_orm::graphql::orm::RepositoryFieldPolicyDef {
                     rust_name: #rust_name,
@@ -6862,6 +7006,9 @@ fn generate_entity_tokens(
             .unwrap_or_else(|| rust_name.clone());
         let db_col_sql = backend_render_identifier_path(backend, &db_col);
         let db_col_identity = backend_quote_identifier_path(backend, &db_col);
+        if entity_meta.default_sort.is_some() {
+            persisted_columns.push(db_col.clone());
+        }
         let column_part = crate::backend::identifier_path_parts(backend, &db_col_sql)
             .last()
             .unwrap_or(&db_col_sql);
@@ -7349,8 +7496,16 @@ fn generate_entity_tokens(
                 Some(
                     if field_meta.time_offset_datetime {
                         backend_current_offset_datetime_expr(backend)
-                    } else if is_string_type(field_type) {
-                        backend_current_timestamp_expr(backend, field_meta.is_date_field)
+                    } else if is_string_type(field_type)
+                        || field_meta
+                            .mssql_type
+                            .as_deref()
+                            .is_some_and(is_mssql_string_type)
+                    {
+                        backend_current_timestamp_expr(
+                            backend,
+                            native_timestamp_column(&field_meta),
+                        )
                     } else {
                         backend_current_epoch_expr(backend)
                     }
@@ -7404,6 +7559,7 @@ fn generate_entity_tokens(
 
         if field_meta.is_primary_key {
             primary_key_cols.push(db_col_identity.clone());
+            primary_key_declarations.push(db_col.clone());
         }
 
         // Generate WhereInput field for filterable fields
@@ -8050,17 +8206,37 @@ fn generate_entity_tokens(
         let implicit_key =
             implicit_id_db_column(&parsed_fields).unwrap_or_else(|| "id".to_string());
         primary_key_cols.push(backend_quote_identifier_path(backend, &implicit_key));
+        primary_key_declarations.push(implicit_key);
     }
     // An omitted default sort orders by every primary-key column, in
     // declaration order. A key that is not named `id` must not fall back to a
     // literal `id` column (#404).
-    let default_sort = match entity_meta.default_sort.as_deref() {
-        Some(raw) if backend == BackendKind::Mssql && !raw.chars().any(char::is_whitespace) => {
-            mssql_bare_default_sort(raw)
-        }
-        Some(raw) => raw.to_string(),
-        None => primary_key_default_sort(backend, &primary_key_cols),
+    let DefaultSort {
+        sql: default_sort,
+        terms,
+    } = match &entity_meta.default_sort {
+        Some(literal) => render_default_sort(backend, raw_table_name, literal, &persisted_columns)?,
+        None => DefaultSort {
+            sql: primary_key_default_sort(backend, &primary_key_cols),
+            terms: primary_key_declarations
+                .into_iter()
+                .zip(&primary_key_cols)
+                .map(|(column, key)| (column, backend_render_identifier_path(backend, key), false))
+                .collect(),
+        },
     };
+    let default_sort_terms = terms
+        .iter()
+        .map(|(column, expression, descending)| {
+            quote! {
+                ::graphql_orm::graphql::orm::DefaultSortTerm {
+                    column: #column,
+                    expression: #expression,
+                    descending: #descending,
+                }
+            }
+        })
+        .collect::<Vec<_>>();
     let primary_key = primary_key_cols.first().map(String::as_str).unwrap_or("id");
     let primary_key_literals: Vec<syn::LitStr> = primary_key_cols
         .iter()
@@ -8636,6 +8812,10 @@ fn generate_entity_tokens(
             #[doc(hidden)]
             pub const __GOM_PERSISTED_FIELD_NAMES: &'static [&'static str] =
                 &[#(#persisted_field_rust_names),*];
+            /// Persisted Rust fields eligible for generated relation search documents.
+            #[doc(hidden)]
+            pub const __GOM_SEARCH_DOCUMENT_FIELD_NAMES: &'static [&'static str] =
+                &[#(#search_document_field_names),*];
         }
     };
     let parameter_types_impl = (!mssql_parameter_types.is_empty()).then(|| {
@@ -8654,6 +8834,7 @@ fn generate_entity_tokens(
     });
     if schema_only {
         return Ok(quote! {
+            #(#mssql_resolved_type_checks)*
             #schema_entity_composed
             #identity_field_error
             #relation_readability_impl
@@ -8672,6 +8853,8 @@ fn generate_entity_tokens(
                 const PRIMARY_KEYS: &'static [&'static str] = &[#(#primary_key_literals),*];
                 const SCHEMA_POLICY: ::core::option::Option<::graphql_orm::graphql::orm::SchemaPolicy> = #schema_policy_const;
                 const DEFAULT_SORT: &'static str = #default_sort;
+                const DEFAULT_SORT_TERMS: &'static [::graphql_orm::graphql::orm::DefaultSortTerm] =
+                    &[#(#default_sort_terms),*];
                 #parameter_types_impl
 
                 fn column_names() -> &'static [&'static str] {
@@ -9243,6 +9426,7 @@ fn generate_entity_tokens(
         }
     };
     Ok(quote! {
+        #(#mssql_resolved_type_checks)*
         #empty_order_diagnostic
         #relation_readability_impl
         #(#relation_target_checks)*
@@ -9547,16 +9731,14 @@ fn generate_entity_tokens(
                 &self,
                 entity: &(dyn ::std::any::Any + Send + Sync),
             ) -> ::graphql_orm::Result<bool> {
-                let calendar_today = ::graphql_orm::chrono::DateTime::<::graphql_orm::chrono::Utc>::from(
-                    ::std::time::SystemTime::now()
-                ).date_naive();
+                let calendar_today = ::graphql_orm::graphql::orm::CalendarDate::today_utc();
                 self.matches_entity_at(entity, calendar_today)
             }
 
             fn matches_entity_at(
                 &self,
                 entity: &(dyn ::std::any::Any + Send + Sync),
-                calendar_today: ::graphql_orm::chrono::NaiveDate,
+                calendar_today: ::graphql_orm::graphql::orm::CalendarDate,
             ) -> ::graphql_orm::Result<bool> {
                 self.matches_entity_at_clock(entity, calendar_today, self.__gom_find_policy_clock())
             }
@@ -9564,7 +9746,7 @@ fn generate_entity_tokens(
             fn matches_entity_at_clock(
                 &self,
                 entity: &(dyn ::std::any::Any + Send + Sync),
-                calendar_today: ::graphql_orm::chrono::NaiveDate,
+                calendar_today: ::graphql_orm::graphql::orm::CalendarDate,
                 clock: ::core::option::Option<::graphql_orm::graphql::orm::PolicyClock>,
             ) -> ::graphql_orm::Result<bool> {
                 let entity = entity.downcast_ref::<#struct_name>().ok_or_else(|| {
@@ -9728,7 +9910,7 @@ fn generate_entity_tokens(
             fn __gom_matches_entity(
                 &self,
                 entity: &#struct_name,
-                calendar_today: ::graphql_orm::chrono::NaiveDate,
+                calendar_today: ::graphql_orm::graphql::orm::CalendarDate,
                 _gom_clock: ::core::option::Option<::graphql_orm::graphql::orm::PolicyClock>,
             ) -> ::graphql_orm::Result<::core::option::Option<bool>> {
                 let _ = &_gom_clock;
@@ -9789,6 +9971,8 @@ fn generate_entity_tokens(
             const PRIMARY_KEYS: &'static [&'static str] = &[#(#primary_key_literals),*];
             const SCHEMA_POLICY: ::core::option::Option<::graphql_orm::graphql::orm::SchemaPolicy> = #schema_policy_const;
             const DEFAULT_SORT: &'static str = #default_sort;
+            const DEFAULT_SORT_TERMS: &'static [::graphql_orm::graphql::orm::DefaultSortTerm] =
+                &[#(#default_sort_terms),*];
             #parameter_types_impl
 
             fn column_names() -> &'static [&'static str] {
@@ -10415,9 +10599,12 @@ pub(crate) fn scalar_text_bind_tokens(
     value: proc_macro2::TokenStream,
 ) -> proc_macro2::TokenStream {
     let inner = option_inner_type(ty).unwrap_or(ty);
-    if meta.time_offset_datetime || chrono_temporal_type(inner).is_some() {
+    if meta.time_offset_datetime
+        || (chrono_temporal_type(inner).is_some()
+            && !meta.mssql_type.as_deref().is_some_and(is_mssql_string_type))
+    {
         quote! { ::graphql_orm::graphql::orm::SqlValue::from(*#value) }
-    } else if meta.is_date_field || meta.filterable.as_deref() == Some("date") {
+    } else if is_temporal_annotation(meta) {
         quote! { ::graphql_orm::graphql::orm::SqlValue::temporal_text((#value).to_string()) }
     } else {
         quote! { ::graphql_orm::graphql::orm::SqlValue::String((#value).to_string()) }
@@ -10432,6 +10619,7 @@ fn projection_lookup_sql_value(
     let value = if field.meta.time_offset_datetime
         || chrono_temporal_type(ty).is_some()
         || field.meta.is_date_field
+        || (is_string_type(ty) && field.meta.filterable.as_deref() == Some("date"))
     {
         scalar_text_bind_tokens(ty, &field.meta, quote! { #argument })
     } else if is_byte_vec_type(ty) {
@@ -11160,8 +11348,17 @@ fn generate_row_field_assignment(
     db_col: &str,
     meta: &FieldMetadata,
 ) -> syn::Result<proc_macro2::TokenStream> {
-    if meta.time_offset_datetime {
-        let decoded = if backend == BackendKind::Postgres {
+    let db_col = crate::backend::identifier_part_name(backend, db_col);
+    let db_col = db_col.as_str();
+    let inner = option_inner_type(field_type).unwrap_or(field_type);
+    let sqlite_chrono_timestamp = backend == BackendKind::Sqlite
+        && !meta.is_json_field
+        && chrono_temporal_type(inner).is_some()
+        && type_path_last_ident(inner).is_some_and(|name| name == "DateTime");
+    if meta.time_offset_datetime || sqlite_chrono_timestamp {
+        let decoded = if sqlite_chrono_timestamp {
+            quote! { ::graphql_orm::graphql::orm::sqlite_chrono_datetime(row, #db_col)? }
+        } else if backend == BackendKind::Postgres {
             quote! { ::graphql_orm::graphql::orm::postgres_offset_datetime(row, #db_col)? }
         } else {
             quote! {
@@ -11181,7 +11378,6 @@ fn generate_row_field_assignment(
         return Ok(quote! { #field_name: #value, });
     }
 
-    let inner = option_inner_type(field_type).unwrap_or(field_type);
     if backend == BackendKind::Mssql
         && (chrono_temporal_type(inner).is_some() || (meta.is_date_field && is_string_type(inner)))
     {
@@ -11681,11 +11877,50 @@ fn is_plain_string_type(ty: &syn::Type) -> bool {
         if path.path.segments.last().is_some_and(|segment| segment.ident == "String"))
 }
 
-/// Convert Rust type to the configured backend SQL type string
+fn is_temporal_annotation(meta: &FieldMetadata) -> bool {
+    meta.is_date_field || meta.filterable.as_deref() == Some("date")
+}
+
+fn native_timestamp_column(meta: &FieldMetadata) -> bool {
+    meta.mssql_type
+        .as_deref()
+        .map_or(meta.is_date_field, is_mssql_temporal_type)
+}
+
+fn is_mssql_string_type(sql_type: &str) -> bool {
+    is_mssql_temporal_type(sql_type)
+        || matches!(
+            sql_type.split('(').next().unwrap_or_default(),
+            "CHAR" | "NCHAR" | "VARCHAR" | "NVARCHAR" | "TEXT" | "NTEXT"
+        )
+}
+
+pub(crate) fn is_mssql_temporal_type(sql_type: &str) -> bool {
+    matches!(
+        sql_type.split('(').next().unwrap_or_default(),
+        "DATE" | "TIME" | "DATETIME" | "SMALLDATETIME" | "DATETIME2" | "DATETIMEOFFSET"
+    )
+}
+
+/// Parse and canonicalize a physical SQL Server type declaration.
 fn parse_mssql_type(lit: &syn::LitStr) -> syn::Result<String> {
     let value = lit.value();
     let value = value.trim().to_ascii_uppercase();
-    if matches!(value.as_str(), "BIGINT" | "INT" | "SMALLINT" | "TINYINT") {
+    if matches!(
+        value.as_str(),
+        "BIGINT"
+            | "INT"
+            | "SMALLINT"
+            | "TINYINT"
+            | "TEXT"
+            | "NTEXT"
+            | "DATE"
+            | "TIME"
+            | "DATETIME"
+            | "SMALLDATETIME"
+            | "DATETIME2"
+            | "DATETIMEOFFSET"
+    ) {
         return Ok(value);
     }
     if let Some((base, length)) = value.split_once('(')
@@ -11693,13 +11928,19 @@ fn parse_mssql_type(lit: &syn::LitStr) -> syn::Result<String> {
     {
         let base = base.trim();
         let maximum = match base {
-            "VARCHAR" => 8000,
-            "NVARCHAR" => 4000,
+            "CHAR" | "VARCHAR" => 8000,
+            "NCHAR" | "NVARCHAR" => 4000,
             _ => 0,
         };
         let length = length.trim();
+        if matches!(base, "TIME" | "DATETIME2" | "DATETIMEOFFSET")
+            && let Ok(scale) = length.parse::<u8>()
+            && scale <= 7
+        {
+            return Ok(format!("{base}({scale})"));
+        }
         if maximum != 0 {
-            if length == "MAX" {
+            if length == "MAX" && matches!(base, "VARCHAR" | "NVARCHAR") {
                 return Ok(format!("{base}(MAX)"));
             }
             if let Ok(length) = length.parse::<u16>()
@@ -11711,7 +11952,7 @@ fn parse_mssql_type(lit: &syn::LitStr) -> syn::Result<String> {
     }
     Err(syn::Error::new_spanned(
         lit,
-        "expected TINYINT, SMALLINT, INT, BIGINT, VARCHAR(n|MAX), or NVARCHAR(n|MAX)",
+        "expected an integer type, CHAR(n), NCHAR(n), VARCHAR(n|MAX), NVARCHAR(n|MAX), TEXT, NTEXT, DATE, TIME, DATETIME, SMALLDATETIME, DATETIME2, or DATETIMEOFFSET (scale 0–7 where supported)",
     ))
 }
 
@@ -12583,59 +12824,66 @@ mod default_sort_tests {
     }
 
     #[test]
-    fn bare_sql_server_default_sort_quotes_each_column() {
-        // `a,b` used to become the single identifier `[a,b]`.
-        assert_eq!(mssql_bare_default_sort("a,b"), "[a], [b]");
-        assert_eq!(
-            mssql_bare_default_sort("region,slot,id"),
-            "[region], [slot], [id]"
-        );
-        // One column, a schema-qualified column and quoted names are unchanged.
-        assert_eq!(mssql_bare_default_sort("id"), "[id]");
-        assert_eq!(
-            mssql_bare_default_sort("t.id,t.rank"),
-            "[t].[id], [t].[rank]"
-        );
-        assert_eq!(mssql_bare_default_sort("[a,b],[c]"), "[a,b], [c]");
-        assert_eq!(mssql_bare_default_sort("a,,b,"), "[a], [b]");
-        // A doubled `]` is part of the name, not its end: columns `a],b` and `id`.
-        assert_eq!(mssql_bare_default_sort("[a]],b],id"), "[a]],b], [id]");
-        assert_eq!(mssql_bare_default_sort("[a]],b]"), "[a]],b]");
-        assert_eq!(mssql_bare_default_sort("[x]]],[y]"), "[x]]], [y]");
-        assert_eq!(mssql_bare_default_sort("\"a\"\",b\",c"), "\"a\"\",b\", [c]");
+    fn explicit_default_sort_renders_each_term_per_backend() {
+        for (backend, literal, expected) in [
+            (
+                BackendKind::Sqlite,
+                r#" "line, no" desc , order ASC, id "#,
+                r#""line, no" desc, "order" ASC, id"#,
+            ),
+            (
+                BackendKind::Postgres,
+                r#" "line, no" desc , order ASC, id "#,
+                r#""line, no" desc, "order" ASC, id"#,
+            ),
+            (
+                BackendKind::Mssql,
+                " [line, no] desc , order ASC, id ",
+                "[line, no] desc, [order] ASC, [id]",
+            ),
+            (
+                BackendKind::Mssql,
+                "[a]],b],records.id",
+                "[a]],b], [records].[id]",
+            ),
+        ] {
+            let literal = syn::LitStr::new(literal, proc_macro2::Span::call_site());
+            let columns = ["line, no", "order", "id", "a],b"].map(str::to_owned);
+            assert_eq!(
+                render_default_sort(backend, "records", &literal, &columns)
+                    .unwrap()
+                    .sql,
+                expected,
+            );
+        }
     }
 
-    #[cfg(feature = "mssql")]
     #[test]
-    fn explicit_sql_server_default_sort_keeps_every_term() {
-        let entity = |default_sort: &str| -> String {
-            let input: DeriveInput = syn::parse_quote! {
-                #[graphql_entity(backend = "mssql", table = "records", default_sort = #default_sort)]
-                struct Record {
-                    #[primary_key]
-                    a: String,
-                    #[primary_key]
-                    b: String,
-                }
-            };
-            generate_graphql_entity(&input).unwrap().to_string()
-        };
-        let bare = entity("a,b");
-        assert!(
-            bare.contains("const DEFAULT_SORT : & 'static str = \"[a], [b]\""),
-            "{bare}"
-        );
-        let escaped = entity("[a]],b],b");
-        assert!(
-            escaped.contains("const DEFAULT_SORT : & 'static str = \"[a]],b], [b]\""),
-            "{escaped}"
-        );
-        // A declaration with whitespace is still used exactly as written.
-        let spaced = entity("a ASC, b DESC");
-        assert!(
-            spaced.contains("const DEFAULT_SORT : & 'static str = \"a ASC, b DESC\""),
-            "{spaced}"
-        );
+    fn explicit_default_sort_rejects_malformed_terms() {
+        let columns = ["id", "a"].map(str::to_owned);
+        for backend in [
+            BackendKind::Sqlite,
+            BackendKind::Postgres,
+            BackendKind::Mssql,
+        ] {
+            for raw in [
+                "id; DROP TABLE x",
+                "id--",
+                "id/**/ASC",
+                "",
+                "id,",
+                "other_table.id",
+                r#""a"""#,
+                "[a]]",
+            ] {
+                let literal = syn::LitStr::new(raw, proc_macro2::Span::call_site());
+                assert!(
+                    render_default_sort(backend, "records", &literal, &columns).is_err(),
+                    "{} accepted {raw:?}",
+                    backend.name()
+                );
+            }
+        }
     }
 
     #[cfg(feature = "sqlite")]
@@ -12885,6 +13133,126 @@ fn lifetime_tokens(
             ::graphql_orm::graphql::orm::GraphqlLifetimeEncoding::#encoding,
         ))
     })
+}
+
+#[cfg(test)]
+mod declared_column_tests {
+    use super::generate_graphql_entity;
+
+    #[test]
+    fn refuses_ambiguous_dotted_db_columns() {
+        for column in ["records.value", r#""records"."value""#, ".value", "value."] {
+            let input = syn::parse_quote! {
+                #[graphql_entity(table = "records")]
+                struct Record {
+                    #[primary_key]
+                    #[sortable]
+                    id: i64,
+                    #[graphql_orm(db_column = #column)]
+                    value: String,
+                }
+            };
+            let Err(error) = generate_graphql_entity(&input) else {
+                panic!("accepted ambiguous column {column}");
+            };
+            assert!(
+                error.to_string().contains("one physical column"),
+                "{column}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn server_only_key_relations_refuse_foreign_key_emission() {
+        for backend in crate::backend::enabled_backends() {
+            let backend_name = backend.name();
+            for (extra_opts, field_ty, expected) in [
+                (
+                    "",
+                    "Option<Target>",
+                    "to-one relations with server_only_key require `emit_fk = false`",
+                ),
+                (
+                    ", emit_fk = true",
+                    "Option<Target>",
+                    "to-one relations with server_only_key require `emit_fk = false`",
+                ),
+                (
+                    ", multiple, emit_fk = true",
+                    "Vec<Target>",
+                    "relations with server_only_key cannot set `emit_fk = true`",
+                ),
+            ] {
+                let input: syn::DeriveInput = syn::parse_str(&format!(
+                    r#"
+                    #[graphql_entity(backend = "{backend_name}", table = "sources", plural = "Sources")]
+                    struct Source {{
+                        #[primary_key]
+                        id: i32,
+                        target_id: i32,
+                        #[graphql_orm(private)]
+                        partition: i32,
+                        #[relation(
+                            target = "Target",
+                            from = ["target_id", "partition"],
+                            to = ["id", "partition"],
+                            server_only_key(from = "partition", to = "partition")
+                            {extra_opts}
+                        )]
+                        target: {field_ty},
+                    }}
+                    "#
+                ))
+                .unwrap();
+                let error = generate_graphql_entity(&input)
+                    .expect_err("server_only_key with foreign-key emission must be refused");
+                assert!(
+                    error.to_string().contains(expected),
+                    "{backend_name} ({extra_opts}): {error}"
+                );
+            }
+
+            for (extra_opts, field_ty) in [
+                (", emit_fk = false", "Option<Target>"),
+                (", multiple", "Vec<Target>"),
+                (", multiple, emit_fk = false", "Vec<Target>"),
+            ] {
+                let input: syn::DeriveInput = syn::parse_str(&format!(
+                    r#"
+                    #[graphql_entity(backend = "{backend_name}", table = "sources", plural = "Sources")]
+                    struct Source {{
+                        #[primary_key]
+                        id: i32,
+                        target_id: i32,
+                        #[graphql_orm(private)]
+                        partition: i32,
+                        #[relation(
+                            target = "Target",
+                            from = ["target_id", "partition"],
+                            to = ["id", "partition"],
+                            server_only_key(from = "partition", to = "partition")
+                            {extra_opts}
+                        )]
+                        target: {field_ty},
+                    }}
+                    "#
+                ))
+                .unwrap();
+                let tokens = generate_graphql_entity(&input)
+                    .expect("server_only_key without foreign-key emission should expand")
+                    .to_string();
+                let relation = tokens.split("RelationMetadata {").nth(1).unwrap();
+                assert!(
+                    relation.contains("has_server_only_keys : true"),
+                    "{backend_name} ({extra_opts}): {relation}"
+                );
+                assert!(
+                    relation.contains("emit_foreign_key : false"),
+                    "{backend_name} ({extra_opts}): {relation}"
+                );
+            }
+        }
+    }
 }
 
 #[cfg(all(test, feature = "sqlite"))]

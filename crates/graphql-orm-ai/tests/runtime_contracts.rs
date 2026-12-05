@@ -228,6 +228,12 @@ fn runtime_with_policy(policy: Arc<dyn AiToolAuthorizationPolicy>) -> AiRuntime 
     )
 }
 
+const STATIC_TOOL_SDL: &str = r#"
+type Query { current: Current! }
+type Mutation { current: Current! }
+type Current { scopes: [String!]! }
+"#;
+
 fn runtime_with_operation(
     policy: Arc<dyn AiToolAuthorizationPolicy>,
     kind: AiToolOperationKind,
@@ -235,6 +241,104 @@ fn runtime_with_operation(
     risk: AiToolRisk,
     approval: AiApprovalRule,
 ) -> AiRuntime {
+    runtime_with_target_schema(policy, kind, maturity, risk, approval, STATIC_TOOL_SDL)
+        .expect("runtime configuration should validate")
+}
+
+#[test]
+fn runtime_refuses_stale_tool_sdl_before_it_can_offer_tools() {
+    // The tool was compiled against STATIC_TOOL_SDL before the mounted
+    // schema changed. Its contract still matches the old SDL at registration.
+    let active_sdl = STATIC_TOOL_SDL.replace(
+        "type Mutation { current:",
+        "type Mutation { current(proof: String @transientInput):",
+    );
+    let runtime = runtime_with_target_schema(
+        Arc::new(AllowTools),
+        AiToolOperationKind::Query,
+        ToolMaturity::ReadOnly,
+        AiToolRisk::ReadOnly,
+        AiApprovalRule::None,
+        &active_sdl,
+    );
+    assert!(matches!(
+        runtime,
+        Err(AiError::InvalidConfiguration(message))
+            if message == "GraphQL tool schema binding does not match its active target"
+    ));
+}
+
+#[test]
+fn runtime_refuses_stale_typed_catalog_before_it_can_offer_tools() {
+    use graphql_orm::graphql::orm::{
+        GraphqlOperationCatalog, GraphqlOperationKind, GraphqlSemanticCatalog,
+        GraphqlSemanticClassification, GraphqlSemanticExport, GraphqlSemanticOperationDescriptor,
+        GraphqlSemanticResultDisclosure, GraphqlSemanticTypeKind, GraphqlSemanticTypeRef,
+    };
+
+    let old_sdl = "type Query { current: String! }";
+    let active_sdl = "type Query { current: String! version: Int! }";
+    let semantics = GraphqlSemanticCatalog::compose_with_custom(
+        [],
+        &GraphqlOperationCatalog::compose([]),
+        [GraphqlSemanticOperationDescriptor::custom(
+            GraphqlOperationKind::Query,
+            "current",
+            "Read the current record.",
+            vec![],
+            GraphqlSemanticTypeRef::named("String", GraphqlSemanticTypeKind::Scalar, false),
+            true,
+        )
+        .unwrap()
+        .with_result_disclosure(GraphqlSemanticResultDisclosure::new(
+            GraphqlSemanticClassification::Public,
+            GraphqlSemanticExport::Exportable,
+        ))
+        .unwrap()],
+    )
+    .unwrap();
+    let typed = AiGraphqlQueryCapabilityCatalog::compile(
+        "records",
+        GraphqlExecutionTargetId::parse("local-app").unwrap(),
+        old_sdl,
+        &semantics,
+        AiGraphqlQueryCapabilityLimits::default(),
+    )
+    .unwrap();
+    let capability = typed.capabilities().next().unwrap();
+    let mut catalog = AiToolCatalog::new();
+    catalog.register_query_capability_catalog(&typed).unwrap();
+
+    runtime_with_catalog(
+        Arc::new(AllowTools),
+        AiToolOperationKind::Query,
+        old_sdl,
+        catalog.clone(),
+    )
+    .expect("a matching typed catalog should start");
+    let result = runtime_with_catalog(
+        Arc::new(AllowTools),
+        AiToolOperationKind::Query,
+        active_sdl,
+        catalog,
+    );
+    assert!(matches!(
+        result,
+        Err(AiError::InvalidConfiguration(message))
+            if message.contains(capability.id().as_str())
+                && !message.contains(active_sdl)
+                && !message.contains(typed.finished_schema_fingerprint())
+    ));
+}
+
+fn runtime_with_target_schema(
+    policy: Arc<dyn AiToolAuthorizationPolicy>,
+    kind: AiToolOperationKind,
+    maturity: ToolMaturity,
+    risk: AiToolRisk,
+    approval: AiApprovalRule,
+    active_sdl: &str,
+) -> Result<AiRuntime, AiError> {
     let document = match kind {
         AiToolOperationKind::Query => "query Current { current { scopes } }",
         AiToolOperationKind::Mutation => "mutation Current { current { scopes } }",
@@ -259,7 +363,7 @@ fn runtime_with_operation(
     .expect("disclosure schema should validate");
     let contract = GraphqlOperationContract::new(
         GraphqlExecutionTargetId::parse("local-app").expect("target ID"),
-        "schema-v1",
+        finished_schema_fingerprint(STATIC_TOOL_SDL),
         "Current",
         document,
         "projection-v1",
@@ -293,8 +397,17 @@ fn runtime_with_operation(
     .with_graphql_contract(contract);
     let mut tool_catalog = AiToolCatalog::new();
     tool_catalog
-        .register_with_disclosure(descriptor, disclosure)
+        .register_with_disclosure(STATIC_TOOL_SDL, descriptor, disclosure)
         .expect("tool should register");
+    runtime_with_catalog(policy, kind, active_sdl, tool_catalog)
+}
+
+fn runtime_with_catalog(
+    policy: Arc<dyn AiToolAuthorizationPolicy>,
+    kind: AiToolOperationKind,
+    active_sdl: &str,
+    tool_catalog: AiToolCatalog,
+) -> Result<AiRuntime, AiError> {
     let mut targets = GraphqlExecutionTargetRegistry::new();
     targets
         .register(GraphqlExecutionTarget {
@@ -303,7 +416,7 @@ fn runtime_with_operation(
             audience: None,
             resource_type: None,
             resource_id: None,
-            schema_fingerprint: "schema-v1".to_owned(),
+            schema_fingerprint: finished_schema_fingerprint(active_sdl),
         })
         .expect("target should register");
     AiRuntime::builder()
@@ -331,7 +444,6 @@ fn runtime_with_operation(
         .content_protection_policy_resolver(Arc::new(ProtectionPolicy))
         .content_protector(Arc::new(DatabaseManagedContentProtector))
         .build()
-        .expect("runtime configuration should validate")
 }
 
 fn current_request(runtime: &AiRuntime, variables: serde_json::Value) -> ToolGraphqlRequest {
@@ -345,7 +457,7 @@ fn current_request(runtime: &AiRuntime, variables: serde_json::Value) -> ToolGra
         operation_name: "Current".to_owned(),
         contract: GraphqlOperationContract::new(
             GraphqlExecutionTargetId::parse("local-app").expect("target ID"),
-            "schema-v1",
+            finished_schema_fingerprint(STATIC_TOOL_SDL),
             "Current",
             document,
             "projection-v1",

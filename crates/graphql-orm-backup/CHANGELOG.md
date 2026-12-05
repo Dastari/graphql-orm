@@ -10,7 +10,7 @@ supersedes: []
 
 # Changelog
 
-## Unreleased - 0.41.0
+## Unreleased - 0.42.0
 
 - **Breaking / Added (refs #1097):** neutral, bounded, opaque namespaced
   key/value metadata on `BackupSnapshotManifest::metadata` covered by the
@@ -43,7 +43,31 @@ supersedes: []
     `BackupError::is_restore_metadata_rejected`) enforced in
     `RestoreFailurePhase::Validation` before payload verification or row
     import.
-  - [Migration](MIGRATION.md#0390-to-0410-opaque-manifest-metadata-non_exhaustive-manifests-and-pre-restore-metadata-validation).
+  - [Migration](MIGRATION.md#0410-to-0420-opaque-manifest-metadata-non_exhaustive-manifests-and-pre-restore-metadata-validation).
+
+## Unreleased - 0.41.0
+
+- **Breaking (Action needed):** Enforce authenticated format-3 manifest
+  `ObjectBackupEntry::size_bytes` read ceilings by default without opt-in across
+  `verify_manifest_and_objects*`, `restore_objects*` (both reads),
+  `restore_snapshot*` preflight, and `compact_chain*` (deduplicated chain
+  verification retaining per-manifest provenance and keeping the smallest
+  recorded size per `content_key` across enforcing manifests), failing with
+  `BackupError::CapacityExceeded` on oversized hints or trailing bytes (#1074).
+  - Trailing bytes past the recorded size (including at chunk-aligned
+    boundaries) fail verification, restore, and compaction on every enforcing
+    key, and compacted manifests record true measured sizes. Backup 0.39.0
+    already did this for opted-in keys.
+  - Add `ManifestAuthenticator::without_object_size_limits_for_key(&key)` as an
+    explicit per-key opt-out for host-sealed format-3 manifests with advisory
+    sizes; keep `ManifestAuthenticator::with_object_size_limits_for_key` as a
+    deprecated validated no-op. Historical format-1 and format-2 manifests keep
+    using `BackupCapacityLimits::object_bytes`.
+  - [Migration](MIGRATION.md#0390-to-0410-default-on-manifest-object-size-bounds-and-compaction-reads)
+- **Breaking (Action needed):** Upgrade to `graphql-orm-storage` 0.27.0 for
+  repository and restore adapters that expose `BlobStore`. Storage 0.26 and
+  later use `secrecy::SecretString` for S3 secret access keys.
+  [Migration](MIGRATION.md#0410-storage-027-compatibility)
 
 ## Unreleased - 0.39.0
 

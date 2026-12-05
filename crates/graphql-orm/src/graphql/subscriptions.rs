@@ -18,7 +18,9 @@ pub use changed::{
     open_generated_changed_after, open_generated_changed_filtered,
 };
 #[doc(hidden)]
-pub use changed_where::{ChangedWhereField, ChangedWhereInput, ChangedWhereOperands};
+pub use changed_where::{
+    ChangedWhereField, ChangedWhereInput, ChangedWhereOperands, changed_where_directive,
+};
 
 pub(crate) mod replay;
 pub use replay::SUBSCRIPTION_REPLAY_RESET;

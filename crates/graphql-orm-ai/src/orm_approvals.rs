@@ -3119,6 +3119,12 @@ mod tests {
         fixture_on(database, may_continue, None).await
     }
 
+    const STATIC_TOOL_SDL: &str = r#"
+type Query { status: String }
+type Mutation { applyReviewedChange(id: ID!): Record! }
+type Record { id: ID! }
+"#;
+
     async fn fixture_on(
         database: Database<SqliteBackend>,
         may_continue: bool,
@@ -3173,7 +3179,7 @@ mod tests {
         let operation = GraphqlOperationContract::new(
             GraphqlExecutionTargetId::parse("application-primary")
                 .expect("logical target should parse"),
-            "schema-v1",
+            crate::finished_schema_fingerprint(STATIC_TOOL_SDL),
             "ApplyReviewedChange",
             document,
             "projection-v1",
@@ -3201,7 +3207,7 @@ mod tests {
         let tool_fingerprint = descriptor.fingerprint.clone();
         let mut tool_catalog = AiToolCatalog::new();
         tool_catalog
-            .register_with_disclosure(descriptor, disclosure)
+            .register_with_disclosure(STATIC_TOOL_SDL, descriptor, disclosure)
             .expect("supervised tool should register");
         let approval_service = OrmAiApprovalService::new(
             database.clone(),
@@ -3422,6 +3428,8 @@ mod tests {
                     tool_call_index: 0,
                     tool_id: "application.change".to_owned(),
                     tool_fingerprint: fixture.tool_fingerprint.clone(),
+                    provider_tool_id: None,
+                    provider_tool_fingerprint: None,
                     protected_arguments: serde_json::json!({"protection": "database_managed", "value": {"id": "resource-1"}}),
                     argument_hash: "argument-hash-v1".to_owned(),
                     risk: "high_impact".to_owned(),
@@ -3474,6 +3482,7 @@ mod tests {
             authorization_state_digest: "auth-state-v1".to_owned(),
             resources: vec![resource],
             preview_hash: preview.stable_hash(),
+            broker_origin: None,
         };
         (binding, preview)
     }
@@ -4095,6 +4104,8 @@ mod tests {
                 tool_call_index: call.tool_call_index + 1,
                 tool_id: call.tool_id.clone(),
                 tool_fingerprint: call.tool_fingerprint.clone(),
+                provider_tool_id: None,
+                provider_tool_fingerprint: None,
                 execution_provenance: None,
                 protected_arguments: None,
                 argument_hash: call.argument_hash.clone(),

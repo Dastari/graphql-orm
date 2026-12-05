@@ -6,9 +6,11 @@ fn server_only_relation_keys_are_narrow_and_explicit() {
     let cases = ui::test_cases();
     cases.pass("tests/ui/server_only_keys/pass.rs");
     cases.compile_fail("tests/ui/server_only_keys/bool_key.rs");
+    cases.compile_fail("tests/ui/server_only_keys/default_emit_fk.rs");
     cases.compile_fail("tests/ui/server_only_keys/duplicate.rs");
     cases.compile_fail("tests/ui/server_only_keys/duplicate_column.rs");
     cases.compile_fail("tests/ui/server_only_keys/every_key_server_only.rs");
+    cases.compile_fail("tests/ui/server_only_keys/explicit_emit_fk.rs");
     cases.compile_fail("tests/ui/server_only_keys/filterable_target.rs");
     cases.compile_fail("tests/ui/server_only_keys/float_key.rs");
     cases.compile_fail("tests/ui/server_only_keys/hand_written_target.rs");
@@ -16,6 +18,7 @@ fn server_only_relation_keys_are_narrow_and_explicit() {
     cases.compile_fail("tests/ui/server_only_keys/json_source.rs");
     cases.compile_fail("tests/ui/server_only_keys/long_identifier.rs");
     cases.compile_fail("tests/ui/server_only_keys/missing_to.rs");
+    cases.compile_fail("tests/ui/server_only_keys/multiple_explicit_emit_fk.rs");
     cases.compile_fail("tests/ui/server_only_keys/non_ascii_identifier.rs");
     cases.compile_fail("tests/ui/server_only_keys/order_aggregate.rs");
     cases.compile_fail("tests/ui/server_only_keys/propagate_change.rs");

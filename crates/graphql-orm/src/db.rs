@@ -197,6 +197,10 @@ pub fn request_database<'ctx, B: OrmBackend>(
     })
 }
 
+// The infallible pool accessor uses this private marker to return control to
+// the snapshot runner. Other panics keep their ordinary behavior.
+struct SnapshotPolicyPoolRefusal;
+
 /// The next identity of a [`Database`] handle or a write transaction.
 pub(crate) fn fresh_identity() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -225,7 +229,7 @@ impl HandleIdentity {
 pub struct Database<B: OrmBackend = DefaultBackend> {
     /// Assigned at construction and by `Clone`; never copied.
     identity: HandleIdentity,
-    pool: B::Pool,
+    pool: Option<B::Pool>,
     // Identity of the connection options backed by the ORM's memory keeper.
     #[cfg(feature = "sqlite")]
     sqlite_keeper_options: Option<Arc<sqlx::sqlite::SqliteConnectOptions>>,
@@ -271,11 +275,20 @@ pub struct Database<B: OrmBackend = DefaultBackend> {
 
 impl<B: OrmBackend> Clone for Database<B> {
     fn clone(&self) -> Self {
+        self.clone_with_pool(self.pool.clone())
+    }
+}
+
+impl<B: OrmBackend> Database<B> {
+    fn clone_with_pool(&self, pool: Option<B::Pool>) -> Self {
         Self {
             identity: HandleIdentity::fresh(),
-            pool: self.pool.clone(),
             #[cfg(feature = "sqlite")]
-            sqlite_keeper_options: self.sqlite_keeper_options.clone(),
+            sqlite_keeper_options: pool
+                .as_ref()
+                .and(self.sqlite_keeper_options.as_ref())
+                .cloned(),
+            pool,
             mutation_hook: self.mutation_hook.clone(),
             entity_policy: self.entity_policy.clone(),
             field_policy: self.field_policy.clone(),
@@ -362,7 +375,7 @@ impl<B: OrmBackend> Database<B> {
 
     fn base(pool: B::Pool, schema_policy: SchemaPolicy) -> Self {
         Self {
-            pool,
+            pool: Some(pool),
             #[cfg(feature = "sqlite")]
             sqlite_keeper_options: None,
             mutation_hook: None,
@@ -408,7 +421,7 @@ impl<B: OrmBackend> Database<B> {
     {
         let hook: Arc<dyn crate::graphql::orm::MutationHook<B>> = Arc::new(hook);
         Self {
-            pool,
+            pool: Some(pool),
             #[cfg(feature = "sqlite")]
             sqlite_keeper_options: None,
             mutation_hook: Some(Arc::new(hook)),
@@ -451,7 +464,7 @@ impl<B: OrmBackend> Database<B> {
         H: crate::graphql::orm::EntityPolicy<B> + 'static,
     {
         Self {
-            pool,
+            pool: Some(pool),
             #[cfg(feature = "sqlite")]
             sqlite_keeper_options: None,
             mutation_hook: None,
@@ -494,7 +507,7 @@ impl<B: OrmBackend> Database<B> {
         H: crate::graphql::orm::FieldPolicy<B> + 'static,
     {
         Self {
-            pool,
+            pool: Some(pool),
             #[cfg(feature = "sqlite")]
             sqlite_keeper_options: None,
             mutation_hook: None,
@@ -537,7 +550,7 @@ impl<B: OrmBackend> Database<B> {
         H: crate::graphql::orm::RowPolicy<B> + 'static,
     {
         Self {
-            pool,
+            pool: Some(pool),
             #[cfg(feature = "sqlite")]
             sqlite_keeper_options: None,
             mutation_hook: None,
@@ -583,7 +596,7 @@ impl<B: OrmBackend> Database<B> {
     {
         let transform: Arc<dyn crate::graphql::orm::WriteInputTransform<B>> = Arc::new(transform);
         Self {
-            pool,
+            pool: Some(pool),
             #[cfg(feature = "sqlite")]
             sqlite_keeper_options: None,
             mutation_hook: None,
@@ -636,7 +649,7 @@ impl<B: OrmBackend> Database<B> {
     {
         let mutation_hook: Arc<dyn crate::graphql::orm::MutationHook<B>> = Arc::new(mutation_hook);
         Self {
-            pool,
+            pool: Some(pool),
             #[cfg(feature = "sqlite")]
             sqlite_keeper_options: None,
             mutation_hook: Some(Arc::new(mutation_hook)),
@@ -674,8 +687,40 @@ impl<B: OrmBackend> Database<B> {
     }
 
     /// Return the backend pool used by generated code.
+    ///
+    /// # Panics
+    ///
+    /// A database view supplied to a snapshot policy has no pool. In an
+    /// unwind build, the snapshot runner translates this refusal to
+    /// `ReadSnapshotError::WriteRefused`. Use [`Self::try_pool`] for fallible
+    /// access, including in builds configured to abort on panic.
     pub fn pool(&self) -> &B::Pool {
-        &self.pool
+        self.try_pool()
+            .unwrap_or_else(|_| std::panic::resume_unwind(Box::new(SnapshotPolicyPoolRefusal)))
+    }
+
+    /// Return the backend pool when this handle carries one.
+    ///
+    /// Snapshot policy views and their clones refuse access. An attempt
+    /// made on the snapshot task also invalidates that snapshot.
+    pub fn try_pool(&self) -> crate::Result<&B::Pool> {
+        self.pool.as_ref().ok_or_else(|| {
+            #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+            if let Err(error) = crate::graphql::orm::ensure_sql_write_allowed() {
+                return error;
+            }
+            crate::graphql::errors::sqlx_error_from_public(OrmPublicError::with_message(
+                OrmErrorCode::Forbidden,
+                "a read snapshot policy cannot access the database pool",
+            ))
+        })
+    }
+
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    pub(crate) fn snapshot_policy_view(&self) -> Self {
+        let mut view = self.clone_with_pool(None);
+        view.externally_managed_backup_restore = self.backup_restore_is_externally_managed();
+        view
     }
 
     /// Whether another system owns backup and restore for this database handle.
@@ -683,7 +728,9 @@ impl<B: OrmBackend> Database<B> {
     /// See [`DatabaseBuilder::externally_managed_backup_restore`].
     pub fn backup_restore_is_externally_managed(&self) -> bool {
         #[cfg(feature = "mssql")]
-        if let Some(pool) = (&self.pool as &dyn Any).downcast_ref::<mssql::MssqlPool>() {
+        if let Some(pool) = &self.pool
+            && let Some(pool) = (pool as &dyn Any).downcast_ref::<mssql::MssqlPool>()
+        {
             return pool.externally_managed_backup_restore;
         }
         self.externally_managed_backup_restore
@@ -695,7 +742,9 @@ impl<B: OrmBackend> Database<B> {
     pub fn with_externally_managed_backup_restore(mut self, enabled: bool) -> Self {
         self.externally_managed_backup_restore = enabled;
         #[cfg(feature = "mssql")]
-        if let Some(pool) = (&mut self.pool as &mut dyn Any).downcast_mut::<mssql::MssqlPool>() {
+        if let Some(pool) = &mut self.pool
+            && let Some(pool) = (pool as &mut dyn Any).downcast_mut::<mssql::MssqlPool>()
+        {
             pool.externally_managed_backup_restore = enabled;
         }
         self
@@ -892,8 +941,6 @@ impl<B: OrmBackend> Database<B> {
         crate::graphql::auth::PolicyAuthority::new(self.system_access.as_deref(), None)
     }
 
-    /// Whether a generated GraphQL mutation presents its request's authority
-    /// to policies for its mutation hook's nested operations; see
     /// This handle's identity.
     pub(crate) fn handle_identity(&self) -> HandleIdentity {
         self.identity
@@ -935,6 +982,8 @@ impl<B: OrmBackend> Database<B> {
         self.detached_writes.drain().await;
     }
 
+    /// Whether a generated GraphQL mutation presents its request's authority
+    /// to policies for its mutation hook's nested operations; see
     /// [`DatabaseBuilder::propagate_request_authority_to_hooks`].
     pub fn propagates_request_authority_to_hooks(&self) -> bool {
         self.propagate_request_authority_to_hooks
@@ -2570,8 +2619,9 @@ where
     ///
     /// Generated and repository writes and ORM raw execution on the callback's
     /// task are refused before SQL execution. The read capability exposes no
-    /// savepoints or post-commit actions. As with other ORM transactions,
-    /// driver handles and independently spawned tasks are outside its scope.
+    /// savepoints or post-commit actions. Read policies receive a pool-free
+    /// database view, including when cloned. Independently acquired driver
+    /// handles and independently spawned tasks are outside the snapshot scope.
     #[allow(
         clippy::result_large_err,
         reason = "the authorized snapshot API preserves the same typed failures as the standard snapshot API"
@@ -2587,6 +2637,8 @@ where
         ) -> futures::future::BoxFuture<'tx, Result<T, OrmPublicError>>,
     {
         use crate::graphql::orm::{ReadSnapshotContext, ReadSnapshotError, TransactionError};
+        use futures::FutureExt;
+        use std::panic::{AssertUnwindSafe, resume_unwind};
 
         if ORM_TRANSACTION_ACTIVE
             .try_with(|active| *active)
@@ -2597,27 +2649,37 @@ where
 
         ORM_TRANSACTION_ACTIVE
             .scope(true, async move {
-                let mut tx = B::begin_read_snapshot(self.pool()).await?;
+                let pool = self
+                    .try_pool()
+                    .map_err(|_| ReadSnapshotError::WriteRefused)?;
+                let mut tx = B::begin_read_snapshot(pool).await?;
                 B::apply_auth_context_to_write_transaction(&mut tx, auth)
                     .await
                     .map_err(classify_read_snapshot_error::<B>)?;
                 let mut context = ReadSnapshotContext::new(self, tx);
                 let (result, write_refused) = crate::graphql::orm::SNAPSHOT_WRITE_REFUSED
                     .scope(std::cell::Cell::new(false), async {
-                        let result = callback(&mut context).await;
+                        let result = AssertUnwindSafe(async { callback(&mut context).await })
+                            .catch_unwind()
+                            .await;
                         let refused =
                             crate::graphql::orm::SNAPSHOT_WRITE_REFUSED.with(std::cell::Cell::get);
                         (result, refused)
                     })
                     .await;
 
+                let result = match result {
+                    Ok(result) => Some(result),
+                    Err(panic) if panic.is::<SnapshotPolicyPoolRefusal>() => None,
+                    Err(panic) => resume_unwind(panic),
+                };
                 // A read transaction has no work to commit. End it without
                 // running the mutation runner's journal or post-commit machinery.
                 let ended = context.rollback().await;
-                if write_refused {
+                let Some(result) = result.filter(|_| !write_refused) else {
                     log_failed_rollback(ended);
                     return Err(ReadSnapshotError::WriteRefused);
-                }
+                };
                 match result {
                     Ok(value) => {
                         ended.map_err(classify_read_snapshot_error::<B>)?;
@@ -2642,6 +2704,12 @@ where
     /// [`MutationContext`](crate::graphql::orm::MutationContext). On callback error it is rolled back; on cancellation the
     /// transaction guard rolls back when dropped. Deferred events and actions run
     /// only after a successful commit.
+    ///
+    /// With `TransactionMode::ReadSnapshot`, the callback runs on the same
+    /// policy-aware read snapshot as [`Self::read_snapshot_transaction`].
+    /// Mutations, raw SQL, pool and executor access, and post-commit actions
+    /// are refused. Use `TransactionError::read_snapshot_error` to inspect
+    /// typed snapshot refusals.
     pub async fn transaction<T, F>(
         &self,
         mode: crate::graphql::orm::TransactionMode,
@@ -2680,6 +2748,14 @@ where
             Result<T, crate::graphql::errors::OrmPublicError>,
         >,
     {
+        if mode == crate::graphql::orm::TransactionMode::ReadSnapshot {
+            return self
+                .read_snapshot_transaction_with_auth(auth, |context| {
+                    callback(context.mutation_context())
+                })
+                .await
+                .map_err(crate::graphql::orm::ReadSnapshotError::into_transaction_error);
+        }
         crate::graphql::orm::ensure_write_allowed()
             .map_err(crate::graphql::orm::TransactionError::Rejected)?;
         if ORM_TRANSACTION_ACTIVE
@@ -3438,6 +3514,25 @@ mod detached_write_tests {
 #[cfg(test)]
 mod database_contract_tests {
     use super::*;
+
+    #[cfg(feature = "mssql")]
+    #[test]
+    fn snapshot_policy_view_preserves_external_backup_ownership_from_pool() {
+        use crate::graphql::orm::MssqlBackend;
+
+        let pool = mssql::MssqlPool::new(tiberius::Config::new());
+        let external = Database::<MssqlBackend>::builder(pool.clone())
+            .externally_managed_backup_restore(true)
+            .build();
+
+        assert!(!pool.externally_managed_backup_restore);
+        let rewrapped = Database::<MssqlBackend>::builder(external.pool().clone()).build();
+        assert!(rewrapped.backup_restore_is_externally_managed());
+
+        let policy_view = rewrapped.snapshot_policy_view().clone();
+        assert!(policy_view.backup_restore_is_externally_managed());
+        assert!(policy_view.try_pool().is_err());
+    }
 
     /// A handle's identity follows the handle, not its address (#921).
     #[cfg(all(feature = "sqlite", not(any(feature = "postgres", feature = "mssql"))))]

@@ -117,7 +117,7 @@ impl HoldingS3 {
             bucket: "fixture".to_string(),
             key_prefix: None,
             access_key_id: "owned-fixture".to_string(),
-            secret_access_key: "owned-fixture-secret".to_string(),
+            secret_access_key: "owned-fixture-secret".into(),
             path_style: true,
         })
         .with_allow_insecure_http(true)

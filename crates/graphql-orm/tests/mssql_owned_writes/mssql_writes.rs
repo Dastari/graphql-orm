@@ -91,8 +91,11 @@ struct ScalarRecord {
     id: graphql_orm::uuid::Uuid,
     optional_text: Option<String>,
     document: serde_json::Value,
+    #[graphql_orm(mssql_type = "DATE")]
     business_date: String,
+    #[graphql_orm(mssql_type = "TIME(3)")]
     business_time: String,
+    #[graphql_orm(mssql_type = "DATETIME2(3)")]
     occurred_at: String,
 }
 

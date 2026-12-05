@@ -112,7 +112,7 @@ For restore and incremental backups, implement:
 covered by the manifest checksum and HMAC-SHA256 seal. When empty, the field is
 omitted from JSON and canonical bytes so existing manifests remain unchanged;
 explicit empty `"metadata": {}` objects are rejected during deserialization.
-Older `graphql-orm-backup` releases (before 0.41.0) use `deny_unknown_fields`
+Older `graphql-orm-backup` releases (before 0.42.0) use `deny_unknown_fields`
 and cannot read manifests that carry non-empty `metadata` (they fail closed
 with `unknown field \`metadata\``).
 
@@ -347,40 +347,59 @@ RSS or total snapshot size: provider-owned buffers/current chunks, parsed JSON,
 accumulated rows and adapter/application allocations still require a separate
 resource budget. See the migration guide before restoring large existing data.
 
-### Object verification and restore ceilings
+<a id="object-verification-and-restore-ceilings"></a>
 
-Format-3 manifests written by graphql-orm-backup 0.17.0 or later record measured
-object sizes. You can designate your current signing key on the repository
-authenticator. If you seal manifests yourself with `authenticate_manifest`,
-designate a key only if every format-3 manifest sealed with it records measured
-object sizes.
+### Object verification, restore, and compaction ceilings
+
+Format-3 manifests written by `graphql-orm-backup` 0.17.0 or later always
+record measured object sizes. Authenticated verification
+(`verify_manifest_and_objects*`), both reads of object restore
+(`restore_objects*`), snapshot restore preflight (`restore_snapshot*`), and
+compaction (`compact_chain*`) enforce each entry's authenticated `size_bytes`
+as a read ceiling by default without opt-in. A smaller configured
+`BackupCapacityLimits::object_bytes` takes precedence. When multiple enforcing
+manifests in a chain reference the same `content_key`, verification and
+compaction apply the smallest recorded authenticated size.
+
+An oversized stream size hint fails with `BackupError::CapacityExceeded` before
+polling the body. Any trailing data past the recorded ceiling (whether inside a
+straddling chunk or in a subsequent chunk after a chunk-aligned boundary) fails
+with `BackupError::CapacityExceeded` before hashing or forwarding the oversize
+chunk to a sink, so tampered or corrupted objects are always rejected and
+compacted manifests record true measured sizes. Provider prefetch and buffering
+can still happen before a chunk reaches the backup reader. Deduplication
+comparison reads during backup creation are bounded by the confirmed source
+size.
+
+Historical format-1 and format-2 manifests continue to use
+`BackupCapacityLimits::object_bytes`, and compaction retains per-manifest
+provenance across mixed chains. Unauthenticated `verify_object_checksums*`
+does not trust unverified manifest sizes and uses `object_bytes`.
+
+If a host seals format-3 manifests directly with `authenticate_manifest` using
+advisory or unmeasured `size_bytes`, opt that registered key out explicitly so
+reads for manifests sealed with it fall back to `BackupCapacityLimits::object_bytes`:
 
 ```rust
 use graphql_orm_backup::{BackupError, ManifestAuthenticator, ManifestKey};
 use uuid::Uuid;
 
-fn bounded_authenticator(
+fn authenticator_with_host_sealed_key(
     repository_id: Uuid,
-    signing_key: ManifestKey,
+    current_key: ManifestKey,
+    host_sealed_key: ManifestKey,
 ) -> Result<ManifestAuthenticator, BackupError> {
-    ManifestAuthenticator::new(signing_key.clone())
+    ManifestAuthenticator::new(current_key)
         .with_repository_identity(repository_id)
-        .with_object_size_limits_for_key(&signing_key)
+        .with_previous_key(host_sealed_key.clone())
+        .without_object_size_limits_for_key(&host_sealed_key)
 }
 ```
 
 The authenticator accepts only its signing key and keys already registered with
-`with_previous_key` for this policy. A format 3 manifest sealed by a designated key is subject to both the
-repository's `object_bytes` limit and the authenticated object size. This
-applies to authenticated verification and both reads during object restore.
-Checksum-only verification and manifests signed with other keys use the
-repository limit. Historical sizes can be inaccurate even in a valid manifest.
-
-An oversized stream hint fails before polling the body. Streams are passed
-through to the reader so any trailing data beyond the signed ceiling, including
-bytes immediately after a read chunk boundary, fails before hashing or sink
-writes for that chunk without polling further chunks. Provider prefetch and
-buffering can still happen before a chunk reaches the backup reader.
+`with_previous_key` for this opt-out. `ManifestAuthenticator::with_object_size_limits_for_key`
+is deprecated and is now a validated no-op because object-size ceilings are on
+by default.
 
 ### ORM object-index backfill
 
@@ -400,7 +419,6 @@ fn configure_index(
 ```
 
 Use `with_object_byte_limit` to set the metadata backfill limit independently.
-
 ## Restore failures and recovery
 
 `restore_snapshot` reports `BackupError::RestoreStageFailed` with typed

@@ -1,5 +1,6 @@
 //! Generated root search filters over physical names shared by the native
-//! search join. SQL Server uses the same filters with fallback ranking.
+//! search join, and query and search ordering over escaped primary keys.
+//! SQL Server uses the same filters and ordering with fallback ranking.
 #![cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
 #![cfg(not(any(
     all(feature = "sqlite", feature = "postgres"),
@@ -21,12 +22,25 @@ use graphql_orm::prelude::*;
 #[derive(GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug)]
 // The native helper normally uses the alias `s`.
 #[cfg_attr(
-    not(feature = "mssql"),
-    graphql_entity(table = "s", auth = "none", default_sort = "__gom_search_pk + 0 DESC")
+    feature = "sqlite",
+    graphql_entity(table = "s", auth = "none", default_sort = "s.__gom_search_pk DESC")
+)]
+#[cfg_attr(
+    feature = "postgres",
+    graphql_entity(
+        table = "s",
+        auth = "none",
+        default_sort = r#"__gom_search_pk DESC, "a"",""category" DESC"#
+    )
 )]
 #[cfg_attr(
     feature = "mssql",
-    graphql_entity(table = "s", auth = "none", schema_policy = "external_writable")
+    graphql_entity(
+        table = "s",
+        auth = "none",
+        schema_policy = "external_writable",
+        default_sort = "__gom_search_pk DESC, [a]],[category] DESC"
+    )
 )]
 #[cfg_attr(
     not(feature = "mssql"),
@@ -35,6 +49,8 @@ use graphql_orm::prelude::*;
 struct SearchFilterRecord {
     #[primary_key]
     #[graphql_orm(auto_generated = false)]
+    #[cfg_attr(feature = "postgres", graphql_orm(db_column = r#""a"",""category""#))]
+    #[cfg_attr(feature = "mssql", graphql_orm(db_column = "[a]],[category]"))]
     #[sortable]
     id: i64,
     #[graphql_orm(db_column = "__gom_search_pk")]
@@ -82,13 +98,13 @@ async fn root_search_filters_bind_to_entity_columns() -> Result<(), Box<dyn std:
     #[cfg(feature = "sqlite")]
     let db = Database::<SqliteBackend>::connect_sqlite("sqlite::memory:").await?;
     #[cfg(feature = "postgres")]
-    let db = Database::new(owned_postgres::OwnedPostgres::pool("search-filter-binding", 2).await?);
+    let db = Database::new(owned_postgres::OwnedPostgres::pool("search-filter-binding", 1).await?);
     #[cfg(feature = "mssql")]
     let (db, mut owner) = {
         let owner = owned_mssql::OwnedSqlServer::start().await?;
         owned_mssql::execute_batch(
             &owner.connection_string,
-            "CREATE TABLE s (id BIGINT PRIMARY KEY, __gom_search_pk BIGINT NOT NULL, \
+            "CREATE TABLE s ([a]],[category] BIGINT PRIMARY KEY, __gom_search_pk BIGINT NOT NULL, \
              __gom_search_score BIGINT NOT NULL, title NVARCHAR(128) NOT NULL);",
         )
         .await?;
@@ -134,24 +150,64 @@ async fn root_search_filters_bind_to_entity_columns() -> Result<(), Box<dyn std:
         .await?;
     }
 
+    let listed = EntityQuery::<SearchFilterRecord>::new()
+        .default_order()
+        .fetch_all(&db)
+        .await?;
+    #[cfg(feature = "sqlite")]
+    let expected = [7, 11, 12];
+    #[cfg(not(feature = "sqlite"))]
+    let expected = [7, 12, 11];
+    assert_eq!(
+        listed.iter().map(|row| row.id).collect::<Vec<_>>(),
+        expected
+    );
+
     let schema = schema_builder(db.clone()).finish();
-    #[cfg(not(feature = "mssql"))]
+    // Equal scores leave the default order to break ties, including the
+    // escaped primary key. SQL Server exercises the fallback search.
+    let response = schema
+        .execute(
+            r#"{ searchFilterRecordsSearch(search: {query: "identical"}, page: {limit: 3}) {
+                edges { node { id } }
+                pageInfo { totalCount }
+            } }"#,
+        )
+        .await;
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    let json = response.data.into_json()?;
+    let result = &json["searchFilterRecordsSearch"];
+    assert_eq!(result["pageInfo"]["totalCount"], 3);
+    let ids = result["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|edge| edge["node"]["id"].as_i64().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(ids, expected);
+
+    // PostgreSQL accepts a repeated sort column. Inspect the prepared SQL on
+    // the fixture's single connection to verify both reads omit the tie-break.
+    #[cfg(feature = "postgres")]
     {
-        // Equal search scores leave the entity's default sort to choose the first row.
-        let response = schema
-            .execute(
-                r#"{ searchFilterRecordsSearch(search: {query: "identical"}, page: {limit: 1}) {
-                    edges { node { id } }
-                    pageInfo { totalCount }
-                } }"#,
-            )
-            .await;
-        assert!(response.errors.is_empty(), "{:?}", response.errors);
-        let json = response.data.into_json()?;
-        let result = &json["searchFilterRecordsSearch"];
-        assert_eq!(result["pageInfo"]["totalCount"], 3);
-        assert_eq!(result["edges"][0]["node"]["id"], 7);
+        let order = SearchFilterRecord::DEFAULT_SORT;
+        let statements: Vec<String> = sqlx::query_scalar(
+            "SELECT statement FROM pg_prepared_statements WHERE strpos(statement, $1) > 0",
+        )
+        .bind(order)
+        .fetch_all(db.pool())
+        .await?;
+        assert!(statements.iter().any(|sql| sql.contains("ts_rank_cd")));
+        assert!(statements.iter().any(|sql| !sql.contains("ts_rank_cd")));
+        for statement in statements {
+            let (_, after_order) = statement.split_once(order).unwrap();
+            assert!(
+                !after_order.contains(SearchFilterRecord::PRIMARY_KEY),
+                "{statement}"
+            );
+        }
     }
+
     let response = schema
         .execute(
             r#"{

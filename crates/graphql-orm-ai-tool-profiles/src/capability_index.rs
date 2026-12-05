@@ -30,10 +30,14 @@ use crate::{
 
 /// Current compact capability-index contract version.
 ///
-/// Version 3 groups every generated query root of one entity into a single
+/// Version 3 grouped every generated query root of one entity into a single
 /// [`AiCapabilityKind::GeneratedEntity`] entry, so the index holds one entry
 /// per entity instead of one per root.
-pub const AI_CAPABILITY_INDEX_VERSION: u16 = 3;
+///
+/// Version 4 requires every compiled capability catalogue to match the index's
+/// declared logical target and rejects pre-version-4 persisted indexes on
+/// deserialization and set admission so hosts recompile them.
+pub const AI_CAPABILITY_INDEX_VERSION: u16 = 4;
 
 /// Version of the entity-capability identity and fingerprint.
 pub const AI_CAPABILITY_ENTITY_VERSION: u16 = 1;
@@ -244,12 +248,12 @@ pub struct AiCapabilityIndexEntry {
     pub operation_name: String,
     /// Supported operation shape.
     pub operation_shape: AiCapabilityOperationShape,
-    /// Public selectable scalar summary.
-    pub scalar_fields: Vec<AiCapabilityScalarSummary>,
-    /// Public selectable relationship summary.
-    pub relationships: Vec<AiCapabilityRelationshipSummary>,
-    /// Count, sum, and grouping features.
-    pub aggregate_features: AiCapabilityAggregateFeatures,
+    /// Public selectable scalar summaries shared with grouped operation entries.
+    pub scalar_fields: Arc<[AiCapabilityScalarSummary]>,
+    /// Public selectable relationship summaries shared with grouped operation entries.
+    pub relationships: Arc<[AiCapabilityRelationshipSummary]>,
+    /// Count, sum, and grouping features shared with grouped operation entries.
+    pub aggregate_features: Arc<AiCapabilityAggregateFeatures>,
     /// Highest model-facing result classification.
     pub result_classification: DataClassification,
     /// Bounded result description.
@@ -262,6 +266,13 @@ pub struct AiCapabilityIndexEntry {
     pub approval: AiApprovalRule,
     /// Exact executable capability fingerprint.
     pub capability_fingerprint: String,
+    /// Fingerprint of the model-facing contract: a generated root's
+    /// [`crate::AiGraphqlQueryCapability::contract_fingerprint`], a grouped
+    /// entity's contracts of every root, or a reviewed static tool's
+    /// descriptor fingerprint. It leaves out catalogue-wide fingerprints, so
+    /// an edit to another capability does not change it. It identifies what
+    /// a model was shown and is never execution authority.
+    pub contract_fingerprint: String,
     /// Exact source catalogue fingerprint.
     pub catalogue_fingerprint: String,
     /// Exact finished-schema fingerprint.
@@ -304,13 +315,16 @@ pub struct AiCapabilityOperationMember {
     pub approval: AiApprovalRule,
     /// Exact executable capability fingerprint of the root.
     pub capability_fingerprint: String,
+    /// Model-facing contract fingerprint of the root
+    /// ([`AiCapabilityIndexEntry::contract_fingerprint`]).
+    pub contract_fingerprint: String,
     /// Exact source catalogue fingerprint of the root.
     pub catalogue_fingerprint: String,
 }
 
 /// Complete deterministic compact index.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "SerializedAiCapabilityIndex")]
 pub struct AiCapabilityIndex {
     version: u16,
     target_id: GraphqlExecutionTargetId,
@@ -336,6 +350,54 @@ pub struct AiCapabilityIndex {
     /// index. Never serialized or compared.
     #[serde(skip)]
     membership: MembershipCache,
+    /// An in-process mutation catalogue checked against its finished SDL.
+    #[serde(skip)]
+    compiled_mutations: bool,
+    /// An in-process subscription catalogue checked against its finished SDL.
+    #[serde(skip)]
+    compiled_subscriptions: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SerializedAiCapabilityIndex {
+    version: u16,
+    target_id: GraphqlExecutionTargetId,
+    schema_fingerprint: String,
+    semantic_catalogue_fingerprint: String,
+    target_policy_fingerprint: String,
+    entries: BTreeMap<AiToolId, AiCapabilityIndexEntry>,
+    fingerprint: String,
+    limits: AiCapabilityIndexLimits,
+}
+
+impl TryFrom<SerializedAiCapabilityIndex> for AiCapabilityIndex {
+    type Error = String;
+
+    fn try_from(raw: SerializedAiCapabilityIndex) -> Result<Self, Self::Error> {
+        if raw.version != AI_CAPABILITY_INDEX_VERSION {
+            return Err(format!(
+                "unsupported capability index version {} (expected {}); recompile the capability index from current catalogues",
+                raw.version, AI_CAPABILITY_INDEX_VERSION
+            ));
+        }
+        Ok(Self {
+            version: raw.version,
+            target_id: raw.target_id,
+            schema_fingerprint: raw.schema_fingerprint,
+            semantic_catalogue_fingerprint: raw.semantic_catalogue_fingerprint,
+            target_policy_fingerprint: raw.target_policy_fingerprint,
+            entries: raw.entries,
+            fingerprint: raw.fingerprint,
+            limits: raw.limits,
+            search_terms: SearchTermCache::default(),
+            operation_entries: OperationEntryCache::default(),
+            root_search: RootSearchCache::default(),
+            membership: MembershipCache::default(),
+            compiled_mutations: false,
+            compiled_subscriptions: false,
+        })
+    }
 }
 
 impl AiCapabilityIndex {
@@ -344,8 +406,10 @@ impl AiCapabilityIndex {
     ///
     /// # Errors
     ///
-    /// Returns an error for source drift, duplicates, unsafe public metadata,
-    /// invalid fingerprints, or any count/entry/total serialization overflow.
+    /// Returns an error for source drift, a query, mutation, or subscription
+    /// catalogue whose capabilities name a different logical target, duplicates,
+    /// unsafe public metadata, invalid fingerprints, or any count/entry/total
+    /// serialization overflow.
     #[allow(clippy::too_many_arguments)]
     pub fn compile(
         target_id: GraphqlExecutionTargetId,
@@ -398,6 +462,17 @@ impl AiCapabilityIndex {
             &semantic_catalogue.fingerprint,
         )?;
 
+        let mut static_descriptors = static_descriptors.into_iter().peekable();
+        if query_catalogue.is_some_and(AiGraphqlQueryCapabilityCatalog::is_resolver_pinned)
+            && (mutation_catalogue.is_some()
+                || subscription_catalogue.is_some()
+                || static_descriptors.peek().is_some())
+        {
+            return Err(configuration_error(
+                "pinned resolver target must be query-only",
+            ));
+        }
+
         let operations = semantic_catalogue
             .operations
             .iter()
@@ -413,6 +488,12 @@ impl AiCapabilityIndex {
         if let Some(catalogue) = query_catalogue {
             // Roots of one entity become one entity entry; a root without
             // an entity stays a standalone entry.
+            require_catalogue_target(
+                &target_id,
+                catalogue
+                    .capabilities()
+                    .map(|capability| capability.target_id()),
+            )?;
             let mut by_entity = BTreeMap::<String, Vec<AiCapabilityIndexEntry>>::new();
             for capability in catalogue.capabilities() {
                 let operation = exact_operation(
@@ -425,9 +506,11 @@ impl AiCapabilityIndex {
                     capability.id().clone(),
                     AiCapabilityKind::GeneratedQuery,
                     capability.fingerprint(),
+                    capability.contract_fingerprint(),
                     capability.result_record_cost_estimate(),
                     catalogue.fingerprint(),
                     operation,
+                    Some(capability),
                     &entities,
                     &schema_fingerprint,
                     &target_policy_fingerprint,
@@ -447,6 +530,12 @@ impl AiCapabilityIndex {
             }
         }
         if let Some(catalogue) = mutation_catalogue {
+            require_catalogue_target(
+                &target_id,
+                catalogue
+                    .capabilities()
+                    .map(|capability| capability.target_id()),
+            )?;
             for capability in catalogue.capabilities() {
                 let operation = exact_operation(
                     &operations,
@@ -458,9 +547,11 @@ impl AiCapabilityIndex {
                     capability.id().clone(),
                     AiCapabilityKind::GeneratedMutation,
                     capability.fingerprint(),
+                    &capability.contract_fingerprint(),
                     capability.result_record_cost_estimate(),
                     catalogue.fingerprint(),
                     operation,
+                    None,
                     &entities,
                     &schema_fingerprint,
                     &target_policy_fingerprint,
@@ -469,6 +560,12 @@ impl AiCapabilityIndex {
             }
         }
         if let Some(catalogue) = subscription_catalogue {
+            require_catalogue_target(
+                &target_id,
+                catalogue
+                    .capabilities()
+                    .map(|capability| capability.target_id()),
+            )?;
             for capability in catalogue.capabilities() {
                 let operation = exact_operation(
                     &operations,
@@ -480,9 +577,11 @@ impl AiCapabilityIndex {
                     capability.id().clone(),
                     AiCapabilityKind::GeneratedSubscription,
                     capability.fingerprint(),
+                    capability.contract_fingerprint(),
                     capability.result_record_cost_estimate(),
                     catalogue.fingerprint(),
                     operation,
+                    None,
                     &entities,
                     &schema_fingerprint,
                     &target_policy_fingerprint,
@@ -538,6 +637,8 @@ impl AiCapabilityIndex {
             operation_entries: OperationEntryCache::default(),
             root_search: RootSearchCache::default(),
             membership: MembershipCache::default(),
+            compiled_mutations: mutation_catalogue.is_some(),
+            compiled_subscriptions: subscription_catalogue.is_some(),
         };
         let member_ids = index
             .entries
@@ -566,8 +667,10 @@ impl AiCapabilityIndex {
                 .map(|entry| (entry.id.clone(), entry.clone()))
                 .chain(
                     self.operation_entries()
+                        .by_entity
                         .iter()
-                        .map(|(id, (_, entry))| (id.clone(), entry.clone())),
+                        .flat_map(|(_, roots)| roots)
+                        .map(|entry| (entry.id.clone(), entry.clone())),
                 )
                 .collect::<BTreeMap<_, _>>();
             let terms = SearchTermIndex::compile(&self.target_id, &entries);
@@ -575,23 +678,31 @@ impl AiCapabilityIndex {
         })
     }
 
-    /// Root entries of every entity entry's members, keyed by root ID, each
-    /// with the ID of the entity entry that holds it.
-    fn operation_entries(&self) -> &BTreeMap<AiToolId, (AiToolId, AiCapabilityIndexEntry)> {
+    /// Roots in operation order within each entity, with a separate index
+    /// for exact root ID lookups.
+    fn operation_entries(&self) -> &OperationEntries {
         self.operation_entries.0.get_or_init(|| {
-            Arc::new(
-                self.entries
-                    .values()
-                    .flat_map(|entity| {
-                        entity.operations.iter().map(|member| {
-                            (
-                                member.capability_id.clone(),
-                                (entity.id.clone(), member_entry(entity, member)),
-                            )
-                        })
+            let mut entries = OperationEntries::default();
+            for entity in self
+                .entries
+                .values()
+                .filter(|entry| !entry.operations.is_empty())
+            {
+                let position = entries.by_entity.len();
+                let roots = entity
+                    .operations
+                    .iter()
+                    .enumerate()
+                    .map(|(offset, member)| {
+                        entries
+                            .by_root
+                            .insert(member.capability_id.clone(), (position, offset));
+                        member_entry(entity, member)
                     })
-                    .collect(),
-            )
+                    .collect();
+                entries.by_entity.push((entity.id.clone(), roots));
+            }
+            Arc::new(entries)
         })
     }
 
@@ -616,6 +727,11 @@ impl AiCapabilityIndex {
     fn admitted_entry_bytes(&self) -> Result<u64, AiError> {
         if let Some(bytes) = self.membership.0.get() {
             return Ok(*bytes);
+        }
+        if self.version != AI_CAPABILITY_INDEX_VERSION {
+            return Err(configuration_error(
+                "capability index version is unsupported; recompile the capability index",
+            ));
         }
         self.limits.validate()?;
         if self.entries.len() > usize::from(self.limits.maximum_entries) {
@@ -658,6 +774,27 @@ impl AiCapabilityIndex {
             ));
         }
         Ok(*self.membership.0.get_or_init(|| entry_bytes))
+    }
+
+    /// Whether this index was built in process from a typed mutation catalogue.
+    ///
+    /// The mutation compiler checks the finished SDL and refuses any
+    /// classified mutation with an argument marked `@transientInput`. This
+    /// proof does not survive serialization and grants no execution authority.
+    pub const fn mutations_checked_against_finished_schema(&self) -> bool {
+        self.compiled_mutations
+    }
+
+    /// Whether this index was built in process from a typed subscription
+    /// catalogue.
+    ///
+    /// The subscription compiler checks the finished SDL and refuses any
+    /// replayable subscription root with an argument marked
+    /// `@transientInput`, as the mutation compiler does for classified
+    /// mutations. This proof does not survive serialization and grants no
+    /// execution authority.
+    pub const fn subscriptions_checked_against_finished_schema(&self) -> bool {
+        self.compiled_subscriptions
     }
 
     /// Canonical index fingerprint.
@@ -736,10 +873,9 @@ impl AiCapabilityIndex {
         query: &AiCapabilitySearchQuery,
     ) -> Result<AiCapabilitySearchResult, AiError> {
         query.validate(self.limits.maximum_search_results)?;
-        let candidates = rank_entries([self], query)
+        let candidates = ranked_entries([self], query, Some(usize::from(query.maximum_results)))
             .into_iter()
-            .take(usize::from(query.maximum_results))
-            .map(|(_, entry)| search_candidate(entry))
+            .map(|hit| search_candidate(hit.entry))
             .collect();
         Ok(AiCapabilitySearchResult {
             index_fingerprint: self.fingerprint.clone(),
@@ -953,12 +1089,15 @@ impl AiCapabilityIndexSet {
         &self,
         query: &AiCapabilitySearchQuery,
     ) -> Result<AiCapabilityIndexSetSearchResult, AiError> {
-        let candidates = self
-            .ranked_matches(query)?
-            .into_iter()
-            .take(usize::from(query.maximum_results))
-            .map(|candidate| candidate.candidate())
-            .collect();
+        query.validate(self.maximum_search_results)?;
+        let candidates = ranked_entries(
+            self.indexes.values().map(Arc::as_ref),
+            query,
+            Some(usize::from(query.maximum_results)),
+        )
+        .into_iter()
+        .map(|hit| search_candidate(hit.entry))
+        .collect();
         Ok(AiCapabilityIndexSetSearchResult {
             index_set_fingerprint: self.fingerprint.clone(),
             candidates,
@@ -983,10 +1122,15 @@ impl AiCapabilityIndexSet {
         query: &AiCapabilitySearchQuery,
     ) -> Result<Vec<AiCapabilityRankedMatch<'_>>, AiError> {
         query.validate(self.maximum_search_results)?;
-        Ok(rank_entries(self.indexes.values().map(Arc::as_ref), query)
-            .into_iter()
-            .map(|(index, entry)| AiCapabilityRankedMatch { index, entry })
-            .collect())
+        Ok(
+            ranked_entries(self.indexes.values().map(Arc::as_ref), query, None)
+                .into_iter()
+                .map(|hit| AiCapabilityRankedMatch {
+                    index: hit.index,
+                    entry: hit.entry,
+                })
+                .collect(),
+        )
     }
 
     /// Ranks every executable root that matches one query, each on its own
@@ -1015,6 +1159,70 @@ impl AiCapabilityIndexSet {
         )
     }
 
+    /// Lists every top-level entry for hierarchical browsing, in
+    /// deterministic `(namespace, entity or name, ID)` order, without
+    /// applying host policy.
+    ///
+    /// Top-level entries are the entries discovery ranks: entity entries,
+    /// standalone generated roots and static tools; the roots an entity entry
+    /// groups are reached through [`AiCapabilityRankedMatch::operations`].
+    /// `namespace` and `entity` restrict the list to one exact public
+    /// namespace and entity name. A caller applies host policy to the
+    /// complete list, with each entity's grouped roots, before it pages or
+    /// counts the result, exactly as for a search.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unsafe filter name. Browsing emits model-safe
+    /// metadata only and grants no authority.
+    pub fn browse_matches(
+        &self,
+        namespace: Option<&str>,
+        entity: Option<&str>,
+    ) -> Result<Vec<AiCapabilityRankedMatch<'_>>, AiError> {
+        if [namespace, entity]
+            .into_iter()
+            .flatten()
+            .any(|name| validate_public_name(name, "browse filter").is_err())
+        {
+            return Err(input_error("capability browse filter is invalid"));
+        }
+        let mut matches = self
+            .indexes
+            .values()
+            .flat_map(|index| {
+                index
+                    .entries
+                    .values()
+                    .map(move |entry| AiCapabilityRankedMatch {
+                        index: index.as_ref(),
+                        entry,
+                    })
+            })
+            .filter(|candidate| {
+                namespace.is_none_or(|namespace| candidate.entry.namespace == namespace)
+                    && entity
+                        .is_none_or(|entity| candidate.entry.entity_name.as_deref() == Some(entity))
+            })
+            .collect::<Vec<_>>();
+        matches.sort_by(|left, right| {
+            let key = |candidate: &AiCapabilityRankedMatch<'_>| {
+                (
+                    candidate.entry.namespace.clone(),
+                    candidate
+                        .entry
+                        .entity_name
+                        .clone()
+                        .unwrap_or_else(|| candidate.entry.name.clone()),
+                )
+            };
+            key(left)
+                .cmp(&key(right))
+                .then_with(|| left.entry.id.cmp(&right.entry.id))
+        });
+        Ok(matches)
+    }
+
     /// Ranks matches again after host policy, counting for each entity entry
     /// only the operations host policy admitted.
     ///
@@ -1041,40 +1249,84 @@ impl AiCapabilityIndexSet {
     ) -> Result<Vec<usize>, AiError> {
         query.validate(self.maximum_search_results)?;
         let terms = SearchTerms::parse(query);
-        let mut ranked = Vec::with_capacity(admitted.len());
-        for (position, (candidate, roots)) in admitted.iter().enumerate() {
-            let owned = self
-                .index(&candidate.index.target_id)
-                .is_some_and(|index| std::ptr::eq(index.as_ref(), candidate.index));
+        let mut groups = BTreeMap::<_, Vec<(u32, usize)>>::new();
+        for (position, (candidate, _)) in admitted.iter().enumerate() {
+            let target = &candidate.index.target_id;
+            let group = groups.entry(target).or_default();
+            // The first match must use the set's exact index instance.
+            // Subsequent matches must use that same validated instance.
+            let owned = match group.first() {
+                Some(&(_, first)) => std::ptr::eq(admitted[first].0.index, candidate.index),
+                None => self
+                    .index(target)
+                    .is_some_and(|owner| std::ptr::eq(owner.as_ref(), candidate.index)),
+            };
             if !owned {
                 return Err(input_error("ranked match does not belong to this set"));
             }
-            let index = candidate.index;
-            let searchable = index.search_terms();
-            let Some(entry_position) = searchable.positions.get(&candidate.entry.id) else {
+            let Some(&entry_position) = candidate
+                .index
+                .search_terms()
+                .positions
+                .get(&candidate.entry.id)
+            else {
                 return Err(input_error("ranked match does not belong to this set"));
             };
-            let admits = |operation: usize| {
-                candidate
-                    .entry
-                    .operations
-                    .get(operation)
-                    .is_some_and(|member| roots.contains(&member.capability_id))
-            };
-            if let Some(rank) =
-                terms.rank(searchable, *entry_position, candidate.entry, query, &admits)
-            {
-                ranked.push((rank, position));
+            group.push((entry_position, position));
+        }
+
+        let mut ranked = Vec::with_capacity(admitted.len());
+        let mut permitted = Vec::new();
+        for mut group in groups.into_values() {
+            let searchable = admitted[group[0].1].0.index.search_terms();
+            let mut lists = terms.lists(searchable).collect::<Vec<_>>();
+            // Dense groups visit postings in entry order. Sparse groups
+            // use binary lookup to skip intervening entries.
+            let dense = group.len() >= searchable.entries.len().div_ceil(2);
+            if dense {
+                group.sort_unstable();
+            }
+            for (entry_position, position) in group {
+                let (candidate, roots) = &admitted[position];
+                permitted.clear();
+                permitted.extend(
+                    candidate
+                        .entry
+                        .operations
+                        .iter()
+                        .map(|member| roots.contains(&member.capability_id)),
+                );
+                let admits = |operation: usize| permitted.get(operation).copied().unwrap_or(false);
+                let score = if dense {
+                    SearchTerms::score_forward(&mut lists, entry_position, &admits)
+                } else {
+                    SearchTerms::score_at(lists.iter().copied(), entry_position, |posting| {
+                        posting.fields(&admits)
+                    })
+                };
+                if let Some(rank) = terms.filtered_rank(
+                    &searchable.entries[entry_position as usize],
+                    candidate.entry,
+                    query,
+                    score,
+                    &admits,
+                ) {
+                    ranked.push((rank, position));
+                }
             }
         }
         ranked.sort_by(|left, right| {
-            right.0.cmp(&left.0).then_with(|| {
-                admitted[left.1]
-                    .0
-                    .entry
-                    .id
-                    .cmp(&admitted[right.1].0.entry.id)
-            })
+            right
+                .0
+                .cmp(&left.0)
+                .then_with(|| {
+                    admitted[left.1]
+                        .0
+                        .entry
+                        .id
+                        .cmp(&admitted[right.1].0.entry.id)
+                })
+                .then_with(|| left.1.cmp(&right.1))
         });
         Ok(ranked.into_iter().map(|(_, position)| position).collect())
     }
@@ -1132,15 +1384,27 @@ impl<'a> AiCapabilityRankedMatch<'a> {
     /// Matches for the root entries an entity entry groups, in operation
     /// order. Empty for every other entry.
     pub fn operations(&self) -> Vec<AiCapabilityRankedMatch<'a>> {
-        self.entry
-            .operations
-            .iter()
-            .filter_map(|member| self.index.entry(&member.capability_id))
-            .map(|entry| AiCapabilityRankedMatch {
-                index: self.index,
-                entry,
-            })
-            .collect()
+        self.iter_grouped_roots().collect()
+    }
+
+    /// Iterates the grouped root matches in operation order without
+    /// collecting them. Empty for an entry that groups no roots.
+    ///
+    /// The matches carry index metadata. Each root still requires its own
+    /// current host policy decision before disclosure.
+    pub fn iter_grouped_roots(&self) -> impl Iterator<Item = AiCapabilityRankedMatch<'a>> + '_ {
+        let roots: &[AiCapabilityIndexEntry] = if self.entry.operations.is_empty() {
+            &[]
+        } else {
+            let groups = &self.index.operation_entries().by_entity;
+            groups
+                .binary_search_by(|(entity, _)| entity.cmp(&self.entry.id))
+                .map_or(&[], |position| groups[position].1.as_slice())
+        };
+        roots.iter().map(|entry| AiCapabilityRankedMatch {
+            index: self.index,
+            entry,
+        })
     }
 
     /// Match for the entity entry that groups this root, if any.
@@ -1219,6 +1483,12 @@ pub struct AiCapabilitySearchCandidate {
     pub capability_fingerprint: String,
     /// Exact index-entry fingerprint.
     pub entry_fingerprint: String,
+    /// Reviewed approval classification of the entry. A broker uses it to
+    /// decide hierarchical-rule admission from the held candidate alone,
+    /// before any current-index lookup. A candidate without it is treated
+    /// as [`AiApprovalRule::Never`].
+    #[serde(default = "never_approved")]
+    pub approval: AiApprovalRule,
     /// Operations of an [`AiCapabilityKind::GeneratedEntity`] candidate, in
     /// operation-name order. Empty for every other kind.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1278,7 +1548,7 @@ const FIELD_RELATIONSHIPS: u16 = 1 << 7;
 const FIELD_SCALARS: u16 = 1 << 8;
 
 /// Fixed weight of each root field.
-const ROOT_FIELD_WEIGHTS: [(u16, u16); 7] = [
+const ROOT_FIELD_WEIGHTS: [(u16, u8); 7] = [
     (FIELD_ID, 12),
     (FIELD_NAME, 11),
     (FIELD_OPERATION, 10),
@@ -1304,6 +1574,8 @@ struct Posting {
     entry: u32,
     /// Fields of the entry's own metadata that hold the term.
     own: u16,
+    /// Union of the entry's fields and every grouped root's fields.
+    all: u16,
     /// For an entity entry, each grouped operation (by position in
     /// `operations`) whose operation name or description holds the term,
     /// with those fields. A grouped operation contributes only when the
@@ -1337,7 +1609,7 @@ struct EntrySearchKeys {
 ///
 /// Terms are interned per index. A query resolves each of its terms once and
 /// scores only the entries in those terms' posting lists, so a search costs
-/// O(matching postings) instead of O(entries).
+/// O(matching postings) for sparse matches.
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct SearchTermIndex {
     dictionary: BTreeMap<String, u32>,
@@ -1347,6 +1619,11 @@ struct SearchTermIndex {
     entries: Vec<EntrySearchKeys>,
     /// Entry position by identifier.
     positions: BTreeMap<AiToolId, u32>,
+    /// Exact public namespaces of this view, which may differ from its target ID.
+    namespaces: BTreeSet<String>,
+    /// Whether entry positions also resolve their IDs in the source map.
+    /// A standalone deserialized index may not yet have passed admission.
+    ids_match_keys: bool,
 }
 
 fn add_terms(fields: &mut BTreeMap<String, u16>, terms: BTreeSet<String>, field: u16) {
@@ -1369,7 +1646,13 @@ impl SearchTermIndex {
         let target = search_terms(target_id.as_str());
         let mut keys = Vec::with_capacity(entries.len());
         let mut positions = BTreeMap::new();
-        for (position, entry) in entries.values().enumerate() {
+        let mut ids_match_keys = true;
+        let mut namespaces = BTreeSet::new();
+        for (position, (id, entry)) in entries.iter().enumerate() {
+            ids_match_keys &= id == &entry.id;
+            if !namespaces.contains(&entry.namespace) {
+                namespaces.insert(entry.namespace.clone());
+            }
             let position = u32::try_from(position).unwrap_or(u32::MAX);
             let mut own = BTreeMap::<String, u16>::new();
             add_terms(&mut own, search_terms(entry.id.as_str()), FIELD_ID);
@@ -1449,10 +1732,16 @@ impl SearchTermIndex {
                         id
                     }
                 };
+                let own = own.get(&term).copied().unwrap_or(0);
+                let operations = grouped.remove(&term).unwrap_or_default().into_boxed_slice();
+                let all = operations
+                    .iter()
+                    .fold(own, |fields, (_, root)| fields | root);
                 postings[id as usize].push(Posting {
                     entry: position,
-                    own: own.get(&term).copied().unwrap_or(0),
-                    operations: grouped.remove(&term).unwrap_or_default().into_boxed_slice(),
+                    own,
+                    all,
+                    operations,
                 });
             }
             positions.insert(entry.id.clone(), position);
@@ -1472,6 +1761,8 @@ impl SearchTermIndex {
             postings,
             entries: keys,
             positions,
+            namespaces,
+            ids_match_keys,
         }
     }
 }
@@ -1497,26 +1788,17 @@ impl SearchTerms {
         }
     }
 
-    /// Scores of every entry of `searchable` with at least one posting for
-    /// the query, counting every grouped operation, keyed by entry position.
-    fn scores(&self, searchable: &SearchTermIndex) -> BTreeMap<u32, (u64, u64)> {
-        let mut scores = BTreeMap::<u32, (u64, u64)>::new();
-        for term in &self.terms {
-            let Some(id) = searchable.dictionary.get(term) else {
-                continue;
-            };
-            for posting in &searchable.postings[*id as usize] {
-                let (root, nested) = field_weights(posting.fields(&|_| true));
-                let score = scores.entry(posting.entry).or_default();
-                score.0 += root;
-                score.1 += nested;
-            }
-        }
-        scores
+    /// Posting lists of the query terms, in term order.
+    fn lists<'a>(&self, searchable: &'a SearchTermIndex) -> impl Iterator<Item = &'a [Posting]> {
+        self.terms
+            .iter()
+            .filter_map(move |term| searchable.dictionary.get(term))
+            .map(move |id| searchable.postings[*id as usize].as_slice())
     }
 
     /// Rank of one entry counting only admitted grouped operations, or
     /// `None` when the entry does not match the query and its filters.
+    #[cfg(test)]
     fn rank(
         &self,
         searchable: &SearchTermIndex,
@@ -1525,26 +1807,55 @@ impl SearchTerms {
         query: &AiCapabilitySearchQuery,
         admits: &dyn Fn(usize) -> bool,
     ) -> Option<SearchRank> {
-        let mut root_semantics = 0_u64;
-        let mut nested_semantics = 0_u64;
-        for term in &self.terms {
-            let Some(id) = searchable.dictionary.get(term) else {
-                continue;
-            };
-            let postings = &searchable.postings[*id as usize];
-            if let Ok(found) = postings.binary_search_by_key(&position, |posting| posting.entry) {
-                let (root, nested) = field_weights(postings[found].fields(admits));
-                root_semantics += root;
-                nested_semantics += nested;
-            }
-        }
         self.filtered_rank(
             &searchable.entries[position as usize],
             entry,
             query,
-            (root_semantics, nested_semantics),
+            Self::score_at(self.lists(searchable), position, |posting| {
+                posting.fields(admits)
+            }),
             admits,
         )
+    }
+
+    fn score_at<'a>(
+        lists: impl IntoIterator<Item = &'a [Posting]>,
+        position: u32,
+        fields: impl Fn(&Posting) -> u16,
+    ) -> (u32, u32) {
+        let mut score = (0, 0);
+        for list in lists {
+            if let Ok(found) = list.binary_search_by_key(&position, |posting| posting.entry) {
+                let (root, nested) = field_weights(fields(&list[found]));
+                score.0 += root;
+                score.1 += nested;
+            }
+        }
+        score
+    }
+
+    /// Score positions in nondecreasing order, keeping the current
+    /// posting available for repeated inputs with different admitted roots.
+    fn score_forward(
+        lists: &mut [&[Posting]],
+        position: u32,
+        admits: &dyn Fn(usize) -> bool,
+    ) -> (u32, u32) {
+        let mut score = (0, 0);
+        for cursor in lists {
+            while cursor
+                .first()
+                .is_some_and(|posting| posting.entry < position)
+            {
+                *cursor = &cursor[1..];
+            }
+            if let Some(posting) = cursor.first().filter(|posting| posting.entry == position) {
+                let (root, nested) = field_weights(posting.fields(admits));
+                score.0 += root;
+                score.1 += nested;
+            }
+        }
+        score
     }
 
     fn filtered_rank(
@@ -1552,7 +1863,7 @@ impl SearchTerms {
         keys: &EntrySearchKeys,
         entry: &AiCapabilityIndexEntry,
         query: &AiCapabilitySearchQuery,
-        (root_semantics, nested_semantics): (u64, u64),
+        (root_semantics, nested_semantics): (u32, u32),
         admits: &dyn Fn(usize) -> bool,
     ) -> Option<SearchRank> {
         let admitted_operations = || {
@@ -1589,19 +1900,39 @@ impl SearchTerms {
     }
 }
 
+// Every possible combination of the nine posting fields. Each field adds
+// its fixed weight once, even if several roots contributed it.
+const FIELD_WEIGHTS: [(u8, u8); 1 << 9] = {
+    let mut weights = [(0, 0); 1 << 9];
+    let mut mask = 0;
+    while mask < weights.len() {
+        let mut field = 0;
+        while field < ROOT_FIELD_WEIGHTS.len() {
+            let (bit, weight) = ROOT_FIELD_WEIGHTS[field];
+            if mask & bit as usize != 0 {
+                weights[mask].0 += weight;
+            }
+            field += 1;
+        }
+        field = 0;
+        while field < NESTED_FIELD_WEIGHTS.len() {
+            let (bit, weight) = NESTED_FIELD_WEIGHTS[field];
+            if mask & bit as usize != 0 {
+                weights[mask].1 += weight;
+            }
+            field += 1;
+        }
+        mask += 1;
+    }
+    weights
+};
+
 /// Summed fixed root and nested weights of a field mask.
-fn field_weights(fields: u16) -> (u64, u64) {
-    let root = ROOT_FIELD_WEIGHTS
-        .iter()
-        .filter(|(field, _)| fields & field != 0)
-        .map(|(_, weight)| u64::from(*weight))
-        .sum();
-    let nested = NESTED_FIELD_WEIGHTS
-        .iter()
-        .filter(|(field, _)| fields & field != 0)
-        .map(|(_, weight)| u64::from(*weight))
-        .sum();
-    (root, nested)
+fn field_weights(fields: u16) -> (u32, u32) {
+    #[cfg(test)]
+    WEIGHED_SEARCH_POSTINGS.with(|count| count.set(count.get() + 1));
+    let (root, nested) = FIELD_WEIGHTS[usize::from(fields)];
+    (u32::from(root), u32::from(nested))
 }
 
 /// Executable roots of one index, each a standalone entry: every
@@ -1629,8 +1960,22 @@ impl Eq for RootSearchCache {}
 /// Lazily built, never serialized, never compared cache of the root entries
 /// that entity entries group.
 #[derive(Clone, Debug, Default)]
-#[allow(clippy::type_complexity)]
-struct OperationEntryCache(OnceLock<Arc<BTreeMap<AiToolId, (AiToolId, AiCapabilityIndexEntry)>>>);
+struct OperationEntryCache(OnceLock<Arc<OperationEntries>>);
+
+#[derive(Debug, Default)]
+struct OperationEntries {
+    // Admission checks that source map keys match their entity IDs.
+    by_entity: Vec<(AiToolId, Vec<AiCapabilityIndexEntry>)>,
+    by_root: BTreeMap<AiToolId, (usize, usize)>,
+}
+
+impl OperationEntries {
+    fn get(&self, id: &AiToolId) -> Option<(&AiToolId, &AiCapabilityIndexEntry)> {
+        let &(entity, root) = self.by_root.get(id)?;
+        let (id, roots) = &self.by_entity[entity];
+        Some((id, &roots[root]))
+    }
+}
 
 impl PartialEq for OperationEntryCache {
     fn eq(&self, _: &Self) -> bool {
@@ -1670,8 +2015,10 @@ impl Eq for SearchTermCache {}
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct SearchRank {
-    root_semantics: u64,
-    nested_semantics: u64,
+    // The validated query contains at most 1,024 bytes, so the total
+    // fixed field weights across all of its terms fit in u32.
+    root_semantics: u32,
+    nested_semantics: u32,
     shape: u8,
 }
 
@@ -1681,32 +2028,21 @@ impl SearchRank {
     }
 }
 
-/// Ranks every matching entry of `indexes` against one query, counting
-/// every grouped operation of an entity entry.
-///
-/// Only the query text is tokenised. Each entry is scored from the postings
-/// of the query's terms, precomputed when its index was compiled, with fixed
-/// per-field weights. An entry's score depends only on the query and that
-/// entry's own metadata, never on any other entry.
-fn rank_entries<'a>(
-    indexes: impl IntoIterator<Item = &'a AiCapabilityIndex>,
-    query: &AiCapabilitySearchQuery,
-) -> Vec<(&'a AiCapabilityIndex, &'a AiCapabilityIndexEntry)> {
-    ranked_entries(indexes, query)
-        .into_iter()
-        .map(|(_, index, entry)| (index, entry))
-        .collect()
+struct RankedEntry<'a> {
+    rank: SearchRank,
+    index: &'a AiCapabilityIndex,
+    entry: &'a AiCapabilityIndexEntry,
+    // Entry ordinal in the owning view, or MAX for a deserialized index
+    // with mismatched entry keys, which must compare the resolved IDs.
+    ordinal: u32,
 }
 
-type RankedEntry<'a> = (
-    SearchRank,
-    &'a AiCapabilityIndex,
-    &'a AiCapabilityIndexEntry,
-);
-
+/// Scores the matching postings with fixed per-field weights. An entry's
+/// score depends only on its own metadata and grouped operations.
 fn ranked_entries<'a>(
     indexes: impl IntoIterator<Item = &'a AiCapabilityIndex>,
     query: &AiCapabilitySearchQuery,
+    maximum: Option<usize>,
 ) -> Vec<RankedEntry<'a>> {
     let terms = SearchTerms::parse(query);
     let mut ranked = Vec::new();
@@ -1720,7 +2056,7 @@ fn ranked_entries<'a>(
             &mut ranked,
         );
     }
-    sort_ranked(&mut ranked);
+    sort_ranked(&mut ranked, maximum);
     ranked
 }
 
@@ -1732,24 +2068,111 @@ fn rank_view<'a>(
     searchable: &SearchTermIndex,
     ranked: &mut Vec<RankedEntry<'a>>,
 ) {
-    for (position, score) in terms.scores(searchable) {
+    if searchable.ids_match_keys
+        && query
+            .namespace
+            .as_ref()
+            .is_some_and(|namespace| !searchable.namespaces.contains(namespace))
+    {
+        return;
+    }
+    let postings = terms.lists(searchable).collect::<Vec<_>>();
+    let mut push_rank = |position, entry: &'a AiCapabilityIndexEntry, score| {
         let keys = &searchable.entries[position as usize];
-        let Some(entry) = entries.get(&keys.id) else {
-            continue;
-        };
         if let Some(rank) = terms.filtered_rank(keys, entry, query, score, &|_| true) {
-            ranked.push((rank, index, entry));
+            ranked.push(RankedEntry {
+                rank,
+                index,
+                entry,
+                ordinal: if searchable.ids_match_keys {
+                    position
+                } else {
+                    u32::MAX
+                },
+            });
+        }
+    };
+    if postings.is_empty() {
+        return;
+    }
+    if searchable.ids_match_keys
+        && postings.iter().map(|list| list.len()).sum::<usize>() >= entries.len().div_ceil(2)
+    {
+        if let Some(name) = &terms.name_key {
+            // An exact name can match the entity, its own operation or any
+            // grouped root. Test those keys before reading broad postings.
+            for (position, keys) in searchable.entries.iter().enumerate() {
+                if (&keys.operation_key == name
+                    || keys.entity_key.as_ref() == Some(name)
+                    || keys.operation_keys.contains(name))
+                    && let Some(entry) = entries.get(&keys.id)
+                {
+                    let position = position as u32;
+                    push_rank(
+                        position,
+                        entry,
+                        SearchTerms::score_at(postings.iter().copied(), position, |posting| {
+                            posting.all
+                        }),
+                    );
+                }
+            }
+            return;
+        }
+        // The dense path walks the same BTree order used to assign positions.
+        // Its score buffer is local to this index. Sparse matches still avoid
+        // visiting the rest of the index.
+        let mut scores = vec![(0, 0); entries.len()];
+        for posting in postings.into_iter().flatten() {
+            let (root, nested) = field_weights(posting.all);
+            let score = &mut scores[posting.entry as usize];
+            score.0 += root;
+            score.1 += nested;
+        }
+        for (position, (entry, score)) in entries.values().zip(scores).enumerate() {
+            if score != (0, 0) {
+                push_rank(position as u32, entry, score);
+            }
+        }
+    } else {
+        let mut scores = BTreeMap::<u32, (u32, u32)>::new();
+        for posting in postings.into_iter().flatten() {
+            let (root, nested) = field_weights(posting.all);
+            let score = scores.entry(posting.entry).or_default();
+            score.0 += root;
+            score.1 += nested;
+        }
+        for (position, score) in scores {
+            let keys = &searchable.entries[position as usize];
+            if let Some(entry) = entries.get(&keys.id) {
+                push_rank(position, entry, score);
+            }
         }
     }
 }
 
-fn sort_ranked(ranked: &mut [RankedEntry<'_>]) {
-    ranked.sort_by(|left, right| {
-        right
-            .0
-            .cmp(&left.0)
-            .then_with(|| left.2.id.cmp(&right.2.id))
-    });
+fn sort_ranked(ranked: &mut Vec<RankedEntry<'_>>, maximum: Option<usize>) {
+    let compare = |left: &RankedEntry<'_>, right: &RankedEntry<'_>| {
+        right.rank.cmp(&left.rank).then_with(|| {
+            if left.ordinal != u32::MAX
+                && right.ordinal != u32::MAX
+                && std::ptr::eq(left.index, right.index)
+            {
+                left.ordinal.cmp(&right.ordinal)
+            } else {
+                left.entry.id.cmp(&right.entry.id)
+            }
+        })
+    };
+    // Only index-only search supplies a limit. Broker callers must receive
+    // the complete ordered ranking before asking the host for decisions.
+    if let Some(maximum) = maximum
+        && maximum < ranked.len()
+    {
+        ranked.select_nth_unstable_by(maximum, compare);
+        ranked.truncate(maximum);
+    }
+    ranked.sort_unstable_by(compare);
 }
 
 /// Ranks every executable root of `indexes` on its own metadata
@@ -1771,11 +2194,15 @@ fn rank_operation_entries<'a>(
             &mut ranked,
         );
     }
-    sort_ranked(&mut ranked);
+    sort_ranked(&mut ranked, None);
     ranked
         .into_iter()
-        .map(|(_, index, entry)| (index, entry))
+        .map(|hit| (hit.index, hit.entry))
         .collect()
+}
+
+const fn never_approved() -> AiApprovalRule {
+    AiApprovalRule::Never
 }
 
 fn search_candidate(entry: &AiCapabilityIndexEntry) -> AiCapabilitySearchCandidate {
@@ -1790,6 +2217,7 @@ fn search_candidate(entry: &AiCapabilityIndexEntry) -> AiCapabilitySearchCandida
         operation_shape: entry.operation_shape,
         capability_fingerprint: entry.capability_fingerprint.clone(),
         entry_fingerprint: entry.fingerprint.clone(),
+        approval: entry.approval,
         operations: entry
             .operations
             .iter()
@@ -1806,9 +2234,11 @@ fn generated_entry(
     id: AiToolId,
     kind: AiCapabilityKind,
     capability_fingerprint: &str,
+    contract_fingerprint: &str,
     result_record_cost: AiGraphqlResultRecordCostEstimate,
     catalogue_fingerprint: &str,
     operation: &GraphqlSemanticOperationDescriptor,
+    query: Option<&crate::AiGraphqlQueryCapability>,
     entities: &BTreeMap<&str, &graphql_orm_operation_catalog::GraphqlEntitySemanticMetadata>,
     schema_fingerprint: &str,
     target_policy_fingerprint: &str,
@@ -1828,7 +2258,7 @@ fn generated_entry(
         return Err(configuration_error("capability result entity is missing"));
     }
     let (scalar_fields, relationships, aggregate_features, result_classification) = entity
-        .map(entity_summaries)
+        .map(|entity| entity_summaries(entity, query))
         .transpose()?
         .unwrap_or_else(|| {
             (
@@ -1856,15 +2286,16 @@ fn generated_entry(
         entity_name: entity_name.map(str::to_owned),
         operation_name: operation.field_name.clone(),
         operation_shape: shape,
-        scalar_fields,
-        relationships,
-        aggregate_features,
+        scalar_fields: scalar_fields.into(),
+        relationships: relationships.into(),
+        aggregate_features: Arc::new(aggregate_features),
         result_classification,
         result_description: generated_result_description(operation),
         result_record_cost,
         risk: generated_risk(kind, operation),
         approval: generated_approval(kind, operation),
         capability_fingerprint: capability_fingerprint.to_owned(),
+        contract_fingerprint: contract_fingerprint.to_owned(),
         catalogue_fingerprint: catalogue_fingerprint.to_owned(),
         schema_fingerprint: schema_fingerprint.to_owned(),
         target_policy_fingerprint: target_policy_fingerprint.to_owned(),
@@ -1922,6 +2353,7 @@ fn entity_entry(
             risk: root.risk,
             approval: root.approval,
             capability_fingerprint: root.capability_fingerprint.clone(),
+            contract_fingerprint: root.contract_fingerprint.clone(),
             catalogue_fingerprint: root.catalogue_fingerprint.clone(),
         })
         .collect::<Vec<_>>();
@@ -1950,6 +2382,20 @@ fn entity_entry(
             }))
             .collect::<Vec<_>>(),
     }));
+    let contract_fingerprint = sha256_json(&json!({
+        "version": AI_CAPABILITY_ENTITY_VERSION,
+        "kind": "generated_entity_contract",
+        "id": id.as_str(),
+        "entity": entity,
+        "operations": members
+            .iter()
+            .map(|member| json!({
+                "id": member.capability_id.as_str(),
+                "operation": member.operation_name,
+                "contract": member.contract_fingerprint,
+            }))
+            .collect::<Vec<_>>(),
+    }));
     let mut entry = AiCapabilityIndexEntry {
         id,
         kind: AiCapabilityKind::GeneratedEntity,
@@ -1963,9 +2409,9 @@ fn entity_entry(
         entity_name: Some(entity.to_owned()),
         operation_name: entity.to_owned(),
         operation_shape: AiCapabilityOperationShape::Entity,
-        scalar_fields: first.scalar_fields.clone(),
-        relationships: first.relationships.clone(),
-        aggregate_features: first.aggregate_features.clone(),
+        scalar_fields: Arc::clone(&first.scalar_fields),
+        relationships: Arc::clone(&first.relationships),
+        aggregate_features: Arc::clone(&first.aggregate_features),
         result_classification: first.result_classification,
         result_description,
         result_record_cost,
@@ -1985,6 +2431,7 @@ fn entity_entry(
             ));
         },
         capability_fingerprint,
+        contract_fingerprint,
         catalogue_fingerprint: catalogue_fingerprint.to_owned(),
         schema_fingerprint: first.schema_fingerprint.clone(),
         target_policy_fingerprint: first.target_policy_fingerprint.clone(),
@@ -2101,15 +2548,18 @@ fn member_entry(
         entity_name,
         operation_name: member.operation_name.clone(),
         operation_shape: member.operation_shape,
-        scalar_fields: entity.scalar_fields.clone(),
-        relationships: entity.relationships.clone(),
-        aggregate_features: entity.aggregate_features.clone(),
+        // The eager root cache keeps exact root entries for lookups and policy.
+        // Each root shares the entity summaries validated when it was grouped.
+        scalar_fields: Arc::clone(&entity.scalar_fields),
+        relationships: Arc::clone(&entity.relationships),
+        aggregate_features: Arc::clone(&entity.aggregate_features),
         result_classification: entity.result_classification,
         result_description: member.result_description.clone(),
         result_record_cost: member.result_record_cost,
         risk: member.risk,
         approval: member.approval,
         capability_fingerprint: member.capability_fingerprint.clone(),
+        contract_fingerprint: member.contract_fingerprint.clone(),
         catalogue_fingerprint: member.catalogue_fingerprint.clone(),
         schema_fingerprint: entity.schema_fingerprint.clone(),
         target_policy_fingerprint: entity.target_policy_fingerprint.clone(),
@@ -2197,9 +2647,9 @@ fn static_entry(
         entity_name: None,
         operation_name,
         operation_shape: AiCapabilityOperationShape::Custom,
-        scalar_fields: Vec::new(),
-        relationships: Vec::new(),
-        aggregate_features: AiCapabilityAggregateFeatures::default(),
+        scalar_fields: Arc::default(),
+        relationships: Arc::default(),
+        aggregate_features: Arc::default(),
         result_classification: descriptor.maximum_classification,
         result_description: format!(
             "Bounded result: at most {} records and {} bytes.",
@@ -2213,6 +2663,7 @@ fn static_entry(
         risk: descriptor.risk,
         approval: descriptor.approval,
         capability_fingerprint: descriptor.fingerprint.clone(),
+        contract_fingerprint: descriptor.fingerprint.clone(),
         catalogue_fingerprint: semantic_catalogue_fingerprint.to_owned(),
         schema_fingerprint: schema_fingerprint.to_owned(),
         target_policy_fingerprint: target_policy_fingerprint.to_owned(),
@@ -2233,6 +2684,7 @@ type EntitySummaries = (
 
 fn entity_summaries(
     entity: &graphql_orm_operation_catalog::GraphqlEntitySemanticMetadata,
+    query: Option<&crate::AiGraphqlQueryCapability>,
 ) -> Result<EntitySummaries, AiError> {
     validate_text(
         &entity.description,
@@ -2244,6 +2696,11 @@ fn entity_summaries(
     let mut aggregate = AiCapabilityAggregateFeatures::default();
     let mut result_classification = classification(entity.default_classification);
     for field in entity.fields.iter().filter(public_field) {
+        if let Some(query) = query
+            && !query.indexes_field(&entity.entity_name, field)?
+        {
+            continue;
+        }
         validate_public_name(&field.field_name, "field name")?;
         validate_text(
             &field.description,
@@ -2318,6 +2775,19 @@ fn exact_operation<'a>(
         ));
     }
     Ok(operation)
+}
+
+fn require_catalogue_target<'a>(
+    target_id: &GraphqlExecutionTargetId,
+    capability_targets: impl IntoIterator<Item = &'a GraphqlExecutionTargetId>,
+) -> Result<(), AiError> {
+    if capability_targets
+        .into_iter()
+        .any(|capability_target| capability_target != target_id)
+    {
+        return Err(configuration_error("capability catalogue target differs"));
+    }
+    Ok(())
 }
 
 fn validate_catalogue_binding(
@@ -2470,6 +2940,10 @@ fn validate_entry_text(entry: &AiCapabilityIndexEntry) -> Result<(), AiError> {
         "capability result description",
     )?;
     validate_fingerprint(&entry.capability_fingerprint, "capability fingerprint")?;
+    validate_fingerprint(
+        &entry.contract_fingerprint,
+        "capability contract fingerprint",
+    )?;
     validate_fingerprint(&entry.catalogue_fingerprint, "catalogue fingerprint")?;
     Ok(())
 }
@@ -2587,6 +3061,7 @@ thread_local! {
     /// Number of entries an index-set compilation measured on this thread,
     /// for tests that prove a set reuses each member index's measurements.
     static MEASURED_SET_ENTRIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static WEIGHED_SEARCH_POSTINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn search_tokens(value: &str) -> Vec<String> {
@@ -2695,8 +3170,16 @@ mod tests {
     }
 
     fn synthetic_shape_index(entity_count: usize) -> AiCapabilityIndex {
+        synthetic_shape_index_for(entity_count, "inventory", "synthetic-application")
+    }
+
+    fn synthetic_shape_index_for(
+        entity_count: usize,
+        namespace: &str,
+        target: &str,
+    ) -> AiCapabilityIndex {
         let semantic = semantic_catalogue();
-        let target_id = GraphqlExecutionTargetId::parse("synthetic-application").expect("target");
+        let target_id = GraphqlExecutionTargetId::parse(target).expect("target");
         let mut entries = BTreeMap::new();
         for entity_index in 0..entity_count {
             let entity = format!("SyntheticEntity{entity_index:03}");
@@ -2715,7 +3198,7 @@ mod tests {
                     AiCapabilityOperationShape::KeysetList => "keyset",
                     _ => unreachable!("synthetic shape is fixed"),
                 };
-                let id = format!("inventory.synthetic_{entity_index:03}_{shape_id}");
+                let id = format!("{namespace}.synthetic_{entity_index:03}_{shape_id}");
                 let mut entry = static_entry(
                     descriptor(
                         &id,
@@ -2750,6 +3233,8 @@ mod tests {
             operation_entries: OperationEntryCache::default(),
             root_search: RootSearchCache::default(),
             membership: MembershipCache::default(),
+            compiled_mutations: false,
+            compiled_subscriptions: false,
         }
     }
 
@@ -2899,7 +3384,8 @@ mod tests {
             target_entity: "Assignment".to_owned(),
             to_many: true,
             arguments: BTreeSet::new(),
-        }];
+        }]
+        .into();
         records.fingerprint = entry_fingerprint(&records);
 
         let entries =
@@ -2917,6 +3403,8 @@ mod tests {
             operation_entries: OperationEntryCache::default(),
             root_search: RootSearchCache::default(),
             membership: MembershipCache::default(),
+            compiled_mutations: false,
+            compiled_subscriptions: false,
         };
         let result = index
             .search(&AiCapabilitySearchQuery {
@@ -2963,6 +3451,8 @@ mod tests {
             operation_entries: OperationEntryCache::default(),
             root_search: RootSearchCache::default(),
             membership: MembershipCache::default(),
+            compiled_mutations: false,
+            compiled_subscriptions: false,
         };
         let result = index
             .search(&AiCapabilitySearchQuery {
@@ -3342,8 +3832,8 @@ mod tests {
         terms: &BTreeSet<String>,
         shape_intent: Option<AiCapabilityOperationShape>,
     ) -> SearchRank {
-        let mut root_semantics = 0_u64;
-        let mut nested_semantics = 0_u64;
+        let mut root_semantics = 0_u32;
+        let mut nested_semantics = 0_u32;
         let id = search_terms(entry.id.as_str());
         let name = search_terms(&entry.name);
         let mut operation = search_terms(&entry.operation_name);
@@ -3378,15 +3868,15 @@ mod tests {
             if search_shape_term(term) {
                 continue;
             }
-            root_semantics += u64::from(id.contains(term)) * 12;
-            root_semantics += u64::from(name.contains(term)) * 11;
-            root_semantics += u64::from(operation.contains(term)) * 10;
-            root_semantics += u64::from(entity.contains(term)) * 9;
-            root_semantics += u64::from(target.contains(term)) * 8;
-            root_semantics += u64::from(namespace.contains(term)) * 8;
-            root_semantics += u64::from(description.contains(term)) * 7;
-            nested_semantics += u64::from(relationships.contains(term)) * 3;
-            nested_semantics += u64::from(fields.contains(term)) * 2;
+            root_semantics += u32::from(id.contains(term)) * 12;
+            root_semantics += u32::from(name.contains(term)) * 11;
+            root_semantics += u32::from(operation.contains(term)) * 10;
+            root_semantics += u32::from(entity.contains(term)) * 9;
+            root_semantics += u32::from(target.contains(term)) * 8;
+            root_semantics += u32::from(namespace.contains(term)) * 8;
+            root_semantics += u32::from(description.contains(term)) * 7;
+            nested_semantics += u32::from(relationships.contains(term)) * 3;
+            nested_semantics += u32::from(fields.contains(term)) * 2;
         }
         SearchRank {
             root_semantics,
@@ -3509,6 +3999,7 @@ mod tests {
         let decoded: AiCapabilityIndex = serde_json::from_str(&encoded).expect("decode");
         assert!(decoded.search_terms.0.get().is_none());
         assert_eq!(decoded, compiled);
+        assert_eq!(serde_json::to_string(&decoded).expect("re-encode"), encoded);
         assert_eq!(decoded.fingerprint(), compiled.fingerprint());
         assert_eq!(
             decoded.search(&query("warehouse")).expect("decoded search"),
@@ -3580,10 +4071,111 @@ mod tests {
         }
     }
 
+    #[test]
+    fn complete_ranking_and_bounded_prefix_break_ties_by_capability_id() {
+        let compile = |target: &str, ids: [&str; 2]| {
+            AiCapabilityIndex::compile(
+                GraphqlExecutionTargetId::parse(target).expect("target"),
+                "schema-v1",
+                &semantic_catalogue(),
+                None,
+                None,
+                None,
+                ids.map(|id| descriptor(id, "Reconcile archived invoices.", 0)),
+                "policy-v1",
+                AiCapabilityIndexLimits::default(),
+            )
+            .expect("index")
+        };
+        let first = compile("alpha", ["records.a", "audit.d"]);
+        let second = compile("beta", ["audit.b", "records.c"]);
+        let set = AiCapabilityIndexSet::compile([first, second]).expect("set");
+        let mut query = query("reconcile");
+        query.maximum_results = 2;
+        for (namespace, expected) in [
+            (None, vec!["audit.b", "audit.d", "records.a", "records.c"]),
+            (Some("audit"), vec!["audit.b", "audit.d"]),
+        ] {
+            query.namespace = namespace.map(str::to_owned);
+            let ranked = set.ranked_matches(&query).expect("ranked matches");
+            assert_eq!(
+                ranked
+                    .iter()
+                    .map(|entry| entry.entry().id.as_str())
+                    .collect::<Vec<_>>(),
+                expected
+            );
+            let bounded = set.search(&query).expect("bounded search");
+            assert_eq!(bounded.index_set_fingerprint, set.fingerprint());
+            assert_eq!(
+                bounded.candidates,
+                ranked
+                    .iter()
+                    .take(2)
+                    .map(|entry| entry.candidate())
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
+    fn exact_scope_scores_only_matching_entry_postings() {
+        let index = synthetic_entity_index(40);
+        let set = AiCapabilityIndexSet::compile([Arc::new(index)]).expect("set");
+        let mut query = query("list inventory records");
+        query.namespace = Some("inventory".to_owned());
+        query.entity_or_operation = Some("synthetic014keyset".to_owned());
+
+        let expected = reference_ranking(&[set.indexes().next().expect("index")], &query);
+        assert_eq!(expected.len(), 1, "grouped operation must match the name");
+        WEIGHED_SEARCH_POSTINGS.with(|count| count.set(0));
+        let ranked = set.ranked_matches(&query).expect("ranked matches");
+        assert_eq!(
+            ranked
+                .iter()
+                .map(|entry| entry.entry().id.as_str())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert!(WEIGHED_SEARCH_POSTINGS.with(std::cell::Cell::get) <= 2);
+    }
+
+    #[test]
+    fn broad_search_preserves_exact_id_lookup_for_deserialized_entries() {
+        let index = synthetic_entity_index(4);
+        let id = index.entries().next().expect("entry").id.as_str();
+        let mut encoded = serde_json::to_value(&index).expect("encoded index");
+        let entries = encoded["entries"].as_object_mut().expect("entries");
+        let moved = entries.remove(id).expect("original key");
+        entries.insert("inventory.renamed_entity".to_owned(), moved);
+        let decoded: AiCapabilityIndex = serde_json::from_value(encoded).expect("decoded index");
+
+        let query = query("records");
+        let expected = index
+            .search(&query)
+            .expect("original results")
+            .candidates
+            .into_iter()
+            .filter(|candidate| candidate.id.as_str() != id)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            expected.len(),
+            3,
+            "broad term should match the other entries"
+        );
+        assert_eq!(
+            decoded.search(&query).expect("decoded search").candidates,
+            expected
+        );
+    }
+
     /// Groups the synthetic per-root entries of every entity into entity
     /// entries, as compilation does for a query catalogue.
     fn synthetic_entity_index(entity_count: usize) -> AiCapabilityIndex {
-        let roots = synthetic_shape_index(entity_count);
+        group_synthetic_roots(synthetic_shape_index(entity_count))
+    }
+
+    fn group_synthetic_roots(roots: AiCapabilityIndex) -> AiCapabilityIndex {
         let mut by_entity = BTreeMap::<String, Vec<AiCapabilityIndexEntry>>::new();
         for entry in roots.entries.values() {
             let mut entry = entry.clone();
@@ -3615,6 +4207,8 @@ mod tests {
             operation_entries: OperationEntryCache::default(),
             root_search: RootSearchCache::default(),
             membership: MembershipCache::default(),
+            compiled_mutations: false,
+            compiled_subscriptions: false,
             ..roots
         }
     }
@@ -3837,6 +4431,92 @@ mod tests {
     }
 
     #[test]
+    fn grouped_roots_share_metadata_and_preserve_the_wire_format() {
+        let roots = synthetic_shape_index(1);
+        let mut encoded = serde_json::to_value(roots).expect("wire index");
+        for entry in encoded["entries"]
+            .as_object_mut()
+            .expect("entries")
+            .values_mut()
+        {
+            entry["scalar_fields"] = json!([{
+                "name": "amount",
+                "description": "Recorded amount",
+                "filterable": true,
+                "sortable": true,
+                "groupable": false,
+                "aggregates": ["sum"],
+            }]);
+            entry["relationships"] = json!([{
+                "name": "items",
+                "description": "Related items",
+                "target_entity": "Item",
+                "to_many": true,
+                "arguments": ["first"],
+            }]);
+            entry["aggregate_features"] = json!({
+                "count": true,
+                "sum_fields": ["amount"],
+                "group_by_fields": [],
+            });
+        }
+        let index = group_synthetic_roots(serde_json::from_value(encoded).expect("index"));
+        let encoded = serde_json::to_vec(&index).expect("wire index");
+        let decoded: AiCapabilityIndex = serde_json::from_slice(&encoded).expect("decoded index");
+        assert_eq!(serde_json::to_vec(&decoded).expect("wire index"), encoded);
+
+        let mut wire_digest = Sha256::new();
+        wire_digest.update(&encoded);
+        let entity = decoded.entries().next().expect("entity");
+        for member in &entity.operations {
+            let root = decoded.entry(&member.capability_id).expect("grouped root");
+            wire_digest.update(serde_json::to_vec(root).expect("wire root"));
+        }
+        // Serialized index and reconstructed roots from the Vec-backed layout,
+        // at index version 4.
+        assert_eq!(
+            hex::encode(wire_digest.finalize()),
+            "02329d280b0dc8dcbb153283c22e86052cfb062fe2fd08d902b95ce7fbd62afc"
+        );
+        for member in &entity.operations {
+            let root = decoded.entry(&member.capability_id).expect("grouped root");
+            let operation = decoded
+                .operation_entry(&entity.id, &member.operation_name)
+                .expect("operation lookup");
+            assert!(std::ptr::eq(root, operation));
+            assert!(Arc::ptr_eq(&root.scalar_fields, &entity.scalar_fields));
+            assert!(Arc::ptr_eq(&root.relationships, &entity.relationships));
+            assert!(Arc::ptr_eq(
+                &root.aggregate_features,
+                &entity.aggregate_features
+            ));
+        }
+    }
+
+    #[test]
+    fn grouped_root_iterator_preserves_operation_order_and_exact_entries() {
+        let set = AiCapabilityIndexSet::compile([Arc::new(synthetic_entity_index(3))])
+            .expect("entity set");
+        for candidate in set.browse_matches(None, None).expect("entities") {
+            let roots = candidate.iter_grouped_roots().collect::<Vec<_>>();
+            assert_eq!(roots.len(), candidate.entry().operations.len());
+            assert!(!roots.is_empty());
+            for (root, member) in roots.iter().zip(&candidate.entry().operations) {
+                assert_eq!(root.entry().id, member.capability_id);
+                assert!(std::ptr::eq(root.index(), candidate.index()));
+                assert!(std::ptr::eq(
+                    root.entry(),
+                    candidate
+                        .index()
+                        .entry(&member.capability_id)
+                        .expect("root")
+                ));
+                assert!(root.iter_grouped_roots().next().is_none());
+            }
+        }
+    }
+
+    #[test]
     fn scores_depend_only_on_the_query_and_the_entry_itself() {
         // Adding many entries that share the query's terms changes neither
         // the score nor the relative order of the original entries: no
@@ -3849,22 +4529,22 @@ mod tests {
             "count Synthetic002aggregate",
         ] {
             let query = query(text);
-            let small_ranks = ranked_entries([&small], &query)
+            let small_ranks = ranked_entries([&small], &query, None)
                 .into_iter()
-                .map(|(rank, _, entry)| (entry.id.clone(), rank))
+                .map(|hit| (hit.entry.id.clone(), hit.rank))
                 .collect::<Vec<_>>();
-            let large_ranks = ranked_entries([&large], &query)
+            let large_ranks = ranked_entries([&large], &query, None)
                 .into_iter()
-                .map(|(rank, _, entry)| (entry.id.clone(), rank))
+                .map(|hit| (hit.entry.id.clone(), hit.rank))
                 .collect::<BTreeMap<_, _>>();
             assert!(!small_ranks.is_empty(), "{text:?}");
             for (id, rank) in &small_ranks {
                 assert_eq!(large_ranks.get(id), Some(rank), "{text:?} {id:?}");
             }
             let small_order = small_ranks.iter().map(|(id, _)| id).collect::<Vec<_>>();
-            let large_order = ranked_entries([&large], &query)
+            let large_order = ranked_entries([&large], &query, None)
                 .into_iter()
-                .map(|(_, _, entry)| &entry.id)
+                .map(|hit| &hit.entry.id)
                 .filter(|id| small.entries.contains_key(*id))
                 .collect::<Vec<_>>();
             assert_eq!(
@@ -3929,6 +4609,8 @@ mod tests {
             operation_entries: OperationEntryCache::default(),
             root_search: RootSearchCache::default(),
             membership: MembershipCache::default(),
+            compiled_mutations: false,
+            compiled_subscriptions: false,
             ..roots
         }
     }
@@ -3941,6 +4623,115 @@ mod tests {
             .expect("member")
             .capability_id
             .clone()
+    }
+
+    #[test]
+    fn rank_admitted_matches_per_entry_lookup_in_dense_and_sparse_targets() {
+        let compiled = synthetic_entity_index(40);
+        let encoded = serde_json::to_vec(&compiled).expect("serialize");
+        let decoded = serde_json::from_slice::<AiCapabilityIndex>(&encoded).expect("decode");
+        let second = group_synthetic_roots(synthetic_shape_index_for(
+            13,
+            "archive",
+            "archive-application",
+        ));
+        let set = AiCapabilityIndexSet::compile([Arc::new(decoded), Arc::new(second)])
+            .expect("index set");
+        let broad = set
+            .ranked_matches(&query("operator records"))
+            .expect("neutral ranking");
+        assert_eq!(broad.len(), 53);
+
+        for step in [1, 5] {
+            let mut admitted = broad
+                .iter()
+                .copied()
+                .rev()
+                .step_by(step)
+                .enumerate()
+                .map(|(position, candidate)| {
+                    let roots = candidate
+                        .entry()
+                        .operations
+                        .iter()
+                        .enumerate()
+                        .filter(|(root, _)| (position + root) % 3 != 0)
+                        .map(|(_, root)| root.capability_id.clone())
+                        .collect();
+                    (candidate, roots)
+                })
+                .collect::<Vec<_>>();
+            // Equal ranks for the same ID retain input order. Another copy
+            // of that same entry must use its own admitted roots.
+            admitted.push(admitted[0].clone());
+            admitted.push((admitted[0].0, BTreeSet::new()));
+            let exact_root = admitted[0].0.entry().operations[1].operation_name.clone();
+            for current in [
+                AiCapabilitySearchQuery {
+                    maximum_results: 1,
+                    ..query("operator records")
+                },
+                query("keyset operator records"),
+                query("SyntheticEntity017"),
+                AiCapabilitySearchQuery {
+                    entity_or_operation: Some(exact_root),
+                    ..query("list operator records")
+                },
+            ] {
+                let terms = SearchTerms::parse(&current);
+                let mut reference = admitted
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(pos, (hit, roots))| {
+                        let searchable = hit.index().search_terms();
+                        let ordinal = searchable.positions[&hit.entry().id];
+                        let permits = |operation: usize| {
+                            hit.entry()
+                                .operations
+                                .get(operation)
+                                .is_some_and(|root| roots.contains(&root.capability_id))
+                        };
+                        terms
+                            .rank(searchable, ordinal, hit.entry(), &current, &permits)
+                            .map(|rank| (rank, pos))
+                    })
+                    .collect::<Vec<_>>();
+                reference.sort_by(|a, b| {
+                    b.0.cmp(&a.0)
+                        .then_with(|| admitted[a.1].0.entry().id.cmp(&admitted[b.1].0.entry().id))
+                });
+                assert_eq!(
+                    set.rank_admitted(&current, &admitted).expect("rerank"),
+                    reference
+                        .into_iter()
+                        .map(|(_, pos)| pos)
+                        .collect::<Vec<_>>(),
+                    "step {step}, query {current:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rank_admitted_requires_the_exact_index_and_a_searchable_entry() {
+        let index = Arc::new(synthetic_entity_index(2));
+        let set = AiCapabilityIndexSet::compile([Arc::clone(&index)]).expect("set");
+        let foreign =
+            AiCapabilityIndexSet::compile([Arc::new(index.as_ref().clone())]).expect("foreign set");
+        let search = query("operator records");
+        let own = set.ranked_matches(&search).expect("own ranking")[0];
+        let other = foreign.ranked_matches(&search).expect("foreign ranking")[0];
+        assert_eq!(own.index(), other.index());
+        let root = own.iter_grouped_roots().next().expect("grouped root");
+        for (first, second) in [(own, other), (other, own), (own, root)] {
+            assert!(
+                set.rank_admitted(
+                    &search,
+                    &[(first, BTreeSet::new()), (second, BTreeSet::new())]
+                )
+                .is_err()
+            );
+        }
     }
 
     #[test]
@@ -4081,6 +4872,8 @@ mod tests {
             operation_entries: OperationEntryCache::default(),
             root_search: RootSearchCache::default(),
             membership: MembershipCache::default(),
+            compiled_mutations: false,
+            compiled_subscriptions: false,
             ..index.clone()
         };
         for text in [
@@ -4098,5 +4891,299 @@ mod tests {
                 .collect::<Vec<_>>();
             assert_eq!(actual, reference_ranking(&[&roots], &query), "{text:?}");
         }
+    }
+
+    #[test]
+    fn index_refuses_a_catalogue_compiled_for_another_logical_target() {
+        use graphql_orm_operation_catalog::{
+            AiMutationExecutionPolicy, GraphqlEntitySemanticMetadata,
+            GraphqlSemanticArgumentDescriptor, GraphqlSubscriptionConditionField,
+            GraphqlSubscriptionConditionOperator, GraphqlSubscriptionObservationDescriptor,
+            GraphqlSubscriptionReplayMode,
+        };
+
+        let served = GraphqlExecutionTargetId::parse("served-application").expect("served target");
+        let other = GraphqlExecutionTargetId::parse("other-application").expect("other target");
+        let scalar = |field_name: &str, scalar_name: &str| GraphqlSemanticFieldMetadata {
+            field_name: field_name.to_owned(),
+            description: format!("Reviewed public {field_name}."),
+            type_ref: GraphqlSemanticTypeRef::named(
+                scalar_name,
+                GraphqlSemanticTypeKind::Scalar,
+                false,
+            ),
+            selectable: true,
+            filter_operators: Vec::new(),
+            filter_input: None,
+            sortable: false,
+            groupable: false,
+            aggregate_operators: Vec::new(),
+            aggregate_value_kind: None,
+            relationship: None,
+            classification: GraphqlSemanticClassification::Internal,
+            export: GraphqlSemanticExport::Exportable,
+            has_field_policy: false,
+        };
+        let entity = GraphqlEntitySemanticMetadata {
+            generated_input_members: Vec::new(),
+            entity_name: "Record".to_owned(),
+            description: "A reviewed application record.".to_owned(),
+            default_classification: GraphqlSemanticClassification::Internal,
+            fields: vec![scalar("recordId", "ID"), scalar("subject", "String")].into_boxed_slice(),
+            label_fields: Vec::new(),
+            record_version: None,
+        };
+        let argument = GraphqlSemanticArgumentDescriptor {
+            graphql_name: "recordId".to_owned(),
+            description: "Reviewed record identifier.".to_owned(),
+            type_ref: GraphqlSemanticTypeRef::named("ID", GraphqlSemanticTypeKind::Scalar, false),
+        };
+        let operation = |kind, field_name: &str| {
+            let operation = GraphqlSemanticOperationDescriptor::custom(
+                kind,
+                field_name,
+                "Operate on one reviewed application record.",
+                vec![argument.clone()],
+                GraphqlSemanticTypeRef::named("Record", GraphqlSemanticTypeKind::Object, false),
+                true,
+            )
+            .expect("operation semantics");
+            if kind == GraphqlOperationKind::Mutation {
+                operation
+                    .with_ai_mutation_execution(AiMutationExecutionPolicy::Automatic)
+                    .expect("mutation policy")
+            } else {
+                operation
+            }
+        };
+        let query_sdl = "schema { query: Query } type Query { GeneratedRecord(recordId: ID!): Record! } type Record { recordId: ID!, subject: String! }";
+        let query_semantics = GraphqlSemanticCatalog::compose_with_custom(
+            [entity.clone()],
+            &GraphqlOperationCatalog::compose(std::iter::empty()),
+            [operation(GraphqlOperationKind::Query, "GeneratedRecord")],
+        )
+        .expect("query semantics");
+        let queries = AiGraphqlQueryCapabilityCatalog::compile(
+            "records",
+            served.clone(),
+            query_sdl,
+            &query_semantics,
+            crate::AiGraphqlQueryCapabilityLimits::default(),
+        )
+        .expect("query catalogue");
+        let compile_queries = |target: &GraphqlExecutionTargetId| {
+            AiCapabilityIndex::compile(
+                target.clone(),
+                queries.finished_schema_fingerprint(),
+                &query_semantics,
+                Some(&queries),
+                None,
+                None,
+                [],
+                "target-policy-v1",
+                AiCapabilityIndexLimits::default(),
+            )
+        };
+        assert!(compile_queries(&served).is_ok());
+        let query_refusal = compile_queries(&other).expect_err("query target must match");
+        assert!(
+            query_refusal.to_string().contains("target differs"),
+            "{query_refusal}"
+        );
+
+        let mutation_sdl = "schema { query: Query, mutation: Mutation } type Query { health: Boolean! } type Mutation { UpdateRecord(recordId: ID!): Record! } type Record { recordId: ID!, subject: String! }";
+        let mutation_semantics = GraphqlSemanticCatalog::compose_with_custom(
+            [entity.clone()],
+            &GraphqlOperationCatalog::compose(std::iter::empty()),
+            [operation(GraphqlOperationKind::Mutation, "UpdateRecord")],
+        )
+        .expect("mutation semantics");
+        let mutations = crate::AiGraphqlMutationCapabilityCatalog::compile(
+            "records",
+            served.clone(),
+            mutation_sdl,
+            &mutation_semantics,
+            crate::AiGraphqlQueryCapabilityLimits::default(),
+        )
+        .expect("mutation catalogue");
+        assert!(mutations.capabilities().next().is_some());
+        let mutation_refusal = AiCapabilityIndex::compile(
+            other.clone(),
+            mutations.finished_schema_fingerprint(),
+            &mutation_semantics,
+            None,
+            Some(&mutations),
+            None,
+            [],
+            "target-policy-v1",
+            AiCapabilityIndexLimits::default(),
+        )
+        .expect_err("mutation target must match");
+        assert!(
+            mutation_refusal.to_string().contains("target differs"),
+            "{mutation_refusal}"
+        );
+
+        let subscription_sdl = "schema { query: Query, subscription: Subscription } type Query { health: Boolean! } type Subscription { RecordChanged(recordId: ID!): Record! } type Record { recordId: ID!, subject: String! }";
+        let subscription = GraphqlSemanticOperationDescriptor::custom(
+            GraphqlOperationKind::Subscription,
+            "RecordChanged",
+            "Observe reviewed record changes.",
+            vec![argument],
+            GraphqlSemanticTypeRef::named("Record", GraphqlSemanticTypeKind::Object, false),
+            true,
+        )
+        .expect("subscription semantics")
+        .with_subscription_observation(GraphqlSubscriptionObservationDescriptor {
+            replay_mode: GraphqlSubscriptionReplayMode::ReplayThenLive,
+            maximum_duration_seconds: Some(120),
+            maximum_events: Some(20),
+            condition_fields: vec![GraphqlSubscriptionConditionField {
+                field_name: "recordId".to_owned(),
+                operators: vec![GraphqlSubscriptionConditionOperator::Equal],
+            }],
+        })
+        .expect("subscription observation");
+        let subscription_semantics = GraphqlSemanticCatalog::compose_with_custom(
+            [entity],
+            &GraphqlOperationCatalog::compose(std::iter::empty()),
+            [subscription],
+        )
+        .expect("subscription semantics");
+        let subscriptions = crate::AiGraphqlSubscriptionCapabilityCatalog::compile(
+            "records",
+            served,
+            subscription_sdl,
+            &subscription_semantics,
+            crate::AiGraphqlSubscriptionCapabilityLimits::default(),
+        )
+        .expect("subscription catalogue");
+        assert!(subscriptions.capabilities().next().is_some());
+        let subscription_refusal = AiCapabilityIndex::compile(
+            other,
+            subscriptions.finished_schema_fingerprint(),
+            &subscription_semantics,
+            None,
+            None,
+            Some(&subscriptions),
+            [],
+            "target-policy-v1",
+            AiCapabilityIndexLimits::default(),
+        )
+        .expect_err("subscription target must match");
+        assert!(
+            subscription_refusal.to_string().contains("target differs"),
+            "{subscription_refusal}"
+        );
+    }
+
+    #[test]
+    fn persisted_v3_index_from_wrong_target_is_refused_with_recompile_error() {
+        // Exact v3 index JSON produced before the target-match check existed:
+        // header target_id is `other-application`, while the grouped operation
+        // belongs to a query catalogue compiled for `served-application` with
+        // the same finished SDL.
+        let prefix_v3_json = r#"{
+  "version": 3,
+  "target_id": "other-application",
+  "schema_fingerprint": "18985d60d5b8f5bff1c02028e8098bad159de962feed50b1cea471677db10fc9",
+  "semantic_catalogue_fingerprint": "fc67ccdf4b7548a10f2d3b2b561ad3edbfb8eaea0842958fc8fa854fa0054133",
+  "target_policy_fingerprint": "target-policy-v1",
+  "entries": {
+    "records.entity.record.grouped-fa5182b2827c3b3f": {
+      "id": "records.entity.record.grouped-fa5182b2827c3b3f",
+      "kind": "generated_entity",
+      "name": "Record records",
+      "description": "A reviewed application record.",
+      "namespace": "records",
+      "entity_name": "Record",
+      "operation_name": "Record",
+      "operation_shape": "entity",
+      "scalar_fields": [
+        {
+          "name": "recordId",
+          "description": "Reviewed public recordId.",
+          "filterable": false,
+          "sortable": false,
+          "groupable": false,
+          "aggregates": []
+        },
+        {
+          "name": "subject",
+          "description": "Reviewed public subject.",
+          "filterable": false,
+          "sortable": false,
+          "groupable": false,
+          "aggregates": []
+        }
+      ],
+      "relationships": [],
+      "aggregate_features": {
+        "count": false,
+        "sum_fields": [],
+        "group_by_fields": []
+      },
+      "result_classification": "internal",
+      "result_description": "Bounded Record reads (use); choose one operation per call.",
+      "result_record_cost": {
+        "maximumRootRecords": 1,
+        "maximumTotalRecords": 100,
+        "rootBoundRequired": false
+      },
+      "risk": "read_only",
+      "approval": "none",
+      "capability_fingerprint": "a12e77661d1bfc3dac7974edde0a386fb9304c1b6b25df4ac32a833df8f6aa0a",
+      "contract_fingerprint": "285a7ab2f0b4aa0e943d11318cd4b48f2b1ff384512a02d39adc8214d1d2201c",
+      "catalogue_fingerprint": "ec69edfed4e04b2610ad716ed63a35b593bb23bfe146e9d7d07a3d59d41d0360",
+      "schema_fingerprint": "18985d60d5b8f5bff1c02028e8098bad159de962feed50b1cea471677db10fc9",
+      "target_policy_fingerprint": "target-policy-v1",
+      "operations": [
+        {
+          "capability_id": "records.query.generatedrecord.auto-61f84ce4338574e4",
+          "operation_name": "GeneratedRecord",
+          "operation_shape": "custom",
+          "description": "Operate on one reviewed application record.",
+          "result_description": "Bounded use result for GeneratedRecord.",
+          "result_record_cost": {
+            "maximumRootRecords": 1,
+            "maximumTotalRecords": 100,
+            "rootBoundRequired": false
+          },
+          "risk": "read_only",
+          "approval": "none",
+          "capability_fingerprint": "665cad7bf0f472bbcf017694f34bacb29808d9bc8c915e608c7612b91e23ce9e",
+          "contract_fingerprint": "5ade1e483f4bcbea80c84bdff2de11299d2af32edefbfec307ec4658cbd8b1d2",
+          "catalogue_fingerprint": "ec69edfed4e04b2610ad716ed63a35b593bb23bfe146e9d7d07a3d59d41d0360"
+        }
+      ],
+      "fingerprint": "e01527f7c2f51979ff786f6142520c3beff80b36d56e99e524297c80c91d83a1"
+    }
+  },
+  "fingerprint": "beb9cbea0d4ad58d491e1bdf6687e2008e54458605c1ec9dd408a188fb287b82",
+  "limits": {
+    "maximum_entries": 2048,
+    "maximum_entry_bytes": 32768,
+    "maximum_total_bytes": 2097152,
+    "maximum_search_results": 32
+  }
+}"#;
+        let error = serde_json::from_str::<AiCapabilityIndex>(prefix_v3_json)
+            .expect_err("pre-fix v3 persisted index must be refused on deserialize");
+        let message = error.to_string();
+        assert!(
+            message.contains("recompile") && message.contains("version"),
+            "expected clear recompile error, got: {message}"
+        );
+
+        // Defence in depth: even an in-memory index constructed with an older
+        // version is refused during set admission.
+        let mut stale = synthetic_entity_index(1);
+        stale.version = 3;
+        let set_error = AiCapabilityIndexSet::compile([Arc::new(stale)])
+            .expect_err("index set must refuse an older index version");
+        assert!(
+            set_error.to_string().contains("recompile"),
+            "expected recompile message on set admission, got: {set_error}"
+        );
     }
 }

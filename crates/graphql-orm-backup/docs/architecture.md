@@ -3,7 +3,7 @@ title: "graphql-orm-backup Architecture"
 kind: architecture
 status: active
 owner: graphql-orm-backup-maintainers
-last_reviewed: 2026-11-15
+last_reviewed: 2026-12-04
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -37,8 +37,11 @@ key and an independently retained repository identity:
 - Format 3 seals carry a repository UUID that must match both the host pin and
   the durable identity record. Storage cannot enroll its own UUID as a host
   trust anchor; initial creation is checked against the locally proposed value.
-  For designated keys, authenticated format-3 object sizes cap verification and
-  restore reads after repository binding is checked.
+  Authenticated format-3 object sizes cap verification, restore, and compaction
+  reads by default after repository binding is checked, unless the sealing key
+  opted out with `ManifestAuthenticator::without_object_size_limits_for_key`.
+  Trailing bytes past the recorded size fail verification, restore, and
+  compaction with `BackupError::CapacityExceeded`.
 - A repository may serve different bytes on each read, so a digest is checked
   against the bytes that are actually used, not only during verification.
   Restore and compaction hash each table and change payload as it is buffered

@@ -195,6 +195,9 @@ const FEDERATION_SERVICE_FIELDS: &[&str] = &["_service", "_entities"];
 /// names are refused below the root too, so a host that nests an AI root
 /// under another field cannot expose it.
 pub(crate) fn document_invokes_control_plane(document: &str) -> bool {
+    if graphql_orm_ai_tool_profiles::validate_graphql_document_nesting_depth(document).is_err() {
+        return true;
+    }
     let Ok(document) = async_graphql_parser::parse_query(document) else {
         return true;
     };
@@ -245,6 +248,9 @@ pub(crate) fn document_has_exact_operation(
     kind: AiToolOperationKind,
     operation_name: &str,
 ) -> bool {
+    if graphql_orm_ai_tool_profiles::validate_graphql_document_nesting_depth(document).is_err() {
+        return false;
+    }
     let Ok(document) = async_graphql_parser::parse_query(document) else {
         return false;
     };

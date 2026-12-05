@@ -488,10 +488,8 @@ impl GraphqlOrmBackupAdapter for MockDb {
 
 fn authenticator_with_size_limits() -> (ManifestAuthenticator, ManifestKey) {
     let key = ManifestKey::from_bytes(&[0x42; 32]).expect("key");
-    let auth = ManifestAuthenticator::new(key.clone())
-        .with_repository_identity(Uuid::from_u128(1033))
-        .with_object_size_limits_for_key(&key)
-        .expect("designate key");
+    let auth =
+        ManifestAuthenticator::new(key.clone()).with_repository_identity(Uuid::from_u128(1033));
     (auth, key)
 }
 

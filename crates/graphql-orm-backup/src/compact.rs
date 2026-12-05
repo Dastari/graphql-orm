@@ -52,6 +52,11 @@ pub struct CompactChainResult {
 /// Every format-2 input requires its own host-held checksum in
 /// [`crate::LegacyManifestPolicy::TrustPinned`]. A valid unbound seal alone
 /// cannot establish the repository provenance of the synthetic full.
+/// Authenticated format-3 object reads enforce recorded `size_bytes` ceilings by
+/// default (retaining per-manifest provenance across mixed chains and keeping
+/// the smallest recorded size per content key across enforcing manifests)
+/// unless the sealing key opted out through
+/// [`crate::ManifestAuthenticator::without_object_size_limits_for_key`].
 ///
 /// # Errors
 ///

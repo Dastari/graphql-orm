@@ -25,6 +25,8 @@ pub(in crate::operations) struct CreateInput<'a> {
     pub(in crate::operations) create_client_supplied: &'a TokenStream,
     pub(in crate::operations) created_key_init: &'a TokenStream,
     pub(in crate::operations) insert_sql: &'a str,
+    pub(in crate::operations) pre_transform_checks: &'a TokenStream,
+    pub(in crate::operations) post_transform_checks: &'a TokenStream,
     pub(in crate::operations) create_policy_checks: &'a TokenStream,
     pub(in crate::operations) prepend_pk_bind: &'a TokenStream,
     pub(in crate::operations) insert_binds_graphql: &'a [TokenStream],
@@ -70,6 +72,8 @@ pub(in crate::operations) fn create(
         create_client_supplied,
         created_key_init,
         insert_sql,
+        pre_transform_checks,
+        post_transform_checks,
         create_policy_checks,
         prepend_pk_bind,
         insert_binds_graphql,
@@ -146,6 +150,7 @@ pub(in crate::operations) fn create(
     let rebind_insert = quote! { let sql = #struct_name::__gom_rebind_sql(#insert_sql, 1); };
     let prepare_insert = |rebind: &TokenStream| {
         quote! {
+            #post_transform_checks
             #created_key_init
             #rebind
             let mut bind_values: ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue> = ::std::vec::Vec::new();
@@ -157,6 +162,7 @@ pub(in crate::operations) fn create(
     let prepare_row = |check_binding: TokenStream, rebind: &TokenStream| {
         let insert = prepare_insert(rebind);
         quote! {
+            #pre_transform_checks
             #create_client_supplied
             db.run_before_create(
                 ::std::option::Option::Some(ctx),
@@ -305,9 +311,12 @@ pub(in crate::operations) fn create(
                 const __GOM_CREATE_MUTATION_FIELDS: &'static [&'static str] = &[#(#create_mutation_field_literals),*];
 
                 #[allow(unused_variables)]
-                fn __gom_create_client_supplied(input: &Self::Input) -> ::std::collections::HashSet<&'static str> {
+                fn __gom_create_client_supplied(
+                    input: &Self::Input,
+                ) -> ::graphql_orm::async_graphql::Result<::std::collections::HashSet<&'static str>> {
+                    #pre_transform_checks
                     #create_client_supplied
-                    __gom_client_supplied
+                    ::std::result::Result::Ok(__gom_client_supplied)
                 }
 
                 #[allow(unused_mut, unused_variables, unused_imports)]

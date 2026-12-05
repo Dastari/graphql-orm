@@ -50,7 +50,7 @@ surface. In a build with more than one backend feature, `backend` is required.
 | `description` | nonempty string | at most 1,024 bytes; no control characters |
 | `classification` | `"public"`, `"internal"`, `"confidential"`, `"restricted"`, or `"secret"` | `"internal"`; inherited by ordinary public fields |
 | `backend` | `"sqlite"`, `"postgres"`, or `"mssql"` | inferred only when exactly one backend feature is enabled |
-| `default_sort` | trusted backend SQL `ORDER BY` text | every primary-key column in declaration order (physical `db_column` names); `id` when keyed by `id` |
+| `default_sort` | comma-separated persisted physical columns with optional `ASC` or `DESC` per column | every primary-key column in declaration order (physical `db_column` names); `id` when keyed by `id` |
 | `schema_policy` | `"managed"`, `"external_read_only"`, `"external_writable"`, `"validate_only"`, or `"plan_only"` | no declared policy |
 | `auth` | `"required"`, `"optional"`, or `"none"` | schema-root mode, otherwise runtime compatibility default |
 | `schema_only`, `append_only`, `repository_mutations`, `aggregate`, `backup` | boolean | `false`, except `backup` has no explicit declaration; `aggregate = true` opts into a bounded generated GraphQL aggregate root |
@@ -124,11 +124,12 @@ still subject to entity policy and backend/schema-policy restrictions.
 | `#[primary_key]` | marks a key field; generated single-record operations require a complete key |
 | `#[filterable]` / `#[filterable(type = "…")]` | enables a filter; bare form selects `"string"` metadata; only `type` is accepted |
 | `#[sortable]`, `#[unique]` | enables ordering / declares a unique field |
-| `#[db_column = "…"]` or `#[graphql_orm(db_column = "…")]` | chooses the physical column name |
+| `#[db_column = "…"]` or `#[graphql_orm(db_column = "…")]` | chooses one physical column name |
 | `#[graphql(name = "…")]` | chooses GraphQL field name; `#[serde(rename = "…")]` records the serialization name |
 | `#[graphql(skip)]`, `#[graphql_orm(skip_input)]` | omits the field from generated GraphQL inputs (Rust repository inputs keep it); `graphql(skip)` also supports relation implementation fields. See [read-only and zero-input entities](#read-only-and-zero-input-entities) |
 | `#[skip_db]` | excludes a field from persisted row decoding |
 | `#[input_only]` | keeps a writable field in inputs even where it is skipped from GraphQL reads |
+| `#[graphql_orm(allow_search_document)]` | opts a persisted target field into generated relation search documents, including when its ordinary read exposure is disabled. Use only when search callers may discover matches on that text |
 | `#[subscription_filterable]` | exposes a readable, subscribable scalar with an enabled `#[filterable]` declaration to [Changed subscription predicates](entities-and-relations.md#filtering-changed-subscriptions) |
 | `#[graphql_orm(private)]` | removes generated read/filter/order/subscription exposure and inputs. On a `GraphQLEntity` + `SimpleObject` entity this requires `#[graphql(skip)]` or `graphql_policy_object`; otherwise compilation fails. Metadata-only `GraphQLSchemaEntity` is exempt |
 | `#[graphql_orm(sensitive)]` | emits `Secret` plus structural `NeverExport`; it does not by itself remove the field from ordinary GraphQL |
@@ -146,6 +147,13 @@ still subject to entity policy and backend/schema-policy restrictions.
 | `#[date_field]`, `#[boolean_field]`, `#[json_field]`, `#[graphql_orm(json)]` | type metadata; JSON disables filter/order generation |
 | `#[transform(read = "…")]` | synchronous read transform; see [write transforms](#write-transforms) for rejected `write` declarations |
 | `#[backup(include \| exclude \| redact)]` | per-field backup treatment; exactly one policy |
+
+A literal dot in `db_column` requires one delimited identifier. Use
+`#[graphql_orm(db_column = "\"event.code\"")]` on SQLite and PostgreSQL and
+`#[graphql_orm(db_column = "[event.code]")]` on SQL Server. Double a closing
+delimiter that is part of the physical name. Use the unqualified name for
+an ordinary column and put any schema qualifier in the entity's `table`
+attribute.
 
 On a `GraphQLEntity` + `SimpleObject` entity, `private`, `read = false`, and `input_only` must
 also remove the object getter: add `#[graphql(skip)]`, or place
@@ -292,7 +300,7 @@ fn duration_order_parameters(
 }
 ```
 
-Expressions are backend-specific and trusted like `default_sort`; the public
+Expressions are backend-specific trusted SQL. The public
 input never accepts an expression, identifier, fragment, bind value, or other
 client-provided SQL. The macro rewrites only declared `:name` tokens outside
 SQL literals and identifiers, rejects raw backend placeholders, and fails the

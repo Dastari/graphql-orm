@@ -226,7 +226,10 @@ impl MutationHook for ScopeHook {
                 // committing apart from the mutation.
                 #[cfg(feature = "postgres")]
                 {
-                    let handle = hook_ctx.database().clone();
+                    let handle = hook_ctx
+                        .database()
+                        .map_err(graphql_orm::graphql::errors::graphql_error_from_sqlx)?
+                        .clone();
                     let escaped = record(&format!("escaped-{}", event.id), &zone);
                     let outcome = tokio::spawn(async move {
                         handle

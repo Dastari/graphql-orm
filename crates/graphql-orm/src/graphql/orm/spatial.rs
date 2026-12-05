@@ -482,7 +482,7 @@ pub fn date_filter_matches(
     value: Option<&str>,
     filter: &crate::graphql::filters::DateFilter,
 ) -> bool {
-    date_filter_matches_at(value, filter, sqlite_calendar_today())
+    date_filter_matches_at(value, filter, super::CalendarDate::today_utc())
 }
 
 /// Evaluate a date filter at one deterministic calendar anchor.
@@ -492,7 +492,7 @@ pub fn date_filter_matches(
 pub fn date_filter_matches_at(
     value: Option<&str>,
     filter: &crate::graphql::filters::DateFilter,
-    today: chrono::NaiveDate,
+    today: super::CalendarDate,
 ) -> bool {
     date_filter_truth_at(value, filter, today) == Some(true)
 }
@@ -511,7 +511,7 @@ pub fn sqlite_offset_datetime_text(value: &time::OffsetDateTime) -> Option<Strin
 pub fn date_filter_truth_at(
     value: Option<&str>,
     filter: &crate::graphql::filters::DateFilter,
-    today: chrono::NaiveDate,
+    today: super::CalendarDate,
 ) -> Option<bool> {
     if filter.validate().is_err() {
         return Some(false);
@@ -584,10 +584,10 @@ pub fn date_filter_truth_at(
             return Some(false);
         };
         let value = value.ordering_key();
-        let Some(today_start) = calendar_day(today, 0) else {
+        let Some(today_start) = today.midnight_at(0) else {
             return Some(false);
         };
-        let Some(tomorrow_start) = calendar_day(today, 1) else {
+        let Some(tomorrow_start) = today.midnight_at(1) else {
             return Some(false);
         };
 
@@ -601,7 +601,7 @@ pub fn date_filter_truth_at(
             return Some(false);
         }
         if let Some(days) = filter.recent_days {
-            let Some(lower) = calendar_day(today, 1 - days) else {
+            let Some(lower) = today.midnight_at(1 - days) else {
                 return Some(false);
             };
             if value < lower || value >= tomorrow_start {
@@ -609,7 +609,7 @@ pub fn date_filter_truth_at(
             }
         }
         if let Some(days) = filter.within_days {
-            let Some(upper) = calendar_day(today, days) else {
+            let Some(upper) = today.midnight_at(days) else {
                 return Some(false);
             };
             if value < today_start || value >= upper {
@@ -617,7 +617,7 @@ pub fn date_filter_truth_at(
             }
         }
         if let Some(relative) = &filter.gte_relative {
-            let Some(lower) = calendar_day(today, relative.days) else {
+            let Some(lower) = today.midnight_at(relative.days) else {
                 return Some(false);
             };
             if value < lower {
@@ -625,7 +625,7 @@ pub fn date_filter_truth_at(
             }
         }
         if let Some(relative) = &filter.lte_relative {
-            let Some(upper) = calendar_day(today, relative.days.saturating_add(1)) else {
+            let Some(upper) = today.midnight_at(relative.days.saturating_add(1)) else {
                 return Some(false);
             };
             if value >= upper {
@@ -646,19 +646,4 @@ fn date_filter_has_value_predicate(filter: &crate::graphql::filters::DateFilter)
         || filter.gte.is_some()
         || filter.between.is_some()
         || filter.has_calendar_predicate()
-}
-
-fn calendar_day(date: chrono::NaiveDate, days: i32) -> Option<(i64, u32)> {
-    if let Some(date) = crate::temporal::from_chrono_date(date)
-        && let Some(date) = date.checked_add(time::Duration::days(i64::from(days)))
-        && crate::temporal::is_default_time_year(date.year())
-    {
-        return Some((date.midnight().assume_utc().unix_timestamp(), 0));
-    }
-    let date = date.checked_add_signed(chrono::TimeDelta::days(i64::from(days)))?;
-    Some((date.and_hms_opt(0, 0, 0)?.and_utc().timestamp(), 0))
-}
-
-fn sqlite_calendar_today() -> chrono::NaiveDate {
-    crate::temporal::calendar_today()
 }

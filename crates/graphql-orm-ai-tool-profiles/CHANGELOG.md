@@ -3,12 +3,168 @@ title: "graphql-orm-ai-tool-profiles changelog"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-11-15
+last_reviewed: 2026-11-26
 review_by: 2027-02-11
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.48.0 (breaking release)
+
+- **Breaking (#1043).** `AiGraphqlSubscriptionCapability::check_changed_where_ceiling`
+  now runs structural JSON prevalidation, clamps `Secret` to `Restricted`, and
+  validates Changed predicate fields against the exact ceiling-projected
+  predicate set so hidden and unknown predicate fields follow the same path and
+  return the same `AiError::InvalidInput` schema-mismatch error (instead of
+  `AiError::EgressDenied`). Added
+  `AiGraphqlSubscriptionCapability::compile_compact_with_changed_where_ceiling`
+  so callers can run prevalidation once before the ceiling check and closed
+  schema compiler. `AiGraphqlSubscriptionCapability::broker_projection` also
+  clamps `Secret` to `Restricted`.
+  [Migration](MIGRATION.md#uniform-changed-predicate-ceiling-refusal-1043)
+
+## Unreleased - 0.47.0 (breaking release)
+
+- **Breaking (#912).** Manifest decoding and direct registration require the
+  owning subgraph SDL. Manifest catalog callbacks take schema-validated entries.
+  Admission applies an iterative pre-parse syntactic delimiter nesting limit
+  (`AI_GRAPHQL_TOOL_DOCUMENT_MAXIMUM_NESTING_DEPTH = 128`, counting `[`, `{`,
+  and `(` outside strings, block strings, and comments; exposed via
+  `validate_graphql_document_nesting_depth`; sized for a thread stack of at
+  least 1 MiB in debug builds) before calling the GraphQL parser,
+  and after parsing walks selections, named fragments, and inline input values
+  iteratively in first-error-wins order. Admission walks nested input fields
+  and reachable fragments, supports standalone interface and union selections,
+  and reports only the schema coordinate for transient-input refusals. Typed
+  capabilities check relationship arguments and reachable input-object fields.
+  `AI_CAPABILITY_INDEX_VERSION` is bumped to `4` (changing index serialization
+  and fingerprints): index compilation refuses a query, mutation, or
+  subscription catalogue compiled for a different logical target, and
+  pre-version-4 persisted indexes are refused on deserialization and index-set
+  admission so hosts recompile them.
+  [Migration](MIGRATION.md#validate-ai-tools-against-finished-sdl-912)
+
+## Unreleased - 0.45.0 (breaking release)
+
+- **Breaking (#1004).** Compile public Changed predicates into one closed
+  schema for descriptions and both subscription plan formats. Projection
+  requires unguarded target authorization. The compiler binds each predicate's
+  classification to the result disclosure and uses exact signed SQL Server
+  MONEY bounds. Inclusion lists use the effective target limit. Rebuild catalogues and pins.
+  [Migration](MIGRATION.md#0450-changed-predicate-projection)
+
+- **Breaking (#551).** `AiCapabilityIndexEntry` exposes shared scalar and
+  relationship slices and shared aggregate features. Entity and exact
+  grouped-root entries share these allocations. Serialization and
+  fingerprints are unchanged.
+  [Migration](MIGRATION.md#0450-shared-capability-entry-metadata)
+
+## Unreleased - 0.44.0
+
+- Pinned discovery indexes omit relationships without a selectable leaf
+  within the plan depth and cycle limits (#934).
+
+- Compile opt-in generated query targets against a pinned resolver catalogue.
+  The same validated relationship view drives indexing, schemas, and plan
+  compilation (#934). [Migration](MIGRATION.md#0440-pinned-query-resolver-catalogues)
+
+## Unreleased - 0.42.0
+
+- Canonically encode the closed and compact schemas once per capability and
+  reuse those bytes in both fingerprints to speed up catalogue startup (#551).
+  [Migration](MIGRATION.md#0420-capability-catalogue-startup)
+
+## Unreleased - 0.41.0
+
+- Reuse query posting lists and per-entry root admission when reranking
+  discovery matches after host policy (#551).
+  [Migration](MIGRATION.md#0410-post-policy-discovery-ranking)
+
+## Unreleased - 0.40.0
+
+- Use entry ordinals to break search ties within each target, skip irrelevant
+  postings for exact scopes, and select the bounded prefix for index-only
+  search (#551). [Migration](MIGRATION.md#0400-capability-discovery-ranking)
+
+## Unreleased - 0.39.0
+
+- Discovery uses dense scores for broad posting lists and reads each
+  entity’s grouped roots in operation order from one lookup (#551).
+
+- Reuse validated semantic catalogues when compiling capability plans and
+  avoid repeated type-name lookups when rendering signatures (#551).
+  [Migration](MIGRATION.md#0380-capability-plan-compilation)
+
+## Unreleased - 0.37.0
+
+- Added `AiCapabilityRankedMatch::iter_grouped_roots` to visit the
+  exact grouped roots in operation order without allocating a vector (#551).
+
+- **No action (#551).** `AiCapabilityIndex::subscriptions_checked_against_finished_schema`
+  reports whether an index was built in process from a typed subscription
+  catalogue, whose compiler refuses any root that takes a `@transientInput`
+  argument. The proof does not survive serialization, exactly as for
+  mutations, and the fixed broker admits brokered subscriptions only from
+  an index that carries it.
+  `AiGraphqlSubscriptionCapability::capability_signature` now names the
+  compact schema's input types (it previously fell back to positional
+  names), and `observation_summary`, `maximum_duration_seconds` and
+  `maximum_events` expose the observation bounds and completion conditions
+  a wait takes. Capability, catalogue, index and plan fingerprints, plan
+  schemas and compilation are unchanged.
+  [Migration](MIGRATION.md#0360-brokered-subscription-indexes)
+
+## Unreleased - 0.35.0 (breaking release)
+
+- Eligible brokered Changed roots support the opt-in scalar `where` filter via the #1004 projection in this batch.
+
+- A capability index tracks whether its mutation catalogue was compiled
+  against the finished SDL in this process. The fixed broker uses that check
+  to exclude mutations that could accept a transient argument.
+
+- **Action needed** if you construct `AiCapabilityIndexEntry` or
+  `AiCapabilityOperationMember` literally, or compare stored index, index-set
+  or entry fingerprints. Generated query, mutation and subscription
+  capabilities gain `contract_fingerprint()`: the fingerprint of the root's
+  model-facing contract (identity, target, semantic operation, plan schemas,
+  limits, and the resolved output route, root bound, keyset page argument,
+  continuation page-info fields and relationship-argument depth; a
+  mutation's also covers its execution classification). It
+  leaves out the finished-schema and semantic-catalogue fingerprints, so an
+  edit to another capability does not change it. Index entries and entity
+  members carry it as `contract_fingerprint`; a static entry uses its
+  descriptor fingerprint. Because entry fingerprints cover every entry field,
+  index, index-set and entry fingerprints change once. Capability, plan and
+  catalogue fingerprints are unchanged.
+  [Migration](MIGRATION.md#0340-capability-contract-fingerprints)
+
+## Unreleased - 0.33.0
+
+- **No action (#551).** `AiGraphqlMutationCapability::capability_signature`
+  and `AiGraphqlSubscriptionCapability::capability_signature` render the
+  compact typed signature of a mutation or subscription, as
+  `AiGraphqlQueryCapability::capability_signature` does for a query, so the
+  capability broker can describe generated mutations. Fingerprints, plan
+  schemas and compilation are unchanged.
+  [Migration](MIGRATION.md#0330-mutation-and-subscription-signatures)
+- **Action needed (#551)** if you construct `AiCapabilitySearchCandidate`
+  literally. It gains `approval`, the entry's reviewed approval rule, so a
+  broker can decide rule admission from a held candidate. Deserializing a
+  candidate without it yields `never`.
+
+## Unreleased - Continuable keyset pages
+
+- **No action (#551).** Generated keyset roots can compile continuable
+  pages: `AiGraphqlQueryCapability::supports_continuation` and
+  `compile_compact_page` select the connection's page info and take a
+  server-held `after` cursor, and `AiCompiledGraphqlQuery::take_page_info`
+  removes the page info from the resolver response before disclosure.
+  `AiCapabilityIndexSet::browse_matches` lists top-level entries for
+  hierarchical browsing. The `Debug` output of `AiGraphqlQueryPageInfo` and
+  of a compiled page redacts the cursor. Existing capability, catalogue,
+  index and plan fingerprints, documents and plan schemas are unchanged.
+  [Migration](MIGRATION.md#0320-continuable-keyset-pages)
 
 ## Unreleased - 0.34.0
 

@@ -14,6 +14,136 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.283.0, operation catalog 0.24.0 (breaking release)
+
+- Merge main's ORM/macros 0.274.0 to 0.281.0, operation catalog 0.21.0 and
+  Backup 0.39.0 changes into the breaking line. The SQL Server temporal-storage
+  checks (#521) now run in the shared single-key repository write runtime, and
+  read-snapshot hook key reads (#833) keep their own path beside the
+  transaction-locked key fetch. Operation catalog 0.24.0 includes both the
+  compact semantic extension encoding and the 16-list nesting limit.
+  [Migration](MIGRATION.md#sync-main-02810-into-the-breaking-release)
+
+## Unreleased - ORM/macros 0.277.0 (breaking release)
+
+- **Breaking (#1082).** Refuse physical foreign-key emission on relations that
+  declare a `server_only_key`: to-one relations must set `emit_fk = false`,
+  `multiple` relations cannot set `emit_fk = true`, and static-to-runtime
+  conversion plus entity-driven schema validation and migration planning
+  (`SchemaManager::validate_against_entities`,
+  `SchemaManager::plan_migration_to_entities*`, and
+  `OwnedSchemaModel::with_static_entities`) refuse hand-built
+  `RelationMetadata` combining `has_server_only_keys` with
+  `emit_foreign_key = true`. Review deployed constraints on affected tuples for
+  removal; without the foreign key, the database no longer enforces referential
+  integrity or `on_delete` (`cascade`/`set_null` leave dependents untouched and
+  `restrict` allows deleting referenced targets), so enforce dependent deletes
+  in application code (such as a `Before` hook using `MutationContext`) and
+  remove stale `on_delete = "cascade"` / `"set_null"` declarations where
+  `StaticDependentDeletes` runs with `DependentDeleteGuard`.
+  [Migration](MIGRATION.md#disable-foreign-key-emission-for-server-only-relations-1082)
+
+## Unreleased - ORM/macros 0.266.0, operation catalog 0.24.0 (breaking release)
+
+- **Breaking (#1047).** Semantic type references enforce the catalogue's
+  16-list nesting limit: decoding stops before reading a deeper item,
+  `parse_graphql_type` and catalogue composition refuse a deeper type signature,
+  and serializing a deeper value built in code returns an error. Dropping,
+  cloning, comparing and formatting such a value no longer grow the stack with
+  its depth. `GraphqlSemanticTypeRef` now implements `Drop`, so its fields
+  cannot be moved out by value. Serialized bytes and fingerprints for valid
+  catalogue metadata stay the same.
+  [Migration](MIGRATION.md#limit-semantic-type-reference-nesting-1047)
+
+## Unreleased - AI 0.185.0, tool profiles 0.47.0 (breaking release)
+
+- **Breaking (#912).** AI 0.184.0 and tool profiles 0.46.0 require the
+  owning subgraph SDL for GraphQL tool manifest decoding and registration,
+  enforce a pre-parse GraphQL document delimiter nesting-depth limit
+  (`AI_GRAPHQL_TOOL_DOCUMENT_MAXIMUM_NESTING_DEPTH = 128`, sized for a thread
+  stack of at least 1 MiB in debug builds), and bump
+  `AI_CAPABILITY_INDEX_VERSION` to `4` so pre-version-4 persisted capability
+  indexes are refused until recompiled. AI checks the active target pin
+  before offering or brokering GraphQL tools. Index entries whose capability
+  IDs are present in the bound tool catalog must belong to the index's target.
+  This guard does not check entries absent from that catalog, and they cannot
+  execute. `AiRuntime::bind_capability_broker` always binds the runtime's full
+  catalog. AI exposes `AiCapabilityDiscoveryBroker::with_active_targets`,
+  `AiCapabilityDiscoveryBroker::with_active_tool_catalog`, and
+  `GraphqlExecutionTargetRegistry::matches_schema` for direct broker hosts,
+  who should bind their complete catalog with `with_active_tool_catalog`.
+  The compilers refuse mapped transient arguments and nested input fields.
+  [Migration](MIGRATION.md#validate-ai-tools-against-finished-sdl-912)
+
+## Unreleased - ORM/macros 0.267.0 (breaking release)
+
+- **Breaking (#521).** Generated SQL Server insert, update and upsert bind
+  declared temporal columns natively on every pool. Date-annotated writable
+  String fields require a physical `mssql_type` declaration. Declared text
+  columns preserve the original input spelling.
+  The declaration applies to aliases as well. Generated write target and
+  readback lookups match the physical key precision, and upsert uses the
+  declared timestamp clock. Generated mutations report out-of-range temporal
+  inputs before mutation hooks run. Nested creates derive and preserve the
+  stored parent key before opening the transaction and refuse the write when
+  the child column would change it. Composite-key repository
+  `update_by_key`, `update_if`, `delete_by_key` and existing-row `upsert`
+  hooks report the stored key in both Before and After events. Insert
+  Before events report the supplied key, and After events report the stored
+  key.
+  [Migration](MIGRATION.md#declare-sql-server-temporal-storage-521)
+
+- **Breaking (#1004).** ORM/macros 0.261.0 emit `@changedWhere` on generated
+  Changed roots with opted-in scalar predicates, changing schema fingerprints.
+  Decimal Changed operands accept redundant fractional zeros within the
+  input byte bound, including at the SQL Server MONEY endpoints.
+  Operation catalogue 0.21.0 documents export from the owning subgraph.
+  [Migration](MIGRATION.md#refresh-changed-subscription-schema-pins-1004)
+
+- Integrate the grouped SQLite generated-root test harness into the breaking
+  release branch. [Migration](MIGRATION.md#02600-sqlite-generated-root-tests)
+
+- **Breaking (#768).** Chrono host integrations require the `chrono` feature.
+  `TemporalKind` is payload-free, and calendar predicates take the ORM's
+  `CalendarDate`. Runtime and backup timestamp codecs use the internal time
+  engine. [Migration](MIGRATION.md#opt-into-chrono-host-fields-768)
+
+- **Fixed (#942).** Batched relation loads preserve default ordering by
+  columns whose names contain escaped identifier delimiters. Owned PostgreSQL
+  and SQL Server regressions cover query and search ordering by escaped
+  primary-key columns. On SQL Server, runtime-schema default orders inferred
+  from primary keys use field IDs such as `table.id` in place of `table.[id]`.
+  [Migration](MIGRATION.md#10-validate-default-sorts-against-persisted-columns-542-942)
+
+- **Breaking (#542):** Entity derives validate `default_sort` against persisted
+  columns and render identifiers for the selected backend. Runtime schema
+  conversion uses structured sort terms. Changes to rendered sort SQL change
+  client interpretation fingerprints.
+  See the [migration guide](MIGRATION.md#10-validate-default-sorts-against-persisted-columns-542-942).
+
+- **Breaking (#905):** Generated relation search documents reject statically
+  unreadable target fields unless the target field opts in with
+  `#[graphql_orm(allow_search_document)]`.
+- **Breaking (#880):** SQL Server index introspection retains `INCLUDE`
+  columns for drift checks and migration plans. `IndexDef` and `IndexModel`
+  are non-exhaustive and expose the included columns separately.
+
+- **Breaking (#833):** `TransactionMode` is non-exhaustive. Its new
+  `ReadSnapshot` variant runs the same policy-aware, read-only transaction
+  as the dedicated snapshot methods. The general callback supports generated
+  transaction keysets and refuses access to the underlying pool.
+  See the [migration guide](MIGRATION.md#breaking-release-unreleased).
+
+- **Breaking (#521):** SQL Server pools that opt into native temporal text
+  binding refuse generated keyset orders on String-valued temporal fields.
+  Opted-in projection lookups bind annotated temporal strings natively.
+  PostgreSQL runtime queries and backup restores bind typed timestamps.
+
+- **Breaking (#793):** `db_column` declares one physical column. A name
+  with a literal dot must be explicitly delimited as a single identifier.
+  Generated DDL, reads, writes and row decoding use that column. Conditional
+  indexes on literal dotted predicate columns round-trip on SQLite and PostgreSQL.
+
 ## Unreleased - ORM/macros 0.281.0
 
 - **No action** (refs #1110). Optimize batched `search_relation` field-policy

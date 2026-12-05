@@ -15,6 +15,10 @@ budget and builds the optional providers from a fresh dependency resolution in
 CI. It changes no API or runtime behaviour.
 [Migration](MIGRATION.md#0250-to-0280-provider-regression-coverage).
 
+Version 0.26.0 wraps S3 config secrets in `secrecy::SecretString` so keys are
+redacted in debug output and zeroized when their config is dropped.
+[Migration](MIGRATION.md#0260-zeroizing-s3-secret-access-keys).
+
 Version 0.25.0 batches SMB writes, resumes SMB listings from their
 continuation, and improves local and S3 streaming throughput. See the
 [migration guide](MIGRATION.md#0240-to-0250-provider-io-and-paging) for

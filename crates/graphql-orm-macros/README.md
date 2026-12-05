@@ -10,6 +10,14 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.283.0 aligns with ORM 0.283.0, which merges main's 0.274.0 to 0.281.0
+changes into the breaking line.
+[Migration](../../MIGRATION.md#sync-main-02810-into-the-breaking-release).
+
+The breaking release (0.267.0) extends SQL Server `mssql_type` to temporal
+columns and requires it on ambiguous writable date-annotated String fields.
+[Field migration](../../MIGRATION.md#declare-sql-server-temporal-storage-521).
+
 Version 0.281.0 aligns with
 [ORM 0.281.0](../../MIGRATION.md#02810-batched-search-relation-recheck-and-primary-key-policy-cache).
 
@@ -59,6 +67,9 @@ Version 0.268.0 adds the `internal_key(from, to, side = "source" | "target" | "b
 relation option for asymmetric server-side join keys.
 See [asymmetric internal relation keys](../../docs/reference/graphql-orm/entities-and-relations.md#asymmetric-internal-relation-keys) ·
 [Migration](../../MIGRATION.md#02680-asymmetric-internal-relation-keys).
+
+Version 0.266.0 aligns with
+[ORM 0.266.0](../../MIGRATION.md#limit-semantic-type-reference-nesting-1047).
 
 Version 0.265.0 adds compile-time parsing, portability validation, and code
 generation for opt-in `#[graphql_orm(derived_scalar(...))]` server-derived
@@ -148,6 +159,24 @@ Version 0.237.0 generates each entity's write configuration, which the ORM's
 write pipeline reads to admit a generated write and to
 [bind its authority](../../MIGRATION.md#02360-to-02370-bound-generated-write-authority).
 
+Persisted chrono fields require the ORM's `chrono` feature in the breaking
+release. Generated date predicates use the ORM's `CalendarDate`.
+See the [migration guide](../../MIGRATION.md#opt-into-chrono-host-fields-768).
+
+Entity derives validate `default_sort` against persisted columns and render
+identifiers for the selected backend.
+See the [migration guide](../../MIGRATION.md#10-validate-default-sorts-against-persisted-columns-542-942).
+
+Generated relation search documents reject statically unreadable target
+fields unless the target field explicitly opts in.
+See the [migration guide](../../MIGRATION.md#breaking-release-unreleased).
+
+In the next breaking ORM/macros release, `db_column` must designate one
+physical column. A literal dot requires one delimited identifier, such as
+`db_column = "\"event.code\""` on SQLite and PostgreSQL or
+`db_column = "[event.code]"` on SQL Server. See the
+[migration guide](../../MIGRATION.md#3-declare-dotted-database-columns-explicitly-793).
+
 Version 0.235.0 generates a checked loader lookup for both to-one and
 to-many relation fields. See the
 [migration guide](../../MIGRATION.md#02340-to-02350-optional-relation-loaders).
@@ -192,6 +221,10 @@ Version 0.222.0 adds the `upsert_bound_key`, `transient_input` and
 `upsert_acknowledge` entity options.
 See [principal-bound upserts](../../docs/reference/graphql-orm/runtime-and-writes.md#principal-bound-upserts).
 
+Version 0.261.0 emits `@changedWhere` in the finished SDL for generated Changed
+roots with opted-in scalar predicates. See
+[Changed filter metadata](../../MIGRATION.md#refresh-changed-subscription-schema-pins-1004).
+
 Version 0.221.0 adds `changed_replay = true` for generated Changed streams
 with `changed_started = true`. Clients can resume from an opaque cursor
 within the process-local retention window.
@@ -206,6 +239,7 @@ generated Federation entity lookups.
 See the [migration guide](../../MIGRATION.md#02180-to-02190-indirect-query-assurance).
 
 Version 0.218.0 adds the `server_only_key(from, to)` relation option.
+As of 0.277.0, to-one relations using it require `emit_fk = false`.
 See [server-only partition keys](../../docs/reference/graphql-orm/entities-and-relations.md#server-only-partition-keys).
 
 Version 0.217.0 enforces required query assurance when traversing generated

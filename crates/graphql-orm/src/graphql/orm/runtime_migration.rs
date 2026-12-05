@@ -859,6 +859,15 @@ impl OwnedSchemaModel {
         mut self,
         entities: &[&EntityMetadata],
     ) -> Result<Self, RuntimeMigrationDiagnostics> {
+        if let Some((entity, relation)) = super::core::find_server_only_foreign_key(entities) {
+            return Err(RuntimeMigrationDiagnostics(vec![
+                RuntimeMigrationDiagnostic {
+                    code: RuntimeMigrationDiagnosticCode::InvalidPhysicalContract,
+                    collection: CollectionId::new(entity.table_name).ok(),
+                    subject: Some(relation.field_name.to_owned()),
+                },
+            ]));
+        }
         let other = Self::from_entities(entities);
         self.tables.extend(other.tables);
         self.extensions.extend(other.extensions);
@@ -910,10 +919,10 @@ impl OwnedSchemaModel {
                             .as_ref()
                             .is_some_and(|value| value.len() > limits.max_default_bytes)
                     })
-                    || table
-                        .indexes
-                        .iter()
-                        .any(|index| index.columns.len() > limits.max_key_members)
+                    || table.indexes.iter().any(|index| {
+                        index.columns.len() > limits.max_key_members
+                            || index.included_columns.len() > limits.max_fields
+                    })
                     || table
                         .composite_unique_indexes
                         .iter()

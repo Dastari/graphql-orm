@@ -729,6 +729,9 @@ pub(crate) struct PreparedToolCallStart {
     pub tool_call_index: i64,
     pub tool_id: String,
     pub tool_fingerprint: String,
+    /// Provider-facing identity of a broker-routed call; `None` for a direct call.
+    pub provider_tool_id: Option<String>,
+    pub provider_tool_fingerprint: Option<String>,
     pub execution_provenance: Option<crate::AiToolExecutionProvenance>,
     /// Shared rather than cloned: the refusal is a minted-only token, and a
     /// retried transaction must never duplicate it.
@@ -915,7 +918,7 @@ impl OrmAiRunService {
         validate_worker_id(worker_id)?;
         let now = canonical_second(self.clock.now());
         let candidates = retry_transaction(self.limits.maximum_transaction_retries, || {
-            self.load_claim_candidates(now)
+            crate::orm_support::heap_future(|| self.load_claim_candidates(now))
         })
         .await
         .map_err(map_transaction)?;
@@ -923,7 +926,11 @@ impl OrmAiRunService {
         for candidate in candidates {
             let mut failed = false;
             for retry in 0..=self.limits.maximum_transaction_retries {
-                match self.claim_once(worker_id.to_owned(), candidate.id).await {
+                match crate::orm_support::heap_future(|| {
+                    self.claim_once(worker_id.to_owned(), candidate.id)
+                })
+                .await
+                {
                     Ok(Ok(Some(lease))) => return Ok(Some(lease)),
                     Ok(Ok(None)) => break,
                     Ok(Err(error)) => {
@@ -1009,7 +1016,11 @@ impl OrmAiRunService {
         validate_worker_id(worker_id)?;
         let now = canonical_second(self.clock.now());
         for retry in 0..=self.limits.maximum_transaction_retries {
-            match self.claim_approved_once(worker_id.to_owned(), now).await {
+            match crate::orm_support::heap_future(|| {
+                self.claim_approved_once(worker_id.to_owned(), now)
+            })
+            .await
+            {
                 Ok(result) => return Ok(result),
                 Err(TransactionError::Retryable(_))
                     if retry < self.limits.maximum_transaction_retries =>
@@ -2342,7 +2353,7 @@ impl OrmAiRunService {
                         if call.run_id != lease.run_id.0
                             || call.lease_generation != lease.lease_generation
                             || call.provider_call_id != expected.provider_call_id
-                            || call.tool_id != expected.tool_id
+                            || call.provider_facing_tool_id() != expected.tool_id
                             || call.provider_kind.as_deref()
                                 != Some(checkpoint.provider_kind.as_str())
                             || call.provider_model.as_deref()
@@ -3411,6 +3422,8 @@ impl OrmAiRunService {
                                     tool_call_index: call.tool_call_index,
                                     tool_id: call.tool_id,
                                     tool_fingerprint: call.tool_fingerprint,
+                                    provider_tool_id: call.provider_tool_id,
+                                    provider_tool_fingerprint: call.provider_tool_fingerprint,
                                     execution_provenance,
                                     protected_arguments: Some(call.protected_arguments),
                                     argument_hash: call.argument_hash,
@@ -4775,18 +4788,18 @@ impl OrmAiRunService {
                         Some(expiry) => expiry,
                         None => return Ok(Err(AiError::PersistenceFailed)),
                     };
-                    let candidates = tx
-                        .find_by_id::<AiRunRecord>(&run_id)
-                        .await
-                        .map_err(OrmPublicError::from)?
-                        .into_iter()
-                        .filter(|run| {
-                            matches!(run.state.as_str(), "queued" | "retry_scheduled")
-                                && run
-                                    .next_attempt_at
-                                    .is_none_or(|at| at <= now.unix_timestamp())
-                        })
-                        .collect::<Vec<_>>();
+                    let candidates =
+                        crate::orm_support::heap_future(|| tx.find_by_id::<AiRunRecord>(&run_id))
+                            .await
+                            .map_err(OrmPublicError::from)?
+                            .into_iter()
+                            .filter(|run| {
+                                matches!(run.state.as_str(), "queued" | "retry_scheduled")
+                                    && run
+                                        .next_attempt_at
+                                        .is_none_or(|at| at <= now.unix_timestamp())
+                            })
+                            .collect::<Vec<_>>();
                     for current in candidates {
                         let generation = current.lease_generation.checked_add(1).filter(|_| {
                             current.lease_generation >= 0
@@ -4805,19 +4818,21 @@ impl OrmAiRunService {
                             // One malformed queued row must not block every
                             // other run. Close it without a lease or attempt;
                             // it is never replayed.
-                            quarantine_unclaimable_run(
-                                tx,
-                                &current,
-                                &worker_id,
-                                now.unix_timestamp(),
-                            )
+                            crate::orm_support::heap_future(|| {
+                                quarantine_unclaimable_run(
+                                    tx,
+                                    &current,
+                                    &worker_id,
+                                    now.unix_timestamp(),
+                                )
+                            })
                             .await?;
                             continue;
                         };
                         let delegated =
                             crate::principal_projection::is_delegated_reference(&reference);
-                        let attempt = tx
-                            .insert::<AiRunAttemptRecord>(CreateAiRunAttemptRecordInput {
+                        let attempt = crate::orm_support::heap_future(|| {
+                            tx.insert::<AiRunAttemptRecord>(CreateAiRunAttemptRecordInput {
                                 run_id: current.id,
                                 lease_generation: generation,
                                 worker_id: worker_id.clone(),
@@ -4826,10 +4841,11 @@ impl OrmAiRunService {
                                 provider_response_id: None,
                                 outcome_code: None,
                             })
-                            .await
-                            .map_err(OrmPublicError::from)?;
-                        let outcome = tx
-                            .compare_and_swap::<AiRunRecord>(
+                        })
+                        .await
+                        .map_err(OrmPublicError::from)?;
+                        let outcome = crate::orm_support::heap_future(|| {
+                            tx.compare_and_swap::<AiRunRecord>(
                                 &current.id,
                                 current.row_version,
                                 exact_state(&current.state),
@@ -4854,8 +4870,9 @@ impl OrmAiRunService {
                                     ..Default::default()
                                 },
                             )
-                            .await
-                            .map_err(OrmPublicError::from)?;
+                        })
+                        .await
+                        .map_err(OrmPublicError::from)?;
                         let updated = match outcome {
                             ConditionalUpdateOutcome::Updated(updated) => updated,
                             ConditionalUpdateOutcome::NotFound
@@ -4911,8 +4928,8 @@ impl OrmAiRunService {
 
                     for approval in approvals {
                         if approval.expires_at <= now.unix_timestamp() {
-                            let expired = tx
-                                .compare_and_swap::<AiApprovalRecord>(
+                            let expired = crate::orm_support::heap_future(|| {
+                                tx.compare_and_swap::<AiApprovalRecord>(
                                     &approval.id,
                                     approval.row_version,
                                     AiApprovalRecordWhereInput {
@@ -4927,28 +4944,31 @@ impl OrmAiRunService {
                                         ..Default::default()
                                     },
                                 )
-                                .await
-                                .map_err(OrmPublicError::from)?;
+                            })
+                            .await
+                            .map_err(OrmPublicError::from)?;
                             if !matches!(expired, ConditionalUpdateOutcome::Updated(_)) {
                                 return Err(OrmPublicError::new(OrmErrorCode::Conflict));
                             }
-                            tx.insert::<AiAuditEventRecord>(CreateAiAuditEventRecordInput {
-                                actor_principal_kind: "ai_worker".to_owned(),
-                                actor_subject: worker_id.clone(),
-                                action: "ai.approval.expired".to_owned(),
-                                resource_kind: "ai_approval".to_owned(),
-                                resource_reference: approval.id.to_string(),
-                                outcome: "denied".to_owned(),
-                                reason_code: "approval_expired_before_handoff".to_owned(),
-                                correlation_id: approval.id.to_string(),
-                                causation_id: Some(approval.tool_call_id.to_string()),
-                                policy_version: Some(approval.policy_version),
+                            crate::orm_support::heap_future(|| {
+                                tx.insert::<AiAuditEventRecord>(CreateAiAuditEventRecordInput {
+                                    actor_principal_kind: "ai_worker".to_owned(),
+                                    actor_subject: worker_id.clone(),
+                                    action: "ai.approval.expired".to_owned(),
+                                    resource_kind: "ai_approval".to_owned(),
+                                    resource_reference: approval.id.to_string(),
+                                    outcome: "denied".to_owned(),
+                                    reason_code: "approval_expired_before_handoff".to_owned(),
+                                    correlation_id: approval.id.to_string(),
+                                    causation_id: Some(approval.tool_call_id.to_string()),
+                                    policy_version: Some(approval.policy_version),
+                                })
                             })
                             .await
                             .map_err(OrmPublicError::from)?;
                             continue;
                         }
-                        let validated = async {
+                        let validated = crate::orm_support::heap_future(|| async {
                         if approval.maximum_uses != 1
                             || approval.consumed_uses != 0
                             || approval.consumed_at.is_some()
@@ -5176,7 +5196,7 @@ impl OrmAiRunService {
                                 run: Box::new(run),
                                 parked_wait,
                             })
-                        }
+                        })
                         .await;
                         let (call, run, parked_wait) = match validated {
                             Ok(ApprovedHandoff::Proceed {
@@ -5186,8 +5206,10 @@ impl OrmAiRunService {
                             }) => (*call, *run, parked_wait),
                             Ok(ApprovedHandoff::Skip) => continue,
                             Ok(ApprovedHandoff::Expire(reason)) => {
-                                expire_unclaimable_approval(tx, &approval, &worker_id, reason)
-                                    .await?;
+                                crate::orm_support::heap_future(|| {
+                                    expire_unclaimable_approval(tx, &approval, &worker_id, reason)
+                                })
+                                .await?;
                                 continue;
                             }
                             Err(error)
@@ -5199,12 +5221,14 @@ impl OrmAiRunService {
                                 // One malformed approved row must not fail every
                                 // later approved claim. It is expired, so it can
                                 // never be consumed, and audited.
-                                expire_unclaimable_approval(
-                                    tx,
-                                    &approval,
-                                    &worker_id,
-                                    "approval_handoff_invalid",
-                                )
+                                crate::orm_support::heap_future(|| {
+                                    expire_unclaimable_approval(
+                                        tx,
+                                        &approval,
+                                        &worker_id,
+                                        "approval_handoff_invalid",
+                                    )
+                                })
                                 .await?;
                                 continue;
                             }
@@ -5218,8 +5242,8 @@ impl OrmAiRunService {
                                 .lease_generation
                                 .checked_add(1)
                                 .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
-                            let attempt = tx
-                                .insert::<AiRunAttemptRecord>(CreateAiRunAttemptRecordInput {
+                            let attempt = crate::orm_support::heap_future(|| {
+                                tx.insert::<AiRunAttemptRecord>(CreateAiRunAttemptRecordInput {
                                     run_id: run.id,
                                     lease_generation: generation,
                                     worker_id: worker_id.clone(),
@@ -5228,10 +5252,11 @@ impl OrmAiRunService {
                                     provider_response_id: None,
                                     outcome_code: None,
                                 })
-                                .await
-                                .map_err(OrmPublicError::from)?;
-                            let call_update = tx
-                                .compare_and_swap::<AiToolCallRecord>(
+                            })
+                            .await
+                            .map_err(OrmPublicError::from)?;
+                            let call_update = crate::orm_support::heap_future(|| {
+                                tx.compare_and_swap::<AiToolCallRecord>(
                                     &call.id,
                                     call.row_version,
                                     AiToolCallRecordWhereInput::default(),
@@ -5240,16 +5265,18 @@ impl OrmAiRunService {
                                         ..Default::default()
                                     },
                                 )
-                                .await
-                                .map_err(OrmPublicError::from)?;
+                            })
+                            .await
+                            .map_err(OrmPublicError::from)?;
                             if !matches!(call_update, ConditionalUpdateOutcome::Updated(_)) {
                                 return Err(OrmPublicError::new(OrmErrorCode::Conflict));
                             }
-                            let step = tx
-                                .find_by_id::<AiRunStepRecord>(&call.id)
-                                .await
-                                .map_err(OrmPublicError::from)?
-                                .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
+                            let step = crate::orm_support::heap_future(|| {
+                                tx.find_by_id::<AiRunStepRecord>(&call.id)
+                            })
+                            .await
+                            .map_err(OrmPublicError::from)?
+                            .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
                             if step.run_id != run.id
                                 || step.lease_generation != run.lease_generation
                                 || step.state != "running"
@@ -5257,8 +5284,8 @@ impl OrmAiRunService {
                             {
                                 return Err(OrmPublicError::new(OrmErrorCode::InternalError));
                             }
-                            let step_update = tx
-                                .compare_and_swap::<AiRunStepRecord>(
+                            let step_update = crate::orm_support::heap_future(|| {
+                                tx.compare_and_swap::<AiRunStepRecord>(
                                     &step.id,
                                     step.row_version,
                                     AiRunStepRecordWhereInput::default(),
@@ -5267,8 +5294,9 @@ impl OrmAiRunService {
                                         ..Default::default()
                                     },
                                 )
-                                .await
-                                .map_err(OrmPublicError::from)?;
+                            })
+                            .await
+                            .map_err(OrmPublicError::from)?;
                             if !matches!(step_update, ConditionalUpdateOutcome::Updated(_)) {
                                 return Err(OrmPublicError::new(OrmErrorCode::Conflict));
                             }
@@ -5276,8 +5304,8 @@ impl OrmAiRunService {
                         } else {
                             None
                         };
-                        let approval_update = tx
-                            .compare_and_swap::<AiApprovalRecord>(
+                        let approval_update = crate::orm_support::heap_future(|| {
+                            tx.compare_and_swap::<AiApprovalRecord>(
                                 &approval.id,
                                 approval.row_version,
                                 AiApprovalRecordWhereInput::default(),
@@ -5286,18 +5314,20 @@ impl OrmAiRunService {
                                     ..Default::default()
                                 },
                             )
-                            .await
-                            .map_err(OrmPublicError::from)?;
+                        })
+                        .await
+                        .map_err(OrmPublicError::from)?;
                         if !matches!(approval_update, ConditionalUpdateOutcome::Updated(_)) {
                             return Err(OrmPublicError::new(OrmErrorCode::Conflict));
                         }
-                        let outcome = tx
-                            .compare_and_swap::<AiRunRecord>(
+                        let outcome = crate::orm_support::heap_future(|| {
+                            tx.compare_and_swap::<AiRunRecord>(
                                 &run.id,
                                 run.row_version,
                                 exact_state(AiRunState::WaitingApproval.as_str()),
                                 UpdateAiRunRecordInput {
-                recovery_examined_at: (run.recovery_examined_at != 0).then_some(0),
+                                    recovery_examined_at: (run.recovery_examined_at != 0)
+                                        .then_some(0),
                                     state: Some(AiRunState::WaitingTool.as_str().to_owned()),
                                     attempt_id: resumed_attempt
                                         .map(|(attempt_id, _)| Some(attempt_id)),
@@ -5311,8 +5341,9 @@ impl OrmAiRunService {
                                     ..Default::default()
                                 },
                             )
-                            .await
-                            .map_err(OrmPublicError::from)?;
+                        })
+                        .await
+                        .map_err(OrmPublicError::from)?;
                         let updated = match outcome {
                             ConditionalUpdateOutcome::Updated(updated) => updated,
                             ConditionalUpdateOutcome::NotFound
@@ -8422,6 +8453,8 @@ mod tests {
                 tool_call_index: 0,
                 tool_id: "records.read".to_owned(),
                 tool_fingerprint: "tool-fingerprint".to_owned(),
+                provider_tool_id: None,
+                provider_tool_fingerprint: None,
                 execution_provenance: None,
                 protected_arguments: Some(serde_json::json!({"protected": true})),
                 argument_hash: "argument-hash".to_owned(),
@@ -9007,6 +9040,8 @@ mod tests {
                 tool_call_index: 0,
                 tool_id: "records.update".to_owned(),
                 tool_fingerprint: "tool-fingerprint".to_owned(),
+                provider_tool_id: None,
+                provider_tool_fingerprint: None,
                 execution_provenance: None,
                 protected_arguments: None,
                 argument_hash: "argument-hash".to_owned(),
@@ -10937,6 +10972,8 @@ mod tests {
             tool_call_index: 0,
             tool_id: "reviewed-action".to_owned(),
             tool_fingerprint: "descriptor-v1".to_owned(),
+            provider_tool_id: None,
+            provider_tool_fingerprint: None,
             execution_provenance: None,
             native_preflight_refusal: None,
             protected_arguments: serde_json::json!({"ciphertext":"arguments"}),

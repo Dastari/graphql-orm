@@ -118,6 +118,7 @@ NON_IMAGE_TEST_LITERALS = {'crates/graphql-orm-ai/src/provider_calls/tests/stati
                                                       'beta:r1',
                                                       'tenant-alpha:revision-1'],
  'crates/graphql-orm/tests/contract_gaps.rs': ['create:created-by-transform', 'create:repo-managed'],
+ 'crates/graphql-orm/tests/fixtures/federation-end-to-end/federation-e2e/tests/catalog_descriptor.rs': ['slug:String'],
  'crates/graphql-orm/tests/referenced_field_read_authority.rs': ['deny:l_beta', 'deny:l_gamma'],
  'crates/graphql-orm/tests/fixtures/repository-aggregate-consumer/examples/complete_events.rs': ['verified-tenant-a:public-revision-1'],
  'crates/graphql-orm/tests/fixtures/repository-aggregate-consumer/examples/policy_projections.rs': ['verified-tenant-alpha:public-revision-1'],
@@ -515,6 +516,21 @@ def check_owned_postgres(root, fail):
             fail(action, 'shared action is missing an owned PostgreSQL family')
 
 
+def test_image_literals(file, text):
+    # Cargo's explicit optional dependency feature syntax resembles an
+    # image tag. Limit the exception to the manifest's [features] table.
+    features = (
+        re.search(r"(?ms)^[ \t]*\[features\][ \t]*(?:#[^\n]*)?\n(.*?)(?=^[ \t]*\[|\Z)", text)
+        if file.name == "Cargo.toml" else None
+    )
+    for match in re.finditer(r"""["']([^"'\n]+)["']""", text):
+        literal = match[1]
+        if (features and features.start(1) <= match.start() < features.end(1)
+                and re.fullmatch(r"dep:[A-Za-z0-9_-]+", literal)):
+            continue
+        yield literal
+
+
 def check(root):
     fail = Failures()
     files = sorted((root / ".github/workflows").glob("*.y*ml"))
@@ -535,7 +551,7 @@ def check(root):
         for image in literal_run_images(text):
             if not IMAGE_DIGEST.search(image) and not re.fullmatch(r'sha256:[0-9a-f]{64}', image):
                 fail(path, f"container run image is not pinned by digest: {image}")
-        for literal in re.findall(r'''["']([^"'\n]+)["']''', file.read_text()):
+        for literal in test_image_literals(file, text):
             if (TEST_IMAGE.fullmatch(literal) and not IMAGE_DIGEST.search(literal)
                     and literal not in NON_IMAGE_TEST_LITERALS.get(path, [])):
                 fail(path, f"Rust test image is not pinned by digest: {literal}")

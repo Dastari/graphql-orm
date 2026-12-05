@@ -1030,6 +1030,7 @@ macro_rules! sqlx_backup_runtime {
                             ))
                         })?,
                         column,
+                        BACKEND,
                     )
                 };
                 for row in &order.ordered {
@@ -1067,7 +1068,7 @@ macro_rules! sqlx_backup_runtime {
                                 if !order.self_columns.contains(&column.column_name.as_str()) {
                                     stored(row, column)
                                 } else if column.nullable {
-                                    backup_value_to_sql_value(&BackupValue::Null, column)
+                                    backup_value_to_sql_value(&BackupValue::Null, column, BACKEND)
                                 } else {
                                     stored(row, key_column)
                                 }
@@ -1268,7 +1269,7 @@ macro_rules! sqlx_backup_runtime {
                     BackupValueKind::DateTime => row.try_get::<Option<String>, _>(column).and_then(|value| {
                         value
                             .map(|value| {
-                                parse_backup_date_time(&value).map(BackupValue::String)
+                                parse_backup_date_time(&value).map(|stamp| BackupValue::String(stamp.into_canonical()))
                             })
                             .unwrap_or(Ok(BackupValue::Null))
                     }),
@@ -1325,13 +1326,12 @@ macro_rules! sqlx_backup_runtime {
                     // A `TIMESTAMPTZ` is an instant; reading it typed is independent of the session
                     // `TimeZone`. `check_portable_date_times` has already refused values outside the portable range.
                     BackupValueKind::DateTime => row
-                        .try_get::<Option<chrono::DateTime<chrono::Utc>>, _>(column)
+                        .try_get::<Option<crate::temporal::PgTimestamp>, _>(column)
                         .map(|value| {
                             value
                                 .map(|value| {
                                     BackupValue::String(
-                                        crate::temporal::Timestamp::from_chrono(value.fixed_offset())
-                                            .canonical_utc(),
+                                        value.0.canonical_utc(),
                                     )
                                 })
                                 .unwrap_or(BackupValue::Null)
@@ -1339,8 +1339,8 @@ macro_rules! sqlx_backup_runtime {
                 }
             }
 
-            /// The bind placeholder of an import column. A PostgreSQL `TIMESTAMPTZ` takes the canonical text
-            /// through an explicit cast; its `Z` offset makes the cast independent of the session `TimeZone`.
+            /// The bind placeholder of an import column. The explicit cast supplies the
+            /// target type even for a null date-time parameter.
             fn import_placeholder(column: &orm::ColumnBackupDescriptor) -> &'static str {
                 if cfg!($postgres) && column.logical_type == BackupValueKind::DateTime {
                     "CAST(? AS TIMESTAMPTZ)"

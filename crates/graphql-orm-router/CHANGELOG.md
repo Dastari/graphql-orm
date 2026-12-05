@@ -3,12 +3,18 @@ title: graphql-orm-router changelog
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-04
+last_reviewed: 2026-12-05
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.27.0
+
+- **No action.** Carries no changes beyond 0.26.0; renumbered for the
+  next/breaking line.
+  [Migration](MIGRATION.md#0260-to-0270-renumbered-for-the-nextbreaking-line)
 
 ## Unreleased - 0.26.0
 

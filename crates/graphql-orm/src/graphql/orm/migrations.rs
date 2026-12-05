@@ -21,7 +21,8 @@ use super::dialect::{DatabaseBackend, SqlDialect};
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
 use super::owned_schema::{IndexModel, IndexPredicateModel};
 use super::owned_schema::{
-    IndexRef, OwnedMigrationPlan, OwnedMigrationStep, SchemaRef, StepRef, TableRef,
+    IndexPredicateRef, IndexRef, OwnedMigrationPlan, OwnedMigrationStep, SchemaRef, StepRef,
+    TableRef,
 };
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 use super::owned_schema::{OwnedSchemaModel, OwnedTableModel};
@@ -2380,13 +2381,20 @@ fn diff_schema_steps(
 
         for (index_name, index) in &target_indexes {
             if let Some(current_index) = current_indexes.get(index_name) {
+                let predicates_match = index_predicates_match(
+                    backend,
+                    current_index.predicate.as_ref(),
+                    index.predicate.as_ref(),
+                );
                 if current_index.has_opaque_catalog_metadata() {
-                    if reject_opaque_conflicts && *current_index != *index {
+                    if reject_opaque_conflicts
+                        && !current_index.same_definition(index, predicates_match)
+                    {
                         return Err(sqlx::Error::Protocol(opaque_index_mismatch_message(
                             table_name, index_name,
                         )));
                     }
-                } else if *current_index != *index {
+                } else if !current_index.same_definition(index, predicates_match) {
                     steps.push(OwnedMigrationStep::DropIndex {
                         table_name: table_name.clone(),
                         index_name: index_name.clone(),
@@ -3005,6 +3013,7 @@ fn created_indexes<'a, 'schema>(step: &'a StepRef<'schema>) -> &'a [IndexRef<'sc
 }
 
 fn validate_step_rendering(backend: DatabaseBackend, step: &StepRef<'_>) -> crate::Result<()> {
+    validate_index_include_backend(backend, step)?;
     if backend == DatabaseBackend::Mssql {
         return validate_mssql_step(step);
     }
@@ -3021,6 +3030,9 @@ fn validate_step_rendering(backend: DatabaseBackend, step: &StepRef<'_>) -> crat
 
 fn refused_step_sql(backend: DatabaseBackend, error: sqlx::Error) -> &'static str {
     match (backend, error) {
+        (_, sqlx::Error::Protocol(message)) if message == UNSUPPORTED_INDEX_INCLUDE => {
+            UNSUPPORTED_INDEX_INCLUDE_SQL
+        }
         (DatabaseBackend::Mssql, sqlx::Error::Protocol(_)) => INVALID_MSSQL_APPEND_ONLY_SQL,
         (DatabaseBackend::Mssql, _) => INVALID_MSSQL_FILTER_SQL,
         (DatabaseBackend::Postgres, _) => {
@@ -3030,6 +3042,24 @@ fn refused_step_sql(backend: DatabaseBackend, error: sqlx::Error) -> &'static st
             "SELECT /* opaque index predicate cannot be recreated */ FROM"
         }
     }
+}
+
+// Infallible renderers return a failing statement before any of the plan's DDL.
+const UNSUPPORTED_INDEX_INCLUDE: &str = "index INCLUDE requires SQL Server";
+const UNSUPPORTED_INDEX_INCLUDE_SQL: &str = "GRAPHQL_ORM_ERROR: index INCLUDE requires SQL Server";
+
+fn validate_index_include_backend(
+    backend: DatabaseBackend,
+    step: &StepRef<'_>,
+) -> crate::Result<()> {
+    if backend != DatabaseBackend::Mssql
+        && created_indexes(step)
+            .iter()
+            .any(|index| !index.included_columns.is_empty())
+    {
+        return Err(sqlx::Error::Protocol(UNSUPPORTED_INDEX_INCLUDE.into()));
+    }
+    Ok(())
 }
 
 fn validate_mssql_step(step: &StepRef<'_>) -> crate::Result<()> {
@@ -3113,13 +3143,31 @@ fn mssql_closed_opaque_filter(filter: &str) -> bool {
     depth == 0
 }
 
+fn index_predicates_match(
+    backend: DatabaseBackend,
+    current: Option<&IndexPredicateRef<'_>>,
+    target: Option<&IndexPredicateRef<'_>>,
+) -> bool {
+    if current == target {
+        return true;
+    }
+    if !matches!(backend, DatabaseBackend::Sqlite | DatabaseBackend::Postgres) {
+        return false;
+    }
+    let (Some(current), Some(target)) = (current, target) else {
+        return false;
+    };
+    // Both columns are now in declared form. A catalogue name that itself
+    // looks delimited is escaped before it can be decoded as SQL syntax.
+    current.values == target.values
+        && backend.identifier_part_name(current.column)
+            == backend.identifier_part_name(target.column)
+}
+
 /// The filter of a partial index, as `CREATE INDEX ... WHERE` takes it. The
 /// unique-index duplicate preflight probes with the same text, so it examines
 /// exactly the rows the index will cover.
-fn render_index_predicate(
-    backend: DatabaseBackend,
-    predicate: &super::owned_schema::IndexPredicateRef<'_>,
-) -> String {
+fn render_index_predicate(backend: DatabaseBackend, predicate: &IndexPredicateRef<'_>) -> String {
     if backend == DatabaseBackend::Mssql
         && predicate.column.is_empty()
         && let [filter] = predicate.values.as_slice()
@@ -3174,6 +3222,19 @@ fn render_create_index_statement(
         })
         .collect::<Vec<_>>()
         .join(", ");
+    let include = if index.included_columns.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " INCLUDE ({})",
+            index
+                .included_columns
+                .iter()
+                .map(|column| backend.quote_identifier(column))
+                .collect::<Vec<_>>()
+                .join(", "),
+        )
+    };
     let predicate = index
         .predicate
         .as_ref()
@@ -3181,7 +3242,7 @@ fn render_create_index_statement(
             format!(" WHERE {}", render_index_predicate(backend, predicate))
         });
     format!(
-        "CREATE {}INDEX {} ON {}{} ({}){}",
+        "CREATE {}INDEX {} ON {}{} ({}){include}{}",
         unique,
         backend.quote_identifier(index.name),
         backend.render_table_identifier_path(table_name),
@@ -5072,12 +5133,13 @@ pub(super) async fn introspect_owned_sqlite_connection_with_internal(
         let column_rows = sqlx::query(&pragma_table_info)
             .fetch_all(&mut *connection)
             .await?;
+        let column_name = |name: String| DatabaseBackend::Sqlite.raw_name_in_declared_form(&name);
         let mut ordered_keys = column_rows
             .iter()
             .map(|row| {
                 Ok((
                     row.try_get::<i64, _>("pk")?,
-                    row.try_get::<String, _>("name")?,
+                    column_name(row.try_get("name")?),
                 ))
             })
             .collect::<crate::Result<Vec<_>>>()?;
@@ -5090,7 +5152,7 @@ pub(super) async fn introspect_owned_sqlite_connection_with_internal(
         let mut columns = column_rows
             .into_iter()
             .map(|row| {
-                let name: String = row.try_get("name")?;
+                let name = column_name(row.try_get("name")?);
                 let sql_type: String = row.try_get("type")?;
                 let nullable = row.try_get::<i64, _>("notnull")? == 0;
                 let default = row
@@ -5163,7 +5225,7 @@ pub(super) async fn introspect_owned_sqlite_connection_with_internal(
                 custom_collation |= !index_row
                     .try_get::<String, _>("coll")?
                     .eq_ignore_ascii_case("BINARY");
-                index_columns.push((seqno, name, direction));
+                index_columns.push((seqno, column_name(name), direction));
             }
             index_columns.sort_by_key(|(seqno, ..)| *seqno);
             let column_names = index_columns
@@ -5212,7 +5274,10 @@ pub(super) async fn introspect_owned_sqlite_connection_with_internal(
                     .as_deref()
                     .and_then(sqlite_unique_rebuild::index_filter);
                 let parsed = expression.and_then(|expression| {
-                    parse_closed_set_index_predicate(DatabaseBackend::Sqlite, expression)
+                    let mut predicate =
+                        parse_closed_set_index_predicate(DatabaseBackend::Sqlite, expression)?;
+                    predicate.column = column_name(predicate.column);
+                    Some(predicate)
                 });
                 Some(if custom_collation {
                     IndexPredicateModel::opaque_definition(index_sql.ok_or_else(|| {
@@ -5235,6 +5300,7 @@ pub(super) async fn introspect_owned_sqlite_connection_with_internal(
                 name: index_name,
                 columns: column_names,
                 column_directions,
+                included_columns: Vec::new(),
                 is_unique: unique,
                 method: IndexMethod::Default,
                 is_spatial: false,
@@ -5292,8 +5358,8 @@ pub(super) async fn introspect_owned_sqlite_connection_with_internal(
                 .iter()
                 .map(
                     |(_, source_column, _, target_column, _)| ForeignKeyColumnPairModel {
-                        source_column: source_column.clone(),
-                        target_column: target_column.clone(),
+                        source_column: column_name(source_column.clone()),
+                        target_column: column_name(target_column.clone()),
                     },
                 )
                 .collect();
@@ -5665,9 +5731,10 @@ pub(super) async fn introspect_owned_postgres_connection_including(
         .bind(&relation_schema)
         .fetch_all(&mut *connection)
         .await?;
+        let column_name = |name: String| DatabaseBackend::Postgres.raw_name_in_declared_form(&name);
         let primary_key_columns = primary_key_rows
             .into_iter()
-            .map(|row| row.try_get::<String, _>("column_name"))
+            .map(|row| row.try_get("column_name").map(column_name))
             .collect::<Result<Vec<_>, _>>()?;
 
         let unique_rows = sqlx::query(
@@ -5696,7 +5763,7 @@ pub(super) async fn introspect_owned_postgres_connection_including(
             .map(|row| {
                 Ok((
                     row.try_get::<String, _>("constraint_name")?,
-                    row.try_get::<String, _>("column_name")?,
+                    column_name(row.try_get("column_name")?),
                     row.try_get::<i64, _>("key_ordinal")?,
                 ))
             })
@@ -5707,7 +5774,7 @@ pub(super) async fn introspect_owned_postgres_connection_including(
         let columns = column_rows
             .into_iter()
             .map(|row| {
-                let name: String = row.try_get("column_name")?;
+                let name = column_name(row.try_get("column_name")?);
                 let sql_type: String = row.try_get("data_type")?;
                 let spatial = parse_postgres_geometry_type(&sql_type);
                 Ok(ColumnModel {
@@ -5797,7 +5864,8 @@ pub(super) async fn introspect_owned_postgres_connection_including(
                 "gist" => IndexMethod::Gist,
                 _ => IndexMethod::Default,
             };
-            let column_names: Vec<String> = row.try_get("columns")?;
+            let names: Vec<String> = row.try_get("columns")?;
+            let column_names: Vec<String> = names.into_iter().map(column_name).collect();
             let descending: Vec<bool> = row.try_get("descending")?;
             if column_names.len() != descending.len() {
                 return Err(sqlx::Error::Protocol(format!(
@@ -5830,9 +5898,10 @@ pub(super) async fn introspect_owned_postgres_connection_including(
             } else {
                 expression.map(|expression| {
                     if catalog_only
-                        && let Some(predicate) =
+                        && let Some(mut predicate) =
                             parse_closed_set_index_predicate(DatabaseBackend::Postgres, &expression)
                     {
+                        predicate.column = column_name(predicate.column);
                         return predicate;
                     }
                     IndexPredicateModel::opaque(Some(expression))
@@ -5852,6 +5921,7 @@ pub(super) async fn introspect_owned_postgres_connection_including(
                 name: index_name,
                 columns: column_names,
                 column_directions,
+                included_columns: Vec::new(),
                 is_unique: unique,
                 method,
                 is_spatial,
@@ -5912,8 +5982,8 @@ pub(super) async fn introspect_owned_postgres_connection_including(
                         .into_iter()
                         .zip(target_columns)
                         .map(|(source_column, target_column)| ForeignKeyColumnPairModel {
-                            source_column,
-                            target_column,
+                            source_column: column_name(source_column),
+                            target_column: column_name(target_column),
                         })
                         .collect(),
                     target_table: {
@@ -7285,8 +7355,8 @@ pub async fn introspect_mssql_schema(
 
 /// The ordinary and unique indexes of one table, excluding those that back
 /// its primary key and unique constraints (reported as key and unique
-/// columns). Row-store included columns are recorded as opaque catalog
-/// metadata. Spatial, XML and columnstore indexes are outside this model.
+/// columns). Row-store indexes retain both key and included columns. Spatial,
+/// XML and columnstore indexes are outside this model.
 #[cfg(feature = "mssql")]
 async fn introspect_mssql_indexes(
     pool: &<super::MssqlBackend as OrmBackend>::Pool,
@@ -7310,27 +7380,26 @@ async fn introspect_mssql_indexes(
         &[SqlValue::String(table_path.to_string())],
     )
     .await?;
-    let mut indexes: Vec<(IndexModel, Vec<String>, bool, Option<String>)> = Vec::new();
+    let mut indexes: Vec<(IndexModel, bool, Option<String>)> = Vec::new();
     for row in rows {
         // Declared-name convention, as for constraint names: an index or
         // column literally named `[x]` (or `a.b`) re-renders as itself.
         let name = DatabaseBackend::Mssql
             .raw_name_in_declared_form(&super::MssqlBackend::try_get_string(&row, "index_name")?);
+        let column = DatabaseBackend::Mssql
+            .raw_name_in_declared_form(&super::MssqlBackend::try_get_string(&row, "column_name")?);
         if indexes.last().is_none_or(|(index, ..)| index.name != name) {
             let mut index = IndexModel::new(name, Vec::new());
             index.is_unique = row.try_get::<i64, _>("is_unique")? != 0;
             let has_filter = row.try_get::<i64, _>("has_filter")? != 0;
             let definition = row.try_get::<Option<String>, _>("filter_definition")?;
-            indexes.push((index, Vec::new(), has_filter, definition));
+            indexes.push((index, has_filter, definition));
         }
-        let (index, included, ..) = indexes.last_mut().expect("pushed above");
-        let column = super::MssqlBackend::try_get_string(&row, "column_name")?;
+        let (index, ..) = indexes.last_mut().expect("pushed above");
         if row.try_get::<i64, _>("is_included")? != 0 {
-            included.push(column);
+            index.included_columns.push(column);
         } else {
-            index
-                .columns
-                .push(DatabaseBackend::Mssql.raw_name_in_declared_form(&column));
+            index.columns.push(column);
             index
                 .column_directions
                 .push(if row.try_get::<i64, _>("is_descending")? != 0 {
@@ -7342,20 +7411,14 @@ async fn introspect_mssql_indexes(
     }
     Ok(indexes
         .into_iter()
-        .map(|(mut index, included, has_filter, definition)| {
+        .map(|(mut index, has_filter, definition)| {
             if !index
                 .column_directions
                 .contains(&super::core::IndexDirection::Desc)
             {
                 index.column_directions.clear();
             }
-            index.predicate = if included.is_empty() {
-                mssql_catalog_index_predicate(has_filter, definition)
-            } else {
-                Some(IndexPredicateModel::covering(
-                    included, has_filter, definition,
-                ))
-            };
+            index.predicate = mssql_catalog_index_predicate(has_filter, definition);
             index
         })
         .collect())

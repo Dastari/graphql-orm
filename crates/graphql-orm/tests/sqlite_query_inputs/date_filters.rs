@@ -76,8 +76,8 @@ struct DateTimeDateSemantics {
     observed_at: Option<DateTime>,
 }
 
-fn anchor() -> graphql_orm::chrono::NaiveDate {
-    graphql_orm::chrono::NaiveDate::from_ymd_opt(2026, 8, 31).expect("valid fixed date")
+fn anchor() -> graphql_orm::graphql::orm::CalendarDate {
+    graphql_orm::graphql::orm::CalendarDate::from_ymd_opt(2026, 8, 31).expect("valid fixed date")
 }
 
 fn point(x: f64, y: f64) -> graphql_orm::serde_json::Value {

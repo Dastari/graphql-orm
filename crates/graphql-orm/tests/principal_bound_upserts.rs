@@ -563,7 +563,11 @@ impl MutationHook<Backend> for ProofHook {
             if ctx.is_none() {
                 return Ok(());
             }
-            if hook_ctx.database().propagates_request_authority_to_hooks() {
+            if hook_ctx
+                .database()
+                .map_err(graphql_orm::graphql::errors::graphql_error_from_sqlx)?
+                .propagates_request_authority_to_hooks()
+            {
                 hook_ctx
                     .__policy()
                     .ensure_entity_access(

@@ -10,6 +10,18 @@ supersedes: []
 
 # `graphql-orm-operation-catalog`
 
+Version 0.24.0 applies the catalogue's 16-list nesting limit in
+`parse_graphql_type` and when serializing and deserializing
+`GraphqlSemanticTypeRef`, including standalone values, and the type implements
+`Drop`, so its fields cannot be moved out by value. Valid catalogue bytes and
+fingerprints stay the same.
+[Migration](../../MIGRATION.md#limit-semantic-type-reference-nesting-1047)
+
+For typed Changed subscription filters, export the owning subgraph's
+finished SDL alongside its operation catalogue. Apollo composition removes
+the local `@changedWhere` directive from the composed supergraph SDL.
+Capability compilers using that composed SDL omit the `where` argument.
+
 Version 0.21.0 adds a deduplicated, memory-bounded compact wire encoding
 (`encoding: "compact-v1"`) for `GraphqlSemanticCatalog` router extensions so
 large schemas (200+ entities) stay comfortably below the default 1 MiB

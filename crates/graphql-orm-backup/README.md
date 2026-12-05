@@ -10,7 +10,7 @@ supersedes: []
 
 # graphql-orm-backup
 
-Version 0.41.0 marks `BackupSnapshotManifest` `#[non_exhaustive]` (adding
+Version 0.42.0 marks `BackupSnapshotManifest` `#[non_exhaustive]` (adding
 `BackupSnapshotManifest::builder` / `BackupSnapshotManifestBuilder`), adds
 bounded, opaque, namespaced key/value `metadata` covered by the manifest
 checksum and HMAC-SHA256 seal (rejecting explicit empty `"metadata": {}`,
@@ -20,7 +20,19 @@ chains), and adds `BackupSnapshotConfig`, `RestoreMetadataValidator`
 (`backup_metadata`, `validate_restore_metadata`) so hosts and schema modules
 can reject incompatible snapshots in `RestoreFailurePhase::Validation` before
 any rows are imported.
-[Migration](MIGRATION.md#0390-to-0410-opaque-manifest-metadata-non_exhaustive-manifests-and-pre-restore-metadata-validation).
+[Migration](MIGRATION.md#0410-to-0420-opaque-manifest-metadata-non_exhaustive-manifests-and-pre-restore-metadata-validation).
+
+Version 0.41.0 enforces authenticated format-3 manifest object-size bounds by
+default across verification, restore, and deduplicated compaction reads
+(rejecting trailing bytes past the recorded size with
+`BackupError::CapacityExceeded`), deprecates `with_object_size_limits_for_key`
+as a validated no-op, and adds
+`ManifestAuthenticator::without_object_size_limits_for_key` for host-sealed
+manifests with advisory sizes (#1074).
+See the [migration guide](MIGRATION.md#0390-to-0410-default-on-manifest-object-size-bounds-and-compaction-reads).
+
+Version 0.41.0 uses `graphql-orm-storage` 0.27 for its `BlobStore` adapters.
+See the [migration guide](MIGRATION.md#0410-storage-027-compatibility).
 
 Version 0.39.0 fixes opt-in authenticated object-size limits
 (`ManifestAuthenticator::with_object_size_limits_for_key`) so verification,

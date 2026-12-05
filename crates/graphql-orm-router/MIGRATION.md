@@ -3,12 +3,17 @@ title: graphql-orm-router migration guide
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-04
+last_reviewed: 2026-12-05
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # graphql-orm-router migration guide
+
+## 0.26.0 to 0.27.0: renumbered for the next/breaking line
+
+**No action.** 0.27.0 carries no changes beyond 0.26.0. The version is
+renumbered for the next/breaking line.
 
 ## 0.25.0 to 0.26.0: operation-scoped subscription loss and bounded descriptor limits
 

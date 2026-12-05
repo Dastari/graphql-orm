@@ -201,6 +201,7 @@ pub struct AiRuntime {
     generated_graphql_target_policy: AiGeneratedGraphqlTargetPolicySet,
     dependent_effect_policy: Option<crate::AiDependentEffectPolicy>,
     tool_catalog: AiToolCatalog,
+    active_capability_targets: Arc<crate::capability_delivery::ActiveCapabilityTargets>,
     proposal_catalog: AiProposalCatalog,
     secret_store: Arc<dyn AiSecretStore>,
     content_protection_policy_resolver: Arc<dyn AiContentProtectionPolicyResolver>,
@@ -399,6 +400,16 @@ impl AiRuntime {
         &self.tool_catalog
     }
 
+    pub(crate) fn bind_capability_broker(
+        &self,
+        broker: &crate::AiCapabilityDiscoveryBroker,
+    ) -> crate::AiCapabilityDiscoveryBroker {
+        broker
+            .clone()
+            .with_active_targets(self.tool_bridge.targets().clone())
+            .with_active_capability_targets(self.active_capability_targets.clone())
+    }
+
     /// Returns the installed dependent-effect policy for generated deletes,
     /// when the host installed one.
     pub fn dependent_effect_policy(&self) -> Option<&crate::AiDependentEffectPolicy> {
@@ -500,6 +511,26 @@ impl AiRuntime {
             }
         }
         Ok(())
+    }
+
+    /// Hard deployment maximum classification for outbound egress.
+    pub(crate) const fn deployment_egress_maximum_classification(
+        &self,
+    ) -> crate::DataClassification {
+        self.deployment_egress.maximum_classification
+    }
+
+    /// Clamps a broker session's Changed predicate ceiling to the runtime's
+    /// deployment egress boundary and never permits `Secret`.
+    pub(crate) fn effective_changed_where_ceiling(
+        &self,
+        requested: crate::DataClassification,
+    ) -> crate::DataClassification {
+        let deployment = self
+            .deployment_egress
+            .maximum_classification
+            .min(crate::DataClassification::Restricted);
+        requested.min(deployment)
     }
 
     /// Applies deployment hard limits and scope policy to an exact egress
@@ -692,6 +723,98 @@ impl AiRuntime {
             .await
             .map_err(Self::map_tool_execution_error)?;
         self.finish_tool_execution(&descriptor, &disclosure_schema, response, authorization)
+    }
+
+    /// Compiles and executes one registered automatic GraphQL query plan as a
+    /// continuable keyset page.
+    ///
+    /// This is [`Self::execute_query_capability`] for a root that
+    /// [`AiToolCatalog::query_capability_supports_continuation`] reports,
+    /// with the same readiness, target-policy, host-policy, resolver
+    /// authorization, output-limit and disclosure checks. The document also
+    /// selects the connection's page info, which is removed from the response
+    /// before disclosure and returned separately: the cursor it carries is
+    /// server state and never part of the model-facing result. `after` is a
+    /// cursor a previous page of the same plan returned; it only moves the
+    /// position, and the resolver applies its authorization and row policy
+    /// to every page.
+    ///
+    /// `final_admission`, when given, runs after host tool policy and the
+    /// request context are built, immediately before the executor; a
+    /// refusal fails the call before execution. The broker passes
+    /// [`crate::AiCapabilityDiscoveryBroker::continuation_admission`] so a
+    /// continuation that expired or was evicted meanwhile never executes.
+    ///
+    /// # Errors
+    ///
+    /// Fails closed as [`Self::execute_query_capability`] does, for a root
+    /// without continuation, and for a response without its page info.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn execute_query_capability_page(
+        &self,
+        principal_reference: &PrincipalReference,
+        capability_id: &AiToolId,
+        capability_fingerprint: &str,
+        plan: serde_json::Value,
+        after: Option<&str>,
+        invocation: GraphqlInvocationContext,
+        final_admission: Option<&(dyn Fn() -> bool + Send + Sync)>,
+    ) -> Result<(AiToolExecutionResult, crate::AiGraphqlQueryPageInfo), AiError> {
+        if !self.start_gate.is_ready() {
+            return Err(AiError::RuntimeNotReady);
+        }
+        let compiled = self.tool_catalog.compile_query_capability_page(
+            capability_id,
+            capability_fingerprint,
+            plan,
+            after,
+        )?;
+        if !compiled.is_page() {
+            return Err(AiError::Forbidden);
+        }
+        let page = compiled.clone();
+        let (descriptor, disclosure_schema, variables) = compiled.into_parts();
+        if !self
+            .generated_graphql_target_policy
+            .allows_query(&descriptor)
+            || descriptor.maturity > self.maximum_tool_maturity
+            || descriptor.operation_kind != AiToolOperationKind::Query
+            || descriptor.operation_domain != AiToolOperationDomain::Application
+            || descriptor.approval != AiApprovalRule::None
+            || !descriptor.idempotent
+        {
+            return Err(AiError::Forbidden);
+        }
+        let contract = descriptor
+            .graphql_contract
+            .clone()
+            .ok_or(AiError::Forbidden)?;
+        let request = ToolGraphqlRequest {
+            document: descriptor.document.clone(),
+            operation_name: contract.operation_name.clone(),
+            contract,
+            variables,
+            invocation,
+        };
+        let (mut response, authorization) = self
+            .tool_bridge
+            .execute_generated_query_admitted(
+                principal_reference,
+                capability_id,
+                capability_fingerprint,
+                &descriptor,
+                request,
+                final_admission,
+            )
+            .await
+            .map_err(Self::map_tool_execution_error)?;
+        let page_info = page
+            .take_page_info(&mut response.data)
+            .map_err(|_| AiError::ToolExecutionFailed)?
+            .ok_or(AiError::ToolExecutionFailed)?;
+        let result =
+            self.finish_tool_execution(&descriptor, &disclosure_schema, response, authorization)?;
+        Ok((result, page_info))
     }
 
     pub(crate) async fn preauthorize_query_capability(
@@ -937,6 +1060,19 @@ impl AiRuntime {
         principal_reference: &PrincipalReference,
         prepared: AiPreparedGraphqlMutation,
     ) -> Result<AiToolExecutionResult, AiError> {
+        self.execute_prepared_automatic_mutation_admitted(principal_reference, prepared, None)
+            .await
+    }
+
+    /// [`Self::execute_prepared_automatic_mutation`] with a final admission
+    /// checked after principal rehydration, host tool policy and request
+    /// context construction, immediately before the executor.
+    pub(crate) async fn execute_prepared_automatic_mutation_admitted(
+        &self,
+        principal_reference: &PrincipalReference,
+        prepared: AiPreparedGraphqlMutation,
+        final_admission: Option<&dyn crate::execution::AiFinalAdmission>,
+    ) -> Result<AiToolExecutionResult, AiError> {
         self.validate_prepared_mutation(&prepared)?;
         if prepared.execution_policy != AiMutationExecutionPolicy::Automatic {
             return Err(AiError::Forbidden);
@@ -951,6 +1087,7 @@ impl AiRuntime {
                 &prepared.descriptor,
                 prepared.request,
                 effect_guard,
+                final_admission,
             )
             .await
             .map_err(Self::map_tool_execution_error)?;
@@ -976,6 +1113,27 @@ impl AiRuntime {
         approval: &ConsumedAiApproval,
         binding: &AiApprovalBinding,
     ) -> Result<AiToolExecutionResult, AiError> {
+        self.execute_approved_prepared_mutation_admitted(
+            principal_reference,
+            prepared,
+            approval,
+            binding,
+            None,
+        )
+        .await
+    }
+
+    /// [`Self::execute_approved_prepared_mutation`] with a final admission
+    /// checked after principal rehydration, bound host tool policy and
+    /// request context construction, immediately before the executor.
+    pub(crate) async fn execute_approved_prepared_mutation_admitted(
+        &self,
+        principal_reference: &PrincipalReference,
+        prepared: AiPreparedGraphqlMutation,
+        approval: &ConsumedAiApproval,
+        binding: &AiApprovalBinding,
+        final_admission: Option<&dyn crate::execution::AiFinalAdmission>,
+    ) -> Result<AiToolExecutionResult, AiError> {
         self.validate_prepared_mutation(&prepared)?;
         if !approved_prepared_mutation_matches(principal_reference, &prepared, approval, binding) {
             return Err(AiError::Forbidden);
@@ -999,6 +1157,7 @@ impl AiRuntime {
                 &binding.policy_version,
                 &binding.authorization_state_digest,
                 effect_guard,
+                final_admission,
             )
             .await
             .map_err(Self::map_tool_execution_error)?;
@@ -1201,6 +1360,7 @@ impl AiRuntime {
                 &binding.authorization_state_digest,
                 escalated_automatic.then_some(AiApprovalRule::OneShot),
                 None,
+                None,
             )
             .await
             .map_err(Self::map_tool_execution_error)?;
@@ -1388,6 +1548,15 @@ impl AiRuntime {
         Ok(approved)
     }
 
+    fn validate_provider_tool_bindings(&self, request: &ModelRequest) -> Result<(), ProviderError> {
+        for definition in &request.tools {
+            self.tool_catalog
+                .validate_offered_tool_binding(definition, self.tool_bridge.targets())
+                .map_err(|_| ProviderError::Rejected)?;
+        }
+        Ok(())
+    }
+
     pub(crate) async fn dispatch_provider_request(
         &self,
         provider_kind: &ProviderKind,
@@ -1402,6 +1571,7 @@ impl AiRuntime {
                 ));
             }
             context.validate_request(provider_kind, request)?;
+            self.validate_provider_tool_bindings(request)?;
             let provider = self
                 .providers
                 .get(provider_kind)
@@ -1500,6 +1670,7 @@ impl AiRuntime {
                 ));
             }
             context.validate_request(provider_kind, request)?;
+            self.validate_provider_tool_bindings(request)?;
             let provider = self
                 .providers
                 .get(provider_kind)
@@ -1513,9 +1684,6 @@ impl AiRuntime {
                 let id = AiToolId::parse(definition.tool_id.clone())
                     .map_err(|_| ProviderError::Rejected)?;
                 if let Some(descriptor) = self.tool_catalog.descriptor(&id) {
-                    if descriptor.fingerprint != definition.fingerprint {
-                        return Err(ProviderError::Rejected);
-                    }
                     // Admission of a declared protected result requires the actual adapter's
                     // final source guards before launch. The owning callback repeats this
                     // check before any effect; ordinary definitions need no media capability.
@@ -1561,6 +1729,7 @@ impl AiRuntime {
         if !self.start_gate.is_ready() || descriptor.provider_kind() != provider_kind {
             return Err(ProviderError::Rejected);
         }
+        self.validate_provider_tool_bindings(request)?;
         let provider = self
             .providers
             .get(provider_kind)
@@ -1808,6 +1977,7 @@ impl AiRuntime {
             ));
         }
         context.validate_request(provider_kind, request)?;
+        self.validate_provider_tool_bindings(request)?;
         let provider = self
             .providers
             .get(provider_kind)
@@ -2033,6 +2203,7 @@ mod mutation_binding_tests {
             resources: Vec::new(),
             preview_hash: "6666666666666666666666666666666666666666666666666666666666666666"
                 .to_owned(),
+            broker_origin: None,
         }
     }
 
@@ -2228,6 +2399,9 @@ impl AiRuntimeBuilder {
     }
 
     /// Sets immutable deployment registration for local/remote GraphQL targets.
+    ///
+    /// Provision schema fingerprints from the mounted owners or authenticated
+    /// deployment pins independently of the tool manifests being registered.
     pub fn graphql_targets(mut self, targets: GraphqlExecutionTargetRegistry) -> Self {
         self.graphql_targets = Some(targets);
         self
@@ -2398,8 +2572,9 @@ impl AiRuntimeBuilder {
     ///
     /// # Errors
     ///
-    /// Returns an error if a required security dependency or schema-module
-    /// contract is missing/invalid.
+    /// Returns an error for a missing or invalid security dependency or
+    /// schema-module contract, or a registered GraphQL tool or typed
+    /// capability with a missing or mismatched target schema pin.
     pub fn build(self) -> Result<AiRuntime, AiError> {
         let principal_resolver = self.principal_resolver.ok_or_else(|| {
             AiError::InvalidConfiguration("current-principal resolver is required".to_owned())
@@ -2440,6 +2615,20 @@ impl AiRuntimeBuilder {
                     "AI content-protection policy resolver is required".to_owned(),
                 )
             })?;
+
+        for descriptor in self.tool_catalog.descriptors() {
+            if let Some(contract) = &descriptor.graphql_contract
+                && !graphql_targets
+                    .matches_schema(&contract.target_id, &contract.schema_fingerprint)
+            {
+                return Err(AiError::InvalidConfiguration(
+                    "GraphQL tool schema binding does not match its active target".to_owned(),
+                ));
+            }
+        }
+
+        self.tool_catalog
+            .validate_typed_target_bindings(&graphql_targets)?;
 
         let fingerprint = ai_schema_module_fingerprint()?;
         let tool_bridge = AuthenticatedToolBridge::new(
@@ -2484,6 +2673,10 @@ impl AiRuntimeBuilder {
             }
         }
 
+        let active_capability_targets = Arc::new(
+            crate::capability_delivery::ActiveCapabilityTargets::from_catalog(&self.tool_catalog),
+        );
+
         Ok(AiRuntime {
             principal_resolver: principal_resolver.into(),
             access_policy,
@@ -2496,6 +2689,7 @@ impl AiRuntimeBuilder {
             generated_graphql_target_policy: self.generated_graphql_target_policy,
             dependent_effect_policy: self.dependent_effect_policy,
             tool_catalog: self.tool_catalog,
+            active_capability_targets,
             proposal_catalog: self.proposal_catalog,
             secret_store,
             content_protection_policy_resolver,

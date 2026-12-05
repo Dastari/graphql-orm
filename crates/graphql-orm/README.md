@@ -10,6 +10,18 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.283.0 is the breaking line with main's 0.274.0 to 0.281.0 changes
+merged in. [Migration](../../MIGRATION.md#sync-main-02810-into-the-breaking-release).
+
+The breaking release (0.267.0) binds generated SQL Server writes to declared
+physical temporal columns natively by default.
+[Field migration](../../MIGRATION.md#declare-sql-server-temporal-storage-521).
+
+Version 0.266.0 re-exports operation catalog 0.24.0, whose
+`GraphqlSemanticTypeRef` now implements `Drop` and, with `parse_graphql_type`,
+is limited to 16 nested lists.
+[Migration](../../MIGRATION.md#limit-semantic-type-reference-nesting-1047)
+
 Version 0.281.0 optimizes batched `search_relation` field-policy checks by
 triggering per-key database-equality rechecks only when a chunk contains a
 denied target row and caching batch field-policy results per chunk by target
@@ -179,6 +191,18 @@ entity's configuration, issues it only after target admission and binds it to
 one request, operation and `Database`. Generated mutations are unchanged.
 [Migration](../../MIGRATION.md#02360-to-02370-bound-generated-write-authority)
 
+Runtime schema conversion uses structured default order terms emitted by the
+entity derives.
+See the [migration guide](../../MIGRATION.md#10-validate-default-sorts-against-persisted-columns-542-942).
+
+SQL Server index introspection and migration plans distinguish covering
+indexes from their plain-key equivalents.
+See the [migration guide](../../MIGRATION.md#breaking-release-unreleased).
+
+In the next breaking ORM/macros release, SQL Server pools with native temporal
+text binding enabled reject generated keyset orders on String-valued temporal
+fields. See the [migration guide](../../MIGRATION.md#breaking-release-unreleased).
+
 Version 0.235.0 preserves authorized direct queries for generated
 relations without a compatible registered loader. See
 [generated relation loaders](../../docs/reference/graphql-orm/entities-and-relations.md#current-authority-for-generated-relationship-targets).
@@ -227,6 +251,10 @@ Version 0.222.0 lets a generated upsert bind a private conflict key from the
 verified request, carry a typed transient input for its transform and hooks,
 and acknowledge a retry without writing.
 See [principal-bound upserts](../../docs/reference/graphql-orm/runtime-and-writes.md#principal-bound-upserts).
+
+Version 0.261.0 emits `@changedWhere` in the finished SDL for generated Changed
+roots with opted-in scalar predicates. See
+[Changed filter metadata](../../MIGRATION.md#refresh-changed-subscription-schema-pins-1004).
 
 Version 0.221.0 adds `changed_replay = true` for generated Changed streams
 with `changed_started = true`. Clients can resume from an opaque cursor
@@ -848,6 +876,11 @@ Version 0.108.0 aligns runtime and macros for composite unique migration steps.
 See the [migration guide](../../MIGRATION.md#01080-composite-unique-migrations)
 for exhaustive-match updates and duplicate-data handling.
 
+In 0.277.0, to-one relations with server-only keys require `emit_fk = false`.
+Static-to-runtime schema conversion and entity-driven schema validation and
+migration planning also check this rule. See the
+[migration guide](../../MIGRATION.md#disable-foreign-key-emission-for-server-only-relations-1082).
+
 Version 0.107.0 records source/target predicate presence in static relation
 metadata. Hand-built `RelationMetadata` literals require
 `has_source_condition` and `has_target_condition`; derives populate them.
@@ -1266,9 +1299,10 @@ Add `"time"` to the ORM dependency's features alongside your backend (for
 example, `features = ["postgres", "time"]`) and add
 `time = { version = "0.3", features = ["serde"] }` for entity serialization.
 The ORM feature enables the SQLx and async-graphql `time` integrations.
-PostgreSQL and SQL Server continue to imply the ORM's `chrono` feature.
-Both host features can be enabled together. Hosts that expose chrono scalars
-continue selecting async-graphql's `chrono` feature directly.
+Hosts with chrono fields enable the ORM's `chrono` feature alongside their
+backend. Both host features can be enabled together. Hosts that expose chrono
+scalars also enable async-graphql's `chrono` feature directly.
+See the [migration guide](../../MIGRATION.md#opt-into-chrono-host-fields-768).
 
 ```rust
 use graphql_orm::prelude::*;
@@ -1293,6 +1327,13 @@ keep their previous column mapping. An opted-in field can declare
 for storage, precision and GraphQL wire behavior.
 
 ## Read snapshot transactions
+
+Pass `TransactionMode::ReadSnapshot` to `Database::transaction` or
+`transaction_with_auth` to select this isolation through the general runner.
+Use `query`, `project`, `find_by_id`, `find_by_key`, `keyset_page` or
+`keyset_connection_page` for policy-aware reads. The runner refuses mutations,
+access to the pool or pinned executor, raw SQL and post-commit actions. Inspect typed refusals through
+`TransactionError::read_snapshot_error()`.
 
 Use `Database::read_snapshot_transaction` for related reads that need one
 consistent database snapshot. The callback receives a `ReadSnapshotContext`
@@ -1343,6 +1384,12 @@ The context exposes typed reads. The pinned driver connection, raw SQL,
 writes, savepoints and post-commit hooks are private to the ORM. Same-task
 ORM writes through a captured handle return a refusal, and the runner
 returns `ReadSnapshotError::WriteRefused` even if the callback catches it.
+Snapshot read policies receive a database view without a pool. Clones of
+that view retain the restriction. Use `Database::try_pool()` in policies
+that need to handle the refusal explicitly. In unwind builds, a policy
+that calls the infallible `pool()` fails the snapshot with
+`ReadSnapshotError::WriteRefused`. Use the fallible accessor in builds
+configured to abort on panic.
 Nested ORM transactions on that task are refused. Use the context for
 every read that must share the snapshot. Driver handles and spawned tasks
 have their own scope. Decisions that perform a write belong in

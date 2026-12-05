@@ -16,6 +16,28 @@ supersedes: []
 consumer lockfile with storage 0.28.0. Versions 0.26.0 and 0.27.0 are reserved
 for the next breaking release.
 
+## 0.26.0: zeroizing S3 secret access keys
+
+**Action needed** for hosts that construct `S3StorageConfig`. Convert an owned
+`String` or a `&str` with `.into()` when setting the field in a struct literal.
+
+```rust
+secret_access_key: secret_access_key.into(),
+```
+
+The field is a `secrecy::SecretString`. Add `secrecy = "0.10"` to your host's
+dependencies to name the type or import `secrecy::ExposeSecret` to borrow the
+plaintext. Each config clone owns a key that is zeroized on drop, including
+configs retained by a backend. The AWS SDK holds its own zeroizing
+credentials for signing. The host is responsible for clearing plaintext
+input such as config text, environment variable values, and intermediate
+`String` buffers.
+
+`S3StorageConfig` now implements Serde `Deserialize` from a string-valued
+`secret_access_key` field. Serde serialization is unavailable.
+Store exportable settings in a separate host configuration type and supply
+the credential at runtime.
+
 ## 0.24.0 to 0.25.0 provider I/O and paging
 
 Existing keys, upload handles, and SMB listing continuations remain valid.

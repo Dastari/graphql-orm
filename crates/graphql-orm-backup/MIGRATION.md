@@ -10,7 +10,7 @@ supersedes: []
 
 # Migration Guide
 
-## 0.39.0 to 0.41.0: opaque manifest metadata, `#[non_exhaustive]` manifests, and pre-restore metadata validation
+## 0.41.0 to 0.42.0: opaque manifest metadata, `#[non_exhaustive]` manifests, and pre-restore metadata validation
 
 **Action needed** for code that:
 1. constructs `BackupSnapshotManifest` with a struct literal or destructures it
@@ -115,7 +115,7 @@ should return `Ok(BTreeMap::new())` and `Ok(())` explicitly.
   checksum/MAC bytes when empty; covered by both the checksum and the
   host-keyed seal when non-empty). Explicit empty `"metadata": {}` objects are
   rejected during deserialization so sealed legacy manifests cannot be mutated
-  with an empty object. Older `graphql-orm-backup` releases (before 0.41.0)
+  with an empty object. Older `graphql-orm-backup` releases (before 0.42.0)
   reject unknown manifest fields and therefore cannot read manifests that carry
   non-empty `metadata` (failing closed with `unknown field \`metadata\``). Keys must use canonical lowercase ASCII
   `<namespace>/<name>` form (for example
@@ -151,6 +151,73 @@ should return `Ok(BTreeMap::new())` and `Ok(())` explicitly.
   `restore_objects` does not run metadata validators; run or dry-run
   `restore_snapshot_with_config` before `restore_objects`. See the
   [usage guide](docs/usage.md#manifest-metadata-and-pre-restore-validation).
+
+## 0.39.0 to 0.41.0: default-on manifest object-size bounds and compaction reads
+
+**Action needed** for hosts that seal format-3 manifests directly through
+`authenticate_manifest` with advisory or unmeasured `ObjectBackupEntry::size_bytes`
+values, or for hosts upgrading from `0.37.0`, `0.38.0` or `0.39.0` that called
+`ManifestAuthenticator::with_object_size_limits_for_key`:
+
+1. **Default-on format-3 object-size bounds and trailing-byte rejection.**
+   Format-3 manifests written by `graphql-orm-backup` 0.17.0 or later always
+   record measured object sizes. `verify_manifest_and_objects*`,
+   `restore_objects*` (both preflight and streaming reads), `restore_snapshot*`
+   preflight, and `compact_chain*` (deduplicated chain verification keeping the
+   smallest recorded size per `content_key` across enforcing manifests) now
+   enforce each authenticated format-3 entry's `size_bytes` as a read ceiling by
+   default without opt-in. A smaller configured
+   `BackupCapacityLimits::object_bytes` still takes precedence. Oversized stream
+   size hints are rejected before polling, and any trailing bytes past the
+   recorded size (including after a chunk-aligned boundary) are rejected with
+   `BackupError::CapacityExceeded { limit_bytes }` before hashing or forwarding
+   to a sink, ensuring tampered or corrupted objects fail and compacted
+   manifests record true sizes.
+2. **Per-key opt-out for host-sealed advisory sizes.** If your host seals
+   format-3 manifests directly with `authenticate_manifest` and stores advisory
+   or unmeasured `size_bytes`, opt that key out explicitly on the
+   `ManifestAuthenticator` (register retired keys with `with_previous_key`
+   first and retain the opt-out while those manifests remain readable):
+
+   ```rust
+   let authenticator = ManifestAuthenticator::new(current_key)
+       .with_repository_identity(repository_id)
+       .with_previous_key(host_sealed_key.clone())
+       .without_object_size_limits_for_key(&host_sealed_key)?;
+   ```
+
+   Opted-out keys fall back to `BackupCapacityLimits::object_bytes` (which can
+   be configured explicitly upward or left `BackupByteLimit::Unbounded`).
+   `ManifestAuthenticator::with_object_size_limits_for_key` (introduced in
+   `0.37.0`/`0.38.0`) is now `#[deprecated]` and acts as a validated no-op
+   because the bound is already enforced by default; callers can remove calls to
+   it.
+3. **Historical format-1/2 and mixed-provenance compaction (No action).**
+   Format-1 and format-2 manifests continue to use
+   `BackupCapacityLimits::object_bytes` across verification, restore, and
+   compaction. Compaction retains per-manifest provenance across mixed chains,
+   so legacy or opted-out entries measure their real size into the compacted
+   format-3 synthetic full while library-written format-3 entries in the same
+   chain stay bounded at their recorded sizes.
+4. **Deduplication comparison bound (No action).** Deduplicating an existing
+   repository object during `create_full_backup*` or
+   `create_incremental_backup*` bounds the repository comparison read by the
+   confirmed source size and fails with `BackupError::CapacityExceeded` if the
+   stored blob exceeds it.
+
+See the [usage guide](docs/usage.md#object-verification-restore-and-compaction-ceilings)
+for configuration details.
+
+## 0.41.0: Storage 0.27 compatibility
+
+**Action needed** for hosts that pass a storage backend to
+`BlobStoreBackupRepository` or `BlobStoreRestoreObjectSink`. Upgrade the
+host's direct `graphql-orm-storage` dependency to 0.27 from the same release
+or workspace revision as backup so that the host and adapters share a single
+`BlobStore` trait identity. Hosts that construct S3 configs also need to wrap
+their keys in `secrecy::SecretString`. See the
+[storage migration](../graphql-orm-storage/MIGRATION.md#0260-zeroizing-s3-secret-access-keys).
+Existing backup snapshots require no data migration.
 
 ## 0.38.0 to 0.39.0: reject trailing bytes beyond authenticated object sizes
 

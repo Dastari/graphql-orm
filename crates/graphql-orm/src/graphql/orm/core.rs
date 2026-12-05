@@ -8,6 +8,7 @@ use super::{DefaultBackend, OrmBackend};
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
 use super::{DefaultWriteBackend, WriteBackend};
 use crate::graphql::auth::{AuthExt, AuthSubject};
+use crate::temporal::{CalendarDate, CivilDateTime};
 use std::any::Any;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -83,6 +84,47 @@ pub(crate) enum MssqlParameterType {
     SmallInt,
     TinyInt,
     UnsignedOverflow,
+    #[cfg(feature = "mssql")]
+    Temporal(MssqlTemporalType),
+    #[cfg(feature = "mssql")]
+    TemporalText,
+}
+
+#[cfg(feature = "mssql")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum MssqlTemporalType {
+    Date,
+    DateTime(Option<u8>),
+    DateTimeOffset(Option<u8>),
+    Time(Option<u8>),
+    LegacyDateTime,
+    SmallDateTime,
+}
+
+#[cfg(feature = "mssql")]
+impl MssqlTemporalType {
+    pub(crate) fn from_column_type(sql_type: &str) -> Option<Self> {
+        let (base, scale) = sql_type
+            .split_once('(')
+            .map_or((sql_type, None), |(base, scale)| {
+                (
+                    base,
+                    scale
+                        .strip_suffix(')')
+                        .and_then(|scale| scale.parse::<u8>().ok())
+                        .filter(|scale| *scale <= 7),
+                )
+            });
+        match base {
+            "DATE" => Some(Self::Date),
+            "DATETIME" => Some(Self::LegacyDateTime),
+            "SMALLDATETIME" => Some(Self::SmallDateTime),
+            "DATETIME2" => Some(Self::DateTime(scale)),
+            "DATETIMEOFFSET" => Some(Self::DateTimeOffset(scale)),
+            "TIME" => Some(Self::Time(scale)),
+            _ => None,
+        }
+    }
 }
 
 impl MssqlTypedValue {
@@ -97,6 +139,13 @@ impl MssqlTypedValue {
 }
 
 impl SqlValue {
+    /// Check generated temporal inputs before a statement or mutation hook runs.
+    #[cfg(feature = "mssql")]
+    #[doc(hidden)]
+    pub fn validate_mssql_temporal(text: &str, sql_type: &str, field: &str) -> crate::Result<()> {
+        crate::db::mssql::validate_temporal_write(text, sql_type, field)
+    }
+
     /// Carry a canonical SQL Server integer declaration into the driver binder.
     #[doc(hidden)]
     pub fn with_mssql_type(self, sql_type: &str) -> Self {
@@ -116,6 +165,30 @@ impl SqlValue {
             }),
             None => self,
         }
+    }
+
+    /// Apply a physical SQL Server column declaration to a write or row identity.
+    #[cfg(feature = "mssql")]
+    #[doc(hidden)]
+    pub fn with_mssql_write_type(self, sql_type: &str) -> Self {
+        use MssqlParameterType::{Temporal, TemporalText};
+
+        let parameter_type = match MssqlTemporalType::from_column_type(sql_type) {
+            Some(kind) => Temporal(kind),
+            None if matches!(&self, Self::Temporal(_))
+                && matches!(
+                    sql_type.split('(').next().unwrap_or_default(),
+                    "CHAR" | "NCHAR" | "VARCHAR" | "NVARCHAR" | "TEXT" | "NTEXT"
+                ) =>
+            {
+                TemporalText
+            }
+            None => return self.with_mssql_type(sql_type),
+        };
+        Self::MssqlTyped(MssqlTypedValue {
+            value: Box::new(self),
+            parameter_type,
+        })
     }
 
     /// Convert an unsigned SQL Server operand without wrapping through BIGINT.
@@ -182,18 +255,20 @@ impl SqlValue {
 
 /// A temporal parameter with the text spelling used by compatibility binds.
 ///
-/// Construct one with [`SqlValue::from`] for a chrono or enabled `time` value or
-/// [`SqlValue::temporal_text`] for an explicitly temporal text field.
+/// Construct one with `SqlValue::from` for an enabled `chrono` or `time` value
+/// or [`SqlValue::temporal_text`] for an explicitly temporal text field.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TemporalValue {
-    kind: TemporalKind,
+    parameter: TemporalParameter,
     text: TemporalText,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 enum TemporalText {
     Input(String),
-    Chrono(String),
+    #[cfg(any(feature = "chrono", feature = "time"))]
+    Typed(String),
+    NativeTimestamp(String),
     #[cfg(feature = "time")]
     TimeOffset {
         text: String,
@@ -201,46 +276,76 @@ enum TemporalText {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum TemporalParameter {
+    Date(CalendarDate),
+    DateTime(CivilDateTime, bool),
+    DateTimeOffset(crate::temporal::Timestamp),
+    Unparsed,
+}
+
 /// Parsed type of a temporal parameter.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TemporalKind {
     /// Calendar date.
-    Date(chrono::NaiveDate),
+    Date,
     /// Timestamp without an offset.
-    DateTime(chrono::NaiveDateTime),
+    DateTime,
     /// Timestamp with a fixed offset.
-    DateTimeOffset(chrono::DateTime<chrono::FixedOffset>),
+    DateTimeOffset,
     /// Text accepted by compatibility binds that has no supported native representation.
     Unparsed,
 }
 
 impl TemporalValue {
-    /// Return the parsed temporal type and value.
+    /// Return the parsed temporal type.
     pub fn kind(&self) -> &TemporalKind {
-        &self.kind
+        match self.parameter {
+            TemporalParameter::Date(_) => &TemporalKind::Date,
+            TemporalParameter::DateTime(..) => &TemporalKind::DateTime,
+            TemporalParameter::DateTimeOffset(_) => &TemporalKind::DateTimeOffset,
+            TemporalParameter::Unparsed => &TemporalKind::Unparsed,
+        }
     }
 
     /// Return the spelling used by text-compatible binders.
     pub fn as_text(&self) -> &str {
+        self.text()
+    }
+
+    fn text(&self) -> &String {
         match &self.text {
-            TemporalText::Input(text) | TemporalText::Chrono(text) => text,
+            TemporalText::Input(text) | TemporalText::NativeTimestamp(text) => text,
+            #[cfg(any(feature = "chrono", feature = "time"))]
+            TemporalText::Typed(text) => text,
             #[cfg(feature = "time")]
             TemporalText::TimeOffset { text, .. } => text,
         }
     }
 
-    pub(crate) fn text_capacity(&self) -> usize {
-        match &self.text {
-            TemporalText::Input(text) | TemporalText::Chrono(text) => text.capacity(),
-            #[cfg(feature = "time")]
-            TemporalText::TimeOffset { text, .. } => text.capacity(),
+    #[cfg(feature = "postgres")]
+    pub(crate) fn native_timestamp(&self) -> Option<crate::temporal::PgTimestamp> {
+        match (&self.text, self.parameter) {
+            (TemporalText::NativeTimestamp(_), TemporalParameter::DateTimeOffset(value)) => {
+                Some(crate::temporal::PgTimestamp(value))
+            }
+            _ => None,
         }
+    }
+
+    pub(crate) fn text_capacity(&self) -> usize {
+        self.text().capacity()
     }
 
     #[cfg(feature = "mssql")]
     pub(crate) fn is_typed(&self) -> bool {
         !matches!(self.text, TemporalText::Input(_))
+    }
+
+    #[cfg(feature = "mssql")]
+    pub(crate) fn parameter(&self) -> TemporalParameter {
+        self.parameter
     }
 
     #[cfg(all(feature = "time", any(feature = "sqlite", feature = "postgres")))]
@@ -253,84 +358,103 @@ impl TemporalValue {
 }
 
 impl SqlValue {
+    pub(super) fn native_timestamp(text: String, value: crate::temporal::Timestamp) -> Self {
+        Self::Temporal(TemporalValue {
+            parameter: TemporalParameter::DateTimeOffset(value),
+            text: TemporalText::NativeTimestamp(text),
+        })
+    }
+
+    #[cfg(any(feature = "chrono", feature = "time"))]
+    fn typed_temporal(parameter: TemporalParameter, text: String) -> Self {
+        Self::Temporal(TemporalValue {
+            parameter,
+            text: TemporalText::Typed(text),
+        })
+    }
+
     /// Construct a parameter from an explicitly temporal text field or filter.
     ///
     /// The original text is retained. SQL Server native binding requires an
     /// ISO date or an ISO timestamp with seconds and an optional offset.
     pub fn temporal_text(text: String) -> Self {
-        let value = text.trim();
-        let naive = value.strip_suffix(" UTC").unwrap_or(value);
-        use crate::temporal;
-
-        let date = temporal::parse_date(value)
-            .and_then(temporal::to_chrono_date)
-            .or_else(|| value.parse().ok());
-        let kind = if let Some(date) = date {
-            TemporalKind::Date(date)
-        } else if let Some(date_time) = temporal::parse_relaxed_timestamp(value)
-            .ok()
-            .and_then(temporal::Timestamp::to_chrono)
-        {
-            TemporalKind::DateTimeOffset(date_time)
-        } else if let Some(date_time) = temporal::parse_naive(naive, b'T')
-            .or_else(|| temporal::parse_naive(naive, b' '))
-            .and_then(|value| temporal::to_chrono_naive(value, false))
-            .or_else(|| naive.parse().ok())
-            .or_else(|| chrono::NaiveDateTime::parse_from_str(naive, "%Y-%m-%d %H:%M:%S%.f").ok())
-        {
-            TemporalKind::DateTime(date_time)
-        } else {
-            TemporalKind::Unparsed
-        };
         Self::Temporal(TemporalValue {
-            kind,
+            parameter: TemporalParameter::from_text(&text),
             text: TemporalText::Input(text),
         })
     }
 }
 
+impl TemporalParameter {
+    pub(crate) fn from_text(text: &str) -> Self {
+        use crate::temporal;
+
+        let value = text.trim();
+        let naive = value.strip_suffix(" UTC").unwrap_or(value);
+        if let Some(date) = temporal::parse_legacy_date(value, true) {
+            Self::Date(date)
+        } else if let Ok(stamp) = temporal::parse_relaxed_timestamp(value) {
+            Self::DateTimeOffset(stamp)
+        } else if let Some((stamp, leap)) = temporal::parse_naive(naive, 'T', true)
+            .or_else(|| temporal::parse_naive(naive, ' ', false))
+        {
+            Self::DateTime(stamp, leap)
+        } else {
+            Self::Unparsed
+        }
+    }
+}
+
+#[cfg(feature = "chrono")]
 impl From<chrono::NaiveDate> for SqlValue {
     fn from(date: chrono::NaiveDate) -> Self {
-        Self::Temporal(TemporalValue {
-            kind: TemporalKind::Date(date),
-            text: TemporalText::Chrono(date.to_string()),
-        })
+        Self::typed_temporal(
+            TemporalParameter::Date(crate::temporal::chrono_date(date)),
+            date.to_string(),
+        )
     }
 }
 
+#[cfg(feature = "chrono")]
 impl From<chrono::NaiveDateTime> for SqlValue {
     fn from(date_time: chrono::NaiveDateTime) -> Self {
-        Self::Temporal(TemporalValue {
-            kind: TemporalKind::DateTime(date_time),
-            text: TemporalText::Chrono(date_time.to_string()),
-        })
+        let (stamp, leap) = crate::temporal::chrono_naive(date_time);
+        Self::typed_temporal(
+            TemporalParameter::DateTime(stamp, leap),
+            date_time.to_string(),
+        )
     }
 }
 
+#[cfg(feature = "chrono")]
 impl From<chrono::DateTime<chrono::Utc>> for SqlValue {
     fn from(date_time: chrono::DateTime<chrono::Utc>) -> Self {
-        Self::Temporal(TemporalValue {
-            kind: TemporalKind::DateTime(date_time.naive_utc()),
-            text: TemporalText::Chrono(date_time.to_string()),
-        })
+        let (stamp, leap) = crate::temporal::chrono_naive(date_time.naive_utc());
+        Self::typed_temporal(
+            TemporalParameter::DateTime(stamp, leap),
+            date_time.to_string(),
+        )
     }
 }
 
+#[cfg(feature = "chrono")]
 impl From<chrono::DateTime<chrono::FixedOffset>> for SqlValue {
     fn from(date_time: chrono::DateTime<chrono::FixedOffset>) -> Self {
-        Self::Temporal(TemporalValue {
-            kind: TemporalKind::DateTimeOffset(date_time),
-            text: TemporalText::Chrono(date_time.to_string()),
-        })
+        Self::typed_temporal(
+            TemporalParameter::DateTimeOffset(crate::temporal::Timestamp::from_chrono(date_time)),
+            date_time.to_string(),
+        )
     }
 }
 
 #[cfg(feature = "time")]
 impl From<time::Date> for SqlValue {
     fn from(date: time::Date) -> Self {
-        match crate::temporal::to_chrono_date(date) {
-            Some(date) => Self::from(date),
-            None => Self::temporal_text(crate::temporal::display_date(date)),
+        let text = crate::temporal::display_date(date);
+        if crate::temporal::legacy_year(date.year()) {
+            Self::typed_temporal(TemporalParameter::Date(CalendarDate::from_time(date)), text)
+        } else {
+            Self::temporal_text(text)
         }
     }
 }
@@ -338,9 +462,13 @@ impl From<time::Date> for SqlValue {
 #[cfg(feature = "time")]
 impl From<time::PrimitiveDateTime> for SqlValue {
     fn from(value: time::PrimitiveDateTime) -> Self {
-        match crate::temporal::to_chrono_naive(value, false) {
-            Some(value) => Self::from(value),
-            None => Self::temporal_text(value.to_string()),
+        if crate::temporal::legacy_year(value.year()) {
+            Self::typed_temporal(
+                TemporalParameter::DateTime(CivilDateTime::from_time(value), false),
+                crate::temporal::time_datetime_text(value),
+            )
+        } else {
+            Self::temporal_text(value.to_string())
         }
     }
 }
@@ -348,23 +476,20 @@ impl From<time::PrimitiveDateTime> for SqlValue {
 #[cfg(feature = "time")]
 impl From<time::OffsetDateTime> for SqlValue {
     fn from(value: time::OffsetDateTime) -> Self {
-        let kind = chrono::DateTime::from_timestamp(value.unix_timestamp(), value.nanosecond())
-            .zip(chrono::FixedOffset::east_opt(
-                value.offset().whole_seconds(),
-            ))
-            .map_or(TemporalKind::Unparsed, |(utc, offset)| {
-                TemporalKind::DateTimeOffset(utc.with_timezone(&offset))
-            });
-        let text = match &kind {
-            TemporalKind::DateTimeOffset(stamp)
-                if crate::temporal::to_chrono_date(value.date()).is_some() =>
-            {
-                stamp.to_string()
-            }
-            _ => value.to_string(),
+        use crate::temporal;
+
+        let stamp = temporal::Timestamp::from_offset_datetime(value);
+        let text = if stamp.is_some() && temporal::legacy_year(value.year()) {
+            temporal::time_offset_text(value)
+        } else {
+            value.to_string()
         };
+        let parameter = stamp.map_or(
+            TemporalParameter::Unparsed,
+            TemporalParameter::DateTimeOffset,
+        );
         Self::Temporal(TemporalValue {
-            kind,
+            parameter,
             text: TemporalText::TimeOffset { text, value },
         })
     }
@@ -932,6 +1057,7 @@ pub enum WriteOrigin {
 
 /// Isolation intent for an ORM-managed transaction.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TransactionMode {
     /// Backend default isolation, suitable when decisions do not race writers.
     #[default]
@@ -942,6 +1068,21 @@ pub enum TransactionMode {
     /// eagerly acquires the SQLite write lock before the callback can perform
     /// its first read.
     StateMachine,
+    /// Run policy-aware reads against a pinned, read-only snapshot.
+    ReadSnapshot,
+}
+
+impl TransactionMode {
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    pub(crate) fn require_write(self) -> crate::Result<()> {
+        super::ensure_sql_write_allowed()?;
+        if self == Self::ReadSnapshot {
+            return Err(crate::graphql::errors::sqlx_error_from_public(
+                super::read_snapshot::write_refusal(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Safe classification of an ORM-managed transaction failure.
@@ -973,6 +1114,24 @@ pub enum ReadSnapshotError {
     WriteRefused,
     /// A callback, driver, transaction-local authorization, or transaction close failure.
     Transaction(TransactionError),
+}
+
+impl ReadSnapshotError {
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
+    pub(crate) fn into_transaction_error(self) -> TransactionError {
+        use crate::graphql::errors::{OrmErrorCode, OrmPublicError};
+        if let Self::Transaction(error) = self {
+            return error;
+        }
+        let code = if matches!(self, Self::WriteRefused) {
+            OrmErrorCode::Forbidden
+        } else {
+            OrmErrorCode::Conflict
+        };
+        TransactionError::Rejected(
+            OrmPublicError::with_message(code, self.to_string()).with_read_snapshot_error(self),
+        )
+    }
 }
 
 impl std::fmt::Display for ReadSnapshotError {
@@ -1110,6 +1269,11 @@ impl TransactionError {
             Self::Rejected(_) => TransactionCommitOutcome::RolledBack,
             Self::Retryable(_) | Self::Failed(_) => TransactionCommitOutcome::Unknown,
         }
+    }
+
+    /// The specific prerequisite or write refusal from a read snapshot, if any.
+    pub fn read_snapshot_error(&self) -> Option<&ReadSnapshotError> {
+        self.public_error().read_snapshot_error()
     }
 
     pub fn public_error(&self) -> &crate::graphql::errors::OrmPublicError {
@@ -2144,7 +2308,7 @@ where
             )
         } else {
             let rows = Self::bounded(self.query.clone(), bound, offset)
-                .fetch_all_in_transaction(self.hook_ctx)
+                .fetch_read_query_in_transaction(self.hook_ctx)
                 .await?;
             let read = rows.len();
             (rows, read)
@@ -2192,7 +2356,7 @@ where
         // The scan budget applies only once a scan is needed.
         let mut budget = self
             .hook_ctx
-            .database()
+            .policy_database()
             .pagination_config()
             .with_read_scan_budget(self.max_scanned_rows)
             .max_scanned_rows;
@@ -2276,7 +2440,7 @@ where
         Self::ensure_read_access(self.hook_ctx.__policy().view(), self.scope).await?;
         let bound = self
             .hook_ctx
-            .database()
+            .policy_database()
             .pagination_config()
             .with_read_maximum(self.max_limit)
             .repository_bound(self.limit)?;
@@ -2333,7 +2497,7 @@ where
         Self::ensure_read_access(self.hook_ctx.__policy().view(), self.scope).await?;
         let bound = self
             .hook_ctx
-            .database()
+            .policy_database()
             .pagination_config()
             .with_read_maximum(self.max_limit)
             .repository_bound(self.limit)?
@@ -2505,9 +2669,10 @@ where
         self.origin
     }
 
-    pub fn database(&self) -> &crate::db::Database<B> {
+    /// Access the database for this write. A read snapshot refuses access.
+    pub fn database(&self) -> crate::Result<&crate::db::Database<B>> {
         if let Some(db) = self.database {
-            db
+            Ok(db)
         } else {
             self.mutation_ctx
                 .as_deref()
@@ -2651,7 +2816,7 @@ where
         let limit = match self.limit {
             Some(limit) => Some(
                 self.write_ctx
-                    .database()
+                    .database()?
                     .pagination_config()
                     .with_read_maximum(self.max_limit)
                     .checked_explicit_limit(limit)
@@ -2677,7 +2842,7 @@ where
         } else {
             query
                 .fetch_all_with_auth_and_pagination(
-                    self.write_ctx.database(),
+                    self.write_ctx.database()?,
                     None,
                     super::query::PaginationConfig::unbounded(),
                 )
@@ -2692,7 +2857,7 @@ where
         } else {
             Ok(query
                 .fetch_all_with_auth_and_pagination(
-                    self.write_ctx.database(),
+                    self.write_ctx.database()?,
                     None,
                     super::query::PaginationConfig::unbounded(),
                 )
@@ -2707,7 +2872,7 @@ where
         if let Some(hook_ctx) = self.write_ctx.mutation_ctx.as_deref_mut() {
             query.count_in_transaction(hook_ctx).await
         } else {
-            query.count(self.write_ctx.database()).await
+            query.count(self.write_ctx.database()?).await
         }
     }
 
@@ -2753,7 +2918,8 @@ where
             deferred_events: Vec::new(),
             deferred_actions: Vec::new(),
             hook_depth: Default::default(),
-            scoped_db: None,
+            scoped_db: (mode == TransactionMode::ReadSnapshot)
+                .then(|| Box::new(db.snapshot_policy_view())),
             hook_request: None,
             extensions: TransactionExtensions::default(),
             change_journal_verified_tables: Vec::new(),
@@ -2798,6 +2964,7 @@ where
             super::begin_change_journal_transaction(db, tx).await
         }
 
+        mode.require_write()?;
         super::ensure_sql_write_allowed()?;
         let tx = if let Some(begin) = B::begin_owned_write_transaction(db.pool(), mode) {
             let mut tx = begin.await?;
@@ -2821,6 +2988,7 @@ where
     /// portable state-machine isolation contract.
     #[doc(hidden)]
     pub fn require_state_machine(&self, operation: &'static str) -> crate::Result<()> {
+        self.mode.require_write()?;
         if self.mode == TransactionMode::StateMachine {
             return Ok(());
         }
@@ -2834,18 +3002,35 @@ where
         ))
     }
 
-    /// The database handle this transaction runs on. Inside a
-    /// [`Self::with_system_access`] scope it is that handle labelled with the
-    /// scope's [`SystemAccess`](crate::graphql::auth::SystemAccess).
+    /// Access the database handle in a write-capable transaction. Inside a
+    /// [`Self::with_system_access`] scope it carries the scope's access label.
     ///
-    /// This handle never presents a mutation hook's originating request
-    /// ([`HookRequestAuthority`](crate::graphql::auth::HookRequestAuthority)):
-    /// only operations made through this context do.
-    pub fn database(&self) -> &crate::db::Database<B> {
+    /// A read snapshot refuses access because the pool could run SQL outside
+    /// the pinned transaction. The refusal also causes the snapshot to fail.
+    /// The originating mutation hook request is available through this
+    /// context's operations.
+    pub fn database(&self) -> crate::Result<&crate::db::Database<B>> {
+        self.mode.require_write()?;
+        Ok(self.policy_database())
+    }
+
+    pub(crate) fn policy_database(&self) -> &crate::db::Database<B> {
         match &self.scoped_db {
             Some(scoped) => scoped,
             None => self.db,
         }
+    }
+
+    pub(crate) fn validate_keyset_order(
+        &self,
+        order: &[super::KeysetOrderColumn],
+    ) -> Result<(), crate::graphql::errors::OrmPublicError> {
+        B::validate_keyset_order(self.db.pool(), order)
+    }
+
+    #[doc(hidden)]
+    pub fn __keyset_pagination_config(&self) -> super::query::PaginationConfig {
+        self.policy_database().pagination_config()
     }
 
     /// The policy checks of this transaction's own operations.
@@ -2857,12 +3042,13 @@ where
     /// [`Self::with_system_access`] scope). It is not a `Database`: nothing
     /// can be written through it, it cannot be cloned, it borrows the
     /// transaction's lifetime so it cannot move into a spawned task, and it
-    /// dereferences to [`Self::database`], which carries no request. For
+    /// dereferences to a plain handle without the request or access to the
+    /// pool in a read snapshot. For
     /// generated code only.
     #[doc(hidden)]
     pub fn __policy(&self) -> TransactionPolicyHandle<'tx, B> {
         TransactionPolicyHandle {
-            db: self.database().clone(),
+            db: self.policy_database().clone(),
             // A named scope replaces the originating request.
             hook_request: match self.scoped_db {
                 Some(_) => None,
@@ -2908,7 +3094,7 @@ where
                 }
             }
         }
-        let scoped = Box::new(self.db.clone().with_system_access(access));
+        let scoped = Box::new(self.policy_database().clone().with_system_access(access));
         let previous = self.scoped_db.replace(scoped);
         let mut abandoned = Abandoned(self.runtime_state.clone(), true);
         let value = scope(self).await;
@@ -3147,9 +3333,20 @@ where
             .auth_subject()
     }
 
-    /// Fetch bound rows on this context's pinned transaction.
+    /// Run parameterized SQL on the pinned write transaction.
+    ///
+    /// Raw SQL is refused in read snapshots. Use the typed query and projection APIs there.
     #[doc(hidden)]
     pub async fn fetch_rows(
+        &mut self,
+        sql: &str,
+        values: &[SqlValue],
+    ) -> crate::Result<Vec<B::Row>> {
+        self.mode.require_write()?;
+        self.fetch_read_rows(sql, values).await
+    }
+
+    pub(crate) async fn fetch_read_rows(
         &mut self,
         sql: &str,
         values: &[SqlValue],
@@ -3167,6 +3364,7 @@ where
         sql: &str,
         values: &[SqlValue],
     ) -> crate::Result<B::WriteResult> {
+        self.mode.require_write()?;
         super::ensure_sql_write_allowed()?;
         let result = match &mut self.tx {
             WriteTransaction::Borrowed(tx) => B::execute_in_transaction(tx, sql, values).await?,
@@ -3372,6 +3570,9 @@ where
         row: &(dyn std::any::Any + Send + Sync),
     ) -> async_graphql::Result<()> {
         // The written row and its reader use the transaction's current authority.
+        self.mode
+            .require_write()
+            .map_err(crate::graphql::errors::graphql_error_from_sqlx)?;
         let policy_handle = self.__policy();
         let view = policy_handle.view();
         let result = if let Some(policy) = view
@@ -3431,6 +3632,7 @@ where
         self,
         outcome: Option<&crate::graphql::errors::MutationOutcomeTracker>,
     ) -> crate::Result<()> {
+        self.mode.require_write()?;
         if self.runtime_state.write_refused() {
             self.rollback().await?;
             return Err(crate::graphql::errors::sqlx_error_from_public(
@@ -3740,6 +3942,7 @@ where
     where
         T: MutationContextInsert<B> + Entity,
     {
+        self.mode.require_write()?;
         ensure_transaction_entity_write_access::<T, B>(self.__policy().view()).await?;
         T::insert_in_mutation_context(self, input).await
     }
@@ -3752,6 +3955,7 @@ where
         T: MutationContextUpsert<B> + Entity,
     {
         self.require_state_machine("upsert")?;
+        self.mode.require_write()?;
         ensure_transaction_entity_write_access::<T, B>(self.__policy().view()).await?;
         T::upsert_in_mutation_context(self, input).await
     }
@@ -3764,6 +3968,7 @@ where
     where
         T: MutationContextUpdateById<B> + Entity,
     {
+        self.mode.require_write()?;
         ensure_transaction_entity_write_access::<T, B>(self.__policy().view()).await?;
         T::update_by_id_in_mutation_context(self, id, input).await
     }
@@ -3776,6 +3981,7 @@ where
     where
         T: MutationContextUpdateWhere<B> + Entity,
     {
+        self.mode.require_write()?;
         ensure_transaction_entity_write_access::<T, B>(self.__policy().view()).await?;
         T::update_where_in_mutation_context(self, where_input, input).await
     }
@@ -3792,6 +3998,7 @@ where
     where
         T: MutationContextCompareAndSwap<B> + Entity,
     {
+        self.mode.require_write()?;
         ensure_transaction_entity_write_access::<T, B>(self.__policy().view()).await?;
         T::compare_and_swap_in_mutation_context(self, id, expected_version, expected, input).await
     }
@@ -3803,6 +4010,7 @@ where
     where
         T: MutationContextDeleteById<B> + Entity,
     {
+        self.mode.require_write()?;
         ensure_transaction_entity_write_access::<T, B>(self.__policy().view()).await?;
         T::delete_by_id_in_mutation_context(self, id).await
     }
@@ -3814,6 +4022,7 @@ where
     where
         T: MutationContextDeleteWhere<B> + Entity,
     {
+        self.mode.require_write()?;
         ensure_transaction_entity_write_access::<T, B>(self.__policy().view()).await?;
         T::delete_where_in_mutation_context(self, where_input).await
     }
@@ -3863,6 +4072,21 @@ where
         }
     }
 
+    /// Read a complete key through the normal policy-aware query pipeline.
+    #[doc(hidden)]
+    pub async fn __gom_read_snapshot_key<T>(
+        &mut self,
+        values: &[SqlValue],
+    ) -> crate::Result<Option<T>>
+    where
+        T: Entity + FromSqlRow<B> + Clone + Send + Sync + 'static,
+    {
+        self.query::<T>()
+            .matching_primary_key(values)?
+            .fetch_one()
+            .await
+    }
+
     /// Find one entity by its complete generated primary-key value.
     pub async fn find_by_key<'a, T>(
         &'a mut self,
@@ -3902,6 +4126,7 @@ where
     where
         T: MutationContextUpdateByKey<B> + Entity,
     {
+        self.mode.require_write()?;
         ensure_transaction_entity_write_access::<T, B>(self.__policy().view()).await?;
         T::update_by_key_in_mutation_context(self, key, input).await
     }
@@ -3914,6 +4139,7 @@ where
     where
         T: MutationContextDeleteByKey<B> + Entity,
     {
+        self.mode.require_write()?;
         ensure_transaction_entity_write_access::<T, B>(self.__policy().view()).await?;
         T::delete_by_key_in_mutation_context(self, key).await
     }
@@ -3926,6 +4152,7 @@ where
     where
         T: MutationContextInsertIfAbsent<B> + Entity,
     {
+        self.mode.require_write()?;
         ensure_transaction_entity_write_access::<T, B>(self.__policy().view()).await?;
         T::insert_if_absent_in_mutation_context(self, input).await
     }
@@ -3940,6 +4167,7 @@ where
     where
         T: MutationContextBoundedUpdateWhere<B> + Entity,
     {
+        self.mode.require_write()?;
         ensure_transaction_entity_write_access::<T, B>(self.__policy().view()).await?;
         T::update_where_bounded_in_mutation_context(self, where_input, input, limit).await
     }
@@ -3953,6 +4181,7 @@ where
     where
         T: MutationContextBoundedDeleteWhere<B> + Entity,
     {
+        self.mode.require_write()?;
         ensure_transaction_entity_write_access::<T, B>(self.__policy().view()).await?;
         T::delete_where_bounded_in_mutation_context(self, where_input, limit).await
     }
@@ -3967,6 +4196,7 @@ where
     where
         T: MutationContextPredicateUpdate<B> + Entity,
     {
+        self.mode.require_write()?;
         ensure_transaction_entity_write_access::<T, B>(self.__policy().view()).await?;
         T::update_if_in_mutation_context(self, key, expected, input).await
     }
@@ -3994,7 +4224,7 @@ where
                     crate::graphql::errors::sqlx_error_from_graphql(error),
                 )
             })?;
-        if page.include_total_count && self.database().row_policy().is_some() {
+        if page.include_total_count && self.policy_database().row_policy().is_some() {
             return Err(crate::graphql::errors::OrmPublicError::new(
                 crate::graphql::errors::OrmErrorCode::AuthorizationMisconfigured,
             )
@@ -4039,7 +4269,7 @@ where
                     crate::graphql::errors::sqlx_error_from_graphql(error),
                 )
             })?;
-        if page.include_total_count && self.database().row_policy().is_some() {
+        if page.include_total_count && self.policy_database().row_policy().is_some() {
             return Err(crate::graphql::errors::OrmPublicError::new(
                 crate::graphql::errors::OrmErrorCode::AuthorizationMisconfigured,
             )
@@ -4072,7 +4302,8 @@ where
     #[doc(hidden)]
     pub fn executor(
         &mut self,
-    ) -> &mut <<B as super::SqlxBackend>::Database as sqlx::Database>::Connection {
+    ) -> crate::Result<&mut <<B as super::SqlxBackend>::Database as sqlx::Database>::Connection>
+    {
         fn connection<'a, 'tx, B>(
             tx: &'a mut WriteTransaction<'tx, B>,
             borrowed: impl FnOnce(
@@ -4093,7 +4324,8 @@ where
             }
         }
 
-        connection::<B>(&mut self.tx, sqlx::Transaction::as_mut)
+        self.mode.require_write()?;
+        Ok(connection::<B>(&mut self.tx, sqlx::Transaction::as_mut))
     }
 }
 
@@ -4212,7 +4444,7 @@ where
             ));
         };
         self.mutation
-            .database()
+            .database()?
             .ensure_entity_access(
                 None,
                 metadata.entity_name,
@@ -4224,7 +4456,7 @@ where
             .map_err(crate::graphql::errors::sqlx_error_from_graphql)?;
         // A declared write policy needs its row provider here too, before selection.
         self.mutation
-            .database()
+            .database()?
             .ensure_row_write_provider(metadata.entity_name, metadata.write_policy)
             .map_err(crate::graphql::errors::sqlx_error_from_graphql)?;
         if filter.is_empty() {
@@ -4248,7 +4480,7 @@ where
         let mut states = Vec::with_capacity(rows.len());
         for entity in &rows {
             self.mutation
-                .database()
+                .database()?
                 .ensure_writable_row(
                     None,
                     metadata.entity_name,
@@ -4438,6 +4670,7 @@ where
 pub(super) async fn ensure_transaction_entity_write_access<T: Entity, B: WriteBackend>(
     view: PolicyView<'_, B>,
 ) -> crate::Result<()> {
+    super::ensure_sql_write_allowed()?;
     let metadata = T::metadata();
     view.db
         .ensure_entity_access_as(
@@ -5355,12 +5588,13 @@ pub trait WriteInputTransform<B: WriteBackend = DefaultWriteBackend>: Send + Syn
         write_ctx: &'a mut WriteInputContext<'_, '_, B>,
         input: &'a mut (dyn std::any::Any + Send + Sync),
     ) -> futures::future::BoxFuture<'a, async_graphql::Result<()>> {
-        self.before_create(
-            write_ctx.graphql_ctx(),
-            write_ctx.database(),
-            write_ctx.entity_name(),
-            input,
-        )
+        Box::pin(async move {
+            let db = write_ctx
+                .database()
+                .map_err(crate::graphql::errors::graphql_error_from_sqlx)?;
+            self.before_create(write_ctx.graphql_ctx(), db, write_ctx.entity_name(), input)
+                .await
+        })
     }
 
     fn before_update_with_context<'a>(
@@ -5369,13 +5603,19 @@ pub trait WriteInputTransform<B: WriteBackend = DefaultWriteBackend>: Send + Syn
         existing_row: Option<&'a (dyn std::any::Any + Send + Sync)>,
         input: &'a mut (dyn std::any::Any + Send + Sync),
     ) -> futures::future::BoxFuture<'a, async_graphql::Result<()>> {
-        self.before_update(
-            write_ctx.graphql_ctx(),
-            write_ctx.database(),
-            write_ctx.entity_name(),
-            existing_row,
-            input,
-        )
+        Box::pin(async move {
+            let db = write_ctx
+                .database()
+                .map_err(crate::graphql::errors::graphql_error_from_sqlx)?;
+            self.before_update(
+                write_ctx.graphql_ctx(),
+                db,
+                write_ctx.entity_name(),
+                existing_row,
+                input,
+            )
+            .await
+        })
     }
 
     fn before_upsert_with_context<'a>(
@@ -5383,12 +5623,13 @@ pub trait WriteInputTransform<B: WriteBackend = DefaultWriteBackend>: Send + Syn
         write_ctx: &'a mut WriteInputContext<'_, '_, B>,
         input: &'a mut (dyn std::any::Any + Send + Sync),
     ) -> futures::future::BoxFuture<'a, async_graphql::Result<()>> {
-        self.before_upsert(
-            write_ctx.graphql_ctx(),
-            write_ctx.database(),
-            write_ctx.entity_name(),
-            input,
-        )
+        Box::pin(async move {
+            let db = write_ctx
+                .database()
+                .map_err(crate::graphql::errors::graphql_error_from_sqlx)?;
+            self.before_upsert(write_ctx.graphql_ctx(), db, write_ctx.entity_name(), input)
+                .await
+        })
     }
 
     fn before_create<'a>(
@@ -5484,9 +5725,25 @@ pub fn mutation_changes(fields: &[&str], values: &[SqlValue]) -> Vec<MutationFie
     fields
         .iter()
         .zip(values.iter())
-        .map(|(field, value)| MutationFieldValue {
-            field: (*field).to_string(),
-            value: value.clone(),
+        .map(|(field, value)| {
+            // Assignment hints affect transport only, not the logical value
+            // reported to mutation hooks.
+            #[cfg(feature = "mssql")]
+            let value = match value {
+                SqlValue::MssqlTyped(typed)
+                    if matches!(
+                        typed.parameter_type(),
+                        MssqlParameterType::Temporal(_) | MssqlParameterType::TemporalText
+                    ) =>
+                {
+                    typed.value()
+                }
+                value => value,
+            };
+            MutationFieldValue {
+                field: (*field).to_string(),
+                value: value.clone(),
+            }
         })
         .collect()
 }
@@ -6189,6 +6446,7 @@ impl IndexDirection {
 }
 
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct IndexDef {
     pub name: &'static str,
     pub columns: &'static [&'static str],
@@ -6198,6 +6456,8 @@ pub struct IndexDef {
     /// columns. Non-empty metadata must contain exactly one direction per
     /// column.
     pub column_directions: &'static [IndexDirection],
+    /// SQL Server covering columns, stored separately from the ordered key.
+    pub included_columns: &'static [&'static str],
     pub is_unique: bool,
     pub method: IndexMethod,
     pub is_spatial: bool,
@@ -6232,6 +6492,7 @@ impl IndexDef {
             name,
             columns,
             column_directions: &[],
+            included_columns: &[],
             is_unique: false,
             method: IndexMethod::Default,
             is_spatial: false,
@@ -6250,6 +6511,15 @@ impl IndexDef {
     /// [`Self::columns`].
     pub const fn with_directions(mut self, column_directions: &'static [IndexDirection]) -> Self {
         self.column_directions = column_directions;
+        self
+    }
+
+    /// Add SQL Server covering columns to an ordinary index.
+    pub const fn with_included_columns(
+        mut self,
+        included_columns: &'static [&'static str],
+    ) -> Self {
+        self.included_columns = included_columns;
         self
     }
 
@@ -6281,6 +6551,7 @@ impl IndexDef {
             name,
             columns,
             column_directions: &[],
+            included_columns: &[],
             is_unique: false,
             method: IndexMethod::Gist,
             is_spatial: true,
@@ -6334,6 +6605,22 @@ pub struct RelationMetadata {
     /// Whether the static resolver applies an additional target filter.
     /// Presence only: both runtime conversion entry points must refuse this relation.
     pub has_target_condition: bool,
+    /// Whether any key pair of this relation is declared with `server_only_key`.
+    ///
+    /// Static-to-runtime conversion (`RuntimeSchema::from_static_entities*`,
+    /// `RuntimeSchema::from_static_entities_for_repository*`),
+    /// `OwnedSchemaModel::with_static_entities`, and entity-driven
+    /// `SchemaManager` validation/planning (`validate_against_entities`,
+    /// `plan_migration_to_entities*`) refuse relations that combine
+    /// `has_server_only_keys` with `emit_foreign_key = true`.
+    ///
+    /// Infallible direct constructors (`SchemaModel::from_entities`,
+    /// `TableModel::from`, `SchemaTarget::from_entities`,
+    /// `SchemaStage::from_entities`, `backup_descriptors_from_entities`) read
+    /// `emit_foreign_key` directly and do not validate this flag; callers
+    /// constructing `RelationMetadata` by hand must set `emit_foreign_key = false`
+    /// whenever `has_server_only_keys` is `true`.
+    pub has_server_only_keys: bool,
     /// Effective static output eligibility. Host authority cannot reopen hidden relations.
     pub is_readable: bool,
     pub field_name: &'static str,
@@ -6366,6 +6653,8 @@ pub struct EntityMetadata {
     pub schema_policy: Option<SchemaPolicy>,
     /// Default ordering clause declared by the entity.
     pub default_sort: &'static str,
+    /// Structured terms for runtime schema conversion.
+    pub default_sort_terms: &'static [super::DefaultSortTerm],
     /// Whether the entity participates in ORM backup.
     pub backup_enabled: bool,
     /// Optional sort priority for exporting this entity.
@@ -6454,6 +6743,7 @@ impl EntityMetadata {
             primary_keys: T::PRIMARY_KEYS.to_vec().into_boxed_slice(),
             schema_policy: T::SCHEMA_POLICY,
             default_sort: T::DEFAULT_SORT,
+            default_sort_terms: T::DEFAULT_SORT_TERMS,
             backup_enabled,
             backup_export_order,
             backup_restore_order,
@@ -7143,6 +7433,41 @@ impl SchemaModel {
     }
 }
 
+pub(super) fn find_server_only_foreign_key<'a>(
+    entities: &[&'a EntityMetadata],
+) -> Option<(&'a EntityMetadata, &'a RelationMetadata)> {
+    entities.iter().find_map(|entity| {
+        entity
+            .relations
+            .iter()
+            .find(|relation| relation.has_server_only_keys && relation.emit_foreign_key)
+            .map(|relation| (*entity, relation))
+    })
+}
+
+pub(super) fn validate_static_entity_relations(entities: &[&EntityMetadata]) -> crate::Result<()> {
+    if let Some((entity, relation)) = find_server_only_foreign_key(entities) {
+        return Err(sqlx::Error::Protocol(format!(
+            "entity `{}` relation `{}` combines server_only_key with emit_foreign_key; set emit_fk = false because a foreign key over a server-only key can reveal whether a target row exists",
+            entity.entity_name, relation.field_name
+        )));
+    }
+    Ok(())
+}
+
+/// Retain the physical name used by backup descriptors for a literal dotted
+/// column. The backup engine quotes raw names itself.
+fn backup_column_name(name: &str) -> String {
+    if name.contains('.') {
+        for backend in [DatabaseBackend::Postgres, DatabaseBackend::Mssql] {
+            if let Some(raw) = backend.delimited_column_name(name) {
+                return raw;
+            }
+        }
+    }
+    name.to_owned()
+}
+
 pub fn backup_descriptors_from_entities(
     entities: &[&EntityMetadata],
 ) -> Vec<EntityBackupDescriptor> {
@@ -7168,7 +7493,7 @@ pub fn backup_descriptors_from_entities(
                 .fields
                 .iter()
                 .map(|field| ColumnBackupDescriptor {
-                    column_name: field.name.to_string(),
+                    column_name: backup_column_name(field.name),
                     rust_field_name: field.rust_name.to_string(),
                     logical_type: field.logical_type,
                     decimal: field.decimal,
@@ -7200,8 +7525,8 @@ pub fn backup_descriptors_from_entities(
                     EntityDependencyDescriptor {
                         entity_name: target_entity.to_string(),
                         table_name: target_table.to_string(),
-                        source_column: relation.source_column.to_string(),
-                        target_column: relation.target_column.to_string(),
+                        source_column: backup_column_name(relation.source_column),
+                        target_column: backup_column_name(relation.target_column),
                         nullable,
                         on_delete: relation.on_delete.clone(),
                     }
@@ -7211,12 +7536,12 @@ pub fn backup_descriptors_from_entities(
             EntityBackupDescriptor {
                 entity_name: entity.entity_name.to_string(),
                 table_name: entity.table_name.to_string(),
-                primary_key_column: entity.primary_key.to_string(),
+                primary_key_column: backup_column_name(entity.primary_key),
                 primary_key_columns: if entity.primary_keys.len() > 1 {
                     entity
                         .primary_keys
                         .iter()
-                        .map(ToString::to_string)
+                        .map(|name| backup_column_name(name))
                         .collect()
                 } else {
                     Vec::new()

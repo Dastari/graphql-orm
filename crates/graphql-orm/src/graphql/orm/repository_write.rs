@@ -194,6 +194,10 @@ where
 
     fn __gom_prepare_insert(input: &Self::CreateInput) -> crate::Result<(Self::Id, Vec<SqlValue>)>;
 
+    /// Refuse create values the declared column types cannot hold. Runs before
+    /// and after the create input transform.
+    fn __gom_validate_create_input(input: &Self::CreateInput) -> crate::Result<()>;
+
     fn __gom_validate_update_input(input: &Self::UpdateInput) -> crate::Result<()>;
 
     fn __gom_client_supplied_update_fields(input: &Self::UpdateInput) -> HashSet<&'static str>;
@@ -282,18 +286,20 @@ where
     let tracker = hook_ctx.__track_writes();
     let result: crate::Result<T> = async {
         hook_ctx
-            .database()
+            .database()?
             .ensure_row_write_provider(T::entity_name(), T::metadata().write_policy)
             .map_err(sqlx_error_from_graphql)?;
 
         let db = hook_ctx.__policy();
         let mut write_ctx = WriteInputContext::internal(T::entity_name(), hook_ctx);
+        T::__gom_validate_create_input(&input)?;
         db.run_before_create_with_context(
             &mut write_ctx,
             &mut input as &mut (dyn Any + Send + Sync),
         )
         .await
         .map_err(sqlx_error_from_graphql)?;
+        T::__gom_validate_create_input(&input)?;
         T::authorize_repository_create_fields(&db, &input as &(dyn Any + Send + Sync)).await?;
         __apply_repository_create_fields::<B, T::CreateInput>(
             &db,
@@ -629,7 +635,7 @@ where
     let tracker = hook_ctx.__track_writes();
     let result = async {
         hook_ctx
-            .database()
+            .database()?
             .ensure_row_write_provider(T::entity_name(), T::metadata().write_policy)
             .map_err(sqlx_error_from_graphql)?;
         T::__gom_validate_update_input(&input)?;
@@ -689,7 +695,7 @@ where
     let tracker = hook_ctx.__track_writes();
     let result: crate::Result<i64> = async {
         hook_ctx
-            .database()
+            .database()?
             .ensure_row_write_provider(T::entity_name(), T::metadata().write_policy)
             .map_err(sqlx_error_from_graphql)?;
         T::__gom_validate_scalar_write_filter(&where_input)?;
@@ -1200,7 +1206,7 @@ where
     let tracker = hook_ctx.__track_writes();
     let result = async {
         hook_ctx
-            .database()
+            .database()?
             .ensure_row_write_provider(T::entity_name(), T::metadata().write_policy)
             .map_err(sqlx_error_from_graphql)?;
         delete_by_id_body::<T, B>(hook_ctx, id, true).await
@@ -1255,7 +1261,7 @@ where
     let tracker = hook_ctx.__track_writes();
     let result: crate::Result<i64> = async {
         hook_ctx
-            .database()
+            .database()?
             .ensure_row_write_provider(T::entity_name(), T::metadata().write_policy)
             .map_err(sqlx_error_from_graphql)?;
         T::__gom_validate_scalar_write_filter(&where_input)?;
@@ -1625,7 +1631,7 @@ where
     let tracker = hook_ctx.__track_writes();
     let result: crate::Result<BoundedMutationOutcome> = async {
         hook_ctx
-            .database()
+            .database()?
             .ensure_row_write_provider(T::entity_name(), T::metadata().write_policy)
             .map_err(sqlx_error_from_graphql)?;
         T::__gom_validate_scalar_write_filter(&where_input)?;
@@ -1697,7 +1703,7 @@ where
     let tracker = hook_ctx.__track_writes();
     let result: crate::Result<BoundedMutationOutcome> = async {
         hook_ctx
-            .database()
+            .database()?
             .ensure_row_write_provider(T::entity_name(), T::metadata().write_policy)
             .map_err(sqlx_error_from_graphql)?;
         T::__gom_validate_scalar_write_filter(&where_input)?;

@@ -1170,9 +1170,10 @@ fn restore_stage_error(
 /// cancellation, or [`restore_objects_with_config`] to also tune object
 /// concurrency. Objects larger than
 /// [`crate::BackupCapacityLimits::object_bytes`] are refused, on both reads,
-/// before the sink receives more than the limit. A key configured with
-/// [`crate::ManifestAuthenticator::with_object_size_limits_for_key`] adds a
-/// per-object ceiling from the authenticated manifest.
+/// before the sink receives more than the limit. Authenticated format-3
+/// manifests also cap both reads at each entry's recorded `size_bytes` by
+/// default unless the sealing key opted out through
+/// [`crate::ManifestAuthenticator::without_object_size_limits_for_key`].
 ///
 /// # Errors
 ///
@@ -1344,13 +1345,21 @@ async fn restore_single_object(
         Err(error) => return Some(Err(error)),
     };
     let mut reference = object_ref_from_entry(&object);
-    if let Some(&observed_size) = observed_sizes.get(&object.content_key) {
+    let restore_limit = if let Some(&observed_size) = observed_sizes.get(&object.content_key) {
         reference.size_bytes = observed_size;
-    }
+        bounds.limit.min(BackupByteLimit::Bytes(observed_size))
+    } else {
+        bounds.limit
+    };
     let source = match bounds.open(repository, &object.content_key).await {
         Ok(source) => source,
         Err(error) => return Some(Err(error)),
     };
+    if let Some(hint) = source.size_hint()
+        && let Err(error) = restore_limit.check(hint)
+    {
+        return Some(Err(error));
+    }
     // Stop before invoking the sink if cancellation or a sibling failure landed
     // while opening the repository stream.
     if cancellation.is_cancelled() || stop.load(Ordering::SeqCst) {
@@ -1359,13 +1368,13 @@ async fn restore_single_object(
     // The repository may serve different bytes on this second read. The
     // stream fails at its end on a digest mismatch, so a conditional create
     // aborts before committing and no forged object reaches the sink's store.
-    // It is also capped at the object limit, so oversized bytes never
-    // reach the sink.
+    // It is also capped at the effective object ceiling, so oversized bytes
+    // never reach the sink.
     let (stream, outcome) = digest_checked_stream(
         source,
         object.content_key.clone(),
         object.sha256_hex.clone(),
-        bounds.limit,
+        restore_limit,
     );
     let restored = sink.restore_object_stream(reference, stream).await;
     let outcome = match outcome.lock() {

@@ -158,19 +158,12 @@ fn timestamptz(text: &str) -> Option<crate::temporal::Timestamp> {
         .map(|(part, scale)| part.parse::<i32>().map(|value| value * scale))
         .sum::<Result<i32, _>>()
         .ok()?;
-    if let Some(naive) = temporal::parse_naive(local, b' ')
-        && let Ok(offset) = time::UtcOffset::from_whole_seconds(sign * seconds)
-        && seconds < 24 * 3600
-        && let Some(utc) = temporal::utc_in_time(naive, offset)
-    {
-        return Some(temporal::Timestamp::from_utc(utc));
+    let (naive, leap_second) = temporal::parse_naive(local, ' ', false)?;
+    if seconds >= 24 * 3600 {
+        return None;
     }
-    let naive = chrono::NaiveDateTime::parse_from_str(local, "%Y-%m-%d %H:%M:%S%.f").ok()?;
-    let offset = chrono::FixedOffset::east_opt(sign * seconds)?;
-    naive
-        .and_local_timezone(offset)
-        .single()
-        .map(temporal::Timestamp::from_chrono)
+    let offset = time::UtcOffset::from_whole_seconds(sign * seconds).ok()?;
+    temporal::Timestamp::from_local(naive, offset, leap_second)
 }
 
 /// Rewrites deparsed default text to the spelling it has with

@@ -127,6 +127,7 @@ impl PolicyClock {
 
     /// Construct a clock from a `chrono::DateTime<chrono::Utc>`, truncating
     /// sub-microsecond nanoseconds.
+    #[cfg(feature = "chrono")]
     pub fn from_chrono_utc(value: chrono::DateTime<chrono::Utc>) -> Result<Self, PolicyClockError> {
         let micros = (value.timestamp_subsec_nanos() / 1_000).min(999_999);
         Self::from_parts(value.timestamp(), micros)
@@ -141,9 +142,14 @@ impl PolicyClock {
 
     /// Parse an RFC 3339 timestamp into a [`PolicyClock`].
     pub fn parse_rfc3339(text: &str) -> Result<Self, PolicyClockError> {
-        let parsed = chrono::DateTime::parse_from_rfc3339(text.trim())
-            .map_err(|_| PolicyClockError::InvalidFormat)?;
-        Self::from_chrono_utc(parsed.to_utc())
+        let trimmed = text.trim();
+        if !matches!(trimmed.as_bytes().get(10), Some(b'T' | b't' | b' ')) {
+            return Err(PolicyClockError::InvalidFormat);
+        }
+        let parsed =
+            time::OffsetDateTime::parse(trimmed, &time::format_description::well_known::Rfc3339)
+                .map_err(|_| PolicyClockError::InvalidFormat)?;
+        Self::from_parts(parsed.unix_timestamp(), parsed.microsecond())
     }
 
     /// Whole seconds since the Unix epoch.
@@ -191,11 +197,24 @@ impl PolicyClock {
 
     /// Canonical UTC RFC 3339 spelling (`YYYY-MM-DDTHH:MM:SS.ffffffZ`).
     pub fn canonical_utc(self) -> String {
-        let dt = self.to_chrono_utc();
-        dt.format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string()
+        let nanos =
+            i128::from(self.unix_seconds) * 1_000_000_000 + i128::from(self.subsec_micros) * 1_000;
+        let dt = time::OffsetDateTime::from_unix_timestamp_nanos(nanos)
+            .expect("PolicyClock is bounded to valid UTC timestamps");
+        format!(
+            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:06}Z",
+            dt.year(),
+            u8::from(dt.month()),
+            dt.day(),
+            dt.hour(),
+            dt.minute(),
+            dt.second(),
+            dt.microsecond(),
+        )
     }
 
     /// Convert to `chrono::DateTime<chrono::Utc>`.
+    #[cfg(feature = "chrono")]
     pub fn to_chrono_utc(self) -> chrono::DateTime<chrono::Utc> {
         chrono::DateTime::from_timestamp(self.unix_seconds, self.subsec_micros * 1_000)
             .expect("PolicyClock is bounded to valid UTC timestamps")
@@ -228,6 +247,7 @@ impl PolicyClock {
     }
 
     /// Bind value for `chrono::DateTime<chrono::Utc>` columns.
+    #[cfg(feature = "chrono")]
     #[doc(hidden)]
     pub fn to_sql_chrono_utc(self) -> SqlValue {
         SqlValue::from(self.to_chrono_utc())
@@ -449,6 +469,7 @@ pub fn __gom_validate_derived_filter_bounds(
 /// Truncate a `chrono::DateTime<chrono::Utc>` to whole microseconds so Rust
 /// derived-scalar comparisons match SQLite, PostgreSQL, SQL Server, and
 /// [`PolicyClock`] precision.
+#[cfg(feature = "chrono")]
 #[doc(hidden)]
 #[inline]
 pub fn __gom_truncate_chrono_utc_micros(
@@ -499,9 +520,7 @@ fn parse_ascii_digits_u32(bytes: &[u8]) -> Option<u32> {
 /// microseconds. Unparseable values and out-of-range dates return `None`
 /// (evaluating as SQL `UNKNOWN`).
 #[doc(hidden)]
-pub fn __gom_parse_temporal_instant(text: &str) -> Option<chrono::DateTime<chrono::Utc>> {
-    use chrono::Datelike as _;
-
+pub fn __gom_parse_temporal_instant(text: &str) -> Option<PolicyClock> {
     let trimmed = text.trim_matches(|c: char| matches!(c, ' ' | '\t' | '\r' | '\n'));
     if !trimmed.is_ascii() {
         return None;
@@ -515,10 +534,13 @@ pub fn __gom_parse_temporal_instant(text: &str) -> Option<chrono::DateTime<chron
         if !(1..=9999).contains(&year) {
             return None;
         }
-        let month = parse_ascii_digits_u32(&bytes[5..7])?;
-        let day = parse_ascii_digits_u32(&bytes[8..10])?;
-        let date = chrono::NaiveDate::from_ymd_opt(year as i32, month, day)?;
-        return Some(date.and_hms_opt(0, 0, 0)?.and_utc());
+        let month =
+            time::Month::try_from(u8::try_from(parse_ascii_digits_u32(&bytes[5..7])?).ok()?)
+                .ok()?;
+        let day = u8::try_from(parse_ascii_digits_u32(&bytes[8..10])?).ok()?;
+        let date = time::Date::from_calendar_date(year as i32, month, day).ok()?;
+        let utc = date.midnight().assume_utc();
+        return PolicyClock::from_parts(utc.unix_timestamp(), 0).ok();
     }
     if bytes.len() < 19
         || bytes[4] != b'-'
@@ -533,15 +555,16 @@ pub fn __gom_parse_temporal_instant(text: &str) -> Option<chrono::DateTime<chron
     if !(1..=9999).contains(&year) {
         return None;
     }
-    let month = parse_ascii_digits_u32(&bytes[5..7])?;
-    let day = parse_ascii_digits_u32(&bytes[8..10])?;
-    let hour = parse_ascii_digits_u32(&bytes[11..13])?;
-    let minute = parse_ascii_digits_u32(&bytes[14..16])?;
-    let second = parse_ascii_digits_u32(&bytes[17..19])?;
+    let month =
+        time::Month::try_from(u8::try_from(parse_ascii_digits_u32(&bytes[5..7])?).ok()?).ok()?;
+    let day = u8::try_from(parse_ascii_digits_u32(&bytes[8..10])?).ok()?;
+    let hour = u8::try_from(parse_ascii_digits_u32(&bytes[11..13])?).ok()?;
+    let minute = u8::try_from(parse_ascii_digits_u32(&bytes[14..16])?).ok()?;
+    let second = u8::try_from(parse_ascii_digits_u32(&bytes[17..19])?).ok()?;
     if hour > 23 || minute > 59 || second > 59 {
         return None;
     }
-    let date = chrono::NaiveDate::from_ymd_opt(year as i32, month, day)?;
+    let date = time::Date::from_calendar_date(year as i32, month, day).ok()?;
 
     let mut rest = &trimmed[19..];
     let micros: u32 = if let Some(after_dot) = rest.strip_prefix('.') {
@@ -599,14 +622,14 @@ pub fn __gom_parse_temporal_instant(text: &str) -> Option<chrono::DateTime<chron
             sign * ((oh as i32) * 3600 + (om as i32) * 60)
         };
 
-    let naive = date.and_hms_micro_opt(hour, minute, second, micros)?;
-    let utc = naive
-        .and_utc()
-        .checked_sub_signed(chrono::Duration::seconds(i64::from(offset_secs)))?;
+    let tod = time::Time::from_hms_micro(hour, minute, second, micros).ok()?;
+    let utc = time::PrimitiveDateTime::new(date, tod)
+        .assume_utc()
+        .checked_sub(time::Duration::seconds(i64::from(offset_secs)))?;
     if !(1..=9999).contains(&utc.year()) {
         return None;
     }
-    Some(utc)
+    PolicyClock::from_parts(utc.unix_timestamp(), utc.microsecond()).ok()
 }
 
 /// Build a dialect-portable pure-scalar SQL expression that normalizes a
@@ -916,6 +939,7 @@ mod tests {
 
         let clock = PolicyClock::parse_rfc3339("2026-12-03T09:15:30.123456Z").unwrap();
         assert_eq!(clock.canonical_utc(), "2026-12-03T09:15:30.123456Z");
+        #[cfg(feature = "chrono")]
         assert_eq!(
             PolicyClock::from_chrono_utc(clock.to_chrono_utc()).unwrap(),
             clock
@@ -936,6 +960,36 @@ mod tests {
         let pre_epoch = PolicyClock::from_unix_millis(-1).unwrap();
         assert_eq!(pre_epoch.unix_seconds(), -1);
         assert_eq!(pre_epoch.subsec_micros(), 999_000);
+    }
+
+    #[test]
+    fn parse_rfc3339_requires_t_or_space_separator() {
+        let expected = PolicyClock::parse_rfc3339("2026-12-03T09:15:30.123456Z").unwrap();
+        for valid in [
+            "2026-12-03T09:15:30.123456Z",
+            "2026-12-03t09:15:30.123456Z",
+            "2026-12-03 09:15:30.123456Z",
+            "  2026-12-03 09:15:30.123456Z  ",
+        ] {
+            assert_eq!(
+                PolicyClock::parse_rfc3339(valid),
+                Ok(expected),
+                "expected valid RFC 3339 timestamp to parse: {valid}"
+            );
+        }
+        for invalid in [
+            "2026-12-03_09:15:30Z",
+            "2026-12-03X09:15:30Z",
+            "2026-12-03/09:15:30Z",
+            "2026-12-03-09:15:30Z",
+            "2026-12-03\t09:15:30Z",
+        ] {
+            assert_eq!(
+                PolicyClock::parse_rfc3339(invalid),
+                Err(PolicyClockError::InvalidFormat),
+                "expected non-T/t/space separator to fail: {invalid}"
+            );
+        }
     }
 
     #[test]
@@ -1042,9 +1096,7 @@ mod tests {
 
     #[test]
     fn parse_temporal_instant_normalizes_backend_timestamp_spellings() {
-        let expected = PolicyClock::parse_rfc3339("2026-01-01T00:00:00Z")
-            .unwrap()
-            .to_chrono_utc();
+        let expected = PolicyClock::parse_rfc3339("2026-01-01T00:00:00Z").unwrap();
         for text in [
             "2026-01-01",
             "  2026-01-01  ",
@@ -1071,9 +1123,7 @@ mod tests {
         }
 
         // Sub-microsecond digits truncate rather than round.
-        let expected_us = PolicyClock::parse_rfc3339("2023-11-14T22:15:00.000450Z")
-            .unwrap()
-            .to_chrono_utc();
+        let expected_us = PolicyClock::parse_rfc3339("2023-11-14T22:15:00.000450Z").unwrap();
         assert_eq!(
             __gom_parse_temporal_instant("2023-11-14T22:15:00.000450999Z"),
             Some(expected_us)
@@ -1107,10 +1157,13 @@ mod tests {
             );
         }
 
-        let with_nanos = chrono::DateTime::from_timestamp(1_700_000_100, 450_999).unwrap();
-        assert_eq!(
-            __gom_truncate_chrono_utc_micros(with_nanos),
-            chrono::DateTime::from_timestamp(1_700_000_100, 450_000).unwrap()
-        );
+        #[cfg(feature = "chrono")]
+        {
+            let with_nanos = chrono::DateTime::from_timestamp(1_700_000_100, 450_999).unwrap();
+            assert_eq!(
+                __gom_truncate_chrono_utc_micros(with_nanos),
+                chrono::DateTime::from_timestamp(1_700_000_100, 450_000).unwrap()
+            );
+        }
     }
 }

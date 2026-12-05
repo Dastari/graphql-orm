@@ -10,7 +10,7 @@ supersedes: []
 
 # Changelog
 
-## Unreleased - 0.193.0
+## Unreleased - 0.198.0 (breaking release)
 
 - **Added (#1097):** AI schema module backup identity and pre-import
   compatibility gate so an older `graphql-orm-ai` build refuses a backup taken
@@ -35,10 +35,368 @@ supersedes: []
     recording (`LegacyWithoutIdentity`) continue through the existing path by
     default and are refused before import when `require_identity(true)` is set.
   - Pinned golden fingerprint test guarding `AI_SCHEMA_MODULE_VERSION`
-    (`0.88.0`) against unbumped fingerprint drift.
+    (`0.89.0`) against unbumped fingerprint drift.
   - No schema or data migration is needed (`AI_SCHEMA_MODULE_VERSION` remains
-    `0.88.0`).
-  - [Migration](MIGRATION.md#01900-to-01930-backup-schema-module-identity-and-pre-import-newer-module-refusal)
+    `0.89.0`).
+  - [Migration](MIGRATION.md#backup-schema-module-identity-and-pre-import-newer-module-refusal-1097)
+
+## Unreleased - 0.197.0 (breaking release)
+
+- Merge main's AI 0.189.0 and 0.190.0 changes (custody field-policy
+  row-independence forwarding and per-principal session triage) into the
+  breaking line. `AI_SCHEMA_MODULE_VERSION` is `0.89.0`, combining main's
+  `0.88.0` triage tables with the breaking line's `0.87.0` additions.
+  [Migration](MIGRATION.md#sync-main-ai-01900-into-the-breaking-release)
+
+## Unreleased - 0.188.0 (breaking release)
+
+- **Breaking (#1043).** Clamp the fixed broker's Changed predicate ceiling to
+  the runtime's `AiDeploymentEgressBoundary::maximum_classification` (and never
+  above `Restricted`) during broker describe, `describe_type`, and wait
+  registration. When destination egress policy denies any durable wait outcome
+  (timeout, matched event, or event limit) at queueing or at adoption after
+  auditing the decision, the wait worker or checkpoint adopter atomically closes
+  the wait, adoption (when present), tool call, step, and run as `Failed` with
+  terminal code `subscription_egress_denied` (and both read-only and supervised
+  coordinators report `Failed` instead of entering `RecoveryRequired`), while
+  audit-sink or pre-decision failures never close as
+  `subscription_egress_denied`. Advances `AI_SCHEMA_MODULE_VERSION` to `0.89.0`
+  (combining `#551`'s two additive nullable tool-call columns, with no row
+  backfill, and `#1043`'s new persisted `"failed"` adoption state with the
+  session-triage tables of module `0.88.0`; restoring an older backup onto
+  `0.89.0` restores into the schema it was taken from, applies the `0.89.0`
+  plan, passes the verified backup manifest's authentic module fingerprint to
+  `reconcile_restore`, reviews the expected
+  `AI_RESTORE_SCHEMA_FINGERPRINT_MISMATCH` fatal issue with clean checkpoint
+  audits, and opens a live `0.89.0` epoch via `acknowledge_reviewed_restore`;
+  older builds report fatal issues at reconcile and acknowledgement accepts
+  them by design, so operators must never acknowledge a newer-backup mismatch
+  or roll back in place). Removes the default implementation of
+  `subscription_adoption_egress_denied_closed` on `AiAgentCheckpointAdopter`
+  and `AiAgentSupervisedCheckpointControl` so custom wrappers must forward it
+  explicitly. Broker wait registration compiles through one shared
+  ceiling-checked path against the exact projected predicate set so hidden and
+  unknown predicate fields follow the same path and return the same
+  `AiError::InvalidInput` schema-mismatch error.
+  [Migration](MIGRATION.md#clamp-broker-changed-predicate-ceiling-and-unify-registration-errors-1043)
+
+## Unreleased - 0.186.0 (breaking release)
+
+- **Breaking (Action needed):** Attachment APIs that expose `BlobStore` or
+  `StorageByteStream` now use `graphql-orm-storage` 0.26.
+  [Migration](MIGRATION.md#align-storage-types-used-by-attachment-apis)
+
+## Unreleased - 0.185.0 (breaking release)
+
+- **Breaking (#912).** Static GraphQL tool registration requires the exact
+  finished SDL and refuses mapped transient inputs before catalog admission.
+  Document admission, control-plane checks, and remote-execution document
+  checks enforce the pre-parse syntactic delimiter nesting limit
+  (`AI_GRAPHQL_TOOL_DOCUMENT_MAXIMUM_NESTING_DEPTH = 128`, sized for a thread
+  stack of at least 1 MiB in debug builds). Internal
+  descriptors reject GraphQL documents and contracts. Runtime construction
+  checks static and typed registrations against the active target schema pin.
+  `AI_CAPABILITY_INDEX_VERSION` is bumped to `4`, refusing pre-version-4
+  persisted indexes until recompiled. Provider offers, broker metadata, and
+  broker execution enforce the active target schema pin. Index entries whose
+  capability IDs are present in the bound tool catalog must belong to the
+  index's target. This guard does not check entries absent from that catalog,
+  and they cannot execute. `AiRuntime::bind_capability_broker` always binds
+  the runtime's full catalog. Direct broker hosts can opt into the same guard
+  via `AiCapabilityDiscoveryBroker::with_active_targets`,
+  `AiCapabilityDiscoveryBroker::with_active_tool_catalog`, and
+  `GraphqlExecutionTargetRegistry::matches_schema`, and should bind their
+  complete catalog with `with_active_tool_catalog`.
+  [Migration](MIGRATION.md#validate-ai-tools-against-finished-sdl-912)
+
+## Unreleased - 0.183.0
+
+- Carry main's explicit test and benchmark backend selection into the
+  breaking branch, including mixed SQLite AI persistence and SQL Server
+  ORM builds (#545).
+  [Migration](MIGRATION.md#01820-to-01830-breaking-branch-test-backends)
+
+## Unreleased - 0.182.0 (breaking release)
+
+- **Breaking (#1004).** The fixed broker describes and executes typed Changed
+  filters from annotated subgraph SDL with unguarded target authorization.
+  The broker applies the provider's predicate ceiling, and wait outcomes
+  carry the classification of selected and predicate fields. Refresh schema
+  pins and drain affected durable waits. [Migration](MIGRATION.md#refresh-subscriptions-with-changed-filters-1004)
+
+- **Breaking (#551).** Capability entries expose shared scalar and
+  relationship slices and shared aggregate features. Grouped roots reuse
+  the entity's summaries in the eager lookup cache and during policy
+  evaluation. [Migration](MIGRATION.md#share-ai-capability-entry-metadata-551)
+
+## Unreleased - 0.181.0 (breaking release)
+
+- Broker metadata uses the lower of the session and application-tool byte
+  limits before retaining references. An operations browse page supplies a
+  reference for describing one authorized root when the entity's operation
+  signatures exceed the limit. The cap also applies to metadata failures
+  rejected before broker dispatch (#934).
+
+- Generated read targets can opt in to a separately pinned v1 resolver
+  catalogue. Discovery exposes only eligible relationships and expands
+  their target types in bounded pages (#934).
+  [Migration](MIGRATION.md#pin-a-reviewed-ai-query-resolver-export-934)
+
+## Unreleased - 0.179.0 (breaking release)
+
+- Eligible brokered Changed roots support the opt-in scalar `where` filter via the #1004 projection in this batch.
+
+- Discovery presizes policy batches and processes contiguous ranked slices,
+  reducing temporary allocations before applying the result limit (#551).
+
+- Ordinary fixed-broker descriptions can include a bounded, compiler-checked
+  `ungroupedCount` example for one admitted generated aggregate (#551).
+
+- Fixed-broker hosts can opt in to an inline description for one explicitly
+  scoped entity with a simple list or keyset ID read. It uses the ordinary
+  describe admission and result bounds, then checks current authority again
+  at execute (#551).
+
+- Discovery streams grouped roots into authorization batches and tracks
+  each candidate's roots as a contiguous range, reducing allocations
+  during fresh policy admission (#551).
+
+- Capability discovery reuses the initial ranking after fresh policy
+  admission when every retained entity keeps all its grouped roots (#551).
+
+- Fixed broker execution of ungrouped counts on generated aggregate roots
+  (#551). The catalog supplies the empty grouping list before compiling the
+  fixed-result plan.
+
+- The capability context benchmark now measures deterministic
+  question-to-execute outcomes at 400 and 40,000 index entries (#551).
+
+- **Breaking (#551).** Generated subscriptions can join the fixed capability
+  broker as durable waits. This completes the #551 broker scope: generated
+  queries, reviewed static reads, generated mutations and generated
+  subscriptions are all reachable through the five fixed broker
+  definitions. A session opts in with
+  `AiCapabilityBrokerSession::with_brokered_subscriptions`. Without it, nothing
+  changes: no subscription is discovered, browsed, described or executed.
+  With it, a subscription of an index compiled in process from a typed
+  subscription catalogue (which refuses `@transientInput` roots) is
+  discoverable (`kind: "generated_subscription"`), browsable and describable
+  (`effect: "wait"`, a compact signature and an `observation` summary of its
+  bounds and completion conditions). Execute takes a new `observation`
+  argument (`timeoutSeconds`, `maximumEvents`, optional `condition`) and
+  only resolves the subscription
+  (`AiCapabilityExecution::is_subscription_wait`); it is never continued.
+  The host routes such a call (`AiCapabilityBrokerSession::holds_loaded_subscription`)
+  to `OrmAiSubscriptionWaitService::register_wait` with the delivery attached
+  (`AiSubscriptionWaitRegistrationContext::with_capability_delivery`). Both
+  coordinators' read paths refuse it with the fixed correction
+  `AI_CAPABILITY_SUBSCRIPTION_UNROUTED`, so nothing waits or runs there.
+  Registration classifies the **resolved** subscription by its own
+  capability fingerprint and also requires the rules to admit the broker
+  execute definition the provider called. The wait's tool-call row reuses
+  the AI schema module 0.86.0 dual identity: `tool_id` and
+  `tool_fingerprint` are the subscription, `provider_tool_id` and
+  `provider_tool_fingerprint` the broker execute definition, and the
+  protected arguments are the `graphql-orm-ai/brokered-call/v1` evidence
+  envelope. The protected wait request records the resolved call
+  (`formatVersion` 2). Results and wait completions answer the provider's
+  original broker call ID and tool ID. The wait service re-admits a
+  broker-routed wait through the host's broker
+  (`OrmAiSubscriptionWaitService::with_capability_broker`) at registration
+  and at every claim, delivery and resumption: an entry removed from the
+  broker's current index or replaced closes it as `capability_stale`, and a
+  host capability policy denial as `subscription_authority_revoked`, so
+  revoking broker access stops waits already parked. Delivery re-admits again
+  before its durable write and consumption before it commits, but the
+  authoritative check is the coordinators': before every provider turn,
+  after cancellation, rule resolution and session reclaim and with no await
+  before the provider executor is called, they call the new
+  `admit_subscription_results` checkpoint-adapter method. A refused result
+  the turn would deliver fails the run with `capability_stale` or
+  `subscription_authority_revoked`; one in stateless replay history is
+  replaced with a fixed marker, gets updated egress manifests, and remains
+  withheld after checkpoint adoption. Stateless adoption verifies each tool
+  turn against its original attempt and lease across worker recovery.
+  Brokered waits require
+  `AiCapabilityRevocationVersion`. Final admission reads the version,
+  checks all adopted waits, awaits fallback admission, rechecks index
+  fingerprints, and compares the version again. On drift or an unstable
+  version it retries the whole pass up to three attempts and fails closed.
+  Nothing is awaited after the successful comparison. The executor and
+  transport run after this boundary. A late refusal while a timeout is delivered
+  closes the wait with its code instead of leaving the claim held. Per-turn, per-run and
+  rule-usage limits are those of a direct wait. No schema module change. The discover
+  and execute broker definitions change in the same release as broker
+  version 3. [Migration](MIGRATION.md#generated-subscriptions-through-the-capability-broker-551)
+- **Breaking (#551).** Every claim, delivery and resumption of a durable wait,
+  direct or brokered, re-proves that its subscription capability is still
+  registered with the exact fingerprint it was registered against. A removed
+  or replaced subscription closes the wait as `capability_stale` (run
+  `Failed`, tool call and step `capability_stale`) before anything is
+  observed or delivered, instead of `subscription_authority_revoked`, and
+  resumption refuses it with `AI_CAPABILITY_STALE`. Both coordinators record
+  that refusal at adoption or consumption as `capability_stale`, not as a
+  generic checkpoint-adoption or consumption code, so alerts keyed on it
+  fire.
+- **Breaking (#551).** Broker execute of a loaded reference the session does
+  not reach returns `selection_stale`, the same as an unknown reference,
+  instead of `Forbidden`, with or without a continuation. That covers a
+  subscription or mutation family it does not broker, a static tool outside
+  its list, a generated mutation its bound rules do not admit (decided from
+  the loaded binding's reviewed approval), and an
+  entry removed from or made unreachable by the current index. A clone sharing
+  loaded state, or a run whose rules refuse the mutation, therefore cannot tell a
+  hidden capability from an unknown one. `describe_type` answers the same
+  way. Held and unknown references consult the same index source, and
+  source failure is `selection_stale`. Reachability is decided before the
+  principal is resolved, and call shape (continuation plan fields, observation,
+  operation name) is validated only after reachability, so neither a
+  principal-resolution outcome nor a shape error distinguishes a held
+  reference from an unknown one. A continuation of a capability that is
+  never continued is checked against the current index first. Host policy denial and substitution stay
+  `Forbidden`.
+- **Fixed (#551).** The wait service checked hierarchical rules against the
+  per-plan compiled descriptor fingerprint instead of the subscription's
+  capability fingerprint, so a rule allowlist could never admit a direct
+  subscription (it failed closed). Rules now admit a subscription by its
+  capability fingerprint, the fingerprint of its offered definition, for
+  direct and brokered waits alike.
+- New API: `AiCapabilityBrokerSession::with_brokered_subscriptions`,
+  `AiAgentCheckpointAdopter::admit_subscription_results` and
+  `AiAgentSupervisedCheckpointControl::admit_subscription_results` (both
+  required), `OrmAiSubscriptionWaitService::admit_subscription_results`,
+  `AiCapabilityRevocationVersion`, `AiCapabilityDiscoveryBroker::with_revocation_version`,
+  `AiProviderCallPlan::withhold_subscription_results`,
+  `AiWithheldSubscriptionResult`, `AiSubscriptionResultRefusal`,
+  `brokers_subscriptions` and `holds_loaded_subscription`,
+  `AiCapabilityExecution::is_subscription_wait`,
+  `AI_CAPABILITY_SUBSCRIPTION_UNROUTED`,
+  `AiSubscriptionWaitRegistrationContext::with_capability_delivery`,
+  `OrmAiSubscriptionWaitService::with_capability_broker`,
+  `AiToolCatalog::subscription_capability` and
+  `subscription_capability_signature`.
+
+## Unreleased - 0.170.0 (breaking release)
+
+- The fixed broker admits generated mutations from indexes built in process
+  from a mutation catalogue checked against the finished SDL. A mutation
+  declaring `@transientInput` cannot be offered through the broker.
+
+- **Breaking.** Fixed-broker discover and describe results no longer carry
+  the index-set or entry fingerprint, which covered operations host policy
+  hides from the principal. Every discover candidate carries an opaque,
+  run-bound `candidateReference`, as browse candidates do, and describe takes
+  only `candidateReference`; a replayed `candidateFingerprint` is
+  `selection_stale`. Disclosure contracts are now
+  `capability-broker-discover/v4`, `capability-broker-describe/v4` and
+  `capability-stale-correction/v3`, and the describe definition fingerprint
+  changes. The discovery cache answers only the run its references were
+  issued to. Each reference resolves only against the exact search snapshot
+  it was issued with, while that search is retained. `capability_stale`
+  reports only a change to what the principal was shown of the capability
+  (its visible fingerprint, built from AI tool profiles 0.34.0 contract
+  fingerprints); a change only to hidden state refreshes the loaded binding
+  under the same reference, and continued pages match on the root's contract
+  fingerprint. The admitted view, sibling roots included, is compared on
+  every call, so a revoked sibling is stale whether or not hidden state also
+  changed. `with_maximum_discovery_authorizations` caps the authorized
+  view instead of every match, and policy is decided in calls of at most
+  that bound (and 256), splitting a larger entity. A legacy
+  `candidateFingerprint`, `null` included, is `selection_stale`.
+  Client-deferred discovery is unchanged.
+- **Breaking (#551).** Generated mutations can join the fixed capability
+  broker. A session opts in with
+  `AiCapabilityBrokerSession::with_brokered_mutations`; the classified native
+  supervised coordinator binds its rules to the session, and a mutation is
+  discoverable (`kind: "generated_mutation"`), browsable, describable (with
+  its `effect`) and executable only while those rules admit its exact
+  fingerprint at its reviewed classification. Execute only resolves the
+  mutation (`AiCapabilityExecution::is_consequential`); the coordinator
+  classifies and rule-checks the resolved mutation, not the broker
+  definition, and then runs or approves it exactly as the direct definition.
+  The read-only coordinator never discovers or executes one and refuses a
+  consequential resolution with `AI_CAPABILITY_CONSEQUENTIAL_UNROUTED`.
+  Tool-call rows keep both identities: AI schema module 0.86.0 adds nullable
+  `provider_tool_id` and `provider_tool_fingerprint`. Tool results and
+  provider continuation use the provider-facing identity; preparation,
+  approval binding, rules and execution use the resolved one. A brokered
+  row's protected arguments are an evidence envelope that binds its broker
+  origin, the exact offered broker fingerprint, the provider's original
+  argument hash and the admitting rule fingerprint, so it cannot be
+  downgraded to a direct row. Current rules are re-proved after broker
+  resolution and immediately before dispatch; approved execution of a
+  brokered mutation needs `OrmAiConsequentialToolCallService::with_rule_resolver`
+  and re-proves them before consumption and before dispatch. The rule
+  binding is per turn: a delivery clone never inherits it. The discover,
+  browse and execute broker definitions change, in the same release as
+  broker version 3. The final rule check runs inside the execution bridge,
+  immediately before the executor. `AiApprovalBinding` gains
+  `broker_origin`, which binds a brokered approval to its broker origin and
+  admitting rules; direct bindings hash unchanged. New API:
+  `AiToolCatalog::mutation_capability_signature`,
+  `OrmAiConsequentialToolCallService::with_rule_resolver`,
+  `AiApprovalBrokerOrigin`.
+  Subscriptions stay outside the broker.
+  [Migration](MIGRATION.md#generated-mutations-through-the-capability-broker-551)
+- **Fixed.** An approved generated mutation now executes. The approval
+  binding of a generated mutation hashes the provider plan, and
+  `AiRuntime::execute_approved_prepared_mutation` compared it with a hash of
+  the compiled variables, so every such approved execution converged to
+  `RecoveryRequired` without running. It now checks the plan hash
+  (`AiPreparedGraphqlMutation::argument_hash`).
+
+- **Breaking (#551).** Capability broker version 3. The fixed broker adds a
+  fifth frozen definition, `graphql.capabilities.browse`, which lists the
+  current capabilities by namespace, capability and operation after host
+  policy, with the same `authorize_discovery` batch, authorization bound and
+  candidate retention as discover. Execute returns a `continuation` handle
+  for generated keyset roots while more rows exist and takes it back to read
+  the next page; the cursor stays server-side, and each page repeats the
+  loaded-binding, index and host-policy checks and runs through ordinary
+  resolver authorization. Handles are bound to their loaded reference and
+  broker session, expire with it, and are bounded in count, chain length and
+  cursor size. Every broker definition fingerprint and every fixed-broker
+  session binding changes once; capability, index and plan fingerprints of
+  existing plans are unchanged. New API: `AI_CAPABILITY_BROWSE_TOOL_ID`,
+  `AiCapabilityBrokerOperation::Browse`,
+  `AiCapabilityDiscoveryBroker::dispatch_browse` and `record_continuation`,
+  `AiCapabilityContinuation`, `AiCapabilityExecution::continuation_cursor`,
+  `page_number` and `operation_name`,
+  `AiCapabilityBrokerAmplification::browse_calls`,
+  `AiCapabilityBrokerSession::continuation_count`,
+  `AiRuntime::execute_query_capability_page`,
+  `AiToolCatalog::query_capability_supports_continuation` and
+  `compile_query_capability_page`. Browse decides policy in bounded batches
+  until the page is decided, so its response is the admitted prefix whatever
+  hidden entries match; a denied and an unknown filter give the same empty
+  page. It carries run-fenced opaque `candidateReference`s (accepted by
+  describe) instead of fingerprints, and never lists more than `limit`
+  items. All handles issued from one first page share one 256-execution
+  budget, reserved before and returned on refusal, and a continued page is
+  admitted again immediately before the executor
+  (`continuation_admission`). Cursors are redacted from the `Debug` output
+  of the broker session, executions, page info, compiled pages,
+  `ToolGraphqlRequest` (variable names only) and `ToolGraphqlResponse`. Fixed-broker discover and
+  describe results use version 3 disclosure contracts; client-deferred
+  discovery is unchanged. The model-context benchmark reports browse result
+  sizes. [Migration](MIGRATION.md#capability-broker-version-3-551)
+
+- **Action needed (#880).** SQL Server migration plans account for `INCLUDE`
+  columns on the legacy approval lookup index. A covering variant requires
+  explicit review and destructive authorization before replacement.
+- **Breaking (#828).** All six Codex app-server process turn methods take
+  `AiCodexAppServerTurnDispatch` by value. Hosts use the protocol actor and
+  `AiCodexAppServerWriter` to deliver it. The cloneable turn input contains
+  unavailable markers for entity references.
+- **Breaking (#828).** Replaces 0.159.0's additive Codex dispatch hook
+  (#875). `AiCodexAppServerDispatchTurn<'_>`, the `start_dispatch_turn`
+  override and `write_dispatch_turn` are removed. The resolved `turn/start`
+  write (off by default, freshness bound of up to 60 seconds) now goes
+  through the consuming dispatch: stale or oversized resolutions fall back
+  to markers, an incomplete resolved write poisons the process writer and
+  triggers a forced tree kill, and attempted writes retire their request IDs.
+  The protocol actor still allowlists lifecycle metadata in thread and turn
+  snapshots and user-message echoes. No data migration is needed.
 
 ## Unreleased - 0.190.0
 

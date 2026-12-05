@@ -3,12 +3,16 @@ title: graphql-orm-router
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-04
+last_reviewed: 2026-12-05
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # graphql-orm-router
+
+Version 0.27.0 carries no changes beyond 0.26.0; it is renumbered for the
+next/breaking line. See
+[MIGRATION.md](MIGRATION.md#0260-to-0270-renumbered-for-the-nextbreaking-line).
 
 Version 0.26.0 adds an operation-scoped Hive subscription loss hook (binding
 private-bridge subscriptions to Hive's per-operation `REQUEST_IDENTIFIERS`

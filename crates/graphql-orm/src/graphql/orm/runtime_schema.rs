@@ -844,6 +844,10 @@ pub enum RuntimeSchemaDiagnosticCode {
     /// with the `ascii` tokenizer, a minimum token length outside
     /// 1 to 16, or belongs to a collection with a composite primary key.
     InvalidSearchConfiguration,
+    /// A static relation combines `server_only_key` with physical foreign-key
+    /// emission. A database foreign-key check over a server-only key can
+    /// disclose target-row existence through writes.
+    ServerOnlyRelationForeignKey,
 }
 
 impl RuntimeSchemaDiagnosticCode {
@@ -885,6 +889,7 @@ impl RuntimeSchemaDiagnosticCode {
             Self::InvalidAutoActor => "invalid_auto_actor",
             Self::InvalidSearchField => "invalid_search_field",
             Self::InvalidSearchConfiguration => "invalid_search_configuration",
+            Self::ServerOnlyRelationForeignKey => "server_only_relation_foreign_key",
         }
     }
 }
@@ -3247,6 +3252,18 @@ impl RuntimeSchema {
 
             let mut relations = Vec::new();
             for relation in entity.relations.iter() {
+                if relation.has_server_only_keys && relation.emit_foreign_key {
+                    diagnostics.push(RuntimeSchemaDiagnostic::scoped(
+                        RuntimeSchemaDiagnosticCode::ServerOnlyRelationForeignKey,
+                        format!(
+                            "relation `{}` combines server_only_key with emit_foreign_key; set emit_fk = false because a foreign key over a server-only key can reveal whether a target row exists",
+                            relation.field_name
+                        ),
+                        &cid,
+                        Some(relation.field_name),
+                    ));
+                    continue;
+                }
                 // This check also applies to trusted repository conversion: a repository-only
                 // marker prevents GraphQL disclosure, but cannot restore lost query semantics.
                 if relation.has_source_condition || relation.has_target_condition {
@@ -3437,7 +3454,7 @@ impl RuntimeSchema {
                 composite_unique.push(fields);
             }
 
-            let default_order = match parse_default_sort(entity, &cid, backend) {
+            let default_order = match static_default_order(entity, &cid, backend) {
                 Ok(order) => order,
                 Err(diagnostic) => {
                     diagnostics.push(diagnostic);
@@ -3512,47 +3529,31 @@ fn static_field_id(
     FieldId::new(format!("{collection}.{column}"))
 }
 
-fn parse_default_sort(
+fn static_default_order(
     entity: &EntityMetadata,
     cid: &CollectionId,
     backend: DatabaseBackend,
 ) -> Result<Vec<RuntimeOrderTerm>, RuntimeSchemaDiagnostic> {
-    let raw = entity.default_sort.trim();
-    if raw.is_empty() {
-        return Ok(Vec::new());
+    if entity.default_sort_terms.is_empty() && !entity.default_sort.trim().is_empty() {
+        return Err(RuntimeSchemaDiagnostic::scoped(
+            RuntimeSchemaDiagnosticCode::InvalidDefaultOrder,
+            "default_sort requires structured column and direction metadata".to_string(),
+            cid,
+            None,
+        ));
     }
-    let mut terms = Vec::new();
-    for part in raw.split(',') {
-        let mut tokens = part.split_whitespace();
-        let column = tokens.next().unwrap_or_default();
-        let direction = match tokens.next() {
-            None => RuntimeOrderDirection::Asc,
-            Some(token) if token.eq_ignore_ascii_case("asc") => RuntimeOrderDirection::Asc,
-            Some(token) if token.eq_ignore_ascii_case("desc") => RuntimeOrderDirection::Desc,
-            Some(other) => {
-                return Err(RuntimeSchemaDiagnostic::scoped(
-                    RuntimeSchemaDiagnosticCode::InvalidDefaultOrder,
-                    format!("default_sort direction `{other}` is not ASC or DESC"),
-                    cid,
-                    Some(entity.default_sort),
-                ));
-            }
-        };
-        if column.is_empty() || tokens.next().is_some() {
-            return Err(RuntimeSchemaDiagnostic::scoped(
-                RuntimeSchemaDiagnosticCode::InvalidDefaultOrder,
-                format!(
-                    "default_sort `{}` is not `column [ASC|DESC]` terms",
-                    entity.default_sort
-                ),
-                cid,
-                Some(entity.default_sort),
-            ));
-        }
-        terms.push(RuntimeOrderTerm {
-            field: static_field_id(cid, column, backend)?,
-            direction,
-        });
-    }
-    Ok(terms)
+    entity
+        .default_sort_terms
+        .iter()
+        .map(|term| {
+            Ok(RuntimeOrderTerm {
+                field: static_field_id(cid, term.column, backend)?,
+                direction: if term.descending {
+                    RuntimeOrderDirection::Desc
+                } else {
+                    RuntimeOrderDirection::Asc
+                },
+            })
+        })
+        .collect()
 }

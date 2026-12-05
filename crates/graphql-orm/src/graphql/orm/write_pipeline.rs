@@ -742,7 +742,9 @@ pub(crate) mod standalone_create {
         const __GOM_INSERT_SQL: &'static str;
         const __GOM_CREATE_MUTATION_FIELDS: &'static [&'static str];
 
-        fn __gom_create_client_supplied(input: &Self::Input) -> HashSet<&'static str>;
+        fn __gom_create_client_supplied(
+            input: &Self::Input,
+        ) -> async_graphql::Result<HashSet<&'static str>>;
 
         fn __gom_prepare_create<'a>(
             ctx: &'a async_graphql::Context<'_>,
@@ -808,7 +810,7 @@ pub(crate) mod standalone_create {
         let db = write.db();
         let entity = GeneratedWriteEntity::of::<T::Row>();
         let mut input = make_input();
-        let client_supplied = T::__gom_create_client_supplied(&input);
+        let client_supplied = T::__gom_create_client_supplied(&input)?;
         db.run_before_create(Some(ctx), entity.entity_name(), &mut input)
             .await
             .map_err(graphql_error_from_callback)?;

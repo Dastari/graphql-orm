@@ -56,7 +56,7 @@ fn generated_relationships_execute_across_real_crate_boundaries() {
 
     // A public alias of a server-only column in the target crate withdraws
     // its certification, so the source crate's server_only_key is refused:
-    // the same name, an own-table-qualified name, and a case-folded name.
+    // the same name, a delimited name, and a case-folded name.
     for feature in [
         "server-only-public-alias",
         "server-only-qualified-alias",

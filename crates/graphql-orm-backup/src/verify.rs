@@ -48,9 +48,9 @@ impl Default for VerificationOptions {
 /// [`BackupError::RepositoryLocked`] while another operation holds the lock.
 /// Objects larger than [`crate::BackupCapacityLimits::object_bytes`] fail
 /// with [`BackupError::CapacityExceeded`], as object restore would.
-/// A key configured with
-/// [`crate::ManifestAuthenticator::with_object_size_limits_for_key`] adds a
-/// per-object ceiling from the authenticated manifest.
+/// Authenticated format-3 manifests also cap each object read at its recorded
+/// `size_bytes` by default unless the sealing key opted out through
+/// [`crate::ManifestAuthenticator::without_object_size_limits_for_key`].
 ///
 /// # Errors
 ///
@@ -392,7 +392,8 @@ async fn verify_object_checksums_unlocked(
     Ok(())
 }
 
-/// The repository limit and the optional additional ceiling from a verified seal.
+/// The effective object read ceiling from the repository limit and, when
+/// enforced, the authenticated manifest size.
 #[derive(Clone, Copy)]
 pub(crate) struct ObjectReadBounds {
     pub(crate) limit: BackupByteLimit,
@@ -421,8 +422,9 @@ impl ObjectReadBounds {
         if let Some(hint) = source.size_hint() {
             self.limit.check(hint)?;
         }
-        // Pass the stream through so consumers observe EOF or reject trailing
-        // bytes beyond the ceiling before hashing or forwarding them.
+        // Pass the stream through intact so consumers observe trailing bytes
+        // past the ceiling and reject them with `CapacityExceeded` before
+        // hashing or forwarding the oversize chunk.
         Ok(source)
     }
 

@@ -10,6 +10,7 @@ use graphql_orm::graphql::orm::{
     AiMutationExecutionPolicy, GraphqlOperationCatalog, GraphqlOperationKind,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::control_plane::{
@@ -22,8 +23,9 @@ use crate::{
     AiGraphqlMutationCapabilityCatalog, AiGraphqlQueryCapability, AiGraphqlQueryCapabilityCatalog,
     AiGraphqlSubscriptionCapability, AiGraphqlSubscriptionCapabilityCatalog,
     AiGraphqlToolManifestCatalog, AiScope, AiToolDescriptor, AiToolId, AiToolOperationDomain,
-    AiToolOperationKind, DataClassification, GraphqlExecutionTargetId, ToolGraphqlRequest,
-    ToolMaturity,
+    AiToolOperationKind, AiValidatedGraphqlToolManifestEntry, DataClassification,
+    GraphqlExecutionTargetId, ToolGraphqlRequest, ToolMaturity,
+    validate_graphql_tool_against_finished_schema,
 };
 
 const JSON_SCHEMA_2020_12: &str = "https://json-schema.org/draft/2020-12/schema";
@@ -363,19 +365,21 @@ impl AiToolCatalog {
         Self::default()
     }
 
-    /// Registers a descriptor without exposing it.
-    ///
-    /// Static GraphQL variable definitions and the argument JSON Schema are
-    /// host-authored and are not cross-checked against each other. Hosts keep
-    /// those declarations consistent.
+    /// Registers an internal descriptor without exposing it.
     ///
     /// # Errors
     ///
-    /// Returns [`AiError::AlreadyExists`] for duplicate stable IDs.
+    /// Returns a configuration error for a GraphQL document or operation
+    /// contract, or [`AiError::AlreadyExists`] for a duplicate stable ID.
     pub fn register(&mut self, descriptor: AiToolDescriptor) -> Result<(), AiError> {
         if descriptor.operation_kind != AiToolOperationKind::Internal {
             return Err(AiError::InvalidConfiguration(
                 "application tools require a static disclosure schema".to_owned(),
+            ));
+        }
+        if !descriptor.document.trim().is_empty() || descriptor.graphql_contract.is_some() {
+            return Err(AiError::InvalidConfiguration(
+                "internal tools cannot carry a GraphQL document or operation contract".to_owned(),
             ));
         }
         self.register_validated(descriptor, None)
@@ -494,13 +498,26 @@ impl AiToolCatalog {
     /// Registers a GraphQL tool with its exact static disclosure schema.
     /// Registration remains discovery only and does not enable the tool.
     ///
+    /// Pass the exact finished SDL of the target that owns the document. Its
+    /// SHA-256 fingerprint must match the descriptor's operation contract.
+    ///
     /// # Errors
     ///
     /// Returns a safe error for duplicate IDs, forbidden operation domains,
     /// introspection/AI-control-plane documents, a document that does not
     /// contain exactly one operation of the declared kind and contract name,
-    /// or stale contract bindings.
+    /// stale contract bindings, or mapped transient arguments.
     pub fn register_with_disclosure(
+        &mut self,
+        finished_sdl: &str,
+        descriptor: AiToolDescriptor,
+        disclosure_schema: AiDisclosureSchema,
+    ) -> Result<(), AiError> {
+        validate_graphql_tool_against_finished_schema(&descriptor, finished_sdl)?;
+        self.register_validated_custom(descriptor, disclosure_schema)
+    }
+
+    fn register_validated_custom(
         &mut self,
         descriptor: AiToolDescriptor,
         disclosure_schema: AiDisclosureSchema,
@@ -532,9 +549,26 @@ impl AiToolCatalog {
     ///
     /// Returns a safe configuration error for a stale/hidden/ambiguous
     /// generated resolver, document or operation-kind drift, a denied host
-    /// classification, subscriptions, or any ordinary disclosure/catalog
-    /// validation failure.
+    /// classification, subscriptions, mapped transient arguments, or other
+    /// disclosure or catalog validation failures.
     pub fn register_generated_with_disclosure(
+        &mut self,
+        finished_sdl: &str,
+        descriptor: AiToolDescriptor,
+        disclosure_schema: AiDisclosureSchema,
+        operation_catalog: &GraphqlOperationCatalog,
+        operation_policy: &dyn AiGeneratedGraphqlOperationPolicy,
+    ) -> Result<(), AiError> {
+        validate_graphql_tool_against_finished_schema(&descriptor, finished_sdl)?;
+        self.register_validated_generated(
+            descriptor,
+            disclosure_schema,
+            operation_catalog,
+            operation_policy,
+        )
+    }
+
+    fn register_validated_generated(
         &mut self,
         descriptor: AiToolDescriptor,
         disclosure_schema: AiDisclosureSchema,
@@ -610,14 +644,6 @@ impl AiToolCatalog {
             ));
         }
         self.register_validated(descriptor, Some(disclosure_schema))
-    }
-
-    pub(crate) fn register_compiled_manifest_entry(
-        &mut self,
-        descriptor: AiToolDescriptor,
-        disclosure_schema: AiDisclosureSchema,
-    ) -> Result<(), AiError> {
-        self.register_disclosed(descriptor, disclosure_schema)
     }
 
     fn register_validated(
@@ -705,6 +731,106 @@ impl AiToolCatalog {
         self.tools.values().map(|tool| &tool.descriptor)
     }
 
+    pub(crate) fn validate_typed_target_bindings(
+        &self,
+        targets: &crate::GraphqlExecutionTargetRegistry,
+    ) -> Result<(), AiError> {
+        let bindings = self
+            .query_capabilities()
+            .map(|capability| {
+                (
+                    capability.id(),
+                    capability.target_id(),
+                    capability.finished_schema_fingerprint(),
+                )
+            })
+            .chain(self.mutation_capabilities().map(|capability| {
+                (
+                    capability.id(),
+                    capability.target_id(),
+                    capability.finished_schema_fingerprint(),
+                )
+            }))
+            .chain(self.subscription_capabilities().map(|capability| {
+                (
+                    capability.id(),
+                    capability.target_id(),
+                    capability.finished_schema_fingerprint(),
+                )
+            }));
+        for (id, target, fingerprint) in bindings {
+            if !targets.matches_schema(target, fingerprint) {
+                return Err(AiError::InvalidConfiguration(format!(
+                    "GraphQL capability {} schema binding does not match its active target",
+                    id.as_str()
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn validate_offered_tool_binding(
+        &self,
+        definition: &ModelToolDefinition,
+        targets: &crate::GraphqlExecutionTargetRegistry,
+    ) -> Result<(), AiError> {
+        let id = AiToolId::parse(definition.tool_id.clone())?;
+        let (fingerprint, target, schema, description, parameters) =
+            if let Some(descriptor) = self.descriptor(&id) {
+                let contract = descriptor
+                    .graphql_contract
+                    .as_ref()
+                    .ok_or(AiError::Forbidden)?;
+                (
+                    descriptor.fingerprint.as_str(),
+                    &contract.target_id,
+                    contract.schema_fingerprint.as_str(),
+                    descriptor.description.as_str(),
+                    &descriptor.argument_schema,
+                )
+            } else if let Some(capability) = self.query_capabilities.get(&id) {
+                (
+                    capability.fingerprint(),
+                    capability.target_id(),
+                    capability.finished_schema_fingerprint(),
+                    capability.description(),
+                    capability.compact_argument_schema(),
+                )
+            } else if let Some(capability) = self.mutation_capability(&id) {
+                (
+                    capability.fingerprint(),
+                    capability.target_id(),
+                    capability.finished_schema_fingerprint(),
+                    capability.description(),
+                    capability.compact_argument_schema(),
+                )
+            } else if let Some(capability) = self.subscription_capability(&id) {
+                (
+                    capability.fingerprint(),
+                    capability.target_id(),
+                    capability.finished_schema_fingerprint(),
+                    capability.description(),
+                    capability.compact_argument_schema(),
+                )
+            } else {
+                return if crate::AiCapabilityBrokerOperation::from_tool_id(&id).is_some()
+                    && crate::capability_delivery::is_broker_surface_definition(definition)
+                {
+                    Ok(())
+                } else {
+                    Err(AiError::Forbidden)
+                };
+            };
+        if definition.fingerprint != fingerprint
+            || definition.description != description
+            || definition.parameters != *parameters
+            || !targets.matches_schema(target, schema)
+        {
+            return Err(AiError::Forbidden);
+        }
+        Ok(())
+    }
+
     /// Returns all automatic query capabilities ordered by stable ID.
     ///
     /// This is discovery only and does not imply current authority.
@@ -732,6 +858,36 @@ impl AiToolCatalog {
         &self,
     ) -> impl Iterator<Item = &AiGraphqlSubscriptionCapability> {
         self.subscription_capabilities.values()
+    }
+
+    /// Returns one exact replayable subscription capability for
+    /// revalidation.
+    ///
+    /// This remains discovery metadata and does not grant source, user or
+    /// execution authority.
+    pub fn subscription_capability(
+        &self,
+        id: &AiToolId,
+    ) -> Option<&AiGraphqlSubscriptionCapability> {
+        self.subscription_capabilities.get(id)
+    }
+
+    /// Compact typed signature of one registered replayable subscription
+    /// capability, as the capability broker's describe and describe-type
+    /// return it.
+    ///
+    /// # Errors
+    ///
+    /// Returns a safe error for an absent capability or a schema that cannot
+    /// be rendered.
+    pub fn subscription_capability_signature(
+        &self,
+        id: &AiToolId,
+    ) -> Result<crate::AiCapabilitySignature, AiError> {
+        self.subscription_capabilities
+            .get(id)
+            .ok_or(AiError::Forbidden)?
+            .capability_signature()
     }
 
     /// Projects one registered automatic query capability for a provider.
@@ -806,6 +962,10 @@ impl AiToolCatalog {
     /// Compiles one provider-authored typed plan against the exact registered
     /// semantic capability.
     ///
+    /// A broker call for an ungrouped count omits the grouping argument. The
+    /// catalog translates that call to the aggregate's closed plan before
+    /// compilation.
+    ///
     /// Compilation does not authorize or execute the query.
     ///
     /// # Errors
@@ -815,13 +975,55 @@ impl AiToolCatalog {
         &self,
         id: &AiToolId,
         expected_capability_fingerprint: &str,
-        plan: serde_json::Value,
+        mut plan: serde_json::Value,
     ) -> Result<AiCompiledGraphqlQuery, AiError> {
-        let capability = self.query_capabilities.get(id).ok_or(AiError::Forbidden)?;
-        if capability.fingerprint() != expected_capability_fingerprint {
-            return Err(AiError::Forbidden);
+        let capability = self.exact_query_capability(id, expected_capability_fingerprint)?;
+        if capability.is_aggregate() {
+            normalize_broker_ungrouped_count(&mut plan, capability.compact_argument_schema());
         }
         capability.compile_compact(plan)
+    }
+
+    /// Whether one registered automatic query capability returns continuable
+    /// keyset pages ([`AiGraphqlQueryCapability::supports_continuation`]).
+    ///
+    /// An absent capability reports `false`.
+    pub fn query_capability_supports_continuation(&self, id: &AiToolId) -> bool {
+        self.query_capabilities
+            .get(id)
+            .is_some_and(AiGraphqlQueryCapability::supports_continuation)
+    }
+
+    /// Compiles one provider-authored compact plan as a continuable keyset
+    /// page of the exact registered capability
+    /// ([`AiGraphqlQueryCapability::compile_compact_page`]).
+    ///
+    /// Compilation does not authorize or execute the query.
+    ///
+    /// # Errors
+    ///
+    /// Returns a safe error for an absent or drifted capability, a root
+    /// without continuation, or an invalid plan or cursor.
+    pub fn compile_query_capability_page(
+        &self,
+        id: &AiToolId,
+        expected_capability_fingerprint: &str,
+        plan: serde_json::Value,
+        after: Option<&str>,
+    ) -> Result<AiCompiledGraphqlQuery, AiError> {
+        let capability = self.exact_query_capability(id, expected_capability_fingerprint)?;
+        capability.compile_compact_page(plan, after)
+    }
+
+    pub(crate) fn exact_query_capability(
+        &self,
+        id: &AiToolId,
+        fingerprint: &str,
+    ) -> Result<&AiGraphqlQueryCapability, AiError> {
+        self.query_capabilities
+            .get(id)
+            .filter(|capability| capability.fingerprint() == fingerprint)
+            .ok_or(AiError::Forbidden)
     }
 
     /// Projects one registered classified mutation capability for a provider.
@@ -858,6 +1060,24 @@ impl AiToolCatalog {
             )
         })?;
         Ok(definition)
+    }
+
+    /// Compact typed signature of one registered classified mutation
+    /// capability, as the capability broker's describe and describe-type
+    /// return it.
+    ///
+    /// # Errors
+    ///
+    /// Returns a safe error for an absent capability or a schema that cannot
+    /// be rendered.
+    pub fn mutation_capability_signature(
+        &self,
+        id: &AiToolId,
+    ) -> Result<crate::AiCapabilitySignature, AiError> {
+        self.mutation_capabilities
+            .get(id)
+            .ok_or(AiError::Forbidden)?
+            .capability_signature()
     }
 
     /// Compiles one provider-authored typed mutation plan against the exact
@@ -942,6 +1162,23 @@ impl AiToolCatalog {
             return Err(AiError::Forbidden);
         }
         capability.compile_compact(plan)
+    }
+
+    pub(crate) fn compile_subscription_capability_with_changed_where_ceiling(
+        &self,
+        id: &AiToolId,
+        expected_capability_fingerprint: &str,
+        plan: serde_json::Value,
+        ceiling: DataClassification,
+    ) -> Result<AiCompiledGraphqlSubscription, AiError> {
+        let capability = self
+            .subscription_capabilities
+            .get(id)
+            .ok_or(AiError::Forbidden)?;
+        if capability.fingerprint() != expected_capability_fingerprint {
+            return Err(AiError::Forbidden);
+        }
+        capability.compile_compact_with_changed_where_ceiling(plan, ceiling)
     }
 
     /// Builds one provider-facing definition from the exact registered
@@ -1182,17 +1419,87 @@ impl AiToolCatalog {
     }
 }
 
+/// Bridges the scalar-path broker wrapper to a fixed-result aggregate plan.
+/// Preserve explicit grouping and any nonempty or malformed wrapper fields
+/// for the strict compiler to validate.
+fn normalize_broker_ungrouped_count(plan: &mut Value, schema: &Value) {
+    let Some(plan) = plan.as_object_mut() else {
+        return;
+    };
+    // Only the fixed broker's query wrapper is eligible for translation.
+    if plan.keys().any(|name| {
+        !matches!(
+            name.as_str(),
+            "arguments" | "selections" | "relationshipArguments" | "relationshipMaximumItems" | "maximumItems"
+        )
+    }) || !matches!(plan.get("selections"), Some(Value::Array(items)) if items.is_empty())
+        || !["relationshipArguments", "relationshipMaximumItems"].iter().all(|name| {
+            matches!(plan.get(*name), Some(Value::Object(options)) if options.is_empty())
+        })
+    {
+        return;
+    }
+    let Some(arguments) = plan.get_mut("arguments").and_then(Value::as_object_mut) else {
+        return;
+    };
+    let Some(metrics) = arguments
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("metrics"))
+        .and_then(|(_, value)| value.as_array())
+    else {
+        return;
+    };
+    if metrics.is_empty()
+        || !metrics.iter().all(|metric| {
+            metric.as_object().is_some_and(|metric| {
+                metric.iter().any(|(name, value)| {
+                    name.eq_ignore_ascii_case("operator") && value.as_str() == Some("COUNT")
+                })
+            })
+        })
+    {
+        return;
+    }
+    // The target can use a different argument naming convention from the host.
+    // Read the exact grouping name from its registered closed schema.
+    let is_group_by =
+        |name: &str| name.eq_ignore_ascii_case("groupBy") || name.eq_ignore_ascii_case("group_by");
+    let Some(required) = schema
+        .pointer("/properties/arguments/required")
+        .and_then(Value::as_array)
+    else {
+        return;
+    };
+    let mut grouping_names = required
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|name| is_group_by(name));
+    let Some(group_by) = grouping_names.next() else {
+        return;
+    };
+    if grouping_names.next().is_some()
+        || schema["properties"]["arguments"]["properties"][group_by]["type"] != "array"
+        || arguments.keys().any(|name| is_group_by(name))
+    {
+        return;
+    }
+    arguments.insert(group_by.to_owned(), Value::Array(Vec::new()));
+    plan.remove("selections");
+    plan.remove("relationshipArguments");
+    plan.remove("relationshipMaximumItems");
+}
+
 impl AiGraphqlToolManifestCatalog for AiToolCatalog {
     fn register_generated_manifest_entry(
         &mut self,
-        descriptor: AiToolDescriptor,
-        disclosure_schema: AiDisclosureSchema,
+        validated: AiValidatedGraphqlToolManifestEntry<'_>,
         operation_catalog: &GraphqlOperationCatalog,
         operation_policy: &dyn AiGeneratedGraphqlOperationPolicy,
     ) -> Result<(), AiError> {
-        self.register_generated_with_disclosure(
-            descriptor,
-            disclosure_schema,
+        let entry = validated.entry();
+        self.register_validated_generated(
+            entry.descriptor.clone(),
+            entry.disclosure_schema.clone(),
             operation_catalog,
             operation_policy,
         )
@@ -1200,18 +1507,18 @@ impl AiGraphqlToolManifestCatalog for AiToolCatalog {
 
     fn register_custom_manifest_entry(
         &mut self,
-        descriptor: AiToolDescriptor,
-        disclosure_schema: AiDisclosureSchema,
+        validated: AiValidatedGraphqlToolManifestEntry<'_>,
     ) -> Result<(), AiError> {
-        self.register_with_disclosure(descriptor, disclosure_schema)
+        let entry = validated.entry();
+        self.register_validated_custom(entry.descriptor.clone(), entry.disclosure_schema.clone())
     }
 
     fn register_aggregated_manifest_entry(
         &mut self,
-        descriptor: AiToolDescriptor,
-        disclosure_schema: AiDisclosureSchema,
+        validated: AiValidatedGraphqlToolManifestEntry<'_>,
     ) -> Result<(), AiError> {
-        self.register_compiled_manifest_entry(descriptor, disclosure_schema)
+        let entry = validated.entry();
+        self.register_disclosed(entry.descriptor.clone(), entry.disclosure_schema.clone())
     }
 }
 
@@ -1701,6 +2008,17 @@ mod tests {
 
     #[test]
     fn registration_and_execution_refuse_tampered_disclosure_schema() {
+        const FINISHED_SDL: &str = r#"
+            type Query {
+                records: [Record!]!
+            }
+            type Record {
+                id: ID!
+                secret: String!
+            }
+        "#;
+        let schema_fingerprint =
+            graphql_orm_ai_tool_profiles::finished_schema_fingerprint(FINISHED_SDL);
         let exportable = crate::AiDisclosureRule::exportable(crate::DataClassification::Internal);
         let never_export = crate::AiDisclosureRule::never_export(crate::DataClassification::Secret);
         let valid_disclosure = AiDisclosureSchema::new(
@@ -1730,7 +2048,7 @@ mod tests {
         let document = "query ReadRecord { records { id } }";
         let contract = GraphqlOperationContract::new(
             GraphqlExecutionTargetId::parse("inventory.graphql").expect("target"),
-            SCHEMA_FINGERPRINT,
+            &schema_fingerprint,
             "ReadRecord",
             document,
             "projection-v1",
@@ -1776,7 +2094,11 @@ mod tests {
         let mut catalog = AiToolCatalog::new();
         assert!(
             matches!(
-                catalog.register_with_disclosure(descriptor.clone(), tampered_disclosure),
+                catalog.register_with_disclosure(
+                    FINISHED_SDL,
+                    descriptor.clone(),
+                    tampered_disclosure,
+                ),
                 Err(AiError::InvalidConfiguration(_))
             ),
             "register_with_disclosure must refuse a tampered disclosure schema"
@@ -1785,7 +2107,7 @@ mod tests {
         // 2. Execution boundary: a tampered disclosure schema on an already-registered tool
         // must be refused by validate_execution_request.
         catalog
-            .register_with_disclosure(descriptor.clone(), valid_disclosure)
+            .register_with_disclosure(FINISHED_SDL, descriptor.clone(), valid_disclosure)
             .expect("valid disclosure registers");
         let tool_id = descriptor.id.clone();
         if let Some(registered) = catalog.tools.get_mut(&tool_id)

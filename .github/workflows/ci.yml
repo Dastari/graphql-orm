@@ -163,6 +163,10 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
       - name: Require owned lost-response and trusted/untrusted HTTPS regressions
         run: bash scripts/run-owned-s3-security-tests.sh --nextest
+      - name: Run S3 storage unit, core integration, and doc tests
+        run: |
+          cargo nextest run -p graphql-orm-storage --locked --features local,s3 --lib --test storage_core
+          cargo test -p graphql-orm-storage --locked --features local,s3 --doc
       - name: Lint the supported storage target profile
         run: cargo clippy -p graphql-orm-storage --locked --no-default-features --features local,s3,azure --all-targets -- -D warnings
       - name: Document local and S3 storage with warnings denied
@@ -199,6 +203,10 @@ jobs:
           | (binary(=consumer_fixtures) & test(=relationship_capability_fixture::pascal_relationship_semantics_compile_as_a_complete_query_capability))
           | (binary(=consumer_fixtures) & test(=repository_aggregate_consumer_fixture::external_repository_aggregate_consumer_requires_no_direct_graphql_dependency)))'
       - run: cargo test -p graphql-orm --doc
+      - name: Check explicit chrono host support on SQLite
+        run: cargo nextest run -p graphql-orm --locked --features chrono,time --test temporal_bind_compatibility --test temporal_engine_compatibility
+        # The default lane above verifies the missing-feature diagnostic.
+      - run: cargo nextest run -p graphql-orm --locked --features chrono,time --test compile_ui chrono_fields_require_explicit_orm_support
       - run: cargo nextest run -p graphql-orm --locked --features time --test time_host_fields --test implicit_timestamp_defaults
       - run: cargo nextest run -p graphql-orm --no-default-features --features sqlite,router-protocol --test federation_entity_keys_contract --test operation_catalog_sdl_conformance --test sqlite_input_disclosure
       - run: cargo nextest run -p graphql-orm --no-default-features --features sqlite --test federation_entity_keys_case_features
@@ -313,6 +321,14 @@ jobs:
         run: |
           cargo nextest run -p graphql-orm --locked --no-default-features --features sqlite,postgres --test compile_ui write_pipeline_ui::
       - run: cargo nextest run -p graphql-orm --no-default-features --features postgres --test federation_entity_keys_postgres --test zero_public_write_inputs_backends
+      - name: Verify generated default sorts on native backends
+        run: |
+          for backend in postgres mssql; do
+            cargo nextest run -p graphql-orm --locked --no-default-features --features "$backend" --test runtime_record_contracts --test runtime_default_sort
+          done
+          cargo nextest run -p graphql-orm --locked --no-default-features --features mssql --test compile_ui default_sort_ui::
+          cargo nextest run -p graphql-orm --locked --no-default-features --features mssql --test compile_ui mssql_temporal_column_ui::
+          cargo nextest run -p graphql-orm --locked --no-default-features --features mssql,chrono,time --test compile_ui mssql_temporal_column_ui::a_chrono_type_name_cannot_exempt_a_different_resolved_type
       - name: Verify nested create on owned PostgreSQL
         run: |
           cargo nextest run --profile ci-postgres -p graphql-orm --locked --no-default-features --features postgres --test nested_create --run-ignored all
@@ -359,6 +375,14 @@ jobs:
         run: cargo nextest run --profile ci-postgres -p graphql-orm --locked --no-default-features --features postgres --test host_timestamps --run-ignored ignored-only
       - name: Execute the private PostgreSQL host timestamp consumer
         run: cargo test --manifest-path crates/graphql-orm/tests/fixtures/repository-aggregate-consumer/Cargo.toml --target-dir target/fixtures --locked --no-default-features --features postgres --test host_timestamps -- --ignored --test-threads=1
+      - name: Check explicit chrono host support on PostgreSQL and SQL Server
+        run: |
+          for backend in postgres mssql; do
+            cargo test -p graphql-orm --locked --no-default-features --features "$backend" --test compile_ui chrono_fields_require_explicit_orm_support
+            cargo test -p graphql-orm --locked --no-default-features --features "$backend,chrono,time" --test compile_ui chrono_fields_require_explicit_orm_support
+          done
+          cargo test -p graphql-orm --locked --no-default-features --features postgres,chrono --test temporal_bind_compatibility -- --include-ignored --test-threads=1
+          cargo test -p graphql-orm --locked --no-default-features --features mssql,chrono --lib chrono
       - name: Check standalone MSSQL production graph without dev-dependency unification
         run: cargo check -p graphql-orm --locked --no-default-features --features mssql
       - name: Execute MSSQL schema and query regressions without a database

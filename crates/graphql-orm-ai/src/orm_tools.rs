@@ -1,8 +1,15 @@
 //! Fenced, protected execution of explicitly registered application tools.
 
+mod brokered;
 mod media;
 mod native_preflight;
 mod task_context;
+#[cfg(all(test, feature = "sqlite"))]
+pub(crate) use brokered::{BROKERED_CALL_EVIDENCE_FORMAT, open_call_arguments};
+pub(crate) use brokered::{
+    BrokeredRuleFence, ResolvedApplicationCall, brokered_rules_admit, offered_broker_operation,
+    protected_arguments_match, row_records_call, row_records_parts, valid_provider_identity,
+};
 pub(crate) use native_preflight::{
     NativePreflightRefusal, NativeToolClassification, native_preflight_failure_code,
 };
@@ -655,18 +662,36 @@ impl OrmAiApplicationToolCallService {
         lease: &AiRunLease,
         provider_result: &AiProviderCallResult,
         context: AiApplicationToolCallContext,
+        brokered: Option<ResolvedApplicationCall>,
     ) -> Result<(PreparedToolCallStart, crate::AiContentProtectionPolicy), AiError> {
-        if self
-            .classify_tool_call(lease, provider_result, &context)
-            .await?
-            == AiApplicationToolDisposition::ReadOnly
-        {
-            return Err(AiError::Forbidden);
-        }
         let provider_call = provider_result
             .tool_calls()
             .get(context.tool_call_index)
             .ok_or(AiError::Conflict)?;
+        // A brokered call was classified from its resolved mutation by the
+        // coordinator; a direct one is classified here.
+        let resolved = match brokered {
+            Some(resolved) => {
+                let resolved = resolved.bind_provider_call(provider_call)?;
+                if resolved
+                    .mutation_binding(self.runtime.tool_catalog())
+                    .is_none()
+                {
+                    return Err(AiError::Forbidden);
+                }
+                resolved
+            }
+            None => {
+                if self
+                    .classify_tool_call(lease, provider_result, &context)
+                    .await?
+                    == AiApplicationToolDisposition::ReadOnly
+                {
+                    return Err(AiError::Forbidden);
+                }
+                ResolvedApplicationCall::direct(provider_call)
+            }
+        };
         let session =
             AiSessionRecord::find_by_id(self.run_service.custody_database(), &lease.session_id().0)
                 .await
@@ -686,23 +711,24 @@ impl OrmAiApplicationToolCallService {
         let (descriptor, request, is_static) = if let Some(descriptor) = self
             .runtime
             .tool_catalog()
-            .descriptor(provider_call.tool_id())
+            .descriptor(&resolved.tool_id)
             .cloned()
+            .filter(|_| !resolved.is_brokered())
         {
             let request = build_tool_request(
                 lease,
                 id,
                 &descriptor,
-                provider_call.arguments().clone(),
+                resolved.arguments.clone(),
                 &context,
                 None,
             )?;
             (descriptor, request, true)
         } else {
             let prepared = self.runtime.prepare_mutation_capability(
-                provider_call.tool_id(),
-                provider_call.tool_fingerprint(),
-                provider_call.arguments().clone(),
+                &resolved.tool_id,
+                &resolved.tool_fingerprint,
+                resolved.arguments.clone(),
                 GraphqlInvocationContext {
                     run_id: lease.run_id(),
                     tool_call_id: id,
@@ -747,7 +773,7 @@ impl OrmAiApplicationToolCallService {
                     "protected_arguments",
                     &context.scope,
                 ),
-                provider_call.arguments().clone(),
+                resolved.protected_arguments()?,
             )
             .await?;
         Ok((
@@ -763,11 +789,13 @@ impl OrmAiApplicationToolCallService {
                 tool_call_index: i64::try_from(context.tool_call_index)
                     .map_err(|_| AiError::Conflict)?,
                 tool_id: descriptor.id.as_str().to_owned(),
-                tool_fingerprint: provider_call.tool_fingerprint().to_owned(),
+                tool_fingerprint: resolved.tool_fingerprint.clone(),
+                provider_tool_id: resolved.provider_columns().0,
+                provider_tool_fingerprint: resolved.provider_columns().1,
                 execution_provenance,
                 native_preflight_refusal: None,
                 protected_arguments,
-                argument_hash: canonical_json_hash(provider_call.arguments())?,
+                argument_hash: canonical_json_hash(&resolved.arguments)?,
                 risk: risk_value(descriptor.risk).to_owned(),
                 idempotency_key: None,
                 correlation_id: context.correlation_id,
@@ -978,6 +1006,7 @@ impl OrmAiApplicationToolCallService {
             context,
             route,
             UnapprovedToolMode::ReadOnly,
+            None,
         ))
         .await
         {
@@ -1172,6 +1201,8 @@ impl OrmAiApplicationToolCallService {
                         .map_err(|_| AiError::InvalidInput("invalid tool index".to_owned()))?,
                     tool_id: provider_call.tool_id().as_str().to_owned(),
                     tool_fingerprint: provider_call.tool_fingerprint().to_owned(),
+                    provider_tool_id: None,
+                    provider_tool_fingerprint: None,
                     protected_arguments,
                     argument_hash,
                     risk: risk.to_owned(),
@@ -1195,11 +1226,21 @@ impl OrmAiApplicationToolCallService {
             .await?;
         let output = crate::AiApplicationToolFailureEnvelope::new(code).to_json();
         let output_bytes = serde_json::to_vec(&output).map_err(|_| AiError::PersistenceFailed)?;
-        let outbound_bytes = output_bytes
-            .len()
-            .checked_add(provider_call.call_id().len())
-            .and_then(|bytes| bytes.checked_add(provider_call.tool_id().as_str().len()))
-            .ok_or_else(|| AiError::InvalidInput("tool failure is too large".to_owned()))?;
+        // Closed failure envelopes fit every valid broker session limit, so
+        // pre-dispatch only needs the application cap. The reserved tool ID
+        // identifies metadata even when the offered definition was rejected.
+        let metadata = crate::AiCapabilityBrokerOperation::from_tool_id(provider_call.tool_id())
+            .is_some_and(|operation| !operation.reaches_resolver());
+        let send_output = !metadata || output_bytes.len() <= self.limits.maximum_model_output_bytes;
+        let outbound_bytes = if send_output {
+            output_bytes
+                .len()
+                .checked_add(provider_call.call_id().len())
+                .and_then(|bytes| bytes.checked_add(provider_call.tool_id().as_str().len()))
+                .ok_or_else(|| AiError::InvalidInput("tool failure is too large".to_owned()))?
+        } else {
+            0
+        };
         let manifest = AiEgressManifest {
             provider_profile_id: route.provider_profile_id,
             provider_kind: provider_result.provider_kind().as_str().to_owned(),
@@ -1218,7 +1259,11 @@ impl OrmAiApplicationToolCallService {
             }],
             estimated_bytes: u64::try_from(outbound_bytes)
                 .map_err(|_| AiError::InvalidInput("tool failure is too large".to_owned()))?,
-            estimated_tokens: u64::try_from(output_bytes.len()).unwrap_or(u64::MAX),
+            estimated_tokens: if send_output {
+                output_bytes.len() as u64
+            } else {
+                0
+            },
             attachment_count: 0,
             purpose: route.purpose,
             retention: route.retention,
@@ -1243,15 +1288,17 @@ impl OrmAiApplicationToolCallService {
                 None,
             )
         } else if decision.authorize(&manifest).is_ok() {
+            // A suppressed result has an audit event, but no tool-result
+            // proof that a provider continuation can replay.
             (
                 AiApplicationToolCallState::ExecutionFailed,
-                Some(ModelInputBlock::ToolResult {
+                send_output.then(|| ModelInputBlock::ToolResult {
                     call_id: provider_call.call_id().to_owned(),
                     tool_id: provider_call.tool_id().as_str().to_owned(),
                     output: output.clone(),
                 }),
-                Some(decision.id.0),
-                Some(decision.manifest_hash.clone()),
+                send_output.then_some(decision.id.0),
+                send_output.then(|| decision.manifest_hash.clone()),
             )
         } else {
             (
@@ -1355,10 +1402,10 @@ impl OrmAiApplicationToolCallService {
     /// Executes one frozen capability-broker call as an ordinary durable
     /// application tool call.
     ///
-    /// `graphql.capabilities.discover` and `graphql.capabilities.describe`
-    /// return bounded authority-neutral metadata and never reach a resolver;
-    /// only `graphql.capabilities.execute` does, through the exact loaded
-    /// binding and [`AiRuntime::execute_query_capability`]. The call follows
+    /// Discover, browse, describe and describe_type return metadata within
+    /// the lower of the session and application-tool output limits.
+    /// `graphql.capabilities.execute` reaches the resolver through the
+    /// exact loaded binding and [`AiRuntime::execute_query_capability`]. The call follows
     /// the same order as every other read: validate, rehydrate, current
     /// policy, fenced row, exact capability, resolver authorization,
     /// disclosure/protection, durable outcome, one model result.
@@ -1412,10 +1459,10 @@ impl OrmAiApplicationToolCallService {
             provider_kind.clone(),
             delivery.session_binding(),
         );
+        let broker = self.runtime.bind_capability_broker(delivery.broker());
         let mut definitions = Vec::new();
         for binding in delivery.session().loaded_bindings() {
-            delivery
-                .broker()
+            broker
                 .authorize_execution(lease.principal_reference(), &run, &binding)
                 .await?;
             let definition = self
@@ -1446,23 +1493,8 @@ impl OrmAiApplicationToolCallService {
             .tool_calls()
             .get(context.tool_call_index)
             .ok_or_else(|| AiError::InvalidInput("tool call index is out of bounds".to_owned()))?;
-        let operation = crate::AiCapabilityBrokerOperation::from_tool_id(provider_call.tool_id())
-            .ok_or(AiError::Forbidden)?;
-        let expected = delivery
-            .broker_definition(operation)
-            .ok_or(AiError::Forbidden)?;
-        let offered = provider_result
-            .request_snapshot()
-            .tools
-            .iter()
-            .filter(|definition| definition.tool_id == operation.tool_id())
-            .collect::<Vec<_>>();
-        if offered.len() != 1
-            || *offered[0] != expected
-            || provider_call.tool_fingerprint() != expected.fingerprint
-        {
-            return Err(AiError::Forbidden);
-        }
+        let operation =
+            brokered::offered_broker_operation(provider_result, provider_call, delivery)?;
         let argument_bytes = serde_json::to_vec(provider_call.arguments())
             .map_err(|_| AiError::InvalidInput("invalid tool arguments".to_owned()))?;
         if argument_bytes.len() > self.limits.maximum_argument_bytes {
@@ -1552,6 +1584,8 @@ impl OrmAiApplicationToolCallService {
                         .map_err(|_| AiError::InvalidInput("invalid tool index".to_owned()))?,
                     tool_id: provider_call.tool_id().as_str().to_owned(),
                     tool_fingerprint: provider_call.tool_fingerprint().to_owned(),
+                    provider_tool_id: None,
+                    provider_tool_fingerprint: None,
                     protected_arguments,
                     argument_hash,
                     risk: "read_only".to_owned(),
@@ -1574,6 +1608,15 @@ impl OrmAiApplicationToolCallService {
             )
             .await?;
         let lease = &active_lease;
+        let metadata = operation != crate::AiCapabilityBrokerOperation::Execute;
+        let maximum_output_bytes = if metadata {
+            broker_metadata_maximum_bytes(
+                delivery.session(),
+                self.limits.maximum_model_output_bytes,
+            ) as usize
+        } else {
+            self.limits.maximum_model_output_bytes
+        };
         let outcome = self
             .run_capability_broker(lease, &context, id, provider_result, delivery, operation)
             .await;
@@ -1607,9 +1650,7 @@ impl OrmAiApplicationToolCallService {
                 disclosure_fingerprint: success.disclosure_fingerprint,
             },
             Err(error) => {
-                let code = crate::classify_safe_application_tool_error(&error.error)
-                    .unwrap_or(crate::AiApplicationToolFailureCode::ToolUnavailable);
-                let (output, fingerprint) = error.model_failure(code);
+                let (code, output, fingerprint) = error.provider_failure(maximum_output_bytes);
                 BrokerToolOutcome {
                     execution: ToolExecutionOutcome {
                         state: AiApplicationToolCallState::ExecutionFailed,
@@ -1628,7 +1669,7 @@ impl OrmAiApplicationToolCallService {
         };
         let mut output_bytes =
             serde_json::to_vec(&model_output).map_err(|_| AiError::ToolExecutionFailed)?;
-        if output_bytes.len() > self.limits.maximum_model_output_bytes {
+        if output_bytes.len() > maximum_output_bytes {
             let code = crate::AiApplicationToolFailureCode::ResultBudgetExceeded;
             state = AiApplicationToolCallState::ExecutionFailed;
             model_output = crate::AiApplicationToolFailureEnvelope::new(code).to_json();
@@ -1643,11 +1684,18 @@ impl OrmAiApplicationToolCallService {
             output_bytes =
                 serde_json::to_vec(&model_output).map_err(|_| AiError::ToolExecutionFailed)?;
         }
-        let outbound_bytes = output_bytes
-            .len()
-            .checked_add(provider_call.call_id().len())
-            .and_then(|bytes| bytes.checked_add(provider_call.tool_id().as_str().len()))
-            .ok_or_else(|| AiError::InvalidInput("tool result is too large".to_owned()))?;
+        // Persist a budget failure even if the configured cap cannot carry
+        // the smallest provider failure envelope.
+        let send_output = !metadata || output_bytes.len() <= maximum_output_bytes;
+        let outbound_bytes = if send_output {
+            output_bytes
+                .len()
+                .checked_add(provider_call.call_id().len())
+                .and_then(|bytes| bytes.checked_add(provider_call.tool_id().as_str().len()))
+                .ok_or_else(|| AiError::InvalidInput("tool result is too large".to_owned()))?
+        } else {
+            0
+        };
         self.current_access(lease, &context.scope).await?;
         let manifest = AiEgressManifest {
             provider_profile_id: route.provider_profile_id,
@@ -1700,13 +1748,13 @@ impl OrmAiApplicationToolCallService {
             } else {
                 (
                     state,
-                    Some(ModelInputBlock::ToolResult {
+                    send_output.then(|| ModelInputBlock::ToolResult {
                         call_id: provider_call.call_id().to_owned(),
                         tool_id: provider_call.tool_id().as_str().to_owned(),
                         output: model_output.clone(),
                     }),
-                    Some(decision.id.0),
-                    Some(decision.manifest_hash.clone()),
+                    send_output.then_some(decision.id.0),
+                    send_output.then(|| decision.manifest_hash.clone()),
                     authorization_code,
                 )
             };
@@ -1815,228 +1863,197 @@ impl OrmAiApplicationToolCallService {
             provider_result.provider_kind().clone(),
             delivery.session_binding(),
         );
-        let broker = delivery.broker();
+        let broker = self.runtime.bind_capability_broker(delivery.broker());
+        if operation != crate::AiCapabilityBrokerOperation::Execute {
+            return Box::pin(
+                BrokerMetadataRequest {
+                    broker: &broker,
+                    principal: lease.principal_reference(),
+                    run: &run,
+                    session: delivery.session(),
+                    catalog: self.runtime.tool_catalog(),
+                    deployment_egress_ceiling: self
+                        .runtime
+                        .deployment_egress_maximum_classification(),
+                    maximum_output_bytes: self.limits.maximum_model_output_bytes,
+                }
+                .dispatch(operation, delivery.mode(), arguments),
+            )
+            .await;
+        }
         let session = delivery.session();
-        match operation {
-            crate::AiCapabilityBrokerOperation::Discover => {
-                let output = if delivery.mode() == crate::AiCapabilityDeliveryMode::ClientDeferred {
-                    broker
-                        .dispatch_client_deferred_discover(
-                            lease.principal_reference(),
-                            &run,
-                            session,
-                            arguments,
-                        )
-                        .await?
-                } else {
-                    broker
-                        .dispatch_discover(lease.principal_reference(), &run, session, arguments)
-                        .await?
-                };
-                BrokerCallOutput::metadata(output, broker_disclosure_fingerprint(operation))
-                    .map_err(Into::into)
-            }
-            crate::AiCapabilityBrokerOperation::Describe => {
-                let description = broker
-                    .dispatch_describe(lease.principal_reference(), &run, session, arguments)
-                    .await?;
-                let maximum_bytes = session.limits().maximum_describe_bytes;
-                let mut summaries = Vec::with_capacity(description.operations().len());
-                for operation in description.operations() {
-                    let (signature, inline_schema) =
-                        self.operation_signature(operation, session.uses_inline_describe_schema())?;
-                    let mut summary = signature.summary();
-                    if let (Some(object), Some(schema)) = (summary.as_object_mut(), inline_schema) {
-                        object.insert("planSchema".to_owned(), schema);
-                    }
-                    summaries.push(summary);
-                }
-                let description =
-                    description.with_operation_signatures(summaries, maximum_bytes)?;
-                BrokerCallOutput::metadata(
-                    description.into_model_result(),
-                    broker_disclosure_fingerprint(operation),
-                )
-                .map_err(Into::into)
-            }
-            crate::AiCapabilityBrokerOperation::DescribeType => {
-                let request = broker
-                    .dispatch_describe_type(lease.principal_reference(), &run, session, arguments)
-                    .await?;
-                let (signature, _) = self.operation_signature(request.operation(), false)?;
-                let page = request.render(&signature)?;
-                let maximum_bytes = session.limits().maximum_describe_bytes as usize;
-                if serde_json::to_vec(&page).map_or(true, |encoded| encoded.len() > maximum_bytes) {
-                    return Err(AiError::InvalidInput(
-                        "broker capability type page exceeds its bound; request a smaller limit"
-                            .to_owned(),
-                    )
-                    .into());
-                }
-                BrokerCallOutput::metadata(page, broker_disclosure_fingerprint(operation))
-                    .map_err(Into::into)
-            }
-            crate::AiCapabilityBrokerOperation::Execute => {
-                let execution = broker
-                    .authorize_broker_execution(
-                        lease.principal_reference(),
-                        &run,
-                        session,
-                        arguments,
-                    )
-                    .await?;
-                if execution.capability_kind() == crate::AiCapabilityKind::ReviewedStatic {
-                    return self
-                        .run_brokered_static_tool(
-                            lease,
-                            context,
-                            tool_call_id,
-                            provider_result,
-                            execution,
-                        )
-                        .await;
-                }
-                let definition = self
-                    .runtime
-                    .tool_catalog()
-                    .query_capability_model_definition(
-                        execution.capability_id(),
-                        crate::capability_provider_alias(execution.capability_id()),
-                    )?;
-                if definition.fingerprint != execution.capability_fingerprint() {
-                    return Err(AiError::Forbidden.into());
-                }
-                let compiled = self
-                    .runtime
-                    .tool_catalog()
-                    .compile_query_capability(
-                        execution.capability_id(),
-                        execution.capability_fingerprint(),
-                        execution.plan().clone(),
-                    )
-                    .map_err(|error| {
-                        BrokerCallFailure::query_plan(
-                            error,
-                            &definition.parameters,
-                            execution.plan(),
-                        )
-                    })?;
-                let (_, disclosure, _) = compiled.into_parts();
-                let disclosure_fingerprint = disclosure.fingerprint.clone();
-                let invocation = GraphqlInvocationContext {
-                    run_id: lease.run_id(),
-                    tool_call_id,
-                    scope: context.scope.clone(),
-                    correlation_id: context.correlation_id.clone(),
-                    causation_id: context.causation_id.clone(),
-                    delegation_reference: context.delegation_reference.clone(),
-                    idempotency_key: Some(format!(
-                        "ai-tool:{}",
-                        provider_call_key(lease, provider_call.call_id())
-                    )),
-                };
-                let capability_id = execution.capability_id().clone();
-                let capability_fingerprint = execution.capability_fingerprint().to_owned();
-                let plan = execution.into_plan();
-                let result = tokio::time::timeout(
-                    self.limits.maximum_execution_time.unsigned_abs(),
-                    async {
-                        self.runtime
-                            .execute_query_capability(
-                                lease.principal_reference(),
-                                &capability_id,
-                                &capability_fingerprint,
-                                plan,
-                                invocation,
-                            )
-                            .await
-                    },
-                )
-                .await
-                .unwrap_or(Err(AiError::ToolExecutionFailed))?;
-                Ok(BrokerCallOutput {
-                    output: result.model_output(),
-                    classification: result.disclosure().maximum_classification,
-                    source_trust: AiSourceTrust::ResolverResult,
-                    disclosure_fingerprint,
-                    policy_version: Some(result.policy_version().to_owned()),
-                    authorization_state_digest: Some(
-                        result.authorization_state_digest().to_owned(),
-                    ),
-                    application_audit_ref: result.response().application_audit_ref.clone(),
-                })
-            }
+        let execution = Box::pin(broker.authorize_broker_execution(
+            lease.principal_reference(),
+            &run,
+            session,
+            arguments,
+        ))
+        .await?;
+        // A mutation is only ever resolved here; the classified
+        // coordinator routes it before this read path is reached.
+        if execution.is_consequential() {
+            return Err(AiError::InvalidInput(
+                crate::AI_CAPABILITY_CONSEQUENTIAL_UNROUTED.to_owned(),
+            )
+            .into());
         }
+        // A subscription only becomes a durable wait through the
+        // wait service the host routes it to; it never runs here.
+        if execution.is_subscription_wait() {
+            return Err(AiError::InvalidInput(
+                crate::AI_CAPABILITY_SUBSCRIPTION_UNROUTED.to_owned(),
+            )
+            .into());
+        }
+        if execution.capability_kind() == crate::AiCapabilityKind::ReviewedStatic {
+            return self
+                .run_brokered_static_tool(lease, context, tool_call_id, provider_result, execution)
+                .await;
+        }
+        Box::pin(self.run_broker_generated_query(
+            lease,
+            context,
+            tool_call_id,
+            provider_result,
+            delivery,
+            execution,
+        ))
+        .await
     }
 
-    /// Compact signature of one described operation, from its exact
-    /// registered capability, and its inline plan schema when requested.
-    ///
-    /// The registered capability must still carry the fingerprint the broker
-    /// loaded; anything else fails closed.
-    fn operation_signature(
+    /// Executes one authorized generated query root reached through the
+    /// broker: a plain result, or a continuable keyset page with its
+    /// server-held continuation.
+    async fn run_broker_generated_query(
         &self,
-        operation: &crate::AiCapabilityDescribedOperation,
-        inline_schema: bool,
-    ) -> Result<(crate::AiCapabilitySignature, Option<serde_json::Value>), AiError> {
-        if operation.capability_kind() == crate::AiCapabilityKind::ReviewedStatic {
-            let descriptor = self.brokered_static_descriptor(
-                operation.capability_id(),
-                operation.capability_fingerprint(),
-            )?;
-            let schema = brokered_static_plan_schema(descriptor);
-            let signature = crate::AiCapabilitySignature::compile(
-                operation.operation_name(),
-                crate::AiSharedTypePlanSchema::compile_named(
-                    &schema,
-                    &std::collections::BTreeMap::new(),
-                )?,
-            )?;
-            return Ok((signature, inline_schema.then_some(schema)));
-        }
-        let catalog = self.runtime.tool_catalog();
-        let definition = catalog.query_capability_model_definition(
-            operation.capability_id(),
-            crate::capability_provider_alias(operation.capability_id()),
-        )?;
-        if definition.fingerprint != operation.capability_fingerprint() {
-            return Err(AiError::Forbidden);
-        }
-        let signature = catalog.query_capability_signature(operation.capability_id())?;
-        Ok((signature, inline_schema.then_some(definition.parameters)))
-    }
-
-    /// Resolves the registered descriptor of one brokered static tool.
-    ///
-    /// The descriptor must still carry the exact fingerprint the broker
-    /// loaded, and must be an approval-free, read-only, idempotent
-    /// application query without result media and below `Restricted`. Those
-    /// are the tools whose ordinary read path needs neither a retained
-    /// disclosure source nor a media resolver, so the broker path applies the
-    /// same controls as offering the tool directly.
-    fn brokered_static_descriptor(
-        &self,
-        tool_id: &AiToolId,
-        expected_fingerprint: &str,
-    ) -> Result<&crate::AiToolDescriptor, AiError> {
-        let descriptor = self
+        lease: &AiRunLease,
+        context: &AiApplicationToolCallContext,
+        tool_call_id: AiToolCallId,
+        provider_result: &AiProviderCallResult,
+        delivery: &crate::AiCapabilityDeliveryTurn,
+        execution: crate::AiCapabilityExecution,
+    ) -> Result<BrokerCallOutput, BrokerCallFailure> {
+        let provider_call = provider_result
+            .tool_calls()
+            .get(context.tool_call_index)
+            .ok_or(AiError::Conflict)?;
+        let broker = self.runtime.bind_capability_broker(delivery.broker());
+        let session = delivery.session();
+        let definition = self
             .runtime
             .tool_catalog()
-            .descriptor(tool_id)
-            .ok_or(AiError::Forbidden)?;
-        if descriptor.fingerprint != expected_fingerprint
-            || descriptor.operation_kind != AiToolOperationKind::Query
-            || descriptor.operation_domain != AiToolOperationDomain::Application
-            || descriptor.maturity != ToolMaturity::ReadOnly
-            || descriptor.risk != AiToolRisk::ReadOnly
-            || descriptor.approval != AiApprovalRule::None
-            || !descriptor.idempotent
-            || descriptor.result_media.is_some()
-            || descriptor.maximum_classification >= DataClassification::Restricted
-        {
-            return Err(AiError::Forbidden);
+            .query_capability_model_definition(
+                execution.capability_id(),
+                crate::capability_provider_alias(execution.capability_id()),
+            )?;
+        if definition.fingerprint != execution.capability_fingerprint() {
+            return Err(AiError::Forbidden.into());
         }
-        Ok(descriptor)
+        let catalog = self.runtime.tool_catalog();
+        let paged = catalog.query_capability_supports_continuation(execution.capability_id());
+        if execution.continuation_cursor().is_some() && !paged {
+            return Err(AiError::Forbidden.into());
+        }
+        let compiled = if paged {
+            catalog.compile_query_capability_page(
+                execution.capability_id(),
+                execution.capability_fingerprint(),
+                execution.plan().clone(),
+                execution.continuation_cursor(),
+            )
+        } else {
+            catalog.compile_query_capability(
+                execution.capability_id(),
+                execution.capability_fingerprint(),
+                execution.plan().clone(),
+            )
+        }
+        .map_err(|error| {
+            BrokerCallFailure::query_plan(error, &definition.parameters, execution.plan())
+        })?;
+        let (_, disclosure, _) = compiled.into_parts();
+        // A continuable result also carries the server-authored
+        // continuation member, so it has its own contract.
+        let disclosure_fingerprint = if paged {
+            continuation_disclosure_fingerprint(&disclosure.fingerprint)
+        } else {
+            disclosure.fingerprint.clone()
+        };
+        let invocation = GraphqlInvocationContext {
+            run_id: lease.run_id(),
+            tool_call_id,
+            scope: context.scope.clone(),
+            correlation_id: context.correlation_id.clone(),
+            causation_id: context.causation_id.clone(),
+            delegation_reference: context.delegation_reference.clone(),
+            idempotency_key: Some(format!(
+                "ai-tool:{}",
+                provider_call_key(lease, provider_call.call_id())
+            )),
+        };
+        let capability_id = execution.capability_id().clone();
+        let capability_fingerprint = execution.capability_fingerprint().to_owned();
+        let (result, continuation) = if paged {
+            let admission = broker.continuation_admission(session, &execution);
+            let executed = tokio::time::timeout(
+                self.limits.maximum_execution_time.unsigned_abs(),
+                Box::pin(self.runtime.execute_query_capability_page(
+                    lease.principal_reference(),
+                    &capability_id,
+                    &capability_fingerprint,
+                    execution.plan().clone(),
+                    execution.continuation_cursor(),
+                    invocation,
+                    Some(&admission),
+                )),
+            )
+            .await
+            .unwrap_or(Err(AiError::ToolExecutionFailed));
+            // A continuation that expired or was evicted while the page was
+            // being admitted never executed: it is a stale selection.
+            if execution.continuation_refused() {
+                return Err(
+                    AiError::InvalidInput(crate::AI_CAPABILITY_SELECTION_STALE.to_owned()).into(),
+                );
+            }
+            let (result, page_info) = executed?;
+            let continuation = broker
+                .record_continuation(session, &execution, &page_info)
+                .map_or(serde_json::Value::Null, |continuation| {
+                    continuation.to_model_value()
+                });
+            (result, Some(continuation))
+        } else {
+            let plan = execution.into_plan();
+            let result =
+                tokio::time::timeout(self.limits.maximum_execution_time.unsigned_abs(), async {
+                    self.runtime
+                        .execute_query_capability(
+                            lease.principal_reference(),
+                            &capability_id,
+                            &capability_fingerprint,
+                            plan,
+                            invocation,
+                        )
+                        .await
+                })
+                .await
+                .unwrap_or(Err(AiError::ToolExecutionFailed))?;
+            (result, None)
+        };
+        let mut output = result.model_output();
+        if let (Some(continuation), Some(object)) = (continuation, output.as_object_mut()) {
+            object.insert("continuation".to_owned(), continuation);
+        }
+        Ok(BrokerCallOutput {
+            output,
+            classification: result.disclosure().maximum_classification,
+            source_trust: AiSourceTrust::ResolverResult,
+            disclosure_fingerprint,
+            policy_version: Some(result.policy_version().to_owned()),
+            authorization_state_digest: Some(result.authorization_state_digest().to_owned()),
+            application_audit_ref: result.response().application_audit_ref.clone(),
+        })
     }
 
     /// Executes one reviewed static read tool reached through the fixed
@@ -2054,12 +2071,12 @@ impl OrmAiApplicationToolCallService {
             .tool_calls()
             .get(context.tool_call_index)
             .ok_or(AiError::Conflict)?;
-        let descriptor = self
-            .brokered_static_descriptor(
-                execution.capability_id(),
-                execution.capability_fingerprint(),
-            )?
-            .clone();
+        let descriptor = brokered_static_descriptor(
+            self.runtime.tool_catalog(),
+            execution.capability_id(),
+            execution.capability_fingerprint(),
+        )?
+        .clone();
         let disclosure_fingerprint = self
             .runtime
             .tool_catalog()
@@ -2147,6 +2164,36 @@ impl OrmAiApplicationToolCallService {
             context,
             route,
             UnapprovedToolMode::AutomaticMutation,
+            None,
+        ))
+        .await
+    }
+
+    /// Executes one automatic generated mutation a fixed-broker execute call
+    /// resolved to, exactly as [`Self::execute_automatic_mutation`] executes
+    /// the direct definition. The durable row keeps both identities and the
+    /// tool result answers the provider's broker call.
+    ///
+    /// `fence` re-proves the mutation's rule admission as the last step
+    /// before dispatch, after the pre-effect checkpoint is durable: rules
+    /// that changed or no longer admit the mutation by then refuse it as a
+    /// durable not-started outcome, and nothing is dispatched.
+    pub(crate) async fn execute_brokered_automatic_mutation(
+        &self,
+        lease: &AiRunLease,
+        provider_result: &AiProviderCallResult,
+        context: AiApplicationToolCallContext,
+        route: AiToolResultEgressRoute,
+        resolved: ResolvedApplicationCall,
+        fence: BrokeredRuleFence,
+    ) -> Result<AiConsequentialToolCallOutcome, AiError> {
+        Box::pin(self.boxed_unapproved(
+            lease,
+            provider_result,
+            context,
+            route,
+            UnapprovedToolMode::AutomaticMutation,
+            Some((resolved, fence)),
         ))
         .await
     }
@@ -2161,8 +2208,9 @@ impl OrmAiApplicationToolCallService {
         context: AiApplicationToolCallContext,
         route: AiToolResultEgressRoute,
         mode: UnapprovedToolMode,
+        brokered: Option<(ResolvedApplicationCall, BrokeredRuleFence)>,
     ) -> futures::future::BoxFuture<'a, Result<AiConsequentialToolCallOutcome, AiError>> {
-        Box::pin(self.execute_unapproved(lease, provider_result, context, route, mode))
+        Box::pin(self.execute_unapproved(lease, provider_result, context, route, mode, brokered))
     }
 
     async fn execute_unapproved(
@@ -2172,13 +2220,23 @@ impl OrmAiApplicationToolCallService {
         context: AiApplicationToolCallContext,
         route: AiToolResultEgressRoute,
         mode: UnapprovedToolMode,
+        brokered: Option<(ResolvedApplicationCall, BrokeredRuleFence)>,
     ) -> Result<AiConsequentialToolCallOutcome, AiError> {
         self.validate_outer_binding(lease, provider_result, &context, &route)?;
         let provider_call = provider_result
             .tool_calls()
             .get(context.tool_call_index)
             .ok_or_else(|| AiError::InvalidInput("tool call index is out of bounds".to_owned()))?;
-        let argument_bytes = serde_json::to_vec(provider_call.arguments())
+        // Only an automatic mutation is ever reached through the broker here;
+        // a brokered read keeps the broker's own read path.
+        let (resolved, fence) = match brokered {
+            Some((resolved, fence)) if matches!(mode, UnapprovedToolMode::AutomaticMutation) => {
+                (resolved.bind_provider_call(provider_call)?, Some(fence))
+            }
+            Some(_) => return Err(AiError::Forbidden),
+            None => (ResolvedApplicationCall::direct(provider_call), None),
+        };
+        let argument_bytes = serde_json::to_vec(&resolved.arguments)
             .map_err(|_| AiError::InvalidInput("invalid tool arguments".to_owned()))?;
         if argument_bytes.len() > self.limits.maximum_argument_bytes {
             return Err(AiError::InvalidInput(
@@ -2204,7 +2262,7 @@ impl OrmAiApplicationToolCallService {
 
         let id = AiToolCallId::new();
         let provider_call_key = provider_call_key(lease, provider_call.call_id());
-        let argument_hash = canonical_json_hash(provider_call.arguments())?;
+        let argument_hash = canonical_json_hash(&resolved.arguments)?;
         let idempotency_key = matches!(mode, UnapprovedToolMode::ReadOnly)
             .then(|| format!("ai-tool:{provider_call_key}"));
         let invocation = GraphqlInvocationContext {
@@ -2216,149 +2274,13 @@ impl OrmAiApplicationToolCallService {
             delegation_reference: context.delegation_reference.clone(),
             idempotency_key: idempotency_key.clone(),
         };
+        // Boxed: inline, this preparation enlarges the frame of the
+        // callback that executes it in debug builds.
         let (descriptor, disclosure_fingerprint, request, generated_query, prepared_mutation) =
-            match mode {
-                UnapprovedToolMode::ReadOnly => {
-                    if let Some(descriptor) = self
-                        .runtime
-                        .tool_catalog()
-                        .descriptor(provider_call.tool_id())
-                        .cloned()
-                    {
-                        let disclosure_fingerprint = self
-                            .runtime
-                            .tool_catalog()
-                            .disclosure_schema(provider_call.tool_id())
-                            .map(|schema| schema.fingerprint.clone())
-                            .ok_or(AiError::Forbidden)?;
-                        if descriptor.fingerprint != provider_call.tool_fingerprint()
-                            || descriptor.operation_kind != AiToolOperationKind::Query
-                            || descriptor.operation_domain != AiToolOperationDomain::Application
-                            || descriptor.maturity != ToolMaturity::ReadOnly
-                            || descriptor.risk != AiToolRisk::ReadOnly
-                            || descriptor.approval != AiApprovalRule::None
-                            || !descriptor.idempotent
-                        {
-                            return Err(AiError::Forbidden);
-                        }
-                        let contract = descriptor
-                            .graphql_contract
-                            .clone()
-                            .ok_or(AiError::Forbidden)?;
-                        let request = ToolGraphqlRequest {
-                            document: descriptor.document.clone(),
-                            operation_name: contract.operation_name.clone(),
-                            contract,
-                            variables: provider_call.arguments().clone(),
-                            invocation,
-                        };
-                        self.runtime
-                            .preauthorize_tool(
-                                lease.principal_reference(),
-                                &descriptor.id,
-                                &request,
-                            )
-                            .await?;
-                        (descriptor, disclosure_fingerprint, request, false, None)
-                    } else {
-                        let compiled = self.runtime.tool_catalog().compile_query_capability(
-                            provider_call.tool_id(),
-                            provider_call.tool_fingerprint(),
-                            provider_call.arguments().clone(),
-                        )?;
-                        let (descriptor, disclosure, variables) = compiled.into_parts();
-                        let contract = descriptor
-                            .graphql_contract
-                            .clone()
-                            .ok_or(AiError::Forbidden)?;
-                        let request = ToolGraphqlRequest {
-                            document: descriptor.document.clone(),
-                            operation_name: contract.operation_name.clone(),
-                            contract,
-                            variables,
-                            invocation,
-                        };
-                        (
-                            descriptor,
-                            disclosure.fingerprint.clone(),
-                            request,
-                            true,
-                            None,
-                        )
-                    }
-                }
-                UnapprovedToolMode::AutomaticMutation => {
-                    if let Some(descriptor) = self
-                        .runtime
-                        .tool_catalog()
-                        .descriptor(provider_call.tool_id())
-                        .cloned()
-                    {
-                        if descriptor.fingerprint != provider_call.tool_fingerprint()
-                            || !crate::runtime::is_automatic_application_mutation(&descriptor)
-                        {
-                            return Err(AiError::Forbidden);
-                        }
-                        let request = build_tool_request(
-                            lease,
-                            id,
-                            &descriptor,
-                            provider_call.arguments().clone(),
-                            &context,
-                            None,
-                        )?;
-                        let authorization = self
-                            .runtime
-                            .preauthorize_tool(
-                                lease.principal_reference(),
-                                &descriptor.id,
-                                &request,
-                            )
-                            .await?;
-                        if authorization.approval_requirement() != AiApprovalRule::None {
-                            return Err(AiError::Forbidden);
-                        }
-                        let disclosure = self
-                            .runtime
-                            .tool_catalog()
-                            .disclosure_schema(&descriptor.id)
-                            .ok_or(AiError::Forbidden)?
-                            .fingerprint
-                            .clone();
-                        (descriptor, disclosure, request, false, None)
-                    } else {
-                        let prepared = self.runtime.prepare_mutation_capability(
-                            provider_call.tool_id(),
-                            provider_call.tool_fingerprint(),
-                            provider_call.arguments().clone(),
-                            invocation,
-                        )?;
-                        if prepared.execution_policy()
-                            != graphql_orm::graphql::orm::AiMutationExecutionPolicy::Automatic
-                        {
-                            return Err(AiError::Forbidden);
-                        }
-                        self.runtime
-                            .preauthorize_prepared_mutation(lease.principal_reference(), &prepared)
-                            .await?;
-                        let descriptor = prepared.descriptor().clone();
-                        let disclosure_fingerprint = descriptor
-                            .graphql_contract
-                            .as_ref()
-                            .ok_or(AiError::Forbidden)?
-                            .disclosure_schema_fingerprint
-                            .clone();
-                        let request = prepared.request().clone();
-                        (
-                            descriptor,
-                            disclosure_fingerprint,
-                            request,
-                            false,
-                            Some(prepared),
-                        )
-                    }
-                }
-            };
+            Box::pin(
+                self.prepare_unapproved_request(lease, &context, id, &resolved, mode, invocation),
+            )
+            .await?;
         let provenance = if !generated_query && prepared_mutation.is_none() {
             Some(
                 crate::AiToolExecutionProvenance::from_provider_call(
@@ -2392,7 +2314,7 @@ impl OrmAiApplicationToolCallService {
                     "protected_arguments",
                     &context.scope,
                 ),
-                provider_call.arguments().clone(),
+                resolved.protected_arguments()?,
             )
             .await?;
         let started_event_id = Uuid::new_v4();
@@ -2400,7 +2322,7 @@ impl OrmAiApplicationToolCallService {
         let started_payload = json!({
             "toolCallId": id.0,
             "runId": lease.run_id().0,
-            "toolId": provider_call.tool_id().as_str(),
+            "toolId": resolved.tool_id.as_str(),
         });
         let protected_started_event = self
             .protect(
@@ -2444,8 +2366,10 @@ impl OrmAiApplicationToolCallService {
                     tool_call_index: i64::try_from(context.tool_call_index).map_err(|_| {
                         AiError::InvalidInput("tool call index is invalid".to_owned())
                     })?,
-                    tool_id: provider_call.tool_id().as_str().to_owned(),
-                    tool_fingerprint: provider_call.tool_fingerprint().to_owned(),
+                    tool_id: resolved.tool_id.as_str().to_owned(),
+                    tool_fingerprint: resolved.tool_fingerprint.clone(),
+                    provider_tool_id: resolved.provider_columns().0,
+                    provider_tool_fingerprint: resolved.provider_columns().1,
                     protected_arguments,
                     argument_hash,
                     risk: risk_value(descriptor.risk).to_owned(),
@@ -2500,36 +2424,54 @@ impl OrmAiApplicationToolCallService {
         let provenance = provenance
             .map(|origin| origin.with_effect_execution(lease))
             .transpose()?;
-        let (execution, renewed_lease) = Box::pin(self.run_service.run_with_lease_heartbeat(
+        // The rule fence of a brokered mutation runs inside the bridge, as
+        // the last step before the executor, after principal rehydration,
+        // host tool policy and request-context construction.
+        let admission = fence.as_ref().map(|fence| brokered::BrokeredRuleAdmission {
+            rules: fence.rules.as_ref(),
             lease,
-            tokio::time::timeout(self.limits.maximum_execution_time.unsigned_abs(), async {
-                if generated_query {
-                    self.runtime
-                        .execute_query_capability(
-                            lease.principal_reference(),
-                            provider_call.tool_id(),
-                            provider_call.tool_fingerprint(),
-                            provider_call.arguments().clone(),
-                            request.invocation.clone(),
-                        )
-                        .await
-                } else if let Some(prepared) = prepared_mutation {
-                    self.runtime
-                        .execute_prepared_automatic_mutation(lease.principal_reference(), prepared)
-                        .await
-                } else {
-                    self.runtime
-                        .execute_tool_with_provenance(
-                            lease.principal_reference(),
-                            &descriptor.id,
-                            request,
-                            provenance.clone(),
-                        )
-                        .await
-                }
-            }),
-        ))
-        .await;
+            scope: &fence.scope,
+            resolved: &resolved,
+            binding: (ToolMaturity::AutonomousWrite, AiApprovalRule::None),
+        });
+        let (execution, renewed_lease) = {
+            Box::pin(self.run_service.run_with_lease_heartbeat(
+                lease,
+                tokio::time::timeout(self.limits.maximum_execution_time.unsigned_abs(), async {
+                    if generated_query {
+                        self.runtime
+                            .execute_query_capability(
+                                lease.principal_reference(),
+                                &resolved.tool_id,
+                                &resolved.tool_fingerprint,
+                                resolved.arguments.clone(),
+                                request.invocation.clone(),
+                            )
+                            .await
+                    } else if let Some(prepared) = prepared_mutation {
+                        self.runtime
+                            .execute_prepared_automatic_mutation_admitted(
+                                lease.principal_reference(),
+                                prepared,
+                                admission.as_ref().map(|admission| {
+                                    admission as &dyn crate::execution::AiFinalAdmission
+                                }),
+                            )
+                            .await
+                    } else {
+                        self.runtime
+                            .execute_tool_with_provenance(
+                                lease.principal_reference(),
+                                &descriptor.id,
+                                request,
+                                provenance.clone(),
+                            )
+                            .await
+                    }
+                }),
+            ))
+            .await
+        };
         let execution = execution.unwrap_or(Err(AiError::ToolExecutionFailed));
         let lease = &renewed_lease;
         let ToolExecutionOutcome {
@@ -2657,7 +2599,7 @@ impl OrmAiApplicationToolCallService {
             let outbound_bytes = output_bytes
                 .len()
                 .checked_add(provider_call.call_id().len())
-                .and_then(|bytes| bytes.checked_add(provider_call.tool_id().as_str().len()))
+                .and_then(|bytes| bytes.checked_add(resolved.provider_tool_id.as_str().len()))
                 .ok_or_else(|| AiError::InvalidInput("tool result is too large".to_owned()))?;
 
             #[cfg(test)]
@@ -2733,7 +2675,7 @@ impl OrmAiApplicationToolCallService {
                         state,
                         Some(ModelInputBlock::ToolResult {
                             call_id: provider_call.call_id().to_owned(),
-                            tool_id: provider_call.tool_id().as_str().to_owned(),
+                            tool_id: resolved.provider_tool_id.as_str().to_owned(),
                             output: model_output.clone(),
                         }),
                         Some(decision.id.0),
@@ -2772,7 +2714,7 @@ impl OrmAiApplicationToolCallService {
                     json!({
                         "toolCallId": id.0,
                         "runId": lease.run_id().0,
-                        "toolId": provider_call.tool_id().as_str(),
+                        "toolId": resolved.tool_id.as_str(),
                         "state": final_state.as_str(),
                     }),
                 )
@@ -2789,7 +2731,7 @@ impl OrmAiApplicationToolCallService {
                     json!({
                         "toolCallId": id.0,
                         "runId": lease.run_id().0,
-                        "toolId": provider_call.tool_id().as_str(),
+                        "toolId": resolved.tool_id.as_str(),
                         "state": final_state.as_str(),
                     }),
                 )
@@ -2822,7 +2764,7 @@ impl OrmAiApplicationToolCallService {
                         protected_inbox_event,
                         correlation_id: context.correlation_id,
                         expected_provider_call_key: provider_call_key,
-                        expected_tool_fingerprint: provider_call.tool_fingerprint().to_owned(),
+                        expected_tool_fingerprint: resolved.tool_fingerprint.clone(),
                         expected_owner_principal_kind: session.owner_principal_kind,
                         expected_owner_subject: session.owner_subject,
                         expected_scope_kind: context.scope.kind,
@@ -2862,6 +2804,164 @@ impl OrmAiApplicationToolCallService {
             }
             Err(error) => Err(error),
         }
+    }
+
+    /// Builds the exact request of one unapproved read or automatic
+    /// mutation, after the same registration and authorization checks as the
+    /// direct definition.
+    #[allow(clippy::type_complexity)]
+    async fn prepare_unapproved_request(
+        &self,
+        lease: &AiRunLease,
+        context: &AiApplicationToolCallContext,
+        id: AiToolCallId,
+        resolved: &ResolvedApplicationCall,
+        mode: UnapprovedToolMode,
+        invocation: GraphqlInvocationContext,
+    ) -> Result<
+        (
+            AiToolDescriptor,
+            String,
+            ToolGraphqlRequest,
+            bool,
+            Option<crate::AiPreparedGraphqlMutation>,
+        ),
+        AiError,
+    > {
+        Ok(match mode {
+            UnapprovedToolMode::ReadOnly => {
+                if let Some(descriptor) = self
+                    .runtime
+                    .tool_catalog()
+                    .descriptor(&resolved.tool_id)
+                    .cloned()
+                {
+                    let disclosure_fingerprint = self
+                        .runtime
+                        .tool_catalog()
+                        .disclosure_schema(&resolved.tool_id)
+                        .map(|schema| schema.fingerprint.clone())
+                        .ok_or(AiError::Forbidden)?;
+                    if descriptor.fingerprint != resolved.tool_fingerprint
+                        || descriptor.operation_kind != AiToolOperationKind::Query
+                        || descriptor.operation_domain != AiToolOperationDomain::Application
+                        || descriptor.maturity != ToolMaturity::ReadOnly
+                        || descriptor.risk != AiToolRisk::ReadOnly
+                        || descriptor.approval != AiApprovalRule::None
+                        || !descriptor.idempotent
+                    {
+                        return Err(AiError::Forbidden);
+                    }
+                    let contract = descriptor
+                        .graphql_contract
+                        .clone()
+                        .ok_or(AiError::Forbidden)?;
+                    let request = ToolGraphqlRequest {
+                        document: descriptor.document.clone(),
+                        operation_name: contract.operation_name.clone(),
+                        contract,
+                        variables: resolved.arguments.clone(),
+                        invocation,
+                    };
+                    self.runtime
+                        .preauthorize_tool(lease.principal_reference(), &descriptor.id, &request)
+                        .await?;
+                    (descriptor, disclosure_fingerprint, request, false, None)
+                } else {
+                    let compiled = self.runtime.tool_catalog().compile_query_capability(
+                        &resolved.tool_id,
+                        &resolved.tool_fingerprint,
+                        resolved.arguments.clone(),
+                    )?;
+                    let (descriptor, disclosure, variables) = compiled.into_parts();
+                    let contract = descriptor
+                        .graphql_contract
+                        .clone()
+                        .ok_or(AiError::Forbidden)?;
+                    let request = ToolGraphqlRequest {
+                        document: descriptor.document.clone(),
+                        operation_name: contract.operation_name.clone(),
+                        contract,
+                        variables,
+                        invocation,
+                    };
+                    (
+                        descriptor,
+                        disclosure.fingerprint.clone(),
+                        request,
+                        true,
+                        None,
+                    )
+                }
+            }
+            UnapprovedToolMode::AutomaticMutation => {
+                if let Some(descriptor) = self
+                    .runtime
+                    .tool_catalog()
+                    .descriptor(&resolved.tool_id)
+                    .cloned()
+                {
+                    if descriptor.fingerprint != resolved.tool_fingerprint
+                        || !crate::runtime::is_automatic_application_mutation(&descriptor)
+                    {
+                        return Err(AiError::Forbidden);
+                    }
+                    let request = build_tool_request(
+                        lease,
+                        id,
+                        &descriptor,
+                        resolved.arguments.clone(),
+                        context,
+                        None,
+                    )?;
+                    let authorization = self
+                        .runtime
+                        .preauthorize_tool(lease.principal_reference(), &descriptor.id, &request)
+                        .await?;
+                    if authorization.approval_requirement() != AiApprovalRule::None {
+                        return Err(AiError::Forbidden);
+                    }
+                    let disclosure = self
+                        .runtime
+                        .tool_catalog()
+                        .disclosure_schema(&descriptor.id)
+                        .ok_or(AiError::Forbidden)?
+                        .fingerprint
+                        .clone();
+                    (descriptor, disclosure, request, false, None)
+                } else {
+                    let prepared = self.runtime.prepare_mutation_capability(
+                        &resolved.tool_id,
+                        &resolved.tool_fingerprint,
+                        resolved.arguments.clone(),
+                        invocation,
+                    )?;
+                    if prepared.execution_policy()
+                        != graphql_orm::graphql::orm::AiMutationExecutionPolicy::Automatic
+                    {
+                        return Err(AiError::Forbidden);
+                    }
+                    self.runtime
+                        .preauthorize_prepared_mutation(lease.principal_reference(), &prepared)
+                        .await?;
+                    let descriptor = prepared.descriptor().clone();
+                    let disclosure_fingerprint = descriptor
+                        .graphql_contract
+                        .as_ref()
+                        .ok_or(AiError::Forbidden)?
+                        .disclosure_schema_fingerprint
+                        .clone();
+                    let request = prepared.request().clone();
+                    (
+                        descriptor,
+                        disclosure_fingerprint,
+                        request,
+                        false,
+                        Some(prepared),
+                    )
+                }
+            }
+        })
     }
 
     async fn mark_automatic_recovery(
@@ -2996,6 +3096,7 @@ pub struct OrmAiConsequentialToolCallService {
     approval_service: OrmAiApprovalService,
     preview_builder: Arc<dyn AiCanonicalActionPreviewBuilder>,
     provider_session_service: Option<Arc<dyn crate::AiProviderSessionService>>,
+    rule_resolver: Option<Arc<dyn crate::AiAgentRuleResolver>>,
 }
 
 // Private phase data, not execution authority: consumption and fresh resolver
@@ -3018,6 +3119,9 @@ struct PreparedApprovedExecution {
     disclosure_schema_fingerprint: String,
     expected_owner_principal_kind: String,
     expected_owner_subject: String,
+    /// Resolution of a broker-routed call, re-proved against current rules
+    /// immediately before dispatch.
+    brokered: Option<ResolvedApplicationCall>,
 }
 
 struct PreparedConsequentialRequest {
@@ -3057,15 +3161,41 @@ impl OrmAiConsequentialToolCallService {
         provider_result: &AiProviderCallResult,
         context: AiApplicationToolCallContext,
     ) -> Result<crate::AiPreparedNativeApproval, AiError> {
+        self.prepare_native_approval_inner(lease, provider_result, context, None)
+            .await
+    }
+
+    /// Prepares the native approval of one approval-required generated
+    /// mutation a fixed-broker execute call resolved to, exactly as
+    /// [`Self::prepare_native_approval`] prepares the direct definition.
+    pub(crate) async fn prepare_brokered_native_approval(
+        &self,
+        lease: &AiRunLease,
+        provider_result: &AiProviderCallResult,
+        context: AiApplicationToolCallContext,
+        resolved: ResolvedApplicationCall,
+    ) -> Result<crate::AiPreparedNativeApproval, AiError> {
+        self.prepare_native_approval_inner(lease, provider_result, context, Some(resolved))
+            .await
+    }
+
+    async fn prepare_native_approval_inner(
+        &self,
+        lease: &AiRunLease,
+        provider_result: &AiProviderCallResult,
+        context: AiApplicationToolCallContext,
+        brokered: Option<ResolvedApplicationCall>,
+    ) -> Result<crate::AiPreparedNativeApproval, AiError> {
         if self.provider_session_service.is_none()
             || provider_result.provider_session_claim().is_none()
         {
             return Err(AiError::RuntimeNotReady);
         }
         let id = AiToolCallId::new();
-        let prepared =
-            heap_future(|| self.prepare_consequential_request(lease, provider_result, context, id))
-                .await?;
+        let prepared = heap_future(|| {
+            self.prepare_consequential_request(lease, provider_result, context, id, brokered)
+        })
+        .await?;
         let preparation = NativeApprovalPreparation {
             context: prepared.context.clone(),
             binding: prepared.binding,
@@ -3224,12 +3354,48 @@ impl OrmAiConsequentialToolCallService {
         {
             return Err(AiError::Conflict);
         }
+        // A broker-routed candidate is re-resolved from its stored resolved
+        // identity and arguments only, never from the broker's process-local
+        // loaded binding.
+        let call = AiToolCallRecord::find_by_id(
+            self.application_tools.run_service.custody_database(),
+            &candidate.tool_call_id().0,
+        )
+        .await
+        .map_err(|error| map_orm(OrmPublicError::from(error)))?
+        .ok_or(AiError::Conflict)?;
+        // The protected evidence, not the clear columns, decides whether the
+        // row is broker-routed; the two must agree.
+        let arguments = self
+            .application_tools
+            .open(
+                &policy,
+                protection_context(
+                    "graphql_orm_ai_tool_calls",
+                    call.id,
+                    "protected_arguments",
+                    &scope,
+                ),
+                call.protected_arguments.as_ref().ok_or(AiError::Conflict)?,
+            )
+            .await?;
+        let resolved = ResolvedApplicationCall::from_record(&call, arguments)?;
+        let brokered = if resolved.is_brokered() {
+            crate::orm_support::heap_future(|| {
+                self.brokered_approval_rules_admit(lease, &scope, &resolved)
+            })
+            .await?;
+            Some(resolved)
+        } else {
+            None
+        };
         let current = crate::orm_support::heap_future(|| {
             self.prepare_consequential_request(
                 lease,
                 provider_result,
                 original.context,
                 candidate.tool_call_id(),
+                brokered,
             )
         })
         .await?;
@@ -3275,7 +3441,52 @@ impl OrmAiConsequentialToolCallService {
             approval_service,
             preview_builder,
             provider_session_service: None,
+            rule_resolver: None,
         }
+    }
+
+    /// Lets this service execute approvals of generated mutations reached
+    /// through the fixed capability broker.
+    ///
+    /// For a broker-routed tool call, finalization and approved execution
+    /// resolve current hierarchical rules with `rule_resolver` for the exact
+    /// claimed lease and scope. They refuse unless those rules are the ones
+    /// that admitted the mutation (bound in the call's protected evidence)
+    /// and still admit its own fingerprint as a one-shot supervised write,
+    /// once before the approval is consumed and again immediately before
+    /// the resolver is dispatched. Without a resolver every broker-routed
+    /// approval is refused. Direct calls are unaffected. Use the same
+    /// resolver as the classified coordinator.
+    #[must_use]
+    pub fn with_rule_resolver(
+        mut self,
+        rule_resolver: Arc<dyn crate::AiAgentRuleResolver>,
+    ) -> Self {
+        self.rule_resolver = Some(rule_resolver);
+        self
+    }
+
+    /// Re-proves the rule admission of one broker-routed approval.
+    async fn brokered_approval_rules_admit(
+        &self,
+        lease: &AiRunLease,
+        scope: &AiScope,
+        resolved: &ResolvedApplicationCall,
+    ) -> Result<(), AiError> {
+        let rules = self.rule_resolver.as_ref().ok_or(AiError::Forbidden)?;
+        let rule_fingerprint = resolved
+            .rule_fingerprint
+            .as_deref()
+            .ok_or(AiError::Conflict)?;
+        brokered_rules_admit(
+            rules.as_ref(),
+            lease,
+            scope,
+            rule_fingerprint,
+            &resolved.tool_fingerprint,
+            (ToolMaturity::SupervisedWrite, AiApprovalRule::OneShot),
+        )
+        .await
     }
 
     /// Enables exact retained-session parking across approval waits.
@@ -3318,7 +3529,7 @@ impl OrmAiConsequentialToolCallService {
     ) -> Result<AiRequestedConsequentialToolCall, AiError> {
         let id = AiToolCallId::new();
         let prepared = self
-            .prepare_consequential_request(lease, provider_result, context, id)
+            .prepare_consequential_request(lease, provider_result, context, id, None)
             .await?;
         let active_lease = self
             .application_tools
@@ -3338,12 +3549,48 @@ impl OrmAiConsequentialToolCallService {
         .await
     }
 
+    /// [`Self::request_approval`] for a generated mutation a broker execute
+    /// call resolved to. Test-only: the classified native coordinator routes
+    /// brokered approvals through [`Self::prepare_brokered_native_approval`],
+    /// which shares the same preparation.
+    #[cfg(all(test, feature = "sqlite"))]
+    pub(crate) async fn request_brokered_approval(
+        &self,
+        lease: &AiRunLease,
+        provider_result: &AiProviderCallResult,
+        context: AiApplicationToolCallContext,
+        expires_at: time::OffsetDateTime,
+        resolved: ResolvedApplicationCall,
+    ) -> Result<AiRequestedConsequentialToolCall, AiError> {
+        let id = AiToolCallId::new();
+        let prepared = self
+            .prepare_consequential_request(lease, provider_result, context, id, Some(resolved))
+            .await?;
+        let active_lease = self
+            .application_tools
+            .run_service
+            .begin_tool_call(lease, prepared.call)
+            .await?;
+        self.request_prepared_approval_inner(
+            &active_lease,
+            provider_result,
+            id,
+            prepared.binding,
+            prepared.preview,
+            expires_at,
+            false,
+            false,
+        )
+        .await
+    }
+
     async fn prepare_consequential_request(
         &self,
         lease: &AiRunLease,
         provider_result: &AiProviderCallResult,
         context: AiApplicationToolCallContext,
         id: AiToolCallId,
+        brokered: Option<ResolvedApplicationCall>,
     ) -> Result<PreparedConsequentialRequest, AiError> {
         validate_provider_binding(&self.application_tools, lease, provider_result, &context)?;
         if provider_result.provider_session_claim().is_some()
@@ -3355,7 +3602,11 @@ impl OrmAiConsequentialToolCallService {
             .tool_calls()
             .get(context.tool_call_index)
             .ok_or_else(|| AiError::InvalidInput("tool call index is out of bounds".to_owned()))?;
-        let argument_bytes = serde_json::to_vec(provider_call.arguments())
+        let resolved = match brokered {
+            Some(resolved) => resolved.bind_provider_call(provider_call)?,
+            None => ResolvedApplicationCall::direct(provider_call),
+        };
+        let argument_bytes = serde_json::to_vec(&resolved.arguments)
             .map_err(|_| AiError::InvalidInput("invalid tool arguments".to_owned()))?;
         if argument_bytes.len() > self.application_tools.limits.maximum_argument_bytes {
             return Err(AiError::InvalidInput(
@@ -3386,7 +3637,7 @@ impl OrmAiConsequentialToolCallService {
         }
 
         let provider_call_key = provider_call_key(lease, provider_call.call_id());
-        let argument_hash = canonical_json_hash(provider_call.arguments())?;
+        let argument_hash = canonical_json_hash(&resolved.arguments)?;
         let idempotency_key = None;
         let invocation = GraphqlInvocationContext {
             run_id: lease.run_id(),
@@ -3401,15 +3652,19 @@ impl OrmAiConsequentialToolCallService {
             self.application_tools
                 .runtime
                 .tool_catalog()
-                .descriptor(provider_call.tool_id())
+                .descriptor(&resolved.tool_id)
                 .cloned()
         {
-            validate_approval_descriptor(&descriptor, provider_call.tool_fingerprint())?;
+            // A reviewed static mutation is only ever offered directly.
+            if resolved.is_brokered() {
+                return Err(AiError::Forbidden);
+            }
+            validate_approval_descriptor(&descriptor, &resolved.tool_fingerprint)?;
             let request = build_tool_request(
                 lease,
                 id,
                 &descriptor,
-                provider_call.arguments().clone(),
+                resolved.arguments.clone(),
                 &context,
                 None,
             )?;
@@ -3425,9 +3680,9 @@ impl OrmAiConsequentialToolCallService {
             (descriptor, request, preauthorization, fingerprint)
         } else {
             let prepared = self.application_tools.runtime.prepare_mutation_capability(
-                provider_call.tool_id(),
-                provider_call.tool_fingerprint(),
-                provider_call.arguments().clone(),
+                &resolved.tool_id,
+                &resolved.tool_fingerprint,
+                resolved.arguments.clone(),
                 invocation,
             )?;
             if prepared.execution_policy()
@@ -3447,7 +3702,7 @@ impl OrmAiConsequentialToolCallService {
                 descriptor,
                 request,
                 preauthorization,
-                provider_call.tool_fingerprint().to_owned(),
+                resolved.tool_fingerprint.clone(),
             )
         };
         if preauthorization.approval_requirement() != AiApprovalRule::OneShot {
@@ -3468,7 +3723,9 @@ impl OrmAiConsequentialToolCallService {
             context.delegation_reference.clone(),
             &preauthorization,
             &preview,
+            resolved.approval_broker_origin(),
         )?;
+        let protected_payload = resolved.protected_arguments()?;
         let protected_arguments = crate::orm_support::heap_future(|| {
             self.application_tools.protect(
                 &policy,
@@ -3478,16 +3735,17 @@ impl OrmAiConsequentialToolCallService {
                     "protected_arguments",
                     &context.scope,
                 ),
-                provider_call.arguments().clone(),
+                protected_payload,
             )
         })
         .await?;
-        let provenance = if self
-            .application_tools
-            .runtime
-            .tool_catalog()
-            .descriptor(provider_call.tool_id())
-            .is_some()
+        let provenance = if !resolved.is_brokered()
+            && self
+                .application_tools
+                .runtime
+                .tool_catalog()
+                .descriptor(&resolved.tool_id)
+                .is_some()
         {
             Some(
                 crate::AiToolExecutionProvenance::from_provider_call(
@@ -3530,6 +3788,8 @@ impl OrmAiConsequentialToolCallService {
                 .map_err(|_| AiError::InvalidInput("tool call index is invalid".to_owned()))?,
             tool_id: descriptor.id.as_str().to_owned(),
             tool_fingerprint: binding_fingerprint,
+            provider_tool_id: resolved.provider_columns().0,
+            provider_tool_fingerprint: resolved.provider_columns().1,
             protected_arguments,
             argument_hash,
             risk: risk_value(descriptor.risk).to_owned(),
@@ -3881,6 +4141,19 @@ impl OrmAiConsequentialToolCallService {
                 tenant_id: session.tenant_id.clone(),
             };
             validate_session_binding(&session, lease, &scope)?;
+            // A broker-routed row runs its stored resolved mutation; its
+            // provider-facing identity must be the broker execute definition.
+            if !brokered::valid_provider_identity(&call)
+                || (call.provider_tool_id.is_some()
+                    && self
+                        .application_tools
+                        .runtime
+                        .tool_catalog()
+                        .descriptor(&AiToolId::parse(call.tool_id.clone())?)
+                        .is_some())
+            {
+                return Err(AiError::Conflict);
+            }
             let tool_id = AiToolId::parse(call.tool_id.clone())?;
             let provider_kind = call
                 .provider_kind
@@ -3911,15 +4184,17 @@ impl OrmAiConsequentialToolCallService {
             if reservation.attempt_id != lease.attempt_id()
                 || reservation.lease_generation != lease.lease_generation()
             {
-                self.application_tools
-                    .run_service
-                    .validate_native_approved_budget(
-                        lease,
-                        approval_id,
-                        tool_call_id,
-                        budget_reservation_id,
-                    )
-                    .await?;
+                crate::orm_support::heap_future(|| {
+                    self.application_tools
+                        .run_service
+                        .validate_native_approved_budget(
+                            lease,
+                            approval_id,
+                            tool_call_id,
+                            budget_reservation_id,
+                        )
+                })
+                .await?;
             }
             if reservation.session_id != lease.session_id().0
                 || reservation.run_id != lease.run_id().0
@@ -3956,9 +4231,20 @@ impl OrmAiConsequentialToolCallService {
                         .ok_or(AiError::PersistenceFailed)?,
                 )
                 .await?;
-            if canonical_json_hash(&arguments)? != call.argument_hash {
-                return Err(AiError::PersistenceFailed);
-            }
+            // A broker-routed row runs its resolved plan only while current
+            // rules are still the ones that admitted it; its envelope and
+            // clear columns must agree, so it cannot be run as a direct row.
+            let resolved = ResolvedApplicationCall::from_record(&call, arguments)?;
+            let brokered = if resolved.is_brokered() {
+                crate::orm_support::heap_future(|| {
+                    self.brokered_approval_rules_admit(lease, &scope, &resolved)
+                })
+                .await?;
+                Some(resolved.clone())
+            } else {
+                None
+            };
+            let arguments = resolved.arguments;
             let context = AiApplicationToolCallContext {
                 provider_turn_index: u32::try_from(call.provider_turn_index)
                     .map_err(|_| AiError::PersistenceFailed)?,
@@ -4052,6 +4338,12 @@ impl OrmAiConsequentialToolCallService {
                 call.delegation_reference.clone(),
                 &preauthorization,
                 &preview,
+                // Recomputed from the durable call: an approval for a
+                // broker-routed call matches only while the call still
+                // records that origin and its admitting rules.
+                brokered
+                    .as_ref()
+                    .and_then(ResolvedApplicationCall::approval_broker_origin),
             )?;
             let provenance: Option<crate::AiToolExecutionProvenance> = call
                 .execution_provenance
@@ -4100,6 +4392,7 @@ impl OrmAiConsequentialToolCallService {
                 disclosure_schema_fingerprint,
                 expected_owner_principal_kind: session.owner_principal_kind,
                 expected_owner_subject: session.owner_subject,
+                brokered,
             })
         })
     }
@@ -4134,6 +4427,7 @@ impl OrmAiConsequentialToolCallService {
                 disclosure_schema_fingerprint,
                 expected_owner_principal_kind,
                 expected_owner_subject,
+                brokered,
             } = execution;
             let consumed = crate::orm_support::heap_future(|| {
                 self.approval_service
@@ -4171,21 +4465,40 @@ impl OrmAiConsequentialToolCallService {
                         .map_err(|_| AiError::Conflict)
                 })
                 .transpose()?;
-            let approved_execution = async {
+            // A broker-routed mutation's rules are re-proved inside the
+            // bridge, after consumption and every admission await, as the last
+            // step before the executor. A refusal is a durable not-started
+            // outcome. The resolver was required before consumption.
+            let admission = match &brokered {
+                Some(resolved) => Some(brokered::BrokeredRuleAdmission {
+                    rules: self.rule_resolver.as_deref().ok_or(AiError::Forbidden)?,
+                    lease: &running_lease,
+                    scope: &scope,
+                    resolved,
+                    binding: (ToolMaturity::SupervisedWrite, AiApprovalRule::OneShot),
+                }),
+                None => None,
+            };
+            let approved_execution = crate::orm_support::heap_future(|| async {
                 if let Some(prepared) = prepared {
                     tokio::time::timeout(
                         self.application_tools
                             .limits
                             .maximum_execution_time
                             .unsigned_abs(),
-                        self.application_tools
-                            .runtime
-                            .execute_approved_prepared_mutation(
-                                running_lease.principal_reference(),
-                                prepared,
-                                &approval,
-                                &binding,
-                            ),
+                        crate::orm_support::heap_future(|| {
+                            self.application_tools
+                                .runtime
+                                .execute_approved_prepared_mutation_admitted(
+                                    running_lease.principal_reference(),
+                                    prepared,
+                                    &approval,
+                                    &binding,
+                                    admission.as_ref().map(|admission| {
+                                        admission as &dyn crate::execution::AiFinalAdmission
+                                    }),
+                                )
+                        }),
                     )
                     .await
                 } else {
@@ -4194,25 +4507,27 @@ impl OrmAiConsequentialToolCallService {
                             .limits
                             .maximum_execution_time
                             .unsigned_abs(),
-                        self.application_tools
-                            .runtime
-                            .execute_approved_tool_with_provenance(
-                                running_lease.principal_reference(),
-                                &descriptor.id,
-                                request,
-                                &approval,
-                                &binding,
-                                provenance.clone(),
-                            ),
+                        crate::orm_support::heap_future(|| {
+                            self.application_tools
+                                .runtime
+                                .execute_approved_tool_with_provenance(
+                                    running_lease.principal_reference(),
+                                    &descriptor.id,
+                                    request,
+                                    &approval,
+                                    &binding,
+                                    provenance.clone(),
+                                )
+                        }),
                     )
                     .await
                 }
-            };
-            let (execution, running_lease) = Box::pin(
+            });
+            let (execution, running_lease) = crate::orm_support::heap_future(|| {
                 self.application_tools
                     .run_service
-                    .run_with_lease_heartbeat(&running_lease, Box::pin(approved_execution)),
-            )
+                    .run_with_lease_heartbeat(&running_lease, approved_execution)
+            })
             .await;
             let ApprovedExecutionOutcome {
                 model_output,
@@ -4293,17 +4608,19 @@ impl OrmAiConsequentialToolCallService {
                     })
                     .await;
                 };
-                let retained = Box::pin(self.application_tools.retain_disclosure_source(
-                    &running_lease,
-                    &descriptor,
-                    origin,
-                    &context,
-                    &policy,
-                    &model_output,
-                    &disclosure_schema_fingerprint,
-                    classification,
-                    source_trust,
-                ))
+                let retained = crate::orm_support::heap_future(|| {
+                    self.application_tools.retain_disclosure_source(
+                        &running_lease,
+                        &descriptor,
+                        origin,
+                        &context,
+                        &policy,
+                        &model_output,
+                        &disclosure_schema_fingerprint,
+                        classification,
+                        source_trust,
+                    )
+                })
                 .await;
                 match retained {
                     Ok(retained) => Some(retained),
@@ -4365,7 +4682,7 @@ impl OrmAiConsequentialToolCallService {
             let Some(outbound_bytes) = output_bytes
                 .len()
                 .checked_add(call.provider_call_id.len())
-                .and_then(|bytes| bytes.checked_add(descriptor.id.as_str().len()))
+                .and_then(|bytes| bytes.checked_add(call.provider_facing_tool_id().len()))
             else {
                 return crate::orm_support::heap_future(|| {
                     self.mark_consequential_recovery(
@@ -4479,9 +4796,11 @@ impl OrmAiConsequentialToolCallService {
                         } else {
                             AiApplicationToolCallState::Completed
                         },
+                        // The result answers the provider's own call: for a
+                        // broker-routed mutation, the broker execute call.
                         Some(ModelInputBlock::ToolResult {
                             call_id: call.provider_call_id.clone(),
-                            tool_id: descriptor.id.as_str().to_owned(),
+                            tool_id: call.provider_facing_tool_id().to_owned(),
                             output: model_output.clone(),
                         }),
                         Some(decision.id.0),
@@ -4772,6 +5091,7 @@ fn build_approval_binding(
     delegation_reference: Option<String>,
     preauthorization: &crate::AiToolPreauthorization,
     preview: &AiCanonicalActionPreview,
+    broker_origin: Option<crate::AiApprovalBrokerOrigin>,
 ) -> Result<AiApprovalBinding, AiError> {
     if preauthorization.tool_fingerprint() != descriptor.fingerprint
         || !valid_sha256(binding_fingerprint)
@@ -4797,6 +5117,7 @@ fn build_approval_binding(
         authorization_state_digest: preauthorization.authorization_state_digest().to_owned(),
         resources: preview.targets.clone(),
         preview_hash: preview.stable_hash(),
+        broker_origin,
     };
     binding.validate(preview)?;
     Ok(binding)
@@ -4870,12 +5191,13 @@ fn valid_audit_reference(value: &str) -> bool {
 /// The two stale outcomes carry a fixed recovery instruction instead. Each is
 /// a crate-authored constant selected by the exact safe error alone, so it
 /// discloses nothing about the catalogue beyond the code it accompanies.
-struct BrokerCallFailure {
+#[derive(Debug)]
+pub(crate) struct BrokerCallFailure {
     error: AiError,
     correction: Option<BrokerCorrection>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct BrokerCorrection {
     text: &'static str,
     disclosure_contract: &'static [u8],
@@ -4884,8 +5206,8 @@ struct BrokerCorrection {
 const QUERY_PLAN_CORRECTION_CONTRACT: &[u8] = b"graphql-orm-ai/capability-query-plan-correction/v3";
 
 const CAPABILITY_STALE_CORRECTION: BrokerCorrection = BrokerCorrection {
-    text: "Nothing was executed. The published capability catalogue changed after this capability was discovered or described, so its candidateFingerprint, signatures, expanded types and loadedReference are no longer valid. Call discover again, describe the new candidate, then issue a new call using only the new signatures and loadedReference.",
-    disclosure_contract: b"graphql-orm-ai/capability-stale-correction/v2",
+    text: "Nothing was executed. This capability changed after it was discovered or described, so its candidateReference, signatures, expanded types and loadedReference are no longer valid. Call discover again, describe the new candidate with its new candidateReference, then issue a new call using only the new signatures and loadedReference.",
+    disclosure_contract: b"graphql-orm-ai/capability-stale-correction/v3",
 };
 
 const OPERATION_INVALID_CORRECTION: BrokerCorrection = BrokerCorrection {
@@ -4893,9 +5215,44 @@ const OPERATION_INVALID_CORRECTION: BrokerCorrection = BrokerCorrection {
     disclosure_contract: b"graphql-orm-ai/capability-operation-correction/v1",
 };
 
+const DISCOVERY_BYTES_CORRECTION: BrokerCorrection = BrokerCorrection {
+    text: "Use a smaller maximumResults or narrower query. For a wide entity, browse level operations with its namespace, entity and limit 1, then describe an operation using its capabilityId and candidateReference.",
+    disclosure_contract: b"graphql-orm-ai/capability-discovery-bytes/v2",
+};
+
+const DEFERRED_DISCOVERY_BYTES_CORRECTION: BrokerCorrection = BrokerCorrection {
+    text: "Retry discover with a smaller maximumResults. Use a narrower query or entityOrClass to identify one generated operation.",
+    disclosure_contract: b"graphql-orm-ai/capability-deferred-discovery-bytes/v1",
+};
+
+const BROWSE_BYTES_CORRECTION: BrokerCorrection = BrokerCorrection {
+    text: "Retry browse with the same offset and a smaller limit. For a wide entity use level operations with its namespace and entity.",
+    disclosure_contract: b"graphql-orm-ai/capability-browse-bytes/v1",
+};
+
+const DESCRIBE_BYTES_CORRECTION: BrokerCorrection = BrokerCorrection {
+    text: "Browse level operations with the same namespace and entity and limit 1. Describe the chosen operation using its capabilityId and candidateReference.",
+    disclosure_contract: b"graphql-orm-ai/capability-describe-bytes/v2",
+};
+
+const TYPE_PAGE_BYTES_CORRECTION: BrokerCorrection = BrokerCorrection {
+    text: "Retry describe_type with the same loadedReference, type and offset, and a smaller limit.",
+    disclosure_contract: b"graphql-orm-ai/capability-type-bytes/v1",
+};
+
 const TYPE_UNKNOWN_CORRECTION: BrokerCorrection = BrokerCorrection {
     text: "That type is not defined for this operation. Use a name from the operation's inputTypes, select, or a select.<path> type listed by an expanded selection type, then issue a new call.",
     disclosure_contract: b"graphql-orm-ai/capability-type-correction/v1",
+};
+
+const CONSEQUENTIAL_UNROUTED_CORRECTION: BrokerCorrection = BrokerCorrection {
+    text: "Nothing was executed. This run cannot request changes through the capability broker. Answer with the information you have, and tell the user the change needs a session that can request it.",
+    disclosure_contract: b"graphql-orm-ai/capability-consequential-unrouted-correction/v1",
+};
+
+const SUBSCRIPTION_UNROUTED_CORRECTION: BrokerCorrection = BrokerCorrection {
+    text: "Nothing waited or ran. This run cannot wait for events through the capability broker. Answer with the information you have, and tell the user that waiting for the event needs a session that can wait.",
+    disclosure_contract: b"graphql-orm-ai/capability-subscription-unrouted-correction/v1",
 };
 
 const SELECTION_STALE_CORRECTION: BrokerCorrection = BrokerCorrection {
@@ -4915,8 +5272,38 @@ impl From<AiError> for BrokerCallFailure {
             AiError::InvalidInput(message) if message == crate::AI_CAPABILITY_OPERATION_INVALID => {
                 Some(OPERATION_INVALID_CORRECTION)
             }
+            AiError::InvalidInput(message)
+                if message == crate::capability_delivery::DISCOVERY_BYTES_EXCEEDED =>
+            {
+                Some(DISCOVERY_BYTES_CORRECTION)
+            }
+            AiError::InvalidInput(message)
+                if message == crate::capability_delivery::BROWSE_BYTES_EXCEEDED =>
+            {
+                Some(BROWSE_BYTES_CORRECTION)
+            }
+            AiError::InvalidInput(message)
+                if message == crate::capability_delivery::DESCRIBE_BYTES_EXCEEDED =>
+            {
+                Some(DESCRIBE_BYTES_CORRECTION)
+            }
+            AiError::InvalidInput(message)
+                if message == crate::capability_delivery::TYPE_PAGE_BYTES_EXCEEDED =>
+            {
+                Some(TYPE_PAGE_BYTES_CORRECTION)
+            }
             AiError::InvalidInput(message) if message == crate::AI_CAPABILITY_TYPE_UNKNOWN => {
                 Some(TYPE_UNKNOWN_CORRECTION)
+            }
+            AiError::InvalidInput(message)
+                if message == crate::AI_CAPABILITY_CONSEQUENTIAL_UNROUTED =>
+            {
+                Some(CONSEQUENTIAL_UNROUTED_CORRECTION)
+            }
+            AiError::InvalidInput(message)
+                if message == crate::AI_CAPABILITY_SUBSCRIPTION_UNROUTED =>
+            {
+                Some(SUBSCRIPTION_UNROUTED_CORRECTION)
             }
             _ => None,
         };
@@ -4960,6 +5347,30 @@ impl BrokerCallFailure {
         Self { error, correction }
     }
 
+    pub(crate) fn provider_failure(
+        &self,
+        maximum_bytes: usize,
+    ) -> (
+        crate::AiApplicationToolFailureCode,
+        serde_json::Value,
+        String,
+    ) {
+        use crate::AiApplicationToolFailureCode;
+        let code = crate::classify_safe_application_tool_error(&self.error)
+            .unwrap_or(AiApplicationToolFailureCode::ToolUnavailable);
+        let (output, fingerprint) = self.model_failure(code);
+        if serde_json::to_vec(&output).is_ok_and(|bytes| bytes.len() <= maximum_bytes) {
+            (code, output, fingerprint)
+        } else {
+            let code = AiApplicationToolFailureCode::ResultBudgetExceeded;
+            (
+                code,
+                crate::AiApplicationToolFailureEnvelope::new(code).to_json(),
+                safe_failure_disclosure_fingerprint(),
+            )
+        }
+    }
+
     fn model_failure(
         &self,
         code: crate::AiApplicationToolFailureCode,
@@ -4976,8 +5387,9 @@ impl BrokerCallFailure {
     }
 }
 
-struct BrokerCallOutput {
-    output: serde_json::Value,
+#[derive(Debug)]
+pub(crate) struct BrokerCallOutput {
+    pub(crate) output: serde_json::Value,
     classification: DataClassification,
     source_trust: AiSourceTrust,
     disclosure_fingerprint: String,
@@ -5008,6 +5420,312 @@ impl BrokerCallOutput {
     }
 }
 
+fn broker_metadata_maximum_bytes(
+    session: &crate::AiCapabilityBrokerSession,
+    maximum_output_bytes: usize,
+) -> u32 {
+    maximum_output_bytes.min(session.limits().maximum_describe_bytes as usize) as u32
+}
+
+pub(crate) struct BrokerMetadataRequest<'a> {
+    pub(crate) broker: &'a crate::AiCapabilityDiscoveryBroker,
+    pub(crate) principal: &'a agql_auth::PrincipalReference,
+    pub(crate) run: &'a crate::AiCapabilityRunBinding,
+    pub(crate) session: &'a crate::AiCapabilityBrokerSession,
+    pub(crate) catalog: &'a crate::AiToolCatalog,
+    pub(crate) deployment_egress_ceiling: DataClassification,
+    pub(crate) maximum_output_bytes: usize,
+}
+
+impl BrokerMetadataRequest<'_> {
+    pub(crate) async fn dispatch(
+        &self,
+        operation: crate::AiCapabilityBrokerOperation,
+        mode: crate::AiCapabilityDeliveryMode,
+        arguments: &serde_json::Value,
+    ) -> Result<BrokerCallOutput, BrokerCallFailure> {
+        use crate::AiCapabilityBrokerOperation::*;
+        use crate::capability_delivery::{
+            DESCRIBE_BYTES_EXCEEDED, DESCRIPTION_SIGNATURES_BYTES_EXCEEDED,
+            DISCOVERY_BYTES_EXCEEDED, bound_metadata,
+        };
+
+        let maximum_bytes = broker_metadata_maximum_bytes(self.session, self.maximum_output_bytes);
+        let limit = maximum_bytes as usize;
+        let bound_broker;
+        let broker =
+            if self.broker.has_active_targets() && !self.broker.has_active_capability_targets() {
+                bound_broker = self.broker.clone().with_active_tool_catalog(self.catalog);
+                &bound_broker
+            } else {
+                self.broker
+            };
+        match operation {
+            Discover => {
+                let deferred = mode == crate::AiCapabilityDeliveryMode::ClientDeferred;
+                let output = if deferred {
+                    broker
+                        .dispatch_client_deferred_discover(
+                            self.principal, self.run, self.session, arguments, limit,
+                        )
+                        .await
+                        .map_err(|error| {
+                            if matches!(&error, AiError::InvalidInput(message) if message == DISCOVERY_BYTES_EXCEEDED) {
+                                BrokerCallFailure {
+                                    error,
+                                    correction: Some(DEFERRED_DISCOVERY_BYTES_CORRECTION),
+                                }
+                            } else {
+                                error.into()
+                            }
+                        })?
+                } else {
+                    Box::pin(broker.dispatch_discover_with_catalog(
+                        self.principal,
+                        self.run,
+                        self.session,
+                        arguments,
+                        self.catalog,
+                        limit,
+                    ))
+                    .await?
+                };
+                let fingerprint = if deferred {
+                    client_deferred_discovery_disclosure_fingerprint()
+                } else if output["candidates"][0]["inlineDescription"].is_object() {
+                    hex::encode(Sha256::digest(
+                        b"graphql-orm-ai/capability-broker-discover-inline/v1",
+                    ))
+                } else {
+                    broker_disclosure_fingerprint(operation)
+                };
+                Ok(BrokerCallOutput::metadata(output, fingerprint)?)
+            }
+            Browse => {
+                let output = Box::pin(broker.dispatch_bounded_browse(
+                    self.principal,
+                    self.run,
+                    self.session,
+                    arguments,
+                    limit,
+                ))
+                .await?;
+                Ok(BrokerCallOutput::metadata(
+                    output,
+                    broker_disclosure_fingerprint(operation),
+                )?)
+            }
+            Describe => {
+                let changed_where_ceiling = self
+                    .session
+                    .changed_where_ceiling()
+                    .min(self.deployment_egress_ceiling)
+                    .min(DataClassification::Restricted);
+                Ok(broker
+                    .dispatch_rendered_describe(
+                        self.principal,
+                        self.run,
+                        self.session,
+                        arguments,
+                        |description| {
+                            bound_metadata(description.contract(), limit, DESCRIBE_BYTES_EXCEEDED)?;
+                            let mut summaries = Vec::with_capacity(description.operations().len());
+                            for operation in description.operations() {
+                                let (signature, inline_schema) = operation_signature(
+                                    self.catalog,
+                                    operation,
+                                    self.session.uses_inline_describe_schema(),
+                                    changed_where_ceiling,
+                                )?;
+                                let mut summary = signature.summary();
+                                if let Some(object) = summary.as_object_mut() {
+                                    if let Some(schema) = inline_schema {
+                                        object.insert("planSchema".to_owned(), schema);
+                                    }
+                                    if operation.capability_kind()
+                                        == crate::AiCapabilityKind::GeneratedSubscription
+                                        && let Some(capability) = self
+                                            .catalog
+                                            .subscription_capability(operation.capability_id())
+                                    {
+                                        object.insert(
+                                            "observation".to_owned(),
+                                            capability.observation_summary(),
+                                        );
+                                    }
+                                    if operation.capability_kind()
+                                        == crate::AiCapabilityKind::GeneratedQuery
+                                        && self.catalog.query_capability_supports_continuation(
+                                            operation.capability_id(),
+                                        )
+                                    {
+                                        object.insert("continuation".to_owned(), json!(true));
+                                    }
+                                }
+                                summaries.push(summary);
+                            }
+                            let mut description = description
+                                .with_operation_signatures(summaries, maximum_bytes)
+                                .map_err(|error| match &error {
+                                    AiError::InvalidConfiguration(message)
+                                        if message == DESCRIPTION_SIGNATURES_BYTES_EXCEEDED =>
+                                    {
+                                        AiError::InvalidInput(DESCRIBE_BYTES_EXCEEDED.to_owned())
+                                    }
+                                    _ => error,
+                                })?;
+                            // An unsigned entity reply cannot guide operation
+                            // selection. Offer the exact-root retry before the
+                            // broker retains the entity's loaded reference.
+                            if description.capability_kind()
+                                == crate::AiCapabilityKind::GeneratedEntity
+                                && description.contract()["signaturesAvailable"] == false
+                            {
+                                return Err(AiError::InvalidInput(
+                                    DESCRIBE_BYTES_EXCEEDED.to_owned(),
+                                ));
+                            }
+                            let fingerprint = if description.add_ungrouped_count_example(
+                                self.catalog,
+                                maximum_bytes,
+                                limit,
+                            ) {
+                                hex::encode(Sha256::digest(
+                                    b"graphql-orm-ai/capability-broker-describe-count/v1",
+                                ))
+                            } else {
+                                broker_disclosure_fingerprint(operation)
+                            };
+                            let value = description.into_model_result();
+                            bound_metadata(&value, limit, DESCRIBE_BYTES_EXCEEDED)?;
+                            BrokerCallOutput::metadata(value, fingerprint)
+                        },
+                    )
+                    .await?)
+            }
+            DescribeType => {
+                let changed_where_ceiling = self
+                    .session
+                    .changed_where_ceiling()
+                    .min(self.deployment_egress_ceiling)
+                    .min(DataClassification::Restricted);
+                Ok(broker
+                    .dispatch_rendered_describe_type(
+                        self.principal,
+                        self.run,
+                        self.session,
+                        arguments,
+                        maximum_bytes,
+                        |request| {
+                            let (signature, _) = operation_signature(
+                                self.catalog,
+                                request.operation(),
+                                false,
+                                changed_where_ceiling,
+                            )?;
+                            let page = request.render(&signature)?;
+                            BrokerCallOutput::metadata(
+                                page,
+                                broker_disclosure_fingerprint(operation),
+                            )
+                        },
+                    )
+                    .await?)
+            }
+            Execute => Err(AiError::Forbidden.into()),
+        }
+    }
+}
+
+/// Compact signature of one described operation, from its exact
+/// registered capability, and its inline plan schema when requested.
+///
+/// The registered capability must still carry the fingerprint the broker
+/// loaded; anything else fails closed.
+fn operation_signature(
+    catalog: &crate::AiToolCatalog,
+    operation: &crate::AiCapabilityDescribedOperation,
+    inline_schema: bool,
+    changed_where_ceiling: DataClassification,
+) -> Result<(crate::AiCapabilitySignature, Option<serde_json::Value>), AiError> {
+    if operation.capability_kind() == crate::AiCapabilityKind::ReviewedStatic {
+        let descriptor = brokered_static_descriptor(
+            catalog,
+            operation.capability_id(),
+            operation.capability_fingerprint(),
+        )?;
+        let schema = brokered_static_plan_schema(descriptor);
+        let signature = crate::AiCapabilitySignature::compile(
+            operation.operation_name(),
+            crate::AiSharedTypePlanSchema::compile_named(
+                &schema,
+                &std::collections::BTreeMap::new(),
+            )?,
+        )?;
+        return Ok((signature, inline_schema.then_some(schema)));
+    }
+    if operation.capability_kind() == crate::AiCapabilityKind::GeneratedSubscription {
+        let capability = catalog
+            .subscription_capability(operation.capability_id())
+            .ok_or(AiError::Forbidden)?;
+        if capability.fingerprint() != operation.capability_fingerprint() {
+            return Err(AiError::Forbidden);
+        }
+        let (signature, schema) = capability.broker_projection(changed_where_ceiling)?;
+        return Ok((signature, inline_schema.then_some(schema)));
+    }
+    let mutation = operation.capability_kind() == crate::AiCapabilityKind::GeneratedMutation;
+    let definition = if mutation {
+        catalog.mutation_capability_model_definition(
+            operation.capability_id(),
+            crate::capability_provider_alias(operation.capability_id()),
+        )?
+    } else {
+        catalog.query_capability_model_definition(
+            operation.capability_id(),
+            crate::capability_provider_alias(operation.capability_id()),
+        )?
+    };
+    if definition.fingerprint != operation.capability_fingerprint() {
+        return Err(AiError::Forbidden);
+    }
+    let signature = if mutation {
+        catalog.mutation_capability_signature(operation.capability_id())?
+    } else {
+        catalog.query_capability_signature(operation.capability_id())?
+    };
+    Ok((signature, inline_schema.then_some(definition.parameters)))
+}
+
+/// Resolves the registered descriptor of one brokered static tool.
+///
+/// The descriptor must still carry the exact fingerprint the broker
+/// loaded, and must be an approval-free, read-only, idempotent
+/// application query without result media and below `Restricted`. Those
+/// are the tools whose ordinary read path needs neither a retained
+/// disclosure source nor a media resolver, so the broker path applies the
+/// same controls as offering the tool directly.
+fn brokered_static_descriptor<'a>(
+    catalog: &'a crate::AiToolCatalog,
+    tool_id: &AiToolId,
+    expected_fingerprint: &str,
+) -> Result<&'a crate::AiToolDescriptor, AiError> {
+    let descriptor = catalog.descriptor(tool_id).ok_or(AiError::Forbidden)?;
+    if descriptor.fingerprint != expected_fingerprint
+        || descriptor.operation_kind != AiToolOperationKind::Query
+        || descriptor.operation_domain != AiToolOperationDomain::Application
+        || descriptor.maturity != ToolMaturity::ReadOnly
+        || descriptor.risk != AiToolRisk::ReadOnly
+        || descriptor.approval != AiApprovalRule::None
+        || !descriptor.idempotent
+        || descriptor.result_media.is_some()
+        || descriptor.maximum_classification >= DataClassification::Restricted
+    {
+        return Err(AiError::Forbidden);
+    }
+    Ok(descriptor)
+}
+
 /// Plan schema describe returns for one brokered static tool: its reviewed
 /// argument schema under `arguments`, and an empty `selections` list because
 /// its document and result are fixed.
@@ -5030,10 +5748,13 @@ fn brokered_static_plan_schema(descriptor: &crate::AiToolDescriptor) -> serde_js
 fn broker_disclosure_fingerprint(operation: crate::AiCapabilityBrokerOperation) -> String {
     hex::encode(Sha256::digest(match operation {
         crate::AiCapabilityBrokerOperation::Discover => {
-            b"graphql-orm-ai/capability-broker-discover/v2".as_slice()
+            b"graphql-orm-ai/capability-broker-discover/v4".as_slice()
+        }
+        crate::AiCapabilityBrokerOperation::Browse => {
+            b"graphql-orm-ai/capability-broker-browse/v2".as_slice()
         }
         crate::AiCapabilityBrokerOperation::Describe => {
-            b"graphql-orm-ai/capability-broker-describe/v2".as_slice()
+            b"graphql-orm-ai/capability-broker-describe/v4".as_slice()
         }
         crate::AiCapabilityBrokerOperation::DescribeType => {
             b"graphql-orm-ai/capability-broker-describe-type/v1".as_slice()
@@ -5042,6 +5763,22 @@ fn broker_disclosure_fingerprint(operation: crate::AiCapabilityBrokerOperation) 
             b"graphql-orm-ai/capability-broker-execute/v1".as_slice()
         }
     }))
+}
+
+/// Contract of a continuable broker result: the query's own disclosure
+/// schema plus the server-authored `continuation` member beside `data`.
+fn continuation_disclosure_fingerprint(query_disclosure_fingerprint: &str) -> String {
+    let mut digest = Sha256::new();
+    digest.update(b"graphql-orm-ai/capability-broker-continuation/v1\0");
+    digest.update(query_disclosure_fingerprint.as_bytes());
+    hex::encode(digest.finalize())
+}
+
+/// Unchanged version 2 contract of client-deferred discovery results.
+fn client_deferred_discovery_disclosure_fingerprint() -> String {
+    hex::encode(Sha256::digest(
+        b"graphql-orm-ai/capability-broker-discover/v2",
+    ))
 }
 
 fn safe_failure_disclosure_fingerprint() -> String {
@@ -5108,6 +5845,35 @@ mod broker_correction_tests {
     }
 
     #[test]
+    fn broker_metadata_errors_carry_bounded_provider_recovery_instructions() {
+        use crate::capability_delivery::{
+            BROWSE_BYTES_EXCEEDED, DESCRIBE_BYTES_EXCEEDED, DISCOVERY_BYTES_EXCEEDED,
+            TYPE_PAGE_BYTES_EXCEEDED,
+        };
+        for (message, expected) in [
+            (DISCOVERY_BYTES_EXCEEDED, "smaller maximumResults"),
+            (BROWSE_BYTES_EXCEEDED, "same offset and a smaller limit"),
+            (
+                DESCRIBE_BYTES_EXCEEDED,
+                "its capabilityId and candidateReference",
+            ),
+            (
+                TYPE_PAGE_BYTES_EXCEEDED,
+                "same loadedReference, type and offset",
+            ),
+            (crate::AI_CAPABILITY_STALE, "Call discover again"),
+        ] {
+            let failure = BrokerCallFailure::from(AiError::InvalidInput(message.to_owned()));
+            let code = crate::classify_safe_application_tool_error(&failure.error).unwrap();
+            let (output, _) = failure.model_failure(code);
+            assert!(output["correction"].as_str().unwrap().contains(expected));
+            let bytes = serde_json::to_vec(&output).unwrap().len();
+            assert!(bytes <= 1024);
+            eprintln!("{message}: {bytes} provider error JSON bytes");
+        }
+    }
+
+    #[test]
     fn stale_outcomes_carry_distinct_codes_and_fixed_recovery_instructions() {
         use crate::AiApplicationToolFailureCode as Code;
         let mut seen = std::collections::BTreeSet::new();
@@ -5115,7 +5881,7 @@ mod broker_correction_tests {
             (
                 crate::AI_CAPABILITY_STALE,
                 Code::CapabilityStale,
-                "catalogue changed",
+                "capability changed",
             ),
             (
                 crate::AI_CAPABILITY_SELECTION_STALE,

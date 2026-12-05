@@ -18,7 +18,8 @@ pub(in crate::operations) struct ResolverInput<'a> {
     pub(in crate::operations) create_input: &'a syn::Ident,
     pub(in crate::operations) upsert_key_columns: &'a [String],
     pub(in crate::operations) create_client_supplied: &'a TokenStream,
-    pub(in crate::operations) unsigned_checks: &'a TokenStream,
+    pub(in crate::operations) pre_transform_checks: &'a TokenStream,
+    pub(in crate::operations) input_checks: &'a TokenStream,
     pub(in crate::operations) created_pk_init: &'a TokenStream,
     pub(in crate::operations) pk_id_for_entity: &'a TokenStream,
     pub(in crate::operations) created_pk_id_string: &'a TokenStream,
@@ -74,7 +75,8 @@ pub(in crate::operations) fn resolver(input: ResolverInput<'_>) -> (TokenStream,
         create_input,
         upsert_key_columns,
         create_client_supplied,
-        unsigned_checks,
+        pre_transform_checks,
+        input_checks,
         created_pk_init,
         pk_id_for_entity,
         created_pk_id_string,
@@ -206,6 +208,7 @@ pub(in crate::operations) fn resolver(input: ResolverInput<'_>) -> (TokenStream,
                 let pool = db.pool();
                 let mut input: #create_input = input.into();
                 #principal_key_assignment
+                #pre_transform_checks
                 #create_client_supplied
                 let mut hook_ctx = __gom_write.begin(::graphql_orm::graphql::orm::TransactionMode::StateMachine).await?;
                 #transient_store
@@ -223,7 +226,7 @@ pub(in crate::operations) fn resolver(input: ResolverInput<'_>) -> (TokenStream,
                 // The input transform cannot replace a principal-bound key.
                 #principal_key_assignment
 
-                #unsigned_checks
+                #input_checks
                 // Target admission. The runtime looks the conflict key up
                 // itself, locked, in this transaction.
                 let current_entity = __gom_write

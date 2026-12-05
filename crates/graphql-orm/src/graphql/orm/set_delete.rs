@@ -108,6 +108,7 @@ impl<B: WriteBackend> MutationContext<'_, B> {
         selection: Selection<'_, T::Key, T::WhereInput>,
         limit: MutationLimit,
     ) -> crate::Result<BoundedMutationOutcome> {
+        self.transaction_mode().require_write()?;
         if self.transaction_mode() != TransactionMode::StateMachine {
             return Err(set_delete_error(
                 OrmErrorCode::Conflict,
@@ -119,7 +120,7 @@ impl<B: WriteBackend> MutationContext<'_, B> {
             || metadata
                 .schema_policy
                 .is_some_and(|policy| !policy.allows_entity_writes())
-            || !self.database().schema_policy().allows_entity_writes()
+            || !self.database()?.schema_policy().allows_entity_writes()
         {
             return Err(sqlx_error_from_public(OrmPublicError::forbidden()));
         }
@@ -129,14 +130,14 @@ impl<B: WriteBackend> MutationContext<'_, B> {
                 "set delete is unavailable for an entity with a generated search index",
             ));
         }
-        if T::PRIMARY_KEYS.len() > 1 && self.database().entity_policy().is_none() {
+        if T::PRIMARY_KEYS.len() > 1 && self.database()?.entity_policy().is_none() {
             return Err(set_delete_error(
                 OrmErrorCode::AuthorizationMisconfigured,
                 "composite repository mutations require an explicit entity policy provider",
             ));
         }
         super::core::ensure_transaction_entity_write_access::<T, B>(self.__policy().view()).await?;
-        self.database()
+        self.database()?
             .ensure_row_write_provider(metadata.entity_name, metadata.write_policy)
             .map_err(sqlx_error_from_graphql)?;
 
@@ -231,7 +232,7 @@ impl<B: WriteBackend> MutationContext<'_, B> {
                 .map_err(sqlx_error_from_graphql)?;
         }
 
-        if self.database().mutation_hook().is_some() {
+        if self.database()?.mutation_hook().is_some() {
             // Transaction isolation fences concurrent changes. Hooks share the
             // transaction, so revalidate their own changes separately.
             let current = query
