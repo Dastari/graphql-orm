@@ -72,12 +72,6 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.281.0; `graphql-orm-macros` 0.281.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.28.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.34.0; `graphql-orm-ai` 0.190.0; `graphql-orm-ai-harnesses` 0.2.0; `graphql-orm-router-protocol` 0.6.0; `graphql-orm-router` 0.26.0.
 
-### workspace-2026.12.05.2
-
-Commit `11a85b9f31cf` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.05.2)
-
-Packages (changed in bold): **`graphql-orm` 0.281.0**; **`graphql-orm-macros` 0.281.0**; `graphql-orm-operation-catalog` 0.21.0; **`graphql-orm-storage` 0.28.0**; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.34.0; **`graphql-orm-ai` 0.190.0**; **`graphql-orm-ai-harnesses` 0.2.0**; `graphql-orm-router-protocol` 0.6.0; `graphql-orm-router` 0.26.0.
-
 - **No action** — AI 0.196.0 changes tests only: the session triage tests no
   longer fail intermittently on a wall-clock second boundary. No library,
   API, SDL or schema changes.
@@ -115,6 +109,12 @@ Packages (changed in bold): **`graphql-orm` 0.281.0**; **`graphql-orm-macros` 0.
   `search_relation` primary-key policy-cache coverage for Uuid, Bool, Bytes and
   composite target keys and corrects the notes on that cache.
   [Migration](../../MIGRATION.md#02820-search-relation-primary-key-cache-coverage)
+### workspace-2026.12.05.2
+
+Commit `11a85b9f31cf` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.05.2)
+
+Packages (changed in bold): **`graphql-orm` 0.281.0**; **`graphql-orm-macros` 0.281.0**; `graphql-orm-operation-catalog` 0.21.0; **`graphql-orm-storage` 0.28.0**; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.34.0; **`graphql-orm-ai` 0.190.0**; **`graphql-orm-ai-harnesses` 0.2.0**; `graphql-orm-router-protocol` 0.6.0; `graphql-orm-router` 0.26.0.
+
 - **No action** — ORM/macros 0.281.0 optimizes batched `search_relation`
   field-policy checks by running per-key rechecks only on chunks that contain a
   denied target row and caching batch field-policy decisions per chunk by
