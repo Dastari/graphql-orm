@@ -68,6 +68,15 @@ changelog to decide.
 
 ### Unreleased
 
+- **Action needed** (ORM/macros 0.277.0, #1082). Set `emit_fk = false` on
+  to-one relations with a `server_only_key`, remove any deployed foreign-key
+  constraint on the affected key tuple, and enforce referential integrity and
+  dependent delete behavior in application code (with `emit_fk = false`, the
+  database no longer applies `on_delete`, `StaticDependentDeletes` does not
+  traverse non-FK relations, and `DependentDeleteGuard` refuses target deletes
+  when a registered non-FK to-one relation keeps `cascade` or `set_null`).
+  [Migration](../../MIGRATION.md#disable-foreign-key-emission-for-server-only-relations-1082)
+
 - **Action needed** (AI 0.188.0 and tool profiles 0.48.0, #1043). Advance AI
   schema module from released `0.85.0` to `0.87.0` (combining `#551`'s two
   additive nullable tool-call columns with `"failed"` adoptions; zero extra DDL

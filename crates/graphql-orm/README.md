@@ -790,6 +790,11 @@ Version 0.108.0 aligns runtime and macros for composite unique migration steps.
 See the [migration guide](../../MIGRATION.md#01080-composite-unique-migrations)
 for exhaustive-match updates and duplicate-data handling.
 
+In 0.277.0, to-one relations with server-only keys require `emit_fk = false`.
+Static-to-runtime schema conversion and entity-driven schema validation and
+migration planning also check this rule. See the
+[migration guide](../../MIGRATION.md#disable-foreign-key-emission-for-server-only-relations-1082).
+
 Version 0.107.0 records source/target predicate presence in static relation
 metadata. Hand-built `RelationMetadata` literals require
 `has_source_condition` and `has_target_condition`; derives populate them.

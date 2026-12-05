@@ -1506,6 +1506,176 @@ async fn private_key_has_no_public_surface(base: &Database<Backend>) -> TestResu
     Ok(())
 }
 
+#[test]
+fn static_runtime_conversion_refuses_server_only_foreign_key() {
+    use graphql_orm::graphql::orm::{RuntimeSchema, RuntimeSchemaDiagnosticCode};
+
+    let source = KeyedSource::metadata();
+    let relation = &source.relations[0];
+    assert!(relation.has_server_only_keys);
+    assert!(!relation.emit_foreign_key);
+    assert!(KeyedSource::relation_metadata()[0].has_server_only_keys);
+    assert!(KeyedTarget::metadata().relations[0].has_server_only_keys);
+    assert!(!KeyedTarget::metadata().relations[0].emit_foreign_key);
+
+    // Without foreign-key emission, neither conversion reports a server-only
+    // foreign-key diagnostic; on managed schemas, trusted repository conversion
+    // succeeds (default conversion still refuses the private key field).
+    let baseline = [source, KeyedTarget::metadata()];
+    let default_err = RuntimeSchema::from_static_entities(&baseline).unwrap_err();
+    assert!(
+        !default_err
+            .diagnostics()
+            .iter()
+            .any(|d| d.code == RuntimeSchemaDiagnosticCode::ServerOnlyRelationForeignKey)
+    );
+    #[cfg(not(feature = "mssql"))]
+    RuntimeSchema::from_static_entities_for_repository(&baseline).expect(
+        "managed server_only_key relation with emit_fk = false should convert for repository",
+    );
+    #[cfg(feature = "mssql")]
+    if let Err(err) = RuntimeSchema::from_static_entities_for_repository(&baseline) {
+        assert!(
+            !err.diagnostics()
+                .iter()
+                .any(|d| d.code == RuntimeSchemaDiagnosticCode::ServerOnlyRelationForeignKey)
+        );
+    }
+
+    // Simulate metadata supplied directly by a host instead of the derive,
+    // covering both to-one and to-many relations with foreign-key emission.
+    for is_multiple in [false, true] {
+        let mut mutated = KeyedSource::metadata().clone();
+        mutated.relations[0].is_multiple = is_multiple;
+        mutated.relations[0].emit_foreign_key = true;
+        let relation_name = mutated.relations[0].field_name;
+        let entities = [&mutated, KeyedTarget::metadata()];
+        for diagnostics in [
+            RuntimeSchema::from_static_entities(&entities).unwrap_err(),
+            RuntimeSchema::from_static_entities_for_repository(&entities).unwrap_err(),
+        ] {
+            let diagnostic = diagnostics
+                .diagnostics()
+                .iter()
+                .find(|diagnostic| {
+                    diagnostic.code == RuntimeSchemaDiagnosticCode::ServerOnlyRelationForeignKey
+                })
+                .expect("server-only foreign key diagnostic");
+            assert_eq!(diagnostic.code.as_str(), "server_only_relation_foreign_key");
+            assert_eq!(diagnostic.subject.as_deref(), Some(relation_name));
+        }
+    }
+}
+
+#[test]
+fn owned_schema_composition_refuses_server_only_foreign_key() {
+    use graphql_orm::graphql::orm::{OwnedSchemaModel, RuntimeMigrationDiagnosticCode};
+
+    let mut target = KeyedTarget::metadata().clone();
+    target.composite_unique_indexes = Box::from([Box::from(["id", "part"])]);
+
+    // Baseline metadata (emit_foreign_key = false) composes without error.
+    let baseline = OwnedSchemaModel::default()
+        .with_static_entities(&[KeyedSource::metadata(), &target])
+        .expect("server_only_key relation with emit_fk = false should compose");
+    let source_table = baseline
+        .tables()
+        .iter()
+        .find(|table| table.table_name() == KeyedSource::metadata().table_name)
+        .expect("keyed_sources table");
+    assert!(source_table.foreign_keys().is_empty());
+
+    // Hand-built metadata combining has_server_only_keys with emit_foreign_key
+    // must fail closed rather than emitting a physical foreign key.
+    for is_multiple in [false, true] {
+        let mut mutated = KeyedSource::metadata().clone();
+        mutated.relations[0].is_multiple = is_multiple;
+        mutated.relations[0].emit_foreign_key = true;
+        let relation_name = mutated.relations[0].field_name;
+        let err = OwnedSchemaModel::default()
+            .with_static_entities(&[&mutated, &target])
+            .expect_err("hand-built server_only_key foreign key must be refused");
+        assert!(
+            err.0.iter().any(|diagnostic| {
+                diagnostic.code == RuntimeMigrationDiagnosticCode::InvalidPhysicalContract
+                    && diagnostic.collection.as_ref().map(|id| id.as_str())
+                        == Some(KeyedSource::metadata().table_name)
+                    && diagnostic.subject.as_deref() == Some(relation_name)
+            }),
+            "expected InvalidPhysicalContract scoped to {}.{}, got {:?}",
+            KeyedSource::metadata().table_name,
+            relation_name,
+            err.0
+        );
+    }
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn schema_manager_refuses_server_only_foreign_key() -> TestResult {
+    use graphql_orm::db::Database;
+    use graphql_orm::graphql::orm::{EntityMetadata, SchemaPolicy};
+    use std::sync::LazyLock;
+
+    static TARGET_WITH_UNIQUE: LazyLock<EntityMetadata> = LazyLock::new(|| {
+        let mut target = KeyedTarget::metadata().clone();
+        target.composite_unique_indexes = Box::from([Box::from(["id", "part"])]);
+        target
+    });
+    static SOURCE_WITH_SERVER_ONLY_FK: LazyLock<EntityMetadata> = LazyLock::new(|| {
+        let mut source = KeyedSource::metadata().clone();
+        source.relations[0].emit_foreign_key = true;
+        source
+    });
+
+    let pool = sqlx::SqlitePool::connect("sqlite::memory:").await?;
+    let db = Database::new(pool).with_schema_policy(SchemaPolicy::Managed);
+
+    let baseline_plan = db
+        .schema()
+        .plan_migration_to_entities(
+            "v1-baseline",
+            "server-only relation without physical FK",
+            &[KeyedSource::metadata(), &TARGET_WITH_UNIQUE],
+        )
+        .await?;
+    assert!(
+        !baseline_plan
+            .statements
+            .iter()
+            .any(|sql| sql.contains("FOREIGN KEY")),
+        "baseline should not emit a foreign key: {:?}",
+        baseline_plan.statements
+    );
+
+    let entities: [&'static EntityMetadata; 2] = [&SOURCE_WITH_SERVER_ONLY_FK, &TARGET_WITH_UNIQUE];
+    let plan_err = db
+        .schema()
+        .plan_migration_to_entities("v1-invalid", "server-only physical FK", &entities)
+        .await
+        .expect_err("plan_migration_to_entities must refuse hand-built server_only_key FK");
+    let plan_msg = plan_err.to_string();
+    assert!(
+        plan_msg.contains("combines server_only_key with emit_foreign_key")
+            && plan_msg.contains("emit_fk = false"),
+        "unexpected plan error: {plan_msg}"
+    );
+
+    let validate_err = db
+        .schema()
+        .validate_against_entities(&entities)
+        .await
+        .expect_err("validate_against_entities must refuse hand-built server_only_key FK");
+    let validate_msg = validate_err.to_string();
+    assert!(
+        validate_msg.contains("combines server_only_key with emit_foreign_key")
+            && validate_msg.contains("emit_fk = false"),
+        "unexpected validate error: {validate_msg}"
+    );
+
+    Ok(())
+}
+
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn server_only_partition_keys_on_sqlite() -> TestResult {
