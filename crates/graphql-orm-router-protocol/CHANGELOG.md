@@ -10,6 +10,19 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.6.0
+
+- **No action** (refs #1067). Export `DEFAULT_MAX_EXTENSION_PAYLOAD_BYTES`
+  (1 MiB) and `MAX_CONFIGURABLE_EXTENSION_PAYLOAD_BYTES` (16 MiB), and add
+  bounded opt-in byte-limit APIs
+  (`DescriptorExtension::new_with_max_payload_bytes`,
+  `SubgraphDescriptorBuilder::max_extension_payload_bytes`,
+  `SubgraphDescriptor::from_json_compatible_with_max_extension_payload_bytes`,
+  and `SubgraphDescriptor::validate_compatible_with_max_extension_payload_bytes`)
+  that enforce an explicit cap between 1 byte and 16 MiB. Existing constructors
+  and validators keep the 1 MiB default and protocol wire major 1 unchanged.
+  [Migration](MIGRATION.md#050-to-060-bounded-configurable-extension-payload-limits)
+
 ## Unreleased - 0.5.0
 
 - **No action.** Bound `DescriptorExtension` validation against excessive JSON

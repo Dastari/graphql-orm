@@ -10,6 +10,11 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.274.0 adds 200-entity generated semantic extension scale and
+cap-enforcement regression coverage aligned with
+`graphql-orm-operation-catalog` 0.21.0 and `graphql-orm-router-protocol`
+0.6.0. [Migration](../../MIGRATION.md#02740-semantic-extension-scale-coverage)
+
 Version 0.273.0 preserves queued dispatch during cancelled generated writes,
 corrects batched SQL Server temporal relations, and gives post-image row policies
 a reader on the active write transaction.
