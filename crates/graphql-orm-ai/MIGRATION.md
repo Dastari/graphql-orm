@@ -10,13 +10,13 @@ supersedes: []
 
 # Migration Guide
 
-## 0.190.0 to 0.196.0: session triage test clock
+## 0.195.0 to 0.196.0: session triage test clock
 
 **No action.** Only the crate's tests changed. No library behaviour, public
 Rust API, GraphQL SDL, configuration or persisted data changes, and
-`AI_SCHEMA_MODULE_VERSION` stays `0.88.0`.
+`AI_SCHEMA_MODULE_VERSION` stays `0.90.0`.
 
-## 0.190.0 to 0.195.0: usage sub-channels, IANA rollups, and external ingestion
+## 0.194.0 to 0.195.0: usage sub-channels, IANA rollups, and external ingestion
 
 **Action needed** to apply the strictly additive `AiSchemaModule` `0.90.0`
 migration and (optionally) compose `AiUsageRollupQueryRoot` with

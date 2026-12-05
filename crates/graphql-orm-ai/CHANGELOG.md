@@ -88,7 +88,7 @@ supersedes: []
   - **Dependencies:** added direct dependency `jiff` (`0.2`, `std`, `tz-fat`,
     `tzdb-bundle-always`, pulling `jiff-tzdb`) to `graphql-orm-ai` for
     self-contained IANA timezone bucketing without `chrono` or `chrono-tz`.
-  [Migration](MIGRATION.md#01900-to-01950-usage-sub-channels-iana-rollups-and-external-ingestion)
+  [Migration](MIGRATION.md#01940-to-01950-usage-sub-channels-iana-rollups-and-external-ingestion)
 
 ## Unreleased - 0.194.0
 

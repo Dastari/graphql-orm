@@ -12,8 +12,8 @@ supersedes: []
 
 AI 0.196.0 changes tests only: the session triage test fixture no longer
 depends on where a wall-clock second boundary falls. Library behaviour, public
-API, GraphQL SDL and schema are unchanged from 0.190.0.
-See the [migration guide](MIGRATION.md#01900-to-01960-session-triage-test-clock).
+API, GraphQL SDL and schema are unchanged from 0.195.0.
+See the [migration guide](MIGRATION.md#01950-to-01960-session-triage-test-clock).
 
 AI 0.195.0 adds Phase 2 of the AI harness control plane (#1055, ADR-0016):
 5-channel disjoint token accounting (`uncached_input_tokens`,
@@ -36,7 +36,7 @@ Leaves `AiUsageView` unchanged and bumps `AI_SCHEMA_MODULE_VERSION` to
 `0.90.0` (strictly additive columns and `(created_at DESC, id DESC)` index on
 `graphql_orm_ai_usage_entries` plus append-only
 `graphql_orm_ai_external_usage_entries` across SQLite, PostgreSQL, and MSSQL).
-See the [migration guide](MIGRATION.md#01900-to-01950-usage-sub-channels-iana-rollups-and-external-ingestion).
+See the [migration guide](MIGRATION.md#01940-to-01950-usage-sub-channels-iana-rollups-and-external-ingestion).
 
 AI 0.194.0 isolates per-candidate subscription-wait claiming and quarantine in
 `OrmAiSubscriptionWaitService::claim_next` into separate state-machine

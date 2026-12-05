@@ -75,7 +75,7 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
 - **No action** — AI 0.196.0 changes tests only: the session triage tests no
   longer fail intermittently on a wall-clock second boundary. No library,
   API, SDL or schema changes.
-  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01900-to-01960-session-triage-test-clock)
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01950-to-01960-session-triage-test-clock)
 - **Action needed** to apply strictly additive `AiSchemaModule` `0.90.0` across
   SQLite, PostgreSQL, and MSSQL (zero `AlterColumn` or destructive steps; no
   data migration needed; `AiUsageView` is unchanged). AI 0.195.0 adds 5-channel
@@ -93,7 +93,7 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   `OrmAiExternalUsageIngestionService` backed by `AiHarnessDiscoveryService` on
   `graphql_orm_ai_external_usage_entries`) (#1055). Refresh `Cargo.lock` for
   the direct `jiff`/`jiff-tzdb` dependency.
-  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01900-to-01950-usage-sub-channels-iana-rollups-and-external-ingestion)
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01940-to-01950-usage-sub-channels-iana-rollups-and-external-ingestion)
 - **No action** — AI 0.194.0 isolates per-candidate subscription-wait
   quarantine and claiming in `OrmAiSubscriptionWaitService::claim_next` into
   separate state-machine transactions, orders all waiting/expired-claimed
