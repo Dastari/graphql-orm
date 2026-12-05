@@ -19,7 +19,7 @@ WORKSPACE_SIBLING_REQUIREMENT_DRIFT = "exempt"
 WORKSPACE_SIBLINGS = frozenset({
     'graphql-orm', 'graphql-orm-macros', 'graphql-orm-operation-catalog',
     'graphql-orm-storage', 'graphql-orm-backup', 'graphql-orm-ai-tool-profiles',
-    'graphql-orm-ai', 'graphql-orm-router-protocol', 'graphql-orm-router',
+    'graphql-orm-ai', 'graphql-orm-ai-harnesses', 'graphql-orm-router-protocol', 'graphql-orm-router',
 })
 
 
