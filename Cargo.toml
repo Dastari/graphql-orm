@@ -48,12 +48,12 @@ cynic-parser = { version = "=0.11.2", features = ["pretty"] }
 futures = "0.3"
 getrandom = "0.3"
 graphql-composition = "=0.12.2"
-graphql-orm = { path = "crates/graphql-orm", version = "0.277.0", default-features = false }
+graphql-orm = { path = "crates/graphql-orm", version = "0.279.0", default-features = false }
 graphql-orm-ai-tool-profiles = { path = "crates/graphql-orm-ai-tool-profiles", version = "0.48.0" }
-graphql-orm-backup = { path = "crates/graphql-orm-backup", version = "0.39.0", default-features = false }
+graphql-orm-backup = { path = "crates/graphql-orm-backup", version = "0.40.0", default-features = false }
 graphql-orm-operation-catalog = { path = "crates/graphql-orm-operation-catalog", version = "0.23.0" }
-graphql-orm-router-protocol = { path = "crates/graphql-orm-router-protocol", version = "0.4.0" }
-graphql-orm-storage = { path = "crates/graphql-orm-storage", version = "0.26.0", default-features = false }
+graphql-orm-router-protocol = { path = "crates/graphql-orm-router-protocol", version = "0.5.0" }
+graphql-orm-storage = { path = "crates/graphql-orm-storage", version = "0.27.0", default-features = false }
 hive-router = "=0.2.19"
 jsonwebtoken = { version = "=11.0.0", features = ["rust_crypto"] }
 proc-macro2 = "1"
@@ -78,10 +78,8 @@ tracing = "0.1"
 uuid = { version = "1", features = ["v4"] }
 url = "2"
 
-# Optimize proc-macros and build scripts during dev/test builds, and omit
-# debuginfo for third-party dependencies to reduce linker I/O and target/ size.
-[profile.dev.build-override]
-opt-level = 3
-
+# Omit debuginfo for third-party dependencies during dev/test builds to reduce
+# linker I/O and target/ size without paying LLVM optimization cost on
+# proc-macros or build scripts.
 [profile.dev.package."*"]
 debug = 0

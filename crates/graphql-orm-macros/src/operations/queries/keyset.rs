@@ -33,6 +33,8 @@ pub(in crate::operations) struct KeysetInput<'a> {
     pub(in crate::operations) serde_rename_all: Option<&'a str>,
     pub(in crate::operations) backend: BackendKind,
     pub(in crate::operations) keyset_parts: Option<&'a [KeysetPart]>,
+    pub(in crate::operations) derived_scalars: &'a [crate::derived_scalar::ResolvedDerivedScalar],
+    pub(in crate::operations) derived_columns: &'a [crate::derived_scalar::DerivedColumnInfo<'a>],
 }
 
 pub(in crate::operations) struct KeysetEmission {
@@ -62,6 +64,8 @@ pub(in crate::operations) fn keyset(
         serde_rename_all,
         backend,
         keyset_parts,
+        derived_scalars,
+        derived_columns,
     } = input;
     let QueryContext {
         struct_name,
@@ -166,11 +170,87 @@ pub(in crate::operations) fn keyset(
                 primary_columns.push(column);
             }
         }
+        for derived in derived_scalars {
+            if !derived.sortable {
+                continue;
+            }
+            let ident = &derived.rust_ident;
+            let graphql_name = &derived.graphql_name;
+            let column = &derived.keyset_column;
+            let policy = match derived.read_policy.as_deref() {
+                Some(policy) => quote! { ::std::option::Option::Some(#policy) },
+                None => quote! { ::std::option::Option::None },
+            };
+            runtime_fields.push(quote! {
+                #[graphql(name = #graphql_name)]
+                pub #ident: ::std::option::Option<::graphql_orm::graphql::orm::OrderDirection>,
+            });
+            runtime_metadata.push(quote! { ::graphql_orm::graphql::orm::KeysetField {
+                column: #column, api_name: #graphql_name, read_policy: #policy,
+            } });
+            runtime_orders.push(quote! {
+                if let ::std::option::Option::Some(direction) = item.#ident {
+                    selected += 1;
+                    columns.push(match direction {
+                        ::graphql_orm::graphql::orm::OrderDirection::Asc => ::graphql_orm::graphql::orm::KeysetOrderColumn::asc(#column),
+                        ::graphql_orm::graphql::orm::OrderDirection::Desc => ::graphql_orm::graphql::orm::KeysetOrderColumn::desc(#column),
+                    });
+                }
+            });
+            let variant = crate::entity::order_field_variant(ident);
+            runtime_ordered_arms.push(quote! {
+                #keyset_order_field::#variant => {
+                    let mut order = Self::default();
+                    order.#ident = ::std::option::Option::Some(direction);
+                    order
+                }
+            });
+        }
         let mut order_tokens = Vec::new();
         let mut cursor_tokens = Vec::new();
+        let mut cursor_at_tokens = Vec::new();
         let mut cursor_field_metadata = Vec::new();
+        let mut configured_has_derived = false;
         let fingerprint = keyset_order_fingerprint(parts);
         for (field, ty, column, ascending, nulls_first) in parts {
+            if let Some(derived) = derived_scalars.iter().find(|d| d.keyset_column == *column) {
+                configured_has_derived = true;
+                let keyset_col = &derived.keyset_column;
+                let api_name = &derived.graphql_name;
+                let policy = match derived.read_policy.as_deref() {
+                    Some(policy) => quote! { ::std::option::Option::Some(#policy) },
+                    None => quote! { ::std::option::Option::None },
+                };
+                cursor_field_metadata.push(quote! { ::graphql_orm::graphql::orm::KeysetCursorField {
+                    column: #keyset_col, api_name: #api_name, read_policy: #policy, graphql_readable: true,
+                } });
+                let direction = if *ascending {
+                    quote! { ::graphql_orm::graphql::orm::KeysetOrderColumn::asc(#keyset_col) }
+                } else {
+                    quote! { ::graphql_orm::graphql::orm::KeysetOrderColumn::desc(#keyset_col) }
+                };
+                let order = if *nulls_first {
+                    quote! { #direction.nulls_first() }
+                } else {
+                    direction
+                };
+                order_tokens.push(order);
+                let keyset_val_method = derived.keyset_value_method_ident();
+                if derived.uses_clock {
+                    cursor_tokens.push(quote! {
+                        ::graphql_orm::graphql::pagination::KeysetValue::Null
+                    });
+                } else {
+                    cursor_tokens.push(quote! {
+                        entity.#keyset_val_method(::core::option::Option::None)
+                            .unwrap_or(::graphql_orm::graphql::pagination::KeysetValue::Null)
+                    });
+                }
+                cursor_at_tokens.push(quote! {
+                    entity.#keyset_val_method(clock)?
+                });
+                continue;
+            }
             let quoted_column = backend_render_identifier_path(backend, column);
             let source = fields
                 .iter()
@@ -233,7 +313,7 @@ pub(in crate::operations) fn keyset(
                     "keyset fields support String, bytes, UUID, bool, integer, and float scalar types",
                 ));
             };
-            cursor_tokens.push(if optional {
+            let val_expr = if optional {
                 quote! {
                     match entity.#field.as_ref() {
                         ::std::option::Option::Some(value) => #value,
@@ -242,7 +322,9 @@ pub(in crate::operations) fn keyset(
                 }
             } else {
                 quote! {{ let value = &entity.#field; #value }}
-            });
+            };
+            cursor_tokens.push(val_expr.clone());
+            cursor_at_tokens.push(val_expr);
         }
         // Without an orderable field there is no `OrderField` enum to take.
         let runtime_ordered_method = if runtime_ordered_arms.is_empty() {
@@ -356,6 +438,101 @@ pub(in crate::operations) fn keyset(
                 pub page_info: ::graphql_orm::graphql::orm::ScanPageInfo,
             }
         });
+        let derived_keyset_trait_items = if derived_scalars.iter().any(|d| d.sortable) {
+            let clock_arms = derived_scalars.iter().filter(|d| d.sortable).map(|d| {
+                let col = &d.keyset_column;
+                let uses_clock = d.uses_clock;
+                quote! { #col => #uses_clock }
+            });
+            let source_arms = derived_scalars.iter().filter(|d| d.sortable).map(|d| {
+                let col = &d.keyset_column;
+                let source_names: Vec<&str> = d
+                    .referenced_column_indices
+                    .iter()
+                    .map(|&idx| derived_columns[idx].graphql_name.as_str())
+                    .collect();
+                quote! { #col => &[#(#source_names),*] }
+            });
+            let render_arms = derived_scalars.iter().filter(|d| d.sortable).map(|d| {
+                let col = &d.keyset_column;
+                let sql_method = d.sql_expr_method_ident();
+                let uses_clock = d.uses_clock;
+                quote! {
+                    #col => {
+                        if #uses_clock && clock.is_none() {
+                            return ::core::result::Result::Err(
+                                ::graphql_orm::graphql::errors::OrmPublicError::new(
+                                    ::graphql_orm::graphql::errors::OrmErrorCode::AuthorizationMisconfigured,
+                                ).into_graphql_error(),
+                            );
+                        }
+                        let (sql, binds) = Self::#sql_method(backend, ::core::option::Option::None, clock);
+                        ::core::result::Result::Ok(::core::option::Option::Some((sql, binds, false)))
+                    }
+                }
+            });
+            let val_at_arms = derived_scalars.iter().filter(|d| d.sortable).map(|d| {
+                let col = &d.keyset_column;
+                let keyset_val_method = d.keyset_value_method_ident();
+                quote! {
+                    #col => ::core::result::Result::Ok(::core::option::Option::Some(self.#keyset_val_method(clock)?))
+                }
+            });
+            let values_at_method = if configured_has_derived {
+                quote! {
+                    fn keyset_values_at(
+                        &self,
+                        clock: ::core::option::Option<::graphql_orm::graphql::orm::PolicyClock>,
+                    ) -> ::graphql_orm::async_graphql::Result<::std::vec::Vec<::graphql_orm::graphql::pagination::KeysetValue>> {
+                        let entity = self;
+                        ::core::result::Result::Ok(::std::vec![#(#cursor_at_tokens),*])
+                    }
+                }
+            } else {
+                quote! {}
+            };
+            quote! {
+                fn keyset_column_uses_clock(column: &str) -> bool {
+                    match column {
+                        #(#clock_arms,)*
+                        _ => false,
+                    }
+                }
+
+                fn keyset_column_source_fields(column: &str) -> &'static [&'static str] {
+                    match column {
+                        #(#source_arms,)*
+                        _ => &[],
+                    }
+                }
+
+                fn render_derived_keyset_column(
+                    backend: ::graphql_orm::graphql::orm::DatabaseBackend,
+                    column: &str,
+                    clock: ::core::option::Option<::graphql_orm::graphql::orm::PolicyClock>,
+                ) -> ::graphql_orm::async_graphql::Result<::core::option::Option<(::std::string::String, ::std::vec::Vec<::graphql_orm::graphql::orm::SqlValue>, bool)>> {
+                    match column {
+                        #(#render_arms,)*
+                        _ => ::core::result::Result::Ok(::core::option::Option::None),
+                    }
+                }
+
+                fn keyset_value_for_column_at(
+                    &self,
+                    column: &str,
+                    clock: ::core::option::Option<::graphql_orm::graphql::orm::PolicyClock>,
+                ) -> ::graphql_orm::async_graphql::Result<::core::option::Option<::graphql_orm::graphql::pagination::KeysetValue>> {
+                    match column {
+                        #(#val_at_arms,)*
+                        _ => ::core::result::Result::Ok(self.keyset_value_for_column(column)),
+                    }
+                }
+
+                #values_at_method
+            }
+        } else {
+            quote! {}
+        };
         let definitions = quote! {
                 #scan_page_object
 
@@ -363,6 +540,7 @@ pub(in crate::operations) fn keyset(
 
                 impl ::graphql_orm::graphql::orm::AuthorizedKeysetEntity for #struct_name {
                     #runtime_order_trait_items
+                    #derived_keyset_trait_items
                     const KEYSET_CURSOR_FIELDS: &'static [::graphql_orm::graphql::orm::KeysetCursorField] = &[#(#cursor_field_metadata),*];
                     const KEYSET_ORDER: &'static [::graphql_orm::graphql::orm::KeysetOrderColumn] = &[#(#order_tokens),*];
                     const KEYSET_FINGERPRINT: &'static str = #fingerprint;
@@ -474,6 +652,41 @@ pub(in crate::operations) fn keyset(
             .fetch_authorized_keyset(db, ::std::option::Option::Some(ctx), auth, page).await?
         }
     };
+    let has_clock_derived = derived_scalars.iter().any(|d| d.uses_clock);
+    let keyset_query_exec = if has_clock_derived {
+        quote! {
+            let mut __gom_query = ::graphql_orm::graphql::orm::EntityQuery::<#struct_name, #backend_marker>::new();
+            if let ::std::option::Option::Some(__gom_clock) = ::graphql_orm::graphql::orm::policy_clock_from_context(ctx) {
+                __gom_query = __gom_query.with_policy_clock(__gom_clock);
+            }
+            let connection = __gom_query
+                .filter_with_entity_matching(&filter)
+                #runtime_keyset_fetch;
+        }
+    } else {
+        quote! {
+            let connection = ::graphql_orm::graphql::orm::EntityQuery::<#struct_name, #backend_marker>::new()
+                .filter_with_entity_matching(&filter)
+                #runtime_keyset_fetch;
+        }
+    };
+    let scan_query_exec = if has_clock_derived {
+        quote! {
+            let mut __gom_query = ::graphql_orm::graphql::orm::EntityQuery::<#struct_name, #backend_marker>::new();
+            if let ::std::option::Option::Some(__gom_clock) = ::graphql_orm::graphql::orm::policy_clock_from_context(ctx) {
+                __gom_query = __gom_query.with_policy_clock(__gom_clock);
+            }
+            let result = __gom_query
+                .filter_with_entity_matching(&where_input.unwrap_or_default())
+                .fetch_authorized_scan(db, ::std::option::Option::Some(ctx), auth, page).await?;
+        }
+    } else {
+        quote! {
+            let result = ::graphql_orm::graphql::orm::EntityQuery::<#struct_name, #backend_marker>::new()
+                .filter_with_entity_matching(&where_input.unwrap_or_default())
+                .fetch_authorized_scan(db, ::std::option::Option::Some(ctx), auth, page).await?;
+        }
+    };
     let keyset_graphql_method = if keyset_parts.is_some() {
         quote! {
             #[doc = #keyset_operation_description]
@@ -498,9 +711,7 @@ pub(in crate::operations) fn keyset(
                 #filter_read_authorization
                 let filter = where_input.unwrap_or_default();
                 #runtime_keyset_prepare
-                let connection = ::graphql_orm::graphql::orm::EntityQuery::<#struct_name, #backend_marker>::new()
-                    .filter_with_entity_matching(&filter)
-                    #runtime_keyset_fetch;
+                #keyset_query_exec
                 ::std::result::Result::Ok(#connection_type::from_generic(connection))
             }
 
@@ -522,9 +733,7 @@ pub(in crate::operations) fn keyset(
                 let db = ::graphql_orm::db::request_database::<#backend_marker>(ctx)?;
                 let auth = ctx.data_opt::<::graphql_orm::graphql::orm::DbAuthContext>();
                 #filter_read_authorization
-                let result = ::graphql_orm::graphql::orm::EntityQuery::<#struct_name, #backend_marker>::new()
-                    .filter_with_entity_matching(&where_input.unwrap_or_default())
-                    .fetch_authorized_scan(db, ::std::option::Option::Some(ctx), auth, page).await?;
+                #scan_query_exec
                 ::std::result::Result::Ok(#scan_connection_type { nodes: result.nodes, page_info: result.page_info })
             }
         }

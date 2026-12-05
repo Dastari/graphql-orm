@@ -6,6 +6,7 @@
 //! continuation is sealed by this module with a service-owned key and is
 //! accepted only under the server-authored [`AuthorizedPageBinding`] it was
 //! issued under.
+use super::PolicyClock;
 use crate::graphql::errors::{OrmErrorCode, OrmPublicError};
 use crate::graphql::pagination::{KeysetValue, decode_keyset_cursor, encode_keyset_cursor};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -41,15 +42,27 @@ pub const AUTHORIZED_PAGE_CURSOR_EXPIRED_REASON: &str = "AUTHORIZED_PAGE_CURSOR_
 /// key identifier this service no longer accepts (or never did).
 pub const AUTHORIZED_PAGE_CURSOR_KEY_UNAVAILABLE_REASON: &str =
     "AUTHORIZED_PAGE_CURSOR_KEY_UNAVAILABLE";
+/// `reason` extension of the `CURSOR_INVALID` error for an authenticated
+/// clock-bound cursor whose pinned server clock is incompatible with the
+/// current request's [`AuthorizedPageClock`] constraint.
+pub const AUTHORIZED_PAGE_CURSOR_CLOCK_INCOMPATIBLE_REASON: &str =
+    "AUTHORIZED_PAGE_CURSOR_CLOCK_INCOMPATIBLE";
 
 /// Codec version 1 token prefix. A later codec gets a new prefix; a token
 /// with any other prefix is refused, never reinterpreted.
 const TOKEN_PREFIX: &str = "gomp1";
+/// Codec version 2 token prefix for cursors that carry a server-pinned
+/// [`PolicyClock`].
+const TOKEN_PREFIX_V2: &str = "gomp2";
 /// Domain separator authenticated with every version 1 token.
 const AAD_DOMAIN: &[u8] = b"graphql-orm/authorized-page/v1";
+/// Domain separator authenticated with every version 2 (clock-bound) token.
+const AAD_DOMAIN_V2: &[u8] = b"graphql-orm/authorized-page/v2";
 const NONCE_BYTES: usize = 24;
 const TAG_BYTES: usize = 16;
 const EXPIRY_BYTES: usize = 8;
+const CLOCK_BYTES: usize = 12;
+const V2_HEADER_BYTES: usize = CLOCK_BYTES * 2;
 
 /// Why a context binding was refused. Carries no part of the binding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,6 +133,10 @@ impl AuthorizedPageBinding {
             bytes: Vec::new(),
             error: None,
         }
+    }
+
+    pub(super) fn as_bytes(&self) -> &[u8] {
+        &self.0
     }
 }
 impl std::fmt::Debug for AuthorizedPageBinding {
@@ -438,32 +455,18 @@ impl AuthorizedPageConfig {
         values: Vec<KeysetValue>,
         now_ms: u64,
     ) -> async_graphql::Result<String> {
-        // A position that cannot be sealed within the bounds is a server-side
-        // limit, reported without the position.
-        let unavailable =
-            || OrmPublicError::new(OrmErrorCode::AuthorizationMisconfigured).into_graphql_error();
-        let (key_id, key) = &self.keys.keys[0];
-        let ttl_ms = u64::try_from(self.cursor_ttl.as_millis()).map_err(|_| unavailable())?;
-        let expires_at = now_ms.checked_add(ttl_ms).ok_or_else(unavailable)?;
-        let mut plaintext = expires_at.to_be_bytes().to_vec();
-        plaintext.extend_from_slice(encode_keyset_cursor(fingerprint, values).as_bytes());
-        let nonce = XChaCha20Poly1305::generate_nonce(&mut OsRng);
-        let ciphertext = XChaCha20Poly1305::new(key.into())
-            .encrypt(
-                &nonce,
-                Payload {
-                    msg: &plaintext,
-                    aad: &associated_data(key_id, entity, fingerprint, binding),
-                },
-            )
-            .map_err(|_| unavailable())?;
-        let mut sealed = nonce.to_vec();
-        sealed.extend_from_slice(&ciphertext);
-        let token = format!("{TOKEN_PREFIX}.{key_id}.{}", URL_SAFE_NO_PAD.encode(sealed));
-        if token.len() > self.max_cursor_bytes {
-            return Err(unavailable());
-        }
-        Ok(token)
+        seal_token_at(
+            &self.keys,
+            TOKEN_PREFIX,
+            AAD_DOMAIN,
+            self.max_cursor_bytes,
+            self.cursor_ttl,
+            binding,
+            entity,
+            fingerprint,
+            values,
+            now_ms,
+        )
     }
 
     fn open_at(
@@ -475,13 +478,84 @@ impl AuthorizedPageConfig {
         cursor: &str,
         now_ms: u64,
     ) -> async_graphql::Result<Vec<KeysetValue>> {
+        open_token_at(
+            &self.keys,
+            TOKEN_PREFIX,
+            AAD_DOMAIN,
+            self.max_cursor_bytes,
+            binding,
+            entity,
+            fingerprint,
+            expected_values,
+            cursor,
+            now_ms,
+        )
+        .map_err(|error| match error {
+            OpenTokenError::Invalid => {
+                OrmPublicError::new(OrmErrorCode::CursorInvalid).into_graphql_error()
+            }
+            OpenTokenError::KeyUnavailable => {
+                invalid_with_reason(AUTHORIZED_PAGE_CURSOR_KEY_UNAVAILABLE_REASON)
+            }
+            OpenTokenError::Expired => invalid_with_reason(AUTHORIZED_PAGE_CURSOR_EXPIRED_REASON),
+        })
+    }
+
+    pub(super) fn seal_with_clock(
+        &self,
+        binding: &AuthorizedPageBinding,
+        entity: &str,
+        fingerprint: &str,
+        values: Vec<KeysetValue>,
+        pinned_clock: PolicyClock,
+        issued_at: PolicyClock,
+    ) -> async_graphql::Result<String> {
+        let unavailable =
+            || OrmPublicError::new(OrmErrorCode::AuthorizationMisconfigured).into_graphql_error();
+        let (key_id, key) = &self.keys.keys[0];
+        let mut plaintext = Vec::with_capacity(V2_HEADER_BYTES + 128);
+        plaintext.extend_from_slice(&issued_at.unix_seconds().to_be_bytes());
+        plaintext.extend_from_slice(&issued_at.subsec_micros().to_be_bytes());
+        plaintext.extend_from_slice(&pinned_clock.unix_seconds().to_be_bytes());
+        plaintext.extend_from_slice(&pinned_clock.subsec_micros().to_be_bytes());
+        plaintext.extend_from_slice(encode_keyset_cursor(fingerprint, values).as_bytes());
+        let nonce = XChaCha20Poly1305::generate_nonce(&mut OsRng);
+        let ciphertext = XChaCha20Poly1305::new(key.into())
+            .encrypt(
+                &nonce,
+                Payload {
+                    msg: &plaintext,
+                    aad: &associated_data_for(AAD_DOMAIN_V2, key_id, entity, fingerprint, binding),
+                },
+            )
+            .map_err(|_| unavailable())?;
+        let mut sealed = nonce.to_vec();
+        sealed.extend_from_slice(&ciphertext);
+        let token = format!(
+            "{TOKEN_PREFIX_V2}.{key_id}.{}",
+            URL_SAFE_NO_PAD.encode(sealed)
+        );
+        if token.len() > self.max_cursor_bytes {
+            return Err(unavailable());
+        }
+        Ok(token)
+    }
+
+    pub(super) fn open_with_clock(
+        &self,
+        binding: &AuthorizedPageBinding,
+        entity: &str,
+        fingerprint: &str,
+        expected_values: usize,
+        cursor: &str,
+        clock_mode: AuthorizedPageClock,
+    ) -> async_graphql::Result<(Vec<KeysetValue>, PolicyClock)> {
         let invalid = || OrmPublicError::new(OrmErrorCode::CursorInvalid).into_graphql_error();
-        // Size is checked before any parsing or decoding work.
         if cursor.len() > self.max_cursor_bytes {
             return Err(invalid());
         }
         let mut pieces = cursor.split('.');
-        let (Some(TOKEN_PREFIX), Some(key_id), Some(encoded), None) =
+        let (Some(TOKEN_PREFIX_V2), Some(key_id), Some(encoded), None) =
             (pieces.next(), pieces.next(), pieces.next(), pieces.next())
         else {
             return Err(invalid());
@@ -490,7 +564,7 @@ impl AuthorizedPageConfig {
             return Err(invalid());
         }
         let sealed = URL_SAFE_NO_PAD.decode(encoded).map_err(|_| invalid())?;
-        if sealed.len() < NONCE_BYTES + TAG_BYTES + EXPIRY_BYTES {
+        if sealed.len() < NONCE_BYTES + TAG_BYTES + V2_HEADER_BYTES {
             return Err(invalid());
         }
         let Some((_, key)) = self.keys.keys.iter().find(|(known, _)| known == key_id) else {
@@ -499,28 +573,168 @@ impl AuthorizedPageConfig {
             ));
         };
         let (nonce, ciphertext) = sealed.split_at(NONCE_BYTES);
-        // Tampering, truncation, a wrong key and a changed binding, entity,
-        // order or filter all fail here, indistinguishably, before the position is read.
         let plaintext = XChaCha20Poly1305::new(key.into())
             .decrypt(
                 nonce.into(),
                 Payload {
                     msg: ciphertext,
-                    aad: &associated_data(key_id, entity, fingerprint, binding),
+                    aad: &associated_data_for(AAD_DOMAIN_V2, key_id, entity, fingerprint, binding),
                 },
             )
             .map_err(|_| invalid())?;
-        let (expiry, position) = plaintext
-            .split_at_checked(EXPIRY_BYTES)
+        let (header, position) = plaintext
+            .split_at_checked(V2_HEADER_BYTES)
             .ok_or_else(invalid)?;
-        let expires_at = u64::from_be_bytes(expiry.try_into().map_err(|_| invalid())?);
-        if now_ms >= expires_at {
+        let issued_at = decode_clock(&header[..CLOCK_BYTES]).ok_or_else(invalid)?;
+        let pinned_clock = decode_clock(&header[CLOCK_BYTES..]).ok_or_else(invalid)?;
+
+        let now = clock_mode.now();
+        let Some(since_issued) = now.duration_since(issued_at) else {
+            return Err(invalid_with_reason(
+                AUTHORIZED_PAGE_CURSOR_CLOCK_INCOMPATIBLE_REASON,
+            ));
+        };
+        if since_issued >= self.cursor_ttl {
             return Err(invalid_with_reason(AUTHORIZED_PAGE_CURSOR_EXPIRED_REASON));
         }
+        match clock_mode {
+            AuthorizedPageClock::Pinned { .. } => {
+                let Some(since_pinned) = now.duration_since(pinned_clock) else {
+                    return Err(invalid_with_reason(
+                        AUTHORIZED_PAGE_CURSOR_CLOCK_INCOMPATIBLE_REASON,
+                    ));
+                };
+                if since_pinned >= self.cursor_ttl {
+                    return Err(invalid_with_reason(AUTHORIZED_PAGE_CURSOR_EXPIRED_REASON));
+                }
+            }
+            AuthorizedPageClock::Exact { .. } => {
+                if pinned_clock != now {
+                    return Err(invalid_with_reason(
+                        AUTHORIZED_PAGE_CURSOR_CLOCK_INCOMPATIBLE_REASON,
+                    ));
+                }
+            }
+        }
         let position = std::str::from_utf8(position).map_err(|_| invalid())?;
-        decode_keyset_cursor(position, fingerprint, expected_values)
-            .map_err(|error| error.into_graphql_error())
+        let values = decode_keyset_cursor(position, fingerprint, expected_values)
+            .map_err(|error| error.into_graphql_error())?;
+        Ok((values, pinned_clock))
     }
+}
+
+/// Refusal category returned by the shared sealed cursor codec.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum OpenTokenError {
+    Invalid,
+    KeyUnavailable,
+    Expired,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn seal_token_at(
+    keys: &AuthorizedPageKeys,
+    prefix: &str,
+    aad_domain: &[u8],
+    max_cursor_bytes: usize,
+    cursor_ttl: Duration,
+    binding: &AuthorizedPageBinding,
+    entity: &str,
+    fingerprint: &str,
+    values: Vec<KeysetValue>,
+    now_ms: u64,
+) -> async_graphql::Result<String> {
+    // A position that cannot be sealed within the bounds is a server-side
+    // limit, reported without the position.
+    let unavailable =
+        || OrmPublicError::new(OrmErrorCode::AuthorizationMisconfigured).into_graphql_error();
+    let (key_id, key) = &keys.keys[0];
+    let ttl_ms = u64::try_from(cursor_ttl.as_millis()).map_err(|_| unavailable())?;
+    let expires_at = now_ms.checked_add(ttl_ms).ok_or_else(unavailable)?;
+    let mut plaintext = expires_at.to_be_bytes().to_vec();
+    plaintext.extend_from_slice(encode_keyset_cursor(fingerprint, values).as_bytes());
+    let nonce = XChaCha20Poly1305::generate_nonce(&mut OsRng);
+    let ciphertext = XChaCha20Poly1305::new(key.into())
+        .encrypt(
+            &nonce,
+            Payload {
+                msg: &plaintext,
+                aad: &associated_data_for(aad_domain, key_id, entity, fingerprint, binding),
+            },
+        )
+        .map_err(|_| unavailable())?;
+    let mut sealed = nonce.to_vec();
+    sealed.extend_from_slice(&ciphertext);
+    let token = format!("{prefix}.{key_id}.{}", URL_SAFE_NO_PAD.encode(sealed));
+    if token.len() > max_cursor_bytes {
+        return Err(unavailable());
+    }
+    Ok(token)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn open_token_at(
+    keys: &AuthorizedPageKeys,
+    prefix: &str,
+    aad_domain: &[u8],
+    max_cursor_bytes: usize,
+    binding: &AuthorizedPageBinding,
+    entity: &str,
+    fingerprint: &str,
+    expected_values: usize,
+    cursor: &str,
+    now_ms: u64,
+) -> Result<Vec<KeysetValue>, OpenTokenError> {
+    // Size is checked before any parsing or decoding work.
+    if cursor.len() > max_cursor_bytes {
+        return Err(OpenTokenError::Invalid);
+    }
+    let mut pieces = cursor.split('.');
+    let (Some(token_prefix), Some(key_id), Some(encoded), None) =
+        (pieces.next(), pieces.next(), pieces.next(), pieces.next())
+    else {
+        return Err(OpenTokenError::Invalid);
+    };
+    if token_prefix != prefix || !valid_key_id(key_id) {
+        return Err(OpenTokenError::Invalid);
+    }
+    let sealed = URL_SAFE_NO_PAD
+        .decode(encoded)
+        .map_err(|_| OpenTokenError::Invalid)?;
+    if sealed.len() < NONCE_BYTES + TAG_BYTES + EXPIRY_BYTES {
+        return Err(OpenTokenError::Invalid);
+    }
+    let Some((_, key)) = keys.keys.iter().find(|(known, _)| known == key_id) else {
+        return Err(OpenTokenError::KeyUnavailable);
+    };
+    let (nonce, ciphertext) = sealed.split_at(NONCE_BYTES);
+    // Tampering, truncation, a wrong key and a changed binding, entity,
+    // order or filter all fail here, indistinguishably, before the position is read.
+    let plaintext = XChaCha20Poly1305::new(key.into())
+        .decrypt(
+            nonce.into(),
+            Payload {
+                msg: ciphertext,
+                aad: &associated_data_for(aad_domain, key_id, entity, fingerprint, binding),
+            },
+        )
+        .map_err(|_| OpenTokenError::Invalid)?;
+    let (expiry, position) = plaintext
+        .split_at_checked(EXPIRY_BYTES)
+        .ok_or(OpenTokenError::Invalid)?;
+    let expires_at = u64::from_be_bytes(expiry.try_into().map_err(|_| OpenTokenError::Invalid)?);
+    if now_ms >= expires_at {
+        return Err(OpenTokenError::Expired);
+    }
+    let position = std::str::from_utf8(position).map_err(|_| OpenTokenError::Invalid)?;
+    decode_keyset_cursor(position, fingerprint, expected_values)
+        .map_err(|_| OpenTokenError::Invalid)
+}
+
+fn decode_clock(bytes: &[u8]) -> Option<PolicyClock> {
+    let seconds = i64::from_be_bytes(bytes.get(..8)?.try_into().ok()?);
+    let micros = u32::from_be_bytes(bytes.get(8..12)?.try_into().ok()?);
+    PolicyClock::from_parts(seconds, micros).ok()
 }
 
 fn invalid_with_reason(reason: &'static str) -> async_graphql::Error {
@@ -532,17 +746,18 @@ fn invalid_with_reason(reason: &'static str) -> async_graphql::Error {
 
 /// Everything a cursor is bound to. A cursor reaches the expiry check only
 /// when all of it matches, so a mismatch never reveals that a cursor expired.
-fn associated_data(
+fn associated_data_for(
+    domain: &[u8],
     key_id: &str,
     entity: &str,
     fingerprint: &str,
     binding: &AuthorizedPageBinding,
 ) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(
-        AAD_DOMAIN.len() + key_id.len() + entity.len() + fingerprint.len() + binding.0.len() + 20,
+        domain.len() + key_id.len() + entity.len() + fingerprint.len() + binding.0.len() + 20,
     );
     for part in [
-        AAD_DOMAIN,
+        domain,
         key_id.as_bytes(),
         entity.as_bytes(),
         fingerprint.as_bytes(),
@@ -553,13 +768,41 @@ fn associated_data(
     bytes
 }
 
-fn now_ms() -> u64 {
+pub(super) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()
         .and_then(|elapsed| u64::try_from(elapsed.as_millis()).ok())
         // A clock before the epoch cannot establish that a cursor is live.
         .unwrap_or(u64::MAX)
+}
+
+/// How a context-bound authorized page binds and verifies its server
+/// [`PolicyClock`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuthorizedPageClock {
+    /// Seal `now` into the cursor on page 1 and evaluate continuations at that
+    /// verified pinned clock while it stays within `cursor_ttl` and not ahead
+    /// of `now`.
+    Pinned {
+        /// Current server wall clock for this request.
+        now: PolicyClock,
+    },
+    /// Seal `now` into the cursor on page 1 and refuse any continuation whose
+    /// pinned clock does not equal `now`.
+    Exact {
+        /// Current server wall clock for this request.
+        now: PolicyClock,
+    },
+}
+
+impl AuthorizedPageClock {
+    /// Current request server clock supplied by the host.
+    pub const fn now(self) -> PolicyClock {
+        match self {
+            Self::Pinned { now } | Self::Exact { now } => now,
+        }
+    }
 }
 
 /// One request for a context-bound authorized page.
@@ -572,6 +815,7 @@ pub struct AuthorizedPageRequest {
     pub(super) binding: AuthorizedPageBinding,
     pub(super) after: Option<String>,
     pub(super) limit: Option<i64>,
+    pub(super) clock: Option<AuthorizedPageClock>,
 }
 impl AuthorizedPageRequest {
     /// The first page under `binding`, with the default page size.
@@ -580,6 +824,7 @@ impl AuthorizedPageRequest {
             binding,
             after: None,
             limit: None,
+            clock: None,
         }
     }
     /// Continue after a continuation issued under the same binding.
@@ -590,6 +835,18 @@ impl AuthorizedPageRequest {
     /// Ask for at most this many visible rows.
     pub fn limit(mut self, limit: Option<i64>) -> Self {
         self.limit = limit;
+        self
+    }
+    /// Pin the server's [`PolicyClock`] into the signed cursor on page 1 and
+    /// reuse that verified clock across continuations within `cursor_ttl`.
+    pub fn with_pinned_clock(mut self, now: PolicyClock) -> Self {
+        self.clock = Some(AuthorizedPageClock::Pinned { now });
+        self
+    }
+    /// Pin the server's [`PolicyClock`] into the signed cursor on page 1 and
+    /// refuse continuations if the server clock no longer matches it.
+    pub fn with_exact_clock(mut self, now: PolicyClock) -> Self {
+        self.clock = Some(AuthorizedPageClock::Exact { now });
         self
     }
 }
@@ -756,6 +1013,7 @@ mod tests {
             "gomp1..".into(),
             format!("gomp2{}", &token[5..]),
             format!("goms1{}", &token[5..]),
+            format!("goms2{}", &token[5..]),
             format!("{token}.x"),
             format!("{token}="),
             token.replacen("gomp1.k1.", "gomp1.k 1.", 1),
@@ -896,5 +1154,127 @@ mod tests {
         assert_eq!(code(4).as_deref(), Some("PAGE_LIMIT_EXCEEDED"));
         assert_eq!(code(0).as_deref(), Some("INVALID_INPUT"));
         assert_eq!(code(-1).as_deref(), Some("INVALID_INPUT"));
+    }
+
+    #[test]
+    fn clock_bound_v2_cursors_pin_clock_enforce_ttl_and_refuse_incompatible_bounds() {
+        let config = config("k1", 1)
+            .with_cursor_ttl(Duration::from_secs(60))
+            .unwrap();
+        let t1 = PolicyClock::from_unix_seconds(1_700_000_000).unwrap();
+        let t_within = PolicyClock::from_unix_seconds(1_700_000_030).unwrap();
+        let t_expired = PolicyClock::from_unix_seconds(1_700_000_060).unwrap();
+        let t_before = PolicyClock::from_unix_seconds(1_699_999_999).unwrap();
+
+        let token = config
+            .seal_with_clock(&binding("g1"), ENTITY, ORDER, position(), t1, t1)
+            .unwrap();
+        assert!(token.starts_with("gomp2.k1."));
+
+        // V1 and V2 tokens are never interchangeable.
+        let v1 = config
+            .seal_at(&binding("g1"), ENTITY, ORDER, position(), 1_000)
+            .unwrap();
+        assert_eq!(
+            refused(config.open_at(&binding("g1"), ENTITY, ORDER, 2, &token, 2_000)),
+            None
+        );
+        assert!(
+            config
+                .open_with_clock(
+                    &binding("g1"),
+                    ENTITY,
+                    ORDER,
+                    2,
+                    &v1,
+                    AuthorizedPageClock::Pinned { now: t1 },
+                )
+                .is_err()
+        );
+
+        // Pinned mode recovers T1 while within TTL.
+        let (values, pinned) = config
+            .open_with_clock(
+                &binding("g1"),
+                ENTITY,
+                ORDER,
+                2,
+                &token,
+                AuthorizedPageClock::Pinned { now: t_within },
+            )
+            .unwrap();
+        assert_eq!(values, position());
+        assert_eq!(pinned, t1);
+
+        // Pinned mode refuses expired cursor and earlier clock.
+        let expired_err = config
+            .open_with_clock(
+                &binding("g1"),
+                ENTITY,
+                ORDER,
+                2,
+                &token,
+                AuthorizedPageClock::Pinned { now: t_expired },
+            )
+            .unwrap_err();
+        assert_eq!(
+            extension(&expired_err, "reason").as_deref(),
+            Some(AUTHORIZED_PAGE_CURSOR_EXPIRED_REASON)
+        );
+        let backward_err = config
+            .open_with_clock(
+                &binding("g1"),
+                ENTITY,
+                ORDER,
+                2,
+                &token,
+                AuthorizedPageClock::Pinned { now: t_before },
+            )
+            .unwrap_err();
+        assert_eq!(
+            extension(&backward_err, "reason").as_deref(),
+            Some(AUTHORIZED_PAGE_CURSOR_CLOCK_INCOMPATIBLE_REASON)
+        );
+
+        // Exact mode accepts T1 and refuses shifted T_within.
+        assert!(
+            config
+                .open_with_clock(
+                    &binding("g1"),
+                    ENTITY,
+                    ORDER,
+                    2,
+                    &token,
+                    AuthorizedPageClock::Exact { now: t1 },
+                )
+                .is_ok()
+        );
+        let mismatch_err = config
+            .open_with_clock(
+                &binding("g1"),
+                ENTITY,
+                ORDER,
+                2,
+                &token,
+                AuthorizedPageClock::Exact { now: t_within },
+            )
+            .unwrap_err();
+        assert_eq!(
+            extension(&mismatch_err, "reason").as_deref(),
+            Some(AUTHORIZED_PAGE_CURSOR_CLOCK_INCOMPATIBLE_REASON)
+        );
+
+        // Cross-binding replay fails authentication indistinguishably (no reason).
+        let replay_err = config
+            .open_with_clock(
+                &binding("g2"),
+                ENTITY,
+                ORDER,
+                2,
+                &token,
+                AuthorizedPageClock::Pinned { now: t_expired },
+            )
+            .unwrap_err();
+        assert_eq!(extension(&replay_err, "reason"), None);
     }
 }

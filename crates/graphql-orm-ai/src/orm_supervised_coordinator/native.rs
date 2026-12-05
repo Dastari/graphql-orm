@@ -72,9 +72,12 @@ impl AiProviderDynamicToolExecution for NativeExecution {
             return Err(AiError::Forbidden);
         }
         // Late classification of a broker execute that resolves to a
-        // generated mutation. Boxed: an inline future would enlarge this
-        // callback's stack frame in debug builds.
-        let brokered = Box::pin(self.classify_brokered(lease, result, index, &resolution)).await?;
+        // generated mutation. Built via heap_future so debug builds do not
+        // materialize each branch future in this callback's poll frame.
+        let brokered = crate::orm_support::heap_future(|| {
+            self.classify_brokered(lease, result, index, &resolution)
+        })
+        .await?;
         let pending = {
             let mut state = self.state.lock().await;
             state.calls = state
@@ -93,32 +96,38 @@ impl AiProviderDynamicToolExecution for NativeExecution {
             result.budget_reservation_id().0.to_string(),
         )?;
         let outcome = if let Some((resolved, disposition)) = brokered {
-            Box::pin(self.brokered_outcome(lease, result, context, resolved, disposition, pending))
-                .await?
+            crate::orm_support::heap_future(|| {
+                self.brokered_outcome(lease, result, context, resolved, disposition, pending)
+            })
+            .await?
         } else if crate::AiCapabilityBrokerOperation::from_tool_id(call.tool_id()).is_some() {
             let delivery = self
                 .capability_delivery
                 .as_ref()
                 .ok_or(AiError::Forbidden)?;
-            // Boxed like the other tool paths: in debug builds an inline
-            // broker future enlarges this callback's stack frame.
+            // Built on the heap like the other tool paths so debug builds do
+            // not materialize the broker future in this callback's poll frame.
             AiProviderDynamicToolOutcome::Application(Box::new(
-                Box::pin(self.services.applications.execute_capability_broker_call(
-                    lease,
-                    result,
-                    context,
-                    self.route.clone(),
-                    delivery,
-                ))
+                crate::orm_support::heap_future(|| {
+                    self.services.applications.execute_capability_broker_call(
+                        lease,
+                        result,
+                        context,
+                        self.route.clone(),
+                        delivery,
+                    )
+                })
                 .await?,
             ))
         } else {
-            let classification = Box::pin(self.services.applications.classify_native_tool_call(
-                lease,
-                result,
-                &context,
-                self.route.clone(),
-            ))
+            let classification = crate::orm_support::heap_future(|| {
+                self.services.applications.classify_native_tool_call(
+                    lease,
+                    result,
+                    &context,
+                    self.route.clone(),
+                )
+            })
             .await?;
             let disposition = match classification {
                 crate::orm_tools::NativeToolClassification::Admitted(disposition) => disposition,
@@ -138,34 +147,38 @@ impl AiProviderDynamicToolExecution for NativeExecution {
             match (disposition, pending) {
                 (AiApplicationToolDisposition::ReadOnly, _) => {
                     AiProviderDynamicToolOutcome::Application(Box::new(
-                        Box::pin(self.services.applications.execute_read_only(
-                            lease,
-                            result,
-                            context,
-                            self.route.clone(),
-                        ))
+                        crate::orm_support::heap_future(|| {
+                            self.services.applications.execute_read_only(
+                                lease,
+                                result,
+                                context,
+                                self.route.clone(),
+                            )
+                        })
                         .await?,
                     ))
                 }
                 (_, Some(pending)) => AiProviderDynamicToolOutcome::NativeControl(Box::new(
-                    self.services
-                        .consequential
-                        .pause_native_consequential_call(
+                    crate::orm_support::heap_future(|| {
+                        self.services.consequential.pause_native_consequential_call(
                             lease,
                             result,
                             context,
                             &pending,
                             &self.route,
                         )
-                        .await?,
+                    })
+                    .await?,
                 )),
                 (AiApplicationToolDisposition::AutomaticMutation, None) => {
-                    match Box::pin(self.services.applications.execute_automatic_mutation(
-                        lease,
-                        result,
-                        context,
-                        self.route.clone(),
-                    ))
+                    match crate::orm_support::heap_future(|| {
+                        self.services.applications.execute_automatic_mutation(
+                            lease,
+                            result,
+                            context,
+                            self.route.clone(),
+                        )
+                    })
                     .await?
                     {
                         crate::AiConsequentialToolCallOutcome::Persisted(result) => {
@@ -177,22 +190,26 @@ impl AiProviderDynamicToolExecution for NativeExecution {
                     }
                 }
                 (AiApplicationToolDisposition::ApprovalRequired, None) => {
-                    let prepared = self
-                        .services
-                        .consequential
-                        .prepare_native_approval(lease, result, context)
-                        .await?;
+                    let prepared = crate::orm_support::heap_future(|| {
+                        self.services
+                            .consequential
+                            .prepare_native_approval(lease, result, context)
+                    })
+                    .await?;
                     // Retain the candidate before egress: any later failure abandons it under the active run fence.
                     {
                         let mut state = self.state.lock().await;
                         state.pending = Some(prepared.clone());
                         state.failure_lease = Some(prepared.lease().clone());
                     }
-                    let receipt = self
-                        .services
-                        .consequential
-                        .prepare_native_approval_receipt(prepared.lease(), &prepared, &self.route)
-                        .await?;
+                    let receipt = crate::orm_support::heap_future(|| {
+                        self.services.consequential.prepare_native_approval_receipt(
+                            prepared.lease(),
+                            &prepared,
+                            &self.route,
+                        )
+                    })
+                    .await?;
                     AiProviderDynamicToolOutcome::NativeControl(Box::new(receipt))
                 }
             }
@@ -317,11 +334,11 @@ impl NativeExecution {
         let Some(delivery) = &self.capability_delivery else {
             return Ok(None);
         };
-        let Ok(Some(resolved)) = Box::pin(
+        let Ok(Some(resolved)) = crate::orm_support::heap_future(|| {
             self.services
                 .applications
-                .resolve_brokered_mutation(lease, result, index, delivery),
-        )
+                .resolve_brokered_mutation(lease, result, index, delivery)
+        })
         .await
         else {
             return Ok(None);
@@ -344,14 +361,16 @@ impl NativeExecution {
         {
             return Err(AiError::Forbidden);
         }
-        Box::pin(crate::orm_tools::brokered_rules_admit(
-            self.rules.as_ref(),
-            lease,
-            &self.scope,
-            &self.fingerprint,
-            &resolved.tool_fingerprint,
-            binding,
-        ))
+        crate::orm_support::heap_future(|| {
+            crate::orm_tools::brokered_rules_admit(
+                self.rules.as_ref(),
+                lease,
+                &self.scope,
+                &self.fingerprint,
+                &resolved.tool_fingerprint,
+                binding,
+            )
+        })
         .await
         .map_err(|_| AiError::Forbidden)?;
         let disposition = if approval == crate::AiApprovalRule::None {
@@ -376,21 +395,23 @@ impl NativeExecution {
         pending: Option<crate::AiPreparedNativeApproval>,
     ) -> Result<AiProviderDynamicToolOutcome, AiError> {
         Ok(match (disposition, pending) {
-            // Each effect future is boxed: built inline, it would enlarge
-            // this frame in debug builds.
+            // Each effect future is built on the heap so debug builds do not
+            // materialize every branch future in this poll frame.
             (_, Some(pending)) => AiProviderDynamicToolOutcome::NativeControl(Box::new(
-                Box::pin(self.services.consequential.pause_brokered_native_call(
-                    lease,
-                    result,
-                    context,
-                    &pending,
-                    &self.route,
-                    resolved,
-                ))
+                crate::orm_support::heap_future(|| {
+                    self.services.consequential.pause_brokered_native_call(
+                        lease,
+                        result,
+                        context,
+                        &pending,
+                        &self.route,
+                        resolved,
+                    )
+                })
                 .await?,
             )),
             (AiApplicationToolDisposition::AutomaticMutation, None) => {
-                match Box::pin(
+                match crate::orm_support::heap_future(|| {
                     self.services
                         .applications
                         .execute_brokered_automatic_mutation(
@@ -403,8 +424,8 @@ impl NativeExecution {
                                 rules: self.rules.clone(),
                                 scope: self.scope.clone(),
                             },
-                        ),
-                )
+                        )
+                })
                 .await?
                 {
                     crate::AiConsequentialToolCallOutcome::Persisted(result) => {
@@ -416,24 +437,25 @@ impl NativeExecution {
                 }
             }
             (AiApplicationToolDisposition::ApprovalRequired, None) => {
-                let prepared = Box::pin(
+                let prepared = crate::orm_support::heap_future(|| {
                     self.services
                         .consequential
-                        .prepare_brokered_native_approval(lease, result, context, resolved),
-                )
+                        .prepare_brokered_native_approval(lease, result, context, resolved)
+                })
                 .await?;
                 {
                     let mut state = self.state.lock().await;
                     state.pending = Some(prepared.clone());
                     state.failure_lease = Some(prepared.lease().clone());
                 }
-                let receipt =
-                    Box::pin(self.services.consequential.prepare_native_approval_receipt(
+                let receipt = crate::orm_support::heap_future(|| {
+                    self.services.consequential.prepare_native_approval_receipt(
                         prepared.lease(),
                         &prepared,
                         &self.route,
-                    ))
-                    .await?;
+                    )
+                })
+                .await?;
                 AiProviderDynamicToolOutcome::NativeControl(Box::new(receipt))
             }
             (AiApplicationToolDisposition::ReadOnly, None) => return Err(AiError::Forbidden),

@@ -1033,38 +1033,95 @@ async fn include_index_differs_from_plain_index() -> Result<(), Box<dyn std::err
 #[tokio::test]
 #[ignore = "requires a disposable SQL Server container"]
 async fn opaque_partial_index_differs_from_plain_index() -> Result<(), Box<dyn std::error::Error>> {
-    use graphql_orm::graphql::orm::{MigrationStep, build_migration_plan, introspect_mssql_schema};
+    use graphql_orm::graphql::orm::{
+        IndexDirection, MigrationStep, build_migration_plan, introspect_mssql_schema,
+        try_build_migration_plan, try_render_migration_step,
+    };
 
     let mut server = OwnedSqlServer::start().await?;
     execute_batch(
         &server.connection_string,
-        "CREATE TABLE dbo.GraphqlOrmRestoredRecords (id INT PRIMARY KEY, value BIGINT NOT NULL, payload BIGINT NOT NULL);
-         CREATE INDEX idx_restored_value ON dbo.GraphqlOrmRestoredRecords (value) INCLUDE (payload) WHERE value > 1;",
+        "CREATE TABLE dbo.GraphqlOrmRestoredRecords (
+             id INT PRIMARY KEY, value BIGINT NOT NULL, note NVARCHAR(32), priority INT
+         );
+         CREATE INDEX idx_restored_value ON dbo.GraphqlOrmRestoredRecords (value) WHERE value > 1;
+         CREATE INDEX idx_covering ON dbo.GraphqlOrmRestoredRecords (value DESC) INCLUDE (priority, note);
+         CREATE INDEX idx_filtered_covering ON dbo.GraphqlOrmRestoredRecords (value DESC) INCLUDE (priority, note)
+             WHERE value > 2;",
     )
     .await?;
     let db = writable(&server.connection_string).await?;
     let live = introspect_mssql_schema(&db).await?;
     let mut target = live.clone();
-    let index = target
+    for (name, has_filter) in [("idx_covering", false), ("idx_filtered_covering", true)] {
+        let index = target
+            .tables
+            .iter_mut()
+            .flat_map(|table| &mut table.indexes)
+            .find(|index| index.name == name)
+            .expect("index should be introspected");
+        assert_eq!(index.columns, ["value"]);
+        assert_eq!(index.column_directions, [IndexDirection::Desc]);
+        assert_eq!(index.included_columns, ["priority", "note"]);
+        if has_filter {
+            let filter = index.predicate.take().expect("partial index filter");
+            assert!(filter.column.is_empty());
+            assert!(filter.values[0].contains("2"));
+            let mut filtered_index = index.clone();
+            filtered_index.predicate = Some(filter);
+            let step = MigrationStep::CreateIndex {
+                table_name: "dbo.GraphqlOrmRestoredRecords".into(),
+                index: filtered_index,
+            };
+            let rendered = try_render_migration_step(DatabaseBackend::Mssql, &step)?;
+            assert_eq!(rendered.len(), 1);
+            assert!(
+                rendered[0].contains("INCLUDE ([priority], [note])")
+                    && rendered[0].contains("WHERE")
+                    && rendered[0].contains("2"),
+                "rendered SQL should preserve both INCLUDE and validated filter: {}",
+                rendered[0]
+            );
+        } else {
+            assert!(index.predicate.is_none());
+        }
+    }
+    let filtered = target
         .tables
         .iter_mut()
         .flat_map(|table| &mut table.indexes)
         .find(|index| index.name == "idx_restored_value")
-        .expect("index should be introspected");
-    assert_eq!(index.included_columns, ["payload"]);
-    let filter = index.predicate.take().expect("partial index filter");
+        .expect("filtered index should be introspected");
+    let filter = filtered.predicate.take().expect("partial index filter");
     assert!(filter.column.is_empty());
-
-    let plan = build_migration_plan(DatabaseBackend::Mssql, &live, &target);
-    assert!(plan.steps.iter().any(|step| matches!(
-        step,
-        MigrationStep::DropIndex { index_name, .. } if index_name == "idx_restored_value"
-    )));
-    assert!(plan.steps.iter().any(|step| matches!(
-        step,
-        MigrationStep::CreateIndex { index, .. }
-            if index.name == "idx_restored_value" && index.predicate.is_none() && index.included_columns == ["payload"]
-    )));
+    assert!(filter.values[0].contains("1"));
+    assert_ne!(live.stable_hash(), target.stable_hash());
+    let error = try_build_migration_plan(DatabaseBackend::Mssql, &live, &target)
+        .expect_err("declaring plain indexes over live opaque indexes must fail");
+    assert!(error.to_string().contains("has opaque catalog metadata"));
+    assert!(
+        db.schema()
+            .validate(&live, &target)?
+            .diagnostics
+            .iter()
+            .any(|d| d.kind == SchemaDiagnosticKind::IndexMismatch)
+    );
+    assert!(
+        build_migration_plan(DatabaseBackend::Mssql, &live, &target)
+            .steps
+            .is_empty()
+    );
+    for table in &mut target.tables {
+        table.indexes.clear();
+    }
+    // Non-filtered covering indexes are modeled via `included_columns`, so omitting
+    // `idx_covering` plans a drop while the two opaque filtered indexes stay in place.
+    let drop_plan = build_migration_plan(DatabaseBackend::Mssql, &live, &target);
+    assert_eq!(drop_plan.steps.len(), 1, "{:?}", drop_plan.steps);
+    assert!(matches!(
+        &drop_plan.steps[0],
+        MigrationStep::DropIndex { index_name, .. } if index_name == "idx_covering"
+    ));
     server.cleanup()?;
     Ok(())
 }

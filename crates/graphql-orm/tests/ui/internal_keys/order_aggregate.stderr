@@ -1,0 +1,5 @@
+error: internal_key relations cannot declare `order_aggregate`: parent ordering would evaluate the internal join
+  --> tests/ui/internal_keys/order_aggregate.rs:25:9
+   |
+25 |         internal_key(from = "binding", to = "binding", side = "source"),
+   |         ^^^^^^^^^^^^

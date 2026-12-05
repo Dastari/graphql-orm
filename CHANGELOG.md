@@ -134,6 +134,123 @@ for historical context.
   Generated DDL, reads, writes and row decoding use that column. Conditional
   indexes on literal dotted predicate columns round-trip on SQLite and PostgreSQL.
 
+## Unreleased - ORM/macros 0.273.0
+
+- **Action needed.** Bind authorized scan cursors to the caller, grants, and
+  optional host context, and add cursor expiry. `AuthorizedScanConfig` now seals
+  continuations with the `goms2.<key_id>.<sealed>` XChaCha20-Poly1305 codec,
+  authenticating `AuthSubject` (`id`, `user_id`, `tenant_id`, `organization_id`,
+  `actor_id`, `roles`, `scopes`), `DbAuthContext` (`subject`, `user_id`,
+  `tenant_id`, `organization_id`, `actor_id`, `roles`, `scopes`,
+  `policy_version`), `SystemAccess` (`name`, `capabilities` from request context
+  and `Database::system_access()`), optional host-authored `ScanCursorBinding` /
+  `AuthorizedScanConfig::with_binding_fn` components (on both GraphQL and
+  repository surfaces, including `EntityQuery::with_scan_cursor_binding` and
+  `Database::with_scan_cursor_binding`), query surface (`graphql` vs
+  `repository`), entity name, keyset order, filter identities, and optional
+  `PolicyClock` in AEAD associated data. GraphQL scans without any ORM identity
+  or host binding fail closed with `AUTHORIZATION_MISCONFIGURED`. Continuations
+  enforce a configurable cursor TTL (default 1 hour,
+  `AUTHORIZED_SCAN_DEFAULT_CURSOR_TTL`) and an 8 KiB default cursor cap
+  (`AUTHORIZED_SCAN_DEFAULT_MAX_CURSOR_BYTES`; positions over the cap fail at
+  issue with `AUTHORIZATION_MISCONFIGURED`, raisable up to 64 KiB via
+  `with_max_cursor_bytes`), and support key-ID rotation through
+  `AuthorizedScanConfig::with_keys` (`AuthorizedPageKeys`) and
+  `with_cursor_ttl`. Existing `AuthorizedScanConfig::new` callers continue to
+  compile under `AUTHORIZED_SCAN_DEFAULT_KEY_ID`. Pre-upgrade `goms1` cursors
+  become invalid (during rolling deploys, old and new replicas refuse each
+  other's cursors), all cursor refusal paths return the same `CURSOR_INVALID`
+  error without a `reason` extension, and cursors remain positions rather than
+  credentials.
+  [Migration](MIGRATION.md#02720-bind-authorized-scan-cursors-to-the-caller-and-add-expiry)
+- **No action** (refs #1071). Runtime Create initializes managed node versions
+  to `1` even when the version field has no schema default.
+  [Migration](MIGRATION.md#02700-runtime-create-without-a-version-default)
+- Preserve queued change events, generated subscription delivery, and deferred
+  actions after request cancellation once a standalone generated write starts
+  committing (#1021). Detached writes run their deferred actions under a
+  per-database concurrency bound (`DatabaseBuilder::detached_write_concurrency`,
+  default 64), are counted for graceful shutdown
+  (`Database::drain_detached_writes`), and log a failed commit at error level
+  under `graphql_orm::post_commit`. Outside a Tokio runtime the commit stays on
+  the caller's future.
+- Associate batched SQL Server relation rows and counts by database equality
+  when a string-shaped key can represent a native temporal value (#1049).
+- Add `RowPolicy::can_write_post_image` with a transaction-bound reader for
+  policy decisions that depend on uncommitted writes (#1050). Its reads are
+  decided for the write's caller: a generated GraphQL write's request context
+  and surface reach entity, row and field policies, and a repository write's
+  reads keep the transaction's authority.
+
+[Migration](MIGRATION.md#02730-generated-write-dispatch-and-transaction-bound-policies)
+
+## Unreleased - ORM/macros 0.269.0
+
+- **Action needed** (#880). PostgreSQL and SQL Server introspection retain
+  included columns as opaque catalog metadata. SQLite and PostgreSQL also
+  retain index properties the model cannot express. Migration diffs preserve
+  these indexes on retained tables. Validation, migration planning, and
+  runtime baseline certification reject conflicting declarations.
+  [Migration](MIGRATION.md#02690-opaque-catalog-indexes)
+- **No action** (#1038). Runtime static conversion decodes portable PostgreSQL
+  quoted names. CI exercises explicit SQLite and SQL Server conversion in one build.
+
+## Unreleased - ORM/macros 0.268.0
+
+- **No action** (refs #1018). Add the opt-in
+  `internal_key(from = "...", to = "...", side = "source" | "target" | "both")`
+  relation option for asymmetric server-side join pairs where one side stays
+  off public GraphQL projections and client relation coordinates while the
+  other side—or the target's repository write API and admitted non-read
+  surfaces—keeps its existing surface. Ordinary disclosure checks remain the
+  default. Traversal binds the complete tuple with batched/direct
+  database-match parity (following SQL Server column collation for case and
+  trailing-space comparison; store key members in canonical form), reapplies
+  both entities' authorization, and refuses `filter`, `order_aggregate`,
+  `search_relation`, `propagate_change = "up"`, `nested_create` and `emit_fk`
+  at compile time. Each `side` discloses whatever the opposite side's admitted
+  surfaces expose: a readable target column returns the source's private value
+  verbatim (`side = "source"`), retained target filters allow character-by-character
+  recovery through traversal (`side = "both"` / `"source"`), and a writable
+  readable source key gives creators a chosen-value equality test against the
+  target's unreadable column (`side = "target"`). For existing
+  `server_only_key` relations, targets with non-ASCII or over-63-byte table
+  names are now refused as documented, and `nested_create` is refused directly
+  (already refused in practice via public create-field checks).
+  [Migration](MIGRATION.md#02680-asymmetric-internal-relation-keys)
+
+## Unreleased - ORM/macros 0.265.0
+
+- **No action** (refs #1026). Add opt-in entity-level
+  `#[graphql_orm(derived_scalar(...))]` declarations for compile-time,
+  backend-portable computed read scalars over an entity's persisted columns and
+  a bounded server-supplied request clock (`PolicyClock`, `:now`). Generated
+  root and relation `where` filters (`eq`, `ne`, `inList`, `notIn`), `orderBy`,
+  keyset cursors, and signed clock-pinned authorized pages
+  (`fetch_authorized_page_with_clock`, `AuthorizedPageClock`, `PinnedClockNode`,
+  `gomp2`) evaluate the derived scalar with aligned cross-backend string
+  (binary/`"C"`/SQL Server `BIN2` with trailing-space preservation) and
+  microsecond UTC temporal comparisons (normalizing ISO-8601/RFC 3339 shapes
+  and mapping unparseable stored text to `NULL`/`UNKNOWN`) before pagination
+  and counts, compose with row and source-column field policies, inherit source
+  classification and export policy, and refuse incompatible clock or derived
+  statement parameter bounds. Stored temporal shapes accepted by the write path
+  outside the portable grammar (leap seconds `:60`, Unicode minus signs, offsets
+  beyond `±14:00` or with non-zero seconds, more than 9 fractional digits, and
+  UTC instants outside years `0001`–`9999`) are treated as unknown on every
+  backend. Any non-ASCII character anywhere in the stored value, or surrounding
+  whitespace other than space, tab, CR, or LF, also makes the derived comparison
+  unknown. Derived scalars are excluded from write inputs, bulk-write filters,
+  `Changed` subscriptions, migrations, and backup.
+  [Migration](MIGRATION.md#02650-server-derived-scalar-filters-and-keyset-ordering)
+
+- **No action** (refs #1026). Generated `WhereInput` types with relation filters
+  gain a hidden internal field, `__gom_related_clock`, which keeps the
+  clock-rebindable renderers for prepared relation predicates so that related-row
+  filters can be re-evaluated at the verified pinned clock. It is marked
+  `#[doc(hidden)]` and `#[graphql(skip)]` and is not part of the public GraphQL
+  schema.
+
 ## Unreleased - ORM/macros 0.264.0
 
 - **No action** (refs #724). Standalone generated single-row GraphQL creates

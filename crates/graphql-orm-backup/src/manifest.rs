@@ -150,7 +150,10 @@ pub struct ObjectBackupEntry {
     pub content_key: String,
     /// SHA-256 checksum of the object bytes.
     pub sha256_hex: String,
-    /// Observed object size for new entries; historical values remain advisory.
+    /// Measured object size for library-written format-3 manifests; enforced as
+    /// a per-object read ceiling by default unless the sealing key opted out
+    /// through [`crate::ManifestAuthenticator::without_object_size_limits_for_key`].
+    /// Historical format-1/2 values remain advisory.
     pub size_bytes: u64,
     /// Optional MIME type.
     pub mime_type: Option<String>,
@@ -216,7 +219,10 @@ pub fn verify_manifest_checksum(manifest: &BackupSnapshotManifest) -> Result<(),
 /// Sets the checksum and host-keyed seal on a current-format manifest.
 ///
 /// The manifest's entries are validated first, so a manifest that restore
-/// would refuse is never sealed.
+/// would refuse is never sealed. Format-3 object `size_bytes` values bound
+/// verification, restore, and compaction reads by default; hosts sealing their
+/// own manifests with advisory sizes must opt the sealing key out with
+/// [`ManifestAuthenticator::without_object_size_limits_for_key`].
 ///
 /// # Errors
 ///
@@ -464,6 +470,14 @@ pub async fn load_manifest(
     repository: &dyn BackupRepository,
     snapshot_id: Uuid,
 ) -> Result<BackupSnapshotManifest, BackupError> {
+    load_manifest_with_identity(repository, snapshot_id, &mut None).await
+}
+
+pub(crate) async fn load_manifest_with_identity(
+    repository: &dyn BackupRepository,
+    snapshot_id: Uuid,
+    verified_identity: &mut Option<Uuid>,
+) -> Result<BackupSnapshotManifest, BackupError> {
     let authenticator = required_authenticator(repository)?;
     let key = manifest_key(snapshot_id);
     let bytes = crate::collect_backup_stream(
@@ -480,7 +494,7 @@ pub async fn load_manifest(
         });
     }
     verify_manifest_authenticity(authenticator, &manifest)?;
-    verify_repository_binding(repository, &manifest).await?;
+    verify_repository_binding_with_identity(repository, &manifest, verified_identity).await?;
     Ok(manifest)
 }
 
@@ -542,6 +556,14 @@ pub async fn load_manifest_chain(
     repository: &dyn BackupRepository,
     snapshot_id: Uuid,
 ) -> Result<Vec<BackupSnapshotManifest>, BackupError> {
+    load_manifest_chain_with_identity(repository, snapshot_id, &mut None).await
+}
+
+pub(crate) async fn load_manifest_chain_with_identity(
+    repository: &dyn BackupRepository,
+    snapshot_id: Uuid,
+    verified_identity: &mut Option<Uuid>,
+) -> Result<Vec<BackupSnapshotManifest>, BackupError> {
     let mut chain = Vec::new();
     let mut seen = HashSet::new();
     let mut next = Some(snapshot_id);
@@ -553,7 +575,8 @@ pub async fn load_manifest_chain(
             });
         }
 
-        let manifest = load_manifest(repository, current_snapshot_id).await?;
+        let manifest =
+            load_manifest_with_identity(repository, current_snapshot_id, verified_identity).await?;
         next = manifest.parent_snapshot_id;
         chain.push(manifest);
     }
@@ -803,10 +826,25 @@ pub(crate) async fn verify_repository_binding(
     repository: &dyn BackupRepository,
     manifest: &BackupSnapshotManifest,
 ) -> Result<(), BackupError> {
+    verify_repository_binding_with_identity(repository, manifest, &mut None).await
+}
+
+pub(crate) async fn verify_repository_binding_with_identity(
+    repository: &dyn BackupRepository,
+    manifest: &BackupSnapshotManifest,
+    verified_identity: &mut Option<Uuid>,
+) -> Result<(), BackupError> {
     if manifest.format_version < BACKUP_FORMAT_VERSION {
         return Ok(());
     }
-    let identity = repository_identity(repository, false).await?;
+    let identity = match *verified_identity {
+        Some(identity) => identity,
+        None => {
+            let identity = repository_identity(repository, false).await?;
+            *verified_identity = Some(identity);
+            identity
+        }
+    };
     if manifest
         .authentication
         .as_ref()

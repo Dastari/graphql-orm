@@ -1,0 +1,5 @@
+error: internal_key relations cannot declare `nested_create`: nested creates bind keys from client input rather than server-side internal keys
+  --> tests/ui/internal_keys/nested_create.rs:25:9
+   |
+25 |         internal_key(from = "binding", to = "binding", side = "source"),
+   |         ^^^^^^^^^^^^

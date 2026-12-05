@@ -3,12 +3,32 @@ title: "Changelog"
 kind: reference
 status: active
 owner: graphql-orm-backup-maintainers
-last_reviewed: 2026-12-03
+last_reviewed: 2026-12-04
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.40.0
+
+- **Breaking (Action needed):** Enforce authenticated format-3 manifest
+  `ObjectBackupEntry::size_bytes` read ceilings by default without opt-in across
+  `verify_manifest_and_objects*`, `restore_objects*` (both reads),
+  `restore_snapshot*` preflight, and `compact_chain*` (deduplicated chain
+  verification retaining per-manifest provenance and keeping the smallest
+  recorded size per `content_key` across enforcing manifests), failing with
+  `BackupError::CapacityExceeded` on oversized hints or trailing bytes (#1074).
+  - Remove the early-stop stream wrapper in `ObjectReadBounds::open` so trailing
+    bytes past the recorded size (including at chunk-aligned boundaries) fail
+    verification, restore, and compaction instead of silently truncating, and
+    compacted manifests record true measured sizes.
+  - Add `ManifestAuthenticator::without_object_size_limits_for_key(&key)` as an
+    explicit per-key opt-out for host-sealed format-3 manifests with advisory
+    sizes; keep `ManifestAuthenticator::with_object_size_limits_for_key` as a
+    deprecated validated no-op. Historical format-1 and format-2 manifests keep
+    using `BackupCapacityLimits::object_bytes`.
+  - [Migration](MIGRATION.md#0390-to-0400-default-on-manifest-object-size-bounds-and-compaction-reads)
 
 ## Unreleased - 0.39.0
 
@@ -16,6 +36,68 @@ supersedes: []
   repository and restore adapters that expose `BlobStore`. Storage 0.26
   uses `secrecy::SecretString` for S3 secret access keys.
   [Migration](MIGRATION.md#0390-storage-026-compatibility)
+
+## Unreleased - 0.38.0
+
+- **Action needed for non-reentrant or single-buffer custom `RestoreObjectSink`
+  implementations:** `restore_objects` now invokes
+  `RestoreObjectSink::restore_object_stream` concurrently across up to
+  `DEFAULT_OBJECT_CONCURRENCY` (8) objects at a time (stopping new writes after
+  a failure while awaiting writes already in flight before releasing the lock).
+  Override `RestoreObjectSink::max_concurrency` to `1`, call
+  `BlobStoreRestoreObjectSink::with_max_concurrency(1)`, or pass
+  `RestoreObjectsConfig::default().with_object_concurrency(1)` to
+  `restore_objects_with_config` for sequential writes.
+- **Deduplicated backup object I/O:** Batch-deduplicate object references by
+  `content_key`, check `repository.blob_exists` before uploading, and reuse the
+  streamed source SHA-256 when a conditional upload races and reaches EOF,
+  eliminating redundant uploads and duplicate source reads while preserving
+  independent source and bounded repository verification.
+- **Single-pass streaming JSONL + zstd codecs off async workers:** Encode table
+  and change payloads in a single streaming pass (enforcing decoded, stage, and
+  stored limits before writing any database payload), decode restore payloads
+  line-by-line from `BufReader<zstd::Decoder<_>>` without buffering whole
+  decompressed payloads, and offload compression/decompression off Tokio async
+  worker threads.
+- **Eliminate redundant verify, restore, compaction, and prune reads:**
+  - `restore_snapshot` preserves secure-by-default pre-write validation of every
+    chain database payload (streaming SHA-256 + `buffered_bytes`, without full
+    decode) and deduplicated verification of unique chain object blobs with
+    `repository-id` checked once per chain; adds `restore_snapshot_with_config`,
+    `RestoreSnapshotConfig`, and `RestoreObjectVerification::SkipObjects` as an
+    explicit opt-in to skip object blob reads when objects are verified or
+    restored separately before publishing the staging database.
+  - `load_manifest_chain`, `prune`, `delete_snapshot`, backup, and compaction
+    verify `repository-id` once per operation instead of once per manifest.
+  - `prune` and `delete_snapshot` resolve retained chains from already-loaded
+    manifests, reuse the post-delete snapshot listing for orphan cleanup, and
+    execute blob deletions with bounded concurrency while awaiting every
+    in-flight delete outcome before releasing the repository lock on error.
+  - `verify_object_checksums`, `verify_manifest_and_objects`, `compact_chain`,
+    and `restore_objects` deduplicate `content_key` verification reads, and
+    `compact_chain` reuses verified object sizes instead of verifying twice
+    while continuing to accept and ignore row-less `Create`/`Update` changes.
+  - `BlobStoreRestoreObjectSink` uses direct `put_blob_if_not_exists` without a
+    preceding `blob_exists` round trip.
+- **ORM adapter checks:**
+  - `OrmBackupAdapter::restore_target_is_empty` uses `SELECT 1 FROM <table> LIMIT 1`
+    instead of `SELECT COUNT(*)`.
+  - `OrmBackupObjectIndex` aligns recorded SHA-256 validation with canonical
+    lowercase hex (`manifest::validate_sha256_hex`).
+- **Dependency & structure cleanup:** Replace umbrella `futures` with
+  `futures-util` (`default-features = false, features = ["std"]`), move unused
+  `secrecy` out of the `smb` feature into `[dev-dependencies]`, and extract
+  `compact` and `payload` internal modules from `backup`.
+  [Migration](MIGRATION.md#0370-to-0380-streaming-payload-codecs-deduplicated-reads-and-dependency-cleanup).
+
+## Unreleased - 0.37.0
+
+- Add opt-in object read ceilings for authenticated, repository-bound manifests
+  sealed with designated keys. Format-3 manifests written by graphql-orm-backup
+  0.17.0 or later record measured sizes, so hosts can designate their current
+  signing key. Hosts that seal manifests themselves must confirm the sizes first.
+- Bound dedupe comparison reads by the confirmed source size.
+- Document applying repository capacity limits to ORM object-index backfill.
 
 ## Unreleased - 0.36.0
 

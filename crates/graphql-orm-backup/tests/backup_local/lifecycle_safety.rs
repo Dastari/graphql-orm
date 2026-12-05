@@ -9,7 +9,7 @@ use std::sync::{
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use futures::StreamExt;
+use futures_util::StreamExt;
 use graphql_orm_backup::{
     BackupByteLimit, BackupCancellation, BackupCapacityLimitKind, BackupCapacityLimits,
     BackupChangeAction, BackupChangeExport, BackupError, BackupExecutionOptions, BackupObjectIndex,
@@ -34,6 +34,172 @@ use uuid::Uuid;
 // ---------------------------------------------------------------------------
 // #481 snapshot lifecycle
 // ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn dedupe_comparison_reads_are_bounded_by_the_confirmed_source_size() {
+    let temp = TempDir::new().expect("temp dir");
+    let source = b"payload";
+    let key = object_content_key(&bytes_sha256_hex(source));
+    let mut repository = Hooked::new(repository(&temp));
+    let longer = Bytes::from_static(b"payload++++");
+    repository
+        .put_blob(&key, longer.clone())
+        .await
+        .expect("existing longer blob");
+    let chunks_read = Arc::new(AtomicUsize::new(0));
+    repository.counted_object_read = Some((key, longer, Arc::clone(&chunks_read)));
+
+    let result = create_full_backup(
+        &repository,
+        &Database::with_rows("users", 1),
+        &Objects::with_object(source),
+        full_request(id(1), 1),
+    )
+    .await;
+
+    assert_eq!(chunks_read.load(Ordering::SeqCst), source.len() + 1);
+    assert!(matches!(
+        result,
+        Err(BackupError::CapacityExceeded { limit_bytes: 7 })
+    ));
+}
+
+#[tokio::test]
+async fn compaction_enforces_manifest_object_size_bound_by_default() {
+    let temp = TempDir::new().expect("temp dir");
+    let original = Bytes::from_static(b"original");
+    let base_repo = repository(&temp);
+    let source = create_full_backup(
+        &base_repo,
+        &Database::with_rows("users", 1),
+        &Objects::with_object(b"original"),
+        full_request(id(1), 1),
+    )
+    .await
+    .expect("create format-3 backup");
+    let object_key = source.manifest.objects[0].content_key.clone();
+
+    // 1. Clean compaction verifies each unique object once across the chain and
+    //    records its true measured size.
+    let hooked = Hooked::new(repository(&temp));
+    let chunks_read = Arc::new(AtomicUsize::new(0));
+    *hooked.scripted_object_reads.lock().expect("hook") = Some(ScriptedObjectReads {
+        key: object_key.clone(),
+        reads: vec![(vec![original.slice(..4), original.slice(4..)], None)],
+        chunks_read: Arc::clone(&chunks_read),
+    });
+    let compacted = compact_chain(
+        &hooked,
+        CompactChainRequest {
+            snapshot_id: id(2),
+            source_snapshot_id: id(1),
+            created_at: 2,
+            app_id: "example-app".to_string(),
+            app_version: "0.1.0".to_string(),
+        },
+    )
+    .await
+    .expect("clean compaction succeeds");
+    assert_eq!(compacted.manifest.objects[0].size_bytes, 8);
+    assert_eq!(
+        chunks_read.load(Ordering::SeqCst),
+        2,
+        "compaction verifies the unique object once (2 chunks)"
+    );
+
+    // 2. Trailing bytes appended right on the recorded chunk boundary fail
+    //    compaction with CapacityExceeded without polling further unread chunks.
+    let hooked = Hooked::new(repository(&temp));
+    let chunks_read = Arc::new(AtomicUsize::new(0));
+    *hooked.scripted_object_reads.lock().expect("hook") = Some(ScriptedObjectReads {
+        key: object_key.clone(),
+        reads: vec![(
+            vec![
+                original.slice(..4),
+                original.slice(4..),
+                Bytes::from_static(b"tail"),
+                Bytes::from_static(b"unread"),
+            ],
+            None,
+        )],
+        chunks_read: Arc::clone(&chunks_read),
+    });
+    let error = compact_chain(
+        &hooked,
+        CompactChainRequest {
+            snapshot_id: id(3),
+            source_snapshot_id: id(1),
+            created_at: 3,
+            app_id: "example-app".to_string(),
+            app_version: "0.1.0".to_string(),
+        },
+    )
+    .await
+    .expect_err("compaction must reject chunk-aligned trailing bytes");
+    assert!(
+        matches!(error, BackupError::CapacityExceeded { limit_bytes: 8 }),
+        "expected CapacityExceeded(8), got {error:?}"
+    );
+    assert_eq!(chunks_read.load(Ordering::SeqCst), 3);
+
+    // 3. A straddling chunk past the recorded size fails before polling unread chunks.
+    let hooked = Hooked::new(repository(&temp));
+    let chunks_read = Arc::new(AtomicUsize::new(0));
+    *hooked.scripted_object_reads.lock().expect("hook") = Some(ScriptedObjectReads {
+        key: object_key.clone(),
+        reads: vec![(
+            vec![
+                Bytes::from_static(b"original-tail"),
+                Bytes::from_static(b"unread"),
+            ],
+            None,
+        )],
+        chunks_read: Arc::clone(&chunks_read),
+    });
+    let error = compact_chain(
+        &hooked,
+        CompactChainRequest {
+            snapshot_id: id(4),
+            source_snapshot_id: id(1),
+            created_at: 4,
+            app_id: "example-app".to_string(),
+            app_version: "0.1.0".to_string(),
+        },
+    )
+    .await
+    .expect_err("compaction must reject straddling chunk");
+    assert!(
+        matches!(error, BackupError::CapacityExceeded { limit_bytes: 8 }),
+        "expected CapacityExceeded(8), got {error:?}"
+    );
+    assert_eq!(chunks_read.load(Ordering::SeqCst), 1);
+
+    // 4. An oversized stream hint is rejected before polling any chunk.
+    let hooked = Hooked::new(repository(&temp));
+    let chunks_read = Arc::new(AtomicUsize::new(0));
+    *hooked.scripted_object_reads.lock().expect("hook") = Some(ScriptedObjectReads {
+        key: object_key,
+        reads: vec![(vec![original.clone(), Bytes::from_static(b"x")], Some(9))],
+        chunks_read: Arc::clone(&chunks_read),
+    });
+    let error = compact_chain(
+        &hooked,
+        CompactChainRequest {
+            snapshot_id: id(5),
+            source_snapshot_id: id(1),
+            created_at: 5,
+            app_id: "example-app".to_string(),
+            app_version: "0.1.0".to_string(),
+        },
+    )
+    .await
+    .expect_err("compaction must reject oversized hint");
+    assert!(
+        matches!(error, BackupError::CapacityExceeded { limit_bytes: 8 }),
+        "expected CapacityExceeded(8), got {error:?}"
+    );
+    assert_eq!(chunks_read.load(Ordering::SeqCst), 0);
+}
 
 #[tokio::test]
 async fn prune_refuses_keep_last_zero_without_touching_the_repository() {
@@ -498,7 +664,9 @@ async fn duplicate_content_objects_written_concurrently_share_one_verified_blob(
     let objects = Objects::with_object(b"the same bytes in three live objects")
         .and_duplicate("media/copy-1")
         .and_duplicate("media/copy-2");
-    repository.race_content_creates(3);
+    // Batch deduplication uploads each unique content_key once instead of
+    // racing duplicate uploads against each other.
+    repository.race_content_creates(1);
 
     let result = create_full_backup_with_options(
         &repository,
@@ -511,9 +679,9 @@ async fn duplicate_content_objects_written_concurrently_share_one_verified_blob(
         },
     )
     .await
-    .expect("concurrent writers of the same content all succeed");
+    .expect("duplicate references to the same content all succeed");
 
-    assert_eq!(repository.content_creates_started.load(Ordering::SeqCst), 3);
+    assert_eq!(repository.content_creates_started.load(Ordering::SeqCst), 1);
     assert_eq!(
         repository.content_creates_won.load(Ordering::SeqCst),
         1,
@@ -1219,8 +1387,9 @@ async fn object_restore_caps_the_streamed_read_at_the_object_limit() {
         .await
         .expect_err("the second read grew past the limit");
 
+    // Authenticated format-3 manifests enforce min(object_bytes=8, size_bytes=5) = 5 by default.
     assert!(
-        matches!(error, BackupError::CapacityExceeded { limit_bytes: 8 }),
+        matches!(error, BackupError::CapacityExceeded { limit_bytes: 5 }),
         "{error:?}"
     );
     assert!(sink.restored.lock().expect("sink").is_empty());
@@ -1312,12 +1481,25 @@ async fn failed_release_after_cancellation_is_reported_with_the_run() {
 async fn object_restore_cancelled_partway_keeps_earlier_objects_and_unlocks() {
     let temp = TempDir::new().expect("temp dir");
     let repository = repository(&temp);
+    // Include more objects than DEFAULT_OBJECT_CONCURRENCY so cancelling
+    // after the first object completes leaves later objects unstarted while
+    // in-flight restores finish cleanly.
+    let objects = Objects::with_object(b"restored object 0")
+        .and_object(b"restored object 1")
+        .and_object(b"restored object 2")
+        .and_object(b"restored object 3")
+        .and_object(b"restored object 4")
+        .and_object(b"restored object 5")
+        .and_object(b"restored object 6")
+        .and_object(b"restored object 7")
+        .and_object(b"restored object 8")
+        .and_object(b"restored object 9")
+        .and_object(b"restored object 10")
+        .and_object(b"restored object 11");
     create_full_backup(
         &repository,
         &Database::with_rows("users", 1),
-        &Objects::with_object(b"first restored object")
-            .and_object(b"second restored object")
-            .and_object(b"third restored object"),
+        &objects,
         full_request(id(1), 1),
     )
     .await
@@ -1342,10 +1524,15 @@ async fn object_restore_cancelled_partway_keeps_earlier_objects_and_unlocks() {
     .expect_err("cancelled after the first object");
 
     assert!(matches!(error, BackupError::Cancelled), "{error:?}");
-    assert_eq!(
-        sink.restored.lock().expect("sink").as_slice(),
-        &[object_ref(&manifest.objects[0])],
-        "only the object restored before cancellation reached the sink"
+    let restored = sink.restored.lock().expect("sink").clone();
+    let expected: Vec<_> = manifest.objects.iter().map(object_ref).collect();
+    assert!(
+        !restored.is_empty()
+            && restored.len() < expected.len()
+            && restored.iter().all(|item| expected.contains(item)),
+        "cancellation stopped remaining objects after in-flight work: restored {} of {}",
+        restored.len(),
+        expected.len()
     );
     assert_unlocked(&repository).await;
 }
@@ -2040,7 +2227,7 @@ impl BackupObjectIndex for Objects {
             .chunks(2)
             .map(Bytes::copy_from_slice)
             .collect::<Vec<_>>();
-        let stream = futures::stream::iter(chunks).then(move |chunk| async move {
+        let stream = futures_util::stream::iter(chunks).then(move |chunk| async move {
             for _ in 0..yields {
                 tokio::task::yield_now().await;
             }
@@ -2077,6 +2264,12 @@ impl RestoreObjectSink for CollectingSink {
 
 /// Forwards to a local repository, with hooks for concurrent prune, hidden
 /// listings and failed lock release.
+struct ScriptedObjectReads {
+    key: String,
+    reads: Vec<(Vec<Bytes>, Option<u64>)>,
+    chunks_read: Arc<AtomicUsize>,
+}
+
 struct Hooked {
     inner: LocalBackupRepository,
     prune_on_read: Mutex<Option<String>>,
@@ -2087,6 +2280,9 @@ struct Hooked {
     fail_delete_under: Mutex<Option<String>>,
     /// Serves these bytes for a key from its second read on.
     grown: Mutex<Option<(String, Bytes, usize)>>,
+    counted_object_read: Option<(String, Bytes, Arc<AtomicUsize>)>,
+    /// Scripted per-read chunk sequences (and optional size hint) for one object key.
+    scripted_object_reads: Mutex<Option<ScriptedObjectReads>>,
     /// Holds this many conditional object-content creates until all of them
     /// have started, so they race on the same key.
     content_race: AtomicUsize,
@@ -2108,6 +2304,8 @@ impl Hooked {
             fail_lock_release: AtomicBool::new(false),
             fail_delete_under: Mutex::new(None),
             grown: Mutex::new(None),
+            counted_object_read: None,
+            scripted_object_reads: Mutex::new(None),
             content_race: AtomicUsize::new(0),
             content_creates_started: AtomicUsize::new(0),
             content_creates_won: AtomicUsize::new(0),
@@ -2219,6 +2417,39 @@ impl BackupRepository for Hooked {
             if *reads > 1 {
                 return Ok(StorageByteStream::from_bytes(bytes.clone()));
             }
+        }
+        if let Some((counted_key, bytes, chunks_read)) = &self.counted_object_read
+            && counted_key == key
+        {
+            let bytes = bytes.clone();
+            let chunks_read = Arc::clone(chunks_read);
+            let stream = futures_util::stream::iter(0..bytes.len()).map(move |offset| {
+                chunks_read.fetch_add(1, Ordering::SeqCst);
+                Ok(bytes.slice(offset..offset + 1))
+            });
+            return Ok(StorageByteStream::new(Box::pin(stream)));
+        }
+        let scripted = {
+            let mut guard = self.scripted_object_reads.lock().expect("hook");
+            if let Some(scripted) = guard.as_mut()
+                && scripted.key == key
+                && !scripted.reads.is_empty()
+            {
+                let (chunks, hint) = scripted.reads.remove(0);
+                Some((chunks, hint, Arc::clone(&scripted.chunks_read)))
+            } else {
+                None
+            }
+        };
+        if let Some((chunks, hint, chunks_read)) = scripted {
+            let stream = futures_util::stream::iter(chunks.into_iter().map(move |chunk| {
+                chunks_read.fetch_add(1, Ordering::SeqCst);
+                Ok(chunk)
+            }));
+            return Ok(match hint {
+                Some(hint) => StorageByteStream::with_size_hint(Box::pin(stream), hint),
+                None => StorageByteStream::new(Box::pin(stream)),
+            });
         }
         self.inner.get_blob_stream(key).await
     }
@@ -2386,4 +2617,207 @@ async fn a_prefixed_repository_lists_only_keys_below_its_prefix() {
         repository.list_blobs("snapshots").await.expect("list"),
         ["snapshots/a"]
     );
+}
+
+/// Records the highest number of overlapping sink calls.
+struct ReviewConcurrencyProbeSink {
+    in_flight: AtomicUsize,
+    max_in_flight: AtomicUsize,
+    declared_max_concurrency: Option<usize>,
+}
+
+impl Default for ReviewConcurrencyProbeSink {
+    fn default() -> Self {
+        Self {
+            in_flight: AtomicUsize::new(0),
+            max_in_flight: AtomicUsize::new(0),
+            declared_max_concurrency: None,
+        }
+    }
+}
+
+#[async_trait]
+impl RestoreObjectSink for ReviewConcurrencyProbeSink {
+    fn max_concurrency(&self) -> usize {
+        self.declared_max_concurrency
+            .unwrap_or(graphql_orm_backup::DEFAULT_OBJECT_CONCURRENCY)
+    }
+
+    async fn restore_object(
+        &self,
+        _object: BackupObjectRef,
+        _bytes: Bytes,
+    ) -> Result<(), BackupError> {
+        Ok(())
+    }
+    async fn restore_object_stream(
+        &self,
+        _object: BackupObjectRef,
+        body: StorageByteStream,
+    ) -> Result<(), BackupError> {
+        let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+        self.max_in_flight.fetch_max(now, Ordering::SeqCst);
+        for _ in 0..16 {
+            tokio::task::yield_now().await;
+        }
+        let drained =
+            graphql_orm_backup::collect_backup_stream(body, BackupByteLimit::Unbounded).await;
+        self.in_flight.fetch_sub(1, Ordering::SeqCst);
+        drained.map(|_| ())
+    }
+}
+
+/// R6 (F4): callers and sinks can lower `restore_objects` concurrency to `1`
+/// so sink calls never overlap (default concurrency is 8).
+#[tokio::test]
+async fn review_1089_r6_restore_objects_sink_calls_do_not_overlap() {
+    let temp = TempDir::new().expect("temp dir");
+    let repository = repository(&temp);
+    let objects = Objects::with_object(b"object 0")
+        .and_object(b"object 1")
+        .and_object(b"object 2")
+        .and_object(b"object 3");
+    create_full_backup(
+        &repository,
+        &Database::with_rows("users", 1),
+        &objects,
+        full_request(id(1), 1),
+    )
+    .await
+    .expect("snapshot");
+    let manifest = load_manifest(&repository, id(1)).await.expect("manifest");
+
+    // 1. Caller-side config knob lowers concurrency to 1.
+    let sink = ReviewConcurrencyProbeSink::default();
+    let config = graphql_orm_backup::RestoreObjectsConfig::default().with_object_concurrency(1);
+    graphql_orm_backup::restore_objects_with_config(&repository, &manifest, &sink, &config)
+        .await
+        .expect("restore objects with object_concurrency=1");
+    assert_eq!(
+        sink.max_in_flight.load(Ordering::SeqCst),
+        1,
+        "sink calls overlapped when object_concurrency=1"
+    );
+
+    // 2. Sink-side `max_concurrency()` = 1 also prevents overlapping calls
+    // even through plain `restore_objects`.
+    let sequential_sink = ReviewConcurrencyProbeSink {
+        declared_max_concurrency: Some(1),
+        ..ReviewConcurrencyProbeSink::default()
+    };
+    restore_objects(&repository, &manifest, &sequential_sink)
+        .await
+        .expect("restore objects with sequential sink");
+    assert_eq!(
+        sequential_sink.max_in_flight.load(Ordering::SeqCst),
+        1,
+        "sink calls overlapped when sink max_concurrency=1"
+    );
+
+    // 3. Default concurrency (8) runs multiple objects concurrently.
+    let concurrent_sink = ReviewConcurrencyProbeSink::default();
+    restore_objects(&repository, &manifest, &concurrent_sink)
+        .await
+        .expect("restore objects with default concurrency");
+    assert!(
+        concurrent_sink.max_in_flight.load(Ordering::SeqCst) > 1,
+        "default restore_objects concurrency should allow concurrent sink calls"
+    );
+}
+
+/// F4: after an object write fails, `restore_objects` stops scheduling new
+/// object writes and unlocks cleanly.
+#[tokio::test]
+async fn restore_objects_stops_scheduling_new_writes_after_failure() {
+    struct FailFirstSink {
+        calls: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl RestoreObjectSink for FailFirstSink {
+        async fn restore_object(
+            &self,
+            _object: BackupObjectRef,
+            _bytes: Bytes,
+        ) -> Result<(), BackupError> {
+            Ok(())
+        }
+
+        async fn restore_object_stream(
+            &self,
+            object: BackupObjectRef,
+            body: StorageByteStream,
+        ) -> Result<(), BackupError> {
+            let call = self.calls.fetch_add(1, Ordering::SeqCst);
+            let _ =
+                graphql_orm_backup::collect_backup_stream(body, BackupByteLimit::Unbounded).await?;
+            if call == 0 {
+                return Err(BackupError::RestoreObjectConflict {
+                    storage_key: object.storage_key,
+                });
+            }
+            Ok(())
+        }
+    }
+
+    let temp = TempDir::new().expect("temp dir");
+    let repository = repository(&temp);
+    let payloads: [&'static [u8]; 10] = [
+        b"obj 0", b"obj 1", b"obj 2", b"obj 3", b"obj 4", b"obj 5", b"obj 6", b"obj 7", b"obj 8",
+        b"obj 9",
+    ];
+    let mut objects = Objects::with_object(payloads[0]);
+    for payload in &payloads[1..] {
+        objects = objects.and_object(payload);
+    }
+    create_full_backup(
+        &repository,
+        &Database::with_rows("users", 1),
+        &objects,
+        full_request(id(1), 1),
+    )
+    .await
+    .expect("snapshot");
+    let manifest = load_manifest(&repository, id(1)).await.expect("manifest");
+
+    // With concurrency = 1, exactly 1 write runs and the remaining 15 never start.
+    let sink_seq = FailFirstSink {
+        calls: AtomicUsize::new(0),
+    };
+    let err = graphql_orm_backup::restore_objects_with_config(
+        &repository,
+        &manifest,
+        &sink_seq,
+        &graphql_orm_backup::RestoreObjectsConfig::default().with_object_concurrency(1),
+    )
+    .await
+    .expect_err("first object failure reported");
+    assert!(matches!(err, BackupError::RestoreObjectConflict { .. }));
+    assert_eq!(
+        sink_seq.calls.load(Ordering::SeqCst),
+        1,
+        "no later object write scheduled after failure"
+    );
+    assert_unlocked(&repository).await;
+
+    // With concurrency = 2, at most the 2 already-in-flight objects run;
+    // remaining queued objects are never scheduled.
+    let sink_conc = FailFirstSink {
+        calls: AtomicUsize::new(0),
+    };
+    let err = graphql_orm_backup::restore_objects_with_config(
+        &repository,
+        &manifest,
+        &sink_conc,
+        &graphql_orm_backup::RestoreObjectsConfig::default().with_object_concurrency(2),
+    )
+    .await
+    .expect_err("failure reported with concurrency=2");
+    assert!(matches!(err, BackupError::RestoreObjectConflict { .. }));
+    assert!(
+        sink_conc.calls.load(Ordering::SeqCst) <= 2,
+        "at most in-flight writes ran, saw {}",
+        sink_conc.calls.load(Ordering::SeqCst)
+    );
+    assert_unlocked(&repository).await;
 }

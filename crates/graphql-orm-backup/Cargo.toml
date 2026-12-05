@@ -1,7 +1,7 @@
 [package]
 rust-version = "1.97.1"
 name = "graphql-orm-backup"
-version = "0.39.0"
+version = "0.40.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/Dastari/graphql-orm"
@@ -17,8 +17,8 @@ workspace = true
 
 [features]
 default = ["local"]
-local = ["dep:tokio", "graphql-orm-storage/local"]
-smb = ["dep:secrecy", "graphql-orm-storage/smb"]
+local = ["tokio/fs", "graphql-orm-storage/local"]
+smb = ["graphql-orm-storage/smb"]
 # Select orm-sqlite or orm-postgres in applications. Using orm directly
 # uses graphql-orm's default backend, so it is only correct when that is
 # SQLite or PostgreSQL and no other ORM backend is unified into the build.
@@ -31,23 +31,24 @@ canonical-journal-keys = ["serde_json/float_roundtrip"]
 [dependencies]
 async-trait = "0.1"
 bytes = "1"
-futures = "0.3"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 graphql-orm = { workspace = true, optional = true }
 graphql-orm-storage = { workspace = true }
 hkdf = "0.12"
 hmac = "0.12"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-secrecy = { version = "0.10", optional = true }
 sha2 = "0.10"
 thiserror = "2"
-# Asynchronous file-system checks for the local repository only.
-tokio = { version = "1", features = ["fs"], optional = true }
+# `rt` enables `Handle::try_current().spawn_blocking(...)` for off-worker payload
+# compression/decompression; `local` adds `fs` for local repository checks.
+tokio = { version = "1", default-features = false, features = ["rt"] }
 uuid = { version = "1", features = ["serde", "v4"] }
 zeroize = "1"
 zstd = "0.13"
 
 [dev-dependencies]
+secrecy = "0.10"
 tempfile = "3"
 tokio = { version = "1", features = ["fs", "macros", "rt-multi-thread"] }
 

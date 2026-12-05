@@ -14,6 +14,15 @@ Version 0.26.0 wraps S3 config secrets in `secrecy::SecretString` so keys are
 redacted in debug output and zeroized when their config is dropped.
 [Migration](MIGRATION.md#0260-zeroizing-s3-secret-access-keys).
 
+Version 0.25.0 batches SMB writes, resumes SMB listings from their
+continuation, and improves local and S3 streaming throughput. See the
+[migration guide](MIGRATION.md#0240-to-0250-provider-io-and-paging) for
+caller-visible changes.
+
+Version 0.24.0 applies portable blob-key component rules to Windows local
+storage.
+[Migration](MIGRATION.md#0230-to-0240-portable-windows-local-keys).
+
 Version 0.23.0 hardens local multipart staging, native SMB reparse-point
 handling, and S3 transport and copy-source encoding: local multipart receipts
 strictly validate single-component part filenames, bind `abort_multipart` to

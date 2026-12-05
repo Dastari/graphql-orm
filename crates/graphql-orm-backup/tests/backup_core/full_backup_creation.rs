@@ -10,7 +10,7 @@ use std::{
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use futures::{StreamExt, stream};
+use futures_util::{StreamExt, stream};
 use graphql_orm_backup::{
     BackupChangeExport, BackupCompression, BackupError, BackupObjectIndex, BackupObjectRef,
     BackupRepository, BackupRow, BackupTableExport, DATABASE_EXPORT_FORMAT, FullBackupRequest,
@@ -184,7 +184,7 @@ async fn create_full_backup_deduplicates_existing_object_blob() {
 #[tokio::test]
 async fn deduplication_verifies_current_source_and_existing_repository_content() {
     let expected = Bytes::from_static(b"expected");
-    let different = Bytes::from_static(b"different");
+    let different = Bytes::from_static(b"wrongval");
     let expected_hash = bytes_sha256_hex(&expected);
     let object_key = object_content_key(&expected_hash);
     for (source_bytes, stored_bytes) in [

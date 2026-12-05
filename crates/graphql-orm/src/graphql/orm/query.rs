@@ -104,6 +104,22 @@ pub trait GeneratedRelationReadability {
     /// of the primary key. Only these may be a relation's `server_only_key`
     /// target. The default is empty, so a hand-written target fails closed.
     const SERVER_ONLY_COLUMNS: &'static [&'static str] = &[];
+    /// Persisted physical columns that stay off every public GraphQL projection
+    /// (every field mapping the column is statically unreadable, not part of
+    /// the primary key, not a version or searchable column, and marked
+    /// `#[graphql(skip)]` when the derive does not generate the GraphQL
+    /// object), while retaining repository writes or admitted non-read surfaces
+    /// (such as typed filters, ordering or inputs). Eligible as an
+    /// `internal_key(..., side = "target" | "both")` target. The default is
+    /// empty, so a hand-written target fails closed.
+    const INTERNAL_UNREADABLE_COLUMNS: &'static [&'static str] = &[];
+    /// Persisted physical columns certified safe for by-match server-side joins
+    /// (`internal_key(..., side = "source")`), where the target retains its
+    /// existing admitted surface and the entity's table and column names
+    /// satisfy the by-match loader's identifier safety rules (ASCII, at most
+    /// 63 bytes, and no `__gom_` prefix). The default is empty, so a
+    /// hand-written target fails closed.
+    const INTERNAL_JOIN_COLUMNS: &'static [&'static str] = &[];
 }
 
 /// Compare two unquoted physical column names, folding ASCII case unless
@@ -130,11 +146,8 @@ const fn generated_relation_column_name_eq(left: &str, right: &str, case_sensiti
     true
 }
 
-/// Check a relation's `server_only_key` target column at compile time: it must
-/// be declared server-only by the target's generated metadata. Unknown columns
-/// and every column with any GraphQL surface fail closed.
-#[doc(hidden)]
-pub const fn generated_relation_column_is_server_only(
+/// Check whether `column` appears in a certified column list.
+const fn generated_relation_column_in_list(
     columns: &[&str],
     column: &str,
     case_sensitive: bool,
@@ -147,6 +160,43 @@ pub const fn generated_relation_column_is_server_only(
         index += 1;
     }
     false
+}
+
+/// Check a relation's `server_only_key` target column at compile time: it must
+/// be declared server-only by the target's generated metadata. Unknown columns
+/// and every column with any GraphQL surface fail closed.
+#[doc(hidden)]
+pub const fn generated_relation_column_is_server_only(
+    columns: &[&str],
+    column: &str,
+    case_sensitive: bool,
+) -> bool {
+    generated_relation_column_in_list(columns, column, case_sensitive)
+}
+
+/// Check an `internal_key(..., side = "target" | "both")` target column at
+/// compile time: every field mapping the physical column must stay off public
+/// GraphQL projections and primary-key surfaces while retaining repository
+/// writes or other admitted non-read surfaces.
+#[doc(hidden)]
+pub const fn generated_relation_column_is_internal_unreadable(
+    columns: &[&str],
+    column: &str,
+    case_sensitive: bool,
+) -> bool {
+    generated_relation_column_in_list(columns, column, case_sensitive)
+}
+
+/// Check an `internal_key(..., side = "source")` target column at compile time:
+/// it must be a declared persisted physical column on an identifier-safe
+/// target entity.
+#[doc(hidden)]
+pub const fn generated_relation_column_is_internal_join_target(
+    columns: &[&str],
+    column: &str,
+    case_sensitive: bool,
+) -> bool {
+    generated_relation_column_in_list(columns, column, case_sensitive)
 }
 
 /// Check a generated relation's physical target column at compile time.
@@ -382,6 +432,72 @@ pub trait DatabaseFilter {
         Vec::new()
     }
 
+    /// Whether active predicates in this filter depend on a server-supplied
+    /// [`super::PolicyClock`].
+    fn requires_policy_clock(&self) -> bool {
+        false
+    }
+
+    /// Whether active predicates in this filter reference any derived scalar.
+    #[doc(hidden)]
+    fn has_derived_filters(&self) -> bool {
+        false
+    }
+
+    /// The server-supplied [`super::PolicyClock`] bound to this filter, if any.
+    fn policy_clock(&self) -> Option<super::PolicyClock> {
+        None
+    }
+
+    /// Render SQL conditions using an explicit server [`super::PolicyClock`].
+    fn to_sql_conditions_at_clock(
+        &self,
+        _clock: super::PolicyClock,
+    ) -> (Vec<String>, Vec<SqlValue>) {
+        self.to_sql_conditions()
+    }
+
+    /// Render generated search conditions bound to `table` using an explicit
+    /// server [`super::PolicyClock`].
+    #[doc(hidden)]
+    fn to_sql_search_conditions_at_clock(
+        &self,
+        backend: DatabaseBackend,
+        table: &str,
+        _clock: super::PolicyClock,
+    ) -> (Vec<String>, Vec<SqlValue>) {
+        self.to_sql_search_conditions(backend, table)
+    }
+
+    /// Render SQL prefilter conditions using an explicit server [`super::PolicyClock`].
+    #[doc(hidden)]
+    fn to_sql_prefilter_conditions_at_clock(
+        &self,
+        backend: DatabaseBackend,
+        _clock: super::PolicyClock,
+    ) -> (Vec<String>, Vec<SqlValue>) {
+        self.to_sql_prefilter_conditions(backend)
+    }
+
+    /// Validate all non-clock aspects of this filter before a server clock is
+    /// bound to the query.
+    #[doc(hidden)]
+    fn validate_without_clock(&self) -> crate::Result<()> {
+        self.validate()
+    }
+
+    /// Evaluate an in-memory predicate using one query-scoped calendar date and
+    /// optional server [`super::PolicyClock`].
+    #[doc(hidden)]
+    fn matches_entity_at_clock(
+        &self,
+        entity: &(dyn Any + Send + Sync),
+        calendar_today: super::CalendarDate,
+        _clock: Option<super::PolicyClock>,
+    ) -> crate::Result<bool> {
+        self.matches_entity_at(entity, calendar_today)
+    }
+
     /// Return true when at least one predicate must be evaluated against decoded
     /// Rust entities instead of being rendered entirely into SQL.
     fn requires_in_memory_filtering(&self, _backend: DatabaseBackend) -> bool {
@@ -498,9 +614,31 @@ pub trait DatabaseOrderBy {
     /// server context rather than GraphQL input.
     fn to_sort_expression_with_context(
         &self,
-        _ctx: &async_graphql::Context<'_>,
+        ctx: &async_graphql::Context<'_>,
     ) -> async_graphql::Result<Option<SortExpression>> {
+        if self.requires_policy_clock() {
+            let clock = super::require_policy_clock(ctx)?;
+            return Ok(self.to_sort_expression_at_clock(clock));
+        }
         Ok(self.to_sort_expression())
+    }
+
+    /// Whether active ordering terms depend on a server-supplied
+    /// [`super::PolicyClock`].
+    fn requires_policy_clock(&self) -> bool {
+        false
+    }
+
+    /// Whether active ordering terms reference any derived scalar.
+    #[doc(hidden)]
+    fn has_derived_orders(&self) -> bool {
+        false
+    }
+
+    /// Render active ordering terms using an explicit server
+    /// [`super::PolicyClock`].
+    fn to_sort_expression_at_clock(&self, _clock: super::PolicyClock) -> Option<SortExpression> {
+        self.to_sort_expression()
     }
 }
 
@@ -2363,13 +2501,29 @@ where
     T: Entity + FromSqlRow<B> + Clone + Send + Sync + 'static,
     B: OrmBackend,
 {
+    repository_read_plan_as(
+        view,
+        None,
+        super::core::EntityAccessSurface::Repository,
+        query,
+    )
+    .await
+}
+
+/// [`repository_read_plan`] decided for an explicit request and surface.
+pub(crate) async fn repository_read_plan_as<T, B>(
+    view: super::core::PolicyView<'_, B>,
+    ctx: Option<&async_graphql::Context<'_>>,
+    surface: super::core::EntityAccessSurface,
+    query: Option<&mut EntityQuery<T, B>>,
+) -> crate::Result<RowCheckMode>
+where
+    T: Entity + FromSqlRow<B> + Clone + Send + Sync + 'static,
+    B: OrmBackend,
+{
     let db = view.db;
     let visibility = db
-        .read_visibility_as::<T>(
-            view.authority,
-            None,
-            super::core::EntityAccessSurface::Repository,
-        )
+        .read_visibility_as::<T>(view.authority, ctx, surface)
         .await
         .map_err(crate::graphql::errors::sqlx_error_from_graphql)?;
     let applies_predicate = query.is_some();
@@ -2905,6 +3059,70 @@ fn keyset_scalar_binds(
         .collect()
 }
 
+pub(super) struct ResolvedKeysetTerm {
+    pub(super) expr: String,
+    pub(super) binds: Vec<SqlValue>,
+    pub(super) nullable: bool,
+    pub(super) direction: KeysetDirection,
+    pub(super) nulls: KeysetNulls,
+}
+
+impl ResolvedKeysetTerm {
+    pub(super) fn physical(column: KeysetOrderColumn) -> Self {
+        Self {
+            expr: column.column.to_string(),
+            binds: Vec::new(),
+            nullable: true,
+            direction: column.direction,
+            nulls: column.nulls,
+        }
+    }
+
+    pub(super) fn reversed(&self) -> Self {
+        Self {
+            expr: self.expr.clone(),
+            binds: self.binds.clone(),
+            nullable: self.nullable,
+            direction: match self.direction {
+                KeysetDirection::Asc => KeysetDirection::Desc,
+                KeysetDirection::Desc => KeysetDirection::Asc,
+            },
+            nulls: match self.nulls {
+                KeysetNulls::First => KeysetNulls::Last,
+                KeysetNulls::Last => KeysetNulls::First,
+            },
+        }
+    }
+
+    pub(super) fn to_sort_expression(&self) -> SortExpression {
+        let direction = match self.direction {
+            KeysetDirection::Asc => "ASC",
+            KeysetDirection::Desc => "DESC",
+        };
+        if !self.nullable {
+            return SortExpression {
+                clause: format!("{} {}", self.expr, direction),
+                values: self.binds.clone(),
+            };
+        }
+        let null_rank = match self.nulls {
+            KeysetNulls::First => 0,
+            KeysetNulls::Last => 1,
+        };
+        let nonnull_rank = 1 - null_rank;
+        let mut values = Vec::with_capacity(self.binds.len() * 2);
+        values.extend(self.binds.iter().cloned());
+        values.extend(self.binds.iter().cloned());
+        SortExpression {
+            clause: format!(
+                "CASE WHEN {} IS NULL THEN {} ELSE {} END ASC, {} {}",
+                self.expr, null_rank, nonnull_rank, self.expr, direction
+            ),
+            values,
+        }
+    }
+}
+
 pub(super) fn render_keyset_bound(
     backend: DatabaseBackend,
     columns: &[KeysetOrderColumn],
@@ -2912,60 +3130,99 @@ pub(super) fn render_keyset_bound(
     start_index: usize,
     before: bool,
 ) -> Result<(String, Vec<SqlValue>), crate::graphql::errors::OrmPublicError> {
+    let terms = columns
+        .iter()
+        .copied()
+        .map(ResolvedKeysetTerm::physical)
+        .collect::<Vec<_>>();
+    render_keyset_bound_terms(backend, &terms, cursor, start_index, before)
+}
+
+pub(super) fn render_keyset_bound_terms(
+    backend: DatabaseBackend,
+    terms: &[ResolvedKeysetTerm],
+    cursor: &[Option<SqlValue>],
+    start_index: usize,
+    before: bool,
+) -> Result<(String, Vec<SqlValue>), crate::graphql::errors::OrmPublicError> {
     use crate::graphql::errors::{OrmErrorCode, OrmPublicError};
-    if columns.len() != cursor.len() || columns.is_empty() {
+    if terms.len() != cursor.len() || terms.is_empty() {
         return Err(OrmPublicError::new(OrmErrorCode::CursorInvalid));
     }
+    let emit_expr = |term: &ResolvedKeysetTerm, values: &mut Vec<SqlValue>| -> String {
+        if term.binds.is_empty() {
+            term.expr.clone()
+        } else {
+            let rendered = backend.normalize_sql(&term.expr, start_index + values.len());
+            values.extend(term.binds.iter().cloned());
+            rendered
+        }
+    };
     let mut branches = Vec::new();
     let mut values = Vec::new();
-    for index in 0..columns.len() {
-        let mut terms = Vec::new();
+    for index in 0..terms.len() {
+        let mut branch_terms = Vec::new();
         for prior in 0..index {
-            let column = columns[prior];
+            let term = &terms[prior];
             match &cursor[prior] {
-                None => terms.push(format!("{} IS NULL", column.column)),
+                None => {
+                    let expr = emit_expr(term, &mut values);
+                    branch_terms.push(format!("{expr} IS NULL"));
+                }
                 Some(value) => {
-                    terms.push(format!(
-                        "{} = {}",
-                        column.column,
-                        backend.placeholder(start_index + values.len())
-                    ));
+                    let expr = emit_expr(term, &mut values);
+                    let placeholder = backend.placeholder(start_index + values.len());
                     values.push(value.clone());
+                    branch_terms.push(format!("{expr} = {placeholder}"));
                 }
             }
         }
         // Before the position in the requested order is after it in the
         // reversed order, including the placement of null values.
-        let column = if before {
-            columns[index].reversed()
+        let term = if before {
+            terms[index].reversed()
         } else {
-            columns[index]
+            ResolvedKeysetTerm {
+                expr: terms[index].expr.clone(),
+                binds: terms[index].binds.clone(),
+                nullable: terms[index].nullable,
+                direction: terms[index].direction,
+                nulls: terms[index].nulls,
+            }
         };
         let comparison = match &cursor[index] {
-            None => match column.nulls {
-                KeysetNulls::First => format!("{} IS NOT NULL", column.column),
+            None => match term.nulls {
+                KeysetNulls::First => {
+                    let expr = emit_expr(&term, &mut values);
+                    format!("{expr} IS NOT NULL")
+                }
                 KeysetNulls::Last => "1 = 0".to_string(),
             },
             Some(value) => {
-                let operator = match column.direction {
+                let operator = match term.direction {
                     KeysetDirection::Asc => ">",
                     KeysetDirection::Desc => "<",
                 };
-                let scalar = format!(
-                    "{} {} {}",
-                    column.column,
-                    operator,
-                    backend.placeholder(start_index + values.len())
-                );
-                values.push(value.clone());
-                match column.nulls {
-                    KeysetNulls::First => format!("({} IS NOT NULL AND {scalar})", column.column),
-                    KeysetNulls::Last => format!("({} IS NULL OR {scalar})", column.column),
+                if !term.nullable {
+                    let expr = emit_expr(&term, &mut values);
+                    let placeholder = backend.placeholder(start_index + values.len());
+                    values.push(value.clone());
+                    format!("{expr} {operator} {placeholder}")
+                } else {
+                    let null_expr = emit_expr(&term, &mut values);
+                    let cmp_expr = emit_expr(&term, &mut values);
+                    let placeholder = backend.placeholder(start_index + values.len());
+                    values.push(value.clone());
+                    let scalar = format!("{cmp_expr} {operator} {placeholder}");
+                    match term.nulls {
+                        KeysetNulls::First => format!("({null_expr} IS NOT NULL AND {scalar})"),
+                        KeysetNulls::Last => format!("({null_expr} IS NULL OR {scalar})"),
+                    }
                 }
             }
         };
-        terms.push(comparison);
-        branches.push(format!("({})", terms.join(" AND ")));
+        branch_terms.push(comparison);
+        branches.push(format!("({})", branch_terms.join(" AND ")));
     }
 
     Ok((format!("({})", branches.join(" OR ")), values))
@@ -3342,7 +3599,7 @@ pub(crate) fn composed_filter_expression<F: DatabaseFilter, B: OrmBackend>(
 /// exactly the bind values its placeholders take, and only placeholders the
 /// statement numbers itself. A relation-count ordering carries its target's
 /// read policy in the term.
-fn ensure_composable_sort(
+pub(crate) fn ensure_composable_sort(
     dialect: DatabaseBackend,
     clause: &str,
     binds: usize,
@@ -4406,6 +4663,22 @@ where
         }
         let rendered =
             render_grouped_aggregate_query_page(B::DIALECT, &query, Some((options.order, after)));
+        if B::DIALECT == DatabaseBackend::Mssql
+            && self
+                .filter
+                .as_ref()
+                .is_some_and(DatabaseFilter::has_derived_filters)
+            && rendered.values.len() > B::DIALECT.max_statement_binds()
+        {
+            return Err(crate::graphql::errors::sqlx_error_from_public(
+                crate::graphql::errors::OrmPublicError::new(
+                    crate::graphql::errors::OrmErrorCode::InvalidInput,
+                )
+                .with_internal(
+                    "aggregate query with derived scalar filters exceeds SQL Server bind parameter limit",
+                ),
+            ));
+        }
         let fetched = B::fetch_rows_with_auth(
             self.db.pool(),
             &rendered.sql,
@@ -4507,6 +4780,22 @@ where
             group_limit: self.group_limit,
         };
         let rendered = render_grouped_aggregate_query(B::DIALECT, &query);
+        if B::DIALECT == DatabaseBackend::Mssql
+            && self
+                .filter
+                .as_ref()
+                .is_some_and(DatabaseFilter::has_derived_filters)
+            && rendered.values.len() > B::DIALECT.max_statement_binds()
+        {
+            return Err(crate::graphql::errors::sqlx_error_from_public(
+                crate::graphql::errors::OrmPublicError::new(
+                    crate::graphql::errors::OrmErrorCode::InvalidInput,
+                )
+                .with_internal(
+                    "aggregate query with derived scalar filters exceeds SQL Server bind parameter limit",
+                ),
+            ));
+        }
         let rows = B::fetch_rows_with_auth(
             self.db.pool(),
             &rendered.sql,
@@ -5018,7 +5307,12 @@ pub fn build_upsert_sql_with_managed_version(
         managed_version,
     )
 }
-type EntityMatcher<T> = Arc<dyn Fn(&T, super::CalendarDate) -> crate::Result<bool> + Send + Sync>;
+type EntityMatcher<T> = Arc<
+    dyn Fn(&T, super::CalendarDate, Option<super::PolicyClock>) -> crate::Result<bool>
+        + Send
+        + Sync,
+>;
+type ClockFilterFn = Arc<dyn Fn(super::PolicyClock) -> (Vec<String>, Vec<SqlValue>) + Send + Sync>;
 
 struct PoolRef<'a, B: OrmBackend> {
     pool: &'a B::Pool,
@@ -5673,6 +5967,27 @@ pub struct EntityQuery<T, B: OrmBackend = DefaultBackend> {
     pub(crate) keyset_filter_identities: Vec<String>,
     /// Per-read maximum of this query's keyset and scan pages.
     pub(crate) max_limit: Option<i64>,
+    /// Server-supplied request clock bound for derived scalar filters, ordering,
+    /// and cursor-pinned pagination.
+    pub(crate) policy_clock: Option<super::PolicyClock>,
+    /// Deferred clock-dependent filters rendered once the query's `policy_clock`
+    /// is resolved (allowing `fetch_authorized_page` to rebind to a verified
+    /// cursor-pinned clock before SQL is generated).
+    clock_filters: Vec<ClockFilterFn>,
+    /// True when a clock-dependent filter/order was added through an API that
+    /// could not defer rendering and no `PolicyClock` was available.
+    missing_policy_clock: bool,
+    /// True when a clock-dependent filter/order was already eagerly rendered
+    /// into `where_clauses`/`order_clauses` using `policy_clock`, so later
+    /// cursor-clock rebinding cannot silently change it.
+    eager_clock_bound: bool,
+    /// True when two conflicting `PolicyClock` values were supplied to the same
+    /// query.
+    clock_conflict: bool,
+    /// True when any derived-scalar filter or order term was added to this query.
+    has_derived_terms: bool,
+    /// Optional server-authored host binding for `goms2` scan cursors.
+    pub(crate) scan_cursor_binding: Option<super::ScanCursorBinding>,
     _marker: PhantomData<(T, B)>,
 }
 
@@ -5691,6 +6006,13 @@ impl<T, B: OrmBackend> Clone for EntityQuery<T, B> {
             carries_policy: self.carries_policy,
             keyset_filter_identities: self.keyset_filter_identities.clone(),
             max_limit: self.max_limit,
+            policy_clock: self.policy_clock,
+            clock_filters: self.clock_filters.clone(),
+            missing_policy_clock: self.missing_policy_clock,
+            eager_clock_bound: self.eager_clock_bound,
+            clock_conflict: self.clock_conflict,
+            has_derived_terms: self.has_derived_terms,
+            scan_cursor_binding: self.scan_cursor_binding.clone(),
             _marker: PhantomData,
         }
     }
@@ -5719,8 +6041,77 @@ where
             carries_policy: false,
             keyset_filter_identities: Vec::new(),
             max_limit: None,
+            policy_clock: None,
+            clock_filters: Vec::new(),
+            missing_policy_clock: false,
+            eager_clock_bound: false,
+            clock_conflict: false,
+            has_derived_terms: false,
+            scan_cursor_binding: None,
             _marker: PhantomData,
         }
+    }
+
+    /// Bind a server-supplied [`super::PolicyClock`] to this query for derived
+    /// scalar predicates, ordering, and keyset cursor pinning.
+    ///
+    /// Calling this with two different clocks on the same query marks the query
+    /// conflicted and refuses execution with `AUTHORIZATION_MISCONFIGURED`.
+    pub fn with_policy_clock(mut self, clock: super::PolicyClock) -> Self {
+        self.record_policy_clock(clock);
+        self
+    }
+
+    /// Attach a server-authored [`super::ScanCursorBinding`] for `goms2` scan
+    /// cursors issued or opened by
+    /// [`EntityQuery::fetch_authorized_scan`].
+    pub fn with_scan_cursor_binding(
+        mut self,
+        binding: impl Into<super::ScanCursorBinding>,
+    ) -> Self {
+        self.scan_cursor_binding = Some(binding.into());
+        self
+    }
+
+    pub(crate) fn record_policy_clock(&mut self, clock: super::PolicyClock) {
+        if let Some(existing) = self.policy_clock {
+            if existing != clock {
+                self.clock_conflict = true;
+            }
+        } else {
+            self.policy_clock = Some(clock);
+        }
+    }
+
+    pub(crate) fn has_clock_conflict(&self) -> bool {
+        self.clock_conflict
+    }
+
+    /// Apply a verified server-sealed cursor clock to this query (used by
+    /// `fetch_authorized_page` / `fetch_authorized_page_with_clock`).
+    ///
+    /// Refuses execution if the query already recorded a clock conflict or
+    /// eagerly rendered clock-dependent SQL under a different clock.
+    pub(crate) fn apply_verified_policy_clock(
+        &mut self,
+        clock: super::PolicyClock,
+    ) -> async_graphql::Result<()> {
+        if self.clock_conflict || (self.eager_clock_bound && self.policy_clock != Some(clock)) {
+            return Err(crate::graphql::errors::OrmPublicError::new(
+                crate::graphql::errors::OrmErrorCode::AuthorizationMisconfigured,
+            )
+            .into_graphql_error());
+        }
+        self.policy_clock = Some(clock);
+        Ok(())
+    }
+
+    pub(crate) fn requires_policy_clock(&self) -> bool {
+        self.missing_policy_clock || self.eager_clock_bound || !self.clock_filters.is_empty()
+    }
+
+    pub(crate) fn has_explicit_order(&self) -> bool {
+        !self.order_clauses.is_empty()
     }
 
     /// Add `conditions` with the bind `values` their placeholders take,
@@ -5748,17 +6139,66 @@ where
     /// statement is refused with `AUTHORIZATION_MISCONFIGURED`. The
     /// policies follow, each with the bind values it was built with.
     pub(crate) fn checked_filter(&self) -> crate::Result<Option<FilterExpression>> {
+        if self.clock_conflict {
+            return Err(super::policy_clock::conflicting_policy_clock_sqlx_error());
+        }
+        if self.missing_policy_clock {
+            return Err(super::policy_clock::missing_policy_clock_sqlx_error());
+        }
+        let clock = if !self.clock_filters.is_empty() {
+            Some(
+                self.policy_clock
+                    .ok_or_else(super::policy_clock::missing_policy_clock_sqlx_error)?,
+            )
+        } else {
+            None
+        };
+        let mut where_clauses = self.where_clauses.clone();
+        let mut values = self.values.clone();
+        let mut binds_paired = self.binds_paired;
+        if let Some(clock) = clock {
+            for render in &self.clock_filters {
+                let (conds, vals) = render(clock);
+                binds_paired &= binds_pair_up(B::DIALECT, &conds, vals.len());
+                where_clauses.extend(conds);
+                values.extend(vals);
+            }
+        }
+        if B::DIALECT == DatabaseBackend::Mssql && self.has_derived_terms {
+            let mut total_binds = values
+                .len()
+                .saturating_add(self.order_values.iter().map(Vec::len).sum::<usize>());
+            for policy in &self.policies {
+                let mut policy_values = Vec::new();
+                let mut next_index = 1usize;
+                let _ = render_filter_expression(
+                    B::DIALECT,
+                    policy,
+                    &mut next_index,
+                    &mut policy_values,
+                );
+                total_binds = total_binds.saturating_add(policy_values.len());
+            }
+            if total_binds > B::DIALECT.max_statement_binds() {
+                return Err(crate::graphql::errors::sqlx_error_from_public(
+                    crate::graphql::errors::OrmPublicError::new(
+                        crate::graphql::errors::OrmErrorCode::InvalidInput,
+                    )
+                    .with_internal("query exceeds SQL Server bind parameter limit"),
+                ));
+            }
+        }
         if self.policies.is_empty() && !self.carries_policy {
             return Ok(filter_expression_from_raw_parts(
                 B::DIALECT,
-                &self.where_clauses,
-                &self.values,
+                &where_clauses,
+                &values,
             ));
         }
-        if !self.binds_paired {
+        if !binds_paired {
             return Err(bind_count_mismatch());
         }
-        for clause in &self.where_clauses {
+        for clause in &where_clauses {
             ensure_composable_sql(B::DIALECT, clause)?;
         }
         // Ordering terms are numbered in the same statement, and a
@@ -5767,7 +6207,7 @@ where
             let binds = self.order_values.get(index).map_or(0, Vec::len);
             ensure_composable_sort(B::DIALECT, clause, binds)?;
         }
-        let caller = split_filter_binds(B::DIALECT, &self.where_clauses, &self.values)?;
+        let caller = split_filter_binds(B::DIALECT, &where_clauses, &values)?;
         let mut filters = match caller {
             Some(FilterExpression::And(clauses)) => clauses,
             Some(clause) => vec![clause],
@@ -5807,13 +6247,27 @@ where
     where
         F: DatabaseFilter,
     {
-        self.filter_is_valid &= filter.validate().is_ok();
+        self.filter_is_valid &= filter.validate_without_clock().is_ok();
         if let Some(identity) = filter.keyset_filter_identity() {
             self.keyset_filter_identities.push(identity);
         }
         self.carries_policy |= filter.has_request_authorized_predicates();
-        let (conds, values) = filter.to_sql_conditions();
-        self.pair(conds, values);
+        self.has_derived_terms |= filter.has_derived_filters();
+        if let Some(clock) = filter.policy_clock() {
+            self.record_policy_clock(clock);
+        }
+        if filter.requires_policy_clock() {
+            if let Some(clock) = self.policy_clock {
+                let (conds, values) = filter.to_sql_conditions_at_clock(clock);
+                self.pair(conds, values);
+                self.eager_clock_bound = true;
+            } else {
+                self.missing_policy_clock = true;
+            }
+        } else {
+            let (conds, values) = filter.to_sql_conditions();
+            self.pair(conds, values);
+        }
         self
     }
 
@@ -5835,26 +6289,44 @@ where
     where
         F: DatabaseFilter + Clone + Send + Sync + 'static,
     {
-        self.filter_is_valid &= filter.validate().is_ok();
+        self.filter_is_valid &= filter.validate_without_clock().is_ok();
         if let Some(identity) = filter.keyset_filter_identity() {
             self.keyset_filter_identities.push(identity);
         }
         self.carries_policy |= filter.has_request_authorized_predicates();
+        self.has_derived_terms |= filter.has_derived_filters();
+        if let Some(clock) = filter.policy_clock() {
+            self.record_policy_clock(clock);
+        }
         let in_memory = filter.requires_in_memory_filtering(B::DIALECT);
-        let (conditions, values) = if for_search {
+        if filter.requires_policy_clock() {
+            let deferred = filter.clone();
             let table = B::DIALECT.render_identifier_path(T::TABLE_NAME);
-            filter.to_sql_search_conditions(B::DIALECT, &table)
-        } else if in_memory {
-            filter.to_sql_prefilter_conditions(B::DIALECT)
+            self.clock_filters.push(Arc::new(move |clock| {
+                if for_search {
+                    deferred.to_sql_search_conditions_at_clock(B::DIALECT, &table, clock)
+                } else if in_memory {
+                    deferred.to_sql_prefilter_conditions_at_clock(B::DIALECT, clock)
+                } else {
+                    deferred.to_sql_conditions_at_clock(clock)
+                }
+            }));
         } else {
-            filter.to_sql_conditions()
-        };
-        self.pair(conditions, values);
+            let (conditions, values) = if for_search {
+                let table = B::DIALECT.render_identifier_path(T::TABLE_NAME);
+                filter.to_sql_search_conditions(B::DIALECT, &table)
+            } else if in_memory {
+                filter.to_sql_prefilter_conditions(B::DIALECT)
+            } else {
+                filter.to_sql_conditions()
+            };
+            self.pair(conditions, values);
+        }
         if in_memory {
             let filter = filter.clone();
             self.entity_matchers
-                .push(Arc::new(move |entity, calendar_today| {
-                    filter.matches_entity_at(entity, calendar_today)
+                .push(Arc::new(move |entity, calendar_today, clock| {
+                    filter.matches_entity_at_clock(entity, calendar_today, clock)
                 }));
         }
         self
@@ -5866,7 +6338,18 @@ where
     {
         self.filter_is_valid &= order.validate_order().is_ok();
         self.carries_policy |= order.requires_context();
-        if let Some(sort) = order.to_sort_expression() {
+        self.has_derived_terms |= order.has_derived_orders();
+        if order.requires_policy_clock() {
+            if let Some(clock) = self.policy_clock {
+                if let Some(sort) = order.to_sort_expression_at_clock(clock) {
+                    self.order_clauses.push(sort.clause);
+                    self.order_values.push(sort.values);
+                }
+                self.eager_clock_bound = true;
+            } else {
+                self.missing_policy_clock = true;
+            }
+        } else if let Some(sort) = order.to_sort_expression() {
             self.order_clauses.push(sort.clause);
             self.order_values.push(sort.values);
         }
@@ -5911,6 +6394,12 @@ where
         // A relation-count ordering carries its target's read policy and
         // binds in the term: the query is checked as a policed one.
         self.carries_policy |= order.requires_context();
+        self.has_derived_terms |= order.has_derived_orders();
+        if order.requires_policy_clock() {
+            let clock = super::require_policy_clock(ctx)?;
+            self.record_policy_clock(clock);
+            self.eager_clock_bound = true;
+        }
         if let Some(sort) = order.to_sort_expression_with_context(ctx)? {
             self.order_clauses.push(sort.clause);
             self.order_values.push(sort.values);
@@ -6063,11 +6552,12 @@ where
         entity: &T,
         calendar_today: super::CalendarDate,
     ) -> crate::Result<bool> {
+        let clock = self.policy_clock;
         self.entity_matchers
             .iter()
             .try_fold(true, |matches, matcher| {
                 if matches {
-                    matcher(entity, calendar_today)
+                    matcher(entity, calendar_today, clock)
                 } else {
                     Ok(false)
                 }
@@ -6397,6 +6887,7 @@ where
     pub async fn __fetch_keyset_window_in_transaction(
         context: &mut MutationContext<'_, B>,
         filter: &impl DatabaseFilter,
+        clock: Option<super::PolicyClock>,
         cursor: Option<&[crate::graphql::pagination::KeysetValue]>,
         direction: crate::graphql::pagination::KeysetWindowDirection,
         fetch: i64,
@@ -6414,7 +6905,11 @@ where
         if filter.requires_in_memory_filtering(B::DIALECT) {
             return Err(OrmPublicError::new(OrmErrorCode::InvalidInput));
         }
-        let mut query = Self::new().filter(filter);
+        let mut query = Self::new();
+        if let Some(clock) = clock {
+            query = query.with_policy_clock(clock);
+        }
+        query = query.filter(filter);
         let total_count = if include_total_count {
             Some(
                 query
@@ -6425,22 +6920,56 @@ where
             None
         };
         let backward = direction == KeysetWindowDirection::Backward;
+        let resolved_terms = order
+            .iter()
+            .map(|part| {
+                if let Some((expr, binds, nullable)) =
+                    T::render_derived_keyset_column(B::DIALECT, part.column, clock).map_err(
+                        |_| OrmPublicError::new(OrmErrorCode::AuthorizationMisconfigured),
+                    )?
+                {
+                    Ok(ResolvedKeysetTerm {
+                        expr,
+                        binds,
+                        nullable,
+                        direction: part.direction,
+                        nulls: part.nulls,
+                    })
+                } else {
+                    Ok(ResolvedKeysetTerm::physical(*part))
+                }
+            })
+            .collect::<Result<Vec<_>, OrmPublicError>>()?;
         if let Some(values) = cursor {
-            let render = if backward {
-                render_keyset_before
-            } else {
-                render_keyset_after
-            };
-            let (predicate, binds) = render(B::DIALECT, order, values, query.values.len() + 1)?;
+            let binds_cursor = values
+                .iter()
+                .map(|value| match value {
+                    crate::graphql::pagination::KeysetValue::Null => Ok(None),
+                    other => super::keyset_sql_value(other)
+                        .map(Some)
+                        .ok_or_else(|| OrmPublicError::new(OrmErrorCode::CursorInvalid)),
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let (predicate, binds) = render_keyset_bound_terms(
+                B::DIALECT,
+                &resolved_terms,
+                &binds_cursor,
+                query.values.len() + 1,
+                backward,
+            )?;
             query = query.where_values(&predicate, binds);
         }
-        query.order_clauses = order
-            .iter()
-            .map(|column| {
-                let column = if backward { column.reversed() } else { *column };
-                column.order_sql()
-            })
-            .collect();
+        query.order_clauses.clear();
+        query.order_values.clear();
+        for term in &resolved_terms {
+            let sort = if backward {
+                term.reversed().to_sort_expression()
+            } else {
+                term.to_sort_expression()
+            };
+            query.order_clauses.push(sort.clause);
+            query.order_values.push(sort.values);
+        }
         let rows = query
             .paginate(&PageInput {
                 limit: Some(fetch),

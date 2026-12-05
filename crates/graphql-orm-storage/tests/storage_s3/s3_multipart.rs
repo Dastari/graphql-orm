@@ -163,6 +163,7 @@ async fn owned_s3_passes_the_multipart_conformance_suite() {
     copy_blob_round_trips_special_character_keys(&store).await;
     a_failed_body_aborts_its_multipart_upload(&store).await;
     a_cancelled_put_aborts_its_multipart_upload(&store).await;
+    automatic_multipart_completes_in_part_order(&store).await;
     listing_contract::prefixes_are_string_prefixes(&store, "listing").await;
     listing_contract::the_internal_namespace_is_reserved(&store).await;
 }
@@ -224,6 +225,37 @@ async fn the_conditional_create_probe_passes_and_cleans_up(store: &S3StorageBack
 
 /// More than one automatic multipart part, so a part is uploaded first.
 const AUTOMATIC_PART: usize = 8 * 1024 * 1024;
+
+async fn automatic_multipart_completes_in_part_order(store: &S3StorageBackend) {
+    let chunks = [
+        bytes::Bytes::from(vec![1; AUTOMATIC_PART]),
+        bytes::Bytes::from(vec![2; AUTOMATIC_PART]),
+        bytes::Bytes::from(vec![3; AUTOMATIC_PART]),
+        bytes::Bytes::from_static(b"end"),
+    ];
+    let expected = chunks.concat();
+    let key = "streamed/ordered.bin";
+    let outcome = store
+        .put_blob(
+            key,
+            StorageByteStream::new(Box::pin(futures_util::stream::iter(chunks.map(Ok)))),
+            BlobPutOptions::default(),
+        )
+        .await
+        .expect("automatic multipart put");
+    assert_eq!(outcome.size_bytes, expected.len() as u64);
+    assert_eq!(
+        outcome.sha256_hex,
+        graphql_orm_storage::sha256_hex(&expected)
+    );
+    let loaded = store.get_blob(key).await.expect("get object").body;
+    assert_eq!(loaded.size_hint(), Some(outcome.size_bytes));
+    let loaded = graphql_orm_storage::collect_storage_stream(loaded)
+        .await
+        .unwrap();
+    assert_eq!(loaded.as_ref(), expected);
+    store.delete_blob(key).await.expect("cleanup");
+}
 
 async fn incomplete_uploads(store: &S3StorageBackend, prefix: &str) -> Vec<String> {
     store

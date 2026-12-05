@@ -277,6 +277,16 @@ pub trait WriteBackend: OrmBackend {
         mode: super::core::TransactionMode,
     ) -> BoxFuture<'a, crate::Result<Self::Transaction<'a>>>;
 
+    /// Begin a transaction that can finish on a task independent of its caller.
+    /// Backends without owned transactions fall back to `begin_write_transaction`.
+    #[doc(hidden)]
+    fn begin_owned_write_transaction(
+        _pool: &Self::Pool,
+        _mode: super::core::TransactionMode,
+    ) -> Option<BoxFuture<'_, crate::Result<Self::Transaction<'static>>>> {
+        None
+    }
+
     /// Fetch rows through the pinned transaction.
     fn fetch_rows_in_transaction<'a>(
         transaction: &'a mut Self::Transaction<'_>,
@@ -721,7 +731,19 @@ impl WriteBackend for SqliteBackend {
         mode: super::core::TransactionMode,
     ) -> BoxFuture<'a, crate::Result<Self::Transaction<'a>>> {
         Box::pin(async move {
+            Self::begin_owned_write_transaction(pool, mode)
+                .expect("this backend supports owned write transactions")
+                .await
+        })
+    }
+
+    fn begin_owned_write_transaction(
+        pool: &Self::Pool,
+        mode: super::core::TransactionMode,
+    ) -> Option<BoxFuture<'_, crate::Result<Self::Transaction<'static>>>> {
+        Some(Box::pin(async move {
             mode.require_write()?;
+            super::ensure_sql_write_allowed()?;
             match mode {
                 super::core::TransactionMode::Default => pool.begin().await,
                 super::core::TransactionMode::StateMachine => {
@@ -729,7 +751,7 @@ impl WriteBackend for SqliteBackend {
                 }
                 super::core::TransactionMode::ReadSnapshot => unreachable!("write mode checked"),
             }
-        })
+        }))
     }
 
     fn fetch_rows_in_transaction<'a>(
@@ -1106,7 +1128,19 @@ impl WriteBackend for PostgresBackend {
         mode: super::core::TransactionMode,
     ) -> BoxFuture<'a, crate::Result<Self::Transaction<'a>>> {
         Box::pin(async move {
+            Self::begin_owned_write_transaction(pool, mode)
+                .expect("this backend supports owned write transactions")
+                .await
+        })
+    }
+
+    fn begin_owned_write_transaction(
+        pool: &Self::Pool,
+        mode: super::core::TransactionMode,
+    ) -> Option<BoxFuture<'_, crate::Result<Self::Transaction<'static>>>> {
+        Some(Box::pin(async move {
             mode.require_write()?;
+            super::ensure_sql_write_allowed()?;
             let mut transaction = pool.begin().await?;
             if mode == super::core::TransactionMode::StateMachine {
                 sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
@@ -1114,7 +1148,7 @@ impl WriteBackend for PostgresBackend {
                     .await?;
             }
             Ok(transaction)
-        })
+        }))
     }
 
     fn fetch_rows_in_transaction<'a>(
@@ -1285,7 +1319,18 @@ impl WriteBackend for MssqlBackend {
         pool: &'a Self::Pool,
         mode: super::core::TransactionMode,
     ) -> BoxFuture<'a, crate::Result<Self::Transaction<'a>>> {
-        Box::pin(async move { pool.begin_transaction(mode).await })
+        Box::pin(async move {
+            Self::begin_owned_write_transaction(pool, mode)
+                .expect("this backend supports owned write transactions")
+                .await
+        })
+    }
+
+    fn begin_owned_write_transaction(
+        pool: &Self::Pool,
+        mode: super::core::TransactionMode,
+    ) -> Option<BoxFuture<'_, crate::Result<Self::Transaction<'static>>>> {
+        Some(Box::pin(async move { pool.begin_transaction(mode).await }))
     }
 
     fn fetch_rows_in_transaction<'a>(

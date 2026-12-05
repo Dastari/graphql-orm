@@ -37,6 +37,7 @@ mod operation_metadata;
 mod owned_foreign_keys;
 mod owned_schema;
 mod point_read;
+mod policy_clock;
 mod query;
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
 mod read_snapshot;
@@ -126,6 +127,7 @@ pub use migrations::*;
 pub use operation_metadata::*;
 pub use owned_schema::{IndexModel, IndexPredicateModel, OwnedSchemaModel, OwnedTableModel};
 pub use point_read::*;
+pub use policy_clock::*;
 pub use query::*;
 pub use read_authorization::*;
 pub use restore_marker::{

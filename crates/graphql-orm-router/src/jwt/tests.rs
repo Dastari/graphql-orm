@@ -1799,3 +1799,58 @@ fn jwks_authentication_reports_the_generation_whose_key_verified_it() {
         Some(2)
     );
 }
+
+#[cfg(feature = "auth-agql")]
+#[test]
+fn transient_jwks_failure_still_refreshes_role_scope_catalogue() {
+    let keys = JwksFixture::start(jwks("key-a"));
+    let catalogue = JwksFixture::start(signed_catalogue_with_role(
+        "key-a",
+        1_000,
+        1_060,
+        "inventory-operator",
+    ));
+    let clock = Arc::new(TestClock::at(1_000));
+    let provider = provider_with_catalogue(&keys, &catalogue, clock.clone());
+    initialize(&provider).unwrap();
+    refresh_catalogue(&provider).unwrap();
+
+    let updated_role = token(
+        "key-a",
+        json!({
+            "sub": "user-7",
+            "iss": "https://issuer.test",
+            "aud": ["graphql-router"],
+            "exp": 2_000,
+            "nbf": 900,
+            "authorization_roles": ["inventory-auditor"]
+        }),
+    );
+    // Under the initial catalogue, `inventory-auditor` is not defined yet.
+    assert!(
+        provider.authenticate_bearer(&updated_role).is_err(),
+        "unknown role must not expand under the initial catalogue"
+    );
+
+    // JWKS fails transiently while the role-scope catalogue publishes a new revision
+    // signed by the cached key.
+    keys.set_status(500);
+    catalogue.replace(signed_catalogue_with_role(
+        "key-a",
+        1_005,
+        1_065,
+        "inventory-auditor",
+    ));
+    clock.set(1_005);
+
+    let err = refresh(&provider).expect_err("JWKS error must still be reported");
+    assert_eq!(err.kind(), AuthenticationErrorKind::Unavailable);
+    assert_eq!(
+        provider
+            .authenticate_bearer(&updated_role)
+            .unwrap()
+            .scopes(),
+        &["inventory.read", "inventory.write"],
+        "role-scope catalogue must refresh even when JWKS refresh fails transiently"
+    );
+}

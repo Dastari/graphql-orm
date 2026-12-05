@@ -785,13 +785,25 @@ in `crates/graphql-orm/tests/sqlite_keyset_authority/keyset_cursor_binding.rs` p
 
 ### Opt-in bounded scans
 
-Install server-owned limits and a secret, randomly generated 32-byte key:
+Install server-owned limits and a secret, randomly generated 32-byte key (or a
+rotatable `AuthorizedPageKeys` ring with `AuthorizedScanConfig::with_keys`):
 
 ```rust,ignore
 let database = database.with_authorized_scan_config(
-    AuthorizedScanConfig::new(cursor_encryption_key, 256, 4096),
+    AuthorizedScanConfig::with_keys(
+        AuthorizedPageKeys::new("2026-12", cursor_encryption_key)?,
+        256,
+        4096,
+    )?
+    .with_cursor_ttl(Duration::from_secs(3600))?,
 );
 ```
+
+`AuthorizedScanConfig::new(cursor_encryption_key, 256, 4096)` remains supported
+for single-key deployments; it seals cursors under
+`AUTHORIZED_SCAN_DEFAULT_KEY_ID` (`"default"`) with the 1-hour default lifetime
+(`AUTHORIZED_SCAN_DEFAULT_CURSOR_TTL`) and 8 KiB cursor bound
+(`AUTHORIZED_SCAN_DEFAULT_MAX_CURSOR_BYTES`).
 
 Keyset-enabled generated entities expose `recordsScan`, with the same
 operation scopes and assurance classification as `recordsKeyset`. The endpoint
@@ -828,13 +840,53 @@ defaults to false. It is supported only with complete database authorization;
 requesting it with residual authorization fails before row fetching. Use the
 legacy exact list if an exact callback-based total is essential.
 
-Scan cursors encrypt and authenticate their underlying values with
-XChaCha20-Poly1305 so denied sort values are not disclosed. They are bound to
-the entity and order; changing the encryption key invalidates outstanding
-cursors. Share the key securely across instances that accept the same cursors.
-Do not put it in client configuration. Cursors are positions, never credentials:
-cross-user reuse still applies the receiving user's permissions. They do not
-bind a filter or freeze permissions; restart traversal when changing filters.
+Scan cursors use the `goms2.<key_id>.<sealed>` XChaCha20-Poly1305 codec so
+denied sort values are not disclosed. They authenticate the active key
+identifier, query surface (`graphql` vs `repository`), entity name, keyset
+order, filter identities, optional `PolicyClock`, ORM identity and grant fields
+(`AuthSubject` `id`, `user_id`, `tenant_id`, `organization_id`, `actor_id`,
+`roles`, `scopes`; `DbAuthContext` `subject`, `user_id`, `tenant_id`,
+`organization_id`, `actor_id`, `roles`, `scopes`, `policy_version`; and
+`SystemAccess` `name` and `capabilities` from request context or
+`Database::system_access()`), plus any host-contributed `ScanCursorBinding` or
+`AuthorizedScanConfig::with_binding_fn` bytes as AEAD associated data, and carry
+an expiry timestamp enforced against `AuthorizedScanConfig::cursor_ttl` (default
+1 hour, configurable from 1 ms to 30 days via `with_cursor_ttl`). Per-token and
+per-request identifiers (`token_id`, `session_id`, `correlation_id`) are
+deliberately excluded so cursors survive token refresh; `claims` / `claims_json`,
+`assurance`, and custom host context types are not inspected automatically.
+
+On the GraphQL surface, scans fail closed with `AUTHORIZATION_MISCONFIGURED`
+before reading rows when neither an ORM identity (`AuthSubject`,
+`DbAuthContext`, or `SystemAccess`) nor a host binding (`ScanCursorBinding` in
+`Request::data` or `AuthorizedScanConfig::with_binding_fn`) is present (matching
+`AuthorizedPageConfig`, which refuses empty bindings). Hosts that identify
+callers through custom context types, depend on custom claims or assurance, or
+serve deliberately public/anonymous GraphQL scans must contribute a
+server-authored binding via `Request::data(ScanCursorBinding::new(binding))` or
+`AuthorizedScanConfig::with_binding_fn` (or use
+`EntityQuery::fetch_authorized_page` with an explicit `AuthorizedPageBinding`).
+On the repository surface, hosts can likewise attach a `ScanCursorBinding` via
+`EntityQuery::with_scan_cursor_binding` or `Database::with_scan_cursor_binding`
+(for scoped handles, never a globally shared GraphQL schema `Database`), or
+configure `AuthorizedScanConfig::with_binding_fn`.
+
+Keyset positions whose sealed `goms2` cursor exceeds
+`AuthorizedScanConfig::max_cursor_bytes` (default 8 KiB,
+`AUTHORIZED_SCAN_DEFAULT_MAX_CURSOR_BYTES`) fail at issue with
+`AUTHORIZATION_MISCONFIGURED`; raise the bound up to 64 KiB with
+`AuthorizedScanConfig::with_max_cursor_bytes` when paging over long keyset
+columns. Share the key ring securely across instances that accept the same
+cursors; do not put keys in client configuration. Rotate keys without
+invalidating in-flight cursors by adding the new key with
+`AuthorizedPageKeys::accepting`, promoting it to active while keeping the
+previous key accepted for at least the cursor TTL, and then removing the old
+key. Any cursor that fails caller, grant, host, or query binding, expires, names
+an unknown or removed key, is tampered or truncated, or uses the retired
+pre-0.272.0 `goms1` prefix is refused before any row is read with the same
+`CURSOR_INVALID` error (`"invalid cursor"`, no `reason` extension). Cursors and
+their bindings remain positions, never credentials: every page still
+re-evaluates entity, row, and field authorization for the caller.
 
 The budget bounds fetched/decoded candidates and callback invocations per
 request, not callback latency or total database execution work. Sparse
@@ -911,7 +963,7 @@ codec version gets a new prefix rather than reinterpreting `gomp1` cursors.
 
 A continuation is refused with `CURSOR_INVALID`, before any count or row is
 read, when it was issued under a different binding, entity, order, filter or
-key, was altered or truncated, has another prefix (including `goms1` scan
+key, was altered or truncated, has another prefix (including `goms1`/`goms2` scan
 cursors), or is longer than the configured bound. These cases are
 indistinguishable to the caller. Two more cases carry a `reason` extension
 because they concern a cursor that is otherwise acceptable. Expiry is
@@ -922,6 +974,30 @@ order, filter and key:
 | --- | --- | --- |
 | `AUTHORIZED_PAGE_CURSOR_EXPIRED` | Authenticated under the current binding, past its lifetime | Restart from the first page |
 | `AUTHORIZED_PAGE_CURSOR_KEY_UNAVAILABLE` | Names a key identifier this service does not accept | Restart from the first page |
+| `AUTHORIZED_PAGE_CURSOR_CLOCK_INCOMPATIBLE` | Authenticated under the current binding, but the cursor's pinned `PolicyClock` does not match the caller's `AuthorizedPageClock::Exact` bound or lies ahead of the current request clock | Restart from the first page |
+
+**Clock-pinned authorized pages (`gomp2`, 0.265.0).** Unsigned `gomk1` keyset
+and `goms2` scan cursors bind the request `PolicyClock` into their fingerprint
+and refuse any clock change with `CURSOR_INVALID`; with a fresh
+`PolicyClock::now()` per request, generated `*Keyset` and `*Scan` roots over a
+clock-dependent `derived_scalar` are effectively single-page. Queries that need
+multi-page continuation over a clock-dependent `derived_scalar` across
+advancing wall clocks should use `EntityQuery::fetch_authorized_page_with_clock`
+with `AuthorizedPageRequest::with_pinned_clock(now)` or
+`AuthorizedPageRequest::with_exact_clock(now)`. This seals an additive
+`gomp2.<key id>.<sealed bytes>` cursor carrying the request's `PolicyClock`
+alongside its issuance timestamp and scan position. In `Pinned` mode,
+continuations reuse the cursor's pinned `PolicyClock` for top-level derived
+filters, nested related-row filters, and keyset bounds while enforcing cursor
+TTL against the current request clock and re-checking entity, row, and field
+authorization fresh on every page. Resolvers serving returned rows to GraphQL
+should wrap them with `AuthorizedClockPage::pinned_nodes()` (`PinnedClockNode`)
+so derived scalar getters and child relation resolvers also evaluate at
+`AuthorizedClockPage::policy_clock` rather than the request clock. In `Exact`
+mode, continuations refuse any clock mismatch before reading rows with
+`CURSOR_INVALID` and `reason: "AUTHORIZED_PAGE_CURSOR_CLOCK_INCOMPATIBLE"`.
+Existing `gomp1` cursors remain valid for `fetch_authorized_page` and are never
+accepted by `gomp2` endpoints.
 
 Errors carry the default message for their code and never the cursor, the
 binding, a position value or key material.

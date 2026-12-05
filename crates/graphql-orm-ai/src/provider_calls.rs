@@ -10,6 +10,8 @@ use futures::StreamExt;
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
+use crate::orm_support::heap_future;
+
 use crate::{
     AiAgentRuleResolution, AiApprovalRule, AiBudgetAmounts, AiBudgetReconciliation,
     AiBudgetReconciliationOutcome, AiBudgetReservation, AiBudgetReservationId,
@@ -2837,18 +2839,21 @@ impl ProviderDynamicToolResponder for DynamicToolResponder {
         &self,
         call: ProviderDynamicToolCall,
     ) -> Result<ProviderDynamicToolResult, ProviderError> {
-        self.respond_normalized(
-            call.response_id().to_owned(),
-            AiProviderToolCall {
-                call_id: call.call_id().to_owned(),
-                tool_id: crate::AiToolId::parse(call.tool_id().to_owned())
-                    .map_err(|_| ProviderError::Rejected)?,
-                provider_name: call.provider_name().to_owned(),
-                tool_fingerprint: call.tool_fingerprint().to_owned(),
-                arguments: call.arguments().clone(),
-            },
-            false,
-        )
+        let tool_id = crate::AiToolId::parse(call.tool_id().to_owned())
+            .map_err(|_| ProviderError::Rejected)?;
+        heap_future(|| {
+            self.respond_normalized(
+                call.response_id().to_owned(),
+                AiProviderToolCall {
+                    call_id: call.call_id().to_owned(),
+                    tool_id,
+                    provider_name: call.provider_name().to_owned(),
+                    tool_fingerprint: call.tool_fingerprint().to_owned(),
+                    arguments: call.arguments().clone(),
+                },
+                false,
+            )
+        })
         .await
     }
 
@@ -3067,39 +3072,59 @@ impl DynamicToolResponder {
             *allocated_bytes = next_bytes;
         }
         let persisted = if let Some(code) = failure {
-            let persisted = self
-                .execution
-                .persist_unexecuted_dynamic_failure(&lease, &provisional, tool_call_index, code)
-                .await;
+            let persisted = crate::orm_support::heap_future(|| {
+                self.execution.persist_unexecuted_dynamic_failure(
+                    &lease,
+                    &provisional,
+                    tool_call_index,
+                    code,
+                )
+            })
+            .await;
             match persisted {
                 Ok(persisted) => AiProviderDynamicToolOutcome::Application(Box::new(persisted)),
                 Err(_) => {
-                    self.retain_failed_callback_lease(&mut lease).await?;
+                    crate::orm_support::heap_future(|| {
+                        self.retain_failed_callback_lease(&mut lease)
+                    })
+                    .await?;
                     return Err(ProviderError::Rejected);
                 }
             }
         } else {
-            match self
-                .execution
-                .execute_dynamic_outcome(&lease, &provisional, tool_call_index)
-                .await
+            match crate::orm_support::heap_future(|| {
+                self.execution
+                    .execute_dynamic_outcome(&lease, &provisional, tool_call_index)
+            })
+            .await
             {
                 Ok(persisted) => persisted,
                 Err(error) => {
-                    self.retain_failed_callback_lease(&mut lease).await?;
+                    crate::orm_support::heap_future(|| {
+                        self.retain_failed_callback_lease(&mut lease)
+                    })
+                    .await?;
                     let Some(code) = classify_safe_application_tool_error(&error) else {
                         return Err(ProviderError::Rejected);
                     };
-                    let persisted = self
-                        .execution
-                        .persist_dynamic_failure(&lease, &provisional, tool_call_index, code)
-                        .await;
+                    let persisted = crate::orm_support::heap_future(|| {
+                        self.execution.persist_dynamic_failure(
+                            &lease,
+                            &provisional,
+                            tool_call_index,
+                            code,
+                        )
+                    })
+                    .await;
                     match persisted {
                         Ok(persisted) => {
                             AiProviderDynamicToolOutcome::Application(Box::new(persisted))
                         }
                         Err(_) => {
-                            self.retain_failed_callback_lease(&mut lease).await?;
+                            crate::orm_support::heap_future(|| {
+                                self.retain_failed_callback_lease(&mut lease)
+                            })
+                            .await?;
                             return Err(ProviderError::Rejected);
                         }
                     }
@@ -4280,14 +4305,16 @@ impl AiProviderCallExecutor {
         lease: &AiRunLease,
         plan: AiProviderCallPlan,
     ) -> Result<AiProviderCallResult, AiError> {
-        Box::pin(self.execute_inner(
-            Arc::new(Mutex::new(lease.clone())),
-            plan,
-            None,
-            None,
-            None,
-            0,
-        ))
+        heap_future(|| {
+            self.execute_inner(
+                Arc::new(Mutex::new(lease.clone())),
+                plan,
+                None,
+                None,
+                None,
+                0,
+            )
+        })
         .await
     }
 
@@ -4317,7 +4344,7 @@ impl AiProviderCallExecutor {
         {
             return Err(classify_unstarted_provider_error(AiError::Conflict));
         }
-        Box::pin(self.execute_inner(lease, plan, Some(execution), None, None, 0)).await
+        heap_future(|| self.execute_inner(lease, plan, Some(execution), None, None, 0)).await
     }
 
     /// Executes through one exact durable provider-session binding.
@@ -4332,19 +4359,22 @@ impl AiProviderCallExecutor {
         // The complete retained lifecycle owns several mutually exclusive ORM/transport
         // paths. Keep that state on the heap rather than embedding it in each coordinator
         // continuation frame; native execution must work on the ordinary thread stack.
-        let prepared = Box::pin(self.prepare_retained_provider_turn(
-            lease_state,
-            plan,
-            session_plan,
-            session_service,
-            dynamic_execution,
-        ))
+        let prepared = heap_future(|| {
+            self.prepare_retained_provider_turn(
+                lease_state,
+                plan,
+                session_plan,
+                session_service,
+                dynamic_execution,
+            )
+        })
         .await?;
         match prepared {
             RetainedTurnPreparation::Finished(result) => Ok(*result),
             RetainedTurnPreparation::Ready(prepared) => {
-                let completed = Box::pin(self.execute_prepared_retained_turn(prepared)).await?;
-                Box::pin(self.finish_retained_turn(completed)).await
+                let completed =
+                    heap_future(|| self.execute_prepared_retained_turn(prepared)).await?;
+                heap_future(|| self.finish_retained_turn(completed)).await
             }
         }
     }
@@ -4433,26 +4463,26 @@ impl AiProviderCallExecutor {
                 (*claim, None)
             }
             crate::AiProviderSessionRunDisposition::New => {
-                let cursor = self
-                    .runtime
-                    .create_empty_provider_session(
+                let cursor = heap_future(|| {
+                    self.runtime.create_empty_provider_session(
                         session_plan.descriptor().provider_kind(),
                         &binding,
                         session_plan.descriptor(),
                         &plan.request,
                     )
-                    .await
-                    .map_err(|error| {
-                        self.record_provider_failure(error.safe_category());
-                        // Empty-session admission has not sent business input.
-                        // Capacity refusal here proves a safe deferral; the
-                        // same provider error during a turn remains uncertain.
-                        if matches!(error, ProviderError::RateLimited) {
-                            AiError::ProviderSessionDeferred
-                        } else {
-                            AiError::ProviderFailed
-                        }
-                    })?;
+                })
+                .await
+                .map_err(|error| {
+                    self.record_provider_failure(error.safe_category());
+                    // Empty-session admission has not sent business input.
+                    // Capacity refusal here proves a safe deferral; the
+                    // same provider error during a turn remains uncertain.
+                    if matches!(error, ProviderError::RateLimited) {
+                        AiError::ProviderSessionDeferred
+                    } else {
+                        AiError::ProviderFailed
+                    }
+                })?;
                 let request = crate::AiProviderSessionBindRequest::new(
                     session_plan.descriptor().clone(),
                     cursor.clone(),
@@ -4463,40 +4493,40 @@ impl AiProviderCallExecutor {
                 match session_service.bind_for_run(&lease, request).await {
                     Ok(claim) => (claim, Some(cursor)),
                     Err(error) => {
-                        let _ = self
-                            .runtime
-                            .discard_empty_provider_session(
+                        let _ = crate::orm_support::heap_future(|| {
+                            self.runtime.discard_empty_provider_session(
                                 session_plan.descriptor().provider_kind(),
                                 &binding,
                                 session_plan.descriptor(),
                                 &cursor,
                             )
-                            .await;
+                        })
+                        .await;
                         return Err(error);
                     }
                 }
             }
             crate::AiProviderSessionRunDisposition::RebindAllowed(authorization) => {
-                let cursor = self
-                    .runtime
-                    .create_empty_provider_session(
+                let cursor = heap_future(|| {
+                    self.runtime.create_empty_provider_session(
                         session_plan.descriptor().provider_kind(),
                         &binding,
                         session_plan.descriptor(),
                         &plan.request,
                     )
-                    .await
-                    .map_err(|error| {
-                        self.record_provider_failure(error.safe_category());
-                        // Empty-session admission has not sent business input.
-                        // Capacity refusal here proves a safe deferral; the
-                        // same provider error during a turn remains uncertain.
-                        if matches!(error, ProviderError::RateLimited) {
-                            AiError::ProviderSessionDeferred
-                        } else {
-                            AiError::ProviderFailed
-                        }
-                    })?;
+                })
+                .await
+                .map_err(|error| {
+                    self.record_provider_failure(error.safe_category());
+                    // Empty-session admission has not sent business input.
+                    // Capacity refusal here proves a safe deferral; the
+                    // same provider error during a turn remains uncertain.
+                    if matches!(error, ProviderError::RateLimited) {
+                        AiError::ProviderSessionDeferred
+                    } else {
+                        AiError::ProviderFailed
+                    }
+                })?;
                 let request = crate::AiProviderSessionBindRequest::new(
                     session_plan.descriptor().clone(),
                     cursor.clone(),
@@ -4513,15 +4543,15 @@ impl AiProviderCallExecutor {
                         self.record_provider_failure(
                             AiProviderFailureCategory::PersistenceFenceLoss,
                         );
-                        let _ = self
-                            .runtime
-                            .discard_empty_provider_session(
+                        let _ = crate::orm_support::heap_future(|| {
+                            self.runtime.discard_empty_provider_session(
                                 session_plan.descriptor().provider_kind(),
                                 &binding,
                                 session_plan.descriptor(),
                                 &cursor,
                             )
-                            .await;
+                        })
+                        .await;
                         return Err(match error {
                             // No business input is sent before the empty
                             // provider session is durably rebound. Losing that
@@ -4554,13 +4584,15 @@ impl AiProviderCallExecutor {
                 && plan.task_context.is_some() =>
             {
                 let current = lease_state.lock().await;
-                let (claim, cursor) = Box::pin(self.reset_static_offering(
-                    &current,
-                    &mut plan,
-                    &session_plan,
-                    &session_service,
-                    None,
-                ))
+                let (claim, cursor) = heap_future(|| {
+                    self.reset_static_offering(
+                        &current,
+                        &mut plan,
+                        &session_plan,
+                        &session_service,
+                        None,
+                    )
+                })
                 .await?;
                 (claim, Some(cursor))
             }
@@ -4584,13 +4616,15 @@ impl AiProviderCallExecutor {
                 // The shared lease lock keeps heartbeats from rotating the row fence while this
                 // finite cleanup transition holds it; owner cancellation remains independently fenced.
                 let current = lease_state.lock().await;
-                let reset = Box::pin(self.reset_static_offering(
-                    &current,
-                    &mut plan,
-                    &session_plan,
-                    &session_service,
-                    Some(&claim),
-                ))
+                let reset = heap_future(|| {
+                    self.reset_static_offering(
+                        &current,
+                        &mut plan,
+                        &session_plan,
+                        &session_service,
+                        Some(&claim),
+                    )
+                })
                 .await;
                 match reset {
                     Ok((fresh_claim, cursor)) => {
@@ -4603,9 +4637,8 @@ impl AiProviderCallExecutor {
         }
         // A replacement thread has no retained prior history. Reopen only the SDK-owned
         // input/result projection against its actual new claim, after confirmed old cleanup.
-        let history = self
-            .prepare_retained_tool_history(&lease, &mut plan, &claim)
-            .await;
+        let history =
+            heap_future(|| self.prepare_retained_tool_history(&lease, &mut plan, &claim)).await;
         let historical_image_units = match history {
             Ok(units) => units,
             Err(
@@ -4616,27 +4649,26 @@ impl AiProviderCallExecutor {
                 | AiError::Conflict,
             ) => {
                 if plan.native_reset_evidence.is_some() && plan.task_context.is_some() {
-                    return Box::pin(self.execute_withheld_native_task_context(
-                        lease_state,
-                        plan,
-                        &session_plan,
-                        &session_service,
-                        &claim,
-                    ))
+                    return heap_future(|| {
+                        self.execute_withheld_native_task_context(
+                            lease_state,
+                            plan,
+                            &session_plan,
+                            &session_service,
+                            &claim,
+                        )
+                    })
                     .await
                     .map(|result| RetainedTurnPreparation::Finished(Box::new(result)));
                 }
                 session_service
                     .require_cleanup(&claim, "retained_tool_source_withheld")
                     .await?;
-                return Box::pin(self.execute_inner(
-                    lease_state,
-                    self.withheld_tool_history_plan(&lease, plan).await?,
-                    None,
-                    None,
-                    None,
-                    0,
-                ))
+                let safe_plan =
+                    heap_future(|| self.withheld_tool_history_plan(&lease, plan)).await?;
+                return heap_future(|| {
+                    self.execute_inner(lease_state, safe_plan, None, None, None, 0)
+                })
                 .await
                 .map(|result| RetainedTurnPreparation::Finished(Box::new(result)));
             }
@@ -4647,15 +4679,15 @@ impl AiProviderCallExecutor {
             Err(error) => {
                 self.record_provider_failure(AiProviderFailureCategory::PersistenceFenceLoss);
                 if let Some(cursor) = &newly_bound_cursor {
-                    let _ = self
-                        .runtime
-                        .discard_empty_provider_session(
+                    let _ = crate::orm_support::heap_future(|| {
+                        self.runtime.discard_empty_provider_session(
                             session_plan.descriptor().provider_kind(),
                             &binding,
                             session_plan.descriptor(),
                             cursor,
                         )
-                        .await;
+                    })
+                    .await;
                 }
                 let _ = session_service
                     .require_cleanup(&claim, "provider_session_open_failed")
@@ -4667,15 +4699,15 @@ impl AiProviderCallExecutor {
             match opened.activate_newly_bound_empty(binding, cursor) {
                 Ok(opened) => opened,
                 Err(error) => {
-                    let _ = self
-                        .runtime
-                        .discard_empty_provider_session(
+                    let _ = crate::orm_support::heap_future(|| {
+                        self.runtime.discard_empty_provider_session(
                             session_plan.descriptor().provider_kind(),
                             &binding,
                             session_plan.descriptor(),
                             cursor,
                         )
-                        .await;
+                    })
+                    .await;
                     let _ = session_service
                         .require_cleanup(&claim, "provider_session_activation_failed")
                         .await;
@@ -4717,14 +4749,16 @@ impl AiProviderCallExecutor {
         let withheld_plan = plan.clone();
         // The retained turn stays live across claim renewals. Heap-pin its
         // state instead of embedding every ORM/transport branch in this frame.
-        let mut turn = Box::pin(self.execute_inner(
-            lease_state.clone(),
-            plan,
-            dynamic_execution,
-            Some(opened),
-            Some(shared_claim.clone()),
-            historical_image_units,
-        ));
+        let mut turn = heap_future(|| {
+            self.execute_inner(
+                lease_state.clone(),
+                plan,
+                dynamic_execution,
+                Some(opened),
+                Some(shared_claim.clone()),
+                historical_image_units,
+            )
+        });
         let mut current_claim = claim;
         let outcome = loop {
             let remaining = current_claim.claim_expires_at() - self.clock.now();
@@ -4794,13 +4828,15 @@ impl AiProviderCallExecutor {
                 if withheld_plan.native_reset_evidence.is_some()
                     && withheld_plan.task_context.is_some()
                 {
-                    return Box::pin(self.execute_withheld_native_task_context(
-                        lease_state,
-                        withheld_plan,
-                        &session_plan,
-                        &session_service,
-                        &current_claim,
-                    ))
+                    return heap_future(|| {
+                        self.execute_withheld_native_task_context(
+                            lease_state,
+                            withheld_plan,
+                            &session_plan,
+                            &session_service,
+                            &current_claim,
+                        )
+                    })
                     .await;
                 }
                 session_service
@@ -4810,10 +4846,12 @@ impl AiProviderCallExecutor {
                     )
                     .await?;
                 let current_lease = lease_state.lock().await.clone();
-                let safe_plan = self
-                    .withheld_tool_history_plan(&current_lease, withheld_plan)
-                    .await?;
-                Box::pin(self.execute_inner(lease_state, safe_plan, None, None, None, 0)).await
+                let safe_plan = crate::orm_support::heap_future(|| {
+                    self.withheld_tool_history_plan(&current_lease, withheld_plan)
+                })
+                .await?;
+                heap_future(|| self.execute_inner(lease_state, safe_plan, None, None, None, 0))
+                    .await
             }
             Err(error @ AiError::PreTransportBudgetDenied) => {
                 if withheld_plan.capability_offering.is_some()
@@ -4823,13 +4861,15 @@ impl AiProviderCallExecutor {
                     let current = lease_state.lock().await;
                     // No provider input or native callback was admitted. Confirm absence of
                     // this exact empty thread before exposing a static subset retry.
-                    Box::pin(self.confirm_unstarted_static_offering_cleanup(
-                        &current,
-                        &withheld_plan,
-                        &session_plan,
-                        &session_service,
-                        &current_claim,
-                    ))
+                    heap_future(|| {
+                        self.confirm_unstarted_static_offering_cleanup(
+                            &current,
+                            &withheld_plan,
+                            &session_plan,
+                            &session_service,
+                            &current_claim,
+                        )
+                    })
                     .await
                     .map_err(|_| AiError::ProviderFailed)?;
                 }
@@ -4902,37 +4942,36 @@ impl AiProviderCallExecutor {
             return Err(classify_unstarted_provider_error(AiError::Conflict));
         }
 
-        let principal = self
-            .runtime
-            .resolve_current_principal(lease.principal_reference())
-            .await
-            .map_err(classify_unstarted_provider_error)?;
-        let scope_access = self
-            .runtime
-            .access_policy()
-            .can_access_scope(
+        let principal = heap_future(|| {
+            self.runtime
+                .resolve_current_principal(lease.principal_reference())
+        })
+        .await
+        .map_err(classify_unstarted_provider_error)?;
+        let scope_access = crate::orm_support::heap_future(|| {
+            self.runtime.access_policy().can_access_scope(
                 principal.principal(),
                 &plan.budget.scope,
                 AiSessionAction::Write,
             )
-            .await;
-        let session_access = self
-            .runtime
-            .access_policy()
-            .can_access_session(
+        })
+        .await;
+        let session_access = crate::orm_support::heap_future(|| {
+            self.runtime.access_policy().can_access_session(
                 principal.principal(),
                 lease.session_id(),
                 AiSessionAction::Write,
             )
-            .await;
+        })
+        .await;
         if !scope_access.is_allowed() || !session_access.is_allowed() {
             return Err(classify_unstarted_provider_error(AiError::Forbidden));
         }
 
-        let reservation = match self
-            .budget_service
-            .reserve(&principal, plan.budget.clone())
-            .await
+        let reservation = match crate::orm_support::heap_future(|| {
+            self.budget_service.reserve(&principal, plan.budget.clone())
+        })
+        .await
         {
             Ok(reservation) => reservation,
             Err(AiError::BudgetDenied) => return Err(AiError::PreTransportBudgetDenied),
@@ -4954,23 +4993,26 @@ impl AiProviderCallExecutor {
                 // The reservation exists but nothing was dispatched, so this is
                 // a provable release rather than capacity that would sit in the
                 // reserved column until its policy period rolled.
-                self.release_unstarted(&lease, &reservation).await?;
+                crate::orm_support::heap_future(|| self.release_unstarted(&lease, &reservation))
+                    .await?;
                 return Err(AiError::PreTransportBudgetDenied);
             }
         };
 
-        let (mut context, historical_image_bytes, effective_transfers) = match self
-            .authorize_and_audit_transfers(
+        let (mut context, historical_image_bytes, effective_transfers) = match heap_future(|| {
+            self.authorize_and_audit_transfers(
                 &lease,
                 &plan,
                 authorized_budget,
                 native_session_claim.as_ref(),
             )
-            .await
+        })
+        .await
         {
             Ok(context) => context,
             Err(error) => {
-                self.release_unstarted(&lease, &reservation).await?;
+                crate::orm_support::heap_future(|| self.release_unstarted(&lease, &reservation))
+                    .await?;
                 return Err(classify_unstarted_provider_error(error));
             }
         };
@@ -4982,44 +5024,46 @@ impl AiProviderCallExecutor {
         let actual_image_units = u64::try_from(context.retained_tool_result_images().len())
             .map_err(|_| AiError::EgressDenied)?;
         if actual_image_units < historical_image_units {
-            self.release_unstarted(&lease, &reservation).await?;
+            crate::orm_support::heap_future(|| self.release_unstarted(&lease, &reservation))
+                .await?;
             return Err(AiError::PreTransportToolSourceUnavailable);
         }
         let historical_image_units = actual_image_units;
 
-        let mut current = match self
-            .runtime
-            .resolve_current_principal(lease.principal_reference())
-            .await
+        let mut current = match heap_future(|| {
+            self.runtime
+                .resolve_current_principal(lease.principal_reference())
+        })
+        .await
         {
             Ok(current) => current,
             Err(error) => {
-                self.release_unstarted(&lease, &reservation).await?;
+                crate::orm_support::heap_future(|| self.release_unstarted(&lease, &reservation))
+                    .await?;
                 return Err(classify_unstarted_provider_error(error));
             }
         };
-        if !self
-            .runtime
-            .access_policy()
-            .can_access_scope(
+        if !crate::orm_support::heap_future(|| {
+            self.runtime.access_policy().can_access_scope(
                 current.principal(),
                 &plan.budget.scope,
                 AiSessionAction::Write,
             )
-            .await
-            .is_allowed()
-            || !self
-                .runtime
-                .access_policy()
-                .can_access_session(
+        })
+        .await
+        .is_allowed()
+            || !crate::orm_support::heap_future(|| {
+                self.runtime.access_policy().can_access_session(
                     current.principal(),
                     lease.session_id(),
                     AiSessionAction::Write,
                 )
-                .await
-                .is_allowed()
+            })
+            .await
+            .is_allowed()
         {
-            self.release_unstarted(&lease, &reservation).await?;
+            crate::orm_support::heap_future(|| self.release_unstarted(&lease, &reservation))
+                .await?;
             return Err(classify_unstarted_provider_error(AiError::Forbidden));
         }
         if plan
@@ -5029,67 +5073,78 @@ impl AiProviderCallExecutor {
             .any(|block| matches!(block, ModelInputBlock::Attachment { .. }))
         {
             let Some(resolver) = &self.attachment_resolver else {
-                self.release_unstarted(&lease, &reservation).await?;
+                crate::orm_support::heap_future(|| self.release_unstarted(&lease, &reservation))
+                    .await?;
                 return Err(AiError::PreTransportProviderFailed);
             };
-            let resolved = match self
-                .resolve_provider_attachments(
+            let resolved = match heap_future(|| {
+                self.resolve_provider_attachments(
                     resolver.as_ref(),
                     &current,
                     &lease,
                     &plan.budget.scope,
                     &plan.request,
                 )
-                .await
+            })
+            .await
             {
                 Ok(resolved) => resolved,
                 Err(error) => {
-                    self.release_unstarted(&lease, &reservation).await?;
+                    crate::orm_support::heap_future(|| {
+                        self.release_unstarted(&lease, &reservation)
+                    })
+                    .await?;
                     return Err(classify_unstarted_provider_error(error));
                 }
             };
             context = match context.with_resolved_attachments(&plan.request, resolved) {
                 Ok(context) => context,
                 Err(_) => {
-                    self.release_unstarted(&lease, &reservation).await?;
+                    crate::orm_support::heap_future(|| {
+                        self.release_unstarted(&lease, &reservation)
+                    })
+                    .await?;
                     return Err(classify_unstarted_provider_error(
                         AiError::ReauthorizationFailed,
                     ));
                 }
             };
-            current = match self
-                .runtime
-                .resolve_current_principal(lease.principal_reference())
-                .await
+            current = match heap_future(|| {
+                self.runtime
+                    .resolve_current_principal(lease.principal_reference())
+            })
+            .await
             {
                 Ok(current) => current,
                 Err(error) => {
-                    self.release_unstarted(&lease, &reservation).await?;
+                    crate::orm_support::heap_future(|| {
+                        self.release_unstarted(&lease, &reservation)
+                    })
+                    .await?;
                     return Err(classify_unstarted_provider_error(error));
                 }
             };
-            if !self
-                .runtime
-                .access_policy()
-                .can_access_scope(
+            if !crate::orm_support::heap_future(|| {
+                self.runtime.access_policy().can_access_scope(
                     current.principal(),
                     &plan.budget.scope,
                     AiSessionAction::Write,
                 )
-                .await
-                .is_allowed()
-                || !self
-                    .runtime
-                    .access_policy()
-                    .can_access_session(
+            })
+            .await
+            .is_allowed()
+                || !crate::orm_support::heap_future(|| {
+                    self.runtime.access_policy().can_access_session(
                         current.principal(),
                         lease.session_id(),
                         AiSessionAction::Write,
                     )
-                    .await
-                    .is_allowed()
+                })
+                .await
+                .is_allowed()
             {
-                self.release_unstarted(&lease, &reservation).await?;
+                crate::orm_support::heap_future(|| self.release_unstarted(&lease, &reservation))
+                    .await?;
                 return Err(classify_unstarted_provider_error(AiError::Forbidden));
             }
         }
@@ -5097,7 +5152,10 @@ impl AiProviderCallExecutor {
             context = match context.with_provider_session(provider_session) {
                 Ok(context) => context,
                 Err(error) => {
-                    self.release_unstarted(&lease, &reservation).await?;
+                    crate::orm_support::heap_future(|| {
+                        self.release_unstarted(&lease, &reservation)
+                    })
+                    .await?;
                     return Err(classify_unstarted_provider_error(error));
                 }
             };
@@ -5106,7 +5164,10 @@ impl AiProviderCallExecutor {
             context = match context.with_static_offering_reset_receipt(receipt.clone()) {
                 Ok(context) => context,
                 Err(error) => {
-                    self.release_unstarted(&lease, &reservation).await?;
+                    crate::orm_support::heap_future(|| {
+                        self.release_unstarted(&lease, &reservation)
+                    })
+                    .await?;
                     return Err(classify_unstarted_provider_error(error));
                 }
             };
@@ -5133,7 +5194,10 @@ impl AiProviderCallExecutor {
                 }) {
                 Ok(delivery) => delivery,
                 Err(error) => {
-                    self.release_unstarted(&lease, &reservation).await?;
+                    crate::orm_support::heap_future(|| {
+                        self.release_unstarted(&lease, &reservation)
+                    })
+                    .await?;
                     return Err(classify_unstarted_provider_error(error));
                 }
             };
@@ -5168,7 +5232,8 @@ impl AiProviderCallExecutor {
         {
             Some(manifest) => manifest,
             None => {
-                self.release_unstarted(&lease, &reservation).await?;
+                crate::orm_support::heap_future(|| self.release_unstarted(&lease, &reservation))
+                    .await?;
                 return Err(classify_unstarted_provider_error(AiError::EgressDenied));
             }
         };
@@ -5247,10 +5312,14 @@ impl AiProviderCallExecutor {
         // now, through the host hook, for the principal rehydrated above. The
         // resolved value is not `Clone`, is moved into the adapter and is
         // dropped when the call ends, so no earlier resolution can be sent.
-        let dispatch_request = self
-            .runtime
-            .resolve_dispatch_request(current.principal(), &plan.budget.scope, plan.request)
-            .await;
+        let dispatch_request = heap_future(|| {
+            self.runtime.resolve_dispatch_request(
+                current.principal(),
+                &plan.budget.scope,
+                plan.request,
+            )
+        })
+        .await;
         if model_inference_manifest.purpose == crate::provider::CONTEXT_COMPACTION_PURPOSE {
             let admission = async {
                 let reader = self
@@ -5258,15 +5327,15 @@ impl AiProviderCallExecutor {
                     .as_ref()
                     .ok_or(AiError::SessionExecutionUnavailable)?;
                 let selection = reader.selection_for_run(&lease).await?;
-                let provider = self
-                    .runtime
-                    .admit_context_compaction(
+                let provider = crate::orm_support::heap_future(|| {
+                    self.runtime.admit_context_compaction(
                         current.principal(),
                         &selection,
                         &model_inference_manifest,
                         dispatch_request.request(),
                     )
-                    .await?;
+                })
+                .await?;
                 Ok::<_, AiError>(crate::runtime::CompactionDispatchAdmission {
                     provider,
                     reader: reader.clone(),
@@ -5277,7 +5346,8 @@ impl AiProviderCallExecutor {
             }
             .await;
             let Ok(admission) = admission else {
-                self.release_unstarted(&lease, &reservation).await?;
+                crate::orm_support::heap_future(|| self.release_unstarted(&lease, &reservation))
+                    .await?;
                 return Err(AiError::PreTransportProviderFailed);
             };
             context.set_compaction_admission(admission);
@@ -5290,23 +5360,30 @@ impl AiProviderCallExecutor {
             .is_some_and(|capabilities| capabilities.provider_retained_continuation);
         let dispatch = if let Some(responder) = &dynamic_responder {
             let responder: Arc<dyn ProviderDynamicToolResponder> = responder.clone();
-            self.runtime
-                .dispatch_provider_request_with_dynamic_tools(
+            heap_future(|| {
+                self.runtime.dispatch_provider_request_with_dynamic_tools(
                     &plan.provider_kind,
                     dispatch_request,
                     context,
                     responder,
                 )
-                .await
+            })
+            .await
         } else {
-            self.runtime
-                .dispatch_provider_request(&plan.provider_kind, dispatch_request, context)
-                .await
+            heap_future(|| {
+                self.runtime.dispatch_provider_request(
+                    &plan.provider_kind,
+                    dispatch_request,
+                    context,
+                )
+            })
+            .await
         };
         let mut stream = match dispatch {
             crate::AiProviderDispatchOutcome::RejectedBeforeDispatch(error) => {
                 self.record_provider_error(&error);
-                self.release_unstarted(&lease, &reservation).await?;
+                crate::orm_support::heap_future(|| self.release_unstarted(&lease, &reservation))
+                    .await?;
                 return Err(if matches!(error, ProviderError::ToolSourceUnavailable) {
                     AiError::PreTransportToolSourceUnavailable
                 } else {
@@ -5315,8 +5392,8 @@ impl AiProviderCallExecutor {
             }
             crate::AiProviderDispatchOutcome::FailedAfterPossibleDispatch(error) => {
                 let error = self.classify_dispatched_provider_error(&error);
-                self.budget_service
-                    .reconcile(
+                crate::orm_support::heap_future(|| {
+                    self.budget_service.reconcile(
                         &current,
                         AiBudgetReconciliation {
                             reservation_id: reservation.id(),
@@ -5327,13 +5404,14 @@ impl AiProviderCallExecutor {
                             outcome: AiBudgetReconciliationOutcome::MarkUncertain,
                         },
                     )
-                    .await?;
+                })
+                .await?;
                 return Err(error);
             }
             crate::AiProviderDispatchOutcome::Dispatched(stream) => stream,
         };
-        self.budget_service
-            .reconcile(
+        crate::orm_support::heap_future(|| {
+            self.budget_service.reconcile(
                 &current,
                 AiBudgetReconciliation {
                     reservation_id: reservation.id(),
@@ -5344,7 +5422,8 @@ impl AiProviderCallExecutor {
                     outcome: AiBudgetReconciliationOutcome::MarkUncertain,
                 },
             )
-            .await?;
+        })
+        .await?;
         let mut events = Vec::new();
         let mut last_retained_event_bytes = 0;
         let mut total_bytes = 0usize;
@@ -5369,41 +5448,47 @@ impl AiProviderCallExecutor {
             .map(|_| AiProviderActivityCoalescer::new(self.live_delta_limits));
         loop {
             let item = if live_coalescer.is_some() || activity_coalescer.is_some() {
-                match next_live_provider_event(
-                    &mut stream,
-                    &lease_state,
-                    self.live_delta_limits.maximum_delay(),
-                )
+                match heap_future(|| {
+                    next_live_provider_event(
+                        &mut stream,
+                        &lease_state,
+                        self.live_delta_limits.maximum_delay(),
+                    )
+                })
                 .await
                 {
                     LiveProviderPoll::Event(item) => item,
                     LiveProviderPoll::Flush(active_lease) => {
                         if let Some(coalescer) = live_coalescer.as_mut() {
                             let batches = coalescer.flush_due(Instant::now())?;
-                            self.persist_live_batches(
-                                &active_lease,
-                                &live_scope,
-                                &live_correlation_id,
-                                &live_provider_kind,
-                                &provider_model,
-                                provider_response_id.as_deref(),
-                                reservation.id(),
-                                &batches,
-                            )
+                            heap_future(|| {
+                                self.persist_live_batches(
+                                    &active_lease,
+                                    &live_scope,
+                                    &live_correlation_id,
+                                    &live_provider_kind,
+                                    &provider_model,
+                                    provider_response_id.as_deref(),
+                                    reservation.id(),
+                                    &batches,
+                                )
+                            })
                             .await?;
                         }
                         if let Some(coalescer) = activity_coalescer.as_mut() {
                             let activities = coalescer.flush_due(Instant::now())?;
-                            self.persist_provider_activities(
-                                &active_lease,
-                                &live_scope,
-                                &live_correlation_id,
-                                &live_provider_kind,
-                                &provider_model,
-                                provider_response_id.as_deref(),
-                                reservation.id(),
-                                &activities,
-                            )
+                            heap_future(|| {
+                                self.persist_provider_activities(
+                                    &active_lease,
+                                    &live_scope,
+                                    &live_correlation_id,
+                                    &live_provider_kind,
+                                    &provider_model,
+                                    provider_response_id.as_deref(),
+                                    reservation.id(),
+                                    &activities,
+                                )
+                            })
                             .await?;
                         }
                         continue;
@@ -5570,6 +5655,42 @@ impl AiProviderCallExecutor {
             if let Some(coalescer) = live_coalescer.as_mut() {
                 let batches = coalescer.push_event(&event, Instant::now())?;
                 let active_lease = lease_state.lock().await.clone();
+                heap_future(|| {
+                    self.persist_live_batches(
+                        &active_lease,
+                        &live_scope,
+                        &live_correlation_id,
+                        &live_provider_kind,
+                        &provider_model,
+                        provider_response_id.as_deref(),
+                        reservation.id(),
+                        &batches,
+                    )
+                })
+                .await?;
+            }
+            if let Some(coalescer) = activity_coalescer.as_mut() {
+                let activities = coalescer.push_event(&event, Instant::now())?;
+                let active_lease = lease_state.lock().await.clone();
+                heap_future(|| {
+                    self.persist_provider_activities(
+                        &active_lease,
+                        &live_scope,
+                        &live_correlation_id,
+                        &live_provider_kind,
+                        &provider_model,
+                        provider_response_id.as_deref(),
+                        reservation.id(),
+                        &activities,
+                    )
+                })
+                .await?;
+            }
+        }
+        if let Some(coalescer) = live_coalescer.as_mut() {
+            let batches = coalescer.flush_all()?;
+            let active_lease = lease_state.lock().await.clone();
+            heap_future(|| {
                 self.persist_live_batches(
                     &active_lease,
                     &live_scope,
@@ -5580,11 +5701,13 @@ impl AiProviderCallExecutor {
                     reservation.id(),
                     &batches,
                 )
-                .await?;
-            }
-            if let Some(coalescer) = activity_coalescer.as_mut() {
-                let activities = coalescer.push_event(&event, Instant::now())?;
-                let active_lease = lease_state.lock().await.clone();
+            })
+            .await?;
+        }
+        if let Some(coalescer) = activity_coalescer.as_mut() {
+            let activities = coalescer.flush_all()?;
+            let active_lease = lease_state.lock().await.clone();
+            heap_future(|| {
                 self.persist_provider_activities(
                     &active_lease,
                     &live_scope,
@@ -5595,37 +5718,7 @@ impl AiProviderCallExecutor {
                     reservation.id(),
                     &activities,
                 )
-                .await?;
-            }
-        }
-        if let Some(coalescer) = live_coalescer.as_mut() {
-            let batches = coalescer.flush_all()?;
-            let active_lease = lease_state.lock().await.clone();
-            self.persist_live_batches(
-                &active_lease,
-                &live_scope,
-                &live_correlation_id,
-                &live_provider_kind,
-                &provider_model,
-                provider_response_id.as_deref(),
-                reservation.id(),
-                &batches,
-            )
-            .await?;
-        }
-        if let Some(coalescer) = activity_coalescer.as_mut() {
-            let activities = coalescer.flush_all()?;
-            let active_lease = lease_state.lock().await.clone();
-            self.persist_provider_activities(
-                &active_lease,
-                &live_scope,
-                &live_correlation_id,
-                &live_provider_kind,
-                &provider_model,
-                provider_response_id.as_deref(),
-                reservation.id(),
-                &activities,
-            )
+            })
             .await?;
         }
         let Some((input_tokens, output_tokens, cached_input_tokens)) = usage else {
@@ -5730,7 +5823,8 @@ impl AiProviderCallExecutor {
                 None => historical_image_units,
             },
         };
-        let actual = self.usage_accounting.settle(&observation).await?;
+        let actual =
+            crate::orm_support::heap_future(|| self.usage_accounting.settle(&observation)).await?;
         if actual.input_tokens != input_tokens
             || actual.output_tokens != output_tokens
             || actual.runs != 1
@@ -5738,12 +5832,13 @@ impl AiProviderCallExecutor {
         {
             return Err(AiError::ProviderFailed);
         }
-        let current = self
-            .runtime
-            .resolve_current_principal(lease.principal_reference())
-            .await?;
-        self.budget_service
-            .reconcile(
+        let current = heap_future(|| {
+            self.runtime
+                .resolve_current_principal(lease.principal_reference())
+        })
+        .await?;
+        crate::orm_support::heap_future(|| {
+            self.budget_service.reconcile(
                 &current,
                 AiBudgetReconciliation {
                     reservation_id: reservation.id(),
@@ -5754,7 +5849,8 @@ impl AiProviderCallExecutor {
                     outcome: AiBudgetReconciliationOutcome::Commit,
                 },
             )
-            .await?;
+        })
+        .await?;
 
         if stateless_native_item_rejected {
             return Err(AiError::StatelessNativeItemRejected);
@@ -5904,12 +6000,9 @@ impl AiProviderCallExecutor {
     ) -> Result<(ProviderRequestContext, u64, Vec<AiEgressManifest>), AiError> {
         tokio::time::timeout(
             std::time::Duration::from_secs(30),
-            Box::pin(self.authorize_and_audit_transfers_inner(
-                lease,
-                plan,
-                budget,
-                native_session_claim,
-            )),
+            heap_future(|| {
+                self.authorize_and_audit_transfers_inner(lease, plan, budget, native_session_claim)
+            }),
         )
         .await
         .map_err(|_| {
@@ -7593,7 +7686,7 @@ type Mutation { updateRecord(id: ID!): Record! }
 type Record { recordId: ID!, subject: String! }
 "#;
 
-    async fn fixture_with_tools_and_egress(
+    fn fixture_with_tools_and_egress(
         mock: MockProvider,
         access_policy: Arc<dyn AiAccessPolicy>,
         generated_mutation_policy: Option<AiMutationExecutionPolicy>,
@@ -7601,541 +7694,547 @@ type Record { recordId: ID!, subject: String! }
         automatic_static: bool,
         start: bool,
         custom_tools_and_egress: Option<(AiToolCatalog, Arc<dyn AiEgressPolicy>)>,
-    ) -> Fixture {
-        let include_static_tools = generated_mutation_policy.is_none() || automatic_static;
-        let database = Database::<SqliteBackend>::connect_sqlite("sqlite::memory:")
-            .await
-            .expect("in-memory SQLite should open");
-        let module = AiSchemaModule;
-        let migration = database
-            .schema()
-            .plan_migration_to_entities(
-                "provider-call-test-v1",
-                "Provider call executor test",
-                module.entities(),
-            )
-            .await
-            .expect("AI schema should plan");
-        database
-            .schema()
-            .apply_migration(&migration, ApplyOptions::default())
-            .await
-            .expect("AI schema should apply");
-        crate::orm_runtime_recovery::open_test_epoch(&database).await;
-
-        // The supervised fixture tool is HighImpact, so its approvals always
-        // need recent MFA. The fixture principal has just completed it.
-        let authenticated_at =
-            OffsetDateTime::from_unix_timestamp(OffsetDateTime::now_utc().unix_timestamp())
-                .expect("current second should be representable");
-        let assurance = agql_auth::SessionAssurance::new(
-            authenticated_at,
-            ["otp", "pwd"],
-            Some("urn:test:loa:2".to_owned()),
-            Some("test".to_owned()),
-            agql_auth::MfaAcceptance::Satisfied,
-        )
-        .expect("test assurance should validate");
-        let principal = AuthPrincipal::User(AuthUser {
-            user_id: "provider-user".to_owned(),
-            session_id: Uuid::new_v4(),
-            roles: vec![],
-            scopes: vec![],
-            session: SessionContext::default().with_assurance(assurance),
-            token_claims: AccessTokenMetadata {
-                tenant_id: Some("provider-tenant".to_owned()),
-                auth_time: Some(authenticated_at.unix_timestamp()),
-                amr: Some(vec!["otp".to_owned(), "pwd".to_owned()]),
-                acr: Some("urn:test:loa:2".to_owned()),
-                ..AccessTokenMetadata::default()
-            },
-        });
-        let scope = AiScope::new("tenant", "provider-tenant").with_tenant_id("provider-tenant");
-        let session_id = AiSessionId::new();
-        let run_id = AiRunId::new();
-        let now = OffsetDateTime::now_utc();
-        AiSessionRecord::insert(
-            &database,
-            CreateAiSessionRecordInput {
-                execution_selection: None,
-                id: session_id.0,
-                owner_principal_kind: "user".to_owned(),
-                owner_subject: principal.subject().to_owned(),
-                tenant_id: scope.tenant_id.clone(),
-                scope_kind: scope.kind.clone(),
-                scope_id: scope.id.clone(),
-                title: "Provider call test".to_owned(),
-                title_revision: 0,
-                title_source: "default".to_owned(),
-                state: "active".to_owned(),
-                stream_head: 0,
-                message_head: 0,
-                last_activity_at: now.unix_timestamp(),
-                archived_at: None,
-                deleted_at: None,
-            },
-        )
-        .await
-        .expect("test session should insert");
-        AiRunRecord::insert(
-            &database,
-            CreateAiRunRecordInput {
-                recovery_epoch_id: None,
-                execution_selection: None,
-                id: run_id.0,
-                session_id: session_id.0,
-                input_message_id: Uuid::new_v4(),
-                principal_reference: serde_json::to_value(principal.reference())
-                    .expect("principal reference should serialize"),
-                state: AiRunState::Queued.as_str().to_owned(),
-                attempt_id: None,
-                lease_owner: None,
-                lease_generation: 0,
-                lease_expires_at: None,
-                lease_heartbeat_at: None,
-                retry_count: 0,
-                next_attempt_at: Some(now.unix_timestamp()),
-                error_code: None,
-                latest_checkpoint_id: None,
-                cancellation_request_id: None,
-                cancellation_requested_at: None,
-                recovery_examined_at: 0,
-            },
-        )
-        .await
-        .expect("test run should insert");
-        AiBudgetPolicyRecord::insert(
-            &database,
-            CreateAiBudgetPolicyRecordInput {
-                id: uuid::Uuid::new_v4(),
-                provisioned_by: None,
-                scope_key: crate::ai_scope_key(&scope),
-                scope_kind: scope.kind.clone(),
-                scope_id: scope.id.clone(),
-                tenant_id: scope.tenant_id.clone(),
-                principal_kind: None,
-                principal_subject: None,
-                interval_kind: "day".to_owned(),
-                maximum_input_tokens: Some(10_000),
-                maximum_output_tokens: Some(10_000),
-                maximum_tool_units: Some(100),
-                maximum_image_units: Some(100),
-                maximum_cost_microunits: Some(1_000_000),
-                maximum_runs: Some(100),
-                enabled: true,
-            },
-        )
-        .await
-        .expect("test budget policy should insert");
-
-        let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-        let run_limits =
-            AiRunServiceLimits::new(Duration::minutes(5), Duration::hours(1), 16, 2, 8)
-                .expect("test run limits should validate");
-        let run_service = OrmAiRunService::new(database.clone(), clock.clone(), run_limits);
-        let lease = run_service
-            .claim_next("provider-worker")
-            .await
-            .expect("test run should claim")
-            .expect("test run should be eligible");
-        let lease = if start {
-            run_service
-                .start(&lease)
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Fixture> + Send>> {
+        // Build the fixture future on the heap so thin forwarding wrappers do
+        // not repeat its unoptimized poll frame across the 1 MiB stack guard.
+        crate::orm_support::heap_future(move || async move {
+            let include_static_tools = generated_mutation_policy.is_none() || automatic_static;
+            let database = Database::<SqliteBackend>::connect_sqlite("sqlite::memory:")
                 .await
-                .expect("test run should start")
-        } else {
-            lease
-        };
+                .expect("in-memory SQLite should open");
+            let module = AiSchemaModule;
+            let migration = database
+                .schema()
+                .plan_migration_to_entities(
+                    "provider-call-test-v1",
+                    "Provider call executor test",
+                    module.entities(),
+                )
+                .await
+                .expect("AI schema should plan");
+            database
+                .schema()
+                .apply_migration(&migration, ApplyOptions::default())
+                .await
+                .expect("AI schema should apply");
+            crate::orm_runtime_recovery::open_test_epoch(&database).await;
 
-        let budget_limits = AiBudgetServiceLimits::new(
-            AiBudgetAmounts {
-                input_tokens: 10_000,
-                output_tokens: 10_000,
-                tool_units: 100,
-                image_units: 100,
-                cost_microunits: 1_000_000,
-                runs: 1,
-            },
-            Duration::minutes(5),
-            Duration::seconds(30),
-            16,
-            8,
-        )
-        .expect("test budget limits should validate");
-        let budget_service = Arc::new(OrmAiBudgetService::new(
-            database.clone(),
-            clock,
-            budget_limits,
-        ));
-        let audit = Arc::new(OrmAiEgressDecisionAudit::new(database.clone()));
-        let document =
-            "query Record($recordId: ID!) { record(id: $recordId) { recordId subject } }";
-        let disclosure = AiDisclosureSchema::new(
-            "record-v1",
-            AiDisclosureShape::object(
-                AiDisclosureRule::exportable(DataClassification::Internal),
-                [(
-                    "record".to_owned(),
-                    AiDisclosureShape::object(
-                        AiDisclosureRule::exportable(DataClassification::Internal),
-                        [
-                            (
-                                "recordId".to_owned(),
-                                AiDisclosureShape::scalar(AiDisclosureRule::exportable(
-                                    DataClassification::Internal,
-                                )),
-                            ),
-                            (
-                                "subject".to_owned(),
-                                AiDisclosureShape::scalar(AiDisclosureRule::exportable(
-                                    DataClassification::Internal,
-                                )),
-                            ),
-                        ],
-                    ),
-                )],
-            ),
-        )
-        .expect("tool disclosure should validate");
-        let contract = GraphqlOperationContract::new(
-            GraphqlExecutionTargetId::parse("local-application").expect("target ID should parse"),
-            crate::finished_schema_fingerprint(STATIC_TOOL_SDL),
-            "Record",
-            document,
-            "record-projection-v1",
-            disclosure.fingerprint.clone(),
-        )
-        .expect("tool contract should validate");
-        let descriptor = AiToolDescriptor::new(
-            "records.read",
-            "Read one authorized record",
-            AiToolOperationKind::Query,
-            document,
-            json!({
-                "$schema": "https://json-schema.org/draft/2020-12/schema",
-                "type": "object",
-                "properties": {"recordId": {"type": "string"}},
-                "required": ["recordId"],
-                "additionalProperties": false
-            }),
-        )
-        .expect("tool descriptor should validate")
-        .with_result_projection("record-projection-v1")
-        .with_graphql_contract(contract)
-        .with_browser_result_preview(
-            AiBrowserResultPreviewPolicy::new(4_096, 10, 4, DataClassification::Internal)
-                .expect("preview limits should validate"),
-        );
-        let mut tool_catalog = AiToolCatalog::new();
-        if include_static_tools {
-            tool_catalog
-                .register_with_disclosure(STATIC_TOOL_SDL, descriptor, disclosure)
-                .expect("tool should register");
-        }
-        let write_document = "mutation UpdateRecord($recordId: ID!) { updateRecord(id: $recordId) { recordId subject } }";
-        let write_disclosure = AiDisclosureSchema::new(
-            "record-update-v1",
-            AiDisclosureShape::object(
-                AiDisclosureRule::exportable(DataClassification::Internal),
-                [(
-                    "updateRecord".to_owned(),
-                    AiDisclosureShape::object(
-                        AiDisclosureRule::exportable(DataClassification::Internal),
-                        [
-                            (
-                                "recordId".to_owned(),
-                                AiDisclosureShape::scalar(AiDisclosureRule::exportable(
-                                    DataClassification::Internal,
-                                )),
-                            ),
-                            (
-                                "subject".to_owned(),
-                                AiDisclosureShape::scalar(AiDisclosureRule::exportable(
-                                    DataClassification::Internal,
-                                )),
-                            ),
-                        ],
-                    ),
-                )],
-            ),
-        )
-        .expect("write disclosure should validate");
-        let write_contract = GraphqlOperationContract::new(
-            GraphqlExecutionTargetId::parse("local-application").expect("target ID should parse"),
-            crate::finished_schema_fingerprint(STATIC_TOOL_SDL),
-            "UpdateRecord",
-            write_document,
-            "record-update-projection-v1",
-            write_disclosure.fingerprint.clone(),
-        )
-        .expect("write contract should validate");
-        let write_descriptor = AiToolDescriptor::new(
-            "records.update",
-            "Update one authorized record after exact approval",
-            AiToolOperationKind::Mutation,
-            write_document,
-            json!({
-                "$schema": "https://json-schema.org/draft/2020-12/schema",
-                "type": "object",
-                "properties": {"recordId": {"type": "string"}},
-                "required": ["recordId"],
-                "additionalProperties": false
-            }),
-        )
-        .expect("write descriptor should validate")
-        .with_result_projection("record-update-projection-v1")
-        .with_graphql_contract(write_contract)
-        .with_maturity(ToolMaturity::SupervisedWrite)
-        .with_risk(AiToolRisk::HighImpact, AiApprovalRule::OneShot);
-        if automatic_static {
-            let mut automatic = write_descriptor.clone();
-            automatic.id = AiToolId::parse("records.automatic").unwrap();
-            let automatic = automatic
-                .with_maturity(ToolMaturity::AutonomousWrite)
-                .with_risk(AiToolRisk::NonIdempotentWrite, AiApprovalRule::None);
-            tool_catalog
-                .register_with_disclosure(STATIC_TOOL_SDL, automatic, write_disclosure.clone())
-                .unwrap();
-        }
-        if include_static_tools {
-            tool_catalog
-                .register_with_disclosure(STATIC_TOOL_SDL, write_descriptor, write_disclosure)
-                .expect("supervised write should register");
-        }
-        let mut generated_target_policy = AiGeneratedGraphqlTargetPolicySet::new();
-        let mut generated_query_id = None;
-        let mut generated_query_fingerprint = None;
-        let mut generated_query_schema_fingerprint = None;
-        if include_static_tools {
-            let (query_semantics, query_catalog) = generated_query_catalog();
-            let generated_query = query_catalog
-                .capabilities()
-                .next()
-                .expect("one generated query should compile");
-            generated_query_id = Some(generated_query.id().clone());
-            generated_query_fingerprint = Some(generated_query.fingerprint().to_owned());
-            generated_query_schema_fingerprint =
-                Some(query_catalog.finished_schema_fingerprint().to_owned());
-            generated_target_policy
-                .bind(
-                    AiGeneratedGraphqlTargetPolicyBinding::new(
-                        generated_query.target_id().clone(),
-                        query_catalog.finished_schema_fingerprint(),
-                        query_semantics.fingerprint.clone(),
-                    )
-                    .expect("generated read target binding should validate")
-                    .allow_queries(),
-                )
-                .expect("generated read target should bind once");
-            tool_catalog
-                .register_query_capability_catalog(&query_catalog)
-                .expect("generated query catalogue should register");
-        }
-        let mut automatic_mutation_id = None;
-        let mut automatic_mutation_fingerprint = None;
-        let mut automatic_schema_fingerprint = None;
-        let mutation_catalog = generated_mutation_policy.map(generated_mutation_catalog);
-        if let Some((execution_policy, (mutation_semantics, mutation_catalog))) =
-            generated_mutation_policy.zip(mutation_catalog.as_ref())
-        {
-            let automatic_mutation = mutation_catalog
-                .capabilities()
-                .next()
-                .expect("one automatic mutation should compile");
-            automatic_mutation_id = Some(automatic_mutation.id().clone());
-            automatic_mutation_fingerprint = Some(automatic_mutation.fingerprint().to_owned());
-            automatic_schema_fingerprint =
-                Some(mutation_catalog.finished_schema_fingerprint().to_owned());
-            let binding = AiGeneratedGraphqlTargetPolicyBinding::new(
-                automatic_mutation.target_id().clone(),
-                mutation_catalog.finished_schema_fingerprint(),
-                mutation_semantics.fingerprint.clone(),
+            // The supervised fixture tool is HighImpact, so its approvals always
+            // need recent MFA. The fixture principal has just completed it.
+            let authenticated_at =
+                OffsetDateTime::from_unix_timestamp(OffsetDateTime::now_utc().unix_timestamp())
+                    .expect("current second should be representable");
+            let assurance = agql_auth::SessionAssurance::new(
+                authenticated_at,
+                ["otp", "pwd"],
+                Some("urn:test:loa:2".to_owned()),
+                Some("test".to_owned()),
+                agql_auth::MfaAcceptance::Satisfied,
             )
-            .expect("generated target binding should validate");
-            generated_target_policy
-                .bind(match execution_policy {
-                    AiMutationExecutionPolicy::ApprovalRequired => {
-                        binding.allow_approval_required_mutations()
-                    }
-                    _ => binding.allow_automatic_mutations(),
-                })
-                .expect("generated target should bind once");
-            tool_catalog
-                .register_mutation_capability_catalog(mutation_catalog)
-                .expect("automatic mutation catalogue should register");
-        }
-        let mut targets = GraphqlExecutionTargetRegistry::new();
-        targets
-            .register(GraphqlExecutionTarget {
-                id: GraphqlExecutionTargetId::parse("local-application")
+            .expect("test assurance should validate");
+            let principal = AuthPrincipal::User(AuthUser {
+                user_id: "provider-user".to_owned(),
+                session_id: Uuid::new_v4(),
+                roles: vec![],
+                scopes: vec![],
+                session: SessionContext::default().with_assurance(assurance),
+                token_claims: AccessTokenMetadata {
+                    tenant_id: Some("provider-tenant".to_owned()),
+                    auth_time: Some(authenticated_at.unix_timestamp()),
+                    amr: Some(vec!["otp".to_owned(), "pwd".to_owned()]),
+                    acr: Some("urn:test:loa:2".to_owned()),
+                    ..AccessTokenMetadata::default()
+                },
+            });
+            let scope = AiScope::new("tenant", "provider-tenant").with_tenant_id("provider-tenant");
+            let session_id = AiSessionId::new();
+            let run_id = AiRunId::new();
+            let now = OffsetDateTime::now_utc();
+            AiSessionRecord::insert(
+                &database,
+                CreateAiSessionRecordInput {
+                    execution_selection: None,
+                    id: session_id.0,
+                    owner_principal_kind: "user".to_owned(),
+                    owner_subject: principal.subject().to_owned(),
+                    tenant_id: scope.tenant_id.clone(),
+                    scope_kind: scope.kind.clone(),
+                    scope_id: scope.id.clone(),
+                    title: "Provider call test".to_owned(),
+                    title_revision: 0,
+                    title_source: "default".to_owned(),
+                    state: "active".to_owned(),
+                    stream_head: 0,
+                    message_head: 0,
+                    last_activity_at: now.unix_timestamp(),
+                    archived_at: None,
+                    deleted_at: None,
+                },
+            )
+            .await
+            .expect("test session should insert");
+            AiRunRecord::insert(
+                &database,
+                CreateAiRunRecordInput {
+                    recovery_epoch_id: None,
+                    execution_selection: None,
+                    id: run_id.0,
+                    session_id: session_id.0,
+                    input_message_id: Uuid::new_v4(),
+                    principal_reference: serde_json::to_value(principal.reference())
+                        .expect("principal reference should serialize"),
+                    state: AiRunState::Queued.as_str().to_owned(),
+                    attempt_id: None,
+                    lease_owner: None,
+                    lease_generation: 0,
+                    lease_expires_at: None,
+                    lease_heartbeat_at: None,
+                    retry_count: 0,
+                    next_attempt_at: Some(now.unix_timestamp()),
+                    error_code: None,
+                    latest_checkpoint_id: None,
+                    cancellation_request_id: None,
+                    cancellation_requested_at: None,
+                    recovery_examined_at: 0,
+                },
+            )
+            .await
+            .expect("test run should insert");
+            AiBudgetPolicyRecord::insert(
+                &database,
+                CreateAiBudgetPolicyRecordInput {
+                    id: uuid::Uuid::new_v4(),
+                    provisioned_by: None,
+                    scope_key: crate::ai_scope_key(&scope),
+                    scope_kind: scope.kind.clone(),
+                    scope_id: scope.id.clone(),
+                    tenant_id: scope.tenant_id.clone(),
+                    principal_kind: None,
+                    principal_subject: None,
+                    interval_kind: "day".to_owned(),
+                    maximum_input_tokens: Some(10_000),
+                    maximum_output_tokens: Some(10_000),
+                    maximum_tool_units: Some(100),
+                    maximum_image_units: Some(100),
+                    maximum_cost_microunits: Some(1_000_000),
+                    maximum_runs: Some(100),
+                    enabled: true,
+                },
+            )
+            .await
+            .expect("test budget policy should insert");
+
+            let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+            let run_limits =
+                AiRunServiceLimits::new(Duration::minutes(5), Duration::hours(1), 16, 2, 8)
+                    .expect("test run limits should validate");
+            let run_service = OrmAiRunService::new(database.clone(), clock.clone(), run_limits);
+            let lease = run_service
+                .claim_next("provider-worker")
+                .await
+                .expect("test run should claim")
+                .expect("test run should be eligible");
+            let lease = if start {
+                run_service
+                    .start(&lease)
+                    .await
+                    .expect("test run should start")
+            } else {
+                lease
+            };
+
+            let budget_limits = AiBudgetServiceLimits::new(
+                AiBudgetAmounts {
+                    input_tokens: 10_000,
+                    output_tokens: 10_000,
+                    tool_units: 100,
+                    image_units: 100,
+                    cost_microunits: 1_000_000,
+                    runs: 1,
+                },
+                Duration::minutes(5),
+                Duration::seconds(30),
+                16,
+                8,
+            )
+            .expect("test budget limits should validate");
+            let budget_service = Arc::new(OrmAiBudgetService::new(
+                database.clone(),
+                clock,
+                budget_limits,
+            ));
+            let audit = Arc::new(OrmAiEgressDecisionAudit::new(database.clone()));
+            let document =
+                "query Record($recordId: ID!) { record(id: $recordId) { recordId subject } }";
+            let disclosure = AiDisclosureSchema::new(
+                "record-v1",
+                AiDisclosureShape::object(
+                    AiDisclosureRule::exportable(DataClassification::Internal),
+                    [(
+                        "record".to_owned(),
+                        AiDisclosureShape::object(
+                            AiDisclosureRule::exportable(DataClassification::Internal),
+                            [
+                                (
+                                    "recordId".to_owned(),
+                                    AiDisclosureShape::scalar(AiDisclosureRule::exportable(
+                                        DataClassification::Internal,
+                                    )),
+                                ),
+                                (
+                                    "subject".to_owned(),
+                                    AiDisclosureShape::scalar(AiDisclosureRule::exportable(
+                                        DataClassification::Internal,
+                                    )),
+                                ),
+                            ],
+                        ),
+                    )],
+                ),
+            )
+            .expect("tool disclosure should validate");
+            let contract = GraphqlOperationContract::new(
+                GraphqlExecutionTargetId::parse("local-application")
                     .expect("target ID should parse"),
-                class: GraphqlExecutionTargetClass::Local,
-                audience: None,
-                resource_type: None,
-                resource_id: None,
-                schema_fingerprint: crate::finished_schema_fingerprint(STATIC_TOOL_SDL),
-            })
-            .expect("target should register");
-        if let Some(schema_fingerprint) = automatic_schema_fingerprint {
+                crate::finished_schema_fingerprint(STATIC_TOOL_SDL),
+                "Record",
+                document,
+                "record-projection-v1",
+                disclosure.fingerprint.clone(),
+            )
+            .expect("tool contract should validate");
+            let descriptor = AiToolDescriptor::new(
+                "records.read",
+                "Read one authorized record",
+                AiToolOperationKind::Query,
+                document,
+                json!({
+                    "$schema": "https://json-schema.org/draft/2020-12/schema",
+                    "type": "object",
+                    "properties": {"recordId": {"type": "string"}},
+                    "required": ["recordId"],
+                    "additionalProperties": false
+                }),
+            )
+            .expect("tool descriptor should validate")
+            .with_result_projection("record-projection-v1")
+            .with_graphql_contract(contract)
+            .with_browser_result_preview(
+                AiBrowserResultPreviewPolicy::new(4_096, 10, 4, DataClassification::Internal)
+                    .expect("preview limits should validate"),
+            );
+            let mut tool_catalog = AiToolCatalog::new();
+            if include_static_tools {
+                tool_catalog
+                    .register_with_disclosure(STATIC_TOOL_SDL, descriptor, disclosure)
+                    .expect("tool should register");
+            }
+            let write_document = "mutation UpdateRecord($recordId: ID!) { updateRecord(id: $recordId) { recordId subject } }";
+            let write_disclosure = AiDisclosureSchema::new(
+                "record-update-v1",
+                AiDisclosureShape::object(
+                    AiDisclosureRule::exportable(DataClassification::Internal),
+                    [(
+                        "updateRecord".to_owned(),
+                        AiDisclosureShape::object(
+                            AiDisclosureRule::exportable(DataClassification::Internal),
+                            [
+                                (
+                                    "recordId".to_owned(),
+                                    AiDisclosureShape::scalar(AiDisclosureRule::exportable(
+                                        DataClassification::Internal,
+                                    )),
+                                ),
+                                (
+                                    "subject".to_owned(),
+                                    AiDisclosureShape::scalar(AiDisclosureRule::exportable(
+                                        DataClassification::Internal,
+                                    )),
+                                ),
+                            ],
+                        ),
+                    )],
+                ),
+            )
+            .expect("write disclosure should validate");
+            let write_contract = GraphqlOperationContract::new(
+                GraphqlExecutionTargetId::parse("local-application")
+                    .expect("target ID should parse"),
+                crate::finished_schema_fingerprint(STATIC_TOOL_SDL),
+                "UpdateRecord",
+                write_document,
+                "record-update-projection-v1",
+                write_disclosure.fingerprint.clone(),
+            )
+            .expect("write contract should validate");
+            let write_descriptor = AiToolDescriptor::new(
+                "records.update",
+                "Update one authorized record after exact approval",
+                AiToolOperationKind::Mutation,
+                write_document,
+                json!({
+                    "$schema": "https://json-schema.org/draft/2020-12/schema",
+                    "type": "object",
+                    "properties": {"recordId": {"type": "string"}},
+                    "required": ["recordId"],
+                    "additionalProperties": false
+                }),
+            )
+            .expect("write descriptor should validate")
+            .with_result_projection("record-update-projection-v1")
+            .with_graphql_contract(write_contract)
+            .with_maturity(ToolMaturity::SupervisedWrite)
+            .with_risk(AiToolRisk::HighImpact, AiApprovalRule::OneShot);
+            if automatic_static {
+                let mut automatic = write_descriptor.clone();
+                automatic.id = AiToolId::parse("records.automatic").unwrap();
+                let automatic = automatic
+                    .with_maturity(ToolMaturity::AutonomousWrite)
+                    .with_risk(AiToolRisk::NonIdempotentWrite, AiApprovalRule::None);
+                tool_catalog
+                    .register_with_disclosure(STATIC_TOOL_SDL, automatic, write_disclosure.clone())
+                    .unwrap();
+            }
+            if include_static_tools {
+                tool_catalog
+                    .register_with_disclosure(STATIC_TOOL_SDL, write_descriptor, write_disclosure)
+                    .expect("supervised write should register");
+            }
+            let mut generated_target_policy = AiGeneratedGraphqlTargetPolicySet::new();
+            let mut generated_query_id = None;
+            let mut generated_query_fingerprint = None;
+            let mut generated_query_schema_fingerprint = None;
+            if include_static_tools {
+                let (query_semantics, query_catalog) = generated_query_catalog();
+                let generated_query = query_catalog
+                    .capabilities()
+                    .next()
+                    .expect("one generated query should compile");
+                generated_query_id = Some(generated_query.id().clone());
+                generated_query_fingerprint = Some(generated_query.fingerprint().to_owned());
+                generated_query_schema_fingerprint =
+                    Some(query_catalog.finished_schema_fingerprint().to_owned());
+                generated_target_policy
+                    .bind(
+                        AiGeneratedGraphqlTargetPolicyBinding::new(
+                            generated_query.target_id().clone(),
+                            query_catalog.finished_schema_fingerprint(),
+                            query_semantics.fingerprint.clone(),
+                        )
+                        .expect("generated read target binding should validate")
+                        .allow_queries(),
+                    )
+                    .expect("generated read target should bind once");
+                tool_catalog
+                    .register_query_capability_catalog(&query_catalog)
+                    .expect("generated query catalogue should register");
+            }
+            let mut automatic_mutation_id = None;
+            let mut automatic_mutation_fingerprint = None;
+            let mut automatic_schema_fingerprint = None;
+            let mutation_catalog = generated_mutation_policy.map(generated_mutation_catalog);
+            if let Some((execution_policy, (mutation_semantics, mutation_catalog))) =
+                generated_mutation_policy.zip(mutation_catalog.as_ref())
+            {
+                let automatic_mutation = mutation_catalog
+                    .capabilities()
+                    .next()
+                    .expect("one automatic mutation should compile");
+                automatic_mutation_id = Some(automatic_mutation.id().clone());
+                automatic_mutation_fingerprint = Some(automatic_mutation.fingerprint().to_owned());
+                automatic_schema_fingerprint =
+                    Some(mutation_catalog.finished_schema_fingerprint().to_owned());
+                let binding = AiGeneratedGraphqlTargetPolicyBinding::new(
+                    automatic_mutation.target_id().clone(),
+                    mutation_catalog.finished_schema_fingerprint(),
+                    mutation_semantics.fingerprint.clone(),
+                )
+                .expect("generated target binding should validate");
+                generated_target_policy
+                    .bind(match execution_policy {
+                        AiMutationExecutionPolicy::ApprovalRequired => {
+                            binding.allow_approval_required_mutations()
+                        }
+                        _ => binding.allow_automatic_mutations(),
+                    })
+                    .expect("generated target should bind once");
+                tool_catalog
+                    .register_mutation_capability_catalog(mutation_catalog)
+                    .expect("automatic mutation catalogue should register");
+            }
+            let mut targets = GraphqlExecutionTargetRegistry::new();
             targets
                 .register(GraphqlExecutionTarget {
-                    id: GraphqlExecutionTargetId::parse("generated-application")
-                        .expect("generated target ID should parse"),
+                    id: GraphqlExecutionTargetId::parse("local-application")
+                        .expect("target ID should parse"),
                     class: GraphqlExecutionTargetClass::Local,
                     audience: None,
                     resource_type: None,
                     resource_id: None,
-                    schema_fingerprint,
+                    schema_fingerprint: crate::finished_schema_fingerprint(STATIC_TOOL_SDL),
                 })
-                .expect("generated target should register");
-        }
-        if let Some(schema_fingerprint) = generated_query_schema_fingerprint {
-            targets
-                .register(GraphqlExecutionTarget {
-                    id: GraphqlExecutionTargetId::parse("generated-read-application")
-                        .expect("generated read target ID should parse"),
-                    class: GraphqlExecutionTargetClass::Local,
-                    audience: None,
-                    resource_type: None,
-                    resource_id: None,
-                    schema_fingerprint,
-                })
-                .expect("generated read target should register");
-        }
-        let tool_policy_version = Arc::new(AtomicUsize::new(1));
-        let refusal = Arc::new(AtomicUsize::new(0));
-        let fail_execution = Arc::new(AtomicBool::new(false));
-        let completed_executions = Arc::new(AtomicUsize::new(0));
-        let principal_resolutions = Arc::new(AtomicUsize::new(0));
-        let generated_authorization = AiGeneratedGraphqlAuthorizationPolicy::new(
-            generated_target_policy.clone(),
-            Arc::new(AllowTools(tool_policy_version.clone())),
-        );
-        let provider = provider.unwrap_or_else(|| Arc::new(mock.clone()));
-        let compaction_admission = Arc::new(CompactionAdmissionResolver {
-            admitted: AtomicBool::new(true),
-            provider: std::sync::Mutex::new(provider.clone()),
-            expire_during_admission: std::sync::Mutex::new(None),
-        });
-        let (tool_catalog, egress_policy) =
-            custom_tools_and_egress.unwrap_or_else(|| (tool_catalog, Arc::new(AllowEgress)));
-        // A replacement catalog may name a logical target the static fixture
-        // did not register. Pin each one to the SDL its capabilities compiled.
-        for (target_id, schema_fingerprint) in tool_catalog
-            .query_capabilities()
-            .map(|capability| {
-                (
-                    capability.target_id(),
-                    capability.finished_schema_fingerprint(),
-                )
-            })
-            .chain(tool_catalog.mutation_capabilities().map(|capability| {
-                (
-                    capability.target_id(),
-                    capability.finished_schema_fingerprint(),
-                )
-            }))
-            .chain(tool_catalog.subscription_capabilities().map(|capability| {
-                (
-                    capability.target_id(),
-                    capability.finished_schema_fingerprint(),
-                )
-            }))
-        {
-            if targets.target(target_id).is_none() {
+                .expect("target should register");
+            if let Some(schema_fingerprint) = automatic_schema_fingerprint {
                 targets
                     .register(GraphqlExecutionTarget {
-                        id: target_id.clone(),
+                        id: GraphqlExecutionTargetId::parse("generated-application")
+                            .expect("generated target ID should parse"),
                         class: GraphqlExecutionTargetClass::Local,
                         audience: None,
                         resource_type: None,
                         resource_id: None,
-                        schema_fingerprint: schema_fingerprint.to_owned(),
+                        schema_fingerprint,
                     })
-                    .expect("custom capability target should register");
+                    .expect("generated target should register");
             }
-        }
-        let runtime = AiRuntime::builder()
-            .principal_resolver(Arc::new(CountingResolver {
-                principal: principal.clone(),
-                resolutions: principal_resolutions.clone(),
-            }))
-            .access_policy(access_policy)
-            .tool_authorization_policy(Arc::new(generated_authorization))
-            .request_context_factory(Arc::new(ContextFactory))
-            .graphql_executor(Arc::new(Executor {
-                refusal: refusal.clone(),
-                fail: fail_execution.clone(),
-                completed: completed_executions.clone(),
-            }))
-            .graphql_targets(targets)
-            .egress_policy(egress_policy)
-            .deployment_egress(AiDeploymentEgressBoundary {
-                allowed_destination_trust: [
-                    AiDestinationTrust::Local,
-                    AiDestinationTrust::ManagedProvider,
-                ]
-                .into_iter()
-                .collect(),
-                allowed_capabilities: [
-                    AiEgressCapability::ModelInference,
-                    AiEgressCapability::ToolResult,
-                    AiEgressCapability::ImageAnalysis,
-                    AiEgressCapability::ProviderFile,
-                    AiEgressCapability::WebSearch,
-                ]
-                .into_iter()
-                .collect(),
-                maximum_classification: DataClassification::Internal,
-                maximum_bytes: 16_384,
-                maximum_attachments: 8,
-            })
-            .maximum_tool_maturity(if include_static_tools && !automatic_static {
-                ToolMaturity::SupervisedWrite
-            } else {
-                ToolMaturity::AutonomousWrite
-            })
-            .generated_graphql_target_policy(generated_target_policy.clone())
-            .tool_catalog(tool_catalog)
-            .secret_store(Arc::new(EnvironmentSecretStore::new()))
-            .content_protection_policy_resolver(Arc::new(ProtectionPolicy))
-            .content_protector(Arc::new(DatabaseManagedContentProtector))
-            .provider_with_compaction_admission(
-                provider,
-                "mock-profile",
-                compaction_admission.clone(),
-            )
-            .expect("mock provider should register")
-            .build()
-            .expect("test runtime should build");
-        runtime
-            .start_gate()
-            .open(&crate::orm_runtime_recovery::open_test_epoch(&database).await)
-            .expect("test runtime should open");
+            if let Some(schema_fingerprint) = generated_query_schema_fingerprint {
+                targets
+                    .register(GraphqlExecutionTarget {
+                        id: GraphqlExecutionTargetId::parse("generated-read-application")
+                            .expect("generated read target ID should parse"),
+                        class: GraphqlExecutionTargetClass::Local,
+                        audience: None,
+                        resource_type: None,
+                        resource_id: None,
+                        schema_fingerprint,
+                    })
+                    .expect("generated read target should register");
+            }
+            let tool_policy_version = Arc::new(AtomicUsize::new(1));
+            let refusal = Arc::new(AtomicUsize::new(0));
+            let fail_execution = Arc::new(AtomicBool::new(false));
+            let completed_executions = Arc::new(AtomicUsize::new(0));
+            let principal_resolutions = Arc::new(AtomicUsize::new(0));
+            let generated_authorization = AiGeneratedGraphqlAuthorizationPolicy::new(
+                generated_target_policy.clone(),
+                Arc::new(AllowTools(tool_policy_version.clone())),
+            );
+            let provider = provider.unwrap_or_else(|| Arc::new(mock.clone()));
+            let compaction_admission = Arc::new(CompactionAdmissionResolver {
+                admitted: AtomicBool::new(true),
+                provider: std::sync::Mutex::new(provider.clone()),
+                expire_during_admission: std::sync::Mutex::new(None),
+            });
+            let (tool_catalog, egress_policy) =
+                custom_tools_and_egress.unwrap_or_else(|| (tool_catalog, Arc::new(AllowEgress)));
+            // A replacement catalog may name a logical target the static fixture
+            // did not register. Pin each one to the SDL its capabilities compiled.
+            for (target_id, schema_fingerprint) in tool_catalog
+                .query_capabilities()
+                .map(|capability| {
+                    (
+                        capability.target_id(),
+                        capability.finished_schema_fingerprint(),
+                    )
+                })
+                .chain(tool_catalog.mutation_capabilities().map(|capability| {
+                    (
+                        capability.target_id(),
+                        capability.finished_schema_fingerprint(),
+                    )
+                }))
+                .chain(tool_catalog.subscription_capabilities().map(|capability| {
+                    (
+                        capability.target_id(),
+                        capability.finished_schema_fingerprint(),
+                    )
+                }))
+            {
+                if targets.target(target_id).is_none() {
+                    targets
+                        .register(GraphqlExecutionTarget {
+                            id: target_id.clone(),
+                            class: GraphqlExecutionTargetClass::Local,
+                            audience: None,
+                            resource_type: None,
+                            resource_id: None,
+                            schema_fingerprint: schema_fingerprint.to_owned(),
+                        })
+                        .expect("custom capability target should register");
+                }
+            }
+            let runtime = AiRuntime::builder()
+                .principal_resolver(Arc::new(CountingResolver {
+                    principal: principal.clone(),
+                    resolutions: principal_resolutions.clone(),
+                }))
+                .access_policy(access_policy)
+                .tool_authorization_policy(Arc::new(generated_authorization))
+                .request_context_factory(Arc::new(ContextFactory))
+                .graphql_executor(Arc::new(Executor {
+                    refusal: refusal.clone(),
+                    fail: fail_execution.clone(),
+                    completed: completed_executions.clone(),
+                }))
+                .graphql_targets(targets)
+                .egress_policy(egress_policy)
+                .deployment_egress(AiDeploymentEgressBoundary {
+                    allowed_destination_trust: [
+                        AiDestinationTrust::Local,
+                        AiDestinationTrust::ManagedProvider,
+                    ]
+                    .into_iter()
+                    .collect(),
+                    allowed_capabilities: [
+                        AiEgressCapability::ModelInference,
+                        AiEgressCapability::ToolResult,
+                        AiEgressCapability::ImageAnalysis,
+                        AiEgressCapability::ProviderFile,
+                        AiEgressCapability::WebSearch,
+                    ]
+                    .into_iter()
+                    .collect(),
+                    maximum_classification: DataClassification::Internal,
+                    maximum_bytes: 16_384,
+                    maximum_attachments: 8,
+                })
+                .maximum_tool_maturity(if include_static_tools && !automatic_static {
+                    ToolMaturity::SupervisedWrite
+                } else {
+                    ToolMaturity::AutonomousWrite
+                })
+                .generated_graphql_target_policy(generated_target_policy.clone())
+                .tool_catalog(tool_catalog)
+                .secret_store(Arc::new(EnvironmentSecretStore::new()))
+                .content_protection_policy_resolver(Arc::new(ProtectionPolicy))
+                .content_protector(Arc::new(DatabaseManagedContentProtector))
+                .provider_with_compaction_admission(
+                    provider,
+                    "mock-profile",
+                    compaction_admission.clone(),
+                )
+                .expect("mock provider should register")
+                .build()
+                .expect("test runtime should build");
+            runtime
+                .start_gate()
+                .open(&crate::orm_runtime_recovery::open_test_epoch(&database).await)
+                .expect("test runtime should open");
 
-        Fixture {
-            database,
-            runtime: Arc::new(runtime),
-            run_service,
-            budget_service,
-            audit,
-            principal,
-            mock,
-            lease,
-            scope,
-            tool_policy_version,
-            fail_execution,
-            refusal,
-            completed_executions,
-            principal_resolutions,
-            compaction_admission,
-            generated_query_id,
-            generated_query_fingerprint,
-            generated_target_policy,
-            automatic_mutation_id,
-            automatic_mutation_fingerprint,
-            mutation_catalog,
-        }
+            Fixture {
+                database,
+                runtime: Arc::new(runtime),
+                run_service,
+                budget_service,
+                audit,
+                principal,
+                mock,
+                lease,
+                scope,
+                tool_policy_version,
+                fail_execution,
+                refusal,
+                completed_executions,
+                principal_resolutions,
+                compaction_admission,
+                generated_query_id,
+                generated_query_fingerprint,
+                generated_target_policy,
+                automatic_mutation_id,
+                automatic_mutation_fingerprint,
+                mutation_catalog,
+            }
+        })
     }
 
     fn automatic_mutation_result(fixture: &Fixture) -> AiProviderCallResult {

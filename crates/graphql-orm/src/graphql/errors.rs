@@ -131,8 +131,8 @@ impl fmt::Display for MutationOutcome {
 /// Generated code marks the write and the commit; the root's error then
 /// reports the last phase reached. It starts refused, and only moves forward.
 #[doc(hidden)]
-#[derive(Debug, Default)]
-pub struct MutationOutcomeTracker(std::sync::atomic::AtomicU8);
+#[derive(Clone, Debug, Default)]
+pub struct MutationOutcomeTracker(std::sync::Arc<std::sync::atomic::AtomicU8>);
 
 impl MutationOutcomeTracker {
     const REFUSED: u8 = 0;

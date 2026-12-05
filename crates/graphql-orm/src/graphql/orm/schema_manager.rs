@@ -9,8 +9,8 @@ use super::execution::{
     applied_migration_records, applied_version_set, ensure_managed_policy, ensure_planning_policy,
 };
 use super::migrations::{
-    build_migration_plan, classify_migration_steps_for_backend,
-    validate_migration_step_capabilities,
+    classify_migration_steps_for_backend, opaque_index_mismatch_message, schema_after_stage,
+    try_build_migration_plan, validate_migration_step_capabilities,
 };
 use super::owned_schema::{SchemaRef, StepRef};
 use super::rls::{
@@ -717,7 +717,7 @@ impl<'db, B: OrmBackend> SchemaManager<'db, B> {
                 &current_schema,
                 &stage.target_schema,
             )?;
-            current_schema = stage.target_schema.clone();
+            current_schema = schema_after_stage(&current_schema, &stage.target_schema);
             source_schema_hash = current_schema.stable_hash();
             stages.push(planned);
         }
@@ -957,12 +957,18 @@ pub(super) fn validate_schema_views(
                 continue;
             };
             if *current_index != target_index {
+                let name = target_index.name;
+                let message = if current_index.has_opaque_catalog_metadata() {
+                    opaque_index_mismatch_message(table_name, name)
+                } else {
+                    format!("Index mismatch on {table_name}.{name}")
+                };
                 diagnostics.push(diagnostic(
                     SchemaDiagnosticSeverity::Error,
                     SchemaDiagnosticKind::IndexMismatch,
                     Some((*table_name).to_string()),
                     None,
-                    format!("Index mismatch on {table_name}.{}", target_index.name),
+                    message,
                 ));
             }
         }
@@ -1213,7 +1219,7 @@ fn plan_migration_for_backend<B: OrmBackend>(
     ) {
         return Err(conflict.into_error());
     }
-    let plan = build_migration_plan(B::DIALECT, current, target);
+    let plan = try_build_migration_plan(B::DIALECT, current, target)?;
     validate_migration_step_capabilities(B::DIALECT, plan.steps.iter().map(StepRef::from))?;
     let steps = classify_migration_steps_for_backend(B::DIALECT, &plan.steps, current);
     let plan_hash = stable_plan_hash(B::DIALECT.name(), &steps, &plan.statements);

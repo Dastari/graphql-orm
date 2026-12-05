@@ -3,7 +3,9 @@ use super::core::{
     MigrationApplicationMetadata, PlannedSchemaStage, SchemaPolicy, SchemaStage, SqlValue,
     record_executed_query,
 };
-use super::migrations::{build_migration_plan, validate_migration_step_capabilities};
+use super::migrations::{
+    schema_after_stage, try_build_migration_plan, validate_migration_step_capabilities,
+};
 use super::owned_schema::StepRef;
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 use super::runtime_migration::{OwnedPlannedMigration, RuntimeMigrationError};
@@ -245,18 +247,18 @@ async fn plan_pending_schema_stages<B: MigrationBackend>(
 
     for stage in stages {
         if applied_versions.contains(&stage.version) {
-            current_schema = stage.target_schema.clone();
             continue;
         }
 
-        let plan = build_migration_plan(B::DIALECT, &current_schema, &stage.target_schema);
+        let plan = try_build_migration_plan(B::DIALECT, &current_schema, &stage.target_schema)?;
+        let next_schema = schema_after_stage(&current_schema, &stage.target_schema);
         validate_migration_step_capabilities(B::DIALECT, plan.steps.iter().map(StepRef::from))?;
         planned.push(PlannedSchemaStage {
             version: stage.version.clone(),
             description: stage.description.clone(),
             target_schema_hash: stage.target_schema_hash.clone(),
             plan,
-            source_schema: std::mem::replace(&mut current_schema, stage.target_schema.clone()),
+            source_schema: std::mem::replace(&mut current_schema, next_schema),
         });
     }
 
@@ -1746,16 +1748,8 @@ pub(super) async fn validate_owned_postgres_plan(
         "SELECT ix.indexprs IS NOT NULL, am.amname::pg_catalog.text,
                 pg_catalog.pg_get_expr(ix.indpred, ix.indrelid),
                 {catalog_only},
-                EXISTS(SELECT 1 FROM pg_catalog.unnest(ix.indclass::pg_catalog.oid[]) cls
-                       JOIN pg_catalog.pg_opclass opc ON opc.oid OPERATOR(pg_catalog.=) cls
-                       WHERE NOT opc.opcdefault)
-                OR EXISTS(SELECT 1 FROM pg_catalog.unnest(ix.indcollation::pg_catalog.oid[]) coll
-                          WHERE coll OPERATOR(pg_catalog.<>) ALL (ARRAY[0, 100]::pg_catalog.oid[]))
+                {unmodeled_key_options}
                 OR ix.indnatts OPERATOR(pg_catalog.<>) ix.indnkeyatts OR i.reloptions IS NOT NULL
-                OR EXISTS(SELECT 1 FROM pg_catalog.unnest(ix.indoption::pg_catalog.int2[]) opt
-                          WHERE ((opt OPERATOR(pg_catalog.&) 1::pg_catalog.int2) OPERATOR(pg_catalog.=) 1::pg_catalog.int2)
-                                OPERATOR(pg_catalog.<>)
-                                ((opt OPERATOR(pg_catalog.&) 2::pg_catalog.int2) OPERATOR(pg_catalog.=) 2::pg_catalog.int2))
          FROM pg_catalog.pg_class t
          JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) t.relnamespace
          JOIN pg_catalog.pg_index ix ON ix.indrelid OPERATOR(pg_catalog.=) t.oid
@@ -1764,6 +1758,7 @@ pub(super) async fn validate_owned_postgres_plan(
          WHERE n.nspname OPERATOR(pg_catalog.=) pg_catalog.current_schema()
            AND t.relname::pg_catalog.text OPERATOR(pg_catalog.=) $1::pg_catalog.text",
         catalog_only = super::migrations::POSTGRES_INDEX_USES_ONLY_CATALOG_OBJECTS,
+        unmodeled_key_options = super::migrations::POSTGRES_INDEX_HAS_UNMODELED_KEY_OPTIONS,
     );
     for table in plan.ownership().tables() {
         let indexes: Vec<(bool, String, Option<String>, bool, bool)> = sqlx::query_as(&index_sql)
