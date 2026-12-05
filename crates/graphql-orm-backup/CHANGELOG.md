@@ -14,15 +14,16 @@ supersedes: []
 
 - **Reject trailing bytes under opt-in authenticated object-size limits (No
   action for untampered repositories; refs #1103):**
-  - Keep the up-front stream size-hint check in `ObjectReadBounds::open`, but
-    pass the underlying object stream through rather than ending it once
-    `size_bytes` have been yielded. Verification, restore (preflight and sink
+  - Keep the up-front stream size-hint check, but pass the object stream
+    through rather than ending it once `size_bytes` have been yielded.
+    Verification, restore (preflight and sink
     reads), and compaction now reject trailing bytes appended beyond the
     recorded size—including immediately after a read chunk boundary—with
     `BackupError::CapacityExceeded` before hashing or forwarding them to a sink,
     and compaction never writes a manifest recording a truncated object size.
-  - Preserves opt-in semantics on `ManifestAuthenticator::with_object_size_limits_for_key`.
-  [Migration](MIGRATION.md#0380-to-0390-reject-trailing-bytes-beyond-authenticated-object-sizes).
+  - The check still applies only when object-size limits are enabled with
+    `ManifestAuthenticator::with_object_size_limits_for_key`.
+  - [Migration](MIGRATION.md#0380-to-0390-reject-trailing-bytes-beyond-authenticated-object-sizes).
 
 ## Unreleased - 0.38.0
 

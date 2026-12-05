@@ -20,7 +20,8 @@ through after the up-front size-hint check instead of ending it at `size_bytes`.
 Trailing bytes appended beyond the recorded size (including immediately after a
 read chunk boundary) are now rejected with `BackupError::CapacityExceeded`
 before hashing or forwarding to a sink, and compacted manifests record true
-verified object sizes. Opt-in behavior remains unchanged. See
+verified object sizes. The check still applies only when object-size limits are
+enabled with `ManifestAuthenticator::with_object_size_limits_for_key`. See
 [graphql-orm-backup MIGRATION.md](crates/graphql-orm-backup/MIGRATION.md#0380-to-0390-reject-trailing-bytes-beyond-authenticated-object-sizes).
 
 ## Operation catalog 0.21.0: Compact semantic extension encoding
