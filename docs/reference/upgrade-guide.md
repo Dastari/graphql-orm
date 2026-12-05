@@ -72,6 +72,19 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.278.0; `graphql-orm-macros` 0.278.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.25.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.34.0; `graphql-orm-ai` 0.189.0; `graphql-orm-ai-harnesses` 0.1.0; `graphql-orm-router-protocol` 0.6.0; `graphql-orm-router` 0.26.0.
 
+- **Action needed** to apply additive `AiSchemaModule` `0.88.0` (no data
+  migration needed). AI 0.190.0 adds per-principal session triage
+  (`settle`/`unsettle` with `PendingTurnEnd` deferred settling and automatic
+  unsettle on failures, cancellations, recovery/quarantine paths, pending
+  approvals, or new user messages/retries; deterministic pinning with
+  `~`-prefixed default chronological keys; timed snooze with inbox wakeups;
+  bounded triage-table-backed `AiSessionTriagePage` listing with `hasMore` and
+  `scanTruncated`; and no-oracle `aiSessionsTriage` batch omission) plus
+  lightweight per-principal visit/unread tracking via `AiSessionTriageService` /
+  `OrmAiSessionTriageService`, additive tables
+  `graphql_orm_ai_session_triage` and `graphql_orm_ai_session_visits`, and
+  optional GraphQL fields on `AiQueryRoot`/`AiMutationRoot` (#1057).
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01890-to-01900-session-triage-and-visit-tracking)
 - **Action needed** — ORM and macros 0.280.0 redact every
   `#[graphql_orm(sensitive)]` primary-key and non-key field value in the
   hook-facing `event.changes`, `event.id`, and `EntityState::as_json()` across
