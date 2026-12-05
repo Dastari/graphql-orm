@@ -70,7 +70,13 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): `graphql-orm` 0.278.0; `graphql-orm-macros` 0.278.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.25.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.34.0; `graphql-orm-ai` 0.189.0; `graphql-orm-ai-harnesses` 0.1.0; `graphql-orm-router-protocol` 0.6.0; `graphql-orm-router` 0.26.0.
+Versions on main (bold where they differ from the latest release): `graphql-orm` 0.281.0; `graphql-orm-macros` 0.281.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.28.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.34.0; `graphql-orm-ai` 0.190.0; `graphql-orm-ai-harnesses` 0.2.0; `graphql-orm-router-protocol` 0.6.0; `graphql-orm-router` 0.26.0.
+
+### workspace-2026.12.05.2
+
+Commit `11a85b9f31cf` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.05.2)
+
+Packages (changed in bold): **`graphql-orm` 0.281.0**; **`graphql-orm-macros` 0.281.0**; `graphql-orm-operation-catalog` 0.21.0; **`graphql-orm-storage` 0.28.0**; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.34.0; **`graphql-orm-ai` 0.190.0**; **`graphql-orm-ai-harnesses` 0.2.0**; `graphql-orm-router-protocol` 0.6.0; `graphql-orm-router` 0.26.0.
 
 - **No action** — ORM/macros 0.281.0 optimizes batched `search_relation`
   field-policy checks by running per-key rechecks only on chunks that contain a
@@ -112,6 +118,10 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   sensitive values from `event.id`, `event.changes`, or `as_json()` must update
   those hooks.
   [Migration](../../MIGRATION.md#02800-sensitive-mutation-hook-change-redaction-and-hardened-internal-write-helpers)
+- **No action** — Storage 0.28.0 adds regression tests for the S3 multipart
+  buffer budget and fresh-resolution CI builds of the optional providers, with
+  no API or runtime change.
+  [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0250-to-0280-provider-regression-coverage)
 
 ### workspace-2026.12.05.1
 
@@ -119,10 +129,6 @@ Commit `5af71672e853` · [release notes](https://github.com/Dastari/graphql-orm/
 
 Packages (changed in bold): **`graphql-orm` 0.278.0**; **`graphql-orm-macros` 0.278.0**; **`graphql-orm-operation-catalog` 0.21.0**; `graphql-orm-storage` 0.25.0; **`graphql-orm-backup` 0.39.0**; `graphql-orm-ai-tool-profiles` 0.34.0; **`graphql-orm-ai` 0.189.0**; **`graphql-orm-ai-harnesses` 0.1.0**; **`graphql-orm-router-protocol` 0.6.0**; **`graphql-orm-router` 0.26.0**.
 
-- **No action** — Storage 0.28.0 adds regression tests for the S3 multipart
-  buffer budget and fresh-resolution CI builds of the optional providers, with
-  no API or runtime change.
-  [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0250-to-0280-provider-regression-coverage)
 - **No action** — AI 0.189.0 forwards
   `FieldPolicy::is_read_field_row_independent` through `CustodyFieldPolicy` so a
   host's row-independence opt-in survives the custody database handle.
