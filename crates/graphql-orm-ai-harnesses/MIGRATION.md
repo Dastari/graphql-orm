@@ -10,6 +10,59 @@ supersedes: []
 
 # Migration Guide
 
+## Breaking release (unreleased)
+
+### Explicit environment-variable allowlist for local harness subprocesses (#1063)
+
+**Action needed** in `graphql-orm-ai-harnesses` 0.3.0 for hosts that construct
+`AiHarnessInstanceConfig` via a struct literal, pass arbitrary environment
+variables directly to `TokioHarnessCommandRunner::run`, or need specific host
+environment variables (such as `LANG`, `TZ`, `SSL_CERT_FILE`, or `HTTPS_PROXY`)
+forwarded into local harness subprocesses. No database migration is needed.
+
+- `AiHarnessInstanceConfig` adds a public
+  `environment_allowlist: AiHarnessEnvironmentAllowlist` field (initialized to
+  `AiHarnessEnvironmentAllowlist::empty()` by `AiHarnessInstanceConfig::new`).
+  Hosts constructing `AiHarnessInstanceConfig` through `new(...)` continue to
+  launch subprocesses with zero inherited host variables by default.
+- Hosts that need specific host environment variables forwarded after
+  `Command::env_clear()` name them explicitly via
+  `AiHarnessInstanceConfig::with_environment_allowlist([...])?`. Driver-owned
+  isolation variables (`NO_COLOR`, `CI`, the instance's `profile_env_key`, and
+  minimal `PATH` for `Mise` updaters) always take precedence, and reviewed
+  updater runs never forward `HOME` or harness profile-directory variables.
+- `TokioHarnessCommandRunner::run` now validates every `(key, value)` entry in
+  `AiHarnessCommandRequest::env` with `validate_harness_environment_entry`
+  before spawning, rejecting malformed names, NUL/oversized values, and
+  process-injection variables (`LD_*`, `DYLD_*`, `BASH_ENV`, `ENV`, `IFS`,
+  `NODE_OPTIONS`, `PYTHONSTARTUP`, `PERL5OPT`, `RUBYOPT`, `JAVA_TOOL_OPTIONS`,
+  `_JAVA_OPTIONS`, `PROMPT_COMMAND`, `SHELLOPTS`, `BASHOPTS`).
+
+Before
+
+```rust
+let config = AiHarnessInstanceConfig::new(
+    AiHarnessInstanceId::new("codex-primary")?,
+    AiHarnessDriverKind::codex(),
+    "Codex Primary",
+)?
+.with_executable_path("/usr/local/bin/codex")
+.with_profile_dir("/var/lib/app/codex-primary");
+```
+
+After
+
+```rust
+let config = AiHarnessInstanceConfig::new(
+    AiHarnessInstanceId::new("codex-primary")?,
+    AiHarnessDriverKind::codex(),
+    "Codex Primary",
+)?
+.with_executable_path("/usr/local/bin/codex")
+.with_profile_dir("/var/lib/app/codex-primary")
+.with_environment_allowlist(["LANG", "TZ", "SSL_CERT_FILE"])?;
+```
+
 ## 0.1.0 to 0.2.0: Grok auth shape, reasoning accounting, and scanner hardening
 
 **No action** for production hosts.

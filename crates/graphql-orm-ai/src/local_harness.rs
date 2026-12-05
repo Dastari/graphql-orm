@@ -9,6 +9,7 @@ use async_trait::async_trait;
 use serde_json::json;
 use thiserror::Error;
 
+use crate::harness_env::AiHarnessEnvironmentAllowlist;
 use crate::harness_text::is_invalid_command_character;
 use crate::{
     AiProvider, ModelContinuationMode, ModelInputBlock, ModelRequest, ProviderCapabilities,
@@ -179,12 +180,15 @@ impl Default for AiLocalHarnessLimits {
 /// Immutable deployment registration for one installed harness model.
 ///
 /// Registrations are ordinary host configuration, never GraphQL input or model
-/// output. This type deliberately has no environment, shell, mount, credential,
-/// or network field. A launcher must execute the absolute path directly with
-/// the fixed arguments, clear the inherited environment, deny network, verify
-/// the executable digest without a time-of-check/time-of-use gap, apply the
-/// named sandbox profile and resource limits, and contain the complete process
-/// tree. Constructing this value proves only syntactic registration validity.
+/// output. This type deliberately has no shell, mount, credential, or network
+/// field, and its host environment allowlist starts empty (deny-all). A
+/// launcher must execute the absolute path directly with the fixed arguments,
+/// clear the inherited environment (`Command::env_clear`), pass only variables
+/// explicitly named in [`Self::environment_allowlist`] (none by default), deny
+/// network, verify the executable digest without a time-of-check/time-of-use
+/// gap, apply the named sandbox profile and resource limits, and contain the
+/// complete process tree. Constructing this value proves only syntactic
+/// registration validity.
 #[derive(Clone)]
 pub struct AiLocalHarnessRegistration {
     logical_model: String,
@@ -197,6 +201,7 @@ pub struct AiLocalHarnessRegistration {
     limits: AiLocalHarnessLimits,
     capabilities: ProviderCapabilities,
     resolved_entity_reference_delivery: Option<Duration>,
+    environment_allowlist: AiHarnessEnvironmentAllowlist,
 }
 
 impl std::fmt::Debug for AiLocalHarnessRegistration {
@@ -215,6 +220,10 @@ impl std::fmt::Debug for AiLocalHarnessRegistration {
             .field(
                 "resolved_entity_reference_delivery",
                 &self.resolved_entity_reference_delivery,
+            )
+            .field(
+                "environment_allowlist_count",
+                &self.environment_allowlist.len(),
             )
             .finish()
     }
@@ -260,6 +269,7 @@ impl AiLocalHarnessRegistration {
             limits,
             capabilities,
             resolved_entity_reference_delivery: None,
+            environment_allowlist: AiHarnessEnvironmentAllowlist::empty(),
         };
         registration.validate()?;
         Ok(registration)
@@ -307,6 +317,47 @@ impl AiLocalHarnessRegistration {
     /// when the registration has not opted in and receives markers only.
     pub const fn resolved_entity_reference_delivery(&self) -> Option<Duration> {
         self.resolved_entity_reference_delivery
+    }
+
+    /// Opts this registration in to forwarding only the explicitly named host
+    /// environment variables when the deployment launcher spawns the harness
+    /// process.
+    ///
+    /// Off (empty) by default: launchers must clear the inherited host
+    /// environment (`Command::env_clear`) and pass zero ambient host variables
+    /// unless the host explicitly names them here. Launchers can call
+    /// [`AiHarnessEnvironmentAllowlist::collect_process_environment`] or
+    /// [`AiHarnessEnvironmentAllowlist::filter_environment`] on
+    /// [`Self::environment_allowlist`] to enforce the exact allowlist.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProviderError::InvalidConfiguration`] when any variable name
+    /// is empty, oversized, not a valid ASCII identifier
+    /// (`[A-Za-z_][A-Za-z0-9_]*`), names a disallowed process-injection
+    /// variable (such as `LD_*`, `DYLD_*`, or shell/interpreter injection
+    /// variables), or when the allowlist exceeds
+    /// [`crate::MAX_AI_HARNESS_ENVIRONMENT_ALLOWLIST_ENTRIES`].
+    pub fn with_environment_allowlist<I, S>(mut self, names: I) -> Result<Self, ProviderError>
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.environment_allowlist = AiHarnessEnvironmentAllowlist::new(names).map_err(|_| {
+            ProviderError::InvalidConfiguration(
+                "invalid local-harness environment_allowlist".to_owned(),
+            )
+        })?;
+        Ok(self)
+    }
+
+    /// Explicit allowlist of host environment variables permitted for this
+    /// registration.
+    ///
+    /// Empty by default so launchers clear the inherited host environment and
+    /// forward no ambient variables unless explicitly opted in.
+    pub const fn environment_allowlist(&self) -> &AiHarnessEnvironmentAllowlist {
+        &self.environment_allowlist
     }
 
     fn validate(&self) -> Result<(), ProviderError> {
@@ -577,11 +628,14 @@ pub trait AiLocalHarnessProcess: Send {
 ///
 /// The launcher must verify the executable digest and open/execute the same
 /// image atomically, use direct exec without a shell, pass only the fixed
-/// arguments, clear the complete inherited environment, supply no stdin/TTY
-/// except the returned mediated pipe, deny network and filesystem authority
-/// beyond the named sandbox, enforce memory/CPU/wall/output/process-tree
-/// limits, and arrange kill-on-drop descendant cleanup. It must never infer
-/// extra authority from the initiating user or request payload.
+/// arguments, clear the complete inherited environment (`env_clear()`) and
+/// forward only variables explicitly present in
+/// [`AiLocalHarnessRegistration::environment_allowlist`] (empty by default),
+/// supply no stdin/TTY except the returned mediated pipe, deny network and
+/// filesystem authority beyond the named sandbox, enforce
+/// memory/CPU/wall/output/process-tree limits, and arrange kill-on-drop
+/// descendant cleanup. It must never infer extra authority from the initiating
+/// user or request payload.
 #[async_trait]
 pub trait AiLocalHarnessProcessLauncher: Send + Sync {
     /// Launches the exact reviewed registration.

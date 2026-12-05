@@ -12,6 +12,82 @@ supersedes: []
 
 ## Breaking release (unreleased)
 
+### Private AI disclosure-schema fields, default-off HTTP entity references, and local harness environment allowlist (#1063)
+
+**Action needed** in AI tool profiles 0.49.0, AI 0.199.0, and AI harnesses
+0.3.0. No database or AI schema-module migration is needed
+(`AI_SCHEMA_MODULE_VERSION` remains `0.89.0`).
+
+1. **Private `AiDisclosureSchema` fields (tool profiles 0.49.0, AI 0.199.0).**
+   `AiDisclosureSchema`'s `version`, `root`, and `fingerprint` fields are now
+   private so every instance guarantees its invariants at construction. Construct
+   instances with `AiDisclosureSchema::new` or
+   `AiDisclosureSchema::from_verified_parts`, and read them with `version()`,
+   `root()`, and `fingerprint()`.
+
+   Before
+
+   ```rust
+   let schema = AiDisclosureSchema { version, root, fingerprint: expected };
+   let fp = schema.fingerprint.clone();
+   ```
+
+   After
+
+   ```rust
+   let schema = AiDisclosureSchema::from_verified_parts(version, root, &expected)?;
+   let fp = schema.fingerprint().to_owned();
+   ```
+
+2. **Default-off resolved entity references for HTTP providers (AI 0.199.0).**
+   `OpenAiProvider` (streaming and background), `XAiProvider`,
+   `OpenAiCompatibleProvider`, `AnthropicProvider`, `ChatCompletionsProvider`,
+   and `OllamaProvider` now send unavailable markers for entity references by
+   default, matching local-process adapters. Opt in per adapter with
+   `with_resolved_entity_reference_delivery(maximum_age)` (the deprecated
+   `with_entity_reference_delivery_age` alias continues to opt in with no
+   behavior change for existing callers).
+
+   Before
+
+   ```rust
+   let provider = OpenAiProvider::new(config, secrets)?;
+   ```
+
+   After
+
+   ```rust
+   let provider = OpenAiProvider::new(config, secrets)?
+       .with_resolved_entity_reference_delivery(Duration::from_secs(30))?;
+   ```
+
+3. **Environment-variable allowlist for local harness processes (AI 0.199.0, AI
+   harnesses 0.3.0).** `AiLocalHarnessRegistration` and
+   `AiHarnessInstanceConfig` now carry an empty-by-default
+   `AiHarnessEnvironmentAllowlist` (`with_environment_allowlist([...])?`), and
+   `TokioHarnessCommandRunner::run` validates every `request.env` entry before
+   spawning after `Command::env_clear()`. Hosts that require specific host
+   variables (such as `LANG`, `TZ`, or `SSL_CERT_FILE`) must name them
+   explicitly.
+
+   Before
+
+   ```rust
+   let registration = AiLocalHarnessRegistration::new(/* ... */)?;
+   ```
+
+   After
+
+   ```rust
+   let registration = AiLocalHarnessRegistration::new(/* ... */)?
+       .with_environment_allowlist(["LANG", "TZ"])?;
+   ```
+
+See the detailed package migration sections:
+- [AI tool profiles migration](crates/graphql-orm-ai-tool-profiles/MIGRATION.md#private-aidisclosureschema-fields-and-validated-constructors-1063)
+- [AI migration](crates/graphql-orm-ai/MIGRATION.md#private-disclosure-schema-fields-default-off-http-entity-references-and-local-harness-environment-allowlist-1063)
+- [AI harnesses migration](crates/graphql-orm-ai-harnesses/MIGRATION.md#explicit-environment-variable-allowlist-for-local-harness-subprocesses-1063)
+
 ### Sync main 0.281.0 into the breaking release
 
 **Action needed** for graphql-orm-ai ORM deployments: apply AI schema module

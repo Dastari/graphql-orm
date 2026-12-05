@@ -10,6 +10,22 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.3.0 (breaking release)
+
+- **Breaking (#1063):** Added an empty-by-default `environment_allowlist:
+  AiHarnessEnvironmentAllowlist` field and `with_environment_allowlist(...)`
+  builder on `AiHarnessInstanceConfig`, re-exported
+  `AiHarnessEnvironmentAllowlist` and the environment validation helpers from
+  `graphql-orm-ai` `0.199.0`, and enforced
+  `validate_harness_environment_entry` on every `AiHarnessCommandRequest::env`
+  entry in `TokioHarnessCommandRunner::run` before spawning. Subprocesses
+  continue to clear the inherited host environment (`env_clear()`) and forward
+  only explicitly allowlisted host variables without ever overriding
+  driver-owned isolation variables (`NO_COLOR`, `CI`, `profile_env_key`, or
+  minimal `Mise` updater `PATH`) or leaking `HOME`/profile variables into
+  updater runs.
+  [Migration](MIGRATION.md#explicit-environment-variable-allowlist-for-local-harness-subprocesses-1063)
+
 ## Unreleased - 0.2.0
 
 - **Fixed (Grok sign-in detection, #1109):** parse the real

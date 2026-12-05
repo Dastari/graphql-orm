@@ -7900,7 +7900,7 @@ type Record { recordId: ID!, subject: String! }
                 "Record",
                 document,
                 "record-projection-v1",
-                disclosure.fingerprint.clone(),
+                disclosure.fingerprint().to_owned(),
             )
             .expect("tool contract should validate");
             let descriptor = AiToolDescriptor::new(
@@ -7964,7 +7964,7 @@ type Record { recordId: ID!, subject: String! }
                 "UpdateRecord",
                 write_document,
                 "record-update-projection-v1",
-                write_disclosure.fingerprint.clone(),
+                write_disclosure.fingerprint().to_owned(),
             )
             .expect("write contract should validate");
             let write_descriptor = AiToolDescriptor::new(
@@ -15227,7 +15227,7 @@ type Record { recordId: ID!, subject: String! }
                 .runtime
                 .tool_catalog()
                 .disclosure_schema(&static_id)
-                .map(|schema| schema.fingerprint.as_str())
+                .map(crate::AiDisclosureSchema::fingerprint)
         );
     }
 

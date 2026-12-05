@@ -3183,7 +3183,7 @@ type Record { id: ID! }
             "ApplyReviewedChange",
             document,
             "projection-v1",
-            disclosure.fingerprint.clone(),
+            disclosure.fingerprint().to_owned(),
         )
         .expect("operation contract should validate");
         let descriptor = AiToolDescriptor::new(

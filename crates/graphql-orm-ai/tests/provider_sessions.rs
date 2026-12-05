@@ -1367,7 +1367,7 @@ fn catalogue(tools: &[(&str, &str)]) -> AiToolCatalog {
             "Search",
             document,
             "records-v1",
-            disclosure.fingerprint.clone(),
+            disclosure.fingerprint().to_owned(),
         )
         .unwrap();
         let tool = AiToolDescriptor::new(

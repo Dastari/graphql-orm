@@ -53,14 +53,18 @@ pub(crate) fn now_unix_secs() -> i64 {
 /// Builds a minimal isolated environment for a local harness status/logout
 /// subprocess.
 ///
-/// Sets only `NO_COLOR=1`, `CI=1`, and the driver's own `profile_env_key`.
-/// Deliberately does **not** override `HOME` so subprocesses are not
-/// redirected into using `profile_dir` as a generic home directory.
+/// Starts from any host variables explicitly named in
+/// `config.environment_allowlist` (empty by default so no ambient host
+/// variables are inherited), then enforces `NO_COLOR=1`, `CI=1`, and the
+/// driver's own `profile_env_key` so allowlisted host variables can never
+/// overwrite driver isolation variables. Deliberately does **not** override
+/// `HOME` so subprocesses are not redirected into using `profile_dir` as a
+/// generic home directory.
 pub(crate) fn isolated_env(
     profile_env_key: &str,
     config: &AiHarnessInstanceConfig,
-) -> BTreeMap<String, String> {
-    let mut env = BTreeMap::new();
+) -> Result<BTreeMap<String, String>, AiError> {
+    let mut env = config.environment_allowlist.collect_process_environment()?;
     env.insert("NO_COLOR".to_owned(), "1".to_owned());
     env.insert("CI".to_owned(), "1".to_owned());
     if let Some(profile_dir) = &config.profile_dir {
@@ -69,7 +73,7 @@ pub(crate) fn isolated_env(
             profile_dir.to_string_lossy().into_owned(),
         );
     }
-    env
+    Ok(env)
 }
 
 #[cfg(unix)]
@@ -77,30 +81,37 @@ const MISE_UPDATER_MINIMAL_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 #[cfg(not(unix))]
 const MISE_UPDATER_MINIMAL_PATH: &str = r"C:\Windows\System32;C:\Windows";
 
+const UPDATER_BLOCKED_HOST_ENV_KEYS: &[&str] = &[
+    "HOME",
+    "CODEX_HOME",
+    "CLAUDE_CONFIG_DIR",
+    "GROK_HOME",
+    "ANTIGRAVITY_HOME",
+];
+
 /// Builds a minimal environment for reviewed updater subprocesses without
 /// setting `profile_env_key` or `HOME`.
 ///
-/// Native self-updaters such as `codex update` and `grok update` install
-/// standalone packages relative to `CODEX_HOME` / `GROK_HOME`; passing an
-/// isolated credential `profile_dir` would redirect updates into the profile
-/// directory rather than updating the configured binary. Because neither
-/// `CODEX_HOME`/`GROK_HOME` nor `HOME` is set, native updaters resolve the OS
-/// service user's default install (for example via `getpwuid`) rather than a
-/// standalone executable installed under a custom `CODEX_HOME`/`GROK_HOME`,
-/// and post-update verification fails closed if the configured executable was
-/// not updated.
-///
-/// For [`AiHarnessInstallOrigin::Mise`] installs, sets an explicit minimal
-/// system `PATH` so `mise upgrade` can invoke standard system tools without
-/// inheriting the host server's `PATH`.
-pub(crate) fn updater_env(install_origin: AiHarnessInstallOrigin) -> BTreeMap<String, String> {
-    let mut env = BTreeMap::new();
+/// Starts from host variables explicitly named in
+/// `config.environment_allowlist` (empty by default), strips `HOME` and known
+/// harness profile-directory variables so native self-updaters are never
+/// redirected into an isolated profile directory, and enforces `NO_COLOR=1`,
+/// `CI=1`, and (for [`AiHarnessInstallOrigin::Mise`] installs) an explicit
+/// minimal system `PATH`.
+pub(crate) fn updater_env(
+    install_origin: AiHarnessInstallOrigin,
+    config: &AiHarnessInstanceConfig,
+) -> Result<BTreeMap<String, String>, AiError> {
+    let mut env = config.environment_allowlist.collect_process_environment()?;
+    for blocked in UPDATER_BLOCKED_HOST_ENV_KEYS {
+        env.remove(*blocked);
+    }
     env.insert("NO_COLOR".to_owned(), "1".to_owned());
     env.insert("CI".to_owned(), "1".to_owned());
     if install_origin == AiHarnessInstallOrigin::Mise {
         env.insert("PATH".to_owned(), MISE_UPDATER_MINIMAL_PATH.to_owned());
     }
-    env
+    Ok(env)
 }
 
 /// Probes an instance's executable on disk, classifies its install origin, and
@@ -156,7 +167,7 @@ pub(crate) async fn probe_cli_discovery(
             .iter()
             .map(|arg| (*arg).to_owned())
             .collect(),
-        env: isolated_env(profile_env_key, config),
+        env: isolated_env(profile_env_key, config)?,
         current_dir: None,
         timeout: limits.probe_timeout,
         maximum_stdout_bytes: limits.maximum_stdout_bytes,
@@ -436,7 +447,7 @@ pub(crate) async fn run_vendor_logout(
     let request = AiHarnessCommandRequest {
         executable: executable.to_path_buf(),
         args: logout_args.iter().map(|arg| (*arg).to_owned()).collect(),
-        env: isolated_env(profile_env_key, config),
+        env: isolated_env(profile_env_key, config)?,
         current_dir: None,
         timeout: limits.probe_timeout,
         maximum_stdout_bytes: limits.maximum_stdout_bytes,
@@ -483,4 +494,52 @@ pub(crate) fn unsupported_model_catalog_error(driver_name: &str) -> AiError {
     AiError::InvalidConfiguration(format!(
         "live model catalog probing is unsupported for the `{driver_name}` local CLI driver"
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use graphql_orm_ai::{AiHarnessDriverKind, AiHarnessInstanceId};
+
+    #[test]
+    fn updater_env_preserves_isolation_and_forwards_only_safe_allowlisted_vars() {
+        let host_var = std::env::vars().find(|(k, v)| {
+            !UPDATER_BLOCKED_HOST_ENV_KEYS.contains(&k.as_str())
+                && k != "NO_COLOR"
+                && k != "CI"
+                && k != "PATH"
+                && !v.is_empty()
+                && graphql_orm_ai::validate_harness_environment_entry(k, v).is_ok()
+        });
+
+        let mut names = vec![
+            "HOME".to_owned(),
+            "CODEX_HOME".to_owned(),
+            "NO_COLOR".to_owned(),
+        ];
+        if let Some((ref key, _)) = host_var {
+            names.push(key.clone());
+        }
+        let config = AiHarnessInstanceConfig::new(
+            AiHarnessInstanceId::new("updater-env-test").expect("id"),
+            AiHarnessDriverKind::codex(),
+            "Updater Env Test",
+        )
+        .expect("config")
+        .with_environment_allowlist(names)
+        .expect("allowlist");
+
+        let env = updater_env(AiHarnessInstallOrigin::Mise, &config).expect("updater env");
+        assert_eq!(env.get("NO_COLOR").map(String::as_str), Some("1"));
+        assert_eq!(env.get("CI").map(String::as_str), Some("1"));
+        assert_eq!(
+            env.get("PATH").map(String::as_str),
+            Some(MISE_UPDATER_MINIMAL_PATH)
+        );
+        assert!(!env.contains_key("HOME"));
+        assert!(!env.contains_key("CODEX_HOME"));
+        if let Some((key, val)) = host_var {
+            assert_eq!(env.get(&key), Some(&val));
+        }
+    }
 }

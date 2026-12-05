@@ -77,7 +77,7 @@ fn contract(document: &str, disclosure: &AiDisclosureSchema) -> GraphqlOperation
         "Search",
         document,
         "records-projection-v1",
-        disclosure.fingerprint.clone(),
+        disclosure.fingerprint().to_owned(),
     )
     .expect("operation contract should validate")
 }

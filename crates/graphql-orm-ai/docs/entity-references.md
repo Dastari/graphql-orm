@@ -211,12 +211,17 @@ What a provider receives for a resolved reference is
 submits.
 
 Built-in HTTP provider adapters (OpenAI streaming and background submission,
-xAI, OpenAI-compatible, Anthropic, Chat Completions, and Ollama) also enforce
-`ModelDispatchReferences::write_deadline` before encoding and immediately
-before HTTP dispatch, using `AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE` (60
-seconds) by default. If the bound passes before HTTP dispatch begins, every
-entity reference degrades to its unavailable marker. Hosts may tighten this
-bound per adapter with `with_entity_reference_delivery_age(duration)`.
+xAI, OpenAI-compatible, Anthropic, Chat Completions, and Ollama) are **off by
+default**, matching the local-process adapters: without an explicit opt-in they
+send the unavailable marker for every entity reference, regardless of whether an
+`AiEntityReferenceRegistry` is installed. Hosts opt in per adapter with
+`with_resolved_entity_reference_delivery(maximum_age)` (up to
+`AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE`, 60 seconds; the older
+`with_entity_reference_delivery_age` builder remains as a deprecated alias that
+also opts in). When opted in, the adapter enforces
+`ModelDispatchReferences::write_deadline` before encoding and immediately before
+HTTP dispatch; if the bound passes before HTTP dispatch begins, every entity
+reference degrades to its unavailable marker.
 
 ### Adapters for a local process
 

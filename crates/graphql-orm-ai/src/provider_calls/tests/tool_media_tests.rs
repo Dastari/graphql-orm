@@ -583,7 +583,7 @@ type Preview { Reference: String, Sha256: String, Mime: String, Width: Int, Heig
         "Preview",
         document,
         "preview-projection-v1",
-        disclosure.fingerprint.clone(),
+        disclosure.fingerprint().to_owned(),
     )
     .unwrap();
     let media = AiToolResultMediaPolicy::new(

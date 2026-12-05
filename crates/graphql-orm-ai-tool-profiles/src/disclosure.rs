@@ -241,14 +241,45 @@ impl AiDisclosureShape {
 }
 
 /// Fingerprint-bound disclosure contract for one exact tool projection.
+///
+/// Fields are private so every instance is constructed through a validated
+/// constructor ([`Self::new`], [`Self::from_verified_parts`], or `Deserialize`)
+/// and cannot be mutated out of sync with its canonical fingerprint:
+///
+/// ```compile_fail
+/// use graphql_orm_ai_tool_profiles::{
+///     AiDisclosureRule, AiDisclosureSchema, AiDisclosureShape, DataClassification,
+/// };
+///
+/// let _forged = AiDisclosureSchema {
+///     version: "forged-v1".to_owned(),
+///     root: AiDisclosureShape::scalar(AiDisclosureRule::exportable(DataClassification::Public)),
+///     fingerprint: "0".repeat(64),
+/// };
+/// ```
+///
+/// Direct field mutation is also prevented at compile time:
+///
+/// ```compile_fail
+/// use graphql_orm_ai_tool_profiles::{
+///     AiDisclosureRule, AiDisclosureSchema, AiDisclosureShape, DataClassification,
+/// };
+///
+/// let mut schema = AiDisclosureSchema::new(
+///     "v1",
+///     AiDisclosureShape::scalar(AiDisclosureRule::exportable(DataClassification::Public)),
+/// )
+/// .unwrap();
+/// schema.version = "tampered".to_owned();
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct AiDisclosureSchema {
     /// Host-controlled immutable schema version.
-    pub version: String,
+    version: String,
     /// Exact recursive projection shape.
-    pub root: AiDisclosureShape,
+    root: AiDisclosureShape,
     /// Stable fingerprint over the complete versioned schema.
-    pub fingerprint: String,
+    fingerprint: String,
 }
 
 #[derive(Deserialize)]
@@ -271,15 +302,8 @@ impl<'de> Deserialize<'de> for AiDisclosureSchema {
         D: serde::Deserializer<'de>,
     {
         let raw = RawAiDisclosureSchema::deserialize(deserializer)?;
-        let schema = Self {
-            version: raw.version,
-            root: raw.root,
-            fingerprint: raw.fingerprint,
-        };
-        schema
-            .validate()
-            .map_err(|_| serde::de::Error::custom("disclosure schema is invalid"))?;
-        Ok(schema)
+        Self::from_verified_parts(raw.version, raw.root, &raw.fingerprint)
+            .map_err(|_| serde::de::Error::custom("disclosure schema is invalid"))
     }
 }
 
@@ -307,13 +331,53 @@ impl AiDisclosureSchema {
         Ok(schema)
     }
 
+    /// Creates a validated static disclosure schema and verifies that its
+    /// canonical SHA-256 fingerprint matches `expected_fingerprint`.
+    ///
+    /// Use this when reconstructing a schema alongside a pinned fingerprint
+    /// (for example from a manifest or storage boundary).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AiError::InvalidConfiguration`] when `version` is empty,
+    /// `root` fails shape validation, or `expected_fingerprint` does not match
+    /// the canonical fingerprint of `(version, root)`.
+    pub fn from_verified_parts(
+        version: impl Into<String>,
+        root: AiDisclosureShape,
+        expected_fingerprint: impl AsRef<str>,
+    ) -> Result<Self, AiError> {
+        let schema = Self::new(version, root)?;
+        if schema.fingerprint != expected_fingerprint.as_ref() {
+            return Err(AiError::InvalidConfiguration(
+                "disclosure schema fingerprint does not match its canonical shape".to_owned(),
+            ));
+        }
+        Ok(schema)
+    }
+
+    /// Returns the host-controlled immutable schema version.
+    pub fn version(&self) -> &str {
+        &self.version
+    }
+
+    /// Returns the exact recursive projection shape.
+    pub fn root(&self) -> &AiDisclosureShape {
+        &self.root
+    }
+
+    /// Returns the stable canonical SHA-256 fingerprint over `(version, root)`.
+    pub fn fingerprint(&self) -> &str {
+        &self.fingerprint
+    }
+
     /// Validates the schema version, recursive shape invariants, and
     /// fingerprint binding.
     ///
-    /// Recomputes the canonical SHA-256 fingerprint over `(version, root)`
-    /// and rejects an empty version, invalid field names, zero list bounds,
-    /// invalid list identities, excessive nesting depth, or a mismatched
-    /// fingerprint.
+    /// Every instance constructed via [`Self::new`],
+    /// [`Self::from_verified_parts`], or `Deserialize` already satisfies these
+    /// invariants because the struct fields are private and immutable. This
+    /// method remains available as an explicit defense-in-depth check.
     ///
     /// This verifies internal integrity of the disclosure contract; it does
     /// not prove that the schema matches a particular GraphQL operation or
@@ -918,5 +982,32 @@ mod tests {
             mutated.evaluate(&json!({"Records": {"id": "1", "secret": "leaked"}})),
             Err(AiDisclosureError::InvalidSchema)
         );
+    }
+
+    #[test]
+    fn validated_constructors_and_accessors_enforce_invariants() {
+        let root = AiDisclosureShape::object(rule(), [("Records".to_owned(), record())]);
+        let built =
+            AiDisclosureSchema::new("records-v2", root.clone()).expect("valid schema should build");
+        assert_eq!(built.version(), "records-v2");
+        assert_eq!(built.root(), &root);
+        assert_eq!(built.fingerprint().len(), 64);
+
+        let verified = AiDisclosureSchema::from_verified_parts(
+            "records-v2",
+            root.clone(),
+            built.fingerprint(),
+        )
+        .expect("matching fingerprint should verify");
+        assert_eq!(verified, built);
+
+        assert!(matches!(
+            AiDisclosureSchema::from_verified_parts("records-v2", root.clone(), "0".repeat(64)),
+            Err(AiError::InvalidConfiguration(_))
+        ));
+        assert!(matches!(
+            AiDisclosureSchema::from_verified_parts("   ", root, built.fingerprint()),
+            Err(AiError::InvalidConfiguration(_))
+        ));
     }
 }

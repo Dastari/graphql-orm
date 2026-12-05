@@ -10,6 +10,16 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.49.0 (breaking release)
+
+- **Breaking (#1063).** Made `AiDisclosureSchema` fields (`version`, `root`,
+  `fingerprint`) private so the type enforces its version, recursive shape, and
+  canonical SHA-256 fingerprint invariants at construction instead of relying
+  only on boundary revalidation. Added read-only accessors (`version()`,
+  `root()`, `fingerprint()`) and the validated constructor
+  `AiDisclosureSchema::from_verified_parts`.
+  [Migration](MIGRATION.md#private-aidisclosureschema-fields-and-validated-constructors-1063)
+
 ## Unreleased - 0.48.0 (breaking release)
 
 - **Breaking (#1043).** `AiGraphqlSubscriptionCapability::check_changed_where_ceiling`

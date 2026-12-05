@@ -6,7 +6,7 @@
 //! API-only consumers of `graphql-orm-ai` do not pull in local CLI probing,
 //! fixed-argv self-updater execution, or optional local transcript scanning.
 //!
-//! # Scope and honest capability boundaries (`0.2.0`)
+//! # Scope and honest capability boundaries (`0.3.0`)
 //!
 //! - **Implemented and verified against local CLIs**:
 //!   - Executable discovery, `--version` probing, and install-origin
@@ -72,6 +72,11 @@ pub use drivers::{
     CODEX_REVIEWED_COMMANDS, ClaudeCodeHarnessDriver, CodexHarnessDriver,
     GROK_ACP_REVIEWED_COMMANDS, GrokAcpHarnessDriver,
 };
+pub use graphql_orm_ai::{
+    AiHarnessEnvironmentAllowlist, MAX_AI_HARNESS_ENVIRONMENT_ALLOWLIST_ENTRIES,
+    MAX_AI_HARNESS_ENVIRONMENT_NAME_BYTES, MAX_AI_HARNESS_ENVIRONMENT_VALUE_BYTES,
+    validate_harness_environment_entry, validate_harness_environment_variable_name,
+};
 pub use host::{LocalHarnessControlPlaneHost, LocalHarnessControlPlaneHostBuilder};
 pub use process::{
     AiHarnessCommandOutput, AiHarnessCommandRequest, AiHarnessCommandRunner,
@@ -89,10 +94,11 @@ pub use transcript_scan::{
 pub mod prelude {
     pub use crate::{
         AiHarnessCommandLimits, AiHarnessCommandOutput, AiHarnessCommandRequest,
-        AiHarnessCommandRunner, AiHarnessInstanceConfig, AntigravityHarnessDriver,
-        ClaudeCodeHarnessDriver, CodexHarnessDriver, GrokAcpHarnessDriver,
-        LocalHarnessControlPlaneHost, LocalHarnessControlPlaneHostBuilder, LocalHarnessDriver,
-        LocalHarnessDriverRegistry, ReviewedCliCommands, TokioHarnessCommandRunner,
+        AiHarnessCommandRunner, AiHarnessEnvironmentAllowlist, AiHarnessInstanceConfig,
+        AntigravityHarnessDriver, ClaudeCodeHarnessDriver, CodexHarnessDriver,
+        GrokAcpHarnessDriver, LocalHarnessControlPlaneHost, LocalHarnessControlPlaneHostBuilder,
+        LocalHarnessDriver, LocalHarnessDriverRegistry, ReviewedCliCommands,
+        TokioHarnessCommandRunner,
     };
     #[cfg(feature = "local-transcript-scan")]
     pub use crate::{ExternalHarnessUsageRecord, TranscriptScanLimits, TranscriptScanReport};
