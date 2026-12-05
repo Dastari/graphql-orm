@@ -72,6 +72,15 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.273.0; `graphql-orm-macros` 0.273.0; `graphql-orm-operation-catalog` 0.20.0; `graphql-orm-storage` 0.25.0; `graphql-orm-backup` 0.38.0; `graphql-orm-ai-tool-profiles` 0.34.0; `graphql-orm-ai` 0.185.0; `graphql-orm-router-protocol` 0.5.0; `graphql-orm-router` 0.25.0.
 
+- **No action** — AI harnesses 0.2.0 parses the real `$GROK_HOME/auth.json`
+  `"<issuer>::<uuid>"` entry shape (requiring a non-empty `key` or
+  `refresh_token` and surfacing a sanitized `email` label), derives Codex
+  reasoning-token inclusion from each event's `total_tokens` rather than
+  guessing `last_usage_includes_reasoning = false`, opens `transcript_root`
+  with `O_DIRECTORY | O_NOFOLLOW` and Linux `/proc/self/fd` canonicalization,
+  passes an explicit minimal `PATH` to `Mise` updaters, and documents that
+  native updaters update the service user's default install.
+  [AI harnesses migration](../../crates/graphql-orm-ai-harnesses/MIGRATION.md#010-to-020-grok-auth-shape-reasoning-accounting-and-scanner-hardening)
 - **No action** — AI 0.189.0 forwards
   `FieldPolicy::is_read_field_row_independent` through `CustodyFieldPolicy` so a
   host's row-independence opt-in survives the custody database handle.

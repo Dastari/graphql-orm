@@ -19,9 +19,13 @@
 //!   rollouts keep the child session ID rather than inheriting the parent's),
 //!   `turn_context` (`payload.model`), and `event_msg`
 //!   (`payload.type == "token_count"`, `payload.info.last_token_usage`).
-//!   Subtracts `cached_input_tokens` from `input_tokens`, and subtracts
-//!   `reasoning_output_tokens` from `output_tokens` unless
-//!   `payload.info.last_usage_includes_reasoning` is explicitly `false`.
+//!   Subtracts `cached_input_tokens` from `input_tokens`, and derives whether
+//!   `output_tokens` includes `reasoning_output_tokens` from each event's own
+//!   `last_token_usage.total_tokens` where present (`total == input + output`
+//!   subtracts reasoning; `total == input + output + reasoning` keeps them
+//!   disjoint; absent or inconsistent `total_tokens` keeps OpenAI-standard
+//!   inclusive subtraction) rather than guessing the unverified semantics of
+//!   `last_usage_includes_reasoning = false`.
 //!   Because real Codex app-server sessions record `source: "vscode"` with
 //!   whatever `clientInfo.name` the host configures, hosts running Codex
 //!   through `graphql-orm-ai` in the same `CODEX_HOME` **must** pass those
@@ -31,10 +35,16 @@
 //!
 //! # Security boundaries
 //!
+//! - Opens `transcript_root` atomically with `O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK`
+//!   on Unix and resolves the canonical root directly from `/proc/self/fd/<fd>`
+//!   on Linux (narrowing the root-swap window between check and
+//!   canonicalization).
 //! - Opens every `.jsonl` file atomically with `O_NOFOLLOW | O_NONBLOCK` on
 //!   Unix, `fstat`-verifies a regular file before reading (preventing FIFO
 //!   hangs), and verifies that the opened descriptor stays within the canonical
-//!   `transcript_root` (blocking intermediate-directory symlink swaps).
+//!   `transcript_root` via `/proc/self/fd/<fd>` on Linux (blocking
+//!   intermediate-directory symlink swaps; non-Linux targets fall back to
+//!   `fs::canonicalize`).
 //! - Caps directory entries inspected per directory and bounds single-line
 //!   buffering to 256 KiB before dropping oversized lines.
 //! - Extracts only token accounting, identifiers, timestamps, and host-bound
@@ -224,24 +234,14 @@ pub(crate) fn scan_local_transcripts(
     };
     validate_clean_absolute_path(transcript_root, "transcript_root")?;
 
-    let root_meta = fs::symlink_metadata(transcript_root).map_err(|_| {
-        AiError::InvalidConfiguration("transcript_root does not exist on disk".to_owned())
-    })?;
-    if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
-        return Err(AiError::InvalidConfiguration(
-            "transcript_root must be a real non-symlink directory".to_owned(),
-        ));
-    }
-    let canonical_root = fs::canonicalize(transcript_root).map_err(|_| {
-        AiError::InvalidConfiguration("failed to canonicalize transcript_root".to_owned())
-    })?;
+    let (_root_dir_guard, canonical_root) = open_and_canonicalize_transcript_root(transcript_root)?;
 
     let mut report = TranscriptScanReport::default();
     let mut candidate_files = Vec::new();
     let max_entries_per_dir = limits.max_files.saturating_mul(16).max(1024);
     collect_jsonl_files(
-        transcript_root,
-        transcript_root,
+        &canonical_root,
+        &canonical_root,
         0,
         limits.max_files,
         max_entries_per_dir,
@@ -656,23 +656,20 @@ fn scan_codex_file<R: BufRead>(
                 let raw_output = non_negative_i64(last_usage.get("output_tokens")).unwrap_or(0);
                 let raw_reasoning =
                     non_negative_i64(last_usage.get("reasoning_output_tokens")).unwrap_or(0);
+                let reported_total = non_negative_i64(last_usage.get("total_tokens"));
 
                 // OpenAI / Codex `input_tokens` includes `cached_input_tokens`.
-                // `output_tokens` includes `reasoning_output_tokens` unless
-                // `last_usage_includes_reasoning` is explicitly `false`.
-                let includes_reasoning = info
-                    .get("last_usage_includes_reasoning")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true);
-
+                // Derive output vs. reasoning inclusion from each event's own
+                // `total_tokens` where present rather than guessing the
+                // unverified meaning of `last_usage_includes_reasoning = false`.
                 let cached_input = raw_cached.min(raw_input);
                 let uncached_input = raw_input.saturating_sub(cached_input);
-                let (output, reasoning_output) = if includes_reasoning {
-                    let reasoning = raw_reasoning.min(raw_output);
-                    (raw_output.saturating_sub(reasoning), reasoning)
-                } else {
-                    (raw_output, raw_reasoning)
-                };
+                let (output, reasoning_output) = split_codex_output_and_reasoning(
+                    raw_input,
+                    raw_output,
+                    raw_reasoning,
+                    reported_total,
+                );
                 let total_tokens = uncached_input
                     .saturating_add(cached_input)
                     .saturating_add(output)
@@ -732,6 +729,112 @@ fn scan_codex_file<R: BufRead>(
         if seen_dedupe_keys.insert(record.dedupe_key.clone()) {
             report.records.push(record);
         }
+    }
+}
+
+/// Splits Codex `output_tokens` and `reasoning_output_tokens` into disjoint
+/// channels without guessing the unverified semantics of
+/// `last_usage_includes_reasoning = false`.
+///
+/// Decision rule:
+/// - When `last_token_usage.total_tokens` is present and `raw_reasoning > 0`:
+///   - `total_tokens == raw_input + raw_output` proves `output_tokens` already
+///     includes `reasoning_output_tokens` (OpenAI-standard inclusive accounting),
+///     so reasoning is subtracted from output.
+///   - `total_tokens == raw_input + raw_output + raw_reasoning` proves
+///     `output_tokens` and `reasoning_output_tokens` are already disjoint, so
+///     both are kept as-is.
+/// - Otherwise (including when `total_tokens` is absent, inconsistent, or
+///   `last_usage_includes_reasoning` is `false` without a corroborating
+///   disjoint `total_tokens`), keep OpenAI-standard inclusive subtraction so
+///   reasoning tokens are never double-counted.
+fn split_codex_output_and_reasoning(
+    raw_input: i64,
+    raw_output: i64,
+    raw_reasoning: i64,
+    reported_total: Option<i64>,
+) -> (i64, i64) {
+    if raw_reasoning == 0 {
+        return (raw_output, 0);
+    }
+    if let Some(total) = reported_total {
+        let inclusive_total = raw_input.checked_add(raw_output);
+        let disjoint_total = inclusive_total.and_then(|sum| sum.checked_add(raw_reasoning));
+        if inclusive_total == Some(total) {
+            let reasoning = raw_reasoning.min(raw_output);
+            return (raw_output.saturating_sub(reasoning), reasoning);
+        }
+        if disjoint_total == Some(total) {
+            return (raw_output, raw_reasoning);
+        }
+    }
+    let reasoning = raw_reasoning.min(raw_output);
+    (raw_output.saturating_sub(reasoning), reasoning)
+}
+
+/// Atomically opens `transcript_root` as a real, non-symlink directory and
+/// resolves its canonical path from the opened descriptor on Linux.
+///
+/// On Unix, opening with `O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK` eliminates the
+/// race window between `symlink_metadata` and canonicalizing the final
+/// component; on Linux, reading `/proc/self/fd/<fd>` resolves the exact inode
+/// that was opened rather than re-traversing `transcript_root` by path.
+fn open_and_canonicalize_transcript_root(
+    transcript_root: &Path,
+) -> Result<(Option<fs::File>, PathBuf), AiError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+
+        let root_file = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(transcript_root)
+            .map_err(|_| {
+                AiError::InvalidConfiguration(
+                    "transcript_root must be an existing real non-symlink directory".to_owned(),
+                )
+            })?;
+        let meta = root_file.metadata().map_err(|_| {
+            AiError::InvalidConfiguration("failed to stat transcript_root descriptor".to_owned())
+        })?;
+        if !meta.is_dir() {
+            return Err(AiError::InvalidConfiguration(
+                "transcript_root must be a real non-symlink directory".to_owned(),
+            ));
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::AsRawFd;
+            let fd_link = format!("/proc/self/fd/{}", root_file.as_raw_fd());
+            if let Ok(resolved) = fs::read_link(fd_link)
+                && resolved.is_absolute()
+            {
+                return Ok((Some(root_file), resolved));
+            }
+        }
+
+        let canonical_root = fs::canonicalize(transcript_root).map_err(|_| {
+            AiError::InvalidConfiguration("failed to canonicalize transcript_root".to_owned())
+        })?;
+        Ok((Some(root_file), canonical_root))
+    }
+
+    #[cfg(not(unix))]
+    {
+        let root_meta = fs::symlink_metadata(transcript_root).map_err(|_| {
+            AiError::InvalidConfiguration("transcript_root does not exist on disk".to_owned())
+        })?;
+        if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
+            return Err(AiError::InvalidConfiguration(
+                "transcript_root must be a real non-symlink directory".to_owned(),
+            ));
+        }
+        let canonical_root = fs::canonicalize(transcript_root).map_err(|_| {
+            AiError::InvalidConfiguration("failed to canonicalize transcript_root".to_owned())
+        })?;
+        Ok((None, canonical_root))
     }
 }
 
@@ -966,4 +1069,76 @@ fn compute_dedupe_key(
         hasher.update(recorded_at.to_le_bytes());
     }
     hex::encode(hasher.finalize())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{open_and_canonicalize_transcript_root, split_codex_output_and_reasoning};
+    use graphql_orm_ai::AiError;
+    use std::fs;
+
+    #[test]
+    fn split_codex_output_and_reasoning_handles_all_total_token_cases() {
+        // Zero reasoning tokens always passes output through unchanged.
+        assert_eq!(
+            split_codex_output_and_reasoning(1000, 250, 0, Some(1250)),
+            (250, 0)
+        );
+        // Inclusive total_tokens == input + output -> subtract reasoning from output.
+        assert_eq!(
+            split_codex_output_and_reasoning(1000, 250, 100, Some(1250)),
+            (150, 100)
+        );
+        // Disjoint total_tokens == input + output + reasoning -> keep disjoint.
+        assert_eq!(
+            split_codex_output_and_reasoning(500, 80, 40, Some(620)),
+            (80, 40)
+        );
+        // Absent total_tokens -> inclusive default (never double-count).
+        assert_eq!(
+            split_codex_output_and_reasoning(1000, 250, 100, None),
+            (150, 100)
+        );
+        // Inconsistent total_tokens -> inclusive default (never double-count).
+        assert_eq!(
+            split_codex_output_and_reasoning(1000, 250, 100, Some(9999)),
+            (150, 100)
+        );
+        // Clamping when reasoning exceeds output under inclusive accounting.
+        assert_eq!(
+            split_codex_output_and_reasoning(1000, 50, 100, Some(1050)),
+            (0, 50)
+        );
+    }
+
+    #[test]
+    fn open_and_canonicalize_transcript_root_returns_canonical_path_and_rejects_non_dir() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let real_dir = dir.path().join("sessions");
+        fs::create_dir_all(&real_dir).unwrap();
+
+        let (fd, canonical) =
+            open_and_canonicalize_transcript_root(&real_dir).expect("real dir opens");
+        #[cfg(unix)]
+        assert!(fd.is_some());
+        assert_eq!(canonical, fs::canonicalize(&real_dir).unwrap());
+
+        let file_path = dir.path().join("not-a-dir.jsonl");
+        fs::write(&file_path, b"{}\n").unwrap();
+        assert!(matches!(
+            open_and_canonicalize_transcript_root(&file_path),
+            Err(AiError::InvalidConfiguration(_))
+        ));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let link_path = dir.path().join("link-sessions");
+            symlink(&real_dir, &link_path).unwrap();
+            assert!(matches!(
+                open_and_canonicalize_transcript_root(&link_path),
+                Err(AiError::InvalidConfiguration(_))
+            ));
+        }
+    }
 }

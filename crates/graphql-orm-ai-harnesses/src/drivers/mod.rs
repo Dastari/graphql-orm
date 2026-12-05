@@ -72,17 +72,34 @@ pub(crate) fn isolated_env(
     env
 }
 
+#[cfg(unix)]
+const MISE_UPDATER_MINIMAL_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
+#[cfg(not(unix))]
+const MISE_UPDATER_MINIMAL_PATH: &str = r"C:\Windows\System32;C:\Windows";
+
 /// Builds a minimal environment for reviewed updater subprocesses without
 /// setting `profile_env_key` or `HOME`.
 ///
 /// Native self-updaters such as `codex update` and `grok update` install
 /// standalone packages relative to `CODEX_HOME` / `GROK_HOME`; passing an
 /// isolated credential `profile_dir` would redirect updates into the profile
-/// directory rather than updating the configured binary.
-pub(crate) fn updater_env() -> BTreeMap<String, String> {
+/// directory rather than updating the configured binary. Because neither
+/// `CODEX_HOME`/`GROK_HOME` nor `HOME` is set, native updaters resolve the OS
+/// service user's default install (for example via `getpwuid`) rather than a
+/// standalone executable installed under a custom `CODEX_HOME`/`GROK_HOME`,
+/// and post-update verification fails closed if the configured executable was
+/// not updated.
+///
+/// For [`AiHarnessInstallOrigin::Mise`] installs, sets an explicit minimal
+/// system `PATH` so `mise upgrade` can invoke standard system tools without
+/// inheriting the host server's `PATH`.
+pub(crate) fn updater_env(install_origin: AiHarnessInstallOrigin) -> BTreeMap<String, String> {
     let mut env = BTreeMap::new();
     env.insert("NO_COLOR".to_owned(), "1".to_owned());
     env.insert("CI".to_owned(), "1".to_owned());
+    if install_origin == AiHarnessInstallOrigin::Mise {
+        env.insert("PATH".to_owned(), MISE_UPDATER_MINIMAL_PATH.to_owned());
+    }
     env
 }
 

@@ -10,6 +10,34 @@ supersedes: []
 
 # Migration Guide
 
+## 0.1.0 to 0.2.0: Grok auth shape, reasoning accounting, and scanner hardening
+
+**No action** for production hosts.
+
+- **Grok sign-in detection:** `GrokAcpHarnessDriver::probe_account` now parses
+  the real `$GROK_HOME/auth.json` `"<issuer>::<uuid>"` map structure, requires
+  a non-empty `key` or `refresh_token` in a credential entry object to report
+  `signed_in = true` (emptied `{}` files after logout now report signed out),
+  and surfaces the sanitized `email` field as `account_label` when available.
+  Any downstream test fixtures using flat `{"api_key": "..."}` JSON should be
+  updated to the real nested `"<issuer>::<uuid>"` object shape.
+- **Codex transcript reasoning accounting:** `local-transcript-scan` now
+  derives whether `output_tokens` includes `reasoning_output_tokens` from each
+  event's `last_token_usage.total_tokens` where present and defaults to
+  OpenAI-standard inclusive subtraction otherwise, rather than assuming
+  `last_usage_includes_reasoning = false` means disjoint. Existing rollouts
+  with `total_tokens == input + output` produce identical totals and future
+  `false` events will not double-count reasoning tokens.
+- **Updaters and root canonicalization:** `Mise` updater runs now receive an
+  explicit minimal system `PATH` (`/usr/local/bin:/usr/bin:/bin` on Unix)
+  without inheriting host `PATH`, `HOME`, or `profile_env_key`. Native
+  self-updaters continue to run without `CODEX_HOME`/`GROK_HOME` or `HOME` and
+  therefore update the OS service user's default install rather than a
+  standalone install under a custom `CODEX_HOME`/`GROK_HOME`. Local transcript
+  scanning opens `transcript_root` atomically with
+  `O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK` on Unix and resolves the canonical
+  root from `/proc/self/fd` on Linux.
+
 ## 0.1.0 initial release
 
 **No action** for existing `graphql-orm` or `graphql-orm-ai` hosts. This is a
