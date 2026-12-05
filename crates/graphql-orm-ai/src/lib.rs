@@ -86,6 +86,7 @@ mod orm_session_activity;
 mod orm_session_execution;
 mod orm_session_retention;
 mod orm_session_title_work;
+mod orm_session_triage;
 mod orm_sessions;
 mod orm_skills;
 mod orm_subscription_waits;
@@ -124,6 +125,7 @@ mod secrets;
 mod session_execution;
 mod session_retention;
 mod session_title_work;
+mod session_triage;
 mod sessions;
 mod skills;
 mod subscription_waits;
@@ -201,6 +203,7 @@ pub use orm_runtime_recovery::*;
 pub use orm_session_execution::*;
 pub use orm_session_retention::*;
 pub use orm_session_title_work::*;
+pub use orm_session_triage::*;
 pub use orm_sessions::*;
 pub use orm_skills::*;
 pub use orm_subscription_waits::*;
@@ -244,6 +247,7 @@ pub use secrets::*;
 pub use session_execution::*;
 pub use session_retention::*;
 pub use session_title_work::*;
+pub use session_triage::*;
 pub use sessions::*;
 pub use skills::*;
 pub use subscription_waits::*;
@@ -291,8 +295,9 @@ pub mod prelude {
         AiRuleAccessPolicy, AiRuleDeploymentLimits, AiRuleHierarchyResolver, AiRulePolicyService,
         AiRuleRunUsage, AiRunCancellationHub, AiRunCancellationService, AiRuntime,
         AiRuntimeBuilder, AiScope, AiSecretStore, AiSessionRetentionService,
-        AiSessionTitleWorkService, AiSkillAccessPolicy, AiSkillCatalogService,
-        AiToolAuthorizationPolicy, AiToolCallResultPreviewService, AiToolCatalog, AiToolDescriptor,
+        AiSessionSnoozeWakeupService, AiSessionTitleWorkService, AiSessionTriageService,
+        AiSkillAccessPolicy, AiSkillCatalogService, AiToolAuthorizationPolicy,
+        AiToolCallResultPreviewService, AiToolCatalog, AiToolDescriptor,
         AiToolResultPreviewAuthorizer, AiUiIntentCatalog, AiUiIntentTypeDescriptor,
         AiUsageAccessPolicy, AiUsageService, DataClassification, SecretRef, ToolMaturity,
     };
@@ -319,7 +324,8 @@ pub mod prelude {
         AiReadOnlyAgentTurnPlan, AiReadOnlyAgentTurnPlanner, AiRequestedConsequentialToolCall,
         AiRestoreAttachmentMetadataAuditLimits, AiRestoreCollectorLimits,
         AiRestorePolicyAuditLimits, AiRunCancellationLimits, AiRunServiceLimits,
-        AiSessionRetentionLimits, AiSessionTitleWorkLimits, AiSupervisedAgentCoordinator,
+        AiSessionRetentionLimits, AiSessionSnoozeWakeupReport, AiSessionTitleWorkLimits,
+        AiSessionTriageLimits, AiSupervisedAgentCoordinator,
         AiSupervisedAgentCoordinatorLimits, AiSupervisedAgentRunOutcome, AiSupervisedAgentTurnPlan,
         AiSupervisedAgentTurnPlanner, AiSupervisedApprovalWait, AiSupervisedResumeOutcome,
         AiUiIntentDeliveryLimits, AiUiIntentDeliveryService, DeploymentAiCurrentRuleResolver,
@@ -330,8 +336,8 @@ pub mod prelude {
         OrmAiInboxPruningService, OrmAiInboxService, OrmAiLiveDeltaService, OrmAiPricingService,
         OrmAiProposalService, OrmAiProviderOutputService, OrmAiRestoreFactCollector,
         OrmAiRulePolicyService, OrmAiRunCancellationService, OrmAiRunService,
-        OrmAiSessionRetentionService, OrmAiSessionTitleWorkService, OrmAiSkillCatalogService,
-        OrmAiSupervisedResumeService, OrmAiToolCallResultPreviewService,
+        OrmAiSessionRetentionService, OrmAiSessionTitleWorkService, OrmAiSessionTriageService,
+        OrmAiSkillCatalogService, OrmAiSupervisedResumeService, OrmAiToolCallResultPreviewService,
         OrmAiUiIntentDeliveryService, OrmAiUsageService,
     };
     #[cfg(feature = "provider-openai-core")]

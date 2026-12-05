@@ -10,6 +10,38 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.2.0
+
+- **Fixed (Grok sign-in detection, #1109):** parse the real
+  `$GROK_HOME/auth.json` `"<issuer>::<uuid>"` entry map so Grok instances
+  report `signed_in = true` only when a credential entry object contains a
+  non-empty `key` or `refresh_token` (emptied `{}` or blank-credential files
+  report `signed_in = false` with `credential_owner = None`), and surface the
+  sanitized non-secret `email` as `account_label` when present.
+- **Changed (Codex reasoning-token accounting, #1109):** derive whether
+  `output_tokens` includes `reasoning_output_tokens` from each event's own
+  `last_token_usage.total_tokens` where present (`total == input + output`
+  subtracts reasoning; `total == input + output + reasoning` keeps them
+  disjoint; absent or inconsistent `total_tokens` keeps OpenAI-standard
+  inclusive subtraction) rather than guessing the unverified semantics of
+  `last_usage_includes_reasoning = false`, preventing reasoning-token
+  double-counting.
+- **Hardening & operational polish (#1109):**
+  - Open `transcript_root` atomically with `O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK`
+    on Unix and derive `canonical_root` directly from `/proc/self/fd/<fd>` on
+    Linux to narrow the root-swap window between check and canonicalization.
+  - Pass an explicit minimal system `PATH` (`/usr/local/bin:/usr/bin:/bin` on
+    Unix) to `Mise` updater runs while continuing to omit `HOME` and
+    `profile_env_key`.
+  - Document that native self-updaters update the OS service user's default
+    install rather than a standalone executable under a custom
+    `CODEX_HOME`/`GROK_HOME` (and fail closed on post-update verification if
+    unchanged).
+  - Add direct `O_NONBLOCK` FIFO unit coverage on `open_regular_file_nofollow`
+    and remove the stale `"app-server exclusion"` comment in
+    `tests/transcript_scan.rs`.
+  [Migration](MIGRATION.md#010-to-020-grok-auth-shape-reasoning-accounting-and-scanner-hardening)
+
 ## Unreleased - 0.1.0
 
 - **Initial release (ADR-0016 Phase 3, #1056):** introduce companion crate

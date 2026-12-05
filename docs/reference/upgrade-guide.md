@@ -70,7 +70,54 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): `graphql-orm` 0.273.0; `graphql-orm-macros` 0.273.0; `graphql-orm-operation-catalog` 0.20.0; `graphql-orm-storage` 0.25.0; `graphql-orm-backup` 0.38.0; `graphql-orm-ai-tool-profiles` 0.34.0; `graphql-orm-ai` 0.185.0; `graphql-orm-router-protocol` 0.5.0; `graphql-orm-router` 0.25.0.
+Versions on main (bold where they differ from the latest release): `graphql-orm` 0.278.0; `graphql-orm-macros` 0.278.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.25.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.34.0; `graphql-orm-ai` 0.189.0; `graphql-orm-ai-harnesses` 0.1.0; `graphql-orm-router-protocol` 0.6.0; `graphql-orm-router` 0.26.0.
+
+- **No action** — ORM/macros 0.281.0 optimizes batched `search_relation`
+  field-policy checks by running per-key rechecks only on chunks that contain a
+  denied target row and caching batch field-policy decisions per chunk by
+  target primary key.
+  [Migration](../../MIGRATION.md#02810-batched-search-relation-recheck-and-primary-key-policy-cache)
+- **No action** — AI harnesses 0.2.0 parses the real `$GROK_HOME/auth.json`
+  `"<issuer>::<uuid>"` entry shape (requiring a non-empty `key` or
+  `refresh_token` and surfacing a sanitized `email` label), derives Codex
+  reasoning-token inclusion from each event's `total_tokens` rather than
+  guessing `last_usage_includes_reasoning = false`, opens `transcript_root`
+  with `O_DIRECTORY | O_NOFOLLOW` and Linux `/proc/self/fd` canonicalization,
+  passes an explicit minimal `PATH` to `Mise` updaters, and documents that
+  native updaters update the service user's default install.
+  [AI harnesses migration](../../crates/graphql-orm-ai-harnesses/MIGRATION.md#010-to-020-grok-auth-shape-reasoning-accounting-and-scanner-hardening)
+- **Action needed** to apply additive `AiSchemaModule` `0.88.0` (no data
+  migration needed). AI 0.190.0 adds per-principal session triage
+  (`settle`/`unsettle` with `PendingTurnEnd` deferred settling and automatic
+  unsettle on failures, cancellations, recovery/quarantine paths, pending
+  approvals, or new user messages/retries; deterministic pinning with
+  `~`-prefixed default chronological keys; timed snooze with inbox wakeups;
+  bounded triage-table-backed `AiSessionTriagePage` listing with `hasMore` and
+  `scanTruncated`; and no-oracle `aiSessionsTriage` batch omission) plus
+  lightweight per-principal visit/unread tracking via `AiSessionTriageService` /
+  `OrmAiSessionTriageService`, additive tables
+  `graphql_orm_ai_session_triage` and `graphql_orm_ai_session_visits`, and
+  optional GraphQL fields on `AiQueryRoot`/`AiMutationRoot` (#1057).
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01890-to-01900-session-triage-and-visit-tracking)
+- **Action needed** — ORM and macros 0.280.0 redact every
+  `#[graphql_orm(sensitive)]` primary-key and non-key field value in the
+  hook-facing `event.changes`, `event.id`, and `EntityState::as_json()` across
+  all mutation kinds for both GraphQL-generated and repository-only entities
+  while keeping typed `event.before::<T>()` / `event.after::<T>()` unredacted
+  for GraphQL entities and keeping real primary keys in the SQLite change
+  journal (#1101), and harden doc-hidden `graphql_orm::__private` helper
+  functions with a closed per-backend `RowLockMode`, explicit generated-code
+  call marker (`GeneratedCallToken`), and reduced visibility with no free-form
+  SQL fragment arguments (#1100). Hosts whose `MutationHook` reads raw
+  sensitive values from `event.id`, `event.changes`, or `as_json()` must update
+  those hooks.
+  [Migration](../../MIGRATION.md#02800-sensitive-mutation-hook-change-redaction-and-hardened-internal-write-helpers)
+
+### workspace-2026.12.05.1
+
+Commit `5af71672e853` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.05.1)
+
+Packages (changed in bold): **`graphql-orm` 0.278.0**; **`graphql-orm-macros` 0.278.0**; **`graphql-orm-operation-catalog` 0.21.0**; `graphql-orm-storage` 0.25.0; **`graphql-orm-backup` 0.39.0**; `graphql-orm-ai-tool-profiles` 0.34.0; **`graphql-orm-ai` 0.189.0**; **`graphql-orm-ai-harnesses` 0.1.0**; **`graphql-orm-router-protocol` 0.6.0**; **`graphql-orm-router` 0.26.0**.
 
 - **Action needed** — AI 0.193.0 adds `AiBackupSchemaModuleIdentity` and
   `AiBackupRestorePreflight` so hosts record the AI schema module ID, version,

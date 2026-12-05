@@ -2520,3 +2520,226 @@ async fn search_relation_chunk_denial_uses_database_equality_and_preserves_unrel
         5
     );
 }
+
+#[tokio::test]
+async fn search_relation_nocase_mixed_case_batch_avoids_redundant_rechecks_and_caches_policy_by_pk()
+{
+    use catalog::{RefCatalog, RefLabel};
+    use std::sync::Mutex;
+
+    struct CaptureSql(Arc<Mutex<Vec<String>>>);
+    impl ReadQueryObserver for CaptureSql {
+        fn on_read(&self, sql: &str, _: usize) {
+            self.0.lock().unwrap().push(sql.to_owned());
+        }
+    }
+
+    #[derive(Clone)]
+    struct CountingPrincipalLabelPolicy {
+        label_checks: Arc<AtomicUsize>,
+    }
+
+    impl FieldPolicy for CountingPrincipalLabelPolicy {
+        fn can_read_field<'a>(
+            &'a self,
+            ctx: &'a async_graphql::Context<'_>,
+            _: &'a Database,
+            entity: &'static str,
+            field: &'static str,
+            _: Option<&'static str>,
+            record: Option<&'a (dyn Any + Send + Sync)>,
+        ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+            Box::pin(async move {
+                if entity == "RefLabel"
+                    && field == "label"
+                    && let Some(label) = record.and_then(|r| r.downcast_ref::<RefLabel>())
+                {
+                    self.label_checks.fetch_add(1, Ordering::SeqCst);
+                    let denied_id = ctx
+                        .data_opt::<AuthSubject>()
+                        .map(|subject| subject.subject())
+                        .and_then(|subject| subject.strip_prefix("deny:"));
+                    return Ok(denied_id != Some(label.id.as_str()));
+                }
+                Ok(true)
+            })
+        }
+
+        fn can_write_field<'a>(
+            &'a self,
+            _: &'a async_graphql::Context<'_>,
+            _: &'a Database,
+            _: &'static str,
+            _: &'static str,
+            _: Option<&'static str>,
+            _: Option<&'a (dyn Any + Send + Sync)>,
+            _: Option<&'a (dyn Any + Send + Sync)>,
+        ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+            Box::pin(async { Ok(true) })
+        }
+    }
+
+    let principal = |subject: &str| {
+        AuthSubject::from_parts(subject, Vec::new(), vec!["labels.list".to_owned()], None)
+    };
+
+    let mut db = Database::connect_sqlite("sqlite::memory:").await.unwrap();
+    let target = SchemaModel::from_entities(&[RefCatalog::metadata(), RefLabel::metadata()]);
+    let plan = build_migration_plan(
+        DatabaseBackend::Sqlite,
+        &SchemaModel {
+            extensions: Vec::new(),
+            tables: Vec::new(),
+        },
+        &target,
+    );
+    for statement in &plan.statements {
+        let statement = if statement.contains("CREATE TABLE") && statement.contains("ref_labels") {
+            assert!(
+                statement.contains("catalog_id TEXT NOT NULL"),
+                "unexpected ref_labels DDL: {statement}"
+            );
+            statement.replace(
+                "catalog_id TEXT NOT NULL",
+                "catalog_id TEXT NOT NULL COLLATE NOCASE",
+            )
+        } else {
+            statement.clone()
+        };
+        graphql_orm::sqlx::query(&statement)
+            .execute(db.pool())
+            .await
+            .unwrap();
+    }
+    execute_sql(
+        &db,
+        &[
+            "INSERT INTO ref_catalogs (id, title) VALUES \
+             ('Alpha','nocaseperf first'),\
+             ('Beta','nocaseperf second'),\
+             ('Gamma','nocaseperf third'),\
+             ('Delta','nocaseperf fourth')",
+            "INSERT INTO ref_labels (id, catalog_id, label) VALUES \
+             ('l_alpha','alpha','public1'),\
+             ('l_beta_ok','beta','public2_extra'),\
+             ('l_beta','beta','public2'),\
+             ('l_gamma','gamma','public3'),\
+             ('l_delta','delta','public4')",
+        ],
+    )
+    .await;
+    RefCatalog::rebuild_search_index(&db).await.unwrap();
+
+    let label_checks = Arc::new(AtomicUsize::new(0));
+    db.set_field_policy(CountingPrincipalLabelPolicy {
+        label_checks: label_checks.clone(),
+    });
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let db = db.with_read_query_observer(CaptureSql(observed.clone()));
+    let schema = catalog::schema_builder(db).finish();
+    let query = "{ refCatalogsSearch(search: {query: \"nocaseperf\"}) { edges { node { id } } pageInfo { totalCount } } }";
+
+    // Case 1: All returned rows are allowed, even though none of the mixed-case
+    // NOCASE keys byte-matches the stored lowercase target keys. This must stay
+    // on the single batched IN (...) query with zero per-key rechecks.
+    let all_allowed = schema
+        .execute(Request::new(query).data(principal("allow-all")))
+        .await;
+    assert!(all_allowed.errors.is_empty(), "{:?}", all_allowed.errors);
+    let all_allowed_json = all_allowed.data.into_json().unwrap();
+    assert_eq!(
+        all_allowed_json["refCatalogsSearch"]["pageInfo"]["totalCount"],
+        4
+    );
+    let target_queries = observed
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|sql| sql.contains("ref_labels"))
+        .cloned()
+        .collect::<Vec<_>>();
+    assert_eq!(
+        target_queries.len(),
+        1,
+        "all-allowed mixed-case NOCASE chunk must issue a single batched IN (...) query without per-key rechecks: {target_queries:?}"
+    );
+    assert!(
+        target_queries[0].contains(" IN ("),
+        "batched lookup must use IN (...): {}",
+        target_queries[0]
+    );
+    assert_eq!(
+        label_checks.load(Ordering::SeqCst),
+        5,
+        "all-allowed chunk must evaluate each target row once"
+    );
+
+    // Case 2: When one target row (`l_beta`) is denied alongside an allowed
+    // sibling row (`l_beta_ok`) on the same key, per-key rechecks run
+    // (1 batch + 4 keys = 5 <= N + 1), deny `Beta`, keep the other 3 visible,
+    // and reuse cached batch policy decisions by target PK without re-evaluating
+    // any already-evaluated target row.
+    observed.lock().unwrap().clear();
+    label_checks.store(0, Ordering::SeqCst);
+    let deny_beta = schema
+        .execute(Request::new(query).data(principal("deny:l_beta")))
+        .await;
+    assert!(deny_beta.errors.is_empty(), "{:?}", deny_beta.errors);
+    let deny_beta_json = deny_beta.data.into_json().unwrap();
+    let mut beta_ids = deny_beta_json["refCatalogsSearch"]["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|edge| edge["node"]["id"].as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    beta_ids.sort();
+    assert_eq!(beta_ids, vec!["Alpha", "Delta", "Gamma"]);
+    assert_eq!(
+        deny_beta_json["refCatalogsSearch"]["pageInfo"]["totalCount"],
+        3
+    );
+    let deny_queries = observed
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|sql| sql.contains("ref_labels"))
+        .cloned()
+        .collect::<Vec<_>>();
+    assert_eq!(
+        deny_queries.len(),
+        5,
+        "chunk with unmatched denial must run 1 batch IN (...) plus 4 per-key rechecks (<= N + 1): {deny_queries:?}"
+    );
+    assert_eq!(
+        label_checks.load(Ordering::SeqCst),
+        5,
+        "per-key rechecks must reuse cached batch policy results by target primary key"
+    );
+
+    // Case 3: Subsequent requests for different principals must never observe
+    // cached decisions from earlier requests.
+    observed.lock().unwrap().clear();
+    label_checks.store(0, Ordering::SeqCst);
+    let deny_gamma = schema
+        .execute(Request::new(query).data(principal("deny:l_gamma")))
+        .await;
+    assert!(deny_gamma.errors.is_empty(), "{:?}", deny_gamma.errors);
+    let deny_gamma_json = deny_gamma.data.into_json().unwrap();
+    let mut gamma_ids = deny_gamma_json["refCatalogsSearch"]["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|edge| edge["node"]["id"].as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    gamma_ids.sort();
+    assert_eq!(gamma_ids, vec!["Alpha", "Beta", "Delta"]);
+    assert_eq!(
+        deny_gamma_json["refCatalogsSearch"]["pageInfo"]["totalCount"],
+        3
+    );
+    assert_eq!(
+        label_checks.load(Ordering::SeqCst),
+        5,
+        "new request must evaluate target rows fresh once per row for the new principal"
+    );
+}

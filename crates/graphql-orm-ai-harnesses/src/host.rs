@@ -751,11 +751,15 @@ impl AiHarnessMaintenanceService for LocalHarnessControlPlaneHost {
 
         // Do not set profile_env_key (e.g. CODEX_HOME/GROK_HOME) or HOME on
         // updater runs so native self-updaters do not install a stray build
-        // inside the isolated credential profile directory.
+        // inside the isolated credential profile directory (native updaters
+        // therefore update the OS service user's default install rather than a
+        // standalone binary under a custom CODEX_HOME/GROK_HOME; post-update
+        // verification fails closed if the configured executable did not
+        // change). Mise updaters receive an explicit minimal system PATH.
         let request = AiHarnessCommandRequest {
             executable: verified_updater,
             args: plan.args().to_vec(),
-            env: updater_env(),
+            env: updater_env(before.install_origin),
             current_dir: None,
             timeout: self.limits.update_timeout,
             maximum_stdout_bytes: self.limits.maximum_stdout_bytes,

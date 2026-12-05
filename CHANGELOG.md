@@ -14,6 +14,55 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.281.0
+
+- **No action** (refs #1110). Optimize batched `search_relation` field-policy
+  checks by triggering per-key database-equality rechecks only when a chunk
+  contains a denied target row (keeping mixed-case case-insensitive collations
+  and padded SQL Server `NCHAR(n)` keys on the single batched query when every
+  returned row is allowed) and caching batch field-policy decisions per chunk
+  by target primary key so per-key rechecks do not re-evaluate rows already
+  checked in the batch.
+  [Migration](MIGRATION.md#02810-batched-search-relation-recheck-and-primary-key-policy-cache)
+
+## Unreleased - ORM/macros 0.280.0
+
+- **Action needed** (refs #1101). Redact every field marked
+  `#[graphql_orm(sensitive)]` — primary-key or non-key — in the hook-facing
+  `MutationEvent.changes`, `MutationEvent.id` (when any primary-key column is
+  sensitive), and `EntityState::as_json()` using `"[redacted]"` across every
+  mutation kind (`insert`, `update`, `update_where`, `upsert`, `delete`,
+  `delete_where`, `delete_all`, set deletes, and retention purges) for both
+  GraphQL-generated and repository-only entities on SQLite, PostgreSQL, and SQL
+  Server. Typed state (`event.before::<T>()` / `event.after::<T>()`) remains
+  unredacted host data for GraphQL entities, while repository-only entities
+  with sensitive fields keep their existing redacted JSON-only state.
+  Redaction applies only to the copy dispatched to user hooks so the SQLite
+  change journal keeps real, distinct primary keys for both GraphQL and
+  repository-only entities. `#[serde(rename(serialize = "..."))]` and
+  `#[serde(rename_all(serialize = "..."))]` are recognized for JSON redaction,
+  and unsupported serde rename forms or `#[serde(flatten)]` on sensitive fields
+  fail at derive time. Hosts whose `MutationHook` reads raw sensitive values
+  from `event.id`, `event.changes`, or `EntityState::as_json()` must update
+  those hooks (or read typed GraphQL rows via `event.before::<T>()` /
+  `event.after::<T>()` where appropriate).
+- **No action** (refs #1100). Harden doc-hidden `graphql_orm::__private`
+  helper functions so none accept free-form SQL fragment arguments: replace
+  string lock clauses with a closed `RowLockMode` enum rendered per backend
+  (preserving SQLite, PostgreSQL, and SQL Server locking and table-identifier
+  quoting, including `WITH (UPDLOCK, HOLDLOCK)` on SQL Server post-insert
+  readbacks and bracketed SQL Server table names), build `__find_by_key`
+  predicates internally from declared primary-key metadata, replace raw
+  clause/guard methods on `GeneratedSingleKeyRepository` with
+  `const __GOM_MANAGED_VERSION_COLUMN`, move auth-bearing bulk helpers to
+  `pub(crate)`, require an explicit generated-code call marker
+  (`GeneratedCallToken`), and document the generated-code-only module contract
+  (including why compile-time macro-emitted `const __GOM_INSERT_SQL` remains on
+  the internal traits without accepting caller-supplied SQL). Generated public
+  APIs, GraphQL SDL, and catalogues are unchanged.
+
+[Migration](MIGRATION.md#02800-sensitive-mutation-hook-change-redaction-and-hardened-internal-write-helpers)
+
 ## Unreleased - ORM/macros 0.278.0
 
 - **Action needed.** Recheck authority on idle runtime live subscription streams

@@ -10,6 +10,62 @@ supersedes: []
 
 # Migration Guide
 
+## 0.281.0: Batched search-relation recheck and primary-key policy cache
+
+**No action.** Upgrade ORM and macros together.
+
+- **Denial-only per-key rechecks on batched `search_relation` lookups:**
+  batched `search_relation` target field-policy checks now run per-key
+  `WHERE key = ?` rechecks only when at least one returned target row in the
+  chunk is denied. Allowed chunks whose projected target keys differ
+  byte-for-byte from chunk keys (for example under case-insensitive collations
+  with mixed-case keys or SQL Server `NCHAR(n)` columns whose values retain
+  trailing spaces) stay on the single batched query with identical semantics.
+- **Chunk-local target primary-key policy cache:** when a chunk contains a
+  denied row and runs per-key rechecks, target rows already evaluated in the
+  batch are cached by their non-nullable primary key for the duration of that
+  chunk (scoped strictly to the current request and principal, with monotonic
+  deny-wins updates) so per-key rechecks avoid redundant field-policy
+  evaluations.
+
+## 0.280.0: Sensitive mutation-hook change redaction and hardened internal write helpers
+
+**Action needed** if a `MutationHook` reads raw `#[graphql_orm(sensitive)]`
+values from `event.id`, `event.changes`, or `EntityState::as_json()`, or if an
+entity uses unsupported `#[serde(rename(...))]` / `#[serde(rename_all(...))]`
+forms or `#[serde(flatten)]` on a sensitive field. Upgrade `graphql-orm` and
+`graphql-orm-macros` together. Generated public APIs, GraphQL SDL, operation
+catalogues, semantic catalogues, and SQL statements remain unchanged.
+
+- Mutation-hook events (`MutationEvent`) dispatched to user hooks now redact
+  every field marked `#[graphql_orm(sensitive)]` — both primary-key and non-key
+  fields — in `event.changes` (`SqlValue::String("[redacted]")`), `event.id`
+  (when any primary-key column is sensitive), and `EntityState::as_json()`
+  across every mutation kind (`insert`, `update`, `update_where`, `upsert`,
+  `delete`, `delete_where`, `delete_all`, set deletes, and retention purges)
+  for both GraphQL-generated and repository-only entities.
+- Typed hook state (`event.before::<T>()` and `event.after::<T>()`) continues
+  to return the unredacted host struct for GraphQL entities; update hooks that
+  previously parsed raw sensitive values from `event.id`, `event.changes`, or
+  `as_json()` to read typed rows where host access is intended, or expect
+  `"[redacted]"`. Repository-only entities with sensitive fields keep their
+  existing redacted JSON-only state.
+- Internal consumers such as the SQLite change journal continue to receive the
+  real, distinct primary key for both GraphQL and repository-only entities.
+- `#[serde(rename(serialize = "..."))]` and
+  `#[serde(rename_all(serialize = "..."))]` are recognized when computing
+  redacted JSON keys; unsupported serde rename options and `#[serde(flatten)]`
+  on sensitive fields are rejected at derive time.
+- Doc-hidden helper functions under `graphql_orm::__private` no longer accept
+  free-form SQL lock clauses or `WHERE` fragments, require an explicit
+  generated-code call marker (`GeneratedCallToken`) with a closed per-backend
+  `RowLockMode` enum, and keep auth-bearing bulk write helpers crate-private
+  (`pub(crate)`). Compile-time macro-emitted `const __GOM_INSERT_SQL` remains
+  on the internal traits because `INSERT` templates embed backend-specific
+  column expressions and are never caller-supplied at runtime. Application code
+  must continue to call generated entity methods rather than
+  `graphql_orm::__private`.
+
 ## 0.278.0: Live subscription rechecks and search field policies
 
 **Action needed** for hosts that index hidden or output-restricted fields on

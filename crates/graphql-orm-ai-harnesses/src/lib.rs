@@ -6,7 +6,7 @@
 //! API-only consumers of `graphql-orm-ai` do not pull in local CLI probing,
 //! fixed-argv self-updater execution, or optional local transcript scanning.
 //!
-//! # Scope and honest capability boundaries (`0.1.0`)
+//! # Scope and honest capability boundaries (`0.2.0`)
 //!
 //! - **Implemented and verified against local CLIs**:
 //!   - Executable discovery, `--version` probing, and install-origin

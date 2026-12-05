@@ -10,8 +10,8 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
 
     assert_eq!(catalog.modules().len(), 1);
     assert_eq!(catalog.modules()[0].version, AI_SCHEMA_MODULE_VERSION);
-    assert_eq!(AI_SCHEMA_MODULE_VERSION, "0.85.0");
-    assert_eq!(catalog.entities().len(), 50);
+    assert_eq!(AI_SCHEMA_MODULE_VERSION, "0.88.0");
+    assert_eq!(catalog.entities().len(), 52);
     // The stored-response ledger keeps its identifiers in backups so a
     // restored deletion debt is not lost.
     let ledger = catalog
@@ -440,6 +440,84 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
             .columns
             .iter()
             .any(|column| column.name == "protected_state" && column.nullable)
+    );
+    let session_triage = schema
+        .tables
+        .iter()
+        .find(|table| table.table_name == "graphql_orm_ai_session_triage")
+        .expect("session triage table should exist");
+    for required_column in [
+        "session_id",
+        "principal_kind",
+        "principal_subject",
+        "settled_at",
+        "settled_override",
+        "unsettled_at",
+        "pinned_at",
+        "pin_order_key",
+        "snoozed_until",
+        "last_snooze_wake_at",
+        "last_updated_at",
+        "row_version",
+    ] {
+        assert!(
+            session_triage
+                .columns
+                .iter()
+                .any(|column| column.name == required_column),
+            "missing session triage column {required_column}"
+        );
+    }
+    assert!(session_triage.indexes.iter().any(|index| {
+        index.is_unique && index.columns == ["session_id", "principal_kind", "principal_subject"]
+    }));
+    let session_triage_metadata = catalog
+        .entities()
+        .iter()
+        .find(|entity| entity.table_name == "graphql_orm_ai_session_triage")
+        .expect("session triage metadata should exist");
+    assert!(
+        session_triage_metadata
+            .fields
+            .iter()
+            .all(|field| field.backup_policy == ColumnBackupPolicy::Include)
+    );
+    let session_visits = schema
+        .tables
+        .iter()
+        .find(|table| table.table_name == "graphql_orm_ai_session_visits")
+        .expect("session visits table should exist");
+    for required_column in [
+        "session_id",
+        "principal_kind",
+        "principal_subject",
+        "last_visited_at",
+        "last_visited_stream_head",
+        "marked_unread_at",
+        "last_updated_at",
+        "row_version",
+    ] {
+        assert!(
+            session_visits
+                .columns
+                .iter()
+                .any(|column| column.name == required_column),
+            "missing session visits column {required_column}"
+        );
+    }
+    assert!(session_visits.indexes.iter().any(|index| {
+        index.is_unique && index.columns == ["session_id", "principal_kind", "principal_subject"]
+    }));
+    let session_visits_metadata = catalog
+        .entities()
+        .iter()
+        .find(|entity| entity.table_name == "graphql_orm_ai_session_visits")
+        .expect("session visits metadata should exist");
+    assert!(
+        session_visits_metadata
+            .fields
+            .iter()
+            .all(|field| field.backup_policy == ColumnBackupPolicy::Include)
     );
 }
 

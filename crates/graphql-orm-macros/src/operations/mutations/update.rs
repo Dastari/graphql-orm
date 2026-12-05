@@ -42,7 +42,6 @@ pub(in crate::operations) struct UpdateInput<'a> {
     pub(in crate::operations) version_assignment: &'a TokenStream,
     pub(in crate::operations) pk_id_for_current: &'a TokenStream,
     pub(in crate::operations) sql_table_name: &'a str,
-    pub(in crate::operations) write_read_lock_suffix: &'a TokenStream,
     pub(in crate::operations) graphql_post_image_check: &'a TokenStream,
     pub(in crate::operations) pk_id_for_entity: &'a TokenStream,
     pub(in crate::operations) notify_on_updated: &'a TokenStream,
@@ -100,7 +99,6 @@ pub(in crate::operations) fn update(
         version_assignment,
         pk_id_for_current,
         sql_table_name,
-        write_read_lock_suffix,
         graphql_post_image_check,
         pk_id_for_entity,
         notify_on_updated,
@@ -473,7 +471,12 @@ pub(in crate::operations) fn update(
                     hook_ctx: &mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
                     key: ::graphql_orm::graphql::orm::SqlValue,
                 ) -> ::graphql_orm::Result<::std::option::Option<Self>> {
-                    Self::__gom_fetch_by_bound_id(hook_ctx, key, #write_read_lock_suffix).await
+                    Self::__gom_fetch_by_bound_id(
+                        hook_ctx,
+                        key,
+                        ::graphql_orm::__private::repository_write::RowLockMode::ForUpdate,
+                    )
+                    .await
                 }
 
                 async fn __gom_queue_update_event<'a>(
