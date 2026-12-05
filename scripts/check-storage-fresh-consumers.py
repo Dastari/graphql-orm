@@ -46,8 +46,11 @@ CONSUMERS = {
 }
 
 
-def cargo(*args, env):
-    subprocess.run(["cargo", *args], check=True, env=env)
+def cargo(*args, cwd, env):
+    # Cargo reads `.cargo/config.toml` upward from the working directory, not
+    # from `--manifest-path`, so run inside the consumer to keep the
+    # workspace's (or a host ancestor's) configuration out of resolution.
+    subprocess.run(["cargo", *args], check=True, cwd=cwd, env=env)
 
 
 def main():
@@ -68,8 +71,8 @@ def main():
             (consumer / "src/lib.rs").write_text(source)
             assert not (consumer / "Cargo.lock").exists()
             print(f"storage-fresh-consumers: {name} (no input lockfile)", flush=True)
-            cargo("generate-lockfile", "--manifest-path", str(manifest), env=env)
-            cargo("check", "--manifest-path", str(manifest), "--locked", env=env)
+            cargo("generate-lockfile", "--manifest-path", str(manifest), cwd=consumer, env=env)
+            cargo("check", "--manifest-path", str(manifest), "--locked", cwd=consumer, env=env)
         print(f"storage-fresh-consumers: {len(CONSUMERS)} consumers built")
 
 
