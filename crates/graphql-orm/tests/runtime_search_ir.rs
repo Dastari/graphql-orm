@@ -307,4 +307,25 @@ mod from_static {
             .validate()
             .expect("the converted declaration is valid");
     }
+
+    #[test]
+    fn static_search_conversion_refuses_unreadable_search_fields_even_for_repository() {
+        let mut metadata = StaticArticle::metadata().clone();
+        metadata
+            .fields
+            .iter_mut()
+            .find(|field| field.name == "title")
+            .expect("title column")
+            .is_readable = false;
+        let err = RuntimeSchema::from_static_entities_for_repository(&[&metadata])
+            .expect_err("repository conversion must refuse indexing an unreadable column");
+        assert!(
+            err.diagnostics().iter().any(|diagnostic| {
+                diagnostic.code == RuntimeSchemaDiagnosticCode::UnsupportedCapability
+                    && diagnostic.subject.as_deref() == Some("title")
+            }),
+            "expected UnsupportedCapability for unreadable search column `title`, got {:?}",
+            err.diagnostics()
+        );
+    }
 }

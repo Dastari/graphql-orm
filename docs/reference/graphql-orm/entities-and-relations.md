@@ -169,12 +169,16 @@ allows searching that field's text in every visible row.
 
 `search_relation(fields = [...])` names persisted Rust fields of the target.
 The derive rejects unknown, non-persisted, or statically unreadable fields
-(`private`, `read = false`, or `input_only`). A host can explicitly mark a
-persisted target field `#[graphql_orm(allow_search_document)]` to allow its
-text in generated relation search documents. A permitted search can expose
-the existence of matches on that text. The annotation leaves the target's
-ordinary read exposure and search source policy checks as declared. A field
-with this annotation cannot serve as a `server_only_key`.
+(`private`, `read = false`, `input_only`, and—on externally owned targets such
+as `#[graphql(complex)]`, `schema_only = true`, or `RepositoryEntity`—fields
+restricted by `#[graphql(skip)]`, `skip_output`, `visible`, `guard`,
+`inaccessible`, `flatten`, or struct-level `visible` / custom `guard`). A host
+can explicitly mark a persisted target field
+`#[graphql_orm(allow_search_document)]` to allow its text in generated relation
+search documents. A permitted search can expose the existence of matches on that
+text. The annotation requires a persisted field, leaves the target's ordinary
+read exposure and search source policy checks as declared, and disqualifies the
+column from serving as a `server_only_key` or `internal_key`.
 
 Persisted JSON fields can contribute selected string paths to the same search document with
 `search_json(...)`. Extraction happens in Rust from the entity value, so Postgres and SQLite keep the

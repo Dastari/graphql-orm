@@ -12,6 +12,95 @@ supersedes: []
 
 ## Breaking release (unreleased)
 
+### Reject hidden and private target fields in search documents (#905)
+
+**Action needed** in `graphql-orm` / `graphql-orm-macros` 0.284.0.
+`search_relation(fields = [...])` rejects target fields that are
+`#[graphql_orm(private)]`, `#[graphql_orm(read = false)]`, `#[input_only]`, or
+output-restricted on externally owned targets (`#[graphql(complex)]`,
+`schema_only = true`, or `RepositoryEntity`, including `#[graphql(skip)]`,
+`#[graphql(skip_output)]`, `#[graphql(visible = ...)]`,
+`#[graphql(guard = "...")]`, `#[graphql(inaccessible)]`, `#[graphql(flatten)]`,
+and struct-level `visible` or custom `guard`) unless the persisted target field
+explicitly opts in with `#[graphql_orm(allow_search_document)]`.
+`allow_search_document` requires a persisted field and is incompatible with
+`internal_key` and `server_only_key` columns. Static-to-runtime repository
+conversion also refuses `SearchIndexDef` entries targeting a column with
+`is_readable: false`.
+
+Before:
+
+```rust
+#[derive(SimpleObject, GraphQLEntity)]
+#[graphql(complex)]
+#[graphql_entity(backend = "sqlite", table = "labels", plural = "Labels")]
+struct Label {
+    #[primary_key]
+    id: String,
+    note_id: String,
+    #[graphql(skip)]
+    #[graphql_orm(private)]
+    secret_tag: String,
+}
+```
+
+After (remove `"secret_tag"` from `search_relation(fields = [...])`, or add
+the explicit opt-in on the persisted target field if search-match disclosure is
+intended):
+
+```rust
+#[derive(SimpleObject, GraphQLEntity)]
+#[graphql(complex)]
+#[graphql_entity(backend = "sqlite", table = "labels", plural = "Labels")]
+struct Label {
+    #[primary_key]
+    id: String,
+    note_id: String,
+    #[graphql(skip)]
+    #[graphql_orm(private, allow_search_document)]
+    secret_tag: String,
+}
+```
+
+[Workspace migration guide](../../MIGRATION.md#reject-hidden-and-private-target-fields-in-search-documents-905)
+
+### Cover internal keys in relation metadata and foreign-key refusals (#1112)
+
+**Action needed** in `graphql-orm` / `graphql-orm-macros` 0.284.0 for hosts
+constructing `RelationMetadata` directly or matching exhaustively on
+`RuntimeSchemaDiagnosticCode`.
+
+- Replace `has_server_only_keys: bool` with
+  `key_visibility: &'static [RelationKeyVisibility]` (`Public`, `ServerOnly`,
+  or `Internal` per key pair) and use `has_non_public_keys()`,
+  `has_server_only_keys()`, or `has_internal_keys()` to query it.
+- Keep `emit_foreign_key: false` whenever any key pair is `ServerOnly` or
+  `Internal`.
+- Update matches on `RuntimeSchemaDiagnosticCode::ServerOnlyRelationForeignKey`
+  to `RuntimeSchemaDiagnosticCode::NonPublicRelationForeignKey`.
+
+Before:
+
+```rust
+// RelationMetadata literal
+has_server_only_keys: false,
+
+// Diagnostic match
+RuntimeSchemaDiagnosticCode::ServerOnlyRelationForeignKey => {}
+```
+
+After:
+
+```rust
+// RelationMetadata literal
+key_visibility: &[RelationKeyVisibility::Public],
+
+// Diagnostic match
+RuntimeSchemaDiagnosticCode::NonPublicRelationForeignKey => {}
+```
+
+[Workspace migration guide](../../MIGRATION.md#cover-internal-keys-in-relation-metadata-and-foreign-key-refusals-1112)
+
 ### Declare SQL Server temporal storage (#521)
 
 **Action needed.** Match `mssql_type` to the deployed column on writable
