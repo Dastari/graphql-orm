@@ -20,7 +20,7 @@ use crate::{
     AiBudgetAmounts, AiBudgetReconciliation, AiBudgetReconciliationOutcome,
     AiBudgetReconciliationResult, AiBudgetReservation, AiBudgetReservationId,
     AiBudgetReservationRequest, AiBudgetReservationState, AiBudgetService, AiError, AiRunId,
-    AiScope, ModelReasoningEffort, ProviderKind,
+    AiScope, AiUsageRecordingDetails, ModelReasoningEffort, ProviderKind,
 };
 
 /// Deployment-owned hard limits for the durable budget service.
@@ -415,6 +415,7 @@ impl OrmAiBudgetService {
         &self,
         principal: ResolvedPrincipal,
         reconciliation: AiBudgetReconciliation,
+        details: AiUsageRecordingDetails,
         now: OffsetDateTime,
     ) -> Result<Result<AiBudgetReconciliationResult, AiError>, TransactionError> {
         let (principal_kind, principal_subject) = principal_identity(principal.principal());
@@ -498,6 +499,14 @@ impl OrmAiBudgetService {
                         Ok(value) => value,
                         Err(error) => return Ok(Err(error)),
                     };
+                    if let Err(error) = validate_usage_recording_details(
+                        reconciliation.outcome,
+                        actual,
+                        reconciliation.cached_input_tokens,
+                        &details,
+                    ) {
+                        return Ok(Err(error));
+                    }
                     let counter_ids = match reservation_counter_ids(&record) {
                         Ok(value) => value,
                         Err(error) => return Ok(Err(error)),
@@ -592,6 +601,17 @@ impl OrmAiBudgetService {
                     if let Some(actual) = actual
                         && reconciliation.outcome == AiBudgetReconciliationOutcome::Commit
                     {
+                        let resolved_cache_savings = match details.cache_savings_microunits {
+                            Some(explicit) => Some(amount_to_i64(explicit)?),
+                            None => {
+                                resolve_policy_cache_savings(
+                                    tx,
+                                    &record,
+                                    reconciliation.cached_input_tokens.unwrap_or_default(),
+                                )
+                                .await?
+                            }
+                        };
                         tx.insert::<AiUsageEntryRecord>(CreateAiUsageEntryRecordInput {
                             id: Uuid::new_v4(),
                             budget_reservation_id: record.id,
@@ -606,10 +626,25 @@ impl OrmAiBudgetService {
                             provider_model: record.provider_model.clone(),
                             input_tokens: amount_to_i64(actual.input_tokens)?,
                             cached_input_tokens: actual_cached_input.unwrap_or_default(),
+                            cache_write_input_tokens: amount_to_i64(
+                                details.cache_write_input_tokens,
+                            )?,
                             output_tokens: amount_to_i64(actual.output_tokens)?,
+                            reasoning_output_tokens: amount_to_i64(
+                                details.reasoning_output_tokens,
+                            )?,
+                            harness_kind: details
+                                .harness_kind
+                                .as_ref()
+                                .map(|kind| kind.as_str().to_owned()),
+                            provider_instance_id: details
+                                .provider_instance_id
+                                .as_ref()
+                                .map(|id| id.as_str().to_owned()),
                             tool_units: amount_to_i64(actual.tool_units)?,
                             image_units: amount_to_i64(actual.image_units)?,
                             cost_microunits: Some(amount_to_i64(actual.cost_microunits)?),
+                            cache_savings_microunits: resolved_cache_savings,
                         })
                         .await
                         .map_err(OrmPublicError::from)?;
@@ -697,6 +732,20 @@ impl AiBudgetService for OrmAiBudgetService {
         principal: &ResolvedPrincipal,
         reconciliation: AiBudgetReconciliation,
     ) -> Result<AiBudgetReconciliationResult, AiError> {
+        self.reconcile_with_usage_details(
+            principal,
+            reconciliation,
+            AiUsageRecordingDetails::default(),
+        )
+        .await
+    }
+
+    async fn reconcile_with_usage_details(
+        &self,
+        principal: &ResolvedPrincipal,
+        reconciliation: AiBudgetReconciliation,
+        details: AiUsageRecordingDetails,
+    ) -> Result<AiBudgetReconciliationResult, AiError> {
         let now = self.clock.now();
         self.validate_fresh_principal(principal, now)?;
         if reconciliation.attempt_id.is_nil() || reconciliation.lease_generation <= 0 {
@@ -706,7 +755,12 @@ impl AiBudgetService for OrmAiBudgetService {
         }
         for retry in 0..=self.limits.maximum_transaction_retries {
             match self
-                .reconcile_once(principal.clone(), reconciliation.clone(), now)
+                .reconcile_once(
+                    principal.clone(),
+                    reconciliation.clone(),
+                    details.clone(),
+                    now,
+                )
                 .await
             {
                 Ok(result) => return result,
@@ -819,6 +873,8 @@ pub(crate) async fn commit_uncertain_background_budget(
             return Err(OrmPublicError::new(OrmErrorCode::Conflict));
         }
     }
+    let resolved_cache_savings =
+        resolve_policy_cache_savings(tx, record, cached_input_tokens).await?;
     tx.insert::<AiUsageEntryRecord>(CreateAiUsageEntryRecordInput {
         id: background_usage_identity(record.id),
         budget_reservation_id: record.id,
@@ -833,10 +889,15 @@ pub(crate) async fn commit_uncertain_background_budget(
         provider_model: record.provider_model.clone(),
         input_tokens: amount_to_i64(actual.input_tokens)?,
         cached_input_tokens: amount_to_i64(cached_input_tokens)?,
+        cache_write_input_tokens: 0,
         output_tokens: amount_to_i64(actual.output_tokens)?,
+        reasoning_output_tokens: 0,
+        harness_kind: None,
+        provider_instance_id: None,
         tool_units: amount_to_i64(actual.tool_units)?,
         image_units: amount_to_i64(actual.image_units)?,
         cost_microunits: Some(amount_to_i64(actual.cost_microunits)?),
+        cache_savings_microunits: resolved_cache_savings,
     })
     .await
     .map_err(OrmPublicError::from)?;
@@ -975,10 +1036,15 @@ pub(crate) async fn commit_stranded_reservation(
         provider_model: record.provider_model.clone(),
         input_tokens: amount_to_i64(actual.input_tokens)?,
         cached_input_tokens: 0,
+        cache_write_input_tokens: 0,
         output_tokens: amount_to_i64(actual.output_tokens)?,
+        reasoning_output_tokens: 0,
+        harness_kind: None,
+        provider_instance_id: None,
         tool_units: amount_to_i64(actual.tool_units)?,
         image_units: amount_to_i64(actual.image_units)?,
         cost_microunits: Some(amount_to_i64(actual.cost_microunits)?),
+        cache_savings_microunits: None,
     })
     .await
     .map_err(OrmPublicError::from)?;
@@ -1366,6 +1432,99 @@ fn match_existing_reconciliation(
         return Some(Err(AiError::Conflict));
     }
     Some(record_to_reconciliation_result(record))
+}
+
+fn validate_usage_recording_details(
+    outcome: AiBudgetReconciliationOutcome,
+    actual: Option<AiBudgetAmounts>,
+    cached_input_tokens: Option<u64>,
+    details: &AiUsageRecordingDetails,
+) -> Result<(), AiError> {
+    match outcome {
+        AiBudgetReconciliationOutcome::Commit => {
+            let actual = actual.ok_or_else(|| {
+                AiError::InvalidInput("committed budget usage is required".to_owned())
+            })?;
+            let cached = cached_input_tokens.unwrap_or_default();
+            let input_subchannels = cached
+                .checked_add(details.cache_write_input_tokens)
+                .ok_or_else(|| {
+                    AiError::InvalidInput("input token sub-channel overflow".to_owned())
+                })?;
+            if input_subchannels > actual.input_tokens {
+                return Err(AiError::InvalidInput(
+                    "cached and cache-write input tokens exceed total input usage".to_owned(),
+                ));
+            }
+            if details.reasoning_output_tokens > actual.output_tokens {
+                return Err(AiError::InvalidInput(
+                    "reasoning output tokens exceed total output usage".to_owned(),
+                ));
+            }
+            let _ = i64::try_from(details.cache_write_input_tokens).map_err(|_| {
+                AiError::InvalidInput("usage sub-channel exceeds storage".to_owned())
+            })?;
+            let _ = i64::try_from(details.reasoning_output_tokens).map_err(|_| {
+                AiError::InvalidInput("usage sub-channel exceeds storage".to_owned())
+            })?;
+            if let Some(savings) = details.cache_savings_microunits {
+                let _ = i64::try_from(savings).map_err(|_| {
+                    AiError::InvalidInput("cache savings exceeds storage".to_owned())
+                })?;
+            }
+            Ok(())
+        }
+        AiBudgetReconciliationOutcome::ReleaseUnused
+        | AiBudgetReconciliationOutcome::MarkUncertain => {
+            if details.cache_write_input_tokens != 0
+                || details.reasoning_output_tokens != 0
+                || details.cache_savings_microunits.is_some()
+            {
+                return Err(AiError::InvalidInput(
+                    "non-committed budget reconciliation cannot include usage sub-channels"
+                        .to_owned(),
+                ));
+            }
+            Ok(())
+        }
+    }
+}
+
+async fn resolve_policy_cache_savings(
+    tx: &mut graphql_orm::graphql::orm::MutationContext<'_, AiOrmBackend>,
+    reservation: &AiBudgetReservationRecord,
+    cached_input_tokens: u64,
+) -> Result<Option<i64>, OrmPublicError> {
+    let rows = tx
+        .query::<AiPricingPolicyRecord>()
+        .filter(AiPricingPolicyRecordWhereInput {
+            version_reference: Some(StringFilter {
+                eq: Some(reservation.pricing_policy_version.clone()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .internal_limit(2)
+        .fetch_all()
+        .await
+        .map_err(OrmPublicError::from)?;
+    let [policy] = rows.as_slice() else {
+        return Ok(None);
+    };
+    let reservation_scope = AiScope {
+        kind: reservation.scope_kind.clone(),
+        id: reservation.scope_id.clone(),
+        tenant_id: reservation.tenant_id.clone(),
+    };
+    if crate::orm_support::pricing_scope(policy) != reservation_scope
+        || policy.provider_kind != reservation.provider_kind
+        || policy.provider_model != reservation.provider_model
+    {
+        return Ok(None);
+    }
+    let savings = crate::orm_pricing::compute_cache_savings_microunits(policy, cached_input_tokens)
+        .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?;
+    Ok(Some(amount_to_i64(savings)?))
 }
 
 fn validate_reconciliation_actual(

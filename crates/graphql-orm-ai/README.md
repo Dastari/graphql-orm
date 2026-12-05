@@ -3,12 +3,31 @@ title: "graphql-orm-ai"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-04
-review_by: 2027-06-04
+last_reviewed: 2026-12-05
+review_by: 2027-06-05
 supersedes: []
 ---
 
 # graphql-orm-ai
+
+AI 0.195.0 adds Phase 2 of the AI harness control plane (#1055, ADR-0016):
+5-channel disjoint token accounting (`uncached_input_tokens`,
+`cached_input_tokens`, `cache_write_input_tokens`, `output_tokens`,
+`reasoning_output_tokens`), harness/instance attribution and automatic integer
+`cache_savings_microunits` calculation (`AiUsageRecordingDetails`,
+`AiBudgetService::reconcile_with_usage_details`,
+`AiPricingPolicyView::estimate_cost_breakdown`), bounded IANA-timezone usage
+rollups and 5-channel detail queries (`AiUsageRollupService`,
+`OrmAiUsageRollupService`, `AiUsageRollupLimits`, composable
+`AiUsageRollupQueryRoot` exposing `aiUsageRollup` and `aiUsageDetails` under
+`AiUsageAccessPolicy` with exact top-level `distinct_session_count` and
+`OwnPrincipal` principal-subject redaction), and a consent-gated,
+scope-isolated idempotent host ingestion contract
+(`AiExternalUsageIngestionService`, `OrmAiExternalUsageIngestionService`).
+Leaves `AiUsageView` unchanged and bumps `AI_SCHEMA_MODULE_VERSION` to
+`0.90.0` (strictly additive columns/index on `graphql_orm_ai_usage_entries`
+and append-only `graphql_orm_ai_external_usage_entries`).
+See the [migration guide](MIGRATION.md#01900-to-01950-usage-sub-channels-iana-rollups-and-external-ingestion).
 
 AI 0.190.0 adds per-principal session triage (`AiSessionTriageService`,
 `OrmAiSessionTriageService`, `AiSessionSnoozeWakeupService`) for

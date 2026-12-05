@@ -2184,3 +2184,107 @@ async fn owned_database_session_triage_and_visit_tracking_roundtrip() {
     assert!(!after_wake.snoozed);
     assert!(after_wake.last_snooze_wake_at.is_some());
 }
+
+#[tokio::test]
+async fn owned_database_usage_rollup_and_external_ingestion_roundtrip() {
+    struct FixedUsageAccess(AiUsageReadAccess);
+
+    #[async_trait]
+    impl AiUsageAccessPolicy for FixedUsageAccess {
+        async fn read_access(
+            &self,
+            _principal: &AuthPrincipal,
+            _scope: &AiScope,
+        ) -> AiUsageReadAccess {
+            self.0
+        }
+    }
+
+    let Some((server, database)) = owned_database().await else {
+        return;
+    };
+    let module = AiSchemaModule;
+    let plan = database
+        .schema()
+        .plan_migration_to_entities(
+            "ai-usage-rollup-parity-v1",
+            "AI usage rollup parity",
+            module.entities(),
+        )
+        .await
+        .expect("AI usage rollup parity should plan");
+    apply_parity_migration(&server, &database, &plan).await;
+    OrmAiRuntimeRecoveryService::new(database.clone(), Arc::new(SystemClock))
+        .readiness_proof()
+        .await
+        .expect("parity store should record live epoch");
+
+    let now = OffsetDateTime::now_utc();
+    let alice = principal(now);
+    let scope = AiScope::new("tenant", "parity-usage").with_tenant_id("tenant-1");
+
+    let ingest = OrmAiExternalUsageIngestionService::new(database.clone());
+    let ts = now.unix_timestamp();
+    let outcome = ingest
+        .ingest_external_usage(AiExternalUsageIngestionRequest {
+            scope: scope.clone(),
+            owner_principal: alice.clone(),
+            usage_access: AiHarnessUsageAccess::Allowed,
+            records: vec![AiExternalUsageRecordInput {
+                dedupe_key: "parity-dedupe-1".to_owned(),
+                harness_kind: AiHarnessDriverKind::codex(),
+                provider_instance_id: AiHarnessInstanceId::new("codex-primary").unwrap(),
+                provider_kind: ProviderKind::LocalHarness,
+                external_session_id: "codex-sess-1".to_owned(),
+                provider_model: "gpt-5-codex".to_owned(),
+                recorded_at: ts,
+                uncached_input_tokens: 1_000,
+                cached_input_tokens: 400,
+                cache_write_input_tokens: 50,
+                output_tokens: 200,
+                reasoning_output_tokens: 100,
+                cost_microunits: Some(12_345),
+                cache_savings_microunits: Some(2_000),
+            }],
+        })
+        .await
+        .expect("external usage ingestion should succeed on owned Postgres/MSSQL");
+    assert_eq!(outcome.inserted_count, 1);
+    assert_eq!(outcome.duplicate_skipped_count, 0);
+
+    let rollup_service = OrmAiUsageRollupService::new(
+        database,
+        Arc::new(FixedUsageAccess(AiUsageReadAccess::WholeScope)),
+    );
+    let rollup = rollup_service
+        .usage_rollup(
+            &alice,
+            scope,
+            AiUsageRollupQuery::try_from(AiUsageRollupQueryInput {
+                created_from: ts - 3600,
+                created_to: ts + 3600,
+                time_bucket: Some(AiUsageTimeBucket::Hour),
+                timezone: Some("America/New_York".to_owned()),
+                group_by: Some(vec![
+                    AiUsageRollupDimension::HarnessKind,
+                    AiUsageRollupDimension::ProviderModel,
+                    AiUsageRollupDimension::PrincipalSubject,
+                ]),
+                provider_kind: None,
+                harness_kind: None,
+                provider_instance_id: None,
+                provider_model: None,
+                principal_subject: None,
+                source: Some(AiUsageSourceFilter::All),
+                max_buckets: None,
+            })
+            .expect("rollup query should validate"),
+        )
+        .await
+        .expect("rollup query should succeed on owned Postgres/MSSQL");
+    assert_eq!(rollup.distinct_session_count, 1);
+    assert_eq!(rollup.totals.total_tokens, 1_750);
+    assert_eq!(rollup.totals.cost_microunits, 12_345);
+    assert_eq!(rollup.totals.cache_savings_microunits, 2_000);
+    assert_eq!(rollup.buckets.len(), 1);
+}

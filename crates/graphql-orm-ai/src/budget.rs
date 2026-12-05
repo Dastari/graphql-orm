@@ -7,8 +7,8 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
-    AiBudgetReservationId, AiError, AiRunId, AiScope, AiSessionId, ModelReasoningEffort,
-    ModelRequest, ProviderError, ProviderKind,
+    AiBudgetReservationId, AiError, AiHarnessDriverKind, AiHarnessInstanceId, AiRunId, AiScope,
+    AiSessionId, ModelReasoningEffort, ModelRequest, ProviderError, ProviderKind,
 };
 
 /// Token, cost, and unit capacity reserved or consumed by one provider call.
@@ -429,6 +429,33 @@ pub struct AiBudgetReconciliation {
     pub outcome: AiBudgetReconciliationOutcome,
 }
 
+/// Optional 5-channel token and harness-instance metadata recorded alongside a
+/// committed budget reconciliation.
+///
+/// `cache_write_input_tokens` is a subset of `actual.input_tokens` disjoint
+/// from `cached_input_tokens` (`cached_input_tokens + cache_write_input_tokens
+/// <= actual.input_tokens`). `reasoning_output_tokens` is a subset of
+/// `actual.output_tokens` (`reasoning_output_tokens <= actual.output_tokens`).
+///
+/// When `cache_savings_microunits` is `None`, [`crate::OrmAiBudgetService`]
+/// automatically computes integer cache savings from the exact immutable
+/// pricing policy referenced by the budget reservation whenever that policy
+/// exists in the ORM pricing catalog.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiUsageRecordingDetails {
+    /// Cache-creation / cache-write subset of total input tokens.
+    pub cache_write_input_tokens: u64,
+    /// Reasoning / thinking subset of total output tokens.
+    pub reasoning_output_tokens: u64,
+    /// Optional harness driver family responsible for this call.
+    pub harness_kind: Option<AiHarnessDriverKind>,
+    /// Optional isolated harness instance identifier responsible for this call.
+    pub provider_instance_id: Option<AiHarnessInstanceId>,
+    /// Optional explicit cache-savings microunits; `None` lets the ORM budget
+    /// service derive it from the bound pricing policy when present.
+    pub cache_savings_microunits: Option<u64>,
+}
+
 /// Durable result of an idempotent budget reconciliation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -475,6 +502,27 @@ pub trait AiBudgetService: Send + Sync {
         principal: &ResolvedPrincipal,
         reconciliation: AiBudgetReconciliation,
     ) -> Result<AiBudgetReconciliationResult, AiError>;
+
+    /// Reconciles actual usage while recording optional 5-channel token
+    /// sub-channels, harness attribution, and cache savings onto the immutable
+    /// usage ledger.
+    ///
+    /// Implementations that do not override this method fall back to
+    /// [`Self::reconcile`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Self::reconcile`], plus
+    /// [`AiError::InvalidInput`] when sub-channel counts exceed total input or
+    /// output tokens.
+    async fn reconcile_with_usage_details(
+        &self,
+        principal: &ResolvedPrincipal,
+        reconciliation: AiBudgetReconciliation,
+        _details: AiUsageRecordingDetails,
+    ) -> Result<AiBudgetReconciliationResult, AiError> {
+        self.reconcile(principal, reconciliation).await
+    }
 }
 
 #[cfg(test)]

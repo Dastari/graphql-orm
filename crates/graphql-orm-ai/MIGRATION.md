@@ -3,12 +3,69 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-04
-review_by: 2027-06-04
+last_reviewed: 2026-12-05
+review_by: 2027-06-05
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.190.0 to 0.195.0: usage sub-channels, IANA rollups, and external ingestion
+
+**Action needed** to apply the strictly additive `AiSchemaModule` `0.90.0`
+migration and (optionally) compose `AiUsageRollupQueryRoot` with
+`Arc<dyn AiUsageRollupService>`.
+**No action** for existing callers of `AiUsageView`, `AiUsageService`,
+`AiBudgetService::reconcile`, or existing persisted rows (no data migration is
+needed).
+
+- **Additive schema module `0.90.0`:** apply `AiSchemaModule` `0.90.0` through
+  `Database::schema().plan_migration_to_entities` with
+  `AiSchemaModule.entities()`. The upgrade adds five strictly additive columns
+  to `graphql_orm_ai_usage_entries` (`cache_write_input_tokens` default `0`,
+  `reasoning_output_tokens` default `0`, nullable `harness_kind`,
+  `provider_instance_id`, and `cache_savings_microunits`), its composite index
+  `idx_graphql_orm_ai_usage_entries_scope_created`, and the new append-only
+  table `graphql_orm_ai_external_usage_entries`. Existing `0.88.0` rows and
+  portable backups remain compatible: legacy usage rows default
+  `cache_write_input_tokens = 0`, `reasoning_output_tokens = 0`, and `NULL`
+  harness/savings metadata. No data backfill is required.
+- **Strictly additive Rust and GraphQL surface:** `AiUsageView`,
+  `AiUsageFilterInput`, `AiUsageQueryRoot`, `AiQueryRoot`, and
+  `AiBudgetReconciliation` are unchanged. To expose 5-channel usage detail
+  pages (`aiUsageDetails`) and bounded IANA-timezone rollups (`aiUsageRollup`),
+  compose `AiUsageRollupQueryRoot` into your GraphQL schema and install
+  `Arc::new(OrmAiUsageRollupService::new(database, access_policy)) as
+  Arc<dyn AiUsageRollupService>` in schema data. Both root fields are
+  automatically registered in `ai_control_plane_root_fields()` and blocked from
+  model-invoked tools.
+- **5-channel token accounting & cache savings:** `AiUsageDetailView`,
+  `AiUsageRollupBucketView`, `AiUsageRollupTotalsView`, and
+  `AiExternalUsageRecordInput` expose five strictly disjoint token channels
+  (`uncached_input_tokens`, `cached_input_tokens`, `cache_write_input_tokens`,
+  `output_tokens`, `reasoning_output_tokens`) whose sum equals `total_tokens`
+  without double-counting. On `graphql_orm_ai_usage_entries`, `input_tokens`
+  and `output_tokens` retain their total-token semantics for budget ceiling
+  compatibility while `OrmAiBudgetService` validates
+  `cached_input_tokens + cache_write_input_tokens <= input_tokens` and
+  `reasoning_output_tokens <= output_tokens`, and derives
+  `cache_savings_microunits` automatically when a matching immutable
+  `AiPricingPolicyRecord` exists.
+- **Authorization, timezone, and scan bounds:** `OrmAiUsageRollupService`
+  enforces `AiUsageAccessPolicy` (`Denied`, `OwnPrincipal`, `WholeScope`) and
+  exact tenant isolation. Under `OwnPrincipal`, `principal_kind` and
+  `principal_subject` are always omitted/redacted on returned rollup buckets
+  and cross-principal subject filters fail closed with `Forbidden`. Rollups
+  require bounded intervals (`<= 366 days`), strict IANA timezone identifiers
+  (fixed numeric offsets are rejected), and fail closed if matched rows exceed
+  `AiUsageRollupLimits::max_rows_scanned` (default `50_000`) rather than
+  returning partial totals.
+- **External usage ingestion (host-side opt-in):**
+  `OrmAiExternalUsageIngestionService` requires
+  `usage_access == AiHarnessUsageAccess::Allowed`, matching owner-principal
+  tenant boundaries, and a live runtime recovery epoch, and deduplicates
+  idempotently per `(scope_key, dedupe_key)` while refusing conflicting
+  payloads with `Conflict`.
 
 ## 0.189.0 to 0.190.0: session triage and visit tracking
 

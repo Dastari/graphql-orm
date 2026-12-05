@@ -10,8 +10,8 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
 
     assert_eq!(catalog.modules().len(), 1);
     assert_eq!(catalog.modules()[0].version, AI_SCHEMA_MODULE_VERSION);
-    assert_eq!(AI_SCHEMA_MODULE_VERSION, "0.88.0");
-    assert_eq!(catalog.entities().len(), 52);
+    assert_eq!(AI_SCHEMA_MODULE_VERSION, "0.90.0");
+    assert_eq!(catalog.entities().len(), 53);
     // The stored-response ledger keeps its identifiers in backups so a
     // restored deletion debt is not lost.
     let ledger = catalog
@@ -45,6 +45,7 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
                     | "graphql_orm_ai_run_checkpoints"
                     | "graphql_orm_ai_skill_versions"
                     | "graphql_orm_ai_usage_entries"
+                    | "graphql_orm_ai_external_usage_entries"
                     | "graphql_orm_ai_pricing_policies"
                     | "graphql_orm_ai_audit_events"
                     | "graphql_orm_ai_egress_events"
@@ -315,6 +316,45 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
             .iter()
             .any(|column| column.name == "principal_kind" && !column.nullable)
     );
+    for defaulted in ["cache_write_input_tokens", "reasoning_output_tokens"] {
+        assert!(usage.columns.iter().any(|column| {
+            column.name == defaulted && !column.nullable && column.default.is_some()
+        }));
+    }
+    for nullable in [
+        "harness_kind",
+        "provider_instance_id",
+        "cache_savings_microunits",
+    ] {
+        assert!(
+            usage
+                .columns
+                .iter()
+                .any(|column| column.name == nullable && column.nullable)
+        );
+    }
+    assert!(usage.indexes.iter().any(|index| {
+        index.name == "idx_graphql_orm_ai_usage_entries_scope_created"
+            && index.columns == ["scope_kind", "scope_id", "tenant_id", "created_at", "id"]
+            && !index.is_unique
+    }));
+    let external_usage = schema
+        .tables
+        .iter()
+        .find(|table| table.table_name == "graphql_orm_ai_external_usage_entries")
+        .expect("external usage table should exist");
+    assert!(external_usage.append_only);
+    assert!(
+        external_usage
+            .composite_unique_indexes
+            .iter()
+            .any(|columns| { columns == &["scope_key".to_owned(), "dedupe_key".to_owned()] })
+    );
+    assert!(external_usage.indexes.iter().any(|index| {
+        index.name == "idx_graphql_orm_ai_external_usage_scope_recorded"
+            && index.columns == ["scope_key", "recorded_at", "id"]
+            && !index.is_unique
+    }));
     let webhook_receipt = schema
         .tables
         .iter()

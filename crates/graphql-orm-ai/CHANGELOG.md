@@ -3,12 +3,59 @@ title: "Changelog"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-04
-review_by: 2027-06-04
+last_reviewed: 2026-12-05
+review_by: 2027-06-05
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.195.0
+
+- **Added:** AI harness control plane Phase 2 usage token sub-channels, bounded
+  IANA-timezone rollup queries, 5-channel detail views, and consent-gated
+  external usage ingestion (#1055, ADR-0016), bumping
+  `AI_SCHEMA_MODULE_VERSION` from `0.88.0` to `0.90.0` with strictly additive
+  schema changes while leaving `AiUsageView` and `AiUsageService` unchanged:
+  - **Persistence (`0.90.0`, strictly additive):** added defaulted
+    `cache_write_input_tokens` (`default = 0`) and `reasoning_output_tokens`
+    (`default = 0`), nullable `harness_kind`, `provider_instance_id`, and
+    `cache_savings_microunits`, and composite index
+    `idx_graphql_orm_ai_usage_entries_scope_created` to
+    `graphql_orm_ai_usage_entries`; added append-only table
+    `graphql_orm_ai_external_usage_entries` with scope-isolated unique
+    `(scope_key, dedupe_key)` and composite index
+    `idx_graphql_orm_ai_external_usage_scope_recorded`.
+  - **5-channel budget reconciliation & pricing breakdown:** added
+    `AiUsageRecordingDetails` and default trait method
+    `AiBudgetService::reconcile_with_usage_details` (implemented on
+    `OrmAiBudgetService` with sub-channel validation and automatic integer
+    `cache_savings_microunits` derivation from the bound immutable
+    `AiPricingPolicyRecord` when present); added `AiPricingCostBreakdown`,
+    `AiPricingPolicyView::estimate_cache_savings_microunits`, and
+    `AiPricingPolicyView::estimate_cost_breakdown`.
+  - **Bounded IANA-timezone rollups & 5-channel details:** added
+    `AiUsageRollupService`, `OrmAiUsageRollupService`, `AiUsageRollupLimits`,
+    composable `AiUsageRollupQueryRoot` (`aiUsageRollup`, `aiUsageDetails`,
+    registered as AI control-plane roots), `AiUsageRollupQueryInput` /
+    `AiUsageRollupQuery`, `AiUsageDetailFilterInput` / `AiUsageDetailFilter`,
+    `AiUsageRollupView`, `AiUsageRollupBucketView`, `AiUsageRollupTotalsView`,
+    and `AiUsageDetailView` / `AiUsageDetailConnection`. Supports `<= 366 days`
+    intervals, strict IANA timezone `Hour`/`Day` bucketing (handling 23h/25h
+    DST days, repeated fall-back hours, and half-hour/mid-hour transitions
+    while rejecting fixed numeric offsets), grouping by `Source`,
+    `ProviderKind`, `HarnessKind`, `ProviderInstanceId`, `ProviderModel`, and
+    `PrincipalSubject` (redacted/omitted under `OwnPrincipal`), exact
+    top-level `distinct_session_count`, and fail-closed `AiUsageAccessPolicy`
+    and scan-row ceiling enforcement.
+  - **External usage ingestion boundary:** added
+    `AiExternalUsageIngestionService`, `OrmAiExternalUsageIngestionService`,
+    `AiExternalUsageIngestionRequest`, `AiExternalUsageRecordInput`, and
+    `AiExternalUsageIngestionOutcome` enforcing live
+    `usage_access == AiHarnessUsageAccess::Allowed`, owner-principal tenant
+    isolation, live runtime recovery epochs, and scope-isolated idempotent
+    `dedupe_key` replay (refusing conflicting payloads with `Conflict`).
+  [Migration](MIGRATION.md#01900-to-01950-usage-sub-channels-iana-rollups-and-external-ingestion)
 
 ## Unreleased - 0.190.0
 

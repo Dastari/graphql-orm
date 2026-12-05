@@ -72,6 +72,21 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.278.0; `graphql-orm-macros` 0.278.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.25.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.34.0; `graphql-orm-ai` 0.189.0; `graphql-orm-ai-harnesses` 0.1.0; `graphql-orm-router-protocol` 0.6.0; `graphql-orm-router` 0.26.0.
 
+- **Action needed** to apply additive `AiSchemaModule` `0.90.0` (no data
+  migration needed; `AiUsageView` is unchanged). AI 0.195.0 adds 5-channel
+  disjoint token sub-channels (`cache_write_input_tokens`,
+  `reasoning_output_tokens`), harness/instance attribution and automatic
+  `cache_savings_microunits` (`AiUsageRecordingDetails`,
+  `AiBudgetService::reconcile_with_usage_details`,
+  `AiPricingPolicyView::estimate_cost_breakdown`), bounded IANA-timezone usage
+  rollups and 5-channel detail queries (`AiUsageRollupService`,
+  `OrmAiUsageRollupService`, composable `AiUsageRollupQueryRoot` exposing
+  `aiUsageRollup` and `aiUsageDetails` under `AiUsageAccessPolicy` with
+  `OwnPrincipal` subject redaction and exact `distinct_session_count`), and
+  consent-gated scope-isolated external usage ingestion
+  (`AiExternalUsageIngestionService` / `OrmAiExternalUsageIngestionService` on
+  `graphql_orm_ai_external_usage_entries`) (#1055).
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01900-to-01950-usage-sub-channels-iana-rollups-and-external-ingestion)
 - **No action** — ORM/macros 0.281.0 optimizes batched `search_relation`
   field-policy checks by running per-key rechecks only on chunks that contain a
   denied target row and caching batch field-policy decisions per chunk by
