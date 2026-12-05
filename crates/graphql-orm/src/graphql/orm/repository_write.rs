@@ -13,7 +13,7 @@ use super::{
     FindQuery, FromSqlRow, FuzzyMatcher, GeneratedCreateField, GeneratedUpdateField,
     GeneratedWriteConfig, GeneratedWriteEntity, MutationContext, MutationEvent, MutationLimit,
     MutationPhase, OrmBackend, PoolProvider, SqlDialect, SqlValue, TransactionMode, WriteBackend,
-    WriteInputContext, bulk_write_targets, hook_event_id_for_entity, mutation_changes_for_entity,
+    WriteInputContext, bulk_write_targets, mutation_changes_for_entity,
     similar_search_candidate_limit, with_repository_read_visibility,
 };
 use crate::db::Database;
@@ -30,22 +30,24 @@ fn runtime_error(message: impl Into<String>) -> sqlx::Error {
     sqlx::Error::Protocol(message.into())
 }
 
-/// Sealed-field call token required by `graphql_orm::__private::repository_write`
-/// helpers so handwritten code cannot invoke them accidentally.
+/// Explicit generated-code call marker required by
+/// `graphql_orm::__private::repository_write` helpers to distinguish macro
+/// expansions from handwritten application calls.
 ///
-/// Generated code obtains this token via [`Self::__generated_code_only`]. Direct
-/// construction outside macro expansions is unsupported and carries no stability
-/// or policy guarantees.
+/// Generated code obtains this marker via [`Self::__generated_code_only`]. Because
+/// proc-macro expansions live in downstream crates, this type is not a
+/// crate-sealed capability; direct construction outside macro expansions is
+/// unsupported and carries no stability or policy guarantees.
 #[doc(hidden)]
 pub struct GeneratedCallToken {
-    _sealed: (),
+    _marker: (),
 }
 
 impl GeneratedCallToken {
-    /// Construct a call token from macro-generated code.
+    /// Construct a generated-code call marker from macro output.
     #[doc(hidden)]
     pub const fn __generated_code_only() -> Self {
-        Self { _sealed: () }
+        Self { _marker: () }
     }
 }
 
@@ -56,10 +58,12 @@ impl GeneratedCallToken {
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowLockMode {
-    /// Read without acquiring a row-level write lock (for example, post-insert
-    /// readback of a row whose exclusive lock the current transaction already
-    /// holds).
+    /// Read without acquiring any row-level lock clause or table hint.
     None,
+    /// Post-insert readback of a just-created row: omits PostgreSQL `FOR UPDATE`
+    /// (which requires `UPDATE` RLS visibility on newly inserted rows) while
+    /// preserving SQL Server's `WITH (UPDLOCK, HOLDLOCK)` table hint.
+    CreatedRowReadback,
     /// Acquire the backend's write-decision row lock (`FOR UPDATE` on
     /// PostgreSQL, `WITH (UPDLOCK, HOLDLOCK)` on SQL Server, no clause on
     /// SQLite).
@@ -71,10 +75,12 @@ impl RowLockMode {
     #[doc(hidden)]
     pub const fn __gom_table_hint(self, dialect: DatabaseBackend) -> &'static str {
         match (self, dialect) {
-            (Self::ForUpdate, DatabaseBackend::Mssql) => " WITH (UPDLOCK, HOLDLOCK)",
+            (Self::CreatedRowReadback | Self::ForUpdate, DatabaseBackend::Mssql) => {
+                " WITH (UPDLOCK, HOLDLOCK)"
+            }
             (Self::None, _)
             | (
-                Self::ForUpdate,
+                Self::CreatedRowReadback | Self::ForUpdate,
                 DatabaseBackend::Sqlite | DatabaseBackend::Postgres | DatabaseBackend::Mysql,
             ) => "",
         }
@@ -85,7 +91,7 @@ impl RowLockMode {
     pub const fn __gom_suffix(self, dialect: DatabaseBackend) -> &'static str {
         match (self, dialect) {
             (Self::ForUpdate, DatabaseBackend::Postgres) => " FOR UPDATE",
-            (Self::None, _)
+            (Self::None | Self::CreatedRowReadback, _)
             | (
                 Self::ForUpdate,
                 DatabaseBackend::Sqlite | DatabaseBackend::Mssql | DatabaseBackend::Mysql,
@@ -94,8 +100,19 @@ impl RowLockMode {
     }
 }
 
+fn render_repository_table_name(
+    dialect: DatabaseBackend,
+    table_name: &'static str,
+) -> Cow<'static, str> {
+    if dialect == DatabaseBackend::Mssql {
+        Cow::Owned(dialect.render_table_identifier_path(table_name))
+    } else {
+        dialect.render_identifier_path(table_name)
+    }
+}
+
 fn sql_table_name<T: DatabaseEntity, B: OrmBackend>() -> Cow<'static, str> {
-    B::DIALECT.render_identifier_path(T::TABLE_NAME)
+    render_repository_table_name(B::DIALECT, T::TABLE_NAME)
 }
 
 fn managed_version_guard_sql<T, B>() -> String
@@ -154,6 +171,12 @@ where
     type UpdateInput: Clone + Send + Sync + 'static;
     type WhereInput: DatabaseFilter + Default + Clone + Send + Sync + 'static;
 
+    /// Compile-time `INSERT` template emitted by `graphql-orm-macros`.
+    ///
+    /// Remains an associated `&'static str` constant rather than a runtime
+    /// parameter because `INSERT` value lists include backend-specific
+    /// macro-synthesized column expressions (spatial constructors, temporal
+    /// casts, and default expressions); it is never caller-supplied at runtime.
     const __GOM_INSERT_SQL: &'static str;
     const __GOM_CREATE_MUTATION_FIELDS: &'static [&'static str];
     const __GOM_MANAGED_VERSION_COLUMN: Option<&'static str>;
@@ -284,7 +307,7 @@ where
         let sql = B::DIALECT.normalize_sql(T::__GOM_INSERT_SQL, 1);
 
         hook_ctx
-            .run_mutation_hook(
+            .__run_entity_mutation_hook::<T>(
                 None,
                 &MutationEvent {
                     phase: MutationPhase::Before,
@@ -292,7 +315,7 @@ where
                     entity_name: T::entity_name(),
                     table_name: T::TABLE_NAME,
                     metadata: T::metadata(),
-                    id: hook_event_id_for_entity::<T>(T::__gom_id_string(&created_pk)),
+                    id: T::__gom_id_string(&created_pk),
                     changes: mutation_changes_for_entity::<T>(
                         T::__GOM_CREATE_MUTATION_FIELDS,
                         &bind_values,
@@ -305,10 +328,13 @@ where
             .map_err(sqlx_error_from_graphql)?;
 
         hook_ctx.execute(&sql, &bind_values).await?;
-        let entity =
-            fetch_by_bound_id::<T, B>(hook_ctx, T::__gom_bind_id(&created_pk), RowLockMode::None)
-                .await?
-                .ok_or(sqlx::Error::RowNotFound)?;
+        let entity = fetch_by_bound_id::<T, B>(
+            hook_ctx,
+            T::__gom_bind_id(&created_pk),
+            RowLockMode::CreatedRowReadback,
+        )
+        .await?
+        .ok_or(sqlx::Error::RowNotFound)?;
         hook_ctx
             .__ensure_written_row(
                 None,
@@ -322,7 +348,7 @@ where
         let after_state = Some(entity.__gom_capture_state()?);
 
         hook_ctx
-            .run_mutation_hook(
+            .__run_entity_mutation_hook::<T>(
                 None,
                 &MutationEvent {
                     phase: MutationPhase::After,
@@ -330,7 +356,7 @@ where
                     entity_name: T::entity_name(),
                     table_name: T::TABLE_NAME,
                     metadata: T::metadata(),
-                    id: hook_event_id_for_entity::<T>(T::__gom_id_string(entity.__gom_pk_ref())),
+                    id: T::__gom_id_string(entity.__gom_pk_ref()),
                     changes: mutation_changes_for_entity::<T>(
                         T::__GOM_CREATE_MUTATION_FIELDS,
                         &bind_values,
@@ -501,7 +527,7 @@ where
     let before_state = current_entity.__gom_capture_state()?;
     let changes = mutation_changes_for_entity::<T>(&changed_fields, &values);
     hook_ctx
-        .run_mutation_hook(
+        .__run_entity_mutation_hook::<T>(
             None,
             &MutationEvent {
                 phase: MutationPhase::Before,
@@ -509,9 +535,7 @@ where
                 entity_name: T::entity_name(),
                 table_name: T::TABLE_NAME,
                 metadata: T::metadata(),
-                id: hook_event_id_for_entity::<T>(T::__gom_id_string(
-                    current_entity.__gom_pk_ref(),
-                )),
+                id: T::__gom_id_string(current_entity.__gom_pk_ref()),
                 changes: changes.clone(),
                 before_state: Some(before_state.clone()),
                 after_state: None,
@@ -557,7 +581,7 @@ where
     let after_state = Some(entity.__gom_capture_state()?);
 
     hook_ctx
-        .run_mutation_hook(
+        .__run_entity_mutation_hook::<T>(
             None,
             &MutationEvent {
                 phase: MutationPhase::After,
@@ -565,7 +589,7 @@ where
                 entity_name: T::entity_name(),
                 table_name: T::TABLE_NAME,
                 metadata: T::metadata(),
-                id: hook_event_id_for_entity::<T>(T::__gom_id_string(entity.__gom_pk_ref())),
+                id: T::__gom_id_string(entity.__gom_pk_ref()),
                 changes,
                 before_state: Some(before_state),
                 after_state,
@@ -750,7 +774,7 @@ where
         }
         for (entity, (_, _, changes)) in matched_entities.iter().zip(&row_plans) {
             hook_ctx
-                .run_mutation_hook(
+                .__run_entity_mutation_hook::<T>(
                     None,
                     &MutationEvent {
                         phase: MutationPhase::Before,
@@ -758,9 +782,7 @@ where
                         entity_name: T::entity_name(),
                         table_name: T::TABLE_NAME,
                         metadata: T::metadata(),
-                        id: hook_event_id_for_entity::<T>(T::__gom_id_string(
-                            entity.__gom_pk_ref(),
-                        )),
+                        id: T::__gom_id_string(entity.__gom_pk_ref()),
                         changes: changes.clone(),
                         before_state: Some(entity.__gom_capture_state()?),
                         after_state: None,
@@ -806,7 +828,7 @@ where
                 .await
                 .map_err(sqlx_error_from_graphql)?;
             hook_ctx
-                .run_mutation_hook(
+                .__run_entity_mutation_hook::<T>(
                     None,
                     &MutationEvent {
                         phase: MutationPhase::After,
@@ -814,9 +836,7 @@ where
                         entity_name: T::entity_name(),
                         table_name: T::TABLE_NAME,
                         metadata: T::metadata(),
-                        id: hook_event_id_for_entity::<T>(T::__gom_id_string(
-                            entity.__gom_pk_ref(),
-                        )),
+                        id: T::__gom_id_string(entity.__gom_pk_ref()),
                         changes,
                         before_state: Some(previous.__gom_capture_state()?),
                         after_state: Some(entity.__gom_capture_state()?),
@@ -1100,7 +1120,7 @@ where
     let before_state = entity.__gom_capture_state()?;
 
     hook_ctx
-        .run_mutation_hook(
+        .__run_entity_mutation_hook::<T>(
             None,
             &MutationEvent {
                 phase: MutationPhase::Before,
@@ -1108,7 +1128,7 @@ where
                 entity_name: T::entity_name(),
                 table_name: T::TABLE_NAME,
                 metadata: T::metadata(),
-                id: hook_event_id_for_entity::<T>(T::__gom_id_string(entity.__gom_pk_ref())),
+                id: T::__gom_id_string(entity.__gom_pk_ref()),
                 changes: Vec::new(),
                 before_state: Some(before_state.clone()),
                 after_state: None,
@@ -1134,7 +1154,7 @@ where
     }
 
     hook_ctx
-        .run_mutation_hook(
+        .__run_entity_mutation_hook::<T>(
             None,
             &MutationEvent {
                 phase: MutationPhase::After,
@@ -1142,7 +1162,7 @@ where
                 entity_name: T::entity_name(),
                 table_name: T::TABLE_NAME,
                 metadata: T::metadata(),
-                id: hook_event_id_for_entity::<T>(T::__gom_id_string(entity.__gom_pk_ref())),
+                id: T::__gom_id_string(entity.__gom_pk_ref()),
                 changes: Vec::new(),
                 before_state: Some(before_state),
                 after_state: None,
@@ -1268,7 +1288,7 @@ where
 
         for entity in &matched_entities {
             hook_ctx
-                .run_mutation_hook(
+                .__run_entity_mutation_hook::<T>(
                     None,
                     &MutationEvent {
                         phase: MutationPhase::Before,
@@ -1276,9 +1296,7 @@ where
                         entity_name: T::entity_name(),
                         table_name: T::TABLE_NAME,
                         metadata: T::metadata(),
-                        id: hook_event_id_for_entity::<T>(T::__gom_id_string(
-                            entity.__gom_pk_ref(),
-                        )),
+                        id: T::__gom_id_string(entity.__gom_pk_ref()),
                         changes: Vec::new(),
                         before_state: Some(entity.__gom_capture_state()?),
                         after_state: None,
@@ -1312,7 +1330,7 @@ where
 
         for entity in matched_entities {
             hook_ctx
-                .run_mutation_hook(
+                .__run_entity_mutation_hook::<T>(
                     None,
                     &MutationEvent {
                         phase: MutationPhase::After,
@@ -1320,9 +1338,7 @@ where
                         entity_name: T::entity_name(),
                         table_name: T::TABLE_NAME,
                         metadata: T::metadata(),
-                        id: hook_event_id_for_entity::<T>(T::__gom_id_string(
-                            entity.__gom_pk_ref(),
-                        )),
+                        id: T::__gom_id_string(entity.__gom_pk_ref()),
                         changes: Vec::new(),
                         before_state: Some(entity.__gom_capture_state()?),
                         after_state: None,
@@ -1525,7 +1541,7 @@ where
 
     for entity in &existing_entities {
         hook_ctx
-            .run_mutation_hook(
+            .__run_entity_mutation_hook::<T>(
                 None,
                 &MutationEvent {
                     phase: MutationPhase::Before,
@@ -1533,7 +1549,7 @@ where
                     entity_name: T::entity_name(),
                     table_name: T::TABLE_NAME,
                     metadata: T::metadata(),
-                    id: hook_event_id_for_entity::<T>(T::__gom_id_string(entity.__gom_pk_ref())),
+                    id: T::__gom_id_string(entity.__gom_pk_ref()),
                     changes: Vec::new(),
                     before_state: Some(entity.__gom_capture_state()?),
                     after_state: None,
@@ -1565,7 +1581,7 @@ where
 
     for entity in &existing_entities {
         hook_ctx
-            .run_mutation_hook(
+            .__run_entity_mutation_hook::<T>(
                 None,
                 &MutationEvent {
                     phase: MutationPhase::After,
@@ -1573,7 +1589,7 @@ where
                     entity_name: T::entity_name(),
                     table_name: T::TABLE_NAME,
                     metadata: T::metadata(),
-                    id: hook_event_id_for_entity::<T>(T::__gom_id_string(entity.__gom_pk_ref())),
+                    id: T::__gom_id_string(entity.__gom_pk_ref()),
                     changes: Vec::new(),
                     before_state: Some(entity.__gom_capture_state()?),
                     after_state: None,
@@ -1862,6 +1878,31 @@ mod tests {
         }
 
         assert_eq!(
+            RowLockMode::CreatedRowReadback.__gom_table_hint(DatabaseBackend::Sqlite),
+            ""
+        );
+        assert_eq!(
+            RowLockMode::CreatedRowReadback.__gom_suffix(DatabaseBackend::Sqlite),
+            ""
+        );
+        assert_eq!(
+            RowLockMode::CreatedRowReadback.__gom_table_hint(DatabaseBackend::Postgres),
+            ""
+        );
+        assert_eq!(
+            RowLockMode::CreatedRowReadback.__gom_suffix(DatabaseBackend::Postgres),
+            ""
+        );
+        assert_eq!(
+            RowLockMode::CreatedRowReadback.__gom_table_hint(DatabaseBackend::Mssql),
+            " WITH (UPDLOCK, HOLDLOCK)"
+        );
+        assert_eq!(
+            RowLockMode::CreatedRowReadback.__gom_suffix(DatabaseBackend::Mssql),
+            ""
+        );
+
+        assert_eq!(
             RowLockMode::ForUpdate.__gom_table_hint(DatabaseBackend::Sqlite),
             ""
         );
@@ -1905,5 +1946,25 @@ mod tests {
             "[tenant_id] = @P1 AND [code] = @P2"
         );
         assert!(build_primary_key_where_clause(DatabaseBackend::Sqlite, &[]).is_err());
+    }
+
+    #[test]
+    fn repository_table_names_bracket_mssql_and_preserve_sqlite_postgres() {
+        assert_eq!(
+            render_repository_table_name(DatabaseBackend::Sqlite, "users"),
+            "users"
+        );
+        assert_eq!(
+            render_repository_table_name(DatabaseBackend::Postgres, "users"),
+            "users"
+        );
+        assert_eq!(
+            render_repository_table_name(DatabaseBackend::Mssql, "users"),
+            "[users]"
+        );
+        assert_eq!(
+            render_repository_table_name(DatabaseBackend::Mssql, "dbo.users"),
+            "[dbo].[users]"
+        );
     }
 }

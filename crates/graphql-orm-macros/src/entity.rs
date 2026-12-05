@@ -61,6 +61,10 @@ pub(crate) struct EntityMetadata {
     pub(crate) projections: Vec<ProjectionMetadata>,
     pub(crate) search: Option<SearchEntityMetadata>,
     pub(crate) serde_rename_all: Option<String>,
+    pub(crate) serde_rename_all_span: Option<proc_macro2::Span>,
+    pub(crate) serde_serialize_rename_all: Option<String>,
+    pub(crate) serde_serialize_rename_all_span: Option<proc_macro2::Span>,
+    pub(crate) serde_unsupported_rename_all: Option<proc_macro2::Span>,
     pub(crate) graphql_rename_fields: Option<String>,
     pub(crate) rls: Option<RlsMetadata>,
     pub(crate) compose_complex_object: bool,
@@ -1239,7 +1243,29 @@ pub(crate) fn parse_entity_metadata(attrs: &[syn::Attribute]) -> syn::Result<Ent
                     let value = meta.value()?;
                     let lit: syn::LitStr = value.parse()?;
                     metadata.serde_rename_all = Some(lit.value());
+                    metadata.serde_rename_all_span = Some(lit.span());
                     Ok(())
+                } else if meta.path.is_ident("rename_all") && meta.input.peek(syn::token::Paren) {
+                    meta.parse_nested_meta(|inner| {
+                        if inner.path.is_ident("serialize") && inner.input.peek(syn::Token![=]) {
+                            let value = inner.value()?;
+                            let lit: syn::LitStr = value.parse()?;
+                            metadata.serde_serialize_rename_all = Some(lit.value());
+                            metadata.serde_serialize_rename_all_span = Some(lit.span());
+                            Ok(())
+                        } else if inner.path.is_ident("deserialize")
+                            && inner.input.peek(syn::Token![=])
+                        {
+                            let value = inner.value()?;
+                            let _lit: syn::LitStr = value.parse()?;
+                            Ok(())
+                        } else {
+                            metadata
+                                .serde_unsupported_rename_all
+                                .get_or_insert(inner.path.span());
+                            skip_foreign_option(&inner)
+                        }
+                    })
                 } else {
                     skip_foreign_option(&meta)
                 }
@@ -2671,6 +2697,9 @@ pub(crate) fn skip_foreign_option(option: &syn::meta::ParseNestedMeta<'_>) -> sy
 pub(crate) struct FieldMetadata {
     pub(crate) graphql_name: Option<String>,
     pub(crate) serde_name: Option<String>,
+    pub(crate) serde_serialize_name: Option<String>,
+    pub(crate) serde_unsupported_rename: Option<proc_macro2::Span>,
+    pub(crate) serde_flatten: Option<proc_macro2::Span>,
     pub(crate) db_column: Option<String>,
     pub(crate) db_column_span: Option<proc_macro2::Span>,
     pub(crate) decimal: Option<(u8, u8)>,
@@ -2890,6 +2919,9 @@ impl Default for FieldMetadata {
         Self {
             graphql_name: None,
             serde_name: None,
+            serde_serialize_name: None,
+            serde_unsupported_rename: None,
+            serde_flatten: None,
             db_column: None,
             db_column_span: None,
             decimal: None,
@@ -3811,6 +3843,32 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
                             let lit: syn::LitStr = value.parse()?;
                             meta.serde_name = Some(lit.value());
                             Ok(())
+                        } else if nested.path.is_ident("rename")
+                            && nested.input.peek(syn::token::Paren)
+                        {
+                            nested.parse_nested_meta(|inner| {
+                                if inner.path.is_ident("serialize")
+                                    && inner.input.peek(syn::Token![=])
+                                {
+                                    let value = inner.value()?;
+                                    let lit: syn::LitStr = value.parse()?;
+                                    meta.serde_serialize_name = Some(lit.value());
+                                    Ok(())
+                                } else if inner.path.is_ident("deserialize")
+                                    && inner.input.peek(syn::Token![=])
+                                {
+                                    let value = inner.value()?;
+                                    let _lit: syn::LitStr = value.parse()?;
+                                    Ok(())
+                                } else {
+                                    meta.serde_unsupported_rename
+                                        .get_or_insert(inner.path.span());
+                                    skip_foreign_option(&inner)
+                                }
+                            })
+                        } else if nested.path.is_ident("flatten") {
+                            meta.serde_flatten.get_or_insert(nested.path.span());
+                            skip_foreign_option(&nested)
                         } else {
                             skip_foreign_option(&nested)
                         }
@@ -6510,16 +6568,54 @@ fn generate_entity_tokens(
                 .unwrap_or_else(|| quote! { ::core::option::Option::None });
             let sensitive = field_meta.sensitive;
             if sensitive {
+                if let Some(span) = field_meta.serde_flatten {
+                    return Err(syn::Error::new(
+                        span,
+                        "#[serde(flatten)] is not supported on #[graphql_orm(sensitive)] fields",
+                    ));
+                }
+                if let Some(span) = field_meta.serde_unsupported_rename {
+                    return Err(syn::Error::new(
+                        span,
+                        "unsupported #[serde(rename(...))] option on #[graphql_orm(sensitive)] field; expected serialize or deserialize",
+                    ));
+                }
+                if let Some(span) = entity_meta.serde_unsupported_rename_all {
+                    return Err(syn::Error::new(
+                        span,
+                        "unsupported #[serde(rename_all(...))] option on an entity with #[graphql_orm(sensitive)] fields; expected serialize or deserialize",
+                    ));
+                }
                 sensitive_json_keys.insert(rust_name.clone());
                 sensitive_json_keys.insert(graphql_name.clone());
                 if let Some(column) = field_meta.db_column.as_deref() {
                     sensitive_json_keys.insert(column.to_string());
                 }
-                if let Some(serde_name) = field_meta.serde_name.as_deref() {
+                if let Some(serde_serialize_name) = field_meta.serde_serialize_name.as_deref() {
+                    sensitive_json_keys.insert(serde_serialize_name.to_string());
+                } else if let Some(serde_name) = field_meta.serde_name.as_deref() {
                     sensitive_json_keys.insert(serde_name.to_string());
-                }
-                if let Some(rule) = serde_rename_all {
-                    sensitive_json_keys.insert(crate::naming::apply_rename_rule(&rust_name, rule));
+                } else if let Some((rule, span)) = entity_meta
+                    .serde_serialize_rename_all
+                    .as_deref()
+                    .zip(entity_meta.serde_serialize_rename_all_span)
+                    .or_else(|| {
+                        entity_meta
+                            .serde_rename_all
+                            .as_deref()
+                            .zip(entity_meta.serde_rename_all_span)
+                    })
+                {
+                    let renamed = crate::naming::serde_apply_rename_rule(&rust_name, rule)
+                        .ok_or_else(|| {
+                            syn::Error::new(
+                                span,
+                                format!(
+                                    "unsupported #[serde(rename_all)] rule `{rule}` on an entity with #[graphql_orm(sensitive)] fields"
+                                ),
+                            )
+                        })?;
+                    sensitive_json_keys.insert(renamed);
                 }
             }
             persisted_field_rust_names.push(rust_name.clone());

@@ -4,8 +4,7 @@ use super::{
     BoundedMutationOutcome, ChangeAction, DatabaseBackend, DatabaseFilter, DefaultWriteBackend,
     DeleteQuery, Entity, EntityAccessSurface, EntityQuery, FilterExpression, FromSqlRow,
     MutationContext, MutationEvent, MutationLimit, MutationPhase, SqlDialect, SqlValue,
-    TransactionMode, WriteBackend, entity_state, entity_state_for_entity, hook_event_id_for_entity,
-    render_delete_query,
+    TransactionMode, WriteBackend, entity_state, entity_state_for_entity, render_delete_query,
 };
 use crate::graphql::errors::{
     OrmErrorCode, OrmPublicError, sqlx_error_from_graphql, sqlx_error_from_public,
@@ -220,14 +219,14 @@ impl<B: WriteBackend> MutationContext<'_, B> {
                 entity_name: metadata.entity_name,
                 table_name: metadata.table_name,
                 metadata,
-                id: hook_event_id_for_entity::<T>(row.set_delete_event_id()),
+                id: row.set_delete_event_id(),
                 changes: Vec::new(),
                 before_state: Some(entity_state_for_entity(row)?),
                 after_state: None,
             });
         }
         for event in &events {
-            self.run_mutation_hook(None, event)
+            self.__run_entity_mutation_hook::<T>(None, event)
                 .await
                 .map_err(sqlx_error_from_graphql)?;
         }
@@ -264,7 +263,7 @@ impl<B: WriteBackend> MutationContext<'_, B> {
 
         for mut event in events {
             event.phase = MutationPhase::After;
-            self.run_mutation_hook(None, &event)
+            self.__run_entity_mutation_hook::<T>(None, &event)
                 .await
                 .map_err(sqlx_error_from_graphql)?;
         }

@@ -140,6 +140,15 @@ impl VisitMut for RepositorySensitiveEventRedactor {
         visit_mut::visit_item_struct_mut(self, item);
     }
 
+    fn visit_impl_item_fn_mut(&mut self, function: &mut syn::ImplItemFn) {
+        if function.sig.ident == "__gom_capture_entity_state" {
+            function.block = parse_quote!({
+                ::graphql_orm::graphql::orm::entity_state_redacted_for_entity(entity)
+            });
+        }
+        visit_mut::visit_impl_item_fn_mut(self, function);
+    }
+
     fn visit_expr_struct_mut(&mut self, expression: &mut syn::ExprStruct) {
         let type_name = expression
             .path

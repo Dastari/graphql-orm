@@ -732,6 +732,13 @@ pub(crate) mod standalone_create {
         type Input: Send + Sync + 'static;
         type Key: Send + Sync;
 
+        /// Compile-time `INSERT` template emitted by `graphql-orm-macros`.
+        ///
+        /// Remains an associated `&'static str` constant rather than a runtime
+        /// parameter because `INSERT` value lists include backend-specific
+        /// macro-synthesized column expressions (spatial constructors, temporal
+        /// casts, and default expressions); it is never caller-supplied at
+        /// runtime.
         const __GOM_INSERT_SQL: &'static str;
         const __GOM_CREATE_MUTATION_FIELDS: &'static [&'static str];
 

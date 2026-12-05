@@ -3551,7 +3551,24 @@ where
         ctx: Option<&'a async_graphql::Context<'_>>,
         event: &'a MutationEvent,
     ) -> async_graphql::Result<()> {
-        self.dispatch_mutation_hook(ctx, event, None).await
+        self.dispatch_mutation_hook(ctx, event, None, None).await
+    }
+
+    /// [`Self::run_mutation_hook`] for an entity-scoped generated or repository
+    /// write.
+    ///
+    /// **Macro-internal.** Redacts `event.id` (for sensitive primary keys) and
+    /// `event.changes` (for sensitive fields) only on the copy passed to the
+    /// user hook, keeping the real row key intact for internal consumers such
+    /// as the change journal.
+    #[doc(hidden)]
+    pub async fn __run_entity_mutation_hook<'a, T: Entity>(
+        &'a mut self,
+        ctx: Option<&'a async_graphql::Context<'_>>,
+        event: &'a MutationEvent,
+    ) -> async_graphql::Result<()> {
+        self.dispatch_mutation_hook(ctx, event, Some(T::repository_field_policies()), None)
+            .await
     }
 
     /// [`Self::run_mutation_hook`] for a generated write: the hook dispatch
@@ -3612,12 +3629,8 @@ where
             entity_name: entity.entity_name(),
             table_name: entity.table_name(),
             metadata,
-            id: if entity_has_sensitive_primary_key(metadata, policies) {
-                REDACTED_EVENT_VALUE.to_string()
-            } else {
-                id
-            },
-            changes: redact_mutation_changes(metadata, policies, changes),
+            id,
+            changes,
             before_state,
             after_state,
         };
@@ -3650,18 +3663,31 @@ where
             }
             _ => None,
         };
-        self.dispatch_mutation_hook(ctx, &event, authority).await
+        self.dispatch_mutation_hook(ctx, &event, Some(policies), authority)
+            .await
     }
 
     async fn dispatch_mutation_hook<'a>(
         &'a mut self,
         ctx: Option<&'a async_graphql::Context<'_>>,
         event: &'a MutationEvent,
+        policies: Option<&'static [super::RepositoryFieldPolicyDef]>,
         authority: Option<std::sync::Arc<crate::graphql::auth::HookRequestAuthority>>,
     ) -> async_graphql::Result<()> {
         super::ensure_write_allowed()
             .map_err(crate::graphql::errors::OrmPublicError::into_graphql_error)?;
         if let Some(hook) = self.db.mutation_hook() {
+            let redacted_event = policies
+                .filter(|policies| entity_has_sensitive_fields(policies))
+                .map(|policies| {
+                    let mut copy = event.clone();
+                    if entity_has_sensitive_primary_key(event.metadata, policies) {
+                        copy.id = REDACTED_EVENT_VALUE.to_string();
+                    }
+                    copy.changes = redact_mutation_changes(event.metadata, policies, copy.changes);
+                    copy
+                });
+            let hook_event = redacted_event.as_ref().unwrap_or(event);
             // Restore the origin even on refusal or cancellation, including nested hooks.
             struct HookDepth(std::sync::Arc<std::sync::atomic::AtomicUsize>);
             impl Drop for HookDepth {
@@ -3685,7 +3711,7 @@ where
             if let Some(authority) = &revoke.0 {
                 self.hook_request = Some(authority.clone());
             }
-            let result = hook.on_mutation(ctx, self, event).await;
+            let result = hook.on_mutation(ctx, self, hook_event).await;
             if revoke.0.is_some() {
                 self.hook_request = None;
             }
@@ -3697,6 +3723,8 @@ where
             all(feature = "postgres", not(any(feature = "sqlite", feature = "mssql")))
         ))]
         {
+            // Internal change journal always receives the unredacted row key so
+            // rows with sensitive primary keys stay distinct for incremental backups.
             super::backup::record_change_journal_event(self, event)
                 .await
                 .map_err(crate::graphql::errors::graphql_error_from_sqlx)?;
@@ -4232,7 +4260,7 @@ where
                 .map_err(crate::graphql::errors::sqlx_error_from_graphql)?;
             let state = entity_state_for_entity(entity)?;
             self.mutation
-                .run_mutation_hook(
+                .__run_entity_mutation_hook::<T>(
                     None,
                     &MutationEvent {
                         phase: MutationPhase::Before,
@@ -4240,7 +4268,7 @@ where
                         entity_name: metadata.entity_name,
                         table_name: metadata.table_name,
                         metadata,
-                        id: hook_event_id_for_entity::<T>(entity.retention_event_id()),
+                        id: entity.retention_event_id(),
                         changes: Vec::new(),
                         before_state: Some(state.clone()),
                         after_state: None,
@@ -4275,7 +4303,7 @@ where
 
         for (entity, state) in rows.iter().zip(states) {
             self.mutation
-                .run_mutation_hook(
+                .__run_entity_mutation_hook::<T>(
                     None,
                     &MutationEvent {
                         phase: MutationPhase::After,
@@ -4283,7 +4311,7 @@ where
                         entity_name: metadata.entity_name,
                         table_name: metadata.table_name,
                         metadata,
-                        id: hook_event_id_for_entity::<T>(entity.retention_event_id()),
+                        id: entity.retention_event_id(),
                         changes: Vec::new(),
                         before_state: Some(state),
                         after_state: None,
@@ -5449,30 +5477,10 @@ pub fn mutation_changes_for_entity<T: Entity>(
     )
 }
 
-/// Format a mutation-hook event `id` for `T`, returning `"[redacted]"` when
-/// any primary-key column is marked `#[graphql_orm(sensitive)]`.
-#[doc(hidden)]
-pub fn hook_event_id_for_entity<T: Entity>(id: String) -> String {
-    if entity_has_sensitive_primary_key(T::metadata(), T::repository_field_policies()) {
-        REDACTED_EVENT_VALUE.to_string()
-    } else {
-        id
-    }
-}
-
-/// Capture mutation-hook entity state for `T`, redacting sensitive fields when
-/// `T` declares any `#[graphql_orm(sensitive)]` persisted field.
-#[doc(hidden)]
-pub fn entity_state_for_entity<T>(value: &T) -> crate::Result<EntityState>
-where
-    T: Entity + serde::Serialize + Clone + Send + Sync + 'static,
-{
+fn collect_entity_sensitive_fields<T: Entity>() -> Vec<&'static str> {
     let policies = T::repository_field_policies();
-    if !entity_has_sensitive_fields(policies) {
-        return entity_state(value);
-    }
     let metadata = T::metadata();
-    let mut sensitive_fields: Vec<&str> = Vec::new();
+    let mut sensitive_fields: Vec<&'static str> = Vec::new();
     for policy in policies.iter().filter(|policy| policy.sensitive) {
         sensitive_fields.push(policy.rust_name);
         sensitive_fields.push(policy.api_name);
@@ -5485,6 +5493,53 @@ where
         }
     }
     sensitive_fields.extend_from_slice(T::__gom_sensitive_json_keys());
+    sensitive_fields
+}
+
+fn redact_json_object_fields(json: &mut serde_json::Value, sensitive_fields: &[&str]) {
+    if let serde_json::Value::Object(fields) = json {
+        for field in sensitive_fields {
+            if fields.contains_key(*field) {
+                fields.insert(
+                    (*field).to_string(),
+                    serde_json::Value::String(REDACTED_EVENT_VALUE.to_string()),
+                );
+            }
+        }
+    }
+}
+
+/// Capture mutation-hook entity state for `T`, preserving the typed row for
+/// `event.before::<T>()` / `event.after::<T>()` while redacting sensitive
+/// fields in the JSON view (`EntityState::as_json()`).
+#[doc(hidden)]
+pub fn entity_state_for_entity<T>(value: &T) -> crate::Result<EntityState>
+where
+    T: Entity + serde::Serialize + Clone + Send + Sync + 'static,
+{
+    let policies = T::repository_field_policies();
+    if !entity_has_sensitive_fields(policies) {
+        return entity_state(value);
+    }
+    let sensitive_fields = collect_entity_sensitive_fields::<T>();
+    let mut json =
+        serde_json::to_value(value).map_err(|error| sqlx::Error::Encode(Box::new(error)))?;
+    redact_json_object_fields(&mut json, &sensitive_fields);
+    Ok(EntityState {
+        value: Arc::new(value.clone()),
+        json,
+    })
+}
+
+/// Capture mutation-hook state for repository-only entities with sensitive
+/// fields: redacts the JSON view and replaces the type-erased value with the
+/// redacted JSON object, matching repository-only entity redaction on `main`.
+#[doc(hidden)]
+pub fn entity_state_redacted_for_entity<T>(value: &T) -> crate::Result<EntityState>
+where
+    T: Entity + serde::Serialize,
+{
+    let sensitive_fields = collect_entity_sensitive_fields::<T>();
     entity_state_redacted(value, &sensitive_fields)
 }
 
@@ -5550,16 +5605,7 @@ where
 {
     let mut json =
         serde_json::to_value(value).map_err(|error| sqlx::Error::Encode(Box::new(error)))?;
-    if let serde_json::Value::Object(fields) = &mut json {
-        for field in sensitive_fields {
-            if fields.contains_key(*field) {
-                fields.insert(
-                    (*field).to_string(),
-                    serde_json::Value::String("[redacted]".to_string()),
-                );
-            }
-        }
-    }
+    redact_json_object_fields(&mut json, sensitive_fields);
     Ok(EntityState {
         value: Arc::new(json.clone()),
         json,

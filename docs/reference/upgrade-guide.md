@@ -72,13 +72,18 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.273.0; `graphql-orm-macros` 0.273.0; `graphql-orm-operation-catalog` 0.20.0; `graphql-orm-storage` 0.25.0; `graphql-orm-backup` 0.38.0; `graphql-orm-ai-tool-profiles` 0.34.0; `graphql-orm-ai` 0.185.0; `graphql-orm-router-protocol` 0.5.0; `graphql-orm-router` 0.25.0.
 
-- **No action** — ORM and macros 0.280.0 redact every `#[graphql_orm(sensitive)]`
-  primary-key and non-key field value in mutation-hook change sets, event IDs,
-  and captured states across all mutation kinds for both GraphQL-generated and
-  repository-only entities (#1101), and harden doc-hidden
-  `graphql_orm::__private` helpers with a closed per-backend `RowLockMode`,
-  sealed call token, and reduced visibility with no free-form SQL fragments
-  (#1100).
+- **Action needed** — ORM and macros 0.280.0 redact every
+  `#[graphql_orm(sensitive)]` primary-key and non-key field value in the
+  hook-facing `event.changes`, `event.id`, and `EntityState::as_json()` across
+  all mutation kinds for both GraphQL-generated and repository-only entities
+  while keeping typed `event.before::<T>()` / `event.after::<T>()` unredacted
+  for GraphQL entities and keeping real primary keys in the SQLite change
+  journal (#1101), and harden doc-hidden `graphql_orm::__private` helper
+  functions with a closed per-backend `RowLockMode`, explicit generated-code
+  call marker (`GeneratedCallToken`), and reduced visibility with no free-form
+  SQL fragment arguments (#1100). Hosts whose `MutationHook` reads raw
+  sensitive values from `event.id`, `event.changes`, or `as_json()` must update
+  those hooks.
   [Migration](../../MIGRATION.md#02800-sensitive-mutation-hook-change-redaction-and-hardened-internal-write-helpers)
 - **Action needed** — AI 0.187.0 rejects Unicode line and paragraph
   separators in local harness paths, arguments, and executable versions,

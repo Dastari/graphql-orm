@@ -12,22 +12,41 @@ supersedes: []
 
 ## 0.280.0: Sensitive mutation-hook change redaction and hardened internal write helpers
 
-**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together.
-Generated public APIs, GraphQL SDL, operation catalogues, semantic catalogues,
-and SQL behaviour remain unchanged.
+**Action needed** if a `MutationHook` reads raw `#[graphql_orm(sensitive)]`
+values from `event.id`, `event.changes`, or `EntityState::as_json()`, or if an
+entity uses unsupported `#[serde(rename(...))]` / `#[serde(rename_all(...))]`
+forms or `#[serde(flatten)]` on a sensitive field. Upgrade `graphql-orm` and
+`graphql-orm-macros` together. Generated public APIs, GraphQL SDL, operation
+catalogues, semantic catalogues, and SQL statements remain unchanged.
 
-- Mutation-hook events (`MutationEvent`) now redact every field marked
-  `#[graphql_orm(sensitive)]` — both primary-key and non-key fields — in
-  `event.changes` (`SqlValue::String("[redacted]")`), `event.id` (for sensitive
-  primary keys), and `event.before_state`/`event.after_state` across every
-  mutation kind (`insert`, `update`, `update_where`, `upsert`, `delete`,
-  `delete_where`, `delete_all`, and retention/set deletes) for both
-  GraphQL-generated and repository-only entities.
-- Doc-hidden helpers under `graphql_orm::__private` no longer accept free-form
-  SQL lock clauses or `WHERE` fragments, require a sealed `GeneratedCallToken`
-  with a closed per-backend `RowLockMode` enum, and keep auth-bearing bulk
-  write helpers crate-private (`pub(crate)`). Application code must continue to
-  call generated entity methods rather than `graphql_orm::__private`.
+- Mutation-hook events (`MutationEvent`) dispatched to user hooks now redact
+  every field marked `#[graphql_orm(sensitive)]` — both primary-key and non-key
+  fields — in `event.changes` (`SqlValue::String("[redacted]")`), `event.id`
+  (when any primary-key column is sensitive), and `EntityState::as_json()`
+  across every mutation kind (`insert`, `update`, `update_where`, `upsert`,
+  `delete`, `delete_where`, `delete_all`, set deletes, and retention purges)
+  for both GraphQL-generated and repository-only entities.
+- Typed hook state (`event.before::<T>()` and `event.after::<T>()`) continues
+  to return the unredacted host struct for GraphQL entities; update hooks that
+  previously parsed raw sensitive values from `event.id`, `event.changes`, or
+  `as_json()` to read typed rows where host access is intended, or expect
+  `"[redacted]"`. Repository-only entities with sensitive fields keep their
+  existing redacted JSON-only state.
+- Internal consumers such as the SQLite change journal continue to receive the
+  real, distinct primary key for both GraphQL and repository-only entities.
+- `#[serde(rename(serialize = "..."))]` and
+  `#[serde(rename_all(serialize = "..."))]` are recognized when computing
+  redacted JSON keys; unsupported serde rename options and `#[serde(flatten)]`
+  on sensitive fields are rejected at derive time.
+- Doc-hidden helper functions under `graphql_orm::__private` no longer accept
+  free-form SQL lock clauses or `WHERE` fragments, require an explicit
+  generated-code call marker (`GeneratedCallToken`) with a closed per-backend
+  `RowLockMode` enum, and keep auth-bearing bulk write helpers crate-private
+  (`pub(crate)`). Compile-time macro-emitted `const __GOM_INSERT_SQL` remains
+  on the internal traits because `INSERT` templates embed backend-specific
+  column expressions and are never caller-supplied at runtime. Application code
+  must continue to call generated entity methods rather than
+  `graphql_orm::__private`.
 
 ## 0.276.0: Transactional runtime point reads
 

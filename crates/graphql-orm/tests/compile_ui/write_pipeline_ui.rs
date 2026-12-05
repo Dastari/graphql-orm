@@ -32,7 +32,7 @@ fn an_upsert_lookup_cannot_be_supplied_by_the_host() {
 }
 
 #[test]
-fn private_fetch_helper_rejects_free_form_lock_strings_and_sealed_token_literals() {
+fn private_fetch_helper_rejects_free_form_lock_strings() {
     let cases = ui::test_cases();
     cases.compile_fail("tests/ui/write_pipeline/private_fetch_rejects_raw_lock_string.rs");
 }
@@ -41,6 +41,12 @@ fn private_fetch_helper_rejects_free_form_lock_strings_and_sealed_token_literals
 fn private_auth_bulk_helpers_are_not_exported() {
     let cases = ui::test_cases();
     cases.compile_fail("tests/ui/write_pipeline/private_auth_bulk_helpers_not_public.rs");
+}
+
+#[test]
+fn sensitive_field_rejects_unsupported_serde_rename_form() {
+    let cases = ui::test_cases();
+    cases.compile_fail("tests/ui/write_pipeline/sensitive_serde_unsupported_rename.rs");
 }
 
 /// Runs in the combined SQLite and PostgreSQL lane.

@@ -11,11 +11,15 @@ supersedes: []
 # `graphql-orm`
 
 Version 0.280.0 redacts every `#[graphql_orm(sensitive)]` primary-key and
-non-key field value in mutation-hook `event.changes`, `event.id`, and captured
-entity states across all mutation kinds for both GraphQL-generated and
-repository-only entities, and hardens doc-hidden `graphql_orm::__private`
-helpers with a closed per-backend `RowLockMode`, sealed call token, and reduced
-visibility so no `__private` helper accepts free-form SQL fragments.
+non-key field value in hook-facing `event.changes`, `event.id`, and
+`EntityState::as_json()` across all mutation kinds for both GraphQL-generated
+and repository-only entities (while keeping typed `event.before::<T>()` /
+`event.after::<T>()` unredacted for GraphQL entities and preserving real row
+keys in the SQLite change journal), and hardens doc-hidden
+`graphql_orm::__private` helper functions with a closed per-backend
+`RowLockMode`, explicit generated-code call marker (`GeneratedCallToken`), and
+reduced visibility so no `__private` helper function accepts free-form SQL
+fragment arguments.
 [Migration](../../MIGRATION.md#02800-sensitive-mutation-hook-change-redaction-and-hardened-internal-write-helpers)
 
 Version 0.276.0 adds

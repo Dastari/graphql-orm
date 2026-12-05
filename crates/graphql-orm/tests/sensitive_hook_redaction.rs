@@ -378,14 +378,29 @@ fn assert_events_redacted(
                     event.phase
                 );
             }
+            // Repository-only entities with sensitive fields drop the typed row
+            // from EntityState (preserving main's behavior), while GraphQL
+            // entities retain typed before::<T>() / after::<T>() access alongside
+            // the redacted JSON view.
             assert!(
                 state.downcast_ref::<RepoSensitivePkRecord>().is_none()
-                    && state.downcast_ref::<RepoSensitiveFieldRecord>().is_none()
-                    && state.downcast_ref::<GqlSensitivePkRecord>().is_none()
-                    && state.downcast_ref::<GqlSensitiveFieldRecord>().is_none(),
-                "{operation} ({:?}): redacted hook state must not retain raw entity for downcast",
+                    && state.downcast_ref::<RepoSensitiveFieldRecord>().is_none(),
+                "{operation} ({:?}): redacted repository-only hook state must not retain raw entity for downcast",
                 event.phase
             );
+            if event.entity_name == "GqlSensitivePkRecord" {
+                assert!(
+                    state.downcast_ref::<GqlSensitivePkRecord>().is_some(),
+                    "{operation} ({:?}): GraphQL entity state must retain typed row",
+                    event.phase
+                );
+            } else if event.entity_name == "GqlSensitiveFieldRecord" {
+                assert!(
+                    state.downcast_ref::<GqlSensitiveFieldRecord>().is_some(),
+                    "{operation} ({:?}): GraphQL entity state must retain typed row",
+                    event.phase
+                );
+            }
         }
     }
 }
@@ -945,6 +960,561 @@ async fn sensitive_fields_are_redacted_in_hook_changes_sqlite() {
     let harness = Harness::new("sensitive-hook-sqlite").await;
     run_repository_only_redaction_suite(&harness).await;
     run_graphql_generated_redaction_suite(&harness).await;
+}
+
+#[cfg(feature = "sqlite")]
+mod sqlite_extended_coverage {
+    use super::*;
+
+    #[derive(
+        GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize,
+    )]
+    #[serde(rename_all = "camelCase")]
+    #[graphql_entity(
+        backend = "sqlite",
+        table = "sensitive_ack_snapshots",
+        plural = "SensitiveAckSnapshots",
+        default_sort = "id ASC",
+        upsert = "slug",
+        upsert_acknowledge = true
+    )]
+    struct SensitiveAckSnapshot {
+        #[primary_key]
+        #[graphql_orm(auto_generated = false, sensitive)]
+        #[filterable(type = "string")]
+        #[sortable]
+        id: String,
+        #[unique]
+        #[filterable(type = "string")]
+        slug: String,
+        sequence: i64,
+        #[graphql_orm(sensitive)]
+        secret_digest: String,
+    }
+
+    #[derive(
+        GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize,
+    )]
+    #[serde(rename_all(serialize = "kebab-case", deserialize = "camelCase"))]
+    #[graphql_entity(
+        backend = "sqlite",
+        table = "serde_serialize_rename_records",
+        plural = "SerdeSerializeRenameRecords",
+        default_sort = "id ASC"
+    )]
+    struct SerdeSerializeRenameRecord {
+        #[primary_key]
+        #[graphql_orm(auto_generated = false)]
+        #[filterable(type = "string")]
+        #[sortable]
+        id: String,
+        #[graphql_orm(sensitive)]
+        #[serde(rename(serialize = "wire_secret_alias", deserialize = "in_secret_alias"))]
+        primary_secret: String,
+        #[graphql_orm(sensitive)]
+        #[serde(rename(deserialize = "in_only_alias"))]
+        secondary_secret: String,
+        note: String,
+    }
+
+    #[derive(RepositoryEntity, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
+    #[repository_entity(
+        backend = "sqlite",
+        table = "composite_sensitive_key_records",
+        plural = "CompositeSensitiveKeyRecords",
+        default_sort = "tenant ASC, token_id ASC",
+        repository_mutations = true
+    )]
+    struct CompositeSensitiveKeyRecord {
+        #[primary_key]
+        #[graphql_orm(auto_generated = false)]
+        #[filterable(type = "string")]
+        #[sortable]
+        tenant: String,
+        #[primary_key]
+        #[graphql_orm(auto_generated = false, sensitive)]
+        #[filterable(type = "string")]
+        #[sortable]
+        token_id: String,
+        note: String,
+    }
+
+    #[derive(
+        GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize,
+    )]
+    #[graphql_entity(
+        backend = "sqlite",
+        table = "retained_sensitive_logs",
+        plural = "RetainedSensitiveLogs",
+        default_sort = "id ASC",
+        append_only = true,
+        retention_purge = "retained_sensitive_logs.purge"
+    )]
+    struct RetainedSensitiveLog {
+        #[primary_key]
+        #[graphql_orm(auto_generated = false, sensitive)]
+        #[filterable(type = "string")]
+        #[sortable]
+        id: String,
+        #[filterable(type = "string")]
+        cohort: String,
+        #[graphql_orm(sensitive)]
+        secret_payload: String,
+    }
+
+    schema_roots! {
+        backend: "sqlite",
+        query_custom_ops: [],
+        entities: [SensitiveAckSnapshot, SerdeSerializeRenameRecord, RetainedSensitiveLog],
+    }
+
+    type TypedReadRecord = (MutationPhase, Option<String>, Option<String>);
+
+    #[derive(Clone, Default)]
+    struct AckAndVerifyHook {
+        events: Arc<Mutex<Vec<MutationEvent>>>,
+        acknowledged_count: Arc<Mutex<usize>>,
+        typed_reads: Arc<Mutex<Vec<TypedReadRecord>>>,
+    }
+
+    impl MutationHook for AckAndVerifyHook {
+        fn on_mutation<'a>(
+            &'a self,
+            _ctx: Option<&'a async_graphql::Context<'_>>,
+            mutation: &'a mut MutationContext<'_>,
+            event: &'a MutationEvent,
+        ) -> BoxFuture<'a, async_graphql::Result<()>> {
+            Box::pin(async move {
+                self.events.lock().unwrap().push(event.clone());
+                if event.entity_name == "SensitiveAckSnapshot" {
+                    // Documented `?` pattern from runtime-and-writes.md
+                    let before = event.before::<SensitiveAckSnapshot>()?;
+                    let after = event.after::<SensitiveAckSnapshot>()?;
+                    self.typed_reads.lock().unwrap().push((
+                        event.phase.clone(),
+                        before.map(|row| row.secret_digest.clone()),
+                        after.map(|row| row.secret_digest.clone()),
+                    ));
+                    if event.phase == MutationPhase::Before
+                        && let Some(current) = before
+                    {
+                        let incoming_seq = event
+                            .changes
+                            .iter()
+                            .find(|c| c.field == "sequence")
+                            .and_then(|c| match c.value {
+                                SqlValue::Int(v) => Some(v),
+                                _ => None,
+                            });
+                        if incoming_seq == Some(current.sequence)
+                            && mutation.can_acknowledge_without_write()
+                        {
+                            mutation.acknowledge_without_write()?;
+                            *self.acknowledged_count.lock().unwrap() += 1;
+                        }
+                    }
+                }
+                Ok(())
+            })
+        }
+    }
+
+    impl SetDeleteEntity for GqlSensitivePkRecord {}
+
+    struct AllowRetentionPolicy;
+
+    impl EntityPolicy<SqliteBackend> for AllowRetentionPolicy {
+        fn can_access_entity<'a>(
+            &'a self,
+            _ctx: Option<&'a async_graphql::Context<'_>>,
+            _db: &'a Database<SqliteBackend>,
+            _entity_name: &'static str,
+            _policy_key: Option<&'static str>,
+            _access: EntityAccessKind,
+            _surface: EntityAccessSurface,
+        ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+            Box::pin(async { Ok(true) })
+        }
+    }
+
+    #[tokio::test]
+    async fn typed_hook_state_and_upsert_acknowledge_succeed_for_sensitive_graphql_entity() {
+        let mut db = Database::<SqliteBackend>::connect_sqlite("sqlite::memory:")
+            .await
+            .expect("connect");
+        <DefaultBackend as WriteBackend>::execute_with_binds(
+            db.pool(),
+            "CREATE TABLE sensitive_ack_snapshots (id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, sequence INTEGER NOT NULL, secret_digest TEXT NOT NULL)",
+            &[],
+        )
+        .await
+        .expect("create table");
+        let hook = AckAndVerifyHook::default();
+        db.set_mutation_hook(hook.clone());
+
+        let schema = schema_builder(db.clone())
+            .data(AuthSubject::new("ack-actor"))
+            .finish();
+
+        // 1. Initial upsert (create branch)
+        let create = schema
+            .execute(
+                r#"mutation {
+                    upsertSensitiveAckSnapshot(input: {
+                        id: "ack-pk-1",
+                        slug: "node-a",
+                        sequence: 1,
+                        secretDigest: "raw-digest-1"
+                    }) { success action error }
+                }"#,
+            )
+            .await;
+        assert!(create.errors.is_empty(), "{create:?}");
+        let json = create.data.into_json().unwrap();
+        assert_eq!(json["upsertSensitiveAckSnapshot"]["success"], true);
+
+        // 2. Idempotent retry with same sequence triggers acknowledge_without_write()
+        let retry = schema
+            .execute(
+                r#"mutation {
+                    upsertSensitiveAckSnapshot(input: {
+                        id: "ack-pk-ignored",
+                        slug: "node-a",
+                        sequence: 1,
+                        secretDigest: "raw-digest-1"
+                    }) { success action error }
+                }"#,
+            )
+            .await;
+        assert!(retry.errors.is_empty(), "{retry:?}");
+        let json = retry.data.into_json().unwrap();
+        assert_eq!(json["upsertSensitiveAckSnapshot"]["success"], true);
+        assert!(json["upsertSensitiveAckSnapshot"]["action"].is_null());
+        assert_eq!(*hook.acknowledged_count.lock().unwrap(), 1);
+
+        // 3. Advancing sequence updates the row
+        let update = schema
+            .execute(
+                r#"mutation {
+                    upsertSensitiveAckSnapshot(input: {
+                        id: "ack-pk-ignored",
+                        slug: "node-a",
+                        sequence: 2,
+                        secretDigest: "raw-digest-2"
+                    }) { success action error }
+                }"#,
+            )
+            .await;
+        assert!(update.errors.is_empty(), "{update:?}");
+
+        // Verify typed reads saw the real unredacted host struct values
+        let typed = hook.typed_reads.lock().unwrap().clone();
+        assert!(typed.contains(&(MutationPhase::After, None, Some("raw-digest-1".into()))));
+        assert!(typed.contains(&(
+            MutationPhase::After,
+            Some("raw-digest-1".into()),
+            Some("raw-digest-2".into()),
+        )));
+
+        // Verify event.id, event.changes, and EntityState::as_json() are all redacted
+        let events = hook.events.lock().unwrap().clone();
+        assert!(!events.is_empty());
+        for event in &events {
+            assert_eq!(event.id, "[redacted]");
+            for change in &event.changes {
+                let rendered = format!("{:?}", change.value);
+                assert!(!rendered.contains("ack-pk-"), "leaked pk: {rendered}");
+                assert!(
+                    !rendered.contains("raw-digest-"),
+                    "leaked secret: {rendered}"
+                );
+            }
+            for state in [&event.before_state, &event.after_state]
+                .into_iter()
+                .flatten()
+            {
+                let json = state.as_json();
+                assert_eq!(json["id"], "[redacted]");
+                assert_eq!(json["secretDigest"], "[redacted]");
+                let rendered = json.to_string();
+                assert!(!rendered.contains("ack-pk-"));
+                assert!(!rendered.contains("raw-digest-"));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn serde_serialize_rename_and_rename_all_are_redacted_in_hook_state() {
+        let mut db = Database::<SqliteBackend>::connect_sqlite("sqlite::memory:")
+            .await
+            .expect("connect");
+        <DefaultBackend as WriteBackend>::execute_with_binds(
+            db.pool(),
+            "CREATE TABLE serde_serialize_rename_records (id TEXT PRIMARY KEY, primary_secret TEXT NOT NULL, secondary_secret TEXT NOT NULL, note TEXT NOT NULL)",
+            &[],
+        )
+        .await
+        .expect("create table");
+        let hook = RecordingHook::default();
+        db.set_mutation_hook(hook.clone());
+
+        let schema = schema_builder(db.clone())
+            .data(AuthSubject::new("serde-actor"))
+            .finish();
+        let response = schema
+            .execute(
+                r#"mutation {
+                    createSerdeSerializeRenameRecord(input: {
+                        id: "serde-1",
+                        primarySecret: "top-primary-secret",
+                        secondarySecret: "top-secondary-secret",
+                        note: "plain"
+                    }) { success error }
+                }"#,
+            )
+            .await;
+        assert!(response.errors.is_empty(), "{response:?}");
+
+        let events = hook.events.lock().unwrap().clone();
+        let after = events
+            .iter()
+            .find(|e| e.phase == MutationPhase::After)
+            .expect("after event");
+        let state = after.after_state.as_ref().expect("after state");
+        let json = state.as_json();
+        assert_eq!(json["wire_secret_alias"], "[redacted]");
+        assert_eq!(json["secondary-secret"], "[redacted]");
+        assert_eq!(json["note"], "plain");
+        let rendered = json.to_string();
+        assert!(!rendered.contains("top-primary-secret"));
+        assert!(!rendered.contains("top-secondary-secret"));
+
+        // Typed accessor still returns the real host row
+        let typed = after
+            .after::<SerdeSerializeRenameRecord>()
+            .expect("typed after")
+            .expect("row present");
+        assert_eq!(typed.primary_secret, "top-primary-secret");
+        assert_eq!(typed.secondary_secret, "top-secondary-secret");
+    }
+
+    #[tokio::test]
+    async fn mutation_context_composite_key_set_delete_and_retention_purge_redaction() {
+        let mut db = Database::<SqliteBackend>::connect_sqlite("sqlite::memory:")
+            .await
+            .expect("connect");
+        db.set_entity_policy(AllowRetentionPolicy);
+        for ddl in [
+            "CREATE TABLE gql_sensitive_pk_records (id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, cohort TEXT NOT NULL, secret_col TEXT NOT NULL, note TEXT NOT NULL)",
+            "CREATE TABLE composite_sensitive_key_records (tenant TEXT NOT NULL, token_id TEXT NOT NULL, note TEXT NOT NULL, PRIMARY KEY (tenant, token_id))",
+        ] {
+            <DefaultBackend as WriteBackend>::execute_with_binds(db.pool(), ddl, &[])
+                .await
+                .expect("create table");
+        }
+        let retention_plan = db
+            .schema()
+            .plan_migration_to_entities(
+                "sensitive-retention-v1",
+                "install retained_sensitive_logs with retention context",
+                &[RetainedSensitiveLog::metadata()],
+            )
+            .await
+            .expect("plan retention migration");
+        db.schema()
+            .apply_migration(&retention_plan, ApplyOptions::default())
+            .await
+            .expect("apply retention migration");
+        let hook = RecordingHook::default();
+        db.set_mutation_hook(hook.clone());
+
+        // 1. MutationContext in-context insert / update_by_id / delete_by_id
+        db.transaction(TransactionMode::StateMachine, |tx| {
+            Box::pin(async move {
+                tx.insert::<GqlSensitivePkRecord>(CreateGqlSensitivePkRecordInput {
+                    id: "tx-secret-pk-1".into(),
+                    slug: "tx-slug-1".into(),
+                    cohort: "tx".into(),
+                    secret_token: "tx-secret-val-1".into(),
+                    note: "in-tx".into(),
+                })
+                .await
+                .map_err(OrmPublicError::from)?;
+                tx.update_by_id::<GqlSensitivePkRecord>(
+                    &"tx-secret-pk-1".to_string(),
+                    UpdateGqlSensitivePkRecordInput {
+                        secret_token: Some("tx-secret-val-2".into()),
+                        note: Some("in-tx-upd".into()),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .map_err(OrmPublicError::from)?;
+                tx.delete_by_id::<GqlSensitivePkRecord>(&"tx-secret-pk-1".to_string())
+                    .await
+                    .map_err(OrmPublicError::from)?;
+                Ok(())
+            })
+        })
+        .await
+        .expect("in-context transaction");
+
+        let tx_events = std::mem::take(&mut *hook.events.lock().unwrap());
+        assert_eq!(tx_events.len(), 6);
+        for event in &tx_events {
+            assert_eq!(event.id, "[redacted]");
+            for change in &event.changes {
+                let rendered = format!("{:?}", change.value);
+                assert!(!rendered.contains("tx-secret-"));
+            }
+            for state in [&event.before_state, &event.after_state]
+                .into_iter()
+                .flatten()
+            {
+                assert!(!state.as_json().to_string().contains("tx-secret-"));
+                assert!(state.downcast_ref::<GqlSensitivePkRecord>().is_some());
+            }
+        }
+
+        // 2. Composite key with one sensitive part
+        let key = CompositeSensitiveKeyRecordKey {
+            tenant: "acme".into(),
+            token_id: "comp-secret-1".into(),
+        };
+        CompositeSensitiveKeyRecord::insert(
+            &db,
+            CreateCompositeSensitiveKeyRecordInput {
+                tenant: "acme".into(),
+                token_id: "comp-secret-1".into(),
+                note: "hello".into(),
+            },
+        )
+        .await
+        .expect("composite insert");
+        CompositeSensitiveKeyRecord::update_by_key(
+            &db,
+            &key,
+            UpdateCompositeSensitiveKeyRecordInput {
+                note: Some("updated".into()),
+            },
+        )
+        .await
+        .expect("composite update");
+        CompositeSensitiveKeyRecord::delete_by_key(&db, &key)
+            .await
+            .expect("composite delete");
+
+        let comp_events = std::mem::take(&mut *hook.events.lock().unwrap());
+        assert_eq!(comp_events.len(), 6);
+        for event in &comp_events {
+            assert_eq!(event.id, "[redacted]");
+            for change in &event.changes {
+                assert!(!format!("{:?}", change.value).contains("comp-secret-"));
+            }
+            for state in [&event.before_state, &event.after_state]
+                .into_iter()
+                .flatten()
+            {
+                assert!(!state.as_json().to_string().contains("comp-secret-"));
+                assert_eq!(state.as_json()["tenant"], "acme");
+            }
+        }
+
+        // 3. Set delete (delete_where_set_bounded) on sensitive GraphQL entity
+        GqlSensitivePkRecord::insert(
+            &db,
+            CreateGqlSensitivePkRecordInput {
+                id: "setdel-secret-pk-1".into(),
+                slug: "setdel-slug-1".into(),
+                cohort: "purge-me".into(),
+                secret_token: "setdel-secret-val-1".into(),
+                note: "to-delete".into(),
+            },
+        )
+        .await
+        .expect("insert for set_delete");
+        hook.events.lock().unwrap().clear();
+
+        let outcome = db
+            .transaction(TransactionMode::StateMachine, |tx| {
+                Box::pin(async move {
+                    tx.delete_where_set_bounded::<GqlSensitivePkRecord>(
+                        GqlSensitivePkRecordWhereInput {
+                            cohort: Some(StringFilter {
+                                eq: Some("purge-me".into()),
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        },
+                        MutationLimit::new(10)?,
+                    )
+                    .await
+                    .map_err(OrmPublicError::from)
+                })
+            })
+            .await
+            .expect("set delete");
+        assert_eq!(outcome, BoundedMutationOutcome::Applied { affected: 1 });
+        let set_events = std::mem::take(&mut *hook.events.lock().unwrap());
+        assert_eq!(set_events.len(), 2);
+        for event in &set_events {
+            assert_eq!(event.id, "[redacted]");
+            let state = event.before_state.as_ref().expect("before state");
+            assert!(!state.as_json().to_string().contains("setdel-secret-"));
+            let typed = event
+                .before::<GqlSensitivePkRecord>()
+                .expect("typed before")
+                .expect("row present");
+            assert_eq!(typed.id, "setdel-secret-pk-1");
+        }
+
+        // 4. Retention purge on append-only entity with sensitive PK and payload
+        RetainedSensitiveLog::insert(
+            &db,
+            CreateRetainedSensitiveLogInput {
+                id: "ret-secret-pk-1".into(),
+                cohort: "expired".into(),
+                secret_payload: "ret-secret-payload-1".into(),
+            },
+        )
+        .await
+        .expect("insert retained");
+        hook.events.lock().unwrap().clear();
+
+        let purged = db
+            .retention_transaction(|maintenance| {
+                Box::pin(async move {
+                    maintenance
+                        .purge::<RetainedSensitiveLog>(
+                            RetainedSensitiveLogWhereInput {
+                                cohort: Some(StringFilter {
+                                    eq: Some("expired".into()),
+                                    ..Default::default()
+                                }),
+                                ..Default::default()
+                            },
+                            MutationLimit::new(10)?,
+                        )
+                        .await
+                        .map_err(OrmPublicError::from)
+                })
+            })
+            .await
+            .expect("retention purge");
+        assert_eq!(purged, RetentionPurgeOutcome::Purged { affected: 1 });
+        let ret_events = std::mem::take(&mut *hook.events.lock().unwrap());
+        assert_eq!(ret_events.len(), 2);
+        for event in &ret_events {
+            assert_eq!(event.id, "[redacted]");
+            let state = event.before_state.as_ref().expect("before state");
+            assert!(!state.as_json().to_string().contains("ret-secret-"));
+            let typed = event
+                .before::<RetainedSensitiveLog>()
+                .expect("typed before")
+                .expect("row present");
+            assert_eq!(typed.secret_payload, "ret-secret-payload-1");
+        }
+    }
 }
 
 #[cfg(feature = "postgres")]
