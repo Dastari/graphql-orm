@@ -16,6 +16,17 @@ hidden or output-restricted fields on externally owned `SimpleObject` /
 generates batched per-hit `search_relation` target field checks, and aligns with
 [ORM 0.278.0](../../MIGRATION.md#02780-live-subscription-rechecks-and-search-field-policies).
 
+Version 0.276.0 aligns with
+[ORM 0.276.0](../../MIGRATION.md#02760-transactional-runtime-point-reads).
+
+Version 0.275.0 reduces per-entity macro expansion size and compile-time memory
+by delegating single-key repository writes, bulk GraphQL mutations, and
+per-field write policy checks to shared runtime helpers, hand-emitting
+generated `InputObject`, `Enum`, and wrapper `SimpleObject` types, removing
+dead private scalar getters, and collapsing no-op filter/order traversals. It
+aligns with ORM 0.275.0.
+[Migration](../../MIGRATION.md#02750-reduced-per-entity-macro-expansion-and-shared-repository-write-runtime)
+
 Version 0.274.0 aligns with
 [ORM 0.274.0](../../MIGRATION.md#02740-semantic-extension-scale-coverage).
 

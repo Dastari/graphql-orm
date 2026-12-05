@@ -15,6 +15,11 @@ AI 0.189.0 forwards `FieldPolicy::is_read_field_row_independent` through
 custody database wrapper. No schema or data migration is needed.
 See the [migration guide](MIGRATION.md#01850-to-01890-custody-field-policy-row-independence-forwarding).
 
+AI 0.187.0 rejects Unicode line and paragraph separators in local harness
+paths, arguments, and executable versions. The same rule applies to reviewed
+updater paths and arguments and to display-only manual update commands.
+See the [migration guide](MIGRATION.md#01870-harness-configuration-characters).
+
 AI 0.185.0 enforces per-instance `AiHarnessControlPlaneAccessPolicy` filtering
 on `aiHarnesses`, `aiHarnessQuotas`, and `aiHarnessPooledQuota` (after the
 scope-level `instance_id == None` check), adds deterministic

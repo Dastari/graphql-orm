@@ -519,13 +519,16 @@ impl Child<'_> {
         let prepare_child = prepare_row(verify_binding(quote! { input }));
         let write_child = write_row(verify_binding(quote! { entity }));
 
-        quote! {
+        let nested_input_def = crate::input_object::input_object(quote! {
             #[doc(hidden)]
-            #[derive(::graphql_orm::async_graphql::InputObject, Clone, Debug)]
+            #[derive(Clone, Debug)]
             #[graphql(name = #graphql_name, rename_fields = #field_case_rule)]
             pub struct #nested_input {
                 #(#fields)*
             }
+        });
+        quote! {
+            #nested_input_def
 
             #[doc(hidden)]
             pub struct #prepared_type {

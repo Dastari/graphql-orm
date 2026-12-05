@@ -88,6 +88,41 @@ and macros together.
   batched target-table lookups and uses the single-query native connection path
   after the upfront source preflight check.
 
+## 0.276.0: Transactional runtime point reads
+
+**No action.** Upgrade ORM and macros together. Runtime write authorities that
+need to check a referenced row can opt in to
+[locked point reads](docs/reference/graphql-orm/runtime-queries.md#transactional-locked-point-reads)
+on the active mutation transaction. Use `RuntimeRowLockMode::ForShare` when the
+decision depends on a parent row's non-key fields.
+
+## 0.275.0: Reduced per-entity macro expansion and shared repository write runtime
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together.
+Generated public Rust APIs, GraphQL SDL, operation catalogues, semantic
+catalogues, and SQL statements remain unchanged.
+
+The generated private per-field `async fn` getters of plain entities (including
+those with `spatial`, managed `RecordVersion`, or `NodeId` fields) are no longer
+emitted, so host code in the entity's own module that called one must read the
+field directly (before: `record.count(ctx).await?`; after:
+`record.count.clone()`), which does not run the field read check that the getter
+ran.
+
+- Single-key repository writes, `find_by_key`, `search_similar`, and GraphQL
+  bulk mutations (`updateMany` / `deleteMany`) now delegate to shared generic
+  runtime helpers in `graphql-orm`, and create/update field-write policy checks
+  iterate over static per-entity field descriptor tables instead of expanding
+  per-field `.await` chains in every method body.
+- Generated `InputObject`, `Enum`, and remaining wrapper `SimpleObject` types
+  are hand-emitted over shared runtime helpers in `graphql_orm::graphql`, and
+  plain entity scalar dispatch uses static field tables covering `spatial`,
+  managed `RecordVersion`, and `NodeId` fields without generating unused
+  private async getters.
+- Entities that do not declare related, derived-scalar, clock-dependent, or
+  spatial filters emit no-op stubs for those helper checks rather than
+  recursive traversals and boxed async state machines.
+
 ## Operation catalog 0.21.0: Compact semantic extension encoding
 
 **Action needed** for hosts that decode `graphql-orm.semantic-catalog`

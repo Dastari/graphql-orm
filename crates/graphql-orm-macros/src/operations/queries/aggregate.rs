@@ -100,11 +100,9 @@ pub(in crate::operations) fn aggregate(
         quote! {}
     };
     let aggregate_definitions = if entity_meta.aggregate {
-        quote! {
-            #aggregate_row_object
-
+        let metric_input = crate::input_object::input_object(quote! {
             /// One reviewed aggregate expression for this entity.
-            #[derive(Clone, Debug, ::graphql_orm::async_graphql::InputObject)]
+            #[derive(Clone, Debug)]
             #[graphql(rename_fields = #field_case_rule)]
             pub struct #aggregate_metric_input {
                 /// Canonical aggregate operator.
@@ -112,6 +110,11 @@ pub(in crate::operations) fn aggregate(
                 /// Selected public field. Omit only for row count.
                 pub field: ::std::option::Option<#aggregate_field>,
             }
+        });
+        quote! {
+            #aggregate_row_object
+
+            #metric_input
         }
     } else {
         quote! {}

@@ -37,6 +37,55 @@ for historical context.
   back into the single-query native search fast path.
   [Migration](MIGRATION.md#02780-live-subscription-rechecks-and-search-field-policies)
 
+## Unreleased - ORM/macros 0.276.0
+
+- **No action** (refs #1077). Runtime write authorities can read or check the
+  existence of a referenced row on their active mutation transaction with
+  `MutationContext::execute_runtime_key_read_locked` and
+  `MutationContext::execute_runtime_key_exists_locked`. The methods apply the
+  checked key and host-provided read restrictions under the active transaction's
+  database authority on SQLite, PostgreSQL and SQL Server.
+
+[Migration](MIGRATION.md#02760-transactional-runtime-point-reads)
+
+## Unreleased - ORM/macros 0.275.0
+
+- **No action** (refs #677, #1030). Reduce per-entity macro expansion size,
+  generated `async fn` state machines, and `rustc` compile memory without
+  changing the generated public API, GraphQL SDL, operation catalogues, or SQL:
+  - Hoist single-key repository write and key-read state machines (`insert`,
+    `insert_many`, `update_by_id`, `update_where`, `delete_by_id`,
+    `delete_where`, `replace_all`, bounded updates/deletes, `find_by_key`,
+    `search_similar`, and their `MutationContext` forms) and GraphQL bulk
+    mutations (`updateMany`, `deleteMany`) into shared generic runtime
+    functions in `graphql-orm`.
+  - Share per-entity create and update field-write policy checks across GraphQL
+    and repository paths through static descriptor tables
+    (`GeneratedCreateField` and `GeneratedUpdateField`) instead of inlining
+    per-field `.await` chains into every write resolver and repository helper.
+  - Hand-emit generated `InputObject` (`WhereInput`, `OrderByInput`,
+    `KeysetOrderByInput`, `AggregateMetricInput`, create/update/nested-create
+    inputs, and derived-scalar filters), `Enum` (`AggregateField`), and
+    remaining `SimpleObject` wrappers (`SearchEdge`, `SearchConnection`,
+    `UpsertResult`, `mutation_result!`) over shared runtime helpers.
+  - Replace dead generated private `async fn` field getters on plain
+    `GraphQLEntity` objects with static `GeneratedScalarObjectFields` table
+    dispatch, and extend scalar-object dispatch to entities with `spatial`,
+    managed `RecordVersion`, and `NodeId` fields. These private getters are no
+    longer emitted, so host code in the entity's own module that called one must
+    read the field directly (before: `record.count(ctx).await?`; after:
+    `record.count.clone()`), which does not run the field read check that the
+    getter ran.
+  - Collapse recursive no-op filter and ordering traversals on entities that do
+    not declare related, derived-scalar, clock-dependent, or spatial filters.
+  - Add `scripts/measure-macro-expansion.py` to measure expanded lines,
+    generated `async fn` counts, and single-threaded `rustc` peak RSS using
+    stable tooling.
+  [Migration](MIGRATION.md#02750-reduced-per-entity-macro-expansion-and-shared-repository-write-runtime)
+- **No action.** Repository-only entities with a sensitive primary key now report
+  a `"[redacted]"` event `id` in `update_where`, `delete_where`, and `delete_all`
+  mutation-hook events, where the raw key could previously appear.
+
 ## Unreleased - Operation catalog 0.21.0
 
 - **Action needed** for hosts that decode `graphql-orm.semantic-catalog`
