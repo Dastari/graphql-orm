@@ -72,6 +72,15 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.278.0; `graphql-orm-macros` 0.278.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.25.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.34.0; `graphql-orm-ai` 0.189.0; `graphql-orm-ai-harnesses` 0.1.0; `graphql-orm-router-protocol` 0.6.0; `graphql-orm-router` 0.26.0.
 
+- **No action** — AI harnesses 0.2.0 parses the real `$GROK_HOME/auth.json`
+  `"<issuer>::<uuid>"` entry shape (requiring a non-empty `key` or
+  `refresh_token` and surfacing a sanitized `email` label), derives Codex
+  reasoning-token inclusion from each event's `total_tokens` rather than
+  guessing `last_usage_includes_reasoning = false`, opens `transcript_root`
+  with `O_DIRECTORY | O_NOFOLLOW` and Linux `/proc/self/fd` canonicalization,
+  passes an explicit minimal `PATH` to `Mise` updaters, and documents that
+  native updaters update the service user's default install.
+  [AI harnesses migration](../../crates/graphql-orm-ai-harnesses/MIGRATION.md#010-to-020-grok-auth-shape-reasoning-accounting-and-scanner-hardening)
 - **Action needed** to apply additive `AiSchemaModule` `0.88.0` (no data
   migration needed). AI 0.190.0 adds per-principal session triage
   (`settle`/`unsettle` with `PendingTurnEnd` deferred settling and automatic

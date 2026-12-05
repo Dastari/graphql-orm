@@ -789,3 +789,46 @@ pub(crate) fn read_bounded_profile_file(
     })?;
     Ok(Some(text))
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::open_regular_file_nofollow;
+    use graphql_orm_ai::AiError;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// R3-N1 regression test: directly exercises `open_regular_file_nofollow`
+    /// on a Unix FIFO (bypassing the transcript directory walker) under a
+    /// strict timeout to prove `O_NONBLOCK` + `fstat` rejects FIFOs without
+    /// hanging `open()`.
+    #[test]
+    fn open_regular_file_nofollow_rejects_fifo_without_blocking() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fifo_path = dir.path().join("direct-fifo.jsonl");
+        let status = std::process::Command::new("/usr/bin/mkfifo")
+            .arg(&fifo_path)
+            .status()
+            .or_else(|_| {
+                std::process::Command::new("/bin/mkfifo")
+                    .arg(&fifo_path)
+                    .status()
+            })
+            .expect("invoke mkfifo");
+        assert!(status.success(), "mkfifo failed");
+
+        let (tx, rx) = mpsc::channel();
+        let path_for_thread = fifo_path.clone();
+        std::thread::spawn(move || {
+            let result = open_regular_file_nofollow(&path_for_thread, 4096);
+            let _ = tx.send(result);
+        });
+
+        let result = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("open_regular_file_nofollow must not block on a FIFO");
+        assert!(
+            matches!(result, Err(AiError::InvalidConfiguration(_))),
+            "FIFO must be rejected as non-regular file"
+        );
+    }
+}
