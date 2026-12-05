@@ -132,13 +132,18 @@ pub struct AiSessionTriagePage {
     /// visit state, sorted deterministically with pinned sessions first.
     pub entries: Vec<AiSessionTriageEntry>,
     /// Whether additional matching sessions exist beyond the requested `limit`
-    /// within the scanned candidate set.
+    /// within the scanned candidate set. There is no continuation cursor:
+    /// `limit` is at most 200, so a caller needing more matching sessions must
+    /// narrow the filter.
     pub has_more: bool,
     /// Whether the underlying scan reached the configured scan bound
     /// (`AiSessionTriageLimits::maximum_list_scan_sessions`), meaning older
     /// unpinned/unsnoozed sessions outside the recent activity window (such as
     /// older unread sessions) or additional triage rows beyond the scan bound
-    /// were not examined.
+    /// were not examined. It is computed before the access-policy permission
+    /// filter and, for triage-row scans, before the archived-session filter, so
+    /// it can be `true` even when `entries` is empty. It reflects only the
+    /// count of the calling principal's own sessions and triage rows.
     pub scan_truncated: bool,
 }
 
