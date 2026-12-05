@@ -39,6 +39,24 @@ unchanged.
   `--shape write-modes` covering upsert, compare-and-swap, append-only,
   composite keys, `derived_scalar`, and `federation_key`.
 
+## 0.282.0: Search-relation primary-key cache coverage
+
+**No action.** Upgrade ORM and macros together. Behaviour is unchanged.
+
+- The chunk-local primary-key policy cache for batched `search_relation` checks
+  is now tested for targets with Uuid, Bool, Bytes and composite primary keys
+  on SQLite, PostgreSQL and SQL Server.
+- Rows written outside the ORM can share a cache key (for example a non-STRICT
+  SQLite `TEXT` key holding both `'a'` and `x'61'`). The batch read merges
+  shared entries deny-wins, so without concurrent writes this can only
+  over-deny. A row that first appears in a recheck, such as one inserted
+  between the two reads, can reuse a colliding allowed row's decision; that
+  needs both such a collision and a concurrent write.
+- The batch read and the per-key rechecks of one chunk are separate
+  statements. Under concurrent writes, a recheck row whose primary key is
+  cached keeps the decision made on the version the batch read. The per-key
+  checks that preceded batching were not atomic across keys either.
+
 ## 0.281.0: Batched search-relation recheck and primary-key policy cache
 
 **No action.** Upgrade ORM and macros together.

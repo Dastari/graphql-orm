@@ -36,6 +36,17 @@ for historical context.
   2,019.7 MiB to 2,018.4 MiB RSS.
   [Migration](MIGRATION.md#02850-hoisted-repository-write-modes-and-extended-scalar-object-dispatch)
 
+## Unreleased - ORM/macros 0.282.0
+
+- **No action** (refs #1116). No behaviour change. Add `search_relation`
+  field-policy coverage for targets with Uuid, Bool, Bytes and composite
+  primary keys on SQLite, PostgreSQL and SQL Server, and correct the notes on
+  the chunk-local primary-key policy cache: rows written outside the ORM can
+  share a cache key, which can only over-deny unless a concurrent write also
+  adds a colliding row between the batch read and a recheck, and under
+  concurrent writes one chunk can combine its batch and recheck snapshots.
+  [Migration](MIGRATION.md#02820-search-relation-primary-key-cache-coverage)
+
 ## Unreleased - ORM/macros 0.281.0
 
 - **No action** (refs #1110). Optimize batched `search_relation` field-policy

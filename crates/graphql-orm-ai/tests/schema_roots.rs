@@ -38,6 +38,7 @@ mod full {
             AiProposalQueryRoot,
             AiRuleQueryRoot,
             AiSkillQueryRoot,
+            AiUsageRollupQueryRoot,
         ],
         extra_mutation_types: [
             AiMutationRoot,
@@ -60,7 +61,7 @@ mod usage_only {
         backend: "sqlite",
         schema_policy: "managed",
         entities: [Note],
-        extra_query_types: [AiUsageQueryRoot],
+        extra_query_types: [AiUsageQueryRoot, AiUsageRollupQueryRoot],
     }
 }
 
@@ -72,24 +73,38 @@ async fn ai_roots_compose_with_an_ordinary_entity() {
     assert!(full.contains("type Note {"));
 
     #[cfg(not(graphql_case_pascal))]
-    let (query, mutation, subscription, usage, harness) = (
+    let (query, mutation, subscription, usage, harness, usage_rollup, usage_details) = (
         "aiSessions",
         "createAiSession",
         "aiSessionEvents",
         "aiUsage",
         "aiHarnesses",
+        "aiUsageRollup",
+        "aiUsageDetails",
     );
     #[cfg(graphql_case_pascal)]
-    let (query, mutation, subscription, usage, harness) = (
+    let (query, mutation, subscription, usage, harness, usage_rollup, usage_details) = (
         "AiSessions",
         "CreateAiSession",
         "AiSessionEvents",
         "AiUsage",
         "AiHarnesses",
+        "AiUsageRollup",
+        "AiUsageDetails",
     );
 
-    for field in [query, mutation, subscription, usage, harness] {
+    for field in [
+        query,
+        mutation,
+        subscription,
+        usage,
+        harness,
+        usage_rollup,
+        usage_details,
+    ] {
         assert!(full.contains(&format!("\t{field}(")), "{field}");
     }
-    assert!(usage_only.contains(&format!("\t{usage}(")));
+    for field in [usage, usage_rollup, usage_details] {
+        assert!(usage_only.contains(&format!("\t{field}(")), "{field}");
+    }
 }
