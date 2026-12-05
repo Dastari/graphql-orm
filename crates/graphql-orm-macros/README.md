@@ -10,12 +10,12 @@ supersedes: []
 
 # `graphql-orm-macros`
 
-Version 0.266.0 aligns with
-[ORM 0.266.0](../../MIGRATION.md#limit-semantic-type-reference-nesting-1047).
-
-The breaking release (0.265.0) extends SQL Server `mssql_type` to temporal
+The breaking release (0.267.0) extends SQL Server `mssql_type` to temporal
 columns and requires it on ambiguous writable date-annotated String fields.
 [Field migration](../../MIGRATION.md#declare-sql-server-temporal-storage-521).
+
+Version 0.266.0 aligns with
+[ORM 0.266.0](../../MIGRATION.md#limit-semantic-type-reference-nesting-1047).
 
 Version 0.264.0 delegates standalone generated single-row GraphQL creates
 to the ORM runtime. [Migration](../../MIGRATION.md#02640-standalone-graphql-creates).

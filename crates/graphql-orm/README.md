@@ -10,14 +10,14 @@ supersedes: []
 
 # `graphql-orm`
 
+The breaking release (0.267.0) binds generated SQL Server writes to declared
+physical temporal columns natively by default.
+[Field migration](../../MIGRATION.md#declare-sql-server-temporal-storage-521).
+
 Version 0.266.0 re-exports operation catalog 0.23.0, whose
 `GraphqlSemanticTypeRef` now implements `Drop` and, with `parse_graphql_type`,
 is limited to 16 nested lists.
 [Migration](../../MIGRATION.md#limit-semantic-type-reference-nesting-1047)
-
-The breaking release (0.265.0) binds generated SQL Server writes to declared
-physical temporal columns natively by default.
-[Field migration](../../MIGRATION.md#declare-sql-server-temporal-storage-521).
 
 Version 0.264.0 runs standalone generated single-row GraphQL creates through a
 shared runtime pipeline for authorization, insert, readback, and commit.
