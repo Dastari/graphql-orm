@@ -55,6 +55,9 @@ pub struct LocalStorageBackend {
     /// Whether new writes must use canonical keys; see
     /// [`Self::with_canonical_keys`].
     canonical_keys: bool,
+    /// Set once the root and internal namespace directory have been created
+    /// and opened, avoiding repeated setup syscalls on later writes.
+    internal_dir_ready: Arc<AtomicBool>,
     /// Directories below the root whose entries, and every ancestor's entry up
     /// to the root, this backend (or a clone) has synced.
     durable_dirs: Arc<Mutex<HashSet<PathBuf>>>,
@@ -96,6 +99,7 @@ impl LocalStorageBackend {
             root,
             multipart_max_part_size: crate::local_multipart::DEFAULT_MAX_PART_SIZE,
             canonical_keys: false,
+            internal_dir_ready: Arc::new(AtomicBool::new(false)),
             durable_dirs: Arc::default(),
         }
     }
@@ -253,15 +257,22 @@ impl LocalStorageBackend {
     /// refuses it. Best effort; a write that cannot create it fails on its own.
     /// Call on the blocking pool.
     pub(crate) fn ensure_internal_dir(&self) {
+        #[cfg(test)]
+        async_poll_guard::assert_off_async_worker("ensure_internal_dir");
+        if self.internal_dir_ready.load(Ordering::Acquire) {
+            return;
+        }
         if let Err(error) = std::fs::create_dir_all(&self.root) {
             tracing::warn!(kind = ?error.kind(), "local storage root setup failed");
+            return;
         }
         match Dir::open_root(&self.root) {
-            Ok(Some(root)) => {
-                if let Err(error) = root.create_dir(INTERNAL_STORAGE_DIR) {
+            Ok(Some(root)) => match root.create_dir(INTERNAL_STORAGE_DIR) {
+                Ok(_) => self.internal_dir_ready.store(true, Ordering::Release),
+                Err(error) => {
                     tracing::warn!(kind = ?error.kind(), "local storage internal directory setup failed");
                 }
-            }
+            },
             Ok(None) => {}
             Err(error) => {
                 tracing::warn!(kind = ?error.kind(), "local storage root could not be opened during setup");
@@ -271,6 +282,8 @@ impl LocalStorageBackend {
 
     /// Compares opened directory handles, never reopening either by path.
     fn aliases_internal_dir(&self, name: &str) -> bool {
+        #[cfg(test)]
+        async_poll_guard::assert_off_async_worker("aliases_internal_dir");
         let Ok(Some(root)) = Dir::open_root(&self.root) else {
             return false;
         };
@@ -412,6 +425,8 @@ impl LocalStorageBackend {
 
     /// Opens the root, or `None` when it does not exist.
     pub(crate) fn open_root(&self) -> Result<Option<Dir>, StorageError> {
+        #[cfg(test)]
+        async_poll_guard::assert_off_async_worker("open_root");
         Dir::open_root(&self.root).map_err(|source| StorageError::io(&self.root, source))
     }
 
@@ -835,7 +850,7 @@ impl ObjectStorage for LocalStorageBackend {
         let bytes = collect_storage_stream(body.body).await?;
         Ok(StorageObjectBody {
             object: object.clone(),
-            bytes: bytes.to_vec(),
+            bytes: Vec::from(bytes),
         })
     }
 
@@ -1776,6 +1791,44 @@ pub(crate) mod race_hook {
         if let Some(hook) = hook {
             hook();
         }
+    }
+}
+
+/// Test-only guard that marks the current thread while polling an async local
+/// storage future, so any blocking filesystem helper called directly on the
+/// async runtime thread fails immediately.
+#[cfg(test)]
+pub(crate) mod async_poll_guard {
+    use std::{cell::Cell, future::Future};
+
+    thread_local! {
+        static IN_ASYNC_POLL: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub(crate) fn assert_off_async_worker(operation: &str) {
+        IN_ASYNC_POLL.with(|flag| {
+            assert!(
+                !flag.get(),
+                "blocking local filesystem operation {operation} ran on an async worker thread"
+            );
+        });
+    }
+
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub(crate) async fn run_guarded<F: Future>(future: F) -> F::Output {
+        struct Reset(bool);
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                IN_ASYNC_POLL.with(|flag| flag.set(self.0));
+            }
+        }
+        let mut future = std::pin::pin!(future);
+        std::future::poll_fn(|cx| {
+            let previous = IN_ASYNC_POLL.with(|flag| flag.replace(true));
+            let _reset = Reset(previous);
+            future.as_mut().poll(cx)
+        })
+        .await
     }
 }
 

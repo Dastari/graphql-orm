@@ -525,15 +525,19 @@ the temporary name after the link leaves the object at the key. The write
 handle clears delete-on-close before it sends the link, so closing it
 preserves the published object.
 
-Uploads consume `StorageByteStream` incrementally and hash while writing.
-The backend splits large input items and coalesces small items up to a request
-limit. It flushes a partially filled batch at end of stream or after waiting
-up to 5 ms for more input. SMB2 `MaxWriteSize` is the WRITE payload limit and
-excludes protocol, signing, and encryption framing. For
-interoperability, the backend additionally caps each request at 1 MiB and rounds
-larger limits down to a 64 KiB SMB2 credit boundary. It handles partial
-acknowledgements by advancing both the slice and file offset, and rejects a
-zero-byte acknowledgement for a non-empty request.
+Uploads consume `StorageByteStream` incrementally and hash in stream order
+while writing. The backend splits large input items and coalesces small items
+up to a request limit, and pipelines up to four non-overlapping WRITE requests
+per upload (bounded by `max_transfer_concurrency`, holding at most 4 MiB in
+flight per upload) before flushing and publishing. It flushes a partially
+filled batch at end of stream or after waiting up to 5 ms for more input. SMB2
+`MaxWriteSize` is the WRITE payload limit and excludes protocol, signing, and
+encryption framing. For interoperability, the backend additionally caps each
+request at 1 MiB and rounds larger limits down to a 64 KiB SMB2 credit
+boundary. It handles partial acknowledgements per batch by advancing both the
+slice and file offset without overlapping sibling writes, rejects a zero-byte
+acknowledgement for a non-empty request, and drains in-flight writes on
+non-retryable or source-stream errors before closing the handle.
 
 New files are marked delete-on-close until the complete body is hashed and
 flushed. Cancellation guards close and remove owned temporary files. A

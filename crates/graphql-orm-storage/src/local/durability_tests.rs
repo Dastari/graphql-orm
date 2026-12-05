@@ -557,3 +557,105 @@ async fn local_blob_reads_report_lengths_and_use_larger_frames() {
         [42]
     );
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn local_operations_never_run_blocking_fs_helpers_on_async_worker() {
+    use std::sync::atomic::Ordering;
+
+    use super::async_poll_guard::run_guarded;
+
+    let temp = TempDir::new().expect("temp dir");
+    let backend = LocalStorageBackend::new(temp.path());
+    assert!(
+        !backend.internal_dir_ready.load(Ordering::Acquire),
+        "internal dir flag starts unset"
+    );
+
+    run_guarded(backend.put_blob("dir/a.bin", body(), BlobPutOptions::default()))
+        .await
+        .expect("put_blob");
+    assert!(
+        backend.internal_dir_ready.load(Ordering::Acquire),
+        "first write marks internal dir ready"
+    );
+    let cloned = backend.clone();
+    assert!(
+        cloned.internal_dir_ready.load(Ordering::Acquire),
+        "clones share the internal dir guard"
+    );
+
+    run_guarded(backend.put_blob_if_not_exists("dir/b.bin", body(), BlobPutOptions::default()))
+        .await
+        .expect("put_blob_if_not_exists")
+        .expect("created");
+    run_guarded(backend.copy_blob("dir/a.bin", "dir/c.bin"))
+        .await
+        .expect("copy_blob");
+    assert!(
+        run_guarded(backend.blob_exists("dir/a.bin"))
+            .await
+            .expect("blob_exists")
+    );
+    assert!(
+        run_guarded(backend.head_blob("dir/a.bin"))
+            .await
+            .expect("head_blob")
+            .is_some()
+    );
+    let blob = run_guarded(backend.get_blob("dir/a.bin"))
+        .await
+        .expect("get_blob");
+    drop(blob);
+    let range = run_guarded(backend.get_blob_range("dir/a.bin", 0..2))
+        .await
+        .expect("get_blob_range");
+    drop(range);
+    let page = run_guarded(backend.list_blobs_page("dir/", None, 10))
+        .await
+        .expect("list_blobs_page");
+    assert_eq!(page.keys, ["dir/a.bin", "dir/b.bin", "dir/c.bin"]);
+    run_guarded(backend.delete_blob("dir/c.bin"))
+        .await
+        .expect("delete_blob");
+    run_guarded(backend.delete_blob_once("dir/b.bin"))
+        .await
+        .expect("delete_blob_once");
+
+    let handle =
+        run_guarded(backend.start_multipart("dir/multi.bin", MultipartStartOptions::default()))
+            .await
+            .expect("start_multipart");
+    let receipt = run_guarded(backend.upload_part(&handle, 1, body()))
+        .await
+        .expect("upload_part");
+    run_guarded(backend.complete_multipart(&handle, &[receipt]))
+        .await
+        .expect("complete_multipart");
+    let _ = run_guarded(backend.list_incomplete_multipart("", None, 10))
+        .await
+        .expect("list_incomplete_multipart");
+
+    let info = run_guarded(backend.put_object_stream(
+        "media",
+        "clip.bin",
+        None,
+        ObjectMetadata::new(),
+        body(),
+    ))
+    .await
+    .expect("put_object_stream");
+    assert_eq!(info.key, "clip.bin");
+    let _ = run_guarded(backend.get_object_metadata("media", "clip.bin"))
+        .await
+        .expect("get_object_metadata");
+    let _ = run_guarded(backend.get_object_range("media", "clip.bin", 0..2))
+        .await
+        .expect("get_object_range");
+    let objects = run_guarded(backend.list_objects("media", ""))
+        .await
+        .expect("list_objects");
+    assert_eq!(objects.len(), 1);
+    run_guarded(backend.delete_object("media", "clip.bin"))
+        .await
+        .expect("delete_object");
+}
