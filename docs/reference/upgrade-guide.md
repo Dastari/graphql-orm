@@ -88,8 +88,9 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   enforces per-row field policies on local and batched observed
   `search_relation` full-text search hits (returning `PAGE_LIMIT_EXCEEDED` on
   field-policy scan budget exhaustion, honouring
-  `PaginationConfig::max_scanned_rows: None`, attributing denied target rows
-  fail-closed across non-binary key collations, and failing closed with
+  `PaginationConfig::max_scanned_rows: None`, re-checking remaining keys per
+  key with the database's own equality whenever a batched chunk has a denied or
+  unmatched target row, and failing closed with
   `AUTHORIZATION_MISCONFIGURED` for hand-written `SearchableEntity` /
   `schema_only` relation sources), and adds
   `FieldPolicy::is_read_field_row_independent` to opt row-independent policies

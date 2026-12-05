@@ -354,4 +354,91 @@ mod mssql_collation_search {
         owner.cleanup()?;
         Ok(())
     }
+
+    #[tokio::test]
+    async fn mssql_hungarian_collation_search_relation_batch_denies_digraph_expansion_variant()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut owner = owned_mssql::OwnedSqlServer::start().await?;
+        owned_mssql::execute_batch(
+            &owner.connection_string,
+            "CREATE TABLE mssql_collation_catalogs (\
+                id BIGINT PRIMARY KEY, \
+                lookup_key NVARCHAR(64) COLLATE Hungarian_CI_AS NOT NULL, \
+                title NVARCHAR(128) NOT NULL\
+             );\
+             CREATE TABLE mssql_collation_labels (\
+                id BIGINT PRIMARY KEY, \
+                lookup_key NVARCHAR(64) COLLATE Hungarian_CI_AS NOT NULL, \
+                label NVARCHAR(128) NOT NULL\
+             );\
+             INSERT INTO mssql_collation_catalogs (id, lookup_key, title) VALUES \
+                (1, N'accsa', N'hungarianbatch exact'), \
+                (2, N'acscsa', N'hungarianbatch onlyvariant digraph'), \
+                (4, N'other', N'hungarianbatch onlyvariant allowed');\
+             INSERT INTO mssql_collation_labels (id, lookup_key, label) VALUES \
+                (10, N'accsa', N'restricted'), \
+                (20, N'other', N'public');",
+        )
+        .await?;
+        let pool = graphql_orm::db::mssql::MssqlPool::connect_ado_external_writable(
+            &owner.connection_string,
+        )
+        .await?;
+        let mut db = Database::builder(pool)
+            .schema_policy(SchemaPolicy::ExternalWritable)
+            .build()
+            .with_authorized_scan_config(AuthorizedScanConfig::new([17; 32], 10, 50));
+        db.set_field_policy(DenyLabelId(10));
+
+        let schema = schema_builder(db.clone()).finish();
+
+        // Both exact key (`accsa`) and Hungarian digraph-equivalent key (`acscsa`)
+        // in the same chunk must be denied while unrelated `other` stays visible.
+        let response = schema
+            .execute(
+                r#"{
+                    mssqlCollationCatalogsSearch(search: {query: "hungarianbatch"}) {
+                        edges { node { id lookupKey } }
+                        pageInfo { totalCount }
+                    }
+                }"#,
+            )
+            .await;
+        assert!(response.errors.is_empty(), "{:?}", response.errors);
+        let json = response.data.into_json()?;
+        let result = &json["mssqlCollationCatalogsSearch"];
+        assert_eq!(
+            result["edges"],
+            graphql_orm::serde_json::json!([{"node": {"id": 4, "lookupKey": "other"}}]),
+            "Hungarian_CI_AS must deny digraph-equivalent hit `acscsa` while keeping `other` visible"
+        );
+        assert_eq!(result["pageInfo"]["totalCount"], 1);
+
+        // Even when only the unmatched variant (`acscsa`) and `other` appear in the
+        // chunk, the database-decided recheck must deny `acscsa` and keep `other`.
+        let variant_only = schema
+            .execute(
+                r#"{
+                    mssqlCollationCatalogsSearch(search: {query: "onlyvariant"}) {
+                        edges { node { id lookupKey } }
+                        pageInfo { totalCount }
+                    }
+                }"#,
+            )
+            .await;
+        assert!(variant_only.errors.is_empty(), "{:?}", variant_only.errors);
+        let variant_json = variant_only.data.into_json()?;
+        let variant_result = &variant_json["mssqlCollationCatalogsSearch"];
+        assert_eq!(
+            variant_result["edges"],
+            graphql_orm::serde_json::json!([{"node": {"id": 4, "lookupKey": "other"}}]),
+            "Hungarian_CI_AS unmatched denied target row must deny `acscsa` without hiding `other`"
+        );
+        assert_eq!(variant_result["pageInfo"]["totalCount"], 1);
+
+        drop(schema);
+        drop(db);
+        owner.cleanup()?;
+        Ok(())
+    }
 }

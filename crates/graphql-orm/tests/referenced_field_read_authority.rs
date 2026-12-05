@@ -1896,6 +1896,48 @@ async fn search_relation_target_checks_are_batched_per_candidate_batch_and_obser
     let db = db.with_read_query_observer(CaptureSql(observed.clone()));
 
     let schema = catalog::schema_builder(db.clone()).finish();
+    // An all-allowed batch with exact key matches stays on the single-query
+    // batched `IN (...)` fast path.
+    let allowed_response = schema
+        .execute(
+            Request::new(
+                "{ refCatalogsSearch(search: {query: \"allowedbatch\"}) { edges { node { id } } pageInfo { totalCount } } }",
+            )
+            .data(scoped(&["labels.list"])),
+        )
+        .await;
+    assert!(
+        allowed_response.errors.is_empty(),
+        "{:?}",
+        allowed_response.errors
+    );
+    let allowed_data = allowed_response.data.into_json().unwrap();
+    assert_eq!(
+        allowed_data["refCatalogsSearch"]["pageInfo"]["totalCount"],
+        3
+    );
+    let allowed_target_queries = observed
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|sql| sql.contains("ref_labels"))
+        .cloned()
+        .collect::<Vec<_>>();
+    assert_eq!(
+        allowed_target_queries.len(),
+        1,
+        "all-allowed candidate batch must issue a single observed ref_labels batch query: {allowed_target_queries:?}"
+    );
+    assert!(
+        allowed_target_queries[0].contains(" IN ("),
+        "batched lookup must use IN (...): {}",
+        allowed_target_queries[0]
+    );
+
+    // When a chunk contains denied target rows (`l2`, `l4`), exact-matched denied
+    // keys (`c2`, `c4`) are denied immediately and the remaining not-yet-denied
+    // keys (`c1`, `c3`, `c5`) are re-checked per key using database equality.
+    observed.lock().unwrap().clear();
     let response = schema
         .execute(
             Request::new(
@@ -1928,13 +1970,19 @@ async fn search_relation_target_checks_are_batched_per_candidate_batch_and_obser
         .collect::<Vec<_>>();
     assert_eq!(
         target_queries.len(),
-        1,
-        "all 5 hits in one candidate batch must issue a single observed ref_labels batch query: {target_queries:?}"
+        4,
+        "chunk with 2 exact-matched denials and 3 remaining keys must run 1 batch IN (...) query plus 3 per-key rechecks: {target_queries:?}"
     );
     assert!(
         target_queries[0].contains(" IN ("),
-        "batched lookup must use IN (...): {}",
+        "initial batched lookup must use IN (...): {}",
         target_queries[0]
+    );
+    assert!(
+        target_queries[1..]
+            .iter()
+            .all(|sql| !sql.contains(" IN (") && sql.contains(" = ?")),
+        "per-key rechecks must use WHERE col = ?: {target_queries:?}"
     );
 
     observed.lock().unwrap().clear();
@@ -2169,19 +2217,19 @@ async fn search_relation_batch_denies_custom_collation_accent_width_nul_and_nume
             .collect()
     }
 
-    let cases: &[(&str, &str, &str, bool)] = &[
-        // (case_name, denied_target_key, variant_hit_key, expect_other_visible)
-        ("accent_stable_target", "cafe", "café", true),
-        ("accent_unstable_target", "café", "cafe", false),
-        ("fullwidth_stable_target", "ABC", "ＡＢＣ", true),
-        ("fullwidth_unstable_target", "ＡＢＣ", "ABC", false),
-        ("nul_stable_target", "nul", "nul\0", true),
-        ("nul_unstable_target", "nul\0", "nul", false),
-        ("punctuation_and_leading_zero", "item-007", "ITEM_7", true),
-        ("numeric_date_leading_zero", "2026-01-05", "2026-1-5", true),
+    let cases: &[(&str, &str, &str)] = &[
+        // (case_name, denied_target_key, variant_hit_key)
+        ("accent_ascii_target", "cafe", "café"),
+        ("accent_nonascii_target", "café", "cafe"),
+        ("fullwidth_ascii_target", "ABC", "ＡＢＣ"),
+        ("fullwidth_nonascii_target", "ＡＢＣ", "ABC"),
+        ("nul_ascii_target", "nul", "nul\0"),
+        ("nul_nonascii_target", "nul\0", "nul"),
+        ("punctuation_and_leading_zero", "item-007", "ITEM_7"),
+        ("numeric_date_leading_zero", "2026-01-05", "2026-1-5"),
     ];
 
-    for &(case_name, target_key, variant_key, expect_other_visible) in cases {
+    for &(case_name, target_key, variant_key) in cases {
         let options = SqliteConnectOptions::new()
             .in_memory(true)
             .collation("FOLD", |left, right| {
@@ -2279,26 +2327,196 @@ async fn search_relation_batch_denies_custom_collation_accent_width_nul_and_nume
             response.errors
         );
         let data = response.data.into_json().unwrap();
-        if expect_other_visible {
-            assert_eq!(
-                data["refCatalogsSearch"]["edges"],
-                serde_json::json!([{"node": {"id": "other"}}]),
-                "{case_name}: denied target row for {target_key:?} must also deny collation-equivalent hit {variant_key:?} while keeping unrelated stable hit visible"
-            );
-            assert_eq!(
-                data["refCatalogsSearch"]["pageInfo"]["totalCount"], 1,
-                "{case_name}: denied collation-equivalent hit must be excluded from totalCount"
-            );
-        } else {
-            assert_eq!(
-                data["refCatalogsSearch"]["edges"],
-                serde_json::json!([]),
-                "{case_name}: unstable denied target key {target_key:?} must deny the whole chunk fail-closed"
-            );
-            assert_eq!(
-                data["refCatalogsSearch"]["pageInfo"]["totalCount"], 0,
-                "{case_name}: whole-chunk denial must report totalCount 0"
-            );
+        assert_eq!(
+            data["refCatalogsSearch"]["edges"],
+            serde_json::json!([{"node": {"id": "other"}}]),
+            "{case_name}: denied target row for {target_key:?} must also deny collation-equivalent hit {variant_key:?} while keeping unrelated allowed hit visible"
+        );
+        assert_eq!(
+            data["refCatalogsSearch"]["pageInfo"]["totalCount"], 1,
+            "{case_name}: denied collation-equivalent hit must be excluded from totalCount"
+        );
+    }
+}
+
+#[tokio::test]
+async fn search_relation_chunk_denial_uses_database_equality_and_preserves_unrelated_allowed_hits()
+{
+    use catalog::{RefCatalog, RefLabel};
+    use graphql_orm::sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+
+    struct DenyLabelIds(&'static [&'static str]);
+    impl FieldPolicy for DenyLabelIds {
+        fn can_read_field<'a>(
+            &'a self,
+            _: &'a async_graphql::Context<'_>,
+            _: &'a Database,
+            entity: &'static str,
+            field: &'static str,
+            _: Option<&'static str>,
+            record: Option<&'a (dyn Any + Send + Sync)>,
+        ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+            Box::pin(async move {
+                if entity == "RefLabel"
+                    && field == "label"
+                    && let Some(label) = record.and_then(|r| r.downcast_ref::<RefLabel>())
+                {
+                    return Ok(!self.0.contains(&label.id.as_str()));
+                }
+                Ok(true)
+            })
+        }
+
+        fn can_write_field<'a>(
+            &'a self,
+            _: &'a async_graphql::Context<'_>,
+            _: &'a Database,
+            _: &'static str,
+            _: &'static str,
+            _: Option<&'static str>,
+            _: Option<&'a (dyn Any + Send + Sync)>,
+            _: Option<&'a (dyn Any + Send + Sync)>,
+        ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+            Box::pin(async { Ok(true) })
         }
     }
+
+    // Custom collation equating ASCII `v` and `w` (like traditional Finnish/Swedish
+    // tailorings) so printable-ASCII strings `vax` and `wax` compare equal.
+    let setup = |denied_ids: &'static [&'static str]| async move {
+        let options =
+            SqliteConnectOptions::new()
+                .in_memory(true)
+                .collation("VW_TRAD", |left, right| {
+                    let fold = |s: &str| s.to_ascii_lowercase().replace('w', "v");
+                    fold(left).cmp(&fold(right))
+                });
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .unwrap();
+        let mut db = Database::builder(pool).build();
+        let target = SchemaModel::from_entities(&[RefCatalog::metadata(), RefLabel::metadata()]);
+        let plan = build_migration_plan(
+            DatabaseBackend::Sqlite,
+            &SchemaModel {
+                extensions: Vec::new(),
+                tables: Vec::new(),
+            },
+            &target,
+        );
+        for statement in &plan.statements {
+            let statement =
+                if statement.contains("CREATE TABLE") && statement.contains("ref_labels") {
+                    statement.replace(
+                        "catalog_id TEXT NOT NULL",
+                        "catalog_id TEXT NOT NULL COLLATE VW_TRAD",
+                    )
+                } else {
+                    statement.clone()
+                };
+            graphql_orm::sqlx::query(&statement)
+                .execute(db.pool())
+                .await
+                .unwrap();
+        }
+        for (id, title) in [
+            ("vax", "dbdecide exact"),
+            ("wax", "dbdecide variant"),
+            ("café", "dbdecide nonascii_denied"),
+            ("other", "dbdecide allowed_ascii"),
+            ("naïve", "dbdecide allowed_nonascii"),
+            ("nolabel", "dbdecide allowed_nolabel"),
+        ] {
+            graphql_orm::sqlx::query("INSERT INTO ref_catalogs (id, title) VALUES (?1, ?2)")
+                .bind(id)
+                .bind(title)
+                .execute(db.pool())
+                .await
+                .unwrap();
+        }
+        for (id, catalog_id, label) in [
+            ("l_vax", "vax", "restricted"),
+            ("l_cafe", "café", "restricted"),
+            ("l_other", "other", "public"),
+            ("l_naive", "naïve", "public"),
+        ] {
+            graphql_orm::sqlx::query(
+                "INSERT INTO ref_labels (id, catalog_id, label) VALUES (?1, ?2, ?3)",
+            )
+            .bind(id)
+            .bind(catalog_id)
+            .bind(label)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        }
+        RefCatalog::rebuild_search_index(&db).await.unwrap();
+        db.set_field_policy(DenyLabelIds(denied_ids));
+        db
+    };
+
+    // Case 1: denying `l_vax` must deny both `vax` and collation-equivalent `wax`
+    // while keeping unrelated hits (`café`, `other`, `naïve`, `nolabel`) visible.
+    let db_vw = setup(&["l_vax"]).await;
+    let schema_vw = catalog::schema_builder(db_vw).finish();
+    let response_vw = schema_vw
+        .execute(
+            Request::new(
+                "{ refCatalogsSearch(search: {query: \"dbdecide\"}) { edges { node { id } } pageInfo { totalCount } } }",
+            )
+            .data(scoped(&["labels.list"])),
+        )
+        .await;
+    assert!(response_vw.errors.is_empty(), "{:?}", response_vw.errors);
+    let data_vw = response_vw.data.into_json().unwrap();
+    let mut ids_vw = data_vw["refCatalogsSearch"]["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|edge| edge["node"]["id"].as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    ids_vw.sort();
+    assert_eq!(
+        ids_vw,
+        vec!["café", "naïve", "nolabel", "other"],
+        "custom VW_TRAD collation must deny `vax` and `wax` without hiding unrelated allowed hits"
+    );
+    assert_eq!(data_vw["refCatalogsSearch"]["pageInfo"]["totalCount"], 4);
+
+    // Case 2: denying a non-ASCII key (`café`) in the same chunk must not hide
+    // unrelated allowed hits (`vax`, `wax`, `other`, `naïve`, `nolabel`).
+    let db_nonascii = setup(&["l_cafe"]).await;
+    let schema_nonascii = catalog::schema_builder(db_nonascii).finish();
+    let response_nonascii = schema_nonascii
+        .execute(
+            Request::new(
+                "{ refCatalogsSearch(search: {query: \"dbdecide\"}) { edges { node { id } } pageInfo { totalCount } } }",
+            )
+            .data(scoped(&["labels.list"])),
+        )
+        .await;
+    assert!(
+        response_nonascii.errors.is_empty(),
+        "{:?}",
+        response_nonascii.errors
+    );
+    let data_nonascii = response_nonascii.data.into_json().unwrap();
+    let mut ids_nonascii = data_nonascii["refCatalogsSearch"]["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|edge| edge["node"]["id"].as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    ids_nonascii.sort();
+    assert_eq!(
+        ids_nonascii,
+        vec!["naïve", "nolabel", "other", "vax", "wax"],
+        "denying a non-ASCII target key must not hide unrelated allowed hits in the same chunk"
+    );
+    assert_eq!(
+        data_nonascii["refCatalogsSearch"]["pageInfo"]["totalCount"],
+        5
+    );
 }

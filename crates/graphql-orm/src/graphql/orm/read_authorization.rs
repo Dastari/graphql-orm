@@ -532,142 +532,67 @@ fn search_relation_key_alias(index: usize, existing_columns: &[&str]) -> String 
     alias
 }
 
-const MAX_REDUCED_KEY_FORMS: usize = 8;
-
-/// Returns `true` iff every byte in `part` is printable ASCII (`0x20..=0x7E`).
-///
-/// Any non-printable-ASCII byte (accents, full-width forms, kana, ligatures,
-/// locale-specific folds such as Turkish `İ`/`ı`, NUL, or other control
-/// characters) marks a string key part as unstable so denial attribution fails
-/// closed across arbitrary database collations.
-fn is_stable_string_part(part: &str) -> bool {
-    part.bytes().all(|byte| (0x20..=0x7E).contains(&byte))
+struct SearchRelationTargetAuth<'a, 'ctx, B: OrmBackend> {
+    db: &'a Database<B>,
+    ctx: Option<&'a async_graphql::Context<'ctx>>,
+    auth: Option<&'a DbAuthContext>,
+    per_key_sql: &'a str,
+    mssql_types: &'a [&'static str],
+    target_entity_name: &'static str,
+    row_dependent_fields: &'a [(&'static str, Option<&'static str>)],
 }
 
-fn strip_leading_zeros_in_digit_runs(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let bytes = input.as_bytes();
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index].is_ascii_digit() {
-            let start = index;
-            while index < bytes.len() && bytes[index].is_ascii_digit() {
-                index += 1;
-            }
-            let trimmed = input[start..index].trim_start_matches('0');
-            if trimmed.is_empty() {
-                out.push('0');
-            } else {
-                out.push_str(trimmed);
-            }
-        } else {
-            out.push(bytes[index] as char);
-            index += 1;
-        }
-    }
-    out
-}
-
-fn filter_ascii_alnum_lowercase(input: &str) -> String {
-    input
-        .bytes()
-        .filter(u8::is_ascii_alphanumeric)
-        .map(|byte| byte.to_ascii_lowercase() as char)
-        .collect()
-}
-
-/// Reduce a printable-ASCII string key part to its collation-invariant reduced
-/// form(s), or return `None` if the part is unstable.
-///
-/// The primary reduced form ASCII-lowercases the input, keeps only `[a-z0-9]`
-/// (covering padding and punctuation-ignoring collations such as ICU `shifted`),
-/// and strips leading zeros from each digit run (covering numeric collations
-/// such as ICU `kn=on`). When stripping leading zeros before removing
-/// punctuation yields a second form (e.g. `2026-01-05` vs `2026-1-5`), both
-/// forms are returned so either collation style matches.
-fn reduce_stable_string_part(part: &str) -> Option<Vec<String>> {
-    if !is_stable_string_part(part) {
-        return None;
-    }
-    let after_filter = strip_leading_zeros_in_digit_runs(&filter_ascii_alnum_lowercase(part));
-    let before_filter = strip_leading_zeros_in_digit_runs(&filter_ascii_alnum_lowercase(
-        &strip_leading_zeros_in_digit_runs(part),
-    ));
-    if before_filter == after_filter {
-        Some(vec![after_filter])
-    } else {
-        Some(vec![after_filter, before_filter])
-    }
-}
-
-/// Classify a relation key as stable and compute its reduced form(s) for
-/// fail-closed denial attribution under SQL `IN` / equality collations.
-///
-/// A key is stable iff every `String` part contains only printable ASCII
-/// (`0x20..=0x7E`) and every typed non-string part (`Uuid`, `Int`, `Float`,
-/// `Bool`) parses into its canonical form (with `NaN` treated as unstable).
-/// Returns `None` for unstable keys so callers fail closed: an unstable denied
-/// target row denies the whole chunk, while a stable denied target row denies
-/// every chunk key sharing a reduced form plus every unstable chunk key.
-fn reduced_relation_key_forms(
+async fn authorize_search_relation_target_rows_for_key<Target, B>(
+    target_auth: &SearchRelationTargetAuth<'_, '_, B>,
+    key_to_hits: &std::collections::HashMap<crate::graphql::loaders::RelationKey, Vec<usize>>,
+    allowed_hits: &mut [bool],
     key: &crate::graphql::loaders::RelationKey,
-    kinds: &[crate::graphql::loaders::RelationKeyPartKind],
-) -> Option<Vec<Vec<String>>> {
-    use crate::graphql::loaders::RelationKeyPartKind;
-    if key.parts().len() != kinds.len() {
-        return None;
-    }
-    let mut forms: Vec<Vec<String>> = vec![Vec::with_capacity(kinds.len())];
-    for (part, kind) in key.parts().iter().zip(kinds) {
-        let part_forms = match kind {
-            RelationKeyPartKind::String => reduce_stable_string_part(part)?,
-            RelationKeyPartKind::Uuid => {
-                let uuid = uuid::Uuid::parse_str(part.trim()).ok()?;
-                vec![uuid.to_string()]
-            }
-            RelationKeyPartKind::Int => {
-                let value = part.trim().parse::<i128>().ok()?;
-                vec![value.to_string()]
-            }
-            RelationKeyPartKind::Float => {
-                let value = part.trim().parse::<f64>().ok()?;
-                if value.is_nan() {
-                    return None;
-                }
-                let canonical = if value == 0.0 { 0.0 } else { value };
-                vec![canonical.to_string()]
-            }
-            RelationKeyPartKind::Bool => {
-                let canonical = match part.trim().to_ascii_lowercase().as_str() {
-                    "true" | "1" => "true",
-                    "false" | "0" => "false",
-                    _ => return None,
-                };
-                vec![canonical.to_owned()]
-            }
-        };
-        if part_forms.len() == 1 {
-            let single = &part_forms[0];
-            for form in &mut forms {
-                form.push(single.clone());
-            }
-        } else {
-            let expanded_len = forms.len().checked_mul(part_forms.len())?;
-            if expanded_len > MAX_REDUCED_KEY_FORMS {
-                return None;
-            }
-            let mut next = Vec::with_capacity(expanded_len);
-            for existing in &forms {
-                for candidate in &part_forms {
-                    let mut combined = existing.clone();
-                    combined.push(candidate.clone());
-                    next.push(combined);
+    values: &[SqlValue],
+) -> async_graphql::Result<()>
+where
+    Target: Entity + DatabaseEntity + FromSqlRow<B> + Send + Sync + 'static,
+    B: OrmBackend,
+{
+    let binds = values
+        .iter()
+        .enumerate()
+        .map(|(index, value)| {
+            value
+                .clone()
+                .with_mssql_type(target_auth.mssql_types[index])
+        })
+        .collect::<Vec<_>>();
+    let rows = B::fetch_rows_with_auth(
+        target_auth.db.pool(),
+        target_auth.per_key_sql,
+        &binds,
+        target_auth.auth,
+    )
+    .await
+    .map_err(graphql_error_from_sqlx)?;
+    target_auth
+        .db
+        .observe_read(target_auth.per_key_sql, rows.len());
+    for row in rows {
+        let target = Target::from_row(&row).map_err(graphql_error_from_sqlx)?;
+        if !evaluate_search_relation_target_row(
+            target_auth.db,
+            target_auth.ctx,
+            target_auth.target_entity_name,
+            target_auth.row_dependent_fields,
+            &target,
+        )
+        .await?
+        {
+            if let Some(hit_indices) = key_to_hits.get(key) {
+                for &hit_index in hit_indices {
+                    allowed_hits[hit_index] = false;
                 }
             }
-            forms = next;
+            break;
         }
     }
-    Some(forms)
+    Ok(())
 }
 
 async fn evaluate_search_relation_target_row<Target, B>(
@@ -749,8 +674,12 @@ where
 /// target record.
 ///
 /// Runs one observed `WHERE key IN (…)` (or composite disjunction) read per
-/// backend-bind-bounded chunk per relation per candidate batch, groups rows by
-/// projected relation key, and updates `allowed_hits` fail-closed.
+/// backend-bind-bounded chunk per relation per candidate batch. When every
+/// returned target row in a chunk is allowed and maps exactly to a chunk key,
+/// no further queries run for that chunk. When a chunk contains a denied row
+/// or an unmatched returned row, each remaining not-yet-denied key in that
+/// chunk is re-checked with a per-key `WHERE key = ?` query so the database's
+/// own equality decides attribution.
 #[doc(hidden)]
 pub async fn authorize_search_relation_target_rows_batch<Target, B>(
     db: &Database<B>,
@@ -869,6 +798,23 @@ where
             })
         });
 
+    let per_key_predicates = rendered_target_cols
+        .iter()
+        .enumerate()
+        .map(|(index, column)| format!("{column} = {}", B::DIALECT.placeholder(index + 1)))
+        .collect::<Vec<_>>()
+        .join(" AND ");
+    let per_key_sql = format!("SELECT {columns} FROM {table} WHERE {per_key_predicates}");
+    let target_auth = SearchRelationTargetAuth {
+        db,
+        ctx,
+        auth,
+        per_key_sql: &per_key_sql,
+        mssql_types: &mssql_types,
+        target_entity_name,
+        row_dependent_fields: &row_dependent_fields,
+    };
+
     if let Some(kinds) = batch_kinds {
         let key_aliases = (0..target_columns.len())
             .map(|index| search_relation_key_alias(index, Target::column_names()))
@@ -930,40 +876,21 @@ where
                 .map_err(graphql_error_from_sqlx)?;
             db.observe_read(&sql, rows.len());
 
-            let mut reduced_to_chunk_keys: HashMap<Vec<String>, Vec<RelationKey>> =
-                HashMap::with_capacity(chunk.len());
-            let mut unstable_chunk_keys: Vec<RelationKey> = Vec::new();
-            for (chunk_key, _) in chunk {
-                if let Some(reduced_forms) = reduced_relation_key_forms(chunk_key, &kinds) {
-                    for reduced in reduced_forms {
-                        reduced_to_chunk_keys
-                            .entry(reduced)
-                            .or_default()
-                            .push(chunk_key.clone());
-                    }
-                } else {
-                    unstable_chunk_keys.push(chunk_key.clone());
-                }
-            }
+            let chunk_keys: HashSet<&RelationKey> = chunk.iter().map(|(key, _)| key).collect();
+            let mut denied_chunk_keys: HashSet<RelationKey> = HashSet::new();
+            let mut needs_per_key_recheck = false;
 
-            let mut denied_reduced_keys: HashSet<Vec<String>> = HashSet::new();
-            let mut unstable_keys_denied = unstable_chunk_keys.is_empty();
-            let mut chunk_fully_denied = false;
             for row in rows {
-                if chunk_fully_denied && ctx.is_some() {
-                    break;
-                }
                 let mut parts = Vec::with_capacity(key_aliases.len());
                 for alias in &key_aliases {
                     parts.push(B::try_get_string(&row, alias).map_err(graphql_error_from_sqlx)?);
                 }
                 let row_key = RelationKey::from_projected_parts(parts, &kinds);
-                let reduced_row_forms = reduced_relation_key_forms(&row_key, &kinds);
-                if ctx.is_some()
-                    && unstable_keys_denied
-                    && let Some(forms) = reduced_row_forms.as_ref()
-                    && forms.iter().all(|form| denied_reduced_keys.contains(form))
-                {
+                let exact_match = chunk_keys.contains(&row_key);
+                if !exact_match {
+                    needs_per_key_recheck = true;
+                }
+                if ctx.is_some() && exact_match && denied_chunk_keys.contains(&row_key) {
                     continue;
                 }
                 let target = Target::from_row(&row).map_err(graphql_error_from_sqlx)?;
@@ -976,101 +903,49 @@ where
                 )
                 .await?
                 {
-                    let mut matched_any = false;
-                    if let Some(forms) = reduced_row_forms {
-                        // A database `IN (...)` returns each denied target row
-                        // once even when its collation equates that row with
-                        // several chunk keys. For a stable (printable-ASCII /
-                        // canonical typed) target key, deny every chunk key
-                        // sharing a reduced form (covering case, padding,
-                        // punctuation-ignoring, and numeric collations) AND
-                        // every unstable chunk key (covering accent, width,
-                        // kana, ligature, and ignorable-character folds such as
-                        // SQL Server's default collation).
-                        for form in &forms {
-                            if let Some(matching_keys) = reduced_to_chunk_keys.get(form) {
-                                matched_any = true;
-                                for matched_key in matching_keys {
-                                    if let Some(hit_indices) = key_to_hits.get(matched_key) {
-                                        for &hit_index in hit_indices {
-                                            allowed_hits[hit_index] = false;
-                                        }
-                                    }
-                                }
+                    needs_per_key_recheck = true;
+                    if exact_match {
+                        if let Some(hit_indices) = key_to_hits.get(&row_key) {
+                            for &hit_index in hit_indices {
+                                allowed_hits[hit_index] = false;
                             }
                         }
-                        if matched_any {
-                            for form in forms {
-                                denied_reduced_keys.insert(form);
-                            }
-                            if !unstable_keys_denied {
-                                unstable_keys_denied = true;
-                                for unstable_key in &unstable_chunk_keys {
-                                    if let Some(hit_indices) = key_to_hits.get(unstable_key) {
-                                        for &hit_index in hit_indices {
-                                            allowed_hits[hit_index] = false;
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        denied_chunk_keys.insert(row_key);
                     }
-                    if !matched_any {
-                        // Fail closed across the whole chunk whenever the
-                        // denied target row's projected key is unstable (non-
-                        // printable ASCII or unparseable typed projection) or
-                        // matches no chunk key even after reduction.
-                        chunk_fully_denied = true;
-                        for (chunk_key, _) in chunk {
-                            if let Some(hit_indices) = key_to_hits.get(chunk_key) {
-                                for &hit_index in hit_indices {
-                                    allowed_hits[hit_index] = false;
-                                }
-                            }
-                        }
+                }
+            }
+
+            if needs_per_key_recheck {
+                // Re-check every remaining not-yet-denied key in this chunk
+                // using the database's own `WHERE key = ?` equality so any
+                // collation- or type-equated keys match pre-batching behavior.
+                for (chunk_key, values) in chunk {
+                    if denied_chunk_keys.contains(chunk_key) {
+                        continue;
                     }
+                    authorize_search_relation_target_rows_for_key::<Target, B>(
+                        &target_auth,
+                        &key_to_hits,
+                        allowed_hits,
+                        chunk_key,
+                        values,
+                    )
+                    .await?;
                 }
             }
         }
         return Ok(());
     }
 
-    let predicates = rendered_target_cols
-        .iter()
-        .enumerate()
-        .map(|(index, column)| format!("{column} = {}", B::DIALECT.placeholder(index + 1)))
-        .collect::<Vec<_>>()
-        .join(" AND ");
-    let sql = format!("SELECT {columns} FROM {table} WHERE {predicates}");
-    for (key, values) in unique_keys {
-        let binds = values
-            .into_iter()
-            .enumerate()
-            .map(|(index, value)| value.with_mssql_type(mssql_types[index]))
-            .collect::<Vec<_>>();
-        let rows = B::fetch_rows_with_auth(db.pool(), &sql, &binds, auth)
-            .await
-            .map_err(graphql_error_from_sqlx)?;
-        db.observe_read(&sql, rows.len());
-        for row in rows {
-            let target = Target::from_row(&row).map_err(graphql_error_from_sqlx)?;
-            if !evaluate_search_relation_target_row(
-                db,
-                ctx,
-                target_entity_name,
-                &row_dependent_fields,
-                &target,
-            )
-            .await?
-            {
-                if let Some(hit_indices) = key_to_hits.get(&key) {
-                    for &hit_index in hit_indices {
-                        allowed_hits[hit_index] = false;
-                    }
-                }
-                break;
-            }
-        }
+    for (key, values) in &unique_keys {
+        authorize_search_relation_target_rows_for_key::<Target, B>(
+            &target_auth,
+            &key_to_hits,
+            allowed_hits,
+            key,
+            values,
+        )
+        .await?;
     }
     Ok(())
 }
@@ -1113,203 +988,4 @@ where
     T: RelationTraversalAuthorization,
 {
     T::authorize_relation_traversal(ctx, multiple)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{is_stable_string_part, reduced_relation_key_forms};
-    use crate::graphql::loaders::{RelationKey, RelationKeyPartKind};
-    use crate::graphql::orm::SqlValue;
-
-    fn shares_reduced_form(
-        left: &RelationKey,
-        right: &RelationKey,
-        kinds: &[RelationKeyPartKind],
-    ) -> bool {
-        let Some(left_forms) = reduced_relation_key_forms(left, kinds) else {
-            return false;
-        };
-        let Some(right_forms) = reduced_relation_key_forms(right, kinds) else {
-            return false;
-        };
-        left_forms
-            .iter()
-            .any(|form| right_forms.iter().any(|other| other == form))
-    }
-
-    #[test]
-    fn is_stable_string_part_accepts_only_printable_ascii() {
-        assert!(is_stable_string_part(""));
-        assert!(is_stable_string_part(" "));
-        assert!(is_stable_string_part("~"));
-        assert!(is_stable_string_part(
-            "abc-007_XYZ !\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"
-        ));
-
-        assert!(!is_stable_string_part("nul\0"));
-        assert!(!is_stable_string_part("tab\t"));
-        assert!(!is_stable_string_part("line\n"));
-        assert!(!is_stable_string_part("unit\x1F"));
-        assert!(!is_stable_string_part("del\x7F"));
-        assert!(!is_stable_string_part("café"));
-        assert!(!is_stable_string_part("straße "));
-        assert!(!is_stable_string_part("ａｂｃ"));
-        assert!(!is_stable_string_part("İstanbul"));
-    }
-
-    #[test]
-    fn reduced_relation_key_forms_covers_case_padding_punctuation_numeric_and_unstable() {
-        let string_kinds = [RelationKeyPartKind::String];
-        let lower = RelationKey::from_sql_values(&[SqlValue::String("abc".to_owned())]);
-        let upper = RelationKey::from_sql_values(&[SqlValue::String("ABC".to_owned())]);
-        let padded = RelationKey::from_sql_values(&[SqlValue::String("Abc   ".to_owned())]);
-        let leading = RelationKey::from_sql_values(&[SqlValue::String(" abc".to_owned())]);
-        let punctuated = RelationKey::from_sql_values(&[SqlValue::String("a-b_c".to_owned())]);
-        let other = RelationKey::from_sql_values(&[SqlValue::String("other".to_owned())]);
-
-        assert_eq!(
-            reduced_relation_key_forms(&lower, &string_kinds),
-            Some(vec![vec!["abc".to_owned()]])
-        );
-        assert!(shares_reduced_form(&lower, &upper, &string_kinds));
-        assert!(shares_reduced_form(&lower, &padded, &string_kinds));
-        assert!(shares_reduced_form(&lower, &leading, &string_kinds));
-        assert!(shares_reduced_form(&lower, &punctuated, &string_kinds));
-        assert!(!shares_reduced_form(&lower, &other, &string_kinds));
-
-        // Numeric leading-zero stripping per digit run preserves distinct numbers.
-        let item_padded = RelationKey::from_sql_values(&[SqlValue::String("item-007".to_owned())]);
-        let item_short = RelationKey::from_sql_values(&[SqlValue::String("ITEM_7".to_owned())]);
-        let item_ten = RelationKey::from_sql_values(&[SqlValue::String("item-10".to_owned())]);
-        let item_one = RelationKey::from_sql_values(&[SqlValue::String("item-1".to_owned())]);
-        assert!(shares_reduced_form(
-            &item_padded,
-            &item_short,
-            &string_kinds
-        ));
-        assert!(!shares_reduced_form(&item_ten, &item_one, &string_kinds));
-
-        let all_zeros = RelationKey::from_sql_values(&[SqlValue::String("a000b".to_owned())]);
-        let single_zero = RelationKey::from_sql_values(&[SqlValue::String("a0b".to_owned())]);
-        let no_zero = RelationKey::from_sql_values(&[SqlValue::String("ab".to_owned())]);
-        assert!(shares_reduced_form(&all_zeros, &single_zero, &string_kinds));
-        assert!(!shares_reduced_form(&single_zero, &no_zero, &string_kinds));
-
-        // Both punctuation-ignoring and numeric-only collations match separated digit runs.
-        let iso_padded = RelationKey::from_sql_values(&[SqlValue::String("2026-01-05".to_owned())]);
-        let iso_unpadded = RelationKey::from_sql_values(&[SqlValue::String("2026-1-5".to_owned())]);
-        let iso_compact = RelationKey::from_sql_values(&[SqlValue::String("20260105".to_owned())]);
-        let iso_other = RelationKey::from_sql_values(&[SqlValue::String("2026-01-06".to_owned())]);
-        assert!(shares_reduced_form(
-            &iso_padded,
-            &iso_unpadded,
-            &string_kinds
-        ));
-        assert!(shares_reduced_form(
-            &iso_padded,
-            &iso_compact,
-            &string_kinds
-        ));
-        assert!(!shares_reduced_form(&iso_padded, &iso_other, &string_kinds));
-
-        // Non-printable-ASCII keys are classified as unstable (`None`).
-        for unstable in ["café", "straße ", "ＡＢＣ", "nul\0", "tab\t", "del\x7F"] {
-            let key = RelationKey::from_sql_values(&[SqlValue::String(unstable.to_owned())]);
-            assert_eq!(
-                reduced_relation_key_forms(&key, &string_kinds),
-                None,
-                "expected {unstable:?} to be unstable"
-            );
-        }
-    }
-
-    #[test]
-    fn reduced_relation_key_forms_handles_uuids_numbers_bools_and_composites() {
-        let uuid_kinds = [RelationKeyPartKind::Uuid];
-        let canonical = uuid::Uuid::parse_str("550e8400-029b-41d4-a716-446655440000").unwrap();
-        let from_value = RelationKey::from_sql_values(&[SqlValue::Uuid(canonical)]);
-        for variant in [
-            "550e8400-029b-41d4-a716-446655440000",
-            "550E8400-029B-41D4-A716-446655440000",
-            "{550E8400-029B-41D4-A716-446655440000}",
-            " {550E8400-029B-41D4-A716-446655440000} ",
-            "550e8400029b41d4a716446655440000",
-            "urn:uuid:550e8400-029b-41d4-a716-446655440000",
-        ] {
-            let projected =
-                RelationKey::from_projected_parts(vec![variant.to_owned()], &uuid_kinds);
-            assert_eq!(
-                reduced_relation_key_forms(&projected, &uuid_kinds),
-                reduced_relation_key_forms(&from_value, &uuid_kinds),
-                "UUID variant {variant:?} should normalize to canonical form"
-            );
-        }
-        let malformed_uuid =
-            RelationKey::from_projected_parts(vec!["not-a-uuid".to_owned()], &uuid_kinds);
-        assert_eq!(
-            reduced_relation_key_forms(&malformed_uuid, &uuid_kinds),
-            None
-        );
-
-        // UUID text forms stored in String columns also share a reduced form.
-        let string_kinds = [RelationKeyPartKind::String];
-        let str_hyphen = RelationKey::from_sql_values(&[SqlValue::String(
-            "550e8400-029b-41d4-a716-446655440000".to_owned(),
-        )]);
-        let str_braced = RelationKey::from_sql_values(&[SqlValue::String(
-            "{550E8400-029B-41D4-A716-446655440000}".to_owned(),
-        )]);
-        let str_simple = RelationKey::from_sql_values(&[SqlValue::String(
-            "550e8400029b41d4a716446655440000".to_owned(),
-        )]);
-        assert!(shares_reduced_form(&str_hyphen, &str_braced, &string_kinds));
-        assert!(shares_reduced_form(&str_hyphen, &str_simple, &string_kinds));
-
-        // Signed zero canonicalization and NaN fail-closed handling for floats.
-        let float_kinds = [RelationKeyPartKind::Float];
-        let pos_zero = RelationKey::from_sql_values(&[SqlValue::Float(0.0)]);
-        let neg_zero = RelationKey::from_sql_values(&[SqlValue::Float(-0.0)]);
-        let nan = RelationKey::from_sql_values(&[SqlValue::Float(f64::NAN)]);
-        assert_eq!(
-            reduced_relation_key_forms(&pos_zero, &float_kinds),
-            reduced_relation_key_forms(&neg_zero, &float_kinds)
-        );
-        assert_eq!(reduced_relation_key_forms(&nan, &float_kinds), None);
-
-        // Int and Bool exact canonicalization.
-        let int_kinds = [RelationKeyPartKind::Int];
-        assert_eq!(
-            reduced_relation_key_forms(
-                &RelationKey::from_sql_values(&[SqlValue::Int(42)]),
-                &int_kinds,
-            ),
-            Some(vec![vec!["42".to_owned()]])
-        );
-        let bool_kinds = [RelationKeyPartKind::Bool];
-        assert_eq!(
-            reduced_relation_key_forms(
-                &RelationKey::from_projected_parts(vec!["1".to_owned()], &bool_kinds),
-                &bool_kinds,
-            ),
-            reduced_relation_key_forms(
-                &RelationKey::from_sql_values(&[SqlValue::Bool(true)]),
-                &bool_kinds,
-            )
-        );
-
-        // Composite key becomes unstable if any part is unstable.
-        let composite_kinds = [RelationKeyPartKind::Int, RelationKeyPartKind::String];
-        let stable_composite =
-            RelationKey::from_sql_values(&[SqlValue::Int(7), SqlValue::String("Abc".to_owned())]);
-        let unstable_composite =
-            RelationKey::from_sql_values(&[SqlValue::Int(7), SqlValue::String("café".to_owned())]);
-        assert_eq!(
-            reduced_relation_key_forms(&stable_composite, &composite_kinds),
-            Some(vec![vec!["7".to_owned(), "abc".to_owned()]])
-        );
-        assert_eq!(
-            reduced_relation_key_forms(&unstable_composite, &composite_kinds),
-            None
-        );
-    }
 }
