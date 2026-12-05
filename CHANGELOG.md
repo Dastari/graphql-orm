@@ -14,6 +14,17 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.281.0
+
+- **No action** (refs #1110). Optimize batched `search_relation` field-policy
+  checks by triggering per-key database-equality rechecks only when a chunk
+  contains a denied target row (keeping mixed-case case-insensitive collations
+  and padded SQL Server `NCHAR(n)` keys on the single batched query when every
+  returned row is allowed) and caching batch field-policy decisions per chunk
+  by target primary key so per-key rechecks do not re-evaluate rows already
+  checked in the batch.
+  [Migration](MIGRATION.md#02810-batched-search-relation-recheck-and-primary-key-policy-cache)
+
 ## Unreleased - ORM/macros 0.280.0
 
 - **Action needed** (refs #1101). Redact every field marked

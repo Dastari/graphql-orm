@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.281.0 aligns with
+[ORM 0.281.0](../../MIGRATION.md#02810-batched-search-relation-recheck-and-primary-key-policy-cache).
+
 Version 0.280.0 aligns with
 [ORM 0.280.0](../../MIGRATION.md#02800-sensitive-mutation-hook-change-redaction-and-hardened-internal-write-helpers),
 routing hook-facing mutation-hook change sets, event IDs, and JSON states

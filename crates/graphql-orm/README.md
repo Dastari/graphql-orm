@@ -10,6 +10,12 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.281.0 optimizes batched `search_relation` field-policy checks by
+triggering per-key database-equality rechecks only when a chunk contains a
+denied target row and caching batch field-policy results per chunk by target
+primary key.
+[Migration](../../MIGRATION.md#02810-batched-search-relation-recheck-and-primary-key-policy-cache).
+
 Version 0.280.0 redacts every `#[graphql_orm(sensitive)]` primary-key and
 non-key field value in hook-facing `event.changes`, `event.id`, and
 `EntityState::as_json()` across all mutation kinds for both GraphQL-generated

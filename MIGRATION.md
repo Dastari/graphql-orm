@@ -10,6 +10,24 @@ supersedes: []
 
 # Migration Guide
 
+## 0.281.0: Batched search-relation recheck and primary-key policy cache
+
+**No action.** Upgrade ORM and macros together.
+
+- **Denial-only per-key rechecks on batched `search_relation` lookups:**
+  batched `search_relation` target field-policy checks now run per-key
+  `WHERE key = ?` rechecks only when at least one returned target row in the
+  chunk is denied. Allowed chunks whose projected target keys differ
+  byte-for-byte from chunk keys (for example under case-insensitive collations
+  with mixed-case keys or SQL Server `NCHAR(n)` columns whose values retain
+  trailing spaces) stay on the single batched query with identical semantics.
+- **Chunk-local target primary-key policy cache:** when a chunk contains a
+  denied row and runs per-key rechecks, target rows already evaluated in the
+  batch are cached by their non-nullable primary key for the duration of that
+  chunk (scoped strictly to the current request and principal, with monotonic
+  deny-wins updates) so per-key rechecks avoid redundant field-policy
+  evaluations.
+
 ## 0.280.0: Sensitive mutation-hook change redaction and hardened internal write helpers
 
 **Action needed** if a `MutationHook` reads raw `#[graphql_orm(sensitive)]`
