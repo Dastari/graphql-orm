@@ -72,6 +72,17 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.278.0; `graphql-orm-macros` 0.278.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.25.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.34.0; `graphql-orm-ai` 0.189.0; `graphql-orm-ai-harnesses` 0.1.0; `graphql-orm-router-protocol` 0.6.0; `graphql-orm-router` 0.26.0.
 
+- **No action** — AI 0.194.0 isolates per-candidate subscription-wait
+  quarantine and claiming in `OrmAiSubscriptionWaitService::claim_next` into
+  separate state-machine transactions, orders all waiting/expired-claimed
+  candidates on a unified `(updated_at, row_version, id)` key with
+  overdue-timeout priority so rotated waiters and timeouts cannot be starved,
+  and records redacted durable audit events once per failure episode
+  (`ai.subscription_wait.claim_quarantine_failed` /
+  `ai.subscription_wait.claim_candidate_failed`, plus
+  `ai.subscription_wait.claim_quarantined` on quarantine) across SQLite,
+  PostgreSQL, and MSSQL (#1108; `AI_SCHEMA_MODULE_VERSION` remains `0.88.0`).
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01900-to-01940-subscription-wait-quarantine-isolation)
 - **No action** — ORM/macros 0.281.0 optimizes batched `search_relation`
   field-policy checks by running per-key rechecks only on chunks that contain a
   denied target row and caching batch field-policy decisions per chunk by

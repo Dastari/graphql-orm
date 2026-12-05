@@ -10,6 +10,36 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.194.0
+
+- **Fixed:** `OrmAiSubscriptionWaitService::claim_next` now validates,
+  quarantines, or claims each subscription-wait candidate in its own
+  `TransactionMode::StateMachine` transaction (#1108). When quarantining or
+  claiming one waiter fails (for example, because the owning session's triage
+  or inbox row fails inside `on_run_terminal(..., RecoveryRequired, ..)` or a
+  transient operational refusal occurs), only that candidate's transaction
+  rolls back atomically:
+  - A durable audit event is recorded once on the waiter's transition into the
+    rotated failing state (`ai.subscription_wait.claim_quarantine_failed` with
+    reason `subscription_wait_quarantine_failed` for quarantine failures, or
+    `ai.subscription_wait.claim_candidate_failed` with reason
+    `subscription_wait_claim_failed` for non-quarantine claim failures), using
+    only safe identifiers. Repeat failures in the same episode rotate
+    `row_version` without inserting additional audit rows, rate-limit
+    `tracing::warn!`, and cap per-pass failure rotation writes.
+  - All waiting and expired-claimed candidates share one unified ordering by
+    `(updated_at, row_version, id)` (with freshly timed-out waiting rows
+    prioritized once `expires_at` elapses) so rotated waiters cannot be starved
+    behind busy healthy queues and timeouts remain bounded across SQLite,
+    PostgreSQL, and MSSQL. On unowned `waiting` rows, `claim_expires_at` stores
+    the non-drifting rotation timestamp (`now`, never a lease) and is cleared
+    on claim, release, quarantine, adoption, or cancellation.
+  - Successful claim-time quarantine records a durable
+    `ai.subscription_wait.claim_quarantined` audit event, and a waiter whose
+    `claim_generation` has reached `i64::MAX` is now quarantined into
+    `RecoveryRequired` instead of failing every pass with an internal error.
+  [Migration](MIGRATION.md#01900-to-01940-subscription-wait-quarantine-isolation)
+
 ## Unreleased - 0.190.0
 
 - **Added:** per-principal session triage and lightweight visit/unread tracking

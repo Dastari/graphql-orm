@@ -10,6 +10,39 @@ supersedes: []
 
 # Migration Guide
 
+## 0.190.0 to 0.194.0: subscription-wait quarantine isolation
+
+**No action** for existing hosts. No schema or data migration is needed
+(`AI_SCHEMA_MODULE_VERSION` remains `0.88.0`).
+
+- `OrmAiSubscriptionWaitService::claim_next` now processes each candidate
+  waiter in its own `TransactionMode::StateMachine` transaction instead of
+  combining every scanned candidate into a single transaction.
+- When quarantining or claiming one waiter fails (for example, because the
+  owning session's triage or inbox stream row is corrupted during
+  `on_run_terminal(..., RecoveryRequired, ..)` or a transient operational read
+  failure occurs), only that waiter's transaction rolls back. On the first
+  transition into the rotated failing state, the service records one redacted
+  durable audit event (`ai.subscription_wait.claim_quarantine_failed` with
+  reason `subscription_wait_quarantine_failed`, or
+  `ai.subscription_wait.claim_candidate_failed` with reason
+  `subscription_wait_claim_failed`). Repeat failures in the same episode rotate
+  `row_version` without inserting additional audit rows, rate-limit
+  `tracing::warn!`, and cap per-pass failure rotation writes.
+- On unowned `waiting` rows (`claim_owner IS NULL`), `claim_expires_at` now
+  acts as a non-drifting failure-rotation timestamp (`now`, never a live claim
+  lease) and is cleared on claim, release, quarantine, adoption, or
+  cancellation. All waiting and expired-claimed candidates share one unified
+  `(updated_at, row_version, id)` ordering, with freshly timed-out waiting rows
+  (`expires_at <= now` whose rotation stamp predates `expires_at`) prioritized
+  so rotated waiters and timeouts are never starved behind busy queues.
+- Successful claim-time quarantine records a durable
+  `ai.subscription_wait.claim_quarantined` audit event, and waiters whose
+  `claim_generation` reaches `i64::MAX` are quarantined into
+  `RecoveryRequired`. Single-worker claim fencing, atomic per-waiter
+  quarantine, and closed-epoch refusals are unchanged across SQLite,
+  PostgreSQL, and MSSQL.
+
 ## 0.189.0 to 0.190.0: session triage and visit tracking
 
 **Action needed** to apply the additive `AiSchemaModule` `0.88.0` migration and
