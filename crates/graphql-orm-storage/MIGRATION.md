@@ -10,6 +10,12 @@ supersedes: []
 
 # Migration Guide
 
+## 0.25.0 to 0.28.0 provider regression coverage
+
+**No action.** No API, runtime behaviour or stored data changes. Refresh the
+consumer lockfile with storage 0.28.0. Versions 0.26.0 and 0.27.0 are reserved
+for the next breaking release.
+
 ## 0.24.0 to 0.25.0 provider I/O and paging
 
 Existing keys, upload handles, and SMB listing continuations remain valid.

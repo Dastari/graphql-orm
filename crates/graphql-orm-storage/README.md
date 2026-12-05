@@ -10,6 +10,11 @@ supersedes: []
 
 # graphql-orm-storage
 
+Version 0.28.0 adds regression tests for the automatic S3 multipart buffer
+budget and builds the optional providers from a fresh dependency resolution in
+CI. It changes no API or runtime behaviour.
+[Migration](MIGRATION.md#0250-to-0280-provider-regression-coverage).
+
 Version 0.25.0 batches SMB writes, resumes SMB listings from their
 continuation, and improves local and S3 streaming throughput. See the
 [migration guide](MIGRATION.md#0240-to-0250-provider-io-and-paging) for
