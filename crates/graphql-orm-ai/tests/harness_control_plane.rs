@@ -824,6 +824,36 @@ fn auth_urls_enforce_https_and_exact_loopback_http_only() {
 }
 
 #[test]
+fn update_argv_plan_validates_characters_in_executable_and_arguments() {
+    let origin = AiHarnessInstallOrigin::Npm;
+    let executable = "/opt/café/工具/npm";
+    AiHarnessUpdateArgvPlan::new(origin, executable, vec!["café-工具".to_owned()])
+        .expect("ordinary non-ASCII paths and arguments are accepted");
+
+    for ch in [
+        '\r', '\n', '\x1b', '\0', '\x7f', '\u{0085}', '\u{200B}', '\u{202E}', '\u{2069}',
+        '\u{FEFF}', '\u{2028}', '\u{2029}',
+    ] {
+        for (field, result) in [
+            (
+                "executable",
+                AiHarnessUpdateArgvPlan::new(origin, format!("/opt/private{ch}value/npm"), vec![]),
+            ),
+            (
+                "arguments",
+                AiHarnessUpdateArgvPlan::new(origin, executable, vec![format!("private{ch}value")]),
+            ),
+        ] {
+            assert!(
+                matches!(result, Err(AiError::InvalidConfiguration(ref message))
+                    if message.contains(field) && !message.contains("private")),
+                "updater {field} must refuse {ch:?} and omit the value: {result:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn update_argv_plan_and_advisory_enforce_verified_origins_allowlists_and_no_launchers() {
     // Valid origin-bound plans.
     let npm_plan = AiHarnessUpdateArgvPlan::new(
@@ -932,6 +962,33 @@ fn update_argv_plan_and_advisory_enforce_verified_origins_allowlists_and_no_laun
         completed_at: 1_700_000_000,
     };
     assert!(bad_outcome.validate().is_err());
+}
+
+#[test]
+fn manual_update_command_rejects_unicode_line_and_paragraph_separators() {
+    let mut advisory = AiHarnessUpdateAdvisory {
+        instance_id: "codex-1".to_owned(),
+        driver_kind: "codex".to_owned(),
+        current_version: Some("1.0.0".to_owned()),
+        latest_version: Some("1.1.0".to_owned()),
+        update_available: true,
+        install_origin: AiHarnessInstallOrigin::Npm,
+        can_auto_update: false,
+        manual_command_display_only: Some("npm install -g @example/cli".to_owned()),
+        checked_at: 1_700_000_000,
+    };
+    advisory.validate().expect("valid manual command");
+
+    for separator in ['\u{2028}', '\u{2029}'] {
+        advisory.manual_command_display_only =
+            Some(format!("npm install -g{separator}@example/cli"));
+        let result = advisory.validate();
+        assert!(
+            matches!(&result, Err(AiError::InvalidInput(message))
+                if message == "invalid AI harness manual update command"),
+            "manual command must refuse {separator:?}: {result:?}"
+        );
+    }
 }
 
 #[test]
