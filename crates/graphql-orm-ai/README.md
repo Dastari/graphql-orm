@@ -16,17 +16,21 @@ AI 0.195.0 adds Phase 2 of the AI harness control plane (#1055, ADR-0016):
 `reasoning_output_tokens`), harness/instance attribution and automatic integer
 `cache_savings_microunits` calculation (`AiUsageRecordingDetails`,
 `AiBudgetService::reconcile_with_usage_details`,
-`AiPricingPolicyView::estimate_cost_breakdown`), bounded IANA-timezone usage
-rollups and 5-channel detail queries (`AiUsageRollupService`,
+`AiPricingPolicyView::estimate_cost_breakdown`; built-in provider loops continue
+using `reconcile` with `0` sub-channels while hosts call
+`reconcile_with_usage_details` or external ingestion for full 5-channel
+attribution), bounded IANA-timezone usage rollups (via bundled `jiff`/`jiff-tzdb`,
+no `chrono`/`chrono-tz`) and 5-channel detail queries (`AiUsageRollupService`,
 `OrmAiUsageRollupService`, `AiUsageRollupLimits`, composable
 `AiUsageRollupQueryRoot` exposing `aiUsageRollup` and `aiUsageDetails` under
 `AiUsageAccessPolicy` with exact top-level `distinct_session_count` and
-`OwnPrincipal` principal-subject redaction), and a consent-gated,
-scope-isolated idempotent host ingestion contract
-(`AiExternalUsageIngestionService`, `OrmAiExternalUsageIngestionService`).
+`OwnPrincipal` principal-subject redaction), and server-verified consent-gated,
+scope-isolated idempotent host ingestion (`AiExternalUsageIngestionService`,
+`OrmAiExternalUsageIngestionService` backed by `AiHarnessDiscoveryService`).
 Leaves `AiUsageView` unchanged and bumps `AI_SCHEMA_MODULE_VERSION` to
-`0.90.0` (strictly additive columns/index on `graphql_orm_ai_usage_entries`
-and append-only `graphql_orm_ai_external_usage_entries`).
+`0.90.0` (strictly additive columns and `(created_at DESC, id DESC)` index on
+`graphql_orm_ai_usage_entries` plus append-only
+`graphql_orm_ai_external_usage_entries` across SQLite, PostgreSQL, and MSSQL).
 See the [migration guide](MIGRATION.md#01900-to-01950-usage-sub-channels-iana-rollups-and-external-ingestion).
 
 AI 0.190.0 adds per-principal session triage (`AiSessionTriageService`,

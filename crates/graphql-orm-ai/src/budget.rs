@@ -438,10 +438,19 @@ pub struct AiBudgetReconciliation {
 /// `actual.output_tokens` (`reasoning_output_tokens <= actual.output_tokens`).
 ///
 /// When `cache_savings_microunits` is `None`, [`crate::OrmAiBudgetService`]
-/// automatically computes integer cache savings from the exact immutable
-/// pricing policy referenced by the budget reservation whenever that policy
-/// exists in the ORM pricing catalog.
+/// derives integer cache savings from the exact immutable pricing policy
+/// referenced by the budget reservation whenever that policy exists in the ORM
+/// pricing catalog and evaluates cleanly; derivation errors degrade to `None`
+/// and never abort the authoritative budget commit.
+///
+/// Built-in provider loops in `graphql-orm-ai` currently reconcile via
+/// [`AiBudgetService::reconcile`], recording `0` for `cache_write_input_tokens`
+/// and `reasoning_output_tokens` and `None` for harness attribution while still
+/// deriving `cache_savings_microunits` when a pricing policy exists. Hosts
+/// calling [`AiBudgetService::reconcile_with_usage_details`] directly populate
+/// these fields atomically with the budget commit.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct AiUsageRecordingDetails {
     /// Cache-creation / cache-write subset of total input tokens.
     pub cache_write_input_tokens: u64,
@@ -454,6 +463,49 @@ pub struct AiUsageRecordingDetails {
     /// Optional explicit cache-savings microunits; `None` lets the ORM budget
     /// service derive it from the bound pricing policy when present.
     pub cache_savings_microunits: Option<u64>,
+}
+
+impl AiUsageRecordingDetails {
+    /// Creates default zeroed recording details with no harness attribution.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sets the cache-creation / cache-write subset of total input tokens.
+    #[must_use]
+    pub const fn with_cache_write_input_tokens(mut self, tokens: u64) -> Self {
+        self.cache_write_input_tokens = tokens;
+        self
+    }
+
+    /// Sets the reasoning / thinking subset of total output tokens.
+    #[must_use]
+    pub const fn with_reasoning_output_tokens(mut self, tokens: u64) -> Self {
+        self.reasoning_output_tokens = tokens;
+        self
+    }
+
+    /// Sets the harness driver family responsible for this call.
+    #[must_use]
+    pub fn with_harness_kind(mut self, harness_kind: AiHarnessDriverKind) -> Self {
+        self.harness_kind = Some(harness_kind);
+        self
+    }
+
+    /// Sets the isolated harness instance identifier responsible for this call.
+    #[must_use]
+    pub fn with_provider_instance_id(mut self, provider_instance_id: AiHarnessInstanceId) -> Self {
+        self.provider_instance_id = Some(provider_instance_id);
+        self
+    }
+
+    /// Sets explicit cache-savings microunits instead of deriving them from the
+    /// pricing catalog.
+    #[must_use]
+    pub const fn with_cache_savings_microunits(mut self, microunits: u64) -> Self {
+        self.cache_savings_microunits = Some(microunits);
+        self
+    }
 }
 
 /// Durable result of an idempotent budget reconciliation.
@@ -507,6 +559,12 @@ pub trait AiBudgetService: Send + Sync {
     /// sub-channels, harness attribution, and cache savings onto the immutable
     /// usage ledger.
     ///
+    /// Replaying an already-committed reservation with identical non-default
+    /// `details` is idempotent; replaying with conflicting non-default
+    /// `details` returns [`AiError::Conflict`]. Calling [`Self::reconcile`]
+    /// (default details) remains idempotent against an existing committed
+    /// reservation.
+    ///
     /// Implementations that do not override this method fall back to
     /// [`Self::reconcile`].
     ///
@@ -514,7 +572,8 @@ pub trait AiBudgetService: Send + Sync {
     ///
     /// Returns the same errors as [`Self::reconcile`], plus
     /// [`AiError::InvalidInput`] when sub-channel counts exceed total input or
-    /// output tokens.
+    /// output tokens, or [`AiError::Conflict`] on a conflicting non-default
+    /// detail replay.
     async fn reconcile_with_usage_details(
         &self,
         principal: &ResolvedPrincipal,

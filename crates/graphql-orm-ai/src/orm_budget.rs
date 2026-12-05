@@ -449,6 +449,23 @@ impl OrmAiBudgetService {
                     if let Some(result) =
                         match_existing_reconciliation(&record, state, &reconciliation)
                     {
+                        if let Ok(reconciled) = &result
+                            && state == AiBudgetReservationState::Committed
+                            && details != AiUsageRecordingDetails::default()
+                        {
+                            if let Err(error) = validate_usage_recording_details(
+                                reconciliation.outcome,
+                                reconciliation.actual,
+                                reconciliation.cached_input_tokens,
+                                &details,
+                            ) {
+                                return Ok(Err(error));
+                            }
+                            if !existing_usage_matches_details(tx, record.id, &details).await? {
+                                return Ok(Err(AiError::Conflict));
+                            }
+                            let _ = reconciled;
+                        }
                         return Ok(result);
                     }
                     if !matches!(
@@ -1490,6 +1507,48 @@ fn validate_usage_recording_details(
     }
 }
 
+async fn existing_usage_matches_details(
+    tx: &mut graphql_orm::graphql::orm::MutationContext<'_, AiOrmBackend>,
+    budget_reservation_id: Uuid,
+    details: &AiUsageRecordingDetails,
+) -> Result<bool, OrmPublicError> {
+    let rows = tx
+        .query::<AiUsageEntryRecord>()
+        .filter(AiUsageEntryRecordWhereInput {
+            budget_reservation_id: Some(UuidFilter {
+                eq: Some(budget_reservation_id),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .internal_limit(2)
+        .fetch_all()
+        .await
+        .map_err(OrmPublicError::from)?;
+    let [entry] = rows.as_slice() else {
+        return Ok(false);
+    };
+    let Ok(expected_cache_write) = i64::try_from(details.cache_write_input_tokens) else {
+        return Ok(false);
+    };
+    let Ok(expected_reasoning) = i64::try_from(details.reasoning_output_tokens) else {
+        return Ok(false);
+    };
+    let expected_harness = details.harness_kind.as_ref().map(|kind| kind.as_str());
+    let expected_instance = details.provider_instance_id.as_ref().map(|id| id.as_str());
+    let savings_match = match details.cache_savings_microunits {
+        None => true,
+        Some(explicit) => i64::try_from(explicit)
+            .ok()
+            .is_some_and(|expected| entry.cache_savings_microunits == Some(expected)),
+    };
+    Ok(entry.cache_write_input_tokens == expected_cache_write
+        && entry.reasoning_output_tokens == expected_reasoning
+        && entry.harness_kind.as_deref() == expected_harness
+        && entry.provider_instance_id.as_deref() == expected_instance
+        && savings_match)
+}
+
 async fn resolve_policy_cache_savings(
     tx: &mut graphql_orm::graphql::orm::MutationContext<'_, AiOrmBackend>,
     reservation: &AiBudgetReservationRecord,
@@ -1522,9 +1581,15 @@ async fn resolve_policy_cache_savings(
     {
         return Ok(None);
     }
-    let savings = crate::orm_pricing::compute_cache_savings_microunits(policy, cached_input_tokens)
-        .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?;
-    Ok(Some(amount_to_i64(savings)?))
+    // Cache savings is optional derived metadata; degrade to `None` on any
+    // validation or arithmetic error so it never aborts an authoritative
+    // budget commit or background recovery transaction.
+    let Ok(savings) =
+        crate::orm_pricing::compute_cache_savings_microunits(policy, cached_input_tokens)
+    else {
+        return Ok(None);
+    };
+    Ok(i64::try_from(savings).ok())
 }
 
 fn validate_reconciliation_actual(

@@ -5,7 +5,7 @@
 #![cfg(feature = "sqlite")]
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use agql_auth::{
     AccessTokenMetadata, AssuranceMatchMode, AuthPrincipal, AuthUser, FixedClock, MfaAcceptance,
@@ -13,7 +13,6 @@ use agql_auth::{
 };
 use async_graphql::{EmptyMutation, EmptySubscription, Request, Schema};
 use async_trait::async_trait;
-use chrono::{TimeZone, Utc};
 use graphql_orm::db::Database;
 use graphql_orm::graphql::orm::{
     ApplyOptions, GraphqlOrmBackupRuntime, MigrationRisk, OrmSchemaModule, RestoreContext,
@@ -22,7 +21,7 @@ use graphql_orm::graphql::orm::{
 use graphql_orm::graphql::pagination::KeysetConnectionInput;
 use graphql_orm::prelude::SqliteBackend;
 use graphql_orm_ai::*;
-use time::{Duration, OffsetDateTime};
+use time::{Date, Duration, Month, OffsetDateTime};
 use uuid::Uuid;
 
 struct FixedUsageAccess(AiUsageReadAccess);
@@ -88,6 +87,79 @@ impl AiContentProtectionPolicyResolver for AllowAllProtection {
             ready: true,
         })
     }
+}
+
+struct TestHarnessDiscovery {
+    harnesses: Mutex<Vec<AiInstalledHarnessView>>,
+}
+
+impl TestHarnessDiscovery {
+    fn new(harnesses: Vec<AiInstalledHarnessView>) -> Arc<Self> {
+        Arc::new(Self {
+            harnesses: Mutex::new(harnesses),
+        })
+    }
+
+    fn set_usage_access_state(&self, instance_id: &str, access: AiHarnessUsageAccess) {
+        let mut guard = self.harnesses.lock().unwrap();
+        for harness in guard.iter_mut() {
+            if harness.instance_id == instance_id {
+                harness.usage_access = access;
+            }
+        }
+    }
+
+    fn set_enabled(&self, instance_id: &str, enabled: bool) {
+        let mut guard = self.harnesses.lock().unwrap();
+        for harness in guard.iter_mut() {
+            if harness.instance_id == instance_id {
+                harness.enabled = enabled;
+            }
+        }
+    }
+}
+
+#[async_trait]
+impl AiHarnessDiscoveryService for TestHarnessDiscovery {
+    async fn list_harnesses(
+        &self,
+        _principal: &AuthPrincipal,
+        _scope: AiScope,
+    ) -> Result<Vec<AiInstalledHarnessView>, AiError> {
+        Ok(self.harnesses.lock().unwrap().clone())
+    }
+}
+
+fn harness_view(
+    instance_id: &str,
+    driver_kind: &str,
+    enabled: bool,
+    usage_access: AiHarnessUsageAccess,
+) -> AiInstalledHarnessView {
+    AiInstalledHarnessView {
+        instance_id: instance_id.to_owned(),
+        driver_kind: driver_kind.to_owned(),
+        display_name: format!("Test {instance_id}"),
+        enabled,
+        installed: true,
+        observed_version: Some("1.0.0".to_owned()),
+        readiness: if enabled {
+            AiHarnessReadiness::Ready
+        } else {
+            AiHarnessReadiness::Disabled
+        },
+        usage_access,
+        capabilities: AiHarnessCapabilitiesView::default(),
+    }
+}
+
+fn utc_ts(year: i32, month: Month, day: u8, hour: u8, minute: u8, second: u8) -> i64 {
+    Date::from_calendar_date(year, month, day)
+        .unwrap()
+        .with_hms(hour, minute, second)
+        .unwrap()
+        .assume_utc()
+        .unix_timestamp()
 }
 
 async fn setup_db() -> Database<SqliteBackend> {
@@ -158,8 +230,15 @@ fn resolved(principal: AuthPrincipal, now: OffsetDateTime) -> ResolvedPrincipal 
         .expect("resolved principal should validate")
 }
 
+struct SeededReservation {
+    session_id: AiSessionId,
+    budget: OrmAiBudgetService,
+    res_principal: ResolvedPrincipal,
+    reconciliation: AiBudgetReconciliation,
+}
+
 #[allow(clippy::too_many_arguments)]
-async fn seed_orm_budget_commit(
+async fn reserve_for_usage_test(
     database: &Database<SqliteBackend>,
     principal: &AuthPrincipal,
     scope: &AiScope,
@@ -169,14 +248,10 @@ async fn seed_orm_budget_commit(
     model: &str,
     input_tokens: u64,
     cached_input_tokens: u64,
-    cache_write_input_tokens: u64,
     output_tokens: u64,
-    reasoning_output_tokens: u64,
     cost_microunits: u64,
-    harness_kind: Option<AiHarnessDriverKind>,
-    provider_instance_id: Option<AiHarnessInstanceId>,
     existing_session: Option<AiSessionId>,
-) -> AiSessionId {
+) -> SeededReservation {
     let clock = Arc::new(FixedClock::new(now));
     let budget_policy_limits = AiBudgetPolicyManagementLimits::new(
         AiBudgetAmounts {
@@ -315,36 +390,86 @@ async fn seed_orm_budget_commit(
         .await
         .expect("reservation should succeed");
 
-    budget
+    let reconciliation = AiBudgetReconciliation {
+        reservation_id: reservation.id(),
+        attempt_id: running.attempt_id(),
+        lease_generation: running.lease_generation(),
+        actual: Some(AiBudgetAmounts {
+            input_tokens,
+            output_tokens,
+            tool_units: 1,
+            image_units: 0,
+            cost_microunits,
+            runs: 1,
+        }),
+        cached_input_tokens: Some(cached_input_tokens),
+        outcome: AiBudgetReconciliationOutcome::Commit,
+    };
+
+    SeededReservation {
+        session_id,
+        budget,
+        res_principal,
+        reconciliation,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn seed_orm_budget_commit(
+    database: &Database<SqliteBackend>,
+    principal: &AuthPrincipal,
+    scope: &AiScope,
+    now: OffsetDateTime,
+    pricing_version: &str,
+    provider_kind: ProviderKind,
+    model: &str,
+    input_tokens: u64,
+    cached_input_tokens: u64,
+    cache_write_input_tokens: u64,
+    output_tokens: u64,
+    reasoning_output_tokens: u64,
+    cost_microunits: u64,
+    harness_kind: Option<AiHarnessDriverKind>,
+    provider_instance_id: Option<AiHarnessInstanceId>,
+    existing_session: Option<AiSessionId>,
+) -> SeededReservation {
+    let seeded = reserve_for_usage_test(
+        database,
+        principal,
+        scope,
+        now,
+        pricing_version,
+        provider_kind,
+        model,
+        input_tokens,
+        cached_input_tokens,
+        output_tokens,
+        cost_microunits,
+        existing_session,
+    )
+    .await;
+
+    let mut details = AiUsageRecordingDetails::new()
+        .with_cache_write_input_tokens(cache_write_input_tokens)
+        .with_reasoning_output_tokens(reasoning_output_tokens);
+    if let Some(kind) = harness_kind {
+        details = details.with_harness_kind(kind);
+    }
+    if let Some(instance) = provider_instance_id {
+        details = details.with_provider_instance_id(instance);
+    }
+
+    seeded
+        .budget
         .reconcile_with_usage_details(
-            &res_principal,
-            AiBudgetReconciliation {
-                reservation_id: reservation.id(),
-                attempt_id: running.attempt_id(),
-                lease_generation: running.lease_generation(),
-                actual: Some(AiBudgetAmounts {
-                    input_tokens,
-                    output_tokens,
-                    tool_units: 1,
-                    image_units: 0,
-                    cost_microunits,
-                    runs: 1,
-                }),
-                cached_input_tokens: Some(cached_input_tokens),
-                outcome: AiBudgetReconciliationOutcome::Commit,
-            },
-            AiUsageRecordingDetails {
-                cache_write_input_tokens,
-                reasoning_output_tokens,
-                harness_kind,
-                provider_instance_id,
-                cache_savings_microunits: None,
-            },
+            &seeded.res_principal,
+            seeded.reconciliation.clone(),
+            details,
         )
         .await
         .expect("reconcile_with_usage_details should succeed");
 
-    session_id
+    seeded
 }
 
 #[tokio::test]
@@ -404,7 +529,7 @@ async fn orm_reconcile_records_five_channels_auto_cache_savings_and_pricing_brea
     // Commit ORM usage with 5-channel sub-channels and let OrmAiBudgetService derive cache savings.
     // Total input = 1,000,000 (500,000 cached + 100,000 cache_write + 400,000 uncached).
     // Total output = 100,000 (30,000 reasoning + 70,000 standard output).
-    let session_id = seed_orm_budget_commit(
+    let seeded = seed_orm_budget_commit(
         &database,
         &alice,
         &scope,
@@ -423,6 +548,46 @@ async fn orm_reconcile_records_five_channels_auto_cache_savings_and_pricing_brea
         None,
     )
     .await;
+
+    // m2: Identical reconcile_with_usage_details replay succeeds idempotently.
+    let same_details = AiUsageRecordingDetails::new()
+        .with_cache_write_input_tokens(100_000)
+        .with_reasoning_output_tokens(30_000)
+        .with_harness_kind(AiHarnessDriverKind::claude_code())
+        .with_provider_instance_id(AiHarnessInstanceId::new("claude-work").unwrap());
+    seeded
+        .budget
+        .reconcile_with_usage_details(
+            &seeded.res_principal,
+            seeded.reconciliation.clone(),
+            same_details,
+        )
+        .await
+        .expect("identical replay of reconcile_with_usage_details must be idempotent");
+
+    // m2: Conflicting non-default details on replay fail closed with Conflict.
+    let conflicting_details = AiUsageRecordingDetails::new()
+        .with_cache_write_input_tokens(100_000)
+        .with_reasoning_output_tokens(45_000)
+        .with_harness_kind(AiHarnessDriverKind::claude_code())
+        .with_provider_instance_id(AiHarnessInstanceId::new("claude-work").unwrap());
+    let conflict = seeded
+        .budget
+        .reconcile_with_usage_details(
+            &seeded.res_principal,
+            seeded.reconciliation.clone(),
+            conflicting_details,
+        )
+        .await
+        .expect_err("conflicting sub-channel details on replay must return Conflict");
+    assert!(matches!(conflict, AiError::Conflict));
+
+    // m2: Default reconcile() replay remains backward-compatible and idempotent.
+    seeded
+        .budget
+        .reconcile(&seeded.res_principal, seeded.reconciliation.clone())
+        .await
+        .expect("default reconcile() replay must remain idempotent");
 
     // Existing AiUsageView remains unchanged.
     let legacy_usage = OrmAiUsageService::new(
@@ -470,7 +635,7 @@ async fn orm_reconcile_records_five_channels_auto_cache_savings_and_pricing_brea
     assert_eq!(details.edges.len(), 1);
     let node = &details.edges[0].node;
     assert_eq!(node.source, AiUsageRecordSource::Orm);
-    assert_eq!(node.session_id, Some(session_id.0));
+    assert_eq!(node.session_id, Some(seeded.session_id.0));
     assert_eq!(node.harness_kind.as_deref(), Some("claude_code"));
     assert_eq!(node.provider_instance_id.as_deref(), Some("claude-work"));
     assert_eq!(node.uncached_input_tokens, 400_000);
@@ -484,7 +649,89 @@ async fn orm_reconcile_records_five_channels_auto_cache_savings_and_pricing_brea
 }
 
 #[tokio::test]
-async fn external_ingestion_enforces_consent_idempotency_conflict_and_scope_isolation() {
+async fn corrupt_pricing_policy_degrades_cache_savings_without_aborting_budget_commit() {
+    // m1: Optional cache-savings derivation must never abort an authoritative budget commit.
+    let database = setup_db().await;
+    let now =
+        OffsetDateTime::from_unix_timestamp(OffsetDateTime::now_utc().unix_timestamp()).unwrap();
+    let alice = user_principal("alice", "tenant-1", now);
+    let scope = AiScope::new("tenant", "workspace-corrupt-price").with_tenant_id("tenant-1");
+
+    // Seed a corrupt stored pricing policy row (negative rate fails validate_record).
+    let version_ref = "pricing-corrupt-v1";
+    graphql_orm::sqlx::query(
+        "INSERT INTO graphql_orm_ai_pricing_policies \
+         (id, version_reference, scope_key, scope_kind, scope_id, tenant_id, \
+          provider_kind, provider_model, fixed_call_microunits, \
+          input_microunits_per_million, cached_input_microunits_per_million, \
+          output_microunits_per_million, web_search_microunits_per_call, \
+          file_search_microunits_per_call, created_by_principal_kind, \
+          created_by_subject, created_at) \
+         VALUES (?, ?, ?, 'tenant', 'workspace-corrupt-price', 'tenant-1', \
+                 'anthropic', 'claude-sonnet-4-6', 0, -500, 100, 1000, 0, 0, \
+                 'user', 'alice', ?)",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(version_ref)
+    .bind(ai_scope_key(&scope))
+    .bind(now.unix_timestamp())
+    .execute(database.pool())
+    .await
+    .expect("corrupt pricing policy fixture should insert");
+
+    let seeded = seed_orm_budget_commit(
+        &database,
+        &alice,
+        &scope,
+        now,
+        version_ref,
+        ProviderKind::Anthropic,
+        "claude-sonnet-4-6",
+        10_000,
+        4_000,
+        1_000,
+        2_000,
+        500,
+        9_500,
+        None,
+        None,
+        None,
+    )
+    .await;
+
+    let rollups = OrmAiUsageRollupService::new(
+        database,
+        Arc::new(FixedUsageAccess(AiUsageReadAccess::WholeScope)),
+    );
+    let details = rollups
+        .usage_details(
+            &alice,
+            scope,
+            AiUsageDetailFilter::default(),
+            KeysetConnectionInput {
+                first: Some(10),
+                ..Default::default()
+            }
+            .validate(50, 200)
+            .unwrap(),
+        )
+        .await
+        .expect("usage details should load");
+    assert_eq!(details.edges.len(), 1);
+    let node = &details.edges[0].node;
+    assert_eq!(node.session_id, Some(seeded.session_id.0));
+    assert_eq!(node.cost_microunits, Some(9_500));
+    assert_eq!(node.cache_savings_microunits, None);
+    assert_eq!(node.uncached_input_tokens, 5_000);
+    assert_eq!(node.cached_input_tokens, 4_000);
+    assert_eq!(node.cache_write_input_tokens, 1_000);
+    assert_eq!(node.output_tokens, 1_500);
+    assert_eq!(node.reasoning_output_tokens, 500);
+}
+
+#[tokio::test]
+async fn external_ingestion_enforces_server_verified_consent_idempotency_conflict_and_concurrency()
+{
     let database = setup_db().await;
     let now =
         OffsetDateTime::from_unix_timestamp(OffsetDateTime::now_utc().unix_timestamp()).unwrap();
@@ -493,58 +740,168 @@ async fn external_ingestion_enforces_consent_idempotency_conflict_and_scope_isol
     let scope_a = AiScope::new("tenant", "ws-a").with_tenant_id("tenant-1");
     let scope_b = AiScope::new("tenant", "ws-b").with_tenant_id("tenant-2");
 
-    let ingest = OrmAiExternalUsageIngestionService::new(database.clone());
-    let sample = AiExternalUsageRecordInput {
-        dedupe_key: "sha256-same-key-0001".to_owned(),
-        harness_kind: AiHarnessDriverKind::codex(),
-        provider_instance_id: AiHarnessInstanceId::new("codex-personal").unwrap(),
-        provider_kind: ProviderKind::LocalHarness,
-        external_session_id: "rollout-sess-1".to_owned(),
-        provider_model: "gpt-5-codex".to_owned(),
-        recorded_at: 1_780_000_000,
-        uncached_input_tokens: 500,
-        cached_input_tokens: 300,
-        cache_write_input_tokens: 0,
-        output_tokens: 120,
-        reasoning_output_tokens: 80,
-        cost_microunits: None,
-        cache_savings_microunits: None,
-    };
+    let discovery = TestHarnessDiscovery::new(vec![
+        harness_view(
+            "codex-personal",
+            AiHarnessDriverKind::CODEX,
+            true,
+            AiHarnessUsageAccess::Unset,
+        ),
+        harness_view(
+            "claude-unconsented",
+            AiHarnessDriverKind::CLAUDE_CODE,
+            true,
+            AiHarnessUsageAccess::Denied,
+        ),
+    ]);
+    let ingest = OrmAiExternalUsageIngestionService::new(database.clone(), discovery.clone());
 
-    // Unset and Denied usage consent must fail closed.
+    let sample = AiExternalUsageRecordInput::new(
+        "sha256-same-key-0001",
+        AiHarnessDriverKind::codex(),
+        AiHarnessInstanceId::new("codex-personal").unwrap(),
+        ProviderKind::LocalHarness,
+        "rollout-sess-1",
+        "gpt-5-codex",
+        1_780_000_000,
+    )
+    .with_tokens(500, 300, 0, 120, 80);
+
+    // M2: Unset and Denied server-side consent must fail closed.
     for access in [AiHarnessUsageAccess::Unset, AiHarnessUsageAccess::Denied] {
+        discovery.set_usage_access_state("codex-personal", access);
         let err = ingest
-            .ingest_external_usage(AiExternalUsageIngestionRequest {
-                scope: scope_a.clone(),
-                owner_principal: alice.clone(),
-                usage_access: access,
-                records: vec![sample.clone()],
-            })
+            .ingest_external_usage(AiExternalUsageIngestionRequest::new(
+                scope_a.clone(),
+                alice.clone(),
+                vec![sample.clone()],
+            ))
             .await
             .expect_err("unconsented ingestion must be refused");
         assert!(matches!(err, AiError::Forbidden));
     }
 
+    // M2: Unknown instance ID must fail closed.
+    discovery.set_usage_access_state("codex-personal", AiHarnessUsageAccess::Allowed);
+    let unknown_record = AiExternalUsageRecordInput::new(
+        "sha256-unknown-inst",
+        AiHarnessDriverKind::codex(),
+        AiHarnessInstanceId::new("codex-nonexistent").unwrap(),
+        ProviderKind::LocalHarness,
+        "rollout-sess-u",
+        "gpt-5-codex",
+        1_780_000_000,
+    )
+    .with_tokens(10, 0, 0, 5, 0);
+    let unknown_err = ingest
+        .ingest_external_usage(AiExternalUsageIngestionRequest::new(
+            scope_a.clone(),
+            alice.clone(),
+            vec![unknown_record],
+        ))
+        .await
+        .expect_err("unknown harness instance must fail closed");
+    assert!(matches!(unknown_err, AiError::Forbidden));
+
+    // M2: Disabled instance must fail closed even when usage_access is Allowed.
+    discovery.set_enabled("codex-personal", false);
+    let disabled_err = ingest
+        .ingest_external_usage(AiExternalUsageIngestionRequest::new(
+            scope_a.clone(),
+            alice.clone(),
+            vec![sample.clone()],
+        ))
+        .await
+        .expect_err("disabled harness instance must fail closed");
+    assert!(matches!(disabled_err, AiError::Forbidden));
+    discovery.set_enabled("codex-personal", true);
+
+    // M2: harness_kind mismatch against instance's driver_kind must fail closed.
+    let mismatched_kind = AiExternalUsageRecordInput::new(
+        "sha256-kind-mismatch",
+        AiHarnessDriverKind::claude_code(),
+        AiHarnessInstanceId::new("codex-personal").unwrap(),
+        ProviderKind::Anthropic,
+        "rollout-sess-m",
+        "claude-sonnet-4-6",
+        1_780_000_000,
+    )
+    .with_tokens(10, 0, 0, 5, 0);
+    let kind_err = ingest
+        .ingest_external_usage(AiExternalUsageIngestionRequest::new(
+            scope_a.clone(),
+            alice.clone(),
+            vec![mismatched_kind],
+        ))
+        .await
+        .expect_err("driver_kind mismatch must fail closed");
+    assert!(matches!(kind_err, AiError::Forbidden));
+
+    // M2: Mixed batch (consented instance + unconsented instance) must refuse the
+    // entire batch atomically and insert zero rows.
+    let unconsented_claude = AiExternalUsageRecordInput::new(
+        "sha256-smuggled-claude",
+        AiHarnessDriverKind::claude_code(),
+        AiHarnessInstanceId::new("claude-unconsented").unwrap(),
+        ProviderKind::Anthropic,
+        "claude-sess-smuggled",
+        "claude-sonnet-4-6",
+        1_780_000_000,
+    )
+    .with_tokens(50, 0, 0, 20, 0);
+    let mixed_err = ingest
+        .ingest_external_usage(AiExternalUsageIngestionRequest::new(
+            scope_a.clone(),
+            alice.clone(),
+            vec![sample.clone(), unconsented_claude],
+        ))
+        .await
+        .expect_err("mixed batch with unconsented instance must fail closed");
+    assert!(matches!(mixed_err, AiError::Forbidden));
+    let rollups = OrmAiUsageRollupService::new(
+        database.clone(),
+        Arc::new(FixedUsageAccess(AiUsageReadAccess::WholeScope)),
+    );
+    let after_mixed = rollups
+        .usage_details(
+            &alice,
+            scope_a.clone(),
+            AiUsageDetailFilter::validate(
+                AiUsageDetailFilterInput::new().with_source(AiUsageRecordSource::External),
+            )
+            .unwrap(),
+            KeysetConnectionInput {
+                first: Some(10),
+                ..Default::default()
+            }
+            .validate(50, 200)
+            .unwrap(),
+        )
+        .await
+        .expect("details query should succeed");
+    assert!(
+        after_mixed.edges.is_empty(),
+        "failed mixed-consent batch must insert zero rows"
+    );
+
     // Cross-tenant owner principal mismatch must fail closed.
     let cross_tenant = ingest
-        .ingest_external_usage(AiExternalUsageIngestionRequest {
-            scope: scope_b.clone(),
-            owner_principal: alice.clone(),
-            usage_access: AiHarnessUsageAccess::Allowed,
-            records: vec![sample.clone()],
-        })
+        .ingest_external_usage(AiExternalUsageIngestionRequest::new(
+            scope_b.clone(),
+            alice.clone(),
+            vec![sample.clone()],
+        ))
         .await
         .expect_err("tenant mismatch must be refused");
     assert!(matches!(cross_tenant, AiError::Forbidden));
 
     // Allowed ingestion inserts once, and duplicate within the same batch is skipped idempotently.
     let first = ingest
-        .ingest_external_usage(AiExternalUsageIngestionRequest {
-            scope: scope_a.clone(),
-            owner_principal: alice.clone(),
-            usage_access: AiHarnessUsageAccess::Allowed,
-            records: vec![sample.clone(), sample.clone()],
-        })
+        .ingest_external_usage(AiExternalUsageIngestionRequest::new(
+            scope_a.clone(),
+            alice.clone(),
+            vec![sample.clone(), sample.clone()],
+        ))
         .await
         .expect("consented ingestion should succeed");
     assert_eq!(first.inserted_count, 1);
@@ -552,12 +909,11 @@ async fn external_ingestion_enforces_consent_idempotency_conflict_and_scope_isol
 
     // Replaying the exact same record is idempotent.
     let replay = ingest
-        .ingest_external_usage(AiExternalUsageIngestionRequest {
-            scope: scope_a.clone(),
-            owner_principal: alice.clone(),
-            usage_access: AiHarnessUsageAccess::Allowed,
-            records: vec![sample.clone()],
-        })
+        .ingest_external_usage(AiExternalUsageIngestionRequest::new(
+            scope_a.clone(),
+            alice.clone(),
+            vec![sample.clone()],
+        ))
         .await
         .expect("exact replay should be idempotent");
     assert_eq!(replay.inserted_count, 0);
@@ -567,28 +923,110 @@ async fn external_ingestion_enforces_consent_idempotency_conflict_and_scope_isol
     let mut tampered = sample.clone();
     tampered.output_tokens = 999;
     let conflict = ingest
-        .ingest_external_usage(AiExternalUsageIngestionRequest {
-            scope: scope_a.clone(),
-            owner_principal: alice.clone(),
-            usage_access: AiHarnessUsageAccess::Allowed,
-            records: vec![tampered],
-        })
+        .ingest_external_usage(AiExternalUsageIngestionRequest::new(
+            scope_a.clone(),
+            alice.clone(),
+            vec![tampered],
+        ))
         .await
         .expect_err("conflicting replay must return Conflict");
     assert!(matches!(conflict, AiError::Conflict));
 
+    // M2: Revoking consent after an earlier ingest immediately blocks subsequent ingests.
+    discovery.set_usage_access_state("codex-personal", AiHarnessUsageAccess::Denied);
+    let after_revoke = ingest
+        .ingest_external_usage(AiExternalUsageIngestionRequest::new(
+            scope_a.clone(),
+            alice.clone(),
+            vec![sample.clone()],
+        ))
+        .await
+        .expect_err("revoked consent must fail closed");
+    assert!(matches!(after_revoke, AiError::Forbidden));
+    discovery.set_usage_access_state("codex-personal", AiHarnessUsageAccess::Allowed);
+
+    // m3: Concurrent duplicate ingestion with the same dedupe_key resolves idempotently
+    // (one inserts, one skips; no raw DB error).
+    let concurrent_record = AiExternalUsageRecordInput::new(
+        "sha256-concurrent-key-0001",
+        AiHarnessDriverKind::codex(),
+        AiHarnessInstanceId::new("codex-personal").unwrap(),
+        ProviderKind::LocalHarness,
+        "rollout-sess-concurrent",
+        "gpt-5-codex",
+        1_780_000_010,
+    )
+    .with_tokens(200, 50, 0, 40, 10);
+    let req1 = AiExternalUsageIngestionRequest::new(
+        scope_a.clone(),
+        alice.clone(),
+        vec![concurrent_record.clone()],
+    );
+    let req2 = AiExternalUsageIngestionRequest::new(
+        scope_a.clone(),
+        alice.clone(),
+        vec![concurrent_record],
+    );
+    let (res1, res2) = tokio::join!(
+        ingest.ingest_external_usage(req1),
+        ingest.ingest_external_usage(req2)
+    );
+    let out1 = res1.expect("first concurrent ingest should succeed");
+    let out2 = res2.expect("second concurrent ingest should succeed idempotently");
+    assert_eq!(out1.inserted_count + out2.inserted_count, 1);
+    assert_eq!(
+        out1.duplicate_skipped_count + out2.duplicate_skipped_count,
+        1
+    );
+
     // A different tenant/scope can independently use the same dedupe_key without collision or probing.
     let other_tenant = ingest
-        .ingest_external_usage(AiExternalUsageIngestionRequest {
-            scope: scope_b,
-            owner_principal: bob,
-            usage_access: AiHarnessUsageAccess::Allowed,
-            records: vec![sample],
-        })
+        .ingest_external_usage(AiExternalUsageIngestionRequest::new(
+            scope_b,
+            bob,
+            vec![sample],
+        ))
         .await
         .expect("different scope dedupe namespace must be isolated");
     assert_eq!(other_tenant.inserted_count, 1);
     assert_eq!(other_tenant.duplicate_skipped_count, 0);
+
+    // Duplicate instance ID returned by discovery fails closed as InvalidConfiguration.
+    let duplicate_discovery = TestHarnessDiscovery::new(vec![
+        harness_view(
+            "codex-dup",
+            AiHarnessDriverKind::CODEX,
+            true,
+            AiHarnessUsageAccess::Allowed,
+        ),
+        harness_view(
+            "codex-dup",
+            AiHarnessDriverKind::CODEX,
+            true,
+            AiHarnessUsageAccess::Allowed,
+        ),
+    ]);
+    let dup_ingest = OrmAiExternalUsageIngestionService::new(database, duplicate_discovery);
+    let dup_err = dup_ingest
+        .ingest_external_usage(AiExternalUsageIngestionRequest::new(
+            scope_a,
+            alice,
+            vec![
+                AiExternalUsageRecordInput::new(
+                    "dup-inst-key",
+                    AiHarnessDriverKind::codex(),
+                    AiHarnessInstanceId::new("codex-dup").unwrap(),
+                    ProviderKind::LocalHarness,
+                    "sess-dup",
+                    "gpt-5-codex",
+                    1_780_000_020,
+                )
+                .with_tokens(1, 0, 0, 1, 0),
+            ],
+        ))
+        .await
+        .expect_err("duplicate discovery instance must fail closed");
+    assert!(matches!(dup_err, AiError::InvalidConfiguration(_)));
 }
 
 #[tokio::test]
@@ -598,99 +1036,128 @@ async fn rollups_handle_dst_distinct_sessions_access_policies_and_scan_bounds() 
         OffsetDateTime::from_unix_timestamp(OffsetDateTime::now_utc().unix_timestamp()).unwrap();
     let alice = user_principal("alice", "tenant-1", now);
     let bob = user_principal("bob", "tenant-1", now);
+    let mallory_other_tenant = user_principal("mallory", "tenant-2", now);
     let scope = AiScope::new("tenant", "ws-1").with_tenant_id("tenant-1");
 
-    let ingest = OrmAiExternalUsageIngestionService::new(database.clone());
+    let discovery = TestHarnessDiscovery::new(vec![
+        harness_view(
+            "codex-a",
+            AiHarnessDriverKind::CODEX,
+            true,
+            AiHarnessUsageAccess::Allowed,
+        ),
+        harness_view(
+            "claude-b",
+            AiHarnessDriverKind::CLAUDE_CODE,
+            true,
+            AiHarnessUsageAccess::Allowed,
+        ),
+    ]);
+    let ingest = OrmAiExternalUsageIngestionService::new(database.clone(), discovery);
 
     // 2026-11-01 America/New_York fall-back DST day (25 hours).
     // 05:15Z = 01:15 EDT (-04:00)
     // 06:15Z = 01:15 EST (-05:00)
-    let ts_edt = Utc
-        .with_ymd_and_hms(2026, 11, 1, 5, 15, 0)
-        .unwrap()
-        .timestamp();
-    let ts_est = Utc
-        .with_ymd_and_hms(2026, 11, 1, 6, 15, 0)
-        .unwrap()
-        .timestamp();
-    let window_from = Utc
-        .with_ymd_and_hms(2026, 11, 1, 0, 0, 0)
-        .unwrap()
-        .timestamp();
-    let window_to = Utc
-        .with_ymd_and_hms(2026, 11, 2, 12, 0, 0)
-        .unwrap()
-        .timestamp();
+    let ts_edt = utc_ts(2026, Month::November, 1, 5, 15, 0);
+    let ts_est = utc_ts(2026, Month::November, 1, 6, 15, 0);
+    let window_from = utc_ts(2026, Month::November, 1, 0, 0, 0);
+    let window_to = utc_ts(2026, Month::November, 2, 12, 0, 0);
 
     // Alice has one external session ("sess-shared") spanning BOTH DST hours and TWO models.
     ingest
-        .ingest_external_usage(AiExternalUsageIngestionRequest {
-            scope: scope.clone(),
-            owner_principal: alice.clone(),
-            usage_access: AiHarnessUsageAccess::Allowed,
-            records: vec![
-                AiExternalUsageRecordInput {
-                    dedupe_key: "k-1".to_owned(),
-                    harness_kind: AiHarnessDriverKind::codex(),
-                    provider_instance_id: AiHarnessInstanceId::new("codex-a").unwrap(),
-                    provider_kind: ProviderKind::LocalHarness,
-                    external_session_id: "sess-shared".to_owned(),
-                    provider_model: "gpt-5-codex".to_owned(),
-                    recorded_at: ts_edt,
-                    uncached_input_tokens: 100,
-                    cached_input_tokens: 50,
-                    cache_write_input_tokens: 10,
-                    output_tokens: 40,
-                    reasoning_output_tokens: 20,
-                    cost_microunits: Some(500),
-                    cache_savings_microunits: Some(120),
-                },
-                AiExternalUsageRecordInput {
-                    dedupe_key: "k-2".to_owned(),
-                    harness_kind: AiHarnessDriverKind::codex(),
-                    provider_instance_id: AiHarnessInstanceId::new("codex-a").unwrap(),
-                    provider_kind: ProviderKind::LocalHarness,
-                    external_session_id: "sess-shared".to_owned(),
-                    provider_model: "gpt-5-mini".to_owned(),
-                    recorded_at: ts_est,
-                    uncached_input_tokens: 200,
-                    cached_input_tokens: 0,
-                    cache_write_input_tokens: 0,
-                    output_tokens: 50,
-                    reasoning_output_tokens: 0,
-                    cost_microunits: None,
-                    cache_savings_microunits: None,
-                },
+        .ingest_external_usage(AiExternalUsageIngestionRequest::new(
+            scope.clone(),
+            alice.clone(),
+            vec![
+                AiExternalUsageRecordInput::new(
+                    "k-1",
+                    AiHarnessDriverKind::codex(),
+                    AiHarnessInstanceId::new("codex-a").unwrap(),
+                    ProviderKind::LocalHarness,
+                    "sess-shared",
+                    "gpt-5-codex",
+                    ts_edt,
+                )
+                .with_tokens(100, 50, 10, 40, 20)
+                .with_cost_microunits(500)
+                .with_cache_savings_microunits(120),
+                AiExternalUsageRecordInput::new(
+                    "k-2",
+                    AiHarnessDriverKind::codex(),
+                    AiHarnessInstanceId::new("codex-a").unwrap(),
+                    ProviderKind::LocalHarness,
+                    "sess-shared",
+                    "gpt-5-mini",
+                    ts_est,
+                )
+                .with_tokens(200, 0, 0, 50, 0),
             ],
-        })
+        ))
         .await
         .expect("alice external records should ingest");
 
     // Bob has a separate session in the first hour.
     ingest
-        .ingest_external_usage(AiExternalUsageIngestionRequest {
-            scope: scope.clone(),
-            owner_principal: bob.clone(),
-            usage_access: AiHarnessUsageAccess::Allowed,
-            records: vec![AiExternalUsageRecordInput {
-                dedupe_key: "k-3".to_owned(),
-                harness_kind: AiHarnessDriverKind::claude_code(),
-                provider_instance_id: AiHarnessInstanceId::new("claude-b").unwrap(),
-                provider_kind: ProviderKind::Anthropic,
-                external_session_id: "bob-sess".to_owned(),
-                provider_model: "claude-sonnet-4-6".to_owned(),
-                recorded_at: ts_edt + 60,
-                uncached_input_tokens: 300,
-                cached_input_tokens: 100,
-                cache_write_input_tokens: 50,
-                output_tokens: 80,
-                reasoning_output_tokens: 10,
-                cost_microunits: Some(900),
-                cache_savings_microunits: Some(300),
-            }],
-        })
+        .ingest_external_usage(AiExternalUsageIngestionRequest::new(
+            scope.clone(),
+            bob.clone(),
+            vec![
+                AiExternalUsageRecordInput::new(
+                    "k-3",
+                    AiHarnessDriverKind::claude_code(),
+                    AiHarnessInstanceId::new("claude-b").unwrap(),
+                    ProviderKind::Anthropic,
+                    "bob-sess",
+                    "claude-sonnet-4-6",
+                    ts_edt + 60,
+                )
+                .with_tokens(300, 100, 50, 80, 10)
+                .with_cost_microunits(900)
+                .with_cache_savings_microunits(300),
+            ],
+        ))
         .await
         .expect("bob external records should ingest");
+
+    // Also seed ORM usage rows for both Alice and Bob (for OwnPrincipal details isolation).
+    seed_orm_budget_commit(
+        &database,
+        &alice,
+        &scope,
+        now,
+        "unpriced",
+        ProviderKind::OpenAi,
+        "gpt-5",
+        100,
+        20,
+        5,
+        40,
+        10,
+        500,
+        None,
+        None,
+        None,
+    )
+    .await;
+    seed_orm_budget_commit(
+        &database,
+        &bob,
+        &scope,
+        now,
+        "unpriced",
+        ProviderKind::OpenAi,
+        "gpt-5",
+        200,
+        40,
+        10,
+        60,
+        15,
+        800,
+        None,
+        None,
+        None,
+    )
+    .await;
 
     // 1. WholeScope hourly rollup in America/New_York separates 01:00-04:00 from 01:00-05:00
     //    and counts distinct_session_count = 2 (not 3 across buckets).
@@ -702,23 +1169,16 @@ async fn rollups_handle_dst_distinct_sessions_access_policies_and_scan_bounds() 
         .usage_rollup(
             &alice,
             scope.clone(),
-            AiUsageRollupQuery::try_from(AiUsageRollupQueryInput {
-                created_from: window_from,
-                created_to: window_to,
-                time_bucket: Some(AiUsageTimeBucket::Hour),
-                timezone: Some("America/New_York".to_owned()),
-                group_by: Some(vec![
-                    AiUsageRollupDimension::PrincipalSubject,
-                    AiUsageRollupDimension::ProviderModel,
-                ]),
-                provider_kind: None,
-                harness_kind: None,
-                provider_instance_id: None,
-                provider_model: None,
-                principal_subject: None,
-                source: Some(AiUsageSourceFilter::All),
-                max_buckets: None,
-            })
+            AiUsageRollupQuery::try_from(
+                AiUsageRollupQueryInput::new(window_from, window_to)
+                    .with_time_bucket(AiUsageTimeBucket::Hour)
+                    .with_timezone("America/New_York")
+                    .with_group_by(vec![
+                        AiUsageRollupDimension::PrincipalSubject,
+                        AiUsageRollupDimension::ProviderModel,
+                    ])
+                    .with_source(AiUsageSourceFilter::All),
+            )
             .unwrap(),
         )
         .await
@@ -772,20 +1232,12 @@ async fn rollups_handle_dst_distinct_sessions_access_policies_and_scan_bounds() 
         .usage_rollup(
             &alice,
             scope.clone(),
-            AiUsageRollupQuery::try_from(AiUsageRollupQueryInput {
-                created_from: window_from,
-                created_to: window_to,
-                time_bucket: Some(AiUsageTimeBucket::Day),
-                timezone: Some("America/New_York".to_owned()),
-                group_by: None,
-                provider_kind: None,
-                harness_kind: None,
-                provider_instance_id: None,
-                provider_model: None,
-                principal_subject: None,
-                source: Some(AiUsageSourceFilter::All),
-                max_buckets: None,
-            })
+            AiUsageRollupQuery::try_from(
+                AiUsageRollupQueryInput::new(window_from, window_to)
+                    .with_time_bucket(AiUsageTimeBucket::Day)
+                    .with_timezone("America/New_York")
+                    .with_source(AiUsageSourceFilter::All),
+            )
             .unwrap(),
         )
         .await
@@ -799,8 +1251,38 @@ async fn rollups_handle_dst_distinct_sessions_access_policies_and_scan_bounds() 
     assert_eq!(daily.buckets[0].session_count, 2);
     assert_eq!(daily.distinct_session_count, 2);
 
-    // 3. OwnPrincipal restricts to caller's rows, redacts principal_subject even when requested,
-    //    and refuses probing another principal via filter.
+    // 3. Cross-tenant negative tests (m4): both usage_rollup and usage_details refuse
+    //    a principal from another tenant with Forbidden even under WholeScope policy.
+    let cross_tenant_rollup = whole_service
+        .usage_rollup(
+            &mallory_other_tenant,
+            scope.clone(),
+            AiUsageRollupQuery::try_from(AiUsageRollupQueryInput::new(window_from, window_to))
+                .unwrap(),
+        )
+        .await
+        .expect_err("cross-tenant usage_rollup must fail closed");
+    assert!(matches!(cross_tenant_rollup, AiError::Forbidden));
+
+    let cross_tenant_details = whole_service
+        .usage_details(
+            &mallory_other_tenant,
+            scope.clone(),
+            AiUsageDetailFilter::default(),
+            KeysetConnectionInput {
+                first: Some(10),
+                ..Default::default()
+            }
+            .validate(50, 200)
+            .unwrap(),
+        )
+        .await
+        .expect_err("cross-tenant usage_details must fail closed");
+    assert!(matches!(cross_tenant_details, AiError::Forbidden));
+
+    // 4. OwnPrincipal restricts to caller's rows, redacts principal_subject even when requested,
+    //    refuses probing another principal via filter, and isolates usage_details on both
+    //    Orm and External sources (m4).
     let own_service = OrmAiUsageRollupService::new(
         database.clone(),
         Arc::new(FixedUsageAccess(AiUsageReadAccess::OwnPrincipal)),
@@ -809,20 +1291,13 @@ async fn rollups_handle_dst_distinct_sessions_access_policies_and_scan_bounds() 
         .usage_rollup(
             &alice,
             scope.clone(),
-            AiUsageRollupQuery::try_from(AiUsageRollupQueryInput {
-                created_from: window_from,
-                created_to: window_to,
-                time_bucket: Some(AiUsageTimeBucket::Hour),
-                timezone: Some("UTC".to_owned()),
-                group_by: Some(vec![AiUsageRollupDimension::PrincipalSubject]),
-                provider_kind: None,
-                harness_kind: None,
-                provider_instance_id: None,
-                provider_model: None,
-                principal_subject: None,
-                source: Some(AiUsageSourceFilter::All),
-                max_buckets: None,
-            })
+            AiUsageRollupQuery::try_from(
+                AiUsageRollupQueryInput::new(window_from, window_to)
+                    .with_time_bucket(AiUsageTimeBucket::Hour)
+                    .with_timezone("UTC")
+                    .with_group_by(vec![AiUsageRollupDimension::PrincipalSubject])
+                    .with_source(AiUsageSourceFilter::All),
+            )
             .unwrap(),
         )
         .await
@@ -836,31 +1311,66 @@ async fn rollups_handle_dst_distinct_sessions_access_policies_and_scan_bounds() 
         "OwnPrincipal must redact principal identity in buckets"
     );
 
+    let own_orm_details = own_service
+        .usage_details(
+            &alice,
+            scope.clone(),
+            AiUsageDetailFilter::validate(
+                AiUsageDetailFilterInput::new().with_source(AiUsageRecordSource::Orm),
+            )
+            .unwrap(),
+            KeysetConnectionInput {
+                first: Some(10),
+                ..Default::default()
+            }
+            .validate(50, 200)
+            .unwrap(),
+        )
+        .await
+        .expect("OwnPrincipal ORM details should succeed");
+    assert_eq!(own_orm_details.edges.len(), 1);
+    assert_eq!(own_orm_details.edges[0].node.principal_subject, "alice");
+
+    let own_ext_details = own_service
+        .usage_details(
+            &alice,
+            scope.clone(),
+            AiUsageDetailFilter::validate(
+                AiUsageDetailFilterInput::new().with_source(AiUsageRecordSource::External),
+            )
+            .unwrap(),
+            KeysetConnectionInput {
+                first: Some(10),
+                ..Default::default()
+            }
+            .validate(50, 200)
+            .unwrap(),
+        )
+        .await
+        .expect("OwnPrincipal External details should succeed");
+    assert_eq!(own_ext_details.edges.len(), 2);
+    assert!(
+        own_ext_details
+            .edges
+            .iter()
+            .all(|edge| edge.node.principal_subject == "alice"),
+        "OwnPrincipal External details must hide Bob's rows"
+    );
+
     let probe_bob = own_service
         .usage_rollup(
             &alice,
             scope.clone(),
-            AiUsageRollupQuery::try_from(AiUsageRollupQueryInput {
-                created_from: window_from,
-                created_to: window_to,
-                time_bucket: None,
-                timezone: None,
-                group_by: None,
-                provider_kind: None,
-                harness_kind: None,
-                provider_instance_id: None,
-                provider_model: None,
-                principal_subject: Some("bob".to_owned()),
-                source: None,
-                max_buckets: None,
-            })
+            AiUsageRollupQuery::try_from(
+                AiUsageRollupQueryInput::new(window_from, window_to).with_principal_subject("bob"),
+            )
             .unwrap(),
         )
         .await
         .expect_err("OwnPrincipal must refuse filtering by another principal");
     assert!(matches!(probe_bob, AiError::Forbidden));
 
-    // 4. Denied policy fails closed.
+    // 5. Denied policy fails closed.
     let denied_service = OrmAiUsageRollupService::new(
         database.clone(),
         Arc::new(FixedUsageAccess(AiUsageReadAccess::Denied)),
@@ -869,45 +1379,25 @@ async fn rollups_handle_dst_distinct_sessions_access_policies_and_scan_bounds() 
         .usage_rollup(
             &alice,
             scope.clone(),
-            AiUsageRollupQuery::try_from(AiUsageRollupQueryInput {
-                created_from: window_from,
-                created_to: window_to,
-                time_bucket: None,
-                timezone: None,
-                group_by: None,
-                provider_kind: None,
-                harness_kind: None,
-                provider_instance_id: None,
-                provider_model: None,
-                principal_subject: None,
-                source: None,
-                max_buckets: None,
-            })
-            .unwrap(),
+            AiUsageRollupQuery::try_from(AiUsageRollupQueryInput::new(window_from, window_to))
+                .unwrap(),
         )
         .await
         .expect_err("Denied policy must fail closed");
     assert!(matches!(denied, AiError::Forbidden));
 
-    // 5. max_buckets truncates buckets while keeping exact totals and distinct_session_count.
+    // 6. max_buckets truncates buckets while keeping exact totals and distinct_session_count.
     let capped = whole_service
         .usage_rollup(
             &alice,
             scope.clone(),
-            AiUsageRollupQuery::try_from(AiUsageRollupQueryInput {
-                created_from: window_from,
-                created_to: window_to,
-                time_bucket: Some(AiUsageTimeBucket::Hour),
-                timezone: Some("America/New_York".to_owned()),
-                group_by: Some(vec![AiUsageRollupDimension::ProviderModel]),
-                provider_kind: None,
-                harness_kind: None,
-                provider_instance_id: None,
-                provider_model: None,
-                principal_subject: None,
-                source: None,
-                max_buckets: Some(1),
-            })
+            AiUsageRollupQuery::try_from(
+                AiUsageRollupQueryInput::new(window_from, window_to)
+                    .with_time_bucket(AiUsageTimeBucket::Hour)
+                    .with_timezone("America/New_York")
+                    .with_group_by(vec![AiUsageRollupDimension::ProviderModel])
+                    .with_max_buckets(1),
+            )
             .unwrap(),
         )
         .await
@@ -917,27 +1407,14 @@ async fn rollups_handle_dst_distinct_sessions_access_policies_and_scan_bounds() 
     assert_eq!(capped.totals.record_count, 3);
     assert_eq!(capped.distinct_session_count, 2);
 
-    // 6. Row-scan limit fails closed instead of returning silent partial totals.
+    // 7. Row-scan limit fails closed instead of returning silent partial totals.
     let tight = whole_service.with_limits(AiUsageRollupLimits::new(2, 10).unwrap());
     let overflow = tight
         .usage_rollup(
             &alice,
             scope,
-            AiUsageRollupQuery::try_from(AiUsageRollupQueryInput {
-                created_from: window_from,
-                created_to: window_to,
-                time_bucket: None,
-                timezone: None,
-                group_by: None,
-                provider_kind: None,
-                harness_kind: None,
-                provider_instance_id: None,
-                provider_model: None,
-                principal_subject: None,
-                source: None,
-                max_buckets: None,
-            })
-            .unwrap(),
+            AiUsageRollupQuery::try_from(AiUsageRollupQueryInput::new(window_from, window_to))
+                .unwrap(),
         )
         .await
         .expect_err("exceeding max_rows_scanned must fail closed");
@@ -965,29 +1442,32 @@ async fn graphql_rollup_root_enforces_auth_naming_and_control_plane_registration
     let alice = user_principal("alice", "tenant-1", now);
     let scope = AiScope::new("tenant", "ws-gql").with_tenant_id("tenant-1");
 
-    let ingest = OrmAiExternalUsageIngestionService::new(database.clone());
+    let discovery = TestHarnessDiscovery::new(vec![harness_view(
+        "codex-gql",
+        AiHarnessDriverKind::CODEX,
+        true,
+        AiHarnessUsageAccess::Allowed,
+    )]);
+    let ingest = OrmAiExternalUsageIngestionService::new(database.clone(), discovery);
     ingest
-        .ingest_external_usage(AiExternalUsageIngestionRequest {
-            scope: scope.clone(),
-            owner_principal: alice.clone(),
-            usage_access: AiHarnessUsageAccess::Allowed,
-            records: vec![AiExternalUsageRecordInput {
-                dedupe_key: "gql-k-1".to_owned(),
-                harness_kind: AiHarnessDriverKind::codex(),
-                provider_instance_id: AiHarnessInstanceId::new("codex-gql").unwrap(),
-                provider_kind: ProviderKind::LocalHarness,
-                external_session_id: "gql-sess-1".to_owned(),
-                provider_model: "gpt-5-codex".to_owned(),
-                recorded_at: 1_780_000_000,
-                uncached_input_tokens: 100,
-                cached_input_tokens: 25,
-                cache_write_input_tokens: 5,
-                output_tokens: 30,
-                reasoning_output_tokens: 10,
-                cost_microunits: Some(777),
-                cache_savings_microunits: Some(88),
-            }],
-        })
+        .ingest_external_usage(AiExternalUsageIngestionRequest::new(
+            scope.clone(),
+            alice.clone(),
+            vec![
+                AiExternalUsageRecordInput::new(
+                    "gql-k-1",
+                    AiHarnessDriverKind::codex(),
+                    AiHarnessInstanceId::new("codex-gql").unwrap(),
+                    ProviderKind::LocalHarness,
+                    "gql-sess-1",
+                    "gpt-5-codex",
+                    1_780_000_000,
+                )
+                .with_tokens(100, 25, 5, 30, 10)
+                .with_cost_microunits(777)
+                .with_cache_savings_microunits(88),
+            ],
+        ))
         .await
         .unwrap();
 
@@ -1143,7 +1623,7 @@ async fn graphql_rollup_root_enforces_auth_naming_and_control_plane_registration
 async fn backup_restore_and_additive_upgrade_from_0_88_0_to_0_90_0() {
     let module = AiSchemaModule;
     // Simulate a 0.88.0 schema: 52 tables (without graphql_orm_ai_external_usage_entries)
-    // and graphql_orm_ai_usage_entries without the 5 new additive columns or scope_created index.
+    // and graphql_orm_ai_usage_entries without the 5 new additive columns or created_id index.
     let pre_090_entities = module
         .entities()
         .iter()
@@ -1267,29 +1747,32 @@ async fn backup_restore_and_additive_upgrade_from_0_88_0_to_0_90_0() {
     let alice = user_principal("alice", "tenant-1", now);
     let scope = AiScope::new("tenant", "ws-restore").with_tenant_id("tenant-1");
 
-    let ingest = OrmAiExternalUsageIngestionService::new(old_db.clone());
+    let discovery = TestHarnessDiscovery::new(vec![harness_view(
+        "codex-restore",
+        AiHarnessDriverKind::CODEX,
+        true,
+        AiHarnessUsageAccess::Allowed,
+    )]);
+    let ingest = OrmAiExternalUsageIngestionService::new(old_db.clone(), discovery);
     ingest
-        .ingest_external_usage(AiExternalUsageIngestionRequest {
-            scope: scope.clone(),
-            owner_principal: alice.clone(),
-            usage_access: AiHarnessUsageAccess::Allowed,
-            records: vec![AiExternalUsageRecordInput {
-                dedupe_key: "restore-ext-1".to_owned(),
-                harness_kind: AiHarnessDriverKind::codex(),
-                provider_instance_id: AiHarnessInstanceId::new("codex-restore").unwrap(),
-                provider_kind: ProviderKind::LocalHarness,
-                external_session_id: "ext-sess-restore".to_owned(),
-                provider_model: "gpt-5-codex".to_owned(),
-                recorded_at: legacy_ts + 60,
-                uncached_input_tokens: 400,
-                cached_input_tokens: 100,
-                cache_write_input_tokens: 25,
-                output_tokens: 80,
-                reasoning_output_tokens: 20,
-                cost_microunits: Some(1_200),
-                cache_savings_microunits: Some(300),
-            }],
-        })
+        .ingest_external_usage(AiExternalUsageIngestionRequest::new(
+            scope.clone(),
+            alice.clone(),
+            vec![
+                AiExternalUsageRecordInput::new(
+                    "restore-ext-1",
+                    AiHarnessDriverKind::codex(),
+                    AiHarnessInstanceId::new("codex-restore").unwrap(),
+                    ProviderKind::LocalHarness,
+                    "ext-sess-restore",
+                    "gpt-5-codex",
+                    legacy_ts + 60,
+                )
+                .with_tokens(400, 100, 25, 80, 20)
+                .with_cost_microunits(1_200)
+                .with_cache_savings_microunits(300),
+            ],
+        ))
         .await
         .expect("external ingestion should work on upgraded store");
 
@@ -1301,20 +1784,13 @@ async fn backup_restore_and_additive_upgrade_from_0_88_0_to_0_90_0() {
         .usage_rollup(
             &alice,
             scope.clone(),
-            AiUsageRollupQuery::try_from(AiUsageRollupQueryInput {
-                created_from: legacy_ts - 3600,
-                created_to: legacy_ts + 3600,
-                time_bucket: Some(AiUsageTimeBucket::Hour),
-                timezone: Some("UTC".to_owned()),
-                group_by: Some(vec![AiUsageRollupDimension::Source]),
-                provider_kind: None,
-                harness_kind: None,
-                provider_instance_id: None,
-                provider_model: None,
-                principal_subject: None,
-                source: Some(AiUsageSourceFilter::All),
-                max_buckets: None,
-            })
+            AiUsageRollupQuery::try_from(
+                AiUsageRollupQueryInput::new(legacy_ts - 3600, legacy_ts + 3600)
+                    .with_time_bucket(AiUsageTimeBucket::Hour)
+                    .with_timezone("UTC")
+                    .with_group_by(vec![AiUsageRollupDimension::Source])
+                    .with_source(AiUsageSourceFilter::All),
+            )
             .unwrap(),
         )
         .await
@@ -1377,20 +1853,11 @@ async fn backup_restore_and_additive_upgrade_from_0_88_0_to_0_90_0() {
         .usage_rollup(
             &alice,
             scope,
-            AiUsageRollupQuery::try_from(AiUsageRollupQueryInput {
-                created_from: legacy_ts - 3600,
-                created_to: legacy_ts + 3600,
-                time_bucket: None,
-                timezone: Some("UTC".to_owned()),
-                group_by: None,
-                provider_kind: None,
-                harness_kind: None,
-                provider_instance_id: None,
-                provider_model: None,
-                principal_subject: None,
-                source: Some(AiUsageSourceFilter::All),
-                max_buckets: None,
-            })
+            AiUsageRollupQuery::try_from(
+                AiUsageRollupQueryInput::new(legacy_ts - 3600, legacy_ts + 3600)
+                    .with_timezone("UTC")
+                    .with_source(AiUsageSourceFilter::All),
+            )
             .unwrap(),
         )
         .await

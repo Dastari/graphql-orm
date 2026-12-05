@@ -47,6 +47,7 @@ pub struct AiPricingPolicyView {
 /// All monetary values are integer microunits using the same conservative
 /// ceiling-division rounding as [`crate::OrmAiPricingService`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct AiPricingCostBreakdown {
     /// Fixed per-call microunits.
     pub fixed_call_microunits: u64,

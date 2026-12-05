@@ -9,34 +9,33 @@
 //! - [`AiUsageRollupService`] and [`AiUsageRollupQueryRoot`] expose bounded
 //!   time-window (`<= 366 days`) rollups (`aiUsageRollup`) and 5-channel
 //!   usage detail pages (`aiUsageDetails`) under [`crate::AiUsageAccessPolicy`];
-//! - [`AiExternalUsageIngestionService`] defines an opt-in, consent-gated
-//!   (`usage_access == AiHarnessUsageAccess::Allowed`) host-side ingestion
-//!   contract using scope-isolated idempotent `dedupe_key`s and explicit
-//!   owner-principal attribution;
+//! - [`AiExternalUsageIngestionService`] defines an opt-in, server-verified
+//!   consent-gated ingestion contract using scope-isolated idempotent
+//!   `dedupe_key`s and explicit owner-principal attribution;
 //! - All 5 token channels (`uncached_input_tokens`, `cached_input_tokens`,
 //!   `cache_write_input_tokens`, `output_tokens`, `reasoning_output_tokens`)
 //!   are strictly disjoint so their sum equals `total_tokens` with zero
 //!   double-counting.
 
 use std::collections::BTreeSet;
-use std::str::FromStr;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use agql_auth::AuthPrincipal;
 use async_graphql::{Context, Enum, ErrorExtensions, InputObject, Object, SimpleObject};
 use async_trait::async_trait;
-use chrono::{DateTime, LocalResult, NaiveDate, Offset, TimeZone, Timelike, Utc};
-use chrono_tz::Tz;
 use graphql_orm::graphql::pagination::{
     KeysetConnectionInput, PageInfo, ValidatedKeysetConnection,
 };
+use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff::tz::{TimeZone, TimeZoneDatabase};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::harness_text::is_control_or_format;
 use crate::{
-    AiError, AiHarnessDriverKind, AiHarnessInstanceId, AiHarnessUsageAccess, AiProviderKindInput,
-    AiScope, AiScopeInput, ProviderKind,
+    AiError, AiHarnessDriverKind, AiHarnessInstanceId, AiProviderKindInput, AiScope, AiScopeInput,
+    ProviderKind,
 };
 
 /// Maximum usage rollup interval accepted by one query (366 days in seconds).
@@ -60,12 +59,15 @@ pub const MAX_AI_USAGE_TIMESTAMP_SECONDS: i64 = 253_402_300_799;
 const MAXIMUM_MODEL_LENGTH: usize = 200;
 const MAXIMUM_SUBJECT_LENGTH: usize = 512;
 
+static BUNDLED_TZDB: LazyLock<TimeZoneDatabase> = LazyLock::new(TimeZoneDatabase::bundled);
+
 /// Provenance source of one usage fact.
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Enum,
 )]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(graphql_case_pascal, graphql(rename_items = "PascalCase"))]
+#[non_exhaustive]
 pub enum AiUsageRecordSource {
     /// Authoritative provider usage committed through `graphql-orm-ai` budget
     /// reconciliation.
@@ -80,8 +82,13 @@ pub enum AiUsageRecordSource {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, Enum)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(graphql_case_pascal, graphql(rename_items = "PascalCase"))]
+#[non_exhaustive]
 pub enum AiUsageSourceFilter {
     /// Include both ORM-managed and ingested external usage records.
+    ///
+    /// Note that ORM rows carry authoritatively settled costs while external
+    /// rows carry host-reported costs; use [`Self::OrmOnly`] or group by
+    /// [`AiUsageRollupDimension::Source`] when separating them.
     #[default]
     All,
     /// Include only ORM-managed usage records.
@@ -106,6 +113,7 @@ impl AiUsageSourceFilter {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Enum)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(graphql_case_pascal, graphql(rename_items = "PascalCase"))]
+#[non_exhaustive]
 pub enum AiUsageTimeBucket {
     /// Group records by local IANA timezone hour (preserving distinct UTC
     /// offsets across DST fall-back transitions).
@@ -121,6 +129,7 @@ pub enum AiUsageTimeBucket {
 )]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(graphql_case_pascal, graphql(rename_items = "PascalCase"))]
+#[non_exhaustive]
 pub enum AiUsageRollupDimension {
     /// Group by usage record source (`Orm` vs. `External`).
     Source,
@@ -142,6 +151,7 @@ pub enum AiUsageRollupDimension {
 /// GraphQL input for a bounded usage rollup query.
 #[derive(Clone, Debug, InputObject)]
 #[cfg_attr(graphql_case_pascal, graphql(rename_fields = "PascalCase"))]
+#[non_exhaustive]
 pub struct AiUsageRollupQueryInput {
     /// Inclusive Unix-second lower bound (`>= 0`).
     pub created_from: i64,
@@ -150,9 +160,11 @@ pub struct AiUsageRollupQueryInput {
     pub created_to: i64,
     /// Optional hour or day time bucketing.
     pub time_bucket: Option<AiUsageTimeBucket>,
-    /// IANA timezone name (for example `"UTC"`, `"America/New_York"`,
-    /// `"Australia/Sydney"`). Defaults to `"UTC"`. Fixed numeric offsets such
-    /// as `"+05:00"` are rejected.
+    /// IANA timezone identifier present in the bundled IANA timezone database
+    /// (for example `"UTC"`, `"America/New_York"`, `"Australia/Sydney"`,
+    /// including standard IANA aliases/links such as `"US/Eastern"` and
+    /// `"Etc/GMT+5"`). Defaults to `"UTC"`. Raw numeric offset strings such as
+    /// `"+05:00"` or `"-04:00"` are rejected.
     pub timezone: Option<String>,
     /// Optional grouping dimensions in addition to `time_bucket`.
     pub group_by: Option<Vec<AiUsageRollupDimension>>,
@@ -174,13 +186,105 @@ pub struct AiUsageRollupQueryInput {
     pub max_buckets: Option<i64>,
 }
 
+impl AiUsageRollupQueryInput {
+    /// Creates a bounded rollup query input over `[created_from, created_to)`.
+    pub const fn new(created_from: i64, created_to: i64) -> Self {
+        Self {
+            created_from,
+            created_to,
+            time_bucket: None,
+            timezone: None,
+            group_by: None,
+            provider_kind: None,
+            harness_kind: None,
+            provider_instance_id: None,
+            provider_model: None,
+            principal_subject: None,
+            source: None,
+            max_buckets: None,
+        }
+    }
+
+    /// Sets the hour or day time-bucketing granularity.
+    #[must_use]
+    pub const fn with_time_bucket(mut self, time_bucket: AiUsageTimeBucket) -> Self {
+        self.time_bucket = Some(time_bucket);
+        self
+    }
+
+    /// Sets the IANA timezone identifier for time bucketing.
+    #[must_use]
+    pub fn with_timezone(mut self, timezone: impl Into<String>) -> Self {
+        self.timezone = Some(timezone.into());
+        self
+    }
+
+    /// Sets additional non-time grouping dimensions.
+    #[must_use]
+    pub fn with_group_by(mut self, group_by: Vec<AiUsageRollupDimension>) -> Self {
+        self.group_by = Some(group_by);
+        self
+    }
+
+    /// Restricts results to one exact provider family.
+    #[must_use]
+    pub const fn with_provider_kind(mut self, provider_kind: AiProviderKindInput) -> Self {
+        self.provider_kind = Some(provider_kind);
+        self
+    }
+
+    /// Restricts results to one exact harness driver family.
+    #[must_use]
+    pub fn with_harness_kind(mut self, harness_kind: impl Into<String>) -> Self {
+        self.harness_kind = Some(harness_kind.into());
+        self
+    }
+
+    /// Restricts results to one exact harness instance identifier.
+    #[must_use]
+    pub fn with_provider_instance_id(mut self, provider_instance_id: impl Into<String>) -> Self {
+        self.provider_instance_id = Some(provider_instance_id.into());
+        self
+    }
+
+    /// Restricts results to one exact provider or logical model.
+    #[must_use]
+    pub fn with_provider_model(mut self, provider_model: impl Into<String>) -> Self {
+        self.provider_model = Some(provider_model.into());
+        self
+    }
+
+    /// Restricts results to one exact principal subject (subject to
+    /// [`crate::AiUsageAccessPolicy`]).
+    #[must_use]
+    pub fn with_principal_subject(mut self, principal_subject: impl Into<String>) -> Self {
+        self.principal_subject = Some(principal_subject.into());
+        self
+    }
+
+    /// Selects whether to include `All`, `OrmOnly`, or `ExternalOnly` records.
+    #[must_use]
+    pub const fn with_source(mut self, source: AiUsageSourceFilter) -> Self {
+        self.source = Some(source);
+        self
+    }
+
+    /// Sets the maximum grouped buckets returned (`1..=2000`).
+    #[must_use]
+    pub const fn with_max_buckets(mut self, max_buckets: i64) -> Self {
+        self.max_buckets = Some(max_buckets);
+        self
+    }
+}
+
 /// Validated bounded rollup query passed to [`AiUsageRollupService`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AiUsageRollupQuery {
     created_from: i64,
     created_to: i64,
     time_bucket: Option<AiUsageTimeBucket>,
-    timezone: Tz,
+    timezone: TimeZone,
+    timezone_name: String,
     group_by: BTreeSet<AiUsageRollupDimension>,
     provider_kind: Option<String>,
     harness_kind: Option<AiHarnessDriverKind>,
@@ -207,16 +311,16 @@ impl AiUsageRollupQuery {
             || input.created_to > MAX_AI_USAGE_TIMESTAMP_SECONDS
             || input.created_to.saturating_sub(input.created_from)
                 > MAXIMUM_AI_USAGE_ROLLUP_INTERVAL_SECONDS
-            || DateTime::<Utc>::from_timestamp(input.created_from, 0).is_none()
-            || DateTime::<Utc>::from_timestamp(input.created_to, 0).is_none()
+            || Timestamp::from_second(input.created_from).is_err()
+            || Timestamp::from_second(input.created_to).is_err()
         {
             return Err(AiError::InvalidInput(
                 "invalid AI usage rollup time interval".to_owned(),
             ));
         }
 
-        let timezone = match input.timezone {
-            None => Tz::UTC,
+        let (timezone, timezone_name) = match input.timezone {
+            None => (TimeZone::UTC, "UTC".to_owned()),
             Some(raw) => parse_iana_timezone(&raw)?,
         };
 
@@ -275,6 +379,7 @@ impl AiUsageRollupQuery {
             created_to: input.created_to,
             time_bucket: input.time_bucket,
             timezone,
+            timezone_name,
             group_by,
             provider_kind: input.provider_kind.map(|kind| kind.as_str().to_owned()),
             harness_kind,
@@ -301,13 +406,13 @@ impl AiUsageRollupQuery {
         self.time_bucket
     }
 
-    /// Validated canonical IANA timezone name.
-    pub fn timezone_name(&self) -> &'static str {
-        self.timezone.name()
+    /// Matched IANA timezone identifier from the bundled IANA timezone database.
+    pub fn timezone_name(&self) -> &str {
+        &self.timezone_name
     }
 
-    pub(crate) const fn timezone(&self) -> Tz {
-        self.timezone
+    pub(crate) fn timezone(&self) -> &TimeZone {
+        &self.timezone
     }
 
     /// Validated grouping dimensions.
@@ -362,6 +467,7 @@ impl TryFrom<AiUsageRollupQueryInput> for AiUsageRollupQuery {
 /// Optional bounded filters for 5-channel usage detail pages.
 #[derive(Clone, Debug, Default, InputObject)]
 #[cfg_attr(graphql_case_pascal, graphql(rename_fields = "PascalCase"))]
+#[non_exhaustive]
 pub struct AiUsageDetailFilterInput {
     /// Usage source to page through; defaults to [`AiUsageRecordSource::Orm`].
     pub source: Option<AiUsageRecordSource>,
@@ -377,6 +483,57 @@ pub struct AiUsageDetailFilterInput {
     pub created_from: Option<i64>,
     /// Exclusive Unix-second upper bound. Supply both time bounds together.
     pub created_to: Option<i64>,
+}
+
+impl AiUsageDetailFilterInput {
+    /// Creates an empty usage detail filter defaulting to ORM-managed rows.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Selects the usage source (`Orm` or `External`) to page through.
+    #[must_use]
+    pub const fn with_source(mut self, source: AiUsageRecordSource) -> Self {
+        self.source = Some(source);
+        self
+    }
+
+    /// Restricts results to one exact provider family.
+    #[must_use]
+    pub const fn with_provider_kind(mut self, provider_kind: AiProviderKindInput) -> Self {
+        self.provider_kind = Some(provider_kind);
+        self
+    }
+
+    /// Restricts results to one exact harness driver family.
+    #[must_use]
+    pub fn with_harness_kind(mut self, harness_kind: impl Into<String>) -> Self {
+        self.harness_kind = Some(harness_kind.into());
+        self
+    }
+
+    /// Restricts results to one exact harness instance identifier.
+    #[must_use]
+    pub fn with_provider_instance_id(mut self, provider_instance_id: impl Into<String>) -> Self {
+        self.provider_instance_id = Some(provider_instance_id.into());
+        self
+    }
+
+    /// Restricts results to one exact provider or logical model.
+    #[must_use]
+    pub fn with_provider_model(mut self, provider_model: impl Into<String>) -> Self {
+        self.provider_model = Some(provider_model.into());
+        self
+    }
+
+    /// Restricts results to the half-open Unix-second interval
+    /// `[created_from, created_to)`.
+    #[must_use]
+    pub const fn with_created_range(mut self, created_from: i64, created_to: i64) -> Self {
+        self.created_from = Some(created_from);
+        self.created_to = Some(created_to);
+        self
+    }
 }
 
 /// Validated 5-channel usage detail filter passed to [`AiUsageRollupService`].
@@ -489,6 +646,7 @@ impl TryFrom<AiUsageDetailFilterInput> for AiUsageDetailFilter {
 /// strictly disjoint and sum to `total_tokens`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, SimpleObject)]
 #[cfg_attr(graphql_case_pascal, graphql(rename_fields = "PascalCase"))]
+#[non_exhaustive]
 pub struct AiUsageRollupTotalsView {
     /// Non-cached, non-cache-write input tokens.
     pub uncached_input_tokens: i64,
@@ -506,19 +664,25 @@ pub struct AiUsageRollupTotalsView {
     pub tool_units: i64,
     /// Authoritatively settled image units.
     pub image_units: i64,
-    /// Sum of settled cost microunits across priced records.
+    /// Sum of cost microunits across priced records.
+    ///
+    /// For ORM rows this reflects authoritatively settled costs; for ingested
+    /// external rows this reflects host-reported costs. Use
+    /// [`AiUsageSourceFilter::OrmOnly`] or group by
+    /// [`AiUsageRollupDimension::Source`] to separate them.
     pub cost_microunits: i64,
     /// Sum of cache-savings microunits across records with known cache savings.
     pub cache_savings_microunits: i64,
     /// Total matched usage records.
     pub record_count: i64,
-    /// Number of matched usage records without a settled cost (`cost_microunits == None`).
+    /// Number of matched usage records without a cost (`cost_microunits == None`).
     pub unpriced_record_count: i64,
 }
 
 /// One grouped usage rollup bucket.
-#[derive(Clone, Debug, PartialEq, Eq, SimpleObject)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, SimpleObject)]
 #[cfg_attr(graphql_case_pascal, graphql(rename_fields = "PascalCase"))]
+#[non_exhaustive]
 pub struct AiUsageRollupBucketView {
     /// Inclusive Unix-second start of the local IANA time bucket, when
     /// `time_bucket` was requested.
@@ -526,8 +690,8 @@ pub struct AiUsageRollupBucketView {
     /// Exclusive Unix-second end of the local IANA time bucket, when
     /// `time_bucket` was requested.
     pub bucket_end: Option<i64>,
-    /// Canonical localized label (`YYYY-MM-DDTHH:MM:SS±HH:MM` for `Hour`,
-    /// `YYYY-MM-DD` for `Day`), when `time_bucket` was requested.
+    /// Localized label (`YYYY-MM-DDTHH:MM:SS±HH:MM` for `Hour`, `YYYY-MM-DD`
+    /// for `Day`), when `time_bucket` was requested.
     pub bucket_label: Option<String>,
     /// Usage record source when grouped by [`AiUsageRollupDimension::Source`].
     pub source: Option<AiUsageRecordSource>,
@@ -567,7 +731,9 @@ pub struct AiUsageRollupBucketView {
     pub tool_units: i64,
     /// Authoritatively settled image units in this bucket.
     pub image_units: i64,
-    /// Sum of settled cost microunits across priced records in this bucket.
+    /// Sum of cost microunits across priced records in this bucket (ORM
+    /// authoritatively settled plus external host-reported when
+    /// `source == All`).
     pub cost_microunits: i64,
     /// Sum of cache-savings microunits in this bucket.
     pub cache_savings_microunits: i64,
@@ -582,12 +748,13 @@ pub struct AiUsageRollupBucketView {
 /// Complete bounded rollup response returned by [`AiUsageRollupService::usage_rollup`].
 #[derive(Clone, Debug, PartialEq, Eq, SimpleObject)]
 #[cfg_attr(graphql_case_pascal, graphql(rename_fields = "PascalCase"))]
+#[non_exhaustive]
 pub struct AiUsageRollupView {
     /// Inclusive Unix-second lower bound applied to the query.
     pub created_from: i64,
     /// Exclusive Unix-second upper bound applied to the query.
     pub created_to: i64,
-    /// Canonical IANA timezone applied for time bucketing.
+    /// Matched IANA timezone identifier applied for time bucketing.
     pub timezone: String,
     /// Time bucketing granularity applied, if any.
     pub time_bucket: Option<AiUsageTimeBucket>,
@@ -603,10 +770,33 @@ pub struct AiUsageRollupView {
     pub totals: AiUsageRollupTotalsView,
 }
 
+impl AiUsageRollupView {
+    /// Creates an empty rollup view for custom [`AiUsageRollupService`]
+    /// implementations.
+    pub fn empty(
+        created_from: i64,
+        created_to: i64,
+        timezone: impl Into<String>,
+        time_bucket: Option<AiUsageTimeBucket>,
+    ) -> Self {
+        Self {
+            created_from,
+            created_to,
+            timezone: timezone.into(),
+            time_bucket,
+            buckets: Vec::new(),
+            buckets_truncated: false,
+            distinct_session_count: 0,
+            totals: AiUsageRollupTotalsView::default(),
+        }
+    }
+}
+
 /// One immutable 5-channel usage detail fact (strictly additive companion to
 /// [`crate::AiUsageView`]).
 #[derive(Clone, Debug, PartialEq, Eq, SimpleObject)]
 #[cfg_attr(graphql_case_pascal, graphql(rename_fields = "PascalCase"))]
+#[non_exhaustive]
 pub struct AiUsageDetailView {
     /// Usage fact ID.
     pub id: Uuid,
@@ -656,9 +846,11 @@ pub struct AiUsageDetailView {
     pub tool_units: i64,
     /// Authoritatively settled image units.
     pub image_units: i64,
-    /// Settled cost microunits, when priced.
+    /// Cost microunits when priced (authoritatively settled for `Orm`,
+    /// host-reported for `External`).
     pub cost_microunits: Option<i64>,
-    /// Settled cache savings microunits, when priced.
+    /// Cache savings microunits when priced (derived/settled for `Orm`,
+    /// host-reported for `External`).
     pub cache_savings_microunits: Option<i64>,
     /// Event/commit timestamp in Unix seconds.
     pub created_at: i64,
@@ -667,6 +859,7 @@ pub struct AiUsageDetailView {
 /// One keyset edge in [`AiUsageDetailConnection`].
 #[derive(Clone, Debug, PartialEq, Eq, SimpleObject)]
 #[cfg_attr(graphql_case_pascal, graphql(rename_fields = "PascalCase"))]
+#[non_exhaustive]
 pub struct AiUsageDetailEdge {
     /// Immutable 5-channel usage detail fact.
     pub node: AiUsageDetailView,
@@ -674,14 +867,34 @@ pub struct AiUsageDetailEdge {
     pub cursor: String,
 }
 
+impl AiUsageDetailEdge {
+    /// Creates one detail edge for custom [`AiUsageRollupService`]
+    /// implementations.
+    pub fn new(node: AiUsageDetailView, cursor: impl Into<String>) -> Self {
+        Self {
+            node,
+            cursor: cursor.into(),
+        }
+    }
+}
+
 /// Bounded keyset connection of 5-channel usage detail facts.
 #[derive(Clone, Debug, SimpleObject)]
 #[cfg_attr(graphql_case_pascal, graphql(rename_fields = "PascalCase"))]
+#[non_exhaustive]
 pub struct AiUsageDetailConnection {
     /// Bounded result edges.
     pub edges: Vec<AiUsageDetailEdge>,
     /// Relay page metadata.
     pub page_info: PageInfo,
+}
+
+impl AiUsageDetailConnection {
+    /// Creates a detail connection for custom [`AiUsageRollupService`]
+    /// implementations.
+    pub fn new(edges: Vec<AiUsageDetailEdge>, page_info: PageInfo) -> Self {
+        Self { edges, page_info }
+    }
 }
 
 /// Authenticated bounded usage rollup and 5-channel detail reporting service.
@@ -725,6 +938,7 @@ pub trait AiUsageRollupService: Send + Sync {
 /// type carries accounting metadata only and must never contain prompts,
 /// responses, tool arguments, or credentials.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct AiExternalUsageRecordInput {
     /// Deterministic deduplication key isolated to the request's exact scope
     /// (for example a 64-character lowercase hex SHA-256 digest).
@@ -752,18 +966,87 @@ pub struct AiExternalUsageRecordInput {
     pub output_tokens: u64,
     /// Disjoint reasoning / thinking output tokens.
     pub reasoning_output_tokens: u64,
-    /// Optional host-settled cost microunits (`None` when unpriced).
+    /// Optional host-reported cost microunits (`None` when unpriced).
     pub cost_microunits: Option<u64>,
-    /// Optional host-settled cache savings microunits (`None` when unpriced).
+    /// Optional host-reported cache savings microunits (`None` when unpriced).
     pub cache_savings_microunits: Option<u64>,
 }
 
-/// Host-side, consent-gated request to ingest external harness usage records
-/// into the ORM usage rollup ledger.
+impl AiExternalUsageRecordInput {
+    /// Creates an external usage record with zeroed token counters and no
+    /// reported cost; chain [`Self::with_tokens`] and optional cost builders to
+    /// populate counts.
+    pub fn new(
+        dedupe_key: impl Into<String>,
+        harness_kind: AiHarnessDriverKind,
+        provider_instance_id: AiHarnessInstanceId,
+        provider_kind: ProviderKind,
+        external_session_id: impl Into<String>,
+        provider_model: impl Into<String>,
+        recorded_at: i64,
+    ) -> Self {
+        Self {
+            dedupe_key: dedupe_key.into(),
+            harness_kind,
+            provider_instance_id,
+            provider_kind,
+            external_session_id: external_session_id.into(),
+            provider_model: provider_model.into(),
+            recorded_at,
+            uncached_input_tokens: 0,
+            cached_input_tokens: 0,
+            cache_write_input_tokens: 0,
+            output_tokens: 0,
+            reasoning_output_tokens: 0,
+            cost_microunits: None,
+            cache_savings_microunits: None,
+        }
+    }
+
+    /// Sets all five disjoint token channels.
+    #[must_use]
+    pub const fn with_tokens(
+        mut self,
+        uncached_input_tokens: u64,
+        cached_input_tokens: u64,
+        cache_write_input_tokens: u64,
+        output_tokens: u64,
+        reasoning_output_tokens: u64,
+    ) -> Self {
+        self.uncached_input_tokens = uncached_input_tokens;
+        self.cached_input_tokens = cached_input_tokens;
+        self.cache_write_input_tokens = cache_write_input_tokens;
+        self.output_tokens = output_tokens;
+        self.reasoning_output_tokens = reasoning_output_tokens;
+        self
+    }
+
+    /// Sets optional host-reported cost microunits.
+    #[must_use]
+    pub const fn with_cost_microunits(mut self, cost_microunits: u64) -> Self {
+        self.cost_microunits = Some(cost_microunits);
+        self
+    }
+
+    /// Sets optional host-reported cache savings microunits.
+    #[must_use]
+    pub const fn with_cache_savings_microunits(mut self, cache_savings_microunits: u64) -> Self {
+        self.cache_savings_microunits = Some(cache_savings_microunits);
+        self
+    }
+}
+
+/// Host-side request to ingest external harness usage records into the ORM
+/// usage rollup ledger.
 ///
 /// # Security boundaries
 ///
-/// - Ingestion is refused fail-closed with [`AiError::Forbidden`] unless
+/// - Consent is **never** caller-supplied on this request. Implementations such
+///   as [`crate::OrmAiExternalUsageIngestionService`] resolve each record's
+///   `provider_instance_id` server-side against the host's live
+///   [`crate::AiHarnessDiscoveryService`] and fail closed with
+///   [`AiError::Forbidden`] unless every referenced instance exists in `scope`,
+///   is enabled, matches `harness_kind`, and has
 ///   `usage_access == AiHarnessUsageAccess::Allowed`.
 /// - `owner_principal` is the host-bound local owner attributed to every
 ///   ingested record, and its tenant boundary (when present) must exactly
@@ -771,20 +1054,35 @@ pub struct AiExternalUsageRecordInput {
 /// - Deduplication is scoped by `ai_scope_key(&scope)` + `dedupe_key` so
 ///   tenants cannot collide with or probe each other's deduplication keys.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct AiExternalUsageIngestionRequest {
     /// Exact owning application scope.
     pub scope: AiScope,
     /// Host-bound owner principal attributed to all records in this batch.
     pub owner_principal: AuthPrincipal,
-    /// Live per-instance usage consent state; must be
-    /// [`AiHarnessUsageAccess::Allowed`].
-    pub usage_access: AiHarnessUsageAccess,
     /// Bounded batch of external usage records (`<= 1_000`).
     pub records: Vec<AiExternalUsageRecordInput>,
 }
 
+impl AiExternalUsageIngestionRequest {
+    /// Creates a new external usage ingestion request for `scope` and
+    /// `owner_principal`.
+    pub fn new(
+        scope: AiScope,
+        owner_principal: AuthPrincipal,
+        records: Vec<AiExternalUsageRecordInput>,
+    ) -> Self {
+        Self {
+            scope,
+            owner_principal,
+            records,
+        }
+    }
+}
+
 /// Outcome of one idempotent external usage ingestion batch.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct AiExternalUsageIngestionOutcome {
     /// Number of new external usage records inserted.
     pub inserted_count: usize,
@@ -792,24 +1090,38 @@ pub struct AiExternalUsageIngestionOutcome {
     pub duplicate_skipped_count: usize,
 }
 
-/// Host-side opt-in service for consent-gated external harness usage ingestion.
+impl AiExternalUsageIngestionOutcome {
+    /// Creates an ingestion outcome for custom
+    /// [`AiExternalUsageIngestionService`] implementations.
+    pub const fn new(inserted_count: usize, duplicate_skipped_count: usize) -> Self {
+        Self {
+            inserted_count,
+            duplicate_skipped_count,
+        }
+    }
+}
+
+/// Host-side opt-in service for server-verified, consent-gated external harness
+/// usage ingestion.
 ///
 /// Never exposed directly as an untrusted GraphQL mutation; hosts call this
-/// from verified local-harness ingestion jobs after enforcing consent and
-/// owner attribution.
+/// from verified local-harness ingestion jobs. Consent is verified server-side
+/// per harness instance rather than accepted from caller input.
 #[async_trait]
 pub trait AiExternalUsageIngestionService: Send + Sync {
-    /// Ingests one bounded, consent-gated batch of external harness usage
-    /// records with scope-isolated idempotent deduplication.
+    /// Ingests one bounded batch of external harness usage records after
+    /// verifying per-instance consent server-side with scope-isolated
+    /// idempotent deduplication.
     ///
     /// # Errors
     ///
-    /// Returns [`AiError::Forbidden`] when `usage_access` is not
-    /// [`AiHarnessUsageAccess::Allowed`] or when `owner_principal`'s tenant
-    /// mismatches `scope.tenant_id`, [`AiError::InvalidInput`] for malformed
-    /// records or oversized batches, [`AiError::Conflict`] if an existing
-    /// `dedupe_key` in the same scope has a different payload, or persistence
-    /// errors on database failure.
+    /// Returns [`AiError::Forbidden`] when any record's harness instance lacks
+    /// live `AiHarnessUsageAccess::Allowed` consent, is disabled, is missing,
+    /// has a mismatched `harness_kind`, or when `owner_principal`'s tenant
+    /// mismatches `scope.tenant_id`; [`AiError::InvalidInput`] for malformed
+    /// records or oversized batches; [`AiError::Conflict`] if an existing
+    /// `dedupe_key` in the same scope has a different payload or owner; or
+    /// persistence errors on database failure.
     async fn ingest_external_usage(
         &self,
         request: AiExternalUsageIngestionRequest,
@@ -888,7 +1200,7 @@ fn extend(error: AiError) -> async_graphql::Error {
     error.extend()
 }
 
-fn parse_iana_timezone(raw: &str) -> Result<Tz, AiError> {
+fn parse_iana_timezone(raw: &str) -> Result<(TimeZone, String), AiError> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
         || trimmed != raw
@@ -899,9 +1211,16 @@ fn parse_iana_timezone(raw: &str) -> Result<Tz, AiError> {
             "invalid AI usage rollup IANA timezone".to_owned(),
         ));
     }
-    Tz::from_str(trimmed).map_err(|_| {
+    let tz = BUNDLED_TZDB.get(trimmed).map_err(|_| {
         AiError::InvalidInput("unknown or non-IANA AI usage rollup timezone".to_owned())
-    })
+    })?;
+    let name = tz
+        .iana_name()
+        .ok_or_else(|| {
+            AiError::InvalidInput("unknown or non-IANA AI usage rollup timezone".to_owned())
+        })?
+        .to_owned();
+    Ok((tz, name))
 }
 
 fn normalize_optional_filter(
@@ -930,24 +1249,20 @@ pub(crate) struct ComputedTimeBucket {
 }
 
 /// Computes the exact local IANA timezone bucket (`[start, end)` in Unix
-/// seconds and canonical localized label) containing `timestamp`.
+/// seconds and localized label) containing `timestamp`.
 pub(crate) fn compute_time_bucket(
     timestamp: i64,
     granularity: AiUsageTimeBucket,
-    tz: Tz,
+    tz: &TimeZone,
 ) -> Result<ComputedTimeBucket, AiError> {
-    let utc = DateTime::<Utc>::from_timestamp(timestamp, 0).ok_or_else(|| {
+    let ts = Timestamp::from_second(timestamp).map_err(|_| {
         AiError::InvalidConfiguration("stored usage timestamp out of range".to_owned())
     })?;
-    let local = utc.with_timezone(&tz);
+    let local = ts.to_zoned(tz.clone());
 
     match granularity {
         AiUsageTimeBucket::Hour => {
-            let target_key = (
-                local.date_naive(),
-                local.hour(),
-                local.offset().fix().local_minus_utc(),
-            );
+            let target_key = (local.date(), local.hour(), local.offset().seconds());
             let candidate_start = timestamp
                 .saturating_sub(i64::from(local.minute()) * 60 + i64::from(local.second()));
             let start = match local_hour_key(candidate_start, tz) {
@@ -969,15 +1284,12 @@ pub(crate) fn compute_time_bucket(
                     lo
                 }
             };
-            let start_local = DateTime::<Utc>::from_timestamp(start, 0)
-                .ok_or_else(|| {
+            let start_local = Timestamp::from_second(start)
+                .map_err(|_| {
                     AiError::InvalidConfiguration("computed hour bucket out of range".to_owned())
                 })?
-                .with_timezone(&tz);
+                .to_zoned(tz.clone());
 
-            // Standard hour ends at start + 3600 unless a mid-hour transition
-            // shortens the local hour; binary-search [start + 1, start + 3600]
-            // when the instant just before start + 3600 leaves target_key.
             let standard_end = start
                 .checked_add(3600)
                 .ok_or_else(|| AiError::InvalidConfiguration("hour bucket overflow".to_owned()))?;
@@ -1000,181 +1312,147 @@ pub(crate) fn compute_time_bucket(
             Ok(ComputedTimeBucket {
                 start,
                 end,
-                label: start_local.to_rfc3339(),
+                label: format_zoned_rfc3339(&start_local),
             })
         }
         AiUsageTimeBucket::Day => {
-            let date = local.date_naive();
-            let start = start_of_local_day(date, tz, Some(timestamp))?;
-            let next_date = date.succ_opt().ok_or_else(|| {
+            let date = local.date();
+            let start = local
+                .start_of_day()
+                .map_err(|_| {
+                    AiError::InvalidConfiguration("cannot resolve local day start".to_owned())
+                })?
+                .timestamp()
+                .as_second();
+            let next_date = date.tomorrow().map_err(|_| {
                 AiError::InvalidConfiguration("day bucket date overflow".to_owned())
             })?;
-            let end = start_of_local_day(next_date, tz, None)?;
+            let end = next_date
+                .at(0, 0, 0, 0)
+                .to_zoned(tz.clone())
+                .map_err(|_| {
+                    AiError::InvalidConfiguration("cannot resolve next local day start".to_owned())
+                })?
+                .timestamp()
+                .as_second();
             Ok(ComputedTimeBucket {
                 start,
                 end,
-                label: date.format("%Y-%m-%d").to_string(),
+                label: format!("{:04}-{:02}-{:02}", date.year(), date.month(), date.day()),
             })
         }
     }
 }
 
-fn local_hour_key(ts: i64, tz: Tz) -> Option<(NaiveDate, u32, i32)> {
-    let local = DateTime::<Utc>::from_timestamp(ts, 0)?.with_timezone(&tz);
-    Some((
-        local.date_naive(),
-        local.hour(),
-        local.offset().fix().local_minus_utc(),
-    ))
+fn local_hour_key(ts: i64, tz: &TimeZone) -> Option<(Date, i8, i32)> {
+    let zoned = Timestamp::from_second(ts).ok()?.to_zoned(tz.clone());
+    Some((zoned.date(), zoned.hour(), zoned.offset().seconds()))
 }
 
-fn start_of_local_day(date: NaiveDate, tz: Tz, hint_ts: Option<i64>) -> Result<i64, AiError> {
-    let midnight = date
-        .and_hms_opt(0, 0, 0)
-        .ok_or_else(|| AiError::InvalidConfiguration("invalid midnight".to_owned()))?;
-    match tz.from_local_datetime(&midnight) {
-        LocalResult::Single(dt) => Ok(dt.timestamp()),
-        LocalResult::Ambiguous(earliest, _) => Ok(earliest.timestamp()),
-        LocalResult::None => {
-            // Midnight itself does not exist due to a midnight spring-forward
-            // transition (for example America/Havana or historical
-            // America/Sao_Paulo). Search for the earliest UTC second whose
-            // local date equals `date`.
-            let approx_hi = match hint_ts {
-                Some(ts) => ts,
-                None => {
-                    let noon = date.and_hms_opt(12, 0, 0).ok_or_else(|| {
-                        AiError::InvalidConfiguration("invalid local noon".to_owned())
-                    })?;
-                    match tz.from_local_datetime(&noon) {
-                        LocalResult::Single(dt) => dt.timestamp(),
-                        LocalResult::Ambiguous(dt, _) => dt.timestamp(),
-                        LocalResult::None => {
-                            return Err(AiError::InvalidConfiguration(
-                                "cannot resolve local day start".to_owned(),
-                            ));
-                        }
-                    }
-                }
-            };
-            let mut lo = approx_hi.saturating_sub(86_400);
-            let mut hi = approx_hi;
-            while lo < hi {
-                let mid = lo + (hi - lo) / 2;
-                let mid_date = DateTime::<Utc>::from_timestamp(mid, 0)
-                    .ok_or_else(|| {
-                        AiError::InvalidConfiguration("timestamp out of range".to_owned())
-                    })?
-                    .with_timezone(&tz)
-                    .date_naive();
-                if mid_date >= date {
-                    hi = mid;
-                } else {
-                    lo = mid + 1;
-                }
-            }
-            Ok(lo)
-        }
-    }
+fn format_zoned_rfc3339(zoned: &jiff::Zoned) -> String {
+    let dt = zoned.datetime();
+    let offset_secs = zoned.offset().seconds();
+    let sign = if offset_secs < 0 { '-' } else { '+' };
+    let abs = offset_secs.unsigned_abs();
+    let off_h = abs / 3600;
+    let off_m = (abs % 3600) / 60;
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}{}{:02}:{:02}",
+        dt.year(),
+        dt.month(),
+        dt.day(),
+        dt.hour(),
+        dt.minute(),
+        dt.second(),
+        sign,
+        off_h,
+        off_m
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jiff::civil::date;
+
+    fn utc_ts(y: i16, mo: i8, d: i8, h: i8, mi: i8, s: i8) -> i64 {
+        date(y, mo, d)
+            .at(h, mi, s, 0)
+            .to_zoned(TimeZone::UTC)
+            .unwrap()
+            .timestamp()
+            .as_second()
+    }
 
     #[test]
     fn rollup_query_rejects_fixed_offsets_and_overlong_intervals() {
         assert!(
-            AiUsageRollupQuery::try_from(AiUsageRollupQueryInput {
-                created_from: 1_700_000_000,
-                created_to: 1_700_003_600,
-                time_bucket: Some(AiUsageTimeBucket::Hour),
-                timezone: Some("+05:00".to_owned()),
-                group_by: None,
-                provider_kind: None,
-                harness_kind: None,
-                provider_instance_id: None,
-                provider_model: None,
-                principal_subject: None,
-                source: None,
-                max_buckets: None,
-            })
+            AiUsageRollupQuery::try_from(
+                AiUsageRollupQueryInput::new(1_700_000_000, 1_700_003_600)
+                    .with_time_bucket(AiUsageTimeBucket::Hour)
+                    .with_timezone("+05:00")
+            )
             .is_err()
         );
         assert!(
-            AiUsageRollupQuery::try_from(AiUsageRollupQueryInput {
-                created_from: 100,
-                created_to: 100 + MAXIMUM_AI_USAGE_ROLLUP_INTERVAL_SECONDS + 1,
-                time_bucket: Some(AiUsageTimeBucket::Day),
-                timezone: Some("UTC".to_owned()),
-                group_by: None,
-                provider_kind: None,
-                harness_kind: None,
-                provider_instance_id: None,
-                provider_model: None,
-                principal_subject: None,
-                source: None,
-                max_buckets: None,
-            })
+            AiUsageRollupQuery::try_from(
+                AiUsageRollupQueryInput::new(
+                    100,
+                    100 + MAXIMUM_AI_USAGE_ROLLUP_INTERVAL_SECONDS + 1
+                )
+                .with_time_bucket(AiUsageTimeBucket::Day)
+                .with_timezone("UTC")
+            )
             .is_err()
         );
     }
 
     #[test]
     fn iana_dst_spring_forward_and_fall_back_buckets_are_exact() {
-        let ny: Tz = "America/New_York".parse().unwrap();
+        let (ny, ny_name) = parse_iana_timezone("America/New_York").unwrap();
+        assert_eq!(ny_name, "America/New_York");
 
         // 2026-03-08 is US spring-forward (23-hour local day).
-        // 2026-03-08T12:00:00Z is 08:00 EDT (-04:00).
-        let spring_ts = Utc
-            .with_ymd_and_hms(2026, 3, 8, 12, 0, 0)
-            .unwrap()
-            .timestamp();
-        let spring_day = compute_time_bucket(spring_ts, AiUsageTimeBucket::Day, ny).unwrap();
+        let spring_ts = utc_ts(2026, 3, 8, 12, 0, 0);
+        let spring_day = compute_time_bucket(spring_ts, AiUsageTimeBucket::Day, &ny).unwrap();
         assert_eq!(spring_day.label, "2026-03-08");
         assert_eq!(spring_day.end - spring_day.start, 23 * 3600);
 
         // 2026-11-01 is US fall-back (25-hour local day).
         // 05:30Z = 01:30 EDT (-04:00), 06:30Z = 01:30 EST (-05:00).
-        let first_1am = Utc
-            .with_ymd_and_hms(2026, 11, 1, 5, 30, 0)
-            .unwrap()
-            .timestamp();
-        let second_1am = Utc
-            .with_ymd_and_hms(2026, 11, 1, 6, 30, 0)
-            .unwrap()
-            .timestamp();
-        let fall_day = compute_time_bucket(first_1am, AiUsageTimeBucket::Day, ny).unwrap();
+        let first_1am = utc_ts(2026, 11, 1, 5, 30, 0);
+        let second_1am = utc_ts(2026, 11, 1, 6, 30, 0);
+        let fall_day = compute_time_bucket(first_1am, AiUsageTimeBucket::Day, &ny).unwrap();
         assert_eq!(fall_day.label, "2026-11-01");
         assert_eq!(fall_day.end - fall_day.start, 25 * 3600);
 
-        let hour_edt = compute_time_bucket(first_1am, AiUsageTimeBucket::Hour, ny).unwrap();
-        let hour_est = compute_time_bucket(second_1am, AiUsageTimeBucket::Hour, ny).unwrap();
+        let hour_edt = compute_time_bucket(first_1am, AiUsageTimeBucket::Hour, &ny).unwrap();
+        let hour_est = compute_time_bucket(second_1am, AiUsageTimeBucket::Hour, &ny).unwrap();
         assert_ne!(hour_edt.start, hour_est.start);
         assert_eq!(hour_edt.end, hour_est.start);
         assert_eq!(hour_edt.label, "2026-11-01T01:00:00-04:00");
         assert_eq!(hour_est.label, "2026-11-01T01:00:00-05:00");
 
         // Half-hour timezone: Asia/Kolkata (+05:30).
-        let kolkata: Tz = "Asia/Kolkata".parse().unwrap();
-        let kolkata_ts = Utc
-            .with_ymd_and_hms(2026, 6, 1, 6, 45, 0)
-            .unwrap()
-            .timestamp();
+        let (kolkata, _) = parse_iana_timezone("Asia/Kolkata").unwrap();
+        let kolkata_ts = utc_ts(2026, 6, 1, 6, 45, 0);
         let kolkata_hour =
-            compute_time_bucket(kolkata_ts, AiUsageTimeBucket::Hour, kolkata).unwrap();
+            compute_time_bucket(kolkata_ts, AiUsageTimeBucket::Hour, &kolkata).unwrap();
         assert_eq!(kolkata_hour.label, "2026-06-01T12:00:00+05:30");
         assert_eq!(kolkata_hour.end - kolkata_hour.start, 3600);
 
         // 30-minute DST jump: Australia/Lord_Howe springs forward 02:00 -> 02:30 on 2026-10-04.
-        let lord_howe: Tz = "Australia/Lord_Howe".parse().unwrap();
-        // 2026-10-03T15:35:00Z is 2026-10-04T02:35:00+11:00.
-        let lh_ts = Utc
-            .with_ymd_and_hms(2026, 10, 3, 15, 35, 0)
-            .unwrap()
-            .timestamp();
-        let lh_hour = compute_time_bucket(lh_ts, AiUsageTimeBucket::Hour, lord_howe).unwrap();
+        let (lord_howe, _) = parse_iana_timezone("Australia/Lord_Howe").unwrap();
+        let lh_ts = utc_ts(2026, 10, 3, 15, 35, 0);
+        let lh_hour = compute_time_bucket(lh_ts, AiUsageTimeBucket::Hour, &lord_howe).unwrap();
         assert_eq!(lh_hour.label, "2026-10-04T02:30:00+11:00");
         assert_eq!(lh_hour.end - lh_hour.start, 1800);
+
+        // Midnight spring-forward: America/Havana skips 2026-03-08 00:00 -> 01:00.
+        let (havana, _) = parse_iana_timezone("America/Havana").unwrap();
+        let havana_ts = utc_ts(2026, 3, 8, 12, 0, 0);
+        let havana_day = compute_time_bucket(havana_ts, AiUsageTimeBucket::Day, &havana).unwrap();
+        assert_eq!(havana_day.label, "2026-03-08");
+        assert_eq!(havana_day.end - havana_day.start, 23 * 3600);
     }
 }

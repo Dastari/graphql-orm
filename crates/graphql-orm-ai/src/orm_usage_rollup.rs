@@ -1,5 +1,5 @@
 //! ORM-backed 5-channel usage detail reporting, bounded IANA-timezone rollup
-//! queries, and consent-gated external usage ingestion.
+//! queries, and server-verified consent-gated external usage ingestion.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -7,9 +7,9 @@ use std::sync::Arc;
 use agql_auth::AuthPrincipal;
 use async_trait::async_trait;
 use graphql_orm::db::Database;
-use graphql_orm::graphql::errors::OrmPublicError;
+use graphql_orm::graphql::errors::{OrmErrorCode, OrmPublicError};
 use graphql_orm::graphql::filters::{Int64Filter, StringFilter};
-use graphql_orm::graphql::orm::TransactionMode;
+use graphql_orm::graphql::orm::{TransactionError, TransactionMode};
 use graphql_orm::graphql::pagination::{KeysetConnectionInput, ValidatedKeysetConnection};
 use uuid::Uuid;
 
@@ -21,7 +21,8 @@ use crate::persistence::*;
 use crate::usage_rollup::{ComputedTimeBucket, compute_time_bucket};
 use crate::{
     AiError, AiExternalUsageIngestionOutcome, AiExternalUsageIngestionRequest,
-    AiExternalUsageIngestionService, AiExternalUsageRecordInput, AiScope, AiUsageAccessPolicy,
+    AiExternalUsageIngestionService, AiExternalUsageRecordInput, AiHarnessDiscoveryService,
+    AiHarnessDriverKind, AiHarnessInstanceId, AiInstalledHarnessView, AiScope, AiUsageAccessPolicy,
     AiUsageDetailConnection, AiUsageDetailEdge, AiUsageDetailFilter, AiUsageDetailView,
     AiUsageReadAccess, AiUsageRecordSource, AiUsageRollupBucketView, AiUsageRollupDimension,
     AiUsageRollupQuery, AiUsageRollupService, AiUsageRollupTotalsView, AiUsageRollupView,
@@ -34,6 +35,7 @@ const HARD_MAX_ROWS_SCANNED: usize = 500_000;
 const DEFAULT_SCAN_PAGE_SIZE: i64 = 500;
 const HARD_MAX_SCAN_PAGE_SIZE: i64 = 2_000;
 const MAXIMUM_MODEL_LENGTH: usize = 200;
+const MAXIMUM_INGEST_TRANSACTION_RETRIES: usize = 4;
 
 /// Validated deployment bounds for [`OrmAiUsageRollupService`] scans.
 ///
@@ -95,6 +97,9 @@ impl AiUsageRollupLimits {
 /// [`AiUsageReadAccess::OwnPrincipal`], queries are restricted to the caller's
 /// own rows and `principal_kind`/`principal_subject` are redacted/omitted from
 /// every returned rollup bucket.
+///
+/// Corrupt persisted rows (such as negative token counters or sub-channels
+/// exceeding totals) fail closed with [`AiError::InvalidConfiguration`].
 #[derive(Clone)]
 pub struct OrmAiUsageRollupService {
     database: Database<AiOrmBackend>,
@@ -722,29 +727,180 @@ impl AiUsageRollupService for OrmAiUsageRollupService {
     }
 }
 
-/// ORM-backed consent-gated external harness usage ingestion service.
+/// ORM-backed external harness usage ingestion service with server-side
+/// per-instance consent verification.
 ///
-/// Requires `usage_access == AiHarnessUsageAccess::Allowed`, validates owner
-/// principal tenant isolation, enforces live runtime recovery epochs, and
-/// deduplicates records idempotently per exact `(scope_key, dedupe_key)`.
+/// Resolves every referenced `provider_instance_id` against the host's
+/// [`AiHarnessDiscoveryService`], requiring that the instance exists in
+/// `scope`, is enabled, matches `harness_kind`, and carries live
+/// `usage_access == AiHarnessUsageAccess::Allowed`. Enforces owner-principal
+/// tenant isolation, live runtime recovery epochs, and per-scope idempotent
+/// `(scope_key, dedupe_key)` deduplication (with bounded retries on concurrent
+/// duplicate writes).
 #[derive(Clone)]
 pub struct OrmAiExternalUsageIngestionService {
     database: Database<AiOrmBackend>,
+    harness_discovery: Arc<dyn AiHarnessDiscoveryService>,
 }
 
 impl OrmAiExternalUsageIngestionService {
-    /// Creates an external usage ingestion service over the AI ORM database.
-    pub fn new(database: Database<AiOrmBackend>) -> Self {
+    /// Creates an external usage ingestion service backed by `database` and
+    /// verifying per-instance consent against `harness_discovery`.
+    pub fn new(
+        database: Database<AiOrmBackend>,
+        harness_discovery: Arc<dyn AiHarnessDiscoveryService>,
+    ) -> Self {
         let database = crate::custody_field_policy::custody_database(database);
-        Self { database }
+        Self {
+            database,
+            harness_discovery,
+        }
+    }
+
+    async fn verify_instance_consents(
+        &self,
+        owner_principal: &AuthPrincipal,
+        scope: &AiScope,
+        records: &[ValidatedExternalRecord],
+    ) -> Result<(), AiError> {
+        let harnesses = self
+            .harness_discovery
+            .list_harnesses(owner_principal, scope.clone())
+            .await?;
+        let mut by_instance: BTreeMap<String, AiInstalledHarnessView> = BTreeMap::new();
+        for harness in harnesses {
+            harness.validate()?;
+            if by_instance
+                .insert(harness.instance_id.clone(), harness)
+                .is_some()
+            {
+                return Err(AiError::InvalidConfiguration(
+                    "duplicate harness instance returned by discovery service".to_owned(),
+                ));
+            }
+        }
+
+        let mut required_instances: BTreeSet<(&AiHarnessInstanceId, &AiHarnessDriverKind)> =
+            BTreeSet::new();
+        for record in records {
+            required_instances.insert((&record.provider_instance_id, &record.harness_kind));
+        }
+
+        for (instance_id, harness_kind) in required_instances {
+            let Some(harness) = by_instance.get(instance_id.as_str()) else {
+                return Err(AiError::Forbidden);
+            };
+            if !harness.enabled
+                || !harness.usage_access.is_allowed()
+                || harness.driver_kind != harness_kind.as_str()
+            {
+                return Err(AiError::Forbidden);
+            }
+        }
+        Ok(())
+    }
+
+    #[allow(
+        clippy::result_large_err,
+        reason = "distinguishes business outcomes from retryable or conflicting ORM transactions"
+    )]
+    async fn ingest_once(
+        &self,
+        scope: AiScope,
+        scope_key: String,
+        principal_kind: String,
+        principal_subject: String,
+        records: Vec<ValidatedExternalRecord>,
+        in_batch_skipped: usize,
+    ) -> Result<Result<AiExternalUsageIngestionOutcome, AiError>, TransactionError> {
+        self.database
+            .transaction(TransactionMode::StateMachine, move |tx| {
+                Box::pin(async move {
+                    let _live = crate::orm_runtime_recovery::require_live_epoch(tx).await?;
+                    let mut inserted_count: usize = 0;
+                    let mut duplicate_skipped_count = in_batch_skipped;
+
+                    for record in records {
+                        let existing = tx
+                            .query::<AiExternalUsageEntryRecord>()
+                            .filter(AiExternalUsageEntryRecordWhereInput {
+                                scope_key: Some(StringFilter {
+                                    eq: Some(scope_key.clone()),
+                                    ..Default::default()
+                                }),
+                                dedupe_key: Some(StringFilter {
+                                    eq: Some(record.dedupe_key.clone()),
+                                    ..Default::default()
+                                }),
+                                ..Default::default()
+                            })
+                            .internal_limit(2)
+                            .fetch_all()
+                            .await
+                            .map_err(OrmPublicError::from)?;
+                        if let Some(found) = existing.first() {
+                            if existing.len() > 1
+                                || !record.matches_persisted(
+                                    found,
+                                    &scope,
+                                    &principal_kind,
+                                    &principal_subject,
+                                )
+                            {
+                                return Ok(Err(AiError::Conflict));
+                            }
+                            duplicate_skipped_count += 1;
+                            continue;
+                        }
+
+                        tx.insert::<AiExternalUsageEntryRecord>(
+                            CreateAiExternalUsageEntryRecordInput {
+                                id: Uuid::new_v4(),
+                                scope_key: scope_key.clone(),
+                                dedupe_key: record.dedupe_key,
+                                scope_kind: scope.kind.clone(),
+                                scope_id: scope.id.clone(),
+                                tenant_id: scope.tenant_id.clone(),
+                                principal_kind: principal_kind.clone(),
+                                principal_subject: principal_subject.clone(),
+                                external_session_id: record.external_session_id,
+                                provider_kind: record.provider_kind,
+                                harness_kind: record.harness_kind.as_str().to_owned(),
+                                provider_instance_id: record
+                                    .provider_instance_id
+                                    .as_str()
+                                    .to_owned(),
+                                provider_model: record.provider_model,
+                                uncached_input_tokens: record.uncached_input_tokens,
+                                cached_input_tokens: record.cached_input_tokens,
+                                cache_write_input_tokens: record.cache_write_input_tokens,
+                                output_tokens: record.output_tokens,
+                                reasoning_output_tokens: record.reasoning_output_tokens,
+                                cost_microunits: record.cost_microunits,
+                                cache_savings_microunits: record.cache_savings_microunits,
+                                recorded_at: record.recorded_at,
+                            },
+                        )
+                        .await
+                        .map_err(OrmPublicError::from)?;
+                        inserted_count += 1;
+                    }
+
+                    Ok(Ok(AiExternalUsageIngestionOutcome {
+                        inserted_count,
+                        duplicate_skipped_count,
+                    }))
+                })
+            })
+            .await
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ValidatedExternalRecord {
     dedupe_key: String,
-    harness_kind: String,
-    provider_instance_id: String,
+    harness_kind: AiHarnessDriverKind,
+    provider_instance_id: AiHarnessInstanceId,
     provider_kind: String,
     external_session_id: String,
     provider_model: String,
@@ -813,8 +969,8 @@ impl ValidatedExternalRecord {
 
         Ok(Self {
             dedupe_key: input.dedupe_key,
-            harness_kind: input.harness_kind.as_str().to_owned(),
-            provider_instance_id: input.provider_instance_id.as_str().to_owned(),
+            harness_kind: input.harness_kind,
+            provider_instance_id: input.provider_instance_id,
             provider_kind: input.provider_kind.as_str().to_owned(),
             external_session_id,
             provider_model,
@@ -843,8 +999,8 @@ impl ValidatedExternalRecord {
             && existing.principal_subject == principal_subject
             && existing.external_session_id == self.external_session_id
             && existing.provider_kind == self.provider_kind
-            && existing.harness_kind == self.harness_kind
-            && existing.provider_instance_id == self.provider_instance_id
+            && existing.harness_kind == self.harness_kind.as_str()
+            && existing.provider_instance_id == self.provider_instance_id.as_str()
             && existing.provider_model == self.provider_model
             && existing.uncached_input_tokens == self.uncached_input_tokens
             && existing.cached_input_tokens == self.cached_input_tokens
@@ -863,9 +1019,6 @@ impl AiExternalUsageIngestionService for OrmAiExternalUsageIngestionService {
         &self,
         request: AiExternalUsageIngestionRequest,
     ) -> Result<AiExternalUsageIngestionOutcome, AiError> {
-        if !request.usage_access.is_allowed() {
-            return Err(AiError::Forbidden);
-        }
         validate_scope(&request.scope)?;
         if let Some(tenant_id) = request.owner_principal.tenant_id()
             && request.scope.tenant_id.as_deref() != Some(tenant_id)
@@ -902,90 +1055,47 @@ impl AiExternalUsageIngestionService for OrmAiExternalUsageIngestionService {
             });
         }
 
+        let records: Vec<ValidatedExternalRecord> = unique_records.into_values().collect();
+        self.verify_instance_consents(&request.owner_principal, &request.scope, &records)
+            .await?;
+
         let scope = request.scope;
         let scope_key = crate::ai_scope_key(&scope);
         let (principal_kind, principal_subject) = principal_identity(&request.owner_principal);
         let principal_subject = principal_subject.to_owned();
-        let records: Vec<ValidatedExternalRecord> = unique_records.into_values().collect();
 
-        self.database
-            .transaction(TransactionMode::StateMachine, move |tx| {
-                Box::pin(async move {
-                    let _live = crate::orm_runtime_recovery::require_live_epoch(tx).await?;
-                    let mut inserted_count: usize = 0;
-                    let mut duplicate_skipped_count = in_batch_skipped;
-
-                    for record in records {
-                        let existing = tx
-                            .query::<AiExternalUsageEntryRecord>()
-                            .filter(AiExternalUsageEntryRecordWhereInput {
-                                scope_key: Some(StringFilter {
-                                    eq: Some(scope_key.clone()),
-                                    ..Default::default()
-                                }),
-                                dedupe_key: Some(StringFilter {
-                                    eq: Some(record.dedupe_key.clone()),
-                                    ..Default::default()
-                                }),
-                                ..Default::default()
-                            })
-                            .internal_limit(2)
-                            .fetch_all()
-                            .await
-                            .map_err(OrmPublicError::from)?;
-                        if let Some(found) = existing.first() {
-                            if existing.len() > 1
-                                || !record.matches_persisted(
-                                    found,
-                                    &scope,
-                                    &principal_kind,
-                                    &principal_subject,
-                                )
-                            {
-                                return Ok(Err(AiError::Conflict));
-                            }
-                            duplicate_skipped_count += 1;
-                            continue;
-                        }
-
-                        tx.insert::<AiExternalUsageEntryRecord>(
-                            CreateAiExternalUsageEntryRecordInput {
-                                id: Uuid::new_v4(),
-                                scope_key: scope_key.clone(),
-                                dedupe_key: record.dedupe_key,
-                                scope_kind: scope.kind.clone(),
-                                scope_id: scope.id.clone(),
-                                tenant_id: scope.tenant_id.clone(),
-                                principal_kind: principal_kind.clone(),
-                                principal_subject: principal_subject.clone(),
-                                external_session_id: record.external_session_id,
-                                provider_kind: record.provider_kind,
-                                harness_kind: record.harness_kind,
-                                provider_instance_id: record.provider_instance_id,
-                                provider_model: record.provider_model,
-                                uncached_input_tokens: record.uncached_input_tokens,
-                                cached_input_tokens: record.cached_input_tokens,
-                                cache_write_input_tokens: record.cache_write_input_tokens,
-                                output_tokens: record.output_tokens,
-                                reasoning_output_tokens: record.reasoning_output_tokens,
-                                cost_microunits: record.cost_microunits,
-                                cache_savings_microunits: record.cache_savings_microunits,
-                                recorded_at: record.recorded_at,
-                            },
-                        )
-                        .await
-                        .map_err(OrmPublicError::from)?;
-                        inserted_count += 1;
-                    }
-
-                    Ok(Ok(AiExternalUsageIngestionOutcome {
-                        inserted_count,
-                        duplicate_skipped_count,
-                    }))
-                })
-            })
-            .await
-            .map_err(map_transaction)?
+        for retry in 0..=MAXIMUM_INGEST_TRANSACTION_RETRIES {
+            match self
+                .ingest_once(
+                    scope.clone(),
+                    scope_key.clone(),
+                    principal_kind.clone(),
+                    principal_subject.clone(),
+                    records.clone(),
+                    in_batch_skipped,
+                )
+                .await
+            {
+                Ok(result) => return result,
+                Err(TransactionError::Retryable(_))
+                    if retry < MAXIMUM_INGEST_TRANSACTION_RETRIES =>
+                {
+                    tokio::task::yield_now().await;
+                }
+                Err(TransactionError::Rejected(ref err) | TransactionError::Failed(ref err))
+                    if err.code == OrmErrorCode::Conflict
+                        && retry < MAXIMUM_INGEST_TRANSACTION_RETRIES =>
+                {
+                    // A concurrent duplicate batch may have won the unique
+                    // `(scope_key, dedupe_key)` insert between our check and
+                    // insert; retry once so exact duplicates skip idempotently
+                    // while payload mismatches still fail closed with Conflict.
+                    tokio::task::yield_now().await;
+                }
+                Err(error) => return Err(map_transaction(error)),
+            }
+        }
+        Err(AiError::PersistenceFailed)
     }
 }
 

@@ -2187,6 +2187,8 @@ async fn owned_database_session_triage_and_visit_tracking_roundtrip() {
 
 #[tokio::test]
 async fn owned_database_usage_rollup_and_external_ingestion_roundtrip() {
+    use std::sync::Mutex;
+
     struct FixedUsageAccess(AiUsageReadAccess);
 
     #[async_trait]
@@ -2198,6 +2200,58 @@ async fn owned_database_usage_rollup_and_external_ingestion_roundtrip() {
         ) -> AiUsageReadAccess {
             self.0
         }
+    }
+
+    struct AllowParityConfig;
+
+    #[async_trait]
+    impl AiConfigurationAccessPolicy for AllowParityConfig {
+        async fn can_configure(
+            &self,
+            _principal: &AuthPrincipal,
+            _scope: &AiScope,
+            _action: AiConfigurationAction,
+        ) -> bool {
+            true
+        }
+    }
+
+    struct ParityHarnessDiscovery(Mutex<Vec<AiInstalledHarnessView>>);
+
+    #[async_trait]
+    impl AiHarnessDiscoveryService for ParityHarnessDiscovery {
+        async fn list_harnesses(
+            &self,
+            _principal: &AuthPrincipal,
+            _scope: AiScope,
+        ) -> Result<Vec<AiInstalledHarnessView>, AiError> {
+            Ok(self.0.lock().unwrap().clone())
+        }
+    }
+
+    fn user_with_tenant(subject: &str, tenant_id: &str, now: OffsetDateTime) -> AuthPrincipal {
+        let assurance = SessionAssurance::new(
+            now,
+            ["otp", "pwd"],
+            Some("urn:durable-parity:loa:2".to_owned()),
+            Some("postgres-parity".to_owned()),
+            MfaAcceptance::Satisfied,
+        )
+        .expect("test assurance should validate");
+        AuthPrincipal::User(AuthUser {
+            user_id: subject.to_owned(),
+            session_id: Uuid::new_v4(),
+            roles: vec![],
+            scopes: vec![],
+            session: SessionContext::default().with_assurance(assurance),
+            token_claims: AccessTokenMetadata {
+                auth_time: Some(now.unix_timestamp()),
+                amr: Some(vec!["otp".to_owned(), "pwd".to_owned()]),
+                acr: Some("urn:durable-parity:loa:2".to_owned()),
+                tenant_id: Some(tenant_id.to_owned()),
+                ..AccessTokenMetadata::default()
+            },
+        })
     }
 
     let Some((server, database)) = owned_database().await else {
@@ -2219,72 +2273,689 @@ async fn owned_database_usage_rollup_and_external_ingestion_roundtrip() {
         .await
         .expect("parity store should record live epoch");
 
-    let now = OffsetDateTime::now_utc();
+    let now =
+        OffsetDateTime::from_unix_timestamp(OffsetDateTime::now_utc().unix_timestamp()).unwrap();
+    let clock = Arc::new(FixedClock::new(now));
     let alice = principal(now);
-    let scope = AiScope::new("tenant", "parity-usage").with_tenant_id("tenant-1");
+    let bob = user_with_tenant("parity-bob", "durable-parity-tenant", now);
+    let mallory_other_tenant = user_with_tenant("parity-mallory", "other-tenant", now);
+    let scope = AiScope::new("tenant", "parity-usage").with_tenant_id("durable-parity-tenant");
 
-    let ingest = OrmAiExternalUsageIngestionService::new(database.clone());
-    let ts = now.unix_timestamp();
-    let outcome = ingest
-        .ingest_external_usage(AiExternalUsageIngestionRequest {
-            scope: scope.clone(),
-            owner_principal: alice.clone(),
+    // 1. Exercise real ORM reconcile_with_usage_details (5 channels + harness attribution +
+    //    auto-derived cache_savings_microunits) on owned PG/MSSQL.
+    let mfa = RecentMfaPolicy {
+        maximum_age: Duration::minutes(15),
+        clock_skew: Duration::seconds(30),
+        allowed_amr: vec!["otp".to_owned()],
+        allowed_acr: vec!["urn:durable-parity:loa:2".to_owned()],
+        required_amr: Vec::new(),
+        required_context: None,
+        match_mode: AssuranceMatchMode::All,
+    };
+    let pricing = OrmAiPricingService::new(
+        database.clone(),
+        Arc::new(AllowParityConfig),
+        mfa,
+        clock.clone(),
+        AiPricingCatalogManagementLimits::new(1_000_000, 100_000_000, 10)
+            .unwrap()
+            .with_maximum_builtin_tool_microunits_per_call(1_000_000),
+    );
+    let policy = pricing
+        .create_pricing_policy(
+            &alice,
+            CreateAiPricingPolicyInput {
+                scope: AiScopeInput {
+                    kind: scope.kind.clone(),
+                    id: scope.id.clone(),
+                    tenant_id: scope.tenant_id.clone(),
+                },
+                provider_kind: AiProviderKindInput::Anthropic,
+                provider_model: "claude-sonnet-4-6".to_owned(),
+                fixed_call_microunits: 100,
+                input_microunits_per_million: 3_000_000,
+                cached_input_microunits_per_million: 300_000,
+                output_microunits_per_million: 15_000_000,
+                web_search_microunits_per_call: 0,
+                file_search_microunits_per_call: 0,
+            },
+        )
+        .await
+        .expect("pricing policy should create on owned PG/MSSQL");
+
+    let budget_policy_limits = AiBudgetPolicyManagementLimits::new(
+        AiBudgetAmounts {
+            input_tokens: 100_000_000,
+            output_tokens: 100_000_000,
+            tool_units: 1_000,
+            image_units: 1_000,
+            cost_microunits: 100_000_000,
+            runs: 1_000,
+        },
+        4,
+    )
+    .expect("budget policy limits should validate");
+    OrmAiBudgetPolicyProvisioner::new(
+        database.clone(),
+        AiDeploymentActor::new("parity-usage").unwrap(),
+        budget_policy_limits,
+    )
+    .ensure_budget_policy(AiDeploymentBudgetPolicy {
+        scope: scope.clone(),
+        principal_kind: None,
+        principal_subject: None,
+        interval: AiBudgetIntervalInput::Day,
+        maximum_input_tokens: Some(100_000_000),
+        maximum_output_tokens: Some(100_000_000),
+        maximum_tool_units: Some(1_000),
+        maximum_image_units: Some(1_000),
+        maximum_cost_microunits: Some(100_000_000),
+        maximum_runs: Some(1_000),
+        enabled: true,
+    })
+    .await
+    .expect("budget policy should provision");
+
+    let sessions = OrmAiSessionService::new(
+        database.clone(),
+        Arc::new(AllowAll),
+        Arc::new(ProtectionPolicy),
+        Arc::new(DatabaseManagedContentProtector),
+    );
+    let session = sessions
+        .create_session(
+            &alice,
+            CreateAiSessionInput {
+                execution_selection: None,
+                scope: AiScopeInput {
+                    kind: scope.kind.clone(),
+                    id: scope.id.clone(),
+                    tenant_id: scope.tenant_id.clone(),
+                },
+                title: Some("parity usage session".to_owned()),
+            },
+        )
+        .await
+        .expect("session should create");
+    sessions
+        .send_message(
+            &alice,
+            SendAiMessageInput {
+                session_id: session.id,
+                text: "parity usage turn".to_owned(),
+                attachment_ids: vec![],
+                client_message_id: Uuid::new_v4(),
+                references: vec![],
+            },
+        )
+        .await
+        .expect("message should enqueue run");
+    let runs = OrmAiRunService::new(
+        database.clone(),
+        clock.clone(),
+        AiRunServiceLimits::new(Duration::minutes(1), Duration::minutes(1), 16, 3, 3).unwrap(),
+    );
+    let lease = runs
+        .claim_next("parity-usage-worker")
+        .await
+        .expect("claim")
+        .expect("run lease");
+    let running = runs.start(&lease).await.expect("start run");
+    let budget = OrmAiBudgetService::new(
+        database.clone(),
+        clock,
+        AiBudgetServiceLimits::new(
+            AiBudgetAmounts {
+                input_tokens: 100_000_000,
+                output_tokens: 100_000_000,
+                tool_units: 1_000,
+                image_units: 1_000,
+                cost_microunits: 100_000_000,
+                runs: 10,
+            },
+            Duration::minutes(10),
+            Duration::minutes(10),
+            8,
+            4,
+        )
+        .unwrap(),
+    );
+    let res_alice = ResolvedPrincipal::new(alice.reference(), alice.clone(), now).unwrap();
+    let reservation = budget
+        .reserve(
+            &res_alice,
+            AiBudgetReservationRequest {
+                scope: scope.clone(),
+                session_id: AiSessionId(session.id),
+                run_id: running.run_id(),
+                attempt_id: running.attempt_id(),
+                lease_generation: running.lease_generation(),
+                provider_kind: ProviderKind::Anthropic,
+                model: "claude-sonnet-4-6".to_owned(),
+                reasoning_effort: ModelReasoningEffort::Unspecified,
+                pricing_policy_version: policy.version_reference.clone(),
+                estimate: AiBudgetAmounts {
+                    input_tokens: 1_100_000,
+                    output_tokens: 110_000,
+                    tool_units: 1,
+                    image_units: 0,
+                    cost_microunits: 4_000_000,
+                    runs: 1,
+                },
+                idempotency_key: format!("parity-usage-idem-{}", Uuid::new_v4()),
+                expires_at: now + Duration::seconds(30),
+            },
+        )
+        .await
+        .expect("budget reservation should succeed");
+    budget
+        .reconcile_with_usage_details(
+            &res_alice,
+            AiBudgetReconciliation {
+                reservation_id: reservation.id(),
+                attempt_id: running.attempt_id(),
+                lease_generation: running.lease_generation(),
+                actual: Some(AiBudgetAmounts {
+                    input_tokens: 1_000_000,
+                    output_tokens: 100_000,
+                    tool_units: 1,
+                    image_units: 0,
+                    cost_microunits: 3_150_100,
+                    runs: 1,
+                }),
+                cached_input_tokens: Some(500_000),
+                outcome: AiBudgetReconciliationOutcome::Commit,
+            },
+            AiUsageRecordingDetails::new()
+                .with_cache_write_input_tokens(100_000)
+                .with_reasoning_output_tokens(30_000)
+                .with_harness_kind(AiHarnessDriverKind::claude_code())
+                .with_provider_instance_id(AiHarnessInstanceId::new("claude-parity").unwrap()),
+        )
+        .await
+        .expect("ORM reconcile_with_usage_details should succeed on owned PG/MSSQL");
+
+    // 2. Server-side per-instance consent verification for external usage ingestion.
+    let discovery = Arc::new(ParityHarnessDiscovery(Mutex::new(vec![
+        AiInstalledHarnessView {
+            instance_id: "codex-primary".to_owned(),
+            driver_kind: AiHarnessDriverKind::CODEX.to_owned(),
+            display_name: "Codex Primary".to_owned(),
+            enabled: true,
+            installed: true,
+            observed_version: Some("1.0.0".to_owned()),
+            readiness: AiHarnessReadiness::Ready,
             usage_access: AiHarnessUsageAccess::Allowed,
-            records: vec![AiExternalUsageRecordInput {
-                dedupe_key: "parity-dedupe-1".to_owned(),
-                harness_kind: AiHarnessDriverKind::codex(),
-                provider_instance_id: AiHarnessInstanceId::new("codex-primary").unwrap(),
-                provider_kind: ProviderKind::LocalHarness,
-                external_session_id: "codex-sess-1".to_owned(),
-                provider_model: "gpt-5-codex".to_owned(),
-                recorded_at: ts,
-                uncached_input_tokens: 1_000,
-                cached_input_tokens: 400,
-                cache_write_input_tokens: 50,
-                output_tokens: 200,
-                reasoning_output_tokens: 100,
-                cost_microunits: Some(12_345),
-                cache_savings_microunits: Some(2_000),
-            }],
-        })
+            capabilities: AiHarnessCapabilitiesView::default(),
+        },
+        AiInstalledHarnessView {
+            instance_id: "claude-denied".to_owned(),
+            driver_kind: AiHarnessDriverKind::CLAUDE_CODE.to_owned(),
+            display_name: "Claude Denied".to_owned(),
+            enabled: true,
+            installed: true,
+            observed_version: Some("1.0.0".to_owned()),
+            readiness: AiHarnessReadiness::Ready,
+            usage_access: AiHarnessUsageAccess::Denied,
+            capabilities: AiHarnessCapabilitiesView::default(),
+        },
+    ])));
+    let ingest = OrmAiExternalUsageIngestionService::new(database.clone(), discovery);
+    let ts = now.unix_timestamp();
+
+    let denied_ingest = ingest
+        .ingest_external_usage(AiExternalUsageIngestionRequest::new(
+            scope.clone(),
+            alice.clone(),
+            vec![
+                AiExternalUsageRecordInput::new(
+                    "parity-denied-1",
+                    AiHarnessDriverKind::claude_code(),
+                    AiHarnessInstanceId::new("claude-denied").unwrap(),
+                    ProviderKind::Anthropic,
+                    "claude-denied-sess",
+                    "claude-sonnet-4-6",
+                    ts,
+                )
+                .with_tokens(10, 0, 0, 5, 0),
+            ],
+        ))
+        .await
+        .expect_err("denied instance must be refused server-side");
+    assert!(matches!(denied_ingest, AiError::Forbidden));
+
+    let alice_ext_record = AiExternalUsageRecordInput::new(
+        "parity-dedupe-1",
+        AiHarnessDriverKind::codex(),
+        AiHarnessInstanceId::new("codex-primary").unwrap(),
+        ProviderKind::LocalHarness,
+        "codex-sess-alice",
+        "gpt-5-codex",
+        ts,
+    )
+    .with_tokens(1_000, 400, 50, 200, 100)
+    .with_cost_microunits(12_345)
+    .with_cache_savings_microunits(2_000);
+
+    let outcome = ingest
+        .ingest_external_usage(AiExternalUsageIngestionRequest::new(
+            scope.clone(),
+            alice.clone(),
+            vec![alice_ext_record.clone()],
+        ))
         .await
         .expect("external usage ingestion should succeed on owned Postgres/MSSQL");
     assert_eq!(outcome.inserted_count, 1);
     assert_eq!(outcome.duplicate_skipped_count, 0);
 
-    let rollup_service = OrmAiUsageRollupService::new(
-        database,
+    // Exact replay is idempotent.
+    let replay = ingest
+        .ingest_external_usage(AiExternalUsageIngestionRequest::new(
+            scope.clone(),
+            alice.clone(),
+            vec![alice_ext_record],
+        ))
+        .await
+        .expect("exact replay should succeed");
+    assert_eq!(replay.inserted_count, 0);
+    assert_eq!(replay.duplicate_skipped_count, 1);
+
+    // Bob ingests a second external record in the same scope (for OwnPrincipal isolation checks).
+    let bob_outcome = ingest
+        .ingest_external_usage(AiExternalUsageIngestionRequest::new(
+            scope.clone(),
+            bob.clone(),
+            vec![
+                AiExternalUsageRecordInput::new(
+                    "parity-dedupe-bob",
+                    AiHarnessDriverKind::codex(),
+                    AiHarnessInstanceId::new("codex-primary").unwrap(),
+                    ProviderKind::LocalHarness,
+                    "codex-sess-bob",
+                    "gpt-5-codex",
+                    ts,
+                )
+                .with_tokens(500, 100, 0, 80, 20)
+                .with_cost_microunits(4_000)
+                .with_cache_savings_microunits(500),
+            ],
+        ))
+        .await
+        .expect("bob external ingestion should succeed");
+    assert_eq!(bob_outcome.inserted_count, 1);
+
+    // 3. WholeScope rollup combines ORM + both External rows accurately.
+    let whole_service = OrmAiUsageRollupService::new(
+        database.clone(),
         Arc::new(FixedUsageAccess(AiUsageReadAccess::WholeScope)),
     );
-    let rollup = rollup_service
+    let rollup = whole_service
         .usage_rollup(
             &alice,
-            scope,
-            AiUsageRollupQuery::try_from(AiUsageRollupQueryInput {
-                created_from: ts - 3600,
-                created_to: ts + 3600,
-                time_bucket: Some(AiUsageTimeBucket::Hour),
-                timezone: Some("America/New_York".to_owned()),
-                group_by: Some(vec![
-                    AiUsageRollupDimension::HarnessKind,
-                    AiUsageRollupDimension::ProviderModel,
-                    AiUsageRollupDimension::PrincipalSubject,
-                ]),
-                provider_kind: None,
-                harness_kind: None,
-                provider_instance_id: None,
-                provider_model: None,
-                principal_subject: None,
-                source: Some(AiUsageSourceFilter::All),
-                max_buckets: None,
-            })
+            scope.clone(),
+            AiUsageRollupQuery::try_from(
+                AiUsageRollupQueryInput::new(ts - 3600, ts + 3600)
+                    .with_time_bucket(AiUsageTimeBucket::Hour)
+                    .with_timezone("America/New_York")
+                    .with_group_by(vec![
+                        AiUsageRollupDimension::Source,
+                        AiUsageRollupDimension::HarnessKind,
+                        AiUsageRollupDimension::ProviderModel,
+                        AiUsageRollupDimension::PrincipalSubject,
+                    ])
+                    .with_source(AiUsageSourceFilter::All),
+            )
             .expect("rollup query should validate"),
         )
         .await
         .expect("rollup query should succeed on owned Postgres/MSSQL");
+    // 3 distinct sessions: alice ORM session + alice external session + bob external session.
+    assert_eq!(rollup.distinct_session_count, 3);
+    assert_eq!(rollup.totals.record_count, 3);
+    // Tokens: ORM 1_100_000 + Alice ext 1_750 + Bob ext 700 = 1_102_450.
+    assert_eq!(rollup.totals.total_tokens, 1_102_450);
+    // Cost: ORM 3_150_100 + Alice ext 12_345 + Bob ext 4_000 = 3_166_445.
+    assert_eq!(rollup.totals.cost_microunits, 3_166_445);
+    // Cache savings: ORM auto-derived 1_350_000 + Alice ext 2_000 + Bob ext 500 = 1_352_500.
+    assert_eq!(rollup.totals.cache_savings_microunits, 1_352_500);
+    assert_eq!(rollup.buckets.len(), 3);
+
+    // 4. OwnPrincipal isolates both rollup and details (ORM + External) and redacts identity.
+    let own_service = OrmAiUsageRollupService::new(
+        database.clone(),
+        Arc::new(FixedUsageAccess(AiUsageReadAccess::OwnPrincipal)),
+    );
+    let own_rollup = own_service
+        .usage_rollup(
+            &alice,
+            scope.clone(),
+            AiUsageRollupQuery::try_from(
+                AiUsageRollupQueryInput::new(ts - 3600, ts + 3600)
+                    .with_group_by(vec![AiUsageRollupDimension::PrincipalSubject])
+                    .with_source(AiUsageSourceFilter::All),
+            )
+            .unwrap(),
+        )
+        .await
+        .expect("OwnPrincipal rollup should succeed");
+    assert_eq!(own_rollup.totals.record_count, 2);
+    assert_eq!(own_rollup.distinct_session_count, 2);
+    assert!(
+        own_rollup
+            .buckets
+            .iter()
+            .all(|b| b.principal_subject.is_none() && b.principal_kind.is_none()),
+        "OwnPrincipal must redact principal identity"
+    );
+
+    let own_orm_details = own_service
+        .usage_details(
+            &alice,
+            scope.clone(),
+            AiUsageDetailFilter::validate(
+                AiUsageDetailFilterInput::new().with_source(AiUsageRecordSource::Orm),
+            )
+            .unwrap(),
+            KeysetConnectionInput {
+                first: Some(10),
+                ..Default::default()
+            }
+            .validate(50, 200)
+            .unwrap(),
+        )
+        .await
+        .expect("OwnPrincipal ORM details should succeed");
+    assert_eq!(own_orm_details.edges.len(), 1);
+    assert_eq!(
+        own_orm_details.edges[0].node.cache_savings_microunits,
+        Some(1_350_000)
+    );
+    assert_eq!(
+        own_orm_details.edges[0].node.reasoning_output_tokens,
+        30_000
+    );
+
+    let own_ext_details = own_service
+        .usage_details(
+            &alice,
+            scope.clone(),
+            AiUsageDetailFilter::validate(
+                AiUsageDetailFilterInput::new().with_source(AiUsageRecordSource::External),
+            )
+            .unwrap(),
+            KeysetConnectionInput {
+                first: Some(10),
+                ..Default::default()
+            }
+            .validate(50, 200)
+            .unwrap(),
+        )
+        .await
+        .expect("OwnPrincipal External details should succeed");
+    assert_eq!(own_ext_details.edges.len(), 1);
+    assert_eq!(
+        own_ext_details.edges[0].node.dedupe_key.as_deref(),
+        Some("parity-dedupe-1")
+    );
+
+    let cross_subject = own_service
+        .usage_rollup(
+            &alice,
+            scope.clone(),
+            AiUsageRollupQuery::try_from(
+                AiUsageRollupQueryInput::new(ts - 3600, ts + 3600)
+                    .with_principal_subject("parity-bob"),
+            )
+            .unwrap(),
+        )
+        .await
+        .expect_err("OwnPrincipal must refuse filtering by another principal");
+    assert!(matches!(cross_subject, AiError::Forbidden));
+
+    // 5. Cross-tenant requests fail closed on both usage_rollup and usage_details.
+    let cross_tenant_rollup = whole_service
+        .usage_rollup(
+            &mallory_other_tenant,
+            scope.clone(),
+            AiUsageRollupQuery::try_from(AiUsageRollupQueryInput::new(ts - 3600, ts + 3600))
+                .unwrap(),
+        )
+        .await
+        .expect_err("cross-tenant rollup must fail closed");
+    assert!(matches!(cross_tenant_rollup, AiError::Forbidden));
+
+    let cross_tenant_details = whole_service
+        .usage_details(
+            &mallory_other_tenant,
+            scope,
+            AiUsageDetailFilter::default(),
+            KeysetConnectionInput {
+                first: Some(10),
+                ..Default::default()
+            }
+            .validate(50, 200)
+            .unwrap(),
+        )
+        .await
+        .expect_err("cross-tenant details must fail closed");
+    assert!(matches!(cross_tenant_details, AiError::Forbidden));
+}
+
+#[tokio::test]
+async fn owned_database_0_88_0_to_0_90_0_usage_upgrade_is_non_destructive() {
+    use graphql_orm::graphql::orm::{
+        MigrationRisk, MigrationStep, OrmBackend, SchemaModel, SchemaModuleCatalog, SqlValue,
+        WriteBackend,
+    };
+
+    struct FixedWholeScopeAccess;
+
+    #[async_trait]
+    impl AiUsageAccessPolicy for FixedWholeScopeAccess {
+        async fn read_access(
+            &self,
+            _principal: &AuthPrincipal,
+            _scope: &AiScope,
+        ) -> AiUsageReadAccess {
+            AiUsageReadAccess::WholeScope
+        }
+    }
+
+    let Some((server, database)) = owned_database().await else {
+        return;
+    };
+    let module = AiSchemaModule;
+    let catalog = SchemaModuleCatalog::compose(&[&module]).expect("AI module should compose");
+    let target_090 = catalog.schema_model();
+
+    #[cfg(not(feature = "mssql"))]
+    const USAGE_TABLE: &str = "graphql_orm_ai_usage_entries";
+    #[cfg(feature = "mssql")]
+    const USAGE_TABLE: &str = "[graphql_orm_ai_usage_entries]";
+    #[cfg(not(feature = "mssql"))]
+    const EXTERNAL_USAGE_TABLE: &str = "graphql_orm_ai_external_usage_entries";
+    #[cfg(feature = "mssql")]
+    const EXTERNAL_USAGE_TABLE: &str = "[graphql_orm_ai_external_usage_entries]";
+
+    // Construct the exact physical 0.88.0 schema model (52 tables, no external usage table,
+    // and graphql_orm_ai_usage_entries without the 5 new 0.90.0 columns or created_id index).
+    let mut legacy_088 = target_090.clone();
+    legacy_088
+        .tables
+        .retain(|table| table.table_name != EXTERNAL_USAGE_TABLE);
+    assert_eq!(legacy_088.tables.len(), 52);
+    let legacy_usage = legacy_088
+        .tables
+        .iter_mut()
+        .find(|table| table.table_name == USAGE_TABLE)
+        .expect("0.88.0 schema should contain usage entries table");
+    legacy_usage.columns.retain(|column| {
+        !matches!(
+            column.name.as_str(),
+            "cache_write_input_tokens"
+                | "reasoning_output_tokens"
+                | "harness_kind"
+                | "provider_instance_id"
+                | "cache_savings_microunits"
+        )
+    });
+    legacy_usage.indexes.retain(|index| {
+        index.name != "idx_graphql_orm_ai_usage_entries_created_id"
+            && !index
+                .columns
+                .iter()
+                .any(|col| matches!(col.as_ref(), "harness_kind" | "provider_instance_id"))
+    });
+    #[cfg(feature = "mssql")]
+    for legacy_col in ["scope_kind", "scope_id", "tenant_id"] {
+        assert!(
+            legacy_usage
+                .columns
+                .iter()
+                .any(|column| { column.name == legacy_col && column.sql_type == "NVARCHAR(MAX)" }),
+            "0.88.0 MSSQL fixture {legacy_col} must be NVARCHAR(MAX)"
+        );
+    }
+
+    let initial_088 = database
+        .schema()
+        .plan_migration(
+            "ai-088-parity",
+            "AI 0.88.0 schema",
+            &SchemaModel::from_entities(&[]),
+            &legacy_088,
+        )
+        .expect("0.88.0 schema should plan");
+    apply_parity_migration(&server, &database, &initial_088).await;
+
+    // Seed a real 0.88.0 usage row before upgrading.
+    let legacy_usage_id = Uuid::new_v4();
+    let legacy_reservation_id = Uuid::new_v4();
+    let legacy_session_id = Uuid::new_v4();
+    let legacy_ts: i64 = 1_780_000_000;
+    let [p1, p2, p3, p4] = [1, 2, 3, 4].map(AiOrmBackend::placeholder);
+    AiOrmBackend::execute_with_binds(
+        database.pool(),
+        &format!(
+            "INSERT INTO {USAGE_TABLE} \
+             (id, budget_reservation_id, scope_kind, scope_id, tenant_id, principal_kind, \
+              principal_subject, session_id, run_id, provider_kind, provider_model, \
+              input_tokens, cached_input_tokens, output_tokens, tool_units, image_units, \
+              cost_microunits, created_at) \
+             VALUES ({p1}, {p2}, 'tenant', 'ws-088-upgrade', 'durable-parity-tenant', 'user', \
+                     'postgres-parity-owner', {p3}, NULL, 'openai', 'gpt-5', 1000, 250, 300, \
+                     1, 0, 5000, {p4})"
+        ),
+        &[
+            SqlValue::Uuid(legacy_usage_id),
+            SqlValue::Uuid(legacy_reservation_id),
+            SqlValue::Uuid(legacy_session_id),
+            SqlValue::Int(legacy_ts),
+        ],
+    )
+    .await
+    .expect("0.88.0 usage row should insert on owned PG/MSSQL");
+
+    // Plan the 0.88.0 -> 0.90.0 upgrade against the live owned PG/MSSQL database.
+    // Must be 100% Additive: ZERO Destructive steps, ZERO Risky steps, ZERO AlterColumn steps.
+    let upgrade = database
+        .schema()
+        .plan_migration_to_entities(
+            "ai-090-parity-upgrade",
+            "AI 0.90.0 additive upgrade",
+            module.entities(),
+        )
+        .await
+        .expect("0.88.0 -> 0.90.0 upgrade should plan on owned PG/MSSQL");
+    assert!(
+        !upgrade.steps.is_empty(),
+        "upgrade must add columns, index, and external usage table"
+    );
+    assert!(
+        upgrade
+            .steps
+            .iter()
+            .all(|step| step.risk == MigrationRisk::Additive),
+        "0.88.0 -> 0.90.0 upgrade must be strictly Additive on PG and MSSQL: {:?}",
+        upgrade.steps
+    );
+    assert!(
+        !upgrade
+            .steps
+            .iter()
+            .any(|step| matches!(step.step, MigrationStep::AlterColumn { .. })),
+        "0.88.0 -> 0.90.0 upgrade must not alter any existing column: {:?}",
+        upgrade.steps
+    );
+
+    apply_parity_migration(&server, &database, &upgrade).await;
+
+    let replan = database
+        .schema()
+        .plan_migration_to_entities(
+            "ai-090-parity-replan",
+            "AI 0.90.0 replan",
+            module.entities(),
+        )
+        .await
+        .expect("replan after 0.90.0 upgrade should succeed");
+    assert!(
+        replan.steps.is_empty(),
+        "replan after upgrade must be empty: {:?}",
+        replan.statements
+    );
+
+    // Verify the pre-upgrade 0.88.0 row survived intact with defaulted 0 sub-channels.
+    let now =
+        OffsetDateTime::from_unix_timestamp(OffsetDateTime::now_utc().unix_timestamp()).unwrap();
+    let alice = principal(now);
+    let scope = AiScope::new("tenant", "ws-088-upgrade").with_tenant_id("durable-parity-tenant");
+    let rollups = OrmAiUsageRollupService::new(database, Arc::new(FixedWholeScopeAccess));
+    let rollup = rollups
+        .usage_rollup(
+            &alice,
+            scope.clone(),
+            AiUsageRollupQuery::try_from(
+                AiUsageRollupQueryInput::new(legacy_ts - 3600, legacy_ts + 3600)
+                    .with_time_bucket(AiUsageTimeBucket::Hour)
+                    .with_timezone("UTC")
+                    .with_source(AiUsageSourceFilter::All),
+            )
+            .unwrap(),
+        )
+        .await
+        .expect("rollup over upgraded 0.88.0 row should succeed");
     assert_eq!(rollup.distinct_session_count, 1);
-    assert_eq!(rollup.totals.total_tokens, 1_750);
-    assert_eq!(rollup.totals.cost_microunits, 12_345);
-    assert_eq!(rollup.totals.cache_savings_microunits, 2_000);
-    assert_eq!(rollup.buckets.len(), 1);
+    assert_eq!(rollup.totals.record_count, 1);
+    assert_eq!(rollup.totals.uncached_input_tokens, 750);
+    assert_eq!(rollup.totals.cached_input_tokens, 250);
+    assert_eq!(rollup.totals.cache_write_input_tokens, 0);
+    assert_eq!(rollup.totals.output_tokens, 300);
+    assert_eq!(rollup.totals.reasoning_output_tokens, 0);
+    assert_eq!(rollup.totals.total_tokens, 1_300);
+    assert_eq!(rollup.totals.cost_microunits, 5_000);
+    assert_eq!(rollup.totals.cache_savings_microunits, 0);
+
+    let details = rollups
+        .usage_details(
+            &alice,
+            scope,
+            AiUsageDetailFilter::default(),
+            KeysetConnectionInput {
+                first: Some(10),
+                ..Default::default()
+            }
+            .validate(50, 200)
+            .unwrap(),
+        )
+        .await
+        .expect("usage details over upgraded 0.88.0 row should succeed");
+    assert_eq!(details.edges.len(), 1);
+    assert_eq!(details.edges[0].node.id, legacy_usage_id);
+    assert_eq!(details.edges[0].node.session_id, Some(legacy_session_id));
+    assert_eq!(details.edges[0].node.cache_write_input_tokens, 0);
+    assert_eq!(details.edges[0].node.reasoning_output_tokens, 0);
+    assert_eq!(details.edges[0].node.harness_kind, None);
+    assert_eq!(details.edges[0].node.provider_instance_id, None);
+    assert_eq!(details.edges[0].node.cache_savings_microunits, None);
 }

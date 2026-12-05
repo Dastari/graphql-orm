@@ -334,8 +334,8 @@ fn ai_schema_module_owns_only_reserved_namespace_tables() {
         );
     }
     assert!(usage.indexes.iter().any(|index| {
-        index.name == "idx_graphql_orm_ai_usage_entries_scope_created"
-            && index.columns == ["scope_kind", "scope_id", "tenant_id", "created_at", "id"]
+        index.name == "idx_graphql_orm_ai_usage_entries_created_id"
+            && index.columns == ["created_at", "id"]
             && !index.is_unique
     }));
     let external_usage = schema
@@ -822,6 +822,25 @@ fn sql_server_run_state_has_an_ordered_candidate_index() {
     }
     assert!(runs.columns.iter().any(|column| {
         column.name == "state" && column.sql_type == "NVARCHAR(450) COLLATE Latin1_General_100_BIN2"
+    }));
+
+    let usage = schema
+        .tables
+        .iter()
+        .find(|table| table.table_name == "[graphql_orm_ai_usage_entries]")
+        .expect("MSSQL usage entries table");
+    for legacy_string_col in ["scope_kind", "scope_id", "tenant_id"] {
+        assert!(
+            usage.columns.iter().any(|column| {
+                column.name == legacy_string_col && column.sql_type == "NVARCHAR(MAX)"
+            }),
+            "MSSQL {legacy_string_col} must stay NVARCHAR(MAX) so 0.88.0 -> 0.90.0 is strictly additive"
+        );
+    }
+    assert!(usage.indexes.iter().any(|index| {
+        index.name == "idx_graphql_orm_ai_usage_entries_created_id"
+            && index.columns == ["created_at", "id"]
+            && !index.is_unique
     }));
 }
 

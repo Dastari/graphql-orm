@@ -2270,9 +2270,9 @@ pub(crate) struct AiSkillVersionRecord {
     append_only = true,
     keyset = "created_at desc, id desc",
     index(
-        name = "idx_graphql_orm_ai_usage_entries_scope_created",
-        columns = ["scope_kind", "scope_id", "tenant_id", "created_at", "id"],
-        directions = ["asc", "asc", "asc", "desc", "desc"]
+        name = "idx_graphql_orm_ai_usage_entries_created_id",
+        columns = ["created_at", "id"],
+        directions = ["desc", "desc"]
     ),
     mssql(schema_policy = "external_writable", exact_string_filters = true)
 )]
