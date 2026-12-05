@@ -37,6 +37,36 @@ for historical context.
   back into the single-query native search fast path.
   [Migration](MIGRATION.md#02780-live-subscription-rechecks-and-search-field-policies)
 
+## Unreleased - Operation catalog 0.21.0
+
+- **Action needed** for hosts that decode `graphql-orm.semantic-catalog`
+  extensions from producers emitting `compact-v1` payloads (**No action** for
+  inline-only hosts within 1 MiB; refs #1067). Upgrade semantic catalogue
+  readers to `graphql-orm-operation-catalog` 0.21.0+ before enabling compact
+  emission. Add a deduplicated, memory-bounded compact wire encoding
+  (`encoding: "compact-v1"`) for `GraphqlSemanticCatalog` router extensions.
+  Catalogues whose inline JSON fits within 1 MiB continue to emit the existing
+  inline v3 JSON unchanged; larger catalogues automatically switch to
+  `compact-v1` (interning repeated filter input grammars, type references,
+  arguments, and strings so 200+ entities fit comfortably below the default
+  1 MiB descriptor extension cap). Encoder and decoder share table, aggregate,
+  and expanded-memory preflight bounds; `from_extension_payload` decodes both
+  inline and `compact-v1` payloads to the identical catalogue and canonical
+  fingerprint without materializing a second full catalogue during
+  fingerprinting. Also adds `compact_extension_payload`,
+  `compact_router_protocol_extension`, and
+  `router_protocol_extension_with_max_payload_bytes` (with inline fallback when
+  compact bounds cannot be met within a raised carrier budget).
+  [Migration](MIGRATION.md#operation-catalog-0210-compact-semantic-extension-encoding)
+
+## Unreleased - ORM/macros 0.274.0
+
+- **No action** (refs #1067). Add 200-entity generated semantic extension scale
+  and cap-enforcement regression coverage in `graphql-orm` aligned with
+  `graphql-orm-operation-catalog` 0.21.0 and `graphql-orm-router-protocol`
+  0.6.0.
+  [Migration](MIGRATION.md#02740-semantic-extension-scale-coverage)
+
 ## Unreleased - ORM/macros 0.273.0
 
 - **Action needed.** Bind authorized scan cursors to the caller, grants, and

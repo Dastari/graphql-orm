@@ -16,6 +16,9 @@ hidden or output-restricted fields on externally owned `SimpleObject` /
 generates batched per-hit `search_relation` target field checks, and aligns with
 [ORM 0.278.0](../../MIGRATION.md#02780-live-subscription-rechecks-and-search-field-policies).
 
+Version 0.274.0 aligns with
+[ORM 0.274.0](../../MIGRATION.md#02740-semantic-extension-scale-coverage).
+
 Version 0.273.0 aligns generated writes and relations with ORM 0.273.0.
 [Migration](../../MIGRATION.md#02730-generated-write-dispatch-and-transaction-bound-policies).
 

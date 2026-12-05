@@ -16,7 +16,8 @@ pub use error::{ProtocolError, ProtocolErrorKind};
 pub use fingerprint::Fingerprint;
 pub use model::{
     AdvertisedEndpoint, ArgumentDescriptor, AuthorizationRequirement, CapabilitySet,
-    DescriptorExtension, DescriptorFingerprints, GraphqlEndpoints, OperationDescriptor,
+    DEFAULT_MAX_EXTENSION_PAYLOAD_BYTES, DescriptorExtension, DescriptorFingerprints,
+    GraphqlEndpoints, MAX_CONFIGURABLE_EXTENSION_PAYLOAD_BYTES, OperationDescriptor,
     RootOperationType, SchemaAdvertisement, ScopeSet, ScopeTemplate, SubgraphDescriptor,
     SubgraphDescriptorBuilder, SubgraphId, SubgraphIdentity, SubgraphName, UnrepresentablePolicy,
     UnrepresentablePolicyCode,

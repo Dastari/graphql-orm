@@ -96,6 +96,31 @@ Versions on main (bold where they differ from the latest release): **`graphql-or
   `FieldPolicy::is_read_field_row_independent` to opt row-independent policies
   back into the single-query native search fast path.
   [ORM migration](../../MIGRATION.md#02780-live-subscription-rechecks-and-search-field-policies)
+- **No action** — Router 0.26.0 adds an operation-scoped Hive subscription loss
+  hook (attributing client WebSocket broadcast lag and HTTP SSE / multipart
+  subgraph drops to the affected operation while leaving unrelated subscribers'
+  WebSockets open; `subscribe` handoffs on one socket are serialized until bound
+  and unbound subscriptions on the supported private-bridge path are refused
+  fail-closed with `503` / `SUBSCRIPTION_CONTINUITY_LOST`) and bounded
+  descriptor/extension payload byte limits (`maxDescriptorBytes` and
+  `maxExtensionPayloadBytes`, defaults 2 MiB / 1 MiB, ceiling 16 MiB).
+  [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0250-to-0260-operation-scoped-subscription-loss-and-bounded-descriptor-limits)
+- **No action** — Router protocol 0.6.0 exports
+  `DEFAULT_MAX_EXTENSION_PAYLOAD_BYTES` (1 MiB) and
+  `MAX_CONFIGURABLE_EXTENSION_PAYLOAD_BYTES` (16 MiB) and adds bounded
+  configurable extension payload validation helpers while preserving the 1 MiB
+  default and protocol wire major 1.
+  [Router protocol migration](../../crates/graphql-orm-router-protocol/MIGRATION.md#050-to-060-bounded-configurable-extension-payload-limits)
+- **Action needed** for hosts that decode `graphql-orm.semantic-catalog`
+  extensions from producers emitting `compact-v1` payloads — upgrade semantic
+  catalogue readers to `graphql-orm-operation-catalog` 0.21.0+ before enabling
+  compact emission (older semantic readers reject the compact layout under
+  extension version 3). **No action** for inline-only hosts whose catalogues
+  stay within 1 MiB. Operation catalog 0.21.0 (with ORM/macros 0.274.0 scale
+  coverage) adds a deduplicated, memory-bounded `compact-v1` semantic extension
+  encoding so 200+ entity schemas fit comfortably under the default 1 MiB
+  extension cap while keeping legacy inline v3 JSON below 1 MiB.
+  [Migration](../../MIGRATION.md#operation-catalog-0210-compact-semantic-extension-encoding)
 - **Action needed** for custom non-reentrant `RestoreObjectSink`
   implementations (or buffered-default sinks needing a single-object memory
   ceiling). Backup 0.38.0 runs `restore_objects` sink calls concurrently

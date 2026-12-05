@@ -829,7 +829,17 @@ mod tests {
         ]);
         descriptor.fingerprints.schema = Fingerprint::sha256(DIRECTIVE_SDL);
         descriptor.fingerprints.combined = descriptor.combined_fingerprint();
-        AuthorizationCatalog::build(graph, &[descriptor]).unwrap()
+        let validated = crate::lifecycle::ValidatedSubgraphDescriptor::validate(
+            descriptor,
+            graphql_orm_router_protocol::DEFAULT_MAX_EXTENSION_PAYLOAD_BYTES,
+        )
+        .unwrap();
+        AuthorizationCatalog::build(
+            graph,
+            &[validated],
+            graphql_orm_router_protocol::DEFAULT_MAX_EXTENSION_PAYLOAD_BYTES,
+        )
+        .unwrap()
     }
 
     fn check(
@@ -1243,7 +1253,16 @@ mod tests {
                 authorization: AuthorizationRequirement::Public,
             })
             .collect();
-        AuthorizationCatalog::build(graph, &[descriptor(operations)])
+        let validated = crate::lifecycle::ValidatedSubgraphDescriptor::validate(
+            descriptor(operations),
+            graphql_orm_router_protocol::DEFAULT_MAX_EXTENSION_PAYLOAD_BYTES,
+        )
+        .unwrap();
+        AuthorizationCatalog::build(
+            graph,
+            &[validated],
+            graphql_orm_router_protocol::DEFAULT_MAX_EXTENSION_PAYLOAD_BYTES,
+        )
     }
 
     fn check_graph(
