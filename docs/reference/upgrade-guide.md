@@ -70,7 +70,13 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): `graphql-orm` 0.273.0; `graphql-orm-macros` 0.273.0; `graphql-orm-operation-catalog` 0.20.0; `graphql-orm-storage` 0.25.0; `graphql-orm-backup` 0.38.0; `graphql-orm-ai-tool-profiles` 0.34.0; `graphql-orm-ai` 0.185.0; `graphql-orm-router-protocol` 0.5.0; `graphql-orm-router` 0.25.0.
+Versions on main (bold where they differ from the latest release): `graphql-orm` 0.278.0; `graphql-orm-macros` 0.278.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.25.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.34.0; `graphql-orm-ai` 0.189.0; `graphql-orm-ai-harnesses` 0.1.0; `graphql-orm-router-protocol` 0.6.0; `graphql-orm-router` 0.26.0.
+
+### workspace-2026.12.05.1
+
+Commit `5af71672e853` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.05.1)
+
+Packages (changed in bold): **`graphql-orm` 0.278.0**; **`graphql-orm-macros` 0.278.0**; **`graphql-orm-operation-catalog` 0.21.0**; `graphql-orm-storage` 0.25.0; **`graphql-orm-backup` 0.39.0**; `graphql-orm-ai-tool-profiles` 0.34.0; **`graphql-orm-ai` 0.189.0**; **`graphql-orm-ai-harnesses` 0.1.0**; **`graphql-orm-router-protocol` 0.6.0**; **`graphql-orm-router` 0.26.0**.
 
 - **No action** — AI 0.189.0 forwards
   `FieldPolicy::is_read_field_row_independent` through `CustodyFieldPolicy` so a
