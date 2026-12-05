@@ -3,7 +3,7 @@ title: Cumulative upgrade guide
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-04
+last_reviewed: 2026-12-05
 review_by: 2027-06-04
 supersedes: []
 ---
@@ -72,6 +72,14 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): **`graphql-orm` 0.265.0**; **`graphql-orm-macros` 0.265.0**; `graphql-orm-operation-catalog` 0.20.0; **`graphql-orm-storage` 0.24.0**; **`graphql-orm-backup` 0.37.0**; `graphql-orm-ai-tool-profiles` 0.34.0; `graphql-orm-ai` 0.181.0; **`graphql-orm-router-protocol` 0.5.0**; **`graphql-orm-router` 0.25.0**.
 
+- **No action** for untampered repositories — Backup 0.39.0 fixes opt-in
+  authenticated object-size limits
+  (`ManifestAuthenticator::with_object_size_limits_for_key`) so verification,
+  restore (preflight and sink reads), and compaction pass object streams through
+  after the up-front size-hint check rather than truncating at `size_bytes`,
+  rejecting trailing bytes beyond the recorded size before hashing or forwarding
+  to a sink and recording true verified sizes in compacted manifests (#1103).
+  [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0380-to-0390-reject-trailing-bytes-beyond-authenticated-object-sizes)
 - **No action** — Router 0.26.0 adds an operation-scoped Hive subscription loss
   hook (attributing client WebSocket broadcast lag and HTTP SSE / multipart
   subgraph drops to the affected operation while leaving unrelated subscribers'

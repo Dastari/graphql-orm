@@ -14,6 +14,19 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - Backup 0.39.0
+
+- **No action** for untampered repositories (refs #1103). Fix opt-in
+  authenticated object-size limits
+  (`ManifestAuthenticator::with_object_size_limits_for_key`) in
+  `graphql-orm-backup` so object streams are passed through after the up-front
+  size-hint check rather than ending at the recorded `size_bytes`. Verification,
+  restore (preflight and sink reads), and compaction now reject trailing bytes
+  beyond the recorded size—including immediately after a read chunk boundary—
+  before hashing or forwarding them to a sink, and compaction records only true
+  verified object sizes.
+  [Migration](MIGRATION.md#backup-0390-reject-trailing-bytes-beyond-authenticated-object-sizes)
+
 ## Unreleased - Operation catalog 0.21.0
 
 - **Action needed** for hosts that decode `graphql-orm.semantic-catalog`
