@@ -809,7 +809,7 @@ impl AiGraphqlToolManifest {
                     .is_none_or(|contract| {
                         contract.schema_fingerprint != self.finished_schema_fingerprint
                             || contract.disclosure_schema_fingerprint
-                                != entry.disclosure_schema.fingerprint
+                                != entry.disclosure_schema.fingerprint()
                             || contract.result_projection_fingerprint
                                 != entry.descriptor.result_projection
                     })
@@ -1106,9 +1106,9 @@ impl AiGraphqlToolManifestBuilder {
             projected_shape,
         )]));
         profile.disclosure_schema.validate()?;
-        validate_disclosure_shape(&profile.disclosure_schema.root, &response_shape)?;
+        validate_disclosure_shape(profile.disclosure_schema.root(), &response_shape)?;
         if let Some(media) = &profile.result_media {
-            media.validate_disclosure(&profile.disclosure_schema.root)?;
+            media.validate_disclosure(profile.disclosure_schema.root())?;
         }
 
         let operation_name = operation_name(
@@ -1169,10 +1169,10 @@ impl AiGraphqlToolManifestBuilder {
             operation_name,
             &document,
             projection_fingerprint.clone(),
-            profile.disclosure_schema.fingerprint.clone(),
+            profile.disclosure_schema.fingerprint().to_owned(),
         )
         .map_err(|_| configuration_error("compiled GraphQL contract is invalid"))?;
-        let maximum_classification = maximum_classification(&profile.disclosure_schema.root)?;
+        let maximum_classification = maximum_classification(profile.disclosure_schema.root())?;
         let descriptor = AiToolDescriptor::new(
             stable_tool_id(
                 &self.subgraph_id,
@@ -2156,7 +2156,7 @@ fn wrap_list(shape: ProjectedShape, maximum_items: Option<u32>) -> ProjectedShap
 
 fn validate_profile_shape(profile: &AiGraphqlToolProfile) -> Result<(), AiError> {
     if let Some(media) = &profile.result_media {
-        media.validate_disclosure(&profile.disclosure_schema.root)?;
+        media.validate_disclosure(profile.disclosure_schema.root())?;
     }
     validate_public_token(&profile.profile_id, "profile ID")?;
     validate_graphql_name(&profile.field_name, "root field")?;
@@ -2255,7 +2255,7 @@ fn validate_compiled_descriptor(entry: &AiGraphqlToolManifestEntry) -> Result<()
     entry.disclosure_schema.validate()?;
     let descriptor = &entry.descriptor;
     if let Some(media) = &descriptor.result_media {
-        media.validate_disclosure(&entry.disclosure_schema.root)?;
+        media.validate_disclosure(entry.disclosure_schema.root())?;
     }
     let safe_read = entry.root_type == AiGraphqlRootType::Query
         && descriptor.maturity == ToolMaturity::ReadOnly
@@ -2281,7 +2281,7 @@ fn validate_compiled_descriptor(entry: &AiGraphqlToolManifestEntry) -> Result<()
         || descriptor.maximum_result_bytes == 0
         || descriptor.maximum_result_records == 0
         || descriptor.maximum_classification
-            != maximum_classification(&entry.disclosure_schema.root)?.max(
+            != maximum_classification(entry.disclosure_schema.root())?.max(
                 descriptor
                     .result_media
                     .as_ref()
@@ -3111,29 +3111,51 @@ mod transient_admission_tests {
         builder.add_custom_profile(profile).unwrap();
         let mut manifest = builder.build().unwrap();
 
-        // Tamper the entry's disclosure root while preserving its fingerprint
-        // string and resealing the outer manifest fingerprint.
-        if let AiDisclosureShape::Object { fields, .. } =
-            &mut manifest.entries[0].disclosure_schema.root
-        {
-            fields.insert(
-                "__typename".to_owned(),
-                AiDisclosureShape::scalar(exportable),
-            );
-        }
+        // 1. Tampering the serialized manifest disclosure root while preserving
+        // its fingerprint string fails fail-closed during deserialization.
+        let mut tampered_json = serde_json::to_value(&manifest).unwrap();
+        tampered_json["entries"][0]["disclosure_schema"]["root"]["fields"]["__typename"] = json!({
+            "shape": "scalar",
+            "rule": { "classification": "internal", "disposition": "exportable" }
+        });
+        assert!(
+            serde_json::from_value::<AiGraphqlToolManifest>(tampered_json).is_err(),
+            "deserializing a manifest with a tampered disclosure schema must fail"
+        );
+
+        // 2. Replacing the entry's disclosure schema with a different valid
+        // schema and resealing the outer manifest fingerprint is refused.
+        let alternate_disclosure = AiDisclosureSchema::new(
+            "record-v2",
+            AiDisclosureShape::object(
+                exportable,
+                [(
+                    "record".to_owned(),
+                    AiDisclosureShape::object(
+                        exportable,
+                        [
+                            ("id".to_owned(), AiDisclosureShape::scalar(exportable)),
+                            ("extra".to_owned(), AiDisclosureShape::scalar(exportable)),
+                        ],
+                    ),
+                )],
+            ),
+        )
+        .unwrap();
+        manifest.entries[0].disclosure_schema = alternate_disclosure;
         manifest.fingerprint = manifest.compute_fingerprint();
 
         assert!(
             manifest.validate_entries().is_err(),
-            "validate_entries must reject tampered disclosure schema"
+            "validate_entries must reject mismatched disclosure schema"
         );
         assert!(
             manifest.validate_against_finished_schema(sdl).is_err(),
-            "validate_against_finished_schema must reject tampered disclosure schema"
+            "validate_against_finished_schema must reject mismatched disclosure schema"
         );
         assert!(
             manifest.extension_payload().is_err(),
-            "extension_payload must reject tampered disclosure schema"
+            "extension_payload must reject mismatched disclosure schema"
         );
     }
 

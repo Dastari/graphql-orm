@@ -1667,7 +1667,7 @@ impl AiGraphqlQueryCapability {
             "capability": self.fingerprint,
             "plan": plan_fingerprint,
             "document": document,
-            "disclosure": disclosure_schema.fingerprint,
+            "disclosure": disclosure_schema.fingerprint(),
         }));
         let contract = GraphqlOperationContract::new(
             self.target_id.clone(),
@@ -1675,7 +1675,7 @@ impl AiGraphqlQueryCapability {
             operation_name,
             &document,
             projection_fingerprint.clone(),
-            disclosure_schema.fingerprint.clone(),
+            disclosure_schema.fingerprint().to_owned(),
         )
         .map_err(|_| configuration_error("compiled query contract is invalid"))?
         .with_validated_semantic_operation(
@@ -1703,7 +1703,7 @@ impl AiGraphqlQueryCapability {
             self.limits.maximum_result_bytes,
             self.limits.maximum_result_records,
         )
-        .with_maximum_classification(maximum_classification(&disclosure_schema.root))
+        .with_maximum_classification(maximum_classification(disclosure_schema.root()))
         .with_maturity(
             match (expected_kind, self.operation.ai_mutation_execution) {
                 (GraphqlOperationKind::Query | GraphqlOperationKind::Subscription, None) => {
@@ -10538,8 +10538,8 @@ mod tests {
         assert_ne!(first.plan_fingerprint(), unpaged.plan_fingerprint());
         // The page info is server state, not part of the disclosure.
         assert_eq!(
-            first.disclosure_schema().fingerprint,
-            unpaged.disclosure_schema().fingerprint
+            first.disclosure_schema().fingerprint(),
+            unpaged.disclosure_schema().fingerprint()
         );
         let next = keyset
             .compile_compact_page(plan.clone(), Some("cursor-1"))
@@ -13192,8 +13192,8 @@ mod tests {
             restricted.plan_fingerprint()
         );
         assert_ne!(
-            confidential.disclosure_schema().fingerprint,
-            restricted.disclosure_schema().fingerprint
+            confidential.disclosure_schema().fingerprint(),
+            restricted.disclosure_schema().fingerprint()
         );
         assert_ne!(
             confidential.descriptor().result_projection,

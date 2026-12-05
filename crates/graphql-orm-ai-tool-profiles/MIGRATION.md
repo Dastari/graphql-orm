@@ -12,6 +12,47 @@ supersedes: []
 
 ## Breaking release (unreleased)
 
+### Private `AiDisclosureSchema` fields and validated constructors (#1063)
+
+**Action needed** in tool profiles 0.49.0 for callers that construct
+`AiDisclosureSchema` with a struct literal or read/mutate its fields directly.
+No database migration is needed.
+
+- `AiDisclosureSchema`'s fields (`version`, `root`, `fingerprint`) are now
+  private so every instance guarantees its non-empty version, recursive shape
+  invariants, and canonical SHA-256 fingerprint binding.
+- Construct instances with `AiDisclosureSchema::new(version, root)` (which
+  validates and computes the fingerprint) or
+  `AiDisclosureSchema::from_verified_parts(version, root, expected_fingerprint)`
+  (which validates and checks a pinned fingerprint). `Deserialize` uses the same
+  validation path.
+- Read fields through the immutable accessors `version()`, `root()`, and
+  `fingerprint()`.
+
+Before
+
+```rust
+let schema = AiDisclosureSchema {
+    version: "records-v1".to_owned(),
+    root,
+    fingerprint: expected_fingerprint,
+};
+let fp = schema.fingerprint.clone();
+let shape = &schema.root;
+```
+
+After
+
+```rust
+let schema = AiDisclosureSchema::from_verified_parts(
+    "records-v1",
+    root,
+    &expected_fingerprint,
+)?;
+let fp = schema.fingerprint().to_owned();
+let shape = schema.root();
+```
+
 ### Uniform Changed predicate ceiling refusal (#1043)
 
 **Action needed** in tool profiles 0.48.0 for callers that match

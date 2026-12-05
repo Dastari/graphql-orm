@@ -12,6 +12,121 @@ supersedes: []
 
 ## Breaking release (unreleased)
 
+### Private disclosure-schema fields, default-off HTTP entity references, and local harness environment allowlist (#1063)
+
+**Action needed** in AI 0.199.0 (with tool profiles 0.49.0 and AI harnesses
+0.3.0) for hosts that access `AiDisclosureSchema` fields directly, rely on HTTP
+provider adapters delivering resolved entity references without opting in, or
+implement/configure local harness process launchers that require specific host
+environment variables. No schema or data migration is needed
+(`AI_SCHEMA_MODULE_VERSION` remains `0.89.0`).
+
+1. **Private `AiDisclosureSchema` fields.** `AiDisclosureSchema` (re-exported
+   from `graphql-orm-ai-tool-profiles` `0.49.0`) now has private `version`,
+   `root`, and `fingerprint` fields. Construct instances with
+   `AiDisclosureSchema::new` or `AiDisclosureSchema::from_verified_parts`, and
+   read them with `version()`, `root()`, and `fingerprint()`.
+
+   Before
+
+   ```rust
+   let schema = AiDisclosureSchema {
+       version: "records-v1".to_owned(),
+       root,
+       fingerprint: expected_fingerprint,
+   };
+   let fp = schema.fingerprint.clone();
+   let shape = &schema.root;
+   ```
+
+   After
+
+   ```rust
+   let schema = AiDisclosureSchema::from_verified_parts(
+       "records-v1",
+       root,
+       &expected_fingerprint,
+   )?;
+   let fp = schema.fingerprint().to_owned();
+   let shape = schema.root();
+   ```
+
+2. **Default-off resolved entity references for HTTP providers.**
+   `OpenAiProvider` (streaming and background submission), `XAiProvider`,
+   `OpenAiCompatibleProvider`, `AnthropicProvider`, `ChatCompletionsProvider`,
+   and `OllamaProvider` now default to sending unavailable markers for every
+   entity reference, matching the local-process adapters. Opt in explicitly per
+   adapter with `with_resolved_entity_reference_delivery(maximum_age)`. Hosts
+   that already call the deprecated `with_entity_reference_delivery_age(age)`
+   continue to opt in with that bound without a behavior change, and should
+   migrate to `with_resolved_entity_reference_delivery(age)`.
+
+   Before
+
+   ```rust
+   // Delivered resolved entity references by default (60s bound).
+   let provider = AnthropicProvider::new(config, secrets)?;
+   ```
+
+   After
+
+   ```rust
+   // Opt in explicitly per HTTP provider adapter with a freshness bound.
+   let provider = AnthropicProvider::new(config, secrets)?
+       .with_resolved_entity_reference_delivery(Duration::from_secs(30))?;
+   ```
+
+3. **Explicit environment-variable allowlist for local harness processes.**
+   `AiLocalHarnessRegistration` now carries an empty-by-default
+   `AiHarnessEnvironmentAllowlist`. Launchers implementing
+   `AiLocalHarnessProcessLauncher` must clear the inherited host environment
+   (`Command::env_clear()`) and forward only variables present in
+   `registration.environment_allowlist()` (for example via
+   `collect_process_environment()` or `filter_environment(...)`). Hosts whose
+   harness executable requires specific host environment variables opt in on the
+   registration with `with_environment_allowlist([...])?`. Dynamic-linker
+   (`LD_*`, `DYLD_*`), shell/interpreter injection (`BASH_ENV`, `ENV`, `IFS`,
+   `NODE_OPTIONS`, `PYTHONSTARTUP`, `PERL5OPT`, `RUBYOPT`, `JAVA_TOOL_OPTIONS`,
+   `_JAVA_OPTIONS`, `PROMPT_COMMAND`, `SHELLOPTS`, `BASHOPTS`), and non-ASCII or
+   malformed names are rejected fail-closed.
+
+   Before
+
+   ```rust
+   let registration = AiLocalHarnessRegistration::new(
+       logical_model,
+       executable,
+       arguments,
+       working_directory,
+       executable_sha256,
+       executable_version,
+       sandbox_profile,
+       limits,
+       capabilities,
+   )?;
+   ```
+
+   After
+
+   ```rust
+   let registration = AiLocalHarnessRegistration::new(
+       logical_model,
+       executable,
+       arguments,
+       working_directory,
+       executable_sha256,
+       executable_version,
+       sandbox_profile,
+       limits,
+       capabilities,
+   )?
+   .with_environment_allowlist(["LANG", "TZ"])?;
+
+   // Inside the deployment launcher:
+   let allowed_env = registration.environment_allowlist().collect_process_environment()?;
+   command.env_clear().envs(allowed_env);
+   ```
+
 ### Sync main AI 0.190.0 into the breaking release
 
 **Action needed** for ORM deployments: apply AI schema module `0.89.0`.

@@ -56,7 +56,7 @@ fn register_against(sdl: &str, kind: AiToolOperationKind, document: &str) -> Res
         "Search",
         document,
         "records-projection-v1",
-        disclosure.fingerprint.clone(),
+        disclosure.fingerprint().to_owned(),
     )
     .expect("operation contract should validate");
     let descriptor = AiToolDescriptor::new(
@@ -167,7 +167,7 @@ fn internal_registration_refuses_graphql_documents_and_contracts() {
         "Search",
         document,
         "records-projection-v1",
-        disclosure_schema().fingerprint,
+        disclosure_schema().fingerprint(),
     )
     .unwrap();
     let internal = |document| {

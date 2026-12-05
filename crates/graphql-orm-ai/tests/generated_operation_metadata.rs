@@ -171,7 +171,7 @@ fn generated_registration_binds_exposure_document_and_host_classification() {
         "ReviewedGeneratedRecords",
         &document,
         "generated-records-projection-v1",
-        disclosure.fingerprint.clone(),
+        disclosure.fingerprint().to_owned(),
     )
     .expect("base operation contract should validate")
     .with_generated_operation(
@@ -228,7 +228,7 @@ fn generated_registration_rejects_policy_fingerprint_and_document_drift() {
         "ReviewedGeneratedRecords",
         &document,
         "generated-records-projection-v1",
-        disclosure.fingerprint.clone(),
+        disclosure.fingerprint().to_owned(),
     )
     .expect("base operation contract should validate")
     .with_generated_operation(

@@ -10,6 +10,37 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.199.0 (breaking release)
+
+- **Breaking (#1063).** Hardens disclosure schemas, HTTP entity-reference
+  delivery defaults, and local harness subprocess environments:
+  - **Private `AiDisclosureSchema` fields:** re-exports
+    `graphql-orm-ai-tool-profiles` `0.49.0`, whose `AiDisclosureSchema` fields
+    (`version`, `root`, `fingerprint`) are now private with validated
+    constructors (`new`, `from_verified_parts`) and immutable accessors
+    (`version()`, `root()`, `fingerprint()`).
+  - **Default-off resolved entity references for HTTP providers:** all six
+    built-in HTTP provider adapters (`OpenAiProvider` streaming and background
+    submission, `XAiProvider`, `OpenAiCompatibleProvider`, `AnthropicProvider`,
+    `ChatCompletionsProvider`, and `OllamaProvider`) now withhold resolved
+    entity references and send unavailable markers by default, matching the
+    local-process adapters. Hosts opt in per adapter with
+    `with_resolved_entity_reference_delivery(maximum_age)` and inspect the bound
+    with `resolved_entity_reference_delivery()`. The existing
+    `with_entity_reference_delivery_age(maximum_age)` builder is retained as a
+    `#[deprecated]` alias that continues to opt in with the requested freshness
+    bound so hosts that already configured it see no behavior change.
+  - **Explicit environment-variable allowlist for local harness processes:**
+    added `AiHarnessEnvironmentAllowlist` (empty/deny-all by default),
+    `validate_harness_environment_variable_name`, and
+    `validate_harness_environment_entry` (enforcing `[A-Za-z_][A-Za-z0-9_]*`
+    names, byte/entry ceilings, and refusing `LD_*`, `DYLD_*`, and
+    shell/interpreter injection variables). Added
+    `AiLocalHarnessRegistration::with_environment_allowlist` and
+    `environment_allowlist()` so launchers clear the inherited host environment
+    and forward only explicitly named variables.
+  [Migration](MIGRATION.md#private-disclosure-schema-fields-default-off-http-entity-references-and-local-harness-environment-allowlist-1063)
+
 ## Unreleased - 0.197.0 (breaking release)
 
 - Merge main's AI 0.189.0 and 0.190.0 changes (custody field-policy
@@ -164,7 +195,7 @@ supersedes: []
   Registration classifies the **resolved** subscription by its own
   capability fingerprint and also requires the rules to admit the broker
   execute definition the provider called. The wait's tool-call row reuses
-  the AI schema module 0.86.0 dual identity: `tool_id` and
+  the AI schema module 0.89.0 dual identity: `tool_id` and
   `tool_fingerprint` are the subscription, `provider_tool_id` and
   `provider_tool_fingerprint` the broker execute definition, and the
   protected arguments are the `graphql-orm-ai/brokered-call/v1` evidence
@@ -286,7 +317,7 @@ supersedes: []
   definition, and then runs or approves it exactly as the direct definition.
   The read-only coordinator never discovers or executes one and refuses a
   consequential resolution with `AI_CAPABILITY_CONSEQUENTIAL_UNROUTED`.
-  Tool-call rows keep both identities: AI schema module 0.86.0 adds nullable
+  Tool-call rows keep both identities: AI schema module 0.89.0 adds nullable
   `provider_tool_id` and `provider_tool_fingerprint`. Tool results and
   provider continuation use the provider-facing identity; preparation,
   approval binding, rules and execution use the resolved one. A brokered

@@ -632,7 +632,7 @@ impl AiToolCatalog {
             ));
         }
         disclosure_schema.validate()?;
-        if contract.disclosure_schema_fingerprint != disclosure_schema.fingerprint
+        if contract.disclosure_schema_fingerprint != disclosure_schema.fingerprint()
             || contract.operation_name.trim().is_empty()
             || descriptor.result_projection.trim().is_empty()
             || disclosure_schema
@@ -656,7 +656,7 @@ impl AiToolCatalog {
         }
         if let Some(media) = &descriptor.result_media {
             let disclosure = disclosure_schema.as_ref().ok_or(AiError::Forbidden)?;
-            media.validate_disclosure(&disclosure.root)?;
+            media.validate_disclosure(disclosure.root())?;
             if media.classification() > descriptor.maximum_classification {
                 return Err(AiError::Forbidden);
             }
@@ -1245,7 +1245,7 @@ impl AiToolCatalog {
             || request.operation_name != request.contract.operation_name
             || descriptor.result_projection != request.contract.result_projection_fingerprint
             || disclosure.validate().is_err()
-            || disclosure.fingerprint != request.contract.disclosure_schema_fingerprint
+            || disclosure.fingerprint() != request.contract.disclosure_schema_fingerprint
         {
             return Err(AiError::Forbidden);
         }
@@ -2052,7 +2052,7 @@ mod tests {
             "ReadRecord",
             document,
             "projection-v1",
-            valid_disclosure.fingerprint.clone(),
+            valid_disclosure.fingerprint().to_owned(),
         )
         .expect("contract");
         let descriptor = AiToolDescriptor::new(
@@ -2076,19 +2076,43 @@ mod tests {
         .with_risk(AiToolRisk::ReadOnly, AiApprovalRule::None)
         .with_idempotent(true);
 
-        // 1. Registration boundary: tampered root with matching fingerprint string is refused.
-        let mut tampered_disclosure = valid_disclosure.clone();
-        if let crate::AiDisclosureShape::Object { fields, .. } = &mut tampered_disclosure.root
-            && let Some(crate::AiDisclosureShape::Object { fields: record, .. }) =
-                fields.get_mut("records")
-        {
-            record.insert(
-                "secret".to_owned(),
-                crate::AiDisclosureShape::scalar(exportable),
-            );
-        }
-        assert_eq!(
-            tampered_disclosure.fingerprint,
+        // 1. Tampered serialized schema cannot even be deserialized.
+        let mut tampered_json = serde_json::to_value(&valid_disclosure).expect("serialize");
+        tampered_json["root"]["fields"]["records"]["fields"]["secret"] = json!({
+            "shape": "scalar",
+            "rule": { "classification": "internal", "disposition": "exportable" }
+        });
+        assert!(
+            serde_json::from_value::<crate::AiDisclosureSchema>(tampered_json).is_err(),
+            "tampered disclosure schema JSON must fail deserialization"
+        );
+
+        // 2. Registration boundary: mismatched disclosure schema is refused.
+        let alternate_disclosure = crate::AiDisclosureSchema::new(
+            "records-v2",
+            crate::AiDisclosureShape::object(
+                exportable,
+                [(
+                    "records".to_owned(),
+                    crate::AiDisclosureShape::object(
+                        exportable,
+                        [
+                            (
+                                "id".to_owned(),
+                                crate::AiDisclosureShape::scalar(exportable),
+                            ),
+                            (
+                                "secret".to_owned(),
+                                crate::AiDisclosureShape::scalar(exportable),
+                            ),
+                        ],
+                    ),
+                )],
+            ),
+        )
+        .expect("valid alternate disclosure");
+        assert_ne!(
+            alternate_disclosure.fingerprint(),
             contract.disclosure_schema_fingerprint
         );
         let mut catalog = AiToolCatalog::new();
@@ -2097,27 +2121,21 @@ mod tests {
                 catalog.register_with_disclosure(
                     FINISHED_SDL,
                     descriptor.clone(),
-                    tampered_disclosure,
+                    alternate_disclosure.clone(),
                 ),
                 Err(AiError::InvalidConfiguration(_))
             ),
-            "register_with_disclosure must refuse a tampered disclosure schema"
+            "register_with_disclosure must refuse a mismatched disclosure schema"
         );
 
-        // 2. Execution boundary: a tampered disclosure schema on an already-registered tool
-        // must be refused by validate_execution_request.
+        // 3. Execution boundary: replacing a registered tool's disclosure schema
+        // with one whose fingerprint does not match the contract is refused.
         catalog
             .register_with_disclosure(FINISHED_SDL, descriptor.clone(), valid_disclosure)
             .expect("valid disclosure registers");
         let tool_id = descriptor.id.clone();
-        if let Some(registered) = catalog.tools.get_mut(&tool_id)
-            && let Some(disclosure) = registered.disclosure_schema.as_mut()
-            && let crate::AiDisclosureShape::Object { fields, .. } = &mut disclosure.root
-        {
-            fields.insert(
-                "__typename".to_owned(),
-                crate::AiDisclosureShape::scalar(exportable),
-            );
+        if let Some(registered) = catalog.tools.get_mut(&tool_id) {
+            registered.disclosure_schema = Some(alternate_disclosure);
         }
         let request = ToolGraphqlRequest {
             document: document.to_owned(),

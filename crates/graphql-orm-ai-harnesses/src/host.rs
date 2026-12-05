@@ -759,7 +759,7 @@ impl AiHarnessMaintenanceService for LocalHarnessControlPlaneHost {
         let request = AiHarnessCommandRequest {
             executable: verified_updater,
             args: plan.args().to_vec(),
-            env: updater_env(before.install_origin),
+            env: updater_env(before.install_origin, &config)?,
             current_dir: None,
             timeout: self.limits.update_timeout,
             maximum_stdout_bytes: self.limits.maximum_stdout_bytes,

@@ -166,7 +166,7 @@ impl LocalHarnessDriver for ClaudeCodeHarnessDriver {
             let request = AiHarnessCommandRequest {
                 executable: executable.to_path_buf(),
                 args: status_args.iter().map(|arg| (*arg).to_owned()).collect(),
-                env: isolated_env(CLAUDE_ENV_HOME, config),
+                env: isolated_env(CLAUDE_ENV_HOME, config)?,
                 current_dir: None,
                 timeout: limits.probe_timeout,
                 maximum_stdout_bytes: limits.maximum_stdout_bytes,

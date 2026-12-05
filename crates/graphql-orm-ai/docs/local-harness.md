@@ -43,12 +43,18 @@ generic JSON-RPC remain unavailable. Its construction and exact limitations are 
 - a normalized absolute executable and fixed argument vector;
 - a required lowercase executable SHA-256 and reviewed version;
 - an isolated absolute working directory and named sandbox profile;
-- common narrow provider capabilities; and
+- common narrow provider capabilities;
 - request/frame/stdout/stderr/count, startup/turn/shutdown, memory, and CPU
-  ceilings.
+  ceilings; and
+- an explicit host environment-variable allowlist (`AiHarnessEnvironmentAllowlist`,
+  empty by default, opted in per registration with `with_environment_allowlist`).
 
-The type has no environment, secret, mount, URL, network-mode, user argument,
-or shell field. It is not serializable and is not accepted through GraphQL.
+The type has no secret, mount, URL, network-mode, user argument, or shell
+field, and its environment allowlist starts empty (deny-all) and rejects
+malformed or process-injection names (`LD_*`, `DYLD_*`, `BASH_ENV`, `ENV`,
+`IFS`, `NODE_OPTIONS`, `PYTHONSTARTUP`, `PERL5OPT`, `RUBYOPT`,
+`JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS`, `PROMPT_COMMAND`, `SHELLOPTS`,
+`BASHOPTS`). It is not serializable and is not accepted through GraphQL.
 `AiLocalHarnessRegistry` rejects duplicate models, more than 128 entries, and
 capability differences between registrations. GraphQL provider configuration
 may enable or scope a `LocalHarness` logical profile but must supply no base
@@ -64,8 +70,9 @@ Registration validation is not sandbox proof. A trusted implementation of
 
 - atomically verify and execute the same registered image by digest;
 - directly execute it without a shell or path lookup;
-- use only the registered arguments and clear the complete inherited
-  environment;
+- use only the registered arguments, clear the complete inherited environment
+  (`Command::env_clear`), and forward only variables explicitly present in
+  `registration.environment_allowlist()` (none by default);
 - supply no user bearer token, provider key, SSH/cloud agent, home directory,
   socket, TTY, or ambient stdin;
 - deny network and prevent access outside the reviewed OS/container sandbox;

@@ -10,6 +10,11 @@ supersedes: []
 
 # `graphql-orm-ai-tool-profiles`
 
+Tool profiles 0.49.0 makes `AiDisclosureSchema` fields private with validated
+constructors (`new`, `from_verified_parts`) and immutable accessors
+(`version()`, `root()`, `fingerprint()`).
+[Migration guide](MIGRATION.md#private-aidisclosureschema-fields-and-validated-constructors-1063)
+
 Tool profiles 0.48.0 validates Changed predicate fields against the exact
 ceiling-projected predicate set in `check_changed_where_ceiling` and
 `compile_compact_with_changed_where_ceiling`, returning uniform `InvalidInput`

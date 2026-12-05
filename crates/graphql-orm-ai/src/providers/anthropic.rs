@@ -68,7 +68,7 @@ pub struct AnthropicProvider {
     /// Requested model identifier to the one pinned snapshot it may resolve to.
     model_snapshots: BTreeMap<String, String>,
     /// Freshness bound for resolved entity-reference delivery.
-    entity_reference_delivery_age: Duration,
+    resolved_entity_reference_delivery: Option<Duration>,
     proxy: super::http::ProviderProxy,
     dns_resolver: Option<Arc<dyn AiProviderDnsResolver>>,
 }
@@ -172,31 +172,54 @@ impl AnthropicProvider {
             bound_destination,
             endpoint_guard: None,
             model_snapshots: BTreeMap::new(),
-            entity_reference_delivery_age: super::http::HTTP_ENTITY_REFERENCE_DELIVERY_AGE,
+            resolved_entity_reference_delivery: None,
             proxy,
             dns_resolver: None,
         })
     }
 
-    /// Tightens the freshness bound for resolved entity-reference delivery on
-    /// this adapter.
+    /// Opts this HTTP provider adapter in to receiving what entity references
+    /// resolved to, bounded by `maximum_age`.
     ///
-    /// By default HTTP adapters enforce
-    /// [`crate::AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE`] (60 seconds).
-    /// When the bound passes before HTTP dispatch begins, entity references
-    /// are sent as unavailable markers instead of resolved data.
+    /// Off by default: without this call every entity reference is sent as its
+    /// unavailable marker, matching local-process adapters, regardless of
+    /// whether the deployment installed an [`crate::AiEntityReferenceRegistry`].
     ///
     /// # Errors
     ///
     /// Returns [`ProviderError::InvalidConfiguration`] when `maximum_age` is
     /// zero or exceeds [`crate::AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE`].
-    pub fn with_entity_reference_delivery_age(
+    pub fn with_resolved_entity_reference_delivery(
         mut self,
         maximum_age: Duration,
     ) -> Result<Self, ProviderError> {
-        self.entity_reference_delivery_age =
-            super::http::validate_entity_reference_delivery_age(maximum_age)?;
+        self.resolved_entity_reference_delivery = Some(
+            super::http::validate_entity_reference_delivery_age(maximum_age)?,
+        );
         Ok(self)
+    }
+
+    /// Returns the freshness bound for resolved entity-reference delivery, or
+    /// `None` when the adapter has not opted in and sends unavailable markers.
+    pub const fn resolved_entity_reference_delivery(&self) -> Option<Duration> {
+        self.resolved_entity_reference_delivery
+    }
+
+    /// Deprecated alias for [`Self::with_resolved_entity_reference_delivery`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProviderError::InvalidConfiguration`] when `maximum_age` is
+    /// zero or exceeds [`crate::AI_MAXIMUM_ENTITY_REFERENCE_DELIVERY_AGE`].
+    #[deprecated(
+        since = "0.199.0",
+        note = "use `with_resolved_entity_reference_delivery` to opt this HTTP adapter into resolved entity-reference delivery with a freshness bound"
+    )]
+    pub fn with_entity_reference_delivery_age(
+        self,
+        maximum_age: Duration,
+    ) -> Result<Self, ProviderError> {
+        self.with_resolved_entity_reference_delivery(maximum_age)
     }
 
     /// Declares the one pinned snapshot a requested model identifier may
@@ -504,7 +527,7 @@ impl AiProvider for AnthropicProvider {
         let prepared = super::http::PreparedHttpBody::encode(
             &request,
             references,
-            self.entity_reference_delivery_age,
+            self.resolved_entity_reference_delivery,
             |refs| self.dispatch_body(&request, refs),
         )?;
         if let Some(guard) = &self.endpoint_guard {
@@ -2298,8 +2321,10 @@ mod tests {
         .await;
         dispatch.expire_for_test();
         let (endpoint, request_rx, server) =
-            mock_server("200 OK", "text/event-stream", sse_body).await;
-        let provider = test_provider(&endpoint);
+            mock_server("200 OK", "text/event-stream", sse_body.clone()).await;
+        let provider = test_provider(&endpoint)
+            .with_resolved_entity_reference_delivery(Duration::from_secs(30))
+            .expect("opt-in delivery age validates");
         let ctx = context(dispatch.request(), &endpoint);
         let _events = provider
             .stream(dispatch, ctx)
@@ -2317,6 +2342,85 @@ mod tests {
         assert!(
             captured.contains("unavailable"),
             "expired entity reference must degrade to unavailable marker: {captured}"
+        );
+
+        // Opted-in adapter delivers fresh resolved data.
+        let fresh_dispatch = crate::ModelDispatchRequest::resolved_for_test(
+            initial_request(),
+            crate::AiEntityReferenceInput {
+                kind: "record".to_owned(),
+                id: "rec-fresh".to_owned(),
+            },
+            json!({"secret_note": "anthropic-fresh-sentinel"}),
+        )
+        .await;
+        let (fresh_endpoint, fresh_rx, fresh_server) =
+            mock_server("200 OK", "text/event-stream", sse_body).await;
+        let fresh_provider = test_provider(&fresh_endpoint)
+            .with_resolved_entity_reference_delivery(Duration::from_secs(30))
+            .expect("opt-in delivery age validates");
+        let fresh_ctx = context(fresh_dispatch.request(), &fresh_endpoint);
+        let _events = fresh_provider
+            .stream(fresh_dispatch, fresh_ctx)
+            .await
+            .expect("opted-in fresh reference streams")
+            .try_collect::<Vec<_>>()
+            .await
+            .expect("stream completes");
+        let fresh_captured = String::from_utf8(fresh_rx.await.expect("captured")).expect("utf8");
+        fresh_server.await.expect("server completes");
+        assert!(
+            fresh_captured.contains("anthropic-fresh-sentinel"),
+            "opted-in Anthropic provider must send fresh resolved entity reference: {fresh_captured}"
+        );
+    }
+
+    #[tokio::test]
+    async fn default_http_provider_withholds_resolved_entity_references() {
+        let sse_body = concat!(
+            "event: message_start\n",
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg-default-off\",\"role\":\"assistant\",\"model\":\"test-model\",\"content\":[],\"usage\":{\"input_tokens\":5,\"output_tokens\":1}}}\n\n",
+            "event: content_block_start\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\n",
+            "event: content_block_stop\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "event: message_delta\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":2}}\n\n",
+            "event: message_stop\n",
+            "data: {\"type\":\"message_stop\"}\n\n"
+        )
+        .to_owned();
+        let dispatch = crate::ModelDispatchRequest::resolved_for_test(
+            initial_request(),
+            crate::AiEntityReferenceInput {
+                kind: "record".to_owned(),
+                id: "rec-default".to_owned(),
+            },
+            json!({"secret_note": "anthropic-default-off-sentinel"}),
+        )
+        .await;
+        let (endpoint, request_rx, server) =
+            mock_server("200 OK", "text/event-stream", sse_body).await;
+        let provider = test_provider(&endpoint);
+        let ctx = context(dispatch.request(), &endpoint);
+        let _events = provider
+            .stream(dispatch, ctx)
+            .await
+            .expect("default provider sends unavailable markers")
+            .try_collect::<Vec<_>>()
+            .await
+            .expect("stream completes");
+        let captured = String::from_utf8(request_rx.await.expect("captured")).expect("utf8");
+        server.await.expect("server completes");
+        assert!(
+            !captured.contains("anthropic-default-off-sentinel"),
+            "default HTTP provider must withhold resolved entity references: {captured}"
+        );
+        assert!(
+            captured.contains("unavailable"),
+            "default HTTP provider must send unavailable marker: {captured}"
         );
     }
 
@@ -2591,7 +2695,7 @@ mod tests {
             &fresh_endpoint,
         )
         .expect("provider builds")
-        .with_entity_reference_delivery_age(Duration::from_millis(80))
+        .with_resolved_entity_reference_delivery(Duration::from_millis(80))
         .expect("delivery age valid")
         .with_dns_resolver(Arc::new(DelayedLiteralResolver {
             delay: Duration::from_millis(160),
