@@ -42,7 +42,6 @@ pub(in crate::operations) struct UpdateInput<'a> {
     pub(in crate::operations) version_assignment: &'a TokenStream,
     pub(in crate::operations) pk_id_for_current: &'a TokenStream,
     pub(in crate::operations) sql_table_name: &'a str,
-    pub(in crate::operations) write_read_lock_suffix: &'a TokenStream,
     pub(in crate::operations) graphql_post_image_check: &'a TokenStream,
     pub(in crate::operations) pk_id_for_entity: &'a TokenStream,
     pub(in crate::operations) notify_on_updated: &'a TokenStream,
@@ -100,7 +99,6 @@ pub(in crate::operations) fn update(
         version_assignment,
         pk_id_for_current,
         sql_table_name,
-        write_read_lock_suffix,
         graphql_post_image_check,
         pk_id_for_entity,
         notify_on_updated,
@@ -119,9 +117,7 @@ pub(in crate::operations) fn update(
     } = input;
     let entity = write_entity(struct_name);
     let request = admitted_request();
-    let admit = |kind, scope_arguments| admit_request(struct_name, kind, scope_arguments);
-    let admit_update = admit("Update", update_scope_arguments);
-    let admit_update_many = admit("UpdateMany", update_many_scope_arguments);
+    let admit_update = admit_request(struct_name, "Update", update_scope_arguments);
     let before_hook = Hook {
         request: &request,
         phase: "Before",
@@ -209,12 +205,15 @@ pub(in crate::operations) fn update(
     // A GraphQL input object must declare at least one field, so the update
     // input and the roots that accept it exist only with a public member.
     let graphql_update_input_definition = if generates_public_update {
-        quote! {
-            #[derive(::graphql_orm::async_graphql::InputObject, Clone, Debug, Default)]
+        let input_struct = crate::input_object::input_object(quote! {
+            #[derive(Clone, Debug, Default)]
             #[graphql(name = #update_input_str, rename_fields = #field_case_rule)]
             struct #graphql_update_input {
                 #(#graphql_update_input_fields)*
             }
+        });
+        quote! {
+            #input_struct
 
             impl ::std::convert::From<#graphql_update_input> for #update_input {
                 fn from(input: #graphql_update_input) -> Self {
@@ -423,7 +422,15 @@ pub(in crate::operations) fn update(
                 ) -> ::graphql_orm::async_graphql::Result<(Self::Input, ::graphql_orm::graphql::orm::GeneratedUpdateAssignments)> {
                     use ::graphql_orm::graphql::orm::{DatabaseEntity, SqlValue};
                     #principal_key_update_reset
-                    #(#update_policy_checks)*
+                    ::graphql_orm::graphql::orm::__apply_generated_update_fields::<#backend_marker, #update_input>(
+                        db,
+                        ctx,
+                        #entity_name_lit,
+                        __gom_current_entity as &(dyn ::std::any::Any + ::std::marker::Send + ::std::marker::Sync),
+                        &mut input,
+                        &__gom_client_supplied,
+                        #struct_name::__GOM_UPDATE_FIELDS,
+                    ).await?;
                     let mut set_clauses = ::std::vec::Vec::new();
                     let mut changed_fields = ::std::vec::Vec::new();
                     let mut values = ::std::vec::Vec::new();
@@ -464,7 +471,12 @@ pub(in crate::operations) fn update(
                     hook_ctx: &mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
                     key: ::graphql_orm::graphql::orm::SqlValue,
                 ) -> ::graphql_orm::Result<::std::option::Option<Self>> {
-                    Self::__gom_fetch_by_bound_id(hook_ctx, key, #write_read_lock_suffix).await
+                    Self::__gom_fetch_by_bound_id(
+                        hook_ctx,
+                        key,
+                        ::graphql_orm::__private::repository_write::RowLockMode::ForUpdate,
+                    )
+                    .await
                 }
 
                 async fn __gom_queue_update_event<'a>(
@@ -518,57 +530,35 @@ pub(in crate::operations) fn update(
                 // The root's error reports what its write did (opt-in).
                 let __gom_outcome = ::graphql_orm::graphql::errors::MutationOutcomeTracker::new();
                 let __gom_result: ::graphql_orm::async_graphql::Result<#update_many_result_type> = async {
-                ::graphql_orm::graphql::input_validation::require_generated_input_validation(ctx)?;
-                use ::graphql_orm::graphql::orm::{DatabaseFilter, EntityQuery};
-
-                #entity
-                #admit_update_many
-                let __gom_write = match __gom_request.__admit_entity_bulk(ctx).await? {
-                    ::std::result::Result::Ok(admission) => admission,
-                    ::std::result::Result::Err(error) => {
-                        return ::std::result::Result::Ok(#update_many_result_type::from_graphql_error(error));
-                    }
-                };
-                let __gom_authority = __gom_write.authority();
-                let db = __gom_write.db();
-                let input: #update_input = input.into();
-
-                let filter = match where_input {
-                    ::std::option::Option::Some(ref f) if !f.is_empty() => f,
-                    _ => return ::std::result::Result::Ok(#update_many_result_type::__gom_refusal(::graphql_orm::graphql::errors::OrmErrorCode::InvalidInput, "Where filter is required for bulk update and must not be empty")),
-                };
-
-                if let ::std::result::Result::Err(error) = filter.__gom_require_scalar_write_filter() {
-                    return ::std::result::Result::Ok(#update_many_result_type::from_graphql_error(error.into_graphql_error()));
-                }
-                // A bulk-write filter reveals the fields it names through the
-                // affected count: it needs the same read authority as a query.
-                if let ::std::result::Result::Err(error) = ::graphql_orm::graphql::orm::authorize_read_fields::<#struct_name, #backend_marker>(
-                    db, ctx, ::graphql_orm::graphql::orm::DatabaseFilter::referenced_fields(filter),
-                ).await {
-                    return ::std::result::Result::Ok(#update_many_result_type::from_graphql_error(error));
-                }
-                let mut notification_rows = ::std::vec::Vec::new();
-                match #struct_name::__gom_update_where_with_auth(db, filter.clone(), input, __gom_write.auth_context(), #request, ::std::option::Option::Some(&mut notification_rows), ::std::option::Option::Some(&__gom_outcome)).await {
-                    ::std::result::Result::Ok(affected_count) => {
-                        #[allow(unused_mut)]
-                        let mut result = #update_many_result_type::ok(affected_count);
-                        #notify_bulk_updated
-                        ::std::result::Result::Ok(result)
-                    },
-                    ::std::result::Result::Err(e) => {
-                        let error = ::graphql_orm::graphql::errors::graphql_error_from_sqlx(e);
-                        // `success: false` must mean nothing was written: a failed
-                        // commit is reported as a top-level `unknown` error instead.
-                        if __gom_outcome.outcome() == ::graphql_orm::graphql::errors::MutationOutcome::Unknown
-                            && ::graphql_orm::graphql::errors::MutationOutcomeTracker::enabled::<#backend_marker>(ctx)
-                        {
-                            return ::std::result::Result::Err(error);
+                    match ::graphql_orm::graphql::orm::__run_generated_bulk_update::<#struct_name, #backend_marker>(
+                        ctx,
+                        #update_many_scope_arguments,
+                        where_input,
+                        input.into(),
+                        &__gom_outcome,
+                    ).await? {
+                        ::graphql_orm::graphql::orm::GeneratedBulkWriteOutcome::EmptyFilter(message) => {
+                            ::std::result::Result::Ok(#update_many_result_type::__gom_refusal(
+                                ::graphql_orm::graphql::errors::OrmErrorCode::InvalidInput,
+                                message,
+                            ))
                         }
-                        ::std::result::Result::Ok(#update_many_result_type::from_graphql_error(error))
-                    },
-                }
-            }.await;
+                        ::graphql_orm::graphql::orm::GeneratedBulkWriteOutcome::Refused(error) => {
+                            ::std::result::Result::Ok(#update_many_result_type::from_graphql_error(error))
+                        }
+                        ::graphql_orm::graphql::orm::GeneratedBulkWriteOutcome::Committed {
+                            count: affected_count,
+                            rows: notification_rows,
+                            db,
+                        } => {
+                            let _ = (&notification_rows, db);
+                            #[allow(unused_mut)]
+                            let mut result = #update_many_result_type::ok(affected_count);
+                            #notify_bulk_updated
+                            ::std::result::Result::Ok(result)
+                        }
+                    }
+                }.await;
                 __gom_outcome.finish::<_, #backend_marker>(ctx, __gom_result)
             }
         }

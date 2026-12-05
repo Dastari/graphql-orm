@@ -74,7 +74,12 @@ pub(crate) fn strip_entity_graphql_surface(
     let (create_authorizer, update_authorizer) = repository_write_authorizers(input)?;
 
     file.items.retain_mut(|item| match item {
-        Item::Impl(item_impl) if has_async_graphql_impl_attribute(&item_impl.attrs) => false,
+        Item::Impl(item_impl)
+            if has_async_graphql_impl_attribute(&item_impl.attrs)
+                || is_async_graphql_output_impl(item_impl) =>
+        {
+            false
+        }
         Item::Struct(item_struct) if item_struct.ident == where_name => {
             sanitize_plain_struct(item_struct, true, true);
             debug_impls.push(debug_impl(item_struct, &sensitive));
@@ -112,13 +117,12 @@ pub(crate) fn strip_entity_graphql_surface(
     Ok(output)
 }
 
-struct RepositorySensitiveEventRedactor<'a> {
+struct RepositorySensitiveEventRedactor {
     changed_event: syn::Ident,
-    fields: &'a BTreeSet<String>,
     redact_identity: bool,
 }
 
-impl VisitMut for RepositorySensitiveEventRedactor<'_> {
+impl VisitMut for RepositorySensitiveEventRedactor {
     fn visit_item_struct_mut(&mut self, item: &mut ItemStruct) {
         if item.ident == self.changed_event
             && let Fields::Named(fields) = &mut item.fields
@@ -138,12 +142,8 @@ impl VisitMut for RepositorySensitiveEventRedactor<'_> {
 
     fn visit_impl_item_fn_mut(&mut self, function: &mut syn::ImplItemFn) {
         if function.sig.ident == "__gom_capture_entity_state" {
-            let sensitive = self.fields.iter().collect::<Vec<_>>();
             function.block = parse_quote!({
-                ::graphql_orm::graphql::orm::entity_state_redacted(
-                    entity,
-                    &[#(#sensitive),*],
-                )
+                ::graphql_orm::graphql::orm::entity_state_redacted_for_entity(entity)
             });
         }
         visit_mut::visit_impl_item_fn_mut(self, function);
@@ -164,34 +164,6 @@ impl VisitMut for RepositorySensitiveEventRedactor<'_> {
                             || (self.redact_identity && (ident == "id" || ident == "key")))
                 })
                 .collect();
-        } else if type_name.is_some_and(|ident| ident == "MutationEvent") && self.redact_identity {
-            for field in &mut expression.fields {
-                if matches!(&field.member, syn::Member::Named(ident) if ident == "id") {
-                    field.expr = parse_quote!("[redacted]".to_string());
-                }
-            }
-        } else if type_name.is_some_and(|ident| ident == "MutationFieldValue") {
-            let sensitive = expression.fields.iter().any(|field| {
-                if !matches!(&field.member, syn::Member::Named(ident) if ident == "field") {
-                    return false;
-                }
-                let syn::Expr::Lit(literal) = &field.expr else {
-                    return false;
-                };
-                let syn::Lit::Str(value) = &literal.lit else {
-                    return false;
-                };
-                self.fields.contains(&value.value())
-            });
-            if sensitive {
-                for field in &mut expression.fields {
-                    if matches!(&field.member, syn::Member::Named(ident) if ident == "value") {
-                        field.expr = parse_quote!(::graphql_orm::graphql::orm::SqlValue::String(
-                            "[redacted]".to_string()
-                        ));
-                    }
-                }
-            }
         }
         visit_mut::visit_expr_struct_mut(self, expression);
     }
@@ -380,7 +352,6 @@ pub(crate) fn strip_operations_graphql_surface(
     if !sensitive.is_empty() {
         RepositorySensitiveEventRedactor {
             changed_event: syn::Ident::new(&changed_event_name, input.ident.span()),
-            fields: &sensitive,
             redact_identity: has_sensitive_primary_key(input)?,
         }
         .visit_file_mut(&mut file);
@@ -617,19 +588,63 @@ fn has_async_graphql_impl_attribute(attributes: &[syn::Attribute]) -> bool {
     })
 }
 
-/// An `async_graphql` output trait impl, as the wrapper objects hand-emit.
+/// An `async_graphql` or hand-emitted GraphQL trait impl (output, input, or enum).
 fn is_async_graphql_output_impl(item: &syn::ItemImpl) -> bool {
-    item.trait_.as_ref().is_some_and(|(_, path, _)| {
-        path.segments
-            .iter()
-            .any(|segment| segment.ident == "async_graphql")
-            && path.segments.last().is_some_and(|segment| {
-                matches!(
-                    segment.ident.to_string().as_str(),
-                    "OutputType" | "ContainerType" | "ObjectType"
-                )
-            })
-    })
+    let Some((_, path, _)) = item.trait_.as_ref() else {
+        return false;
+    };
+    if path
+        .segments
+        .iter()
+        .any(|segment| segment.ident == "async_graphql")
+        && path.segments.last().is_some_and(|segment| {
+            matches!(
+                segment.ident.to_string().as_str(),
+                "OutputType"
+                    | "ContainerType"
+                    | "ObjectType"
+                    | "InputType"
+                    | "InputObjectType"
+                    | "EnumType"
+            )
+        })
+    {
+        return true;
+    }
+    if path
+        .segments
+        .iter()
+        .any(|segment| segment.ident == "wrapper_object")
+        && path
+            .segments
+            .last()
+            .is_some_and(|segment| segment.ident == "GeneratedScalarObjectFields")
+    {
+        return true;
+    }
+    if path
+        .segments
+        .iter()
+        .any(|segment| segment.ident == "input_object")
+        && path
+            .segments
+            .last()
+            .is_some_and(|segment| segment.ident == "GeneratedInputFields")
+    {
+        return true;
+    }
+    // Hand-emitted enums also emit `impl From<Enum> for async_graphql::Value`.
+    if path
+        .segments
+        .last()
+        .is_some_and(|segment| segment.ident == "From")
+    {
+        let self_ty = item.self_ty.to_token_stream().to_string();
+        if self_ty.contains("async_graphql") && self_ty.contains("Value") {
+            return true;
+        }
+    }
+    false
 }
 
 /// An inherent impl of GraphQL field getters only: every item is an
@@ -671,6 +686,10 @@ fn contains_generated_graphql_impl(tokens: &TokenStream) -> bool {
         "async_graphql :: OutputType for",
         "async_graphql :: resolver_utils :: ContainerType for",
         "async_graphql :: ObjectType for",
+        "async_graphql :: InputType for",
+        "async_graphql :: InputObjectType for",
+        "async_graphql :: resolver_utils :: EnumType for",
+        "input_object ::",
         "wrapper_object ::",
     ]
     .iter()
@@ -823,7 +842,7 @@ mod aggregate_tests {
         let tokens =
             crate::entity::generate_graphql_entity(&input).expect("generate GraphQL entity");
         let file = syn::parse2::<syn::File>(tokens).expect("generated Rust");
-        let aggregate = file
+        let _aggregate = file
             .items
             .iter()
             .find_map(|item| match item {
@@ -831,18 +850,18 @@ mod aggregate_tests {
                 _ => None,
             })
             .expect("aggregate enum");
-        let attrs = aggregate
-            .attrs
-            .iter()
-            .map(ToTokens::to_token_stream)
-            .collect::<TokenStream>()
-            .to_string();
-        assert!(attrs.contains("async_graphql :: Enum"));
-        assert!(
-            aggregate
-                .attrs
-                .iter()
-                .any(|attr| attr.path().is_ident("graphql"))
-        );
+        let has_enum_type_impl = file.items.iter().any(|item| {
+            matches!(
+                item,
+                Item::Impl(item_impl)
+                    if impl_self_ident(item_impl).as_deref() == Some("PlainAggregateAggregateField")
+                        && item_impl
+                            .trait_
+                            .as_ref()
+                            .and_then(|(_, path, _)| path.segments.last())
+                            .is_some_and(|segment| segment.ident == "EnumType")
+            )
+        });
+        assert!(has_enum_type_impl);
     }
 }

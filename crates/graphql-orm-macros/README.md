@@ -10,9 +10,46 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.283.0 aligns with ORM 0.283.0, which merges main's 0.274.0 to 0.281.0
+changes into the breaking line.
+[Migration](../../MIGRATION.md#sync-main-02810-into-the-breaking-release).
+
 The breaking release (0.267.0) extends SQL Server `mssql_type` to temporal
 columns and requires it on ambiguous writable date-annotated String fields.
 [Field migration](../../MIGRATION.md#declare-sql-server-temporal-storage-521).
+
+Version 0.281.0 aligns with
+[ORM 0.281.0](../../MIGRATION.md#02810-batched-search-relation-recheck-and-primary-key-policy-cache).
+
+Version 0.280.0 aligns with
+[ORM 0.280.0](../../MIGRATION.md#02800-sensitive-mutation-hook-change-redaction-and-hardened-internal-write-helpers),
+routing hook-facing mutation-hook change sets, event IDs, and JSON states
+through entity-aware sensitive-field redaction (recognizing Serde `serialize`
+renames and rejecting unsupported rename forms on sensitive fields) while
+keeping internal change-journal keys and typed GraphQL hook state intact, and
+updating generated calls into `graphql_orm::__private` to pass the closed
+`RowLockMode` enum and explicit `GeneratedCallToken` marker without free-form
+SQL fragment arguments.
+
+Version 0.278.0 validates static `search(language = ...)` identifiers, excludes
+hidden or output-restricted fields on externally owned `SimpleObject` /
+`schema_only` entities from `searchable` and `search_json` declarations,
+generates batched per-hit `search_relation` target field checks, and aligns with
+[ORM 0.278.0](../../MIGRATION.md#02780-live-subscription-rechecks-and-search-field-policies).
+
+Version 0.276.0 aligns with
+[ORM 0.276.0](../../MIGRATION.md#02760-transactional-runtime-point-reads).
+
+Version 0.275.0 reduces per-entity macro expansion size and compile-time memory
+by delegating single-key repository writes, bulk GraphQL mutations, and
+per-field write policy checks to shared runtime helpers, hand-emitting
+generated `InputObject`, `Enum`, and wrapper `SimpleObject` types, removing
+dead private scalar getters, and collapsing no-op filter/order traversals. It
+aligns with ORM 0.275.0.
+[Migration](../../MIGRATION.md#02750-reduced-per-entity-macro-expansion-and-shared-repository-write-runtime)
+
+Version 0.274.0 aligns with
+[ORM 0.274.0](../../MIGRATION.md#02740-semantic-extension-scale-coverage).
 
 Version 0.273.0 aligns generated writes and relations with ORM 0.273.0.
 [Migration](../../MIGRATION.md#02730-generated-write-dispatch-and-transaction-bound-policies).

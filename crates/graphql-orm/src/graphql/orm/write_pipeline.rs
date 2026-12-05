@@ -95,8 +95,9 @@
 use super::{
     ChangeAction, DatabaseEntity, DatabaseRls, DbAuthContext, DependentDeleteGuard, Entity,
     EntityAccessKind, EntityAccessSurface, EntityMetadata, EntityQuery, FromSqlRow,
-    GraphqlOperationKind, MutationContext, MutationPhase, OrmBackend, SqlDialect, SqlValue,
-    TransactionMode, WriteBackend, WriteInputContext, entity_state, mutation_changes,
+    GraphqlOperationKind, MutationContext, MutationPhase, OrmBackend, RepositoryFieldPolicyDef,
+    SqlDialect, SqlValue, TransactionMode, WriteBackend, WriteInputContext,
+    entity_state_for_entity, mutation_changes,
 };
 use crate::db::Database;
 use crate::graphql::auth::ResolverAuthMode;
@@ -138,6 +139,9 @@ pub struct GeneratedCreateField<I> {
     pub conflict_key: bool,
     pub create_check: GeneratedCreateFieldCheck,
     pub update_check: GeneratedCreateFieldCheck,
+    pub repo_create: bool,
+    pub repo_upsert_create: bool,
+    pub repo_upsert_update: bool,
     pub value: fn(&I) -> &(dyn Any + Send + Sync),
     pub clear: Option<fn(&mut I)>,
 }
@@ -209,6 +213,199 @@ pub async fn __apply_generated_create_fields<B: OrmBackend, I>(
     Ok(denied_columns)
 }
 
+/// Check every create field a repository insert writes, in declaration order.
+#[doc(hidden)]
+pub async fn __apply_repository_create_fields<B: OrmBackend, I>(
+    db: &Database<B>,
+    entity: &'static str,
+    input: &I,
+    fields: &[GeneratedCreateField<I>],
+) -> crate::Result<()> {
+    for field in fields {
+        if !field.repo_create {
+            continue;
+        }
+        db.ensure_repository_writable_field(
+            None,
+            entity,
+            field.name,
+            field.policy,
+            None,
+            Some((field.value)(input)),
+        )
+        .await
+        .map_err(crate::graphql::errors::sqlx_error_from_public)?;
+    }
+    Ok(())
+}
+
+/// Check every field a repository upsert writes, in declaration order.
+#[doc(hidden)]
+pub async fn __apply_repository_upsert_fields<B: OrmBackend, I>(
+    db: &Database<B>,
+    entity: &'static str,
+    existing: Option<&(dyn Any + Send + Sync)>,
+    input: &I,
+    fields: &[GeneratedCreateField<I>],
+) -> crate::Result<()> {
+    for field in fields {
+        let applies = if existing.is_some() {
+            field.repo_upsert_update
+        } else {
+            field.repo_upsert_create
+        };
+        if !applies {
+            continue;
+        }
+        db.ensure_repository_writable_field(
+            None,
+            entity,
+            field.name,
+            field.policy,
+            existing,
+            Some((field.value)(input)),
+        )
+        .await
+        .map_err(crate::graphql::errors::sqlx_error_from_public)?;
+    }
+    Ok(())
+}
+
+/// Typed access to a field in a generated update input.
+#[doc(hidden)]
+pub struct GeneratedUpdateField<I> {
+    pub name: &'static str,
+    pub policy: Option<&'static str>,
+    pub graphql_check: GeneratedCreateFieldCheck,
+    pub repo_check: bool,
+    pub value: fn(&I) -> Option<&(dyn Any + Send + Sync)>,
+    pub clear: fn(&mut I),
+}
+
+/// Check single-row GraphQL update fields in declaration order, clearing
+/// fields whose write policy denies them.
+#[doc(hidden)]
+pub async fn __apply_generated_update_fields<B: OrmBackend, I>(
+    db: &Database<B>,
+    ctx: &async_graphql::Context<'_>,
+    entity: &'static str,
+    current: &(dyn Any + Send + Sync),
+    input: &mut I,
+    supplied: &HashSet<&'static str>,
+    fields: &[GeneratedUpdateField<I>],
+) -> async_graphql::Result<()> {
+    for field in fields {
+        if !field.graphql_check.applies(field.name, supplied) {
+            continue;
+        }
+        let Some(value) = (field.value)(input) else {
+            continue;
+        };
+        let allowed = db
+            .check_field_write(
+                ctx,
+                entity,
+                field.name,
+                field.policy,
+                Some(current),
+                Some(value),
+            )
+            .await
+            .map_err(graphql_error_from_callback)?;
+        if !allowed {
+            (field.clear)(input);
+        }
+    }
+    Ok(())
+}
+
+/// Check bulk GraphQL update fields for one target row, recording any denied
+/// field in `omitted` so the operation-wide omission pass clears it everywhere.
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub async fn __apply_bulk_update_fields<B: OrmBackend, I>(
+    db: &Database<B>,
+    ctx: &async_graphql::Context<'_>,
+    entity: &'static str,
+    current: &(dyn Any + Send + Sync),
+    input: &mut I,
+    supplied: &HashSet<&'static str>,
+    omitted: &mut HashSet<&'static str>,
+    fields: &[GeneratedUpdateField<I>],
+) -> crate::Result<()> {
+    for field in fields {
+        if !field.graphql_check.applies(field.name, supplied) {
+            continue;
+        }
+        let Some(value) = (field.value)(input) else {
+            continue;
+        };
+        let allowed = db
+            .check_field_write(
+                ctx,
+                entity,
+                field.name,
+                field.policy,
+                Some(current),
+                Some(value),
+            )
+            .await
+            .map_err(crate::graphql::errors::sqlx_error_from_graphql)?;
+        if !allowed {
+            omitted.insert(field.name);
+            (field.clear)(input);
+        }
+    }
+    Ok(())
+}
+
+/// Clear every field denied on any row during a bulk GraphQL update.
+#[doc(hidden)]
+pub fn __apply_bulk_update_omissions<I>(
+    input: &mut I,
+    omitted: &HashSet<&'static str>,
+    fields: &[GeneratedUpdateField<I>],
+) {
+    if omitted.is_empty() {
+        return;
+    }
+    for field in fields {
+        if omitted.contains(field.name) {
+            (field.clear)(input);
+        }
+    }
+}
+
+/// Check every supplied field a repository update writes, in declaration order.
+#[doc(hidden)]
+pub async fn __apply_repository_update_fields<B: OrmBackend, I>(
+    db: &Database<B>,
+    entity: &'static str,
+    existing: Option<&(dyn Any + Send + Sync)>,
+    input: &I,
+    fields: &[GeneratedUpdateField<I>],
+) -> crate::Result<()> {
+    for field in fields {
+        if !field.repo_check {
+            continue;
+        }
+        let Some(value) = (field.value)(input) else {
+            continue;
+        };
+        db.ensure_repository_writable_field(
+            None,
+            entity,
+            field.name,
+            field.policy,
+            existing,
+            Some(value),
+        )
+        .await
+        .map_err(crate::graphql::errors::sqlx_error_from_public)?;
+    }
+    Ok(())
+}
+
 /// The text of every binding refusal.
 const MISMATCH: &str =
     "generated write admission does not match this request, operation or database";
@@ -217,6 +414,149 @@ const MISMATCH: &str =
 /// call it is presented to.
 fn mismatch() -> async_graphql::Error {
     async_graphql::Error::new(MISMATCH)
+}
+
+/// Result of a generated GraphQL bulk write (`updateMany` or `deleteMany`).
+#[doc(hidden)]
+pub enum GeneratedBulkWriteOutcome<'ctx, T, B: OrmBackend> {
+    EmptyFilter(&'static str),
+    Refused(async_graphql::Error),
+    Committed {
+        count: i64,
+        rows: Vec<T>,
+        db: &'ctx Database<B>,
+    },
+}
+
+/// Run a generated GraphQL `updateMany` mutation through commit.
+#[doc(hidden)]
+pub async fn __run_generated_bulk_update<'ctx, T, B>(
+    ctx: &async_graphql::Context<'ctx>,
+    scope_arguments: &[(&str, &str)],
+    where_input: Option<T::WhereInput>,
+    input: T::UpdateInput,
+    outcome: &MutationOutcomeTracker,
+) -> async_graphql::Result<GeneratedBulkWriteOutcome<'ctx, T, B>>
+where
+    B: WriteBackend,
+    T: super::repository_write::GeneratedSingleKeyRepository<RepoBackend = B> + FromSqlRow<B>,
+{
+    use super::DatabaseFilter;
+    crate::graphql::input_validation::require_generated_input_validation(ctx)?;
+    let request =
+        __admit_generated_write_request::<T>(ctx, GeneratedWriteKind::UpdateMany, scope_arguments)?;
+    let write = match request.__admit_entity_bulk(ctx).await? {
+        Ok(admission) => admission,
+        Err(error) => return Ok(GeneratedBulkWriteOutcome::Refused(error)),
+    };
+    let db = write.db();
+    let Some(filter) = where_input.filter(|f| !f.is_empty()) else {
+        return Ok(GeneratedBulkWriteOutcome::EmptyFilter(
+            "Where filter is required for bulk update and must not be empty",
+        ));
+    };
+    if let Err(error) = T::__gom_validate_scalar_write_filter(&filter) {
+        return Ok(GeneratedBulkWriteOutcome::Refused(graphql_error_from_sqlx(
+            error,
+        )));
+    }
+    if let Err(error) =
+        super::authorize_read_fields::<T, B>(db, ctx, DatabaseFilter::referenced_fields(&filter))
+            .await
+    {
+        return Ok(GeneratedBulkWriteOutcome::Refused(error));
+    }
+    let mut rows = Vec::new();
+    match super::repository_write::update_where_with_auth::<T, B>(
+        db,
+        filter,
+        input,
+        write.auth_context(),
+        Some((ctx, write.authority())),
+        Some(&mut rows),
+        Some(outcome),
+    )
+    .await
+    {
+        Ok(count) => Ok(GeneratedBulkWriteOutcome::Committed { count, rows, db }),
+        Err(error) => {
+            let error = graphql_error_from_sqlx(error);
+            if outcome.outcome() == crate::graphql::errors::MutationOutcome::Unknown
+                && MutationOutcomeTracker::enabled::<B>(ctx)
+            {
+                return Err(error);
+            }
+            Ok(GeneratedBulkWriteOutcome::Refused(error))
+        }
+    }
+}
+
+/// Run a generated GraphQL `deleteMany` mutation through commit.
+#[doc(hidden)]
+pub async fn __run_generated_bulk_delete<'ctx, T, B>(
+    ctx: &async_graphql::Context<'ctx>,
+    scope_arguments: &[(&str, &str)],
+    where_input: Option<T::WhereInput>,
+    reject_unplanned_delete_effects: bool,
+    outcome: &MutationOutcomeTracker,
+) -> async_graphql::Result<GeneratedBulkWriteOutcome<'ctx, T, B>>
+where
+    B: WriteBackend,
+    T: super::repository_write::GeneratedSingleKeyRepository<RepoBackend = B> + FromSqlRow<B>,
+{
+    use super::DatabaseFilter;
+    crate::graphql::input_validation::require_generated_input_validation(ctx)?;
+    if reject_unplanned_delete_effects && ctx.data_opt::<DependentDeleteGuard>().is_some() {
+        return Err(async_graphql::Error::new(
+            "Dependent delete effect plan unavailable",
+        ));
+    }
+    let request =
+        __admit_generated_write_request::<T>(ctx, GeneratedWriteKind::DeleteMany, scope_arguments)?;
+    let write = match request.__admit_entity_bulk(ctx).await? {
+        Ok(admission) => admission,
+        Err(error) => return Ok(GeneratedBulkWriteOutcome::Refused(error)),
+    };
+    let db = write.db();
+    let Some(filter) = where_input.filter(|f| !f.is_empty()) else {
+        return Ok(GeneratedBulkWriteOutcome::EmptyFilter(
+            "Where filter is required for bulk delete and must not be empty",
+        ));
+    };
+    if let Err(error) = T::__gom_validate_scalar_write_filter(&filter) {
+        return Ok(GeneratedBulkWriteOutcome::Refused(graphql_error_from_sqlx(
+            error,
+        )));
+    }
+    if let Err(error) =
+        super::authorize_read_fields::<T, B>(db, ctx, DatabaseFilter::referenced_fields(&filter))
+            .await
+    {
+        return Ok(GeneratedBulkWriteOutcome::Refused(error));
+    }
+    let mut rows = Vec::new();
+    match super::repository_write::delete_matching_with_auth::<T, B>(
+        db,
+        filter,
+        write.auth_context(),
+        Some((ctx, write.authority())),
+        false,
+        Some(&mut rows),
+        Some(outcome),
+    )
+    .await
+    {
+        Ok(count) => Ok(GeneratedBulkWriteOutcome::Committed { count, rows, db }),
+        Err(error) => {
+            let error = graphql_error_from_sqlx(error);
+            if outcome.outcome() == crate::graphql::errors::MutationOutcome::Unknown
+                && MutationOutcomeTracker::enabled::<B>(ctx)
+            {
+                return Err(error);
+            }
+            Ok(GeneratedBulkWriteOutcome::Refused(error))
+        }
+    }
 }
 
 /// [`mismatch`] on the shared bulk write path, whose errors are repository
@@ -364,11 +704,10 @@ where
 pub(crate) mod standalone_create {
     use super::*;
 
-    /// The statement and bound values for an ordinary generated create.
+    /// The key and bound values for an ordinary generated create.
     #[doc(hidden)]
     pub struct GeneratedCreateInsert<K> {
         pub key: K,
-        pub sql: String,
         pub values: Vec<SqlValue>,
     }
 
@@ -393,6 +732,14 @@ pub(crate) mod standalone_create {
         type Input: Send + Sync + 'static;
         type Key: Send + Sync;
 
+        /// Compile-time `INSERT` template emitted by `graphql-orm-macros`.
+        ///
+        /// Remains an associated `&'static str` constant rather than a runtime
+        /// parameter because `INSERT` value lists include backend-specific
+        /// macro-synthesized column expressions (spatial constructors, temporal
+        /// casts, and default expressions); it is never caller-supplied at
+        /// runtime.
+        const __GOM_INSERT_SQL: &'static str;
         const __GOM_CREATE_MUTATION_FIELDS: &'static [&'static str];
 
         fn __gom_create_client_supplied(
@@ -467,7 +814,8 @@ pub(crate) mod standalone_create {
         db.run_before_create(Some(ctx), entity.entity_name(), &mut input)
             .await
             .map_err(graphql_error_from_callback)?;
-        let GeneratedCreateInsert { key, sql, values } =
+        let sql = B::DIALECT.normalize_sql(T::__GOM_INSERT_SQL, 1);
+        let GeneratedCreateInsert { key, values } =
             T::__gom_prepare_create(ctx, db, &mut input, &client_supplied).await?;
         let changes = mutation_changes(T::__GOM_CREATE_MUTATION_FIELDS, &values);
 
@@ -510,7 +858,7 @@ pub(crate) mod standalone_create {
         )
         .await
         .map_err(graphql_error_from_callback)?;
-        let after = entity_state(&row).map_err(graphql_error_from_sqlx)?;
+        let after = entity_state_for_entity(&row).map_err(graphql_error_from_sqlx)?;
         {
             let (id, _key_state) = T::__gom_created_row_key_id(&row);
             tx.__run_generated_write_hook(
@@ -619,7 +967,7 @@ where
 
     let entity = GeneratedWriteEntity::of::<T>();
     let authority = Some((ctx, write.authority()));
-    let before = entity_state(&row).map_err(graphql_error_from_sqlx)?;
+    let before = entity_state_for_entity(&row).map_err(graphql_error_from_sqlx)?;
     let action = ChangeAction::Deleted;
     tx.__run_generated_write_hook(
         &entity,
@@ -810,7 +1158,7 @@ where
         .map_err(graphql_error_from_sqlx)?;
     current.__gom_select_update_assurance(ctx, &input)?;
 
-    let before = entity_state(&current).map_err(graphql_error_from_sqlx)?;
+    let before = entity_state_for_entity(&current).map_err(graphql_error_from_sqlx)?;
     let changes = mutation_changes(&changed_fields, &values);
     let action = ChangeAction::Updated;
     tx.__run_generated_write_hook(
@@ -864,7 +1212,7 @@ where
     )
     .await
     .map_err(graphql_error_from_callback)?;
-    let after = entity_state(&row).map_err(graphql_error_from_sqlx)?;
+    let after = entity_state_for_entity(&row).map_err(graphql_error_from_sqlx)?;
     tx.__run_generated_write_hook(
         &entity,
         authority,
@@ -894,6 +1242,7 @@ pub struct GeneratedWriteEntity {
     entity_name: &'static str,
     table_name: &'static str,
     metadata: fn() -> &'static EntityMetadata,
+    field_policies: fn() -> &'static [RepositoryFieldPolicyDef],
 }
 
 impl GeneratedWriteEntity {
@@ -905,6 +1254,7 @@ impl GeneratedWriteEntity {
             entity_name: T::entity_name(),
             table_name: <T as DatabaseEntity>::TABLE_NAME,
             metadata: T::metadata,
+            field_policies: T::repository_field_policies,
         }
     }
 
@@ -918,6 +1268,10 @@ impl GeneratedWriteEntity {
 
     pub(super) fn metadata(&self) -> &'static EntityMetadata {
         (self.metadata)()
+    }
+
+    pub(super) fn field_policies(&self) -> &'static [RepositoryFieldPolicyDef] {
+        (self.field_policies)()
     }
 
     fn write_policy(&self) -> Option<&'static str> {

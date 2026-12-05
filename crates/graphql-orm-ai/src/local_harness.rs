@@ -9,6 +9,7 @@ use async_trait::async_trait;
 use serde_json::json;
 use thiserror::Error;
 
+use crate::harness_text::is_invalid_command_character;
 use crate::{
     AiProvider, ModelContinuationMode, ModelInputBlock, ModelRequest, ProviderCapabilities,
     ProviderError, ProviderEvent, ProviderEventStream, ProviderKind, ProviderRequestContext,
@@ -232,9 +233,10 @@ impl AiLocalHarnessRegistration {
     /// # Errors
     ///
     /// Returns [`ProviderError::InvalidConfiguration`] for malformed IDs,
-    /// relative/non-normal paths, missing digest/sandbox/version, excessive
-    /// arguments, invalid limits, or a capability that this safe boundary does
-    /// not implement.
+    /// relative or non-normal paths, missing digest, sandbox or version,
+    /// excessive arguments, invalid limits, or unsupported capabilities.
+    /// Paths, arguments, and the executable version also reject control and
+    /// Unicode format characters and Unicode line and paragraph separators.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         logical_model: impl Into<String>,
@@ -309,19 +311,40 @@ impl AiLocalHarnessRegistration {
 
     fn validate(&self) -> Result<(), ProviderError> {
         self.limits.validate()?;
-        if !valid_identifier(&self.logical_model)
-            || !normal_absolute_path(&self.executable)
-            || !normal_absolute_path(&self.working_directory)
-            || self.arguments.len() > MAXIMUM_ARGUMENTS
+        if !normal_absolute_path(&self.executable) {
+            return Err(ProviderError::InvalidConfiguration(
+                "invalid local-harness executable".to_owned(),
+            ));
+        }
+        if !normal_absolute_path(&self.working_directory) {
+            return Err(ProviderError::InvalidConfiguration(
+                "invalid local-harness working_directory".to_owned(),
+            ));
+        }
+        if self.arguments.len() > MAXIMUM_ARGUMENTS
             || self.arguments.iter().any(|argument| {
                 argument.is_empty()
                     || argument.len() > MAXIMUM_ARGUMENT_BYTES
-                    || argument.chars().any(is_control_or_format)
+                    || argument.chars().any(is_invalid_command_character)
             })
-            || !crate::valid_sha256(&self.executable_sha256)
-            || self.executable_version.is_empty()
+        {
+            return Err(ProviderError::InvalidConfiguration(
+                "invalid local-harness arguments".to_owned(),
+            ));
+        }
+        if self.executable_version.is_empty()
             || self.executable_version.len() > MAXIMUM_VERSION_BYTES
-            || self.executable_version.chars().any(is_control_or_format)
+            || self
+                .executable_version
+                .chars()
+                .any(is_invalid_command_character)
+        {
+            return Err(ProviderError::InvalidConfiguration(
+                "invalid local-harness executable_version".to_owned(),
+            ));
+        }
+        if !valid_identifier(&self.logical_model)
+            || !crate::valid_sha256(&self.executable_sha256)
             || !valid_identifier(&self.sandbox_profile)
             || !safe_capabilities(&self.capabilities)
         {
@@ -1185,42 +1208,11 @@ fn valid_event_reference(value: &str) -> bool {
         && value.bytes().all(|byte| !byte.is_ascii_control())
 }
 
-/// Returns whether `ch` is a control character or a Unicode format character
-/// (General Category `Cf`, including bidirectional controls and zero-width
-/// format characters).
-fn is_control_or_format(ch: char) -> bool {
-    ch.is_control()
-        || matches!(
-            ch as u32,
-            0x00AD
-                | 0x0600..=0x0605
-                | 0x061C
-                | 0x06DD
-                | 0x070F
-                | 0x0890..=0x0891
-                | 0x08E2
-                | 0x180E
-                | 0x200B..=0x200F
-                | 0x202A..=0x202E
-                | 0x2060..=0x2064
-                | 0x2066..=0x206F
-                | 0xFEFF
-                | 0xFFF9..=0xFFFB
-                | 0x110BD
-                | 0x110CD
-                | 0x13430..=0x1343F
-                | 0x1BCA0..=0x1BCA3
-                | 0x1D173..=0x1D17A
-                | 0xE0001
-                | 0xE0020..=0xE007F
-        )
-}
-
 fn normal_absolute_path(path: &Path) -> bool {
     let Some(text) = path.to_str() else {
         return false;
     };
-    !text.chars().any(is_control_or_format)
+    !text.chars().any(is_invalid_command_character)
         && path.is_absolute()
         && path.components().all(|component| {
             matches!(

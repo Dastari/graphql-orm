@@ -1,0 +1,48 @@
+[package]
+rust-version = "1.97.1"
+name = "graphql-orm-ai-harnesses"
+version = "0.2.0"
+edition = "2024"
+authors = ["Toby Martin <toby@dastari.net>"]
+description = "Local-CLI AI harness control-plane drivers and opt-in transcript scanner for graphql-orm-ai"
+license = "MIT"
+repository = "https://github.com/Dastari/graphql-orm"
+homepage = "https://github.com/Dastari/graphql-orm"
+readme = "README.md"
+keywords = ["ai", "graphql", "harnesses", "cli", "orm"]
+categories = ["web-programming", "api-bindings"]
+publish = false
+exclude = ["/.agents/"]
+
+[lints]
+workspace = true
+
+[features]
+default = ["sqlite"]
+sqlite = ["graphql-orm-ai/sqlite"]
+postgres = ["graphql-orm-ai/postgres"]
+mssql = ["graphql-orm-ai/mssql"]
+# Deferred opt-in local JSONL transcript usage scanner (ADR-0016 Phase 3).
+# Off by default so deployments that do not opt into vendor-specific local
+# transcript files compile zero transcript-scanning code.
+local-transcript-scan = []
+
+[dependencies]
+agql-auth = { workspace = true }
+async-trait = "0.1"
+graphql-orm-ai = { workspace = true, default-features = false }
+hex = "0.4"
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tempfile = "3"
+tokio = { workspace = true, features = ["fs", "io-util", "process", "sync", "time"] }
+uuid = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+async-graphql = { workspace = true, features = ["uuid"] }
+secrecy = "0.10"
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

@@ -130,14 +130,6 @@ fn registration_error(code: &'static str) -> async_graphql::Error {
     crate::graphql::subscriptions::take_lag_marker(&mut error);
     error
 }
-/// The next tick, at or after now, of a period that started at `start`. The
-/// tick times do not depend on when lag happened.
-fn next_tick(start: tokio::time::Instant, period: std::time::Duration) -> tokio::time::Instant {
-    let period = period.max(std::time::Duration::from_millis(1));
-    let elapsed = tokio::time::Instant::now().saturating_duration_since(start);
-    let ticks = elapsed.as_nanos() / period.as_nanos() + 1;
-    start + period.saturating_mul(u32::try_from(ticks).unwrap_or(u32::MAX))
-}
 fn safe(error: RuntimeGraphqlError) -> async_graphql::Error {
     wire_error(error.code())
 }
@@ -552,6 +544,49 @@ async fn authorize_image(
         .is_ok()
 }
 
+async fn check_live_tick_authority<B: RuntimeReadBackend>(
+    ctx: &async_graphql::Context<'_>,
+    root: &str,
+    original: &Plan,
+    request: &RuntimeGraphqlRequest<B>,
+    protection: Option<&super::execution::Protection>,
+    limits: RuntimeGraphqlLimits,
+) -> Result<(), async_graphql::Error> {
+    let check_assurance = || -> Result<(), async_graphql::Error> {
+        crate::graphql::assurance::enforce_operation_assurance(
+            ctx,
+            GraphqlOperationKind::Subscription,
+            root,
+        )?;
+        original.enforce_target_assurance(
+            &|name| {
+                crate::graphql::assurance::enforce_operation_assurance(
+                    ctx,
+                    GraphqlOperationKind::Query,
+                    name,
+                )
+            },
+            false,
+        )
+    };
+    if let Err(error) = check_assurance() {
+        return Err(crate::graphql::subscriptions::authority_check_end(error));
+    }
+    match authorize_live(original, request, protection, limits).await {
+        Ok(_) => {}
+        Err(error) if error == RuntimeGraphqlError::denied() => {
+            return Err(safe(RuntimeGraphqlError::denied()));
+        }
+        Err(_) => {
+            return Err(wire_error(SUBSCRIPTION_CONTINUITY_LOST));
+        }
+    }
+    if let Err(error) = check_assurance() {
+        return Err(crate::graphql::subscriptions::authority_check_end(error));
+    }
+    Ok(())
+}
+
 pub(super) fn subscription_field<B: RuntimeReadBackend>(
     database: Database<B>,
     module: RuntimeGraphqlModule,
@@ -770,15 +805,11 @@ pub(super) fn subscription_field<B: RuntimeReadBackend>(
                 let c = Arc::new(c);
                 let key_set = Arc::new(key_set);
                 let original = Arc::new(original);
-                let lag_original = original.clone();
-                let lag_protection = protection.clone();
-                // An independent, jittered period fixed at registration. A
-                // lagging subscriber ends on its next tick, so hidden writes
-                // cannot choose when the stream ends.
-                let tick_start = tokio::time::Instant::now();
-                let tick_period = crate::graphql::subscriptions::authority_recheck_delay(
-                    database.subscription_authority_recheck_interval(),
-                );
+                let tick_original = original.clone();
+                let tick_protection = protection.clone();
+                let tick_root = root.clone();
+                let graphql_ctx = ctx.ctx;
+                let recheck_interval = database.subscription_authority_recheck_interval();
                 let stream =
                     futures::stream::unfold(Some((receiver, pending)), move |subscription_state| {
                         let c = c.clone();
@@ -1117,35 +1148,81 @@ pub(super) fn subscription_field<B: RuntimeReadBackend>(
                             }
                         }
                     });
-                // Lag is detected before key filtering, and writes this
-                // subscriber may not see can cause it. Hold a lag end until
-                // the next tick and check authority then: a subscriber whose
-                // authority is gone ends as denied, any other with continuity
-                // loss. Nothing is delivered while it is held.
-                let stream = futures::stream::unfold(Some(Box::pin(stream)), move |held| {
-                    let original = lag_original.clone();
-                    let protection = lag_protection.clone();
-                    async move {
-                        use futures::StreamExt;
-                        let mut events = held?;
-                        let mut item = events.next().await?;
-                        if let Err(error) = &mut item
-                            && crate::graphql::subscriptions::take_lag_marker(error)
-                        {
-                            drop(events);
-                            tokio::time::sleep_until(next_tick(tick_start, tick_period)).await;
-                            let grant =
-                                authorize_live(&original, request, protection.as_ref(), limits)
-                                    .await;
-                            if matches!(grant, Err(error) if error == RuntimeGraphqlError::denied())
-                            {
-                                item = Err(safe(RuntimeGraphqlError::denied()));
+                // Recheck subscriber authority on an independent, jittered
+                // schedule even while the stream is idle or receives only
+                // non-subscribed events. A lag end is held until the next tick
+                // so lost authority takes precedence over continuity loss and
+                // hidden writes cannot choose when the stream ends.
+                let deadline = tokio::time::Instant::now()
+                    + crate::graphql::subscriptions::authority_recheck_delay(recheck_interval);
+                let stream = futures::stream::unfold(
+                    Some((
+                        Box::pin(stream),
+                        Box::pin(tokio::time::sleep_until(deadline)),
+                    )),
+                    move |held| {
+                        let original = tick_original.clone();
+                        let protection = tick_protection.clone();
+                        let root = tick_root.clone();
+                        async move {
+                            use futures::{
+                                StreamExt,
+                                future::{Either, select},
+                            };
+                            let (mut events, mut timer) = held?;
+                            loop {
+                                match select(timer.as_mut(), events.next()).await {
+                                    Either::Left(((), _)) => {
+                                        if let Err(error) = check_live_tick_authority(
+                                            graphql_ctx,
+                                            &root,
+                                            &original,
+                                            request,
+                                            protection.as_ref(),
+                                            limits,
+                                        )
+                                        .await
+                                        {
+                                            return Some((Err(error), None));
+                                        }
+                                        timer.as_mut().reset(
+                                            tokio::time::Instant::now()
+                                                + crate::graphql::subscriptions::authority_recheck_delay(
+                                                    recheck_interval,
+                                                ),
+                                        );
+                                    }
+                                    Either::Right((item, _)) => {
+                                        let mut item = item?;
+                                        if let Err(error) = &mut item
+                                            && crate::graphql::subscriptions::take_lag_marker(error)
+                                        {
+                                            drop(events);
+                                            timer.as_mut().await;
+                                            if let Err(denied) = check_live_tick_authority(
+                                                graphql_ctx,
+                                                &root,
+                                                &original,
+                                                request,
+                                                protection.as_ref(),
+                                                limits,
+                                            )
+                                            .await
+                                            {
+                                                item = Err(denied);
+                                            }
+                                            return Some((item, None));
+                                        }
+                                        if item.is_err() {
+                                            return Some((item, None));
+                                        }
+                                        return Some((item, Some((events, timer))));
+                                    }
+                                }
                             }
-                            return Some((item, None));
                         }
-                        Some((item, Some(events)))
-                    }
-                });
+                    },
+                );
                 Ok(stream)
             })
         },

@@ -3,12 +3,26 @@ title: graphql-orm-router
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-04
+last_reviewed: 2026-12-05
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # graphql-orm-router
+
+Version 0.27.0 carries no changes beyond 0.26.0; it is renumbered for the
+next/breaking line. See
+[MIGRATION.md](MIGRATION.md#0260-to-0270-renumbered-for-the-nextbreaking-line).
+
+Version 0.26.0 adds an operation-scoped Hive subscription loss hook (binding
+private-bridge subscriptions to Hive's per-operation `REQUEST_IDENTIFIERS`
+scope so client broadcast lag and HTTP SSE / multipart upstream drops terminate
+only the affected operation while preserving other subscribers' WebSockets and
+retaining the fail-closed fallback for unattributed losses) and adds bounded
+configuration knobs for descriptor and extension payload byte limits
+(`maxDescriptorBytes` and `maxExtensionPayloadBytes`, defaults 2 MiB and 1 MiB,
+hard ceiling 16 MiB). See
+[MIGRATION.md](MIGRATION.md#0250-to-0260-operation-scoped-subscription-loss-and-bounded-descriptor-limits).
 
 Version 0.25.0 shuts down the underlying WebSocket transport after a 1 s
 close-handshake grace period whenever the router initiates a `Close` frame;

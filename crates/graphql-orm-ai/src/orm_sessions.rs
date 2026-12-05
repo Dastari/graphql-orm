@@ -2064,6 +2064,10 @@ impl AiSessionService for OrmAiSessionService {
                         },
                     )
                     .await?;
+                    crate::orm_support::heap_future(|| {
+                        crate::orm_session_triage::on_user_input_queued(tx, &current, now)
+                    })
+                    .await?;
                     for attachment_id in attachments {
                         let updated = tx
                             .update_by_id::<AiAttachmentRecord>(
@@ -2309,6 +2313,12 @@ impl OrmAiSessionService {
                         .map_err(OrmPublicError::from)?;
                     match outcome {
                         ConditionalUpdateOutcome::Updated(record) => {
+                            if archive {
+                                crate::orm_support::heap_future(|| {
+                                    crate::orm_session_triage::on_session_archived(tx, &record, now)
+                                })
+                                .await?;
+                            }
                             append_inbox_event(
                                 tx,
                                 PreparedAiInboxEvent {

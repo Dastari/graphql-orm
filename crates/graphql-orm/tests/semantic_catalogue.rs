@@ -670,6 +670,207 @@ fn semantic_catalogue_survives_complete_router_descriptor_transport() {
     assert_eq!(transported.fingerprint, catalog.fingerprint);
 }
 
+#[cfg(feature = "router-protocol")]
+#[test]
+fn generated_semantic_extension_scales_to_200_entities_under_default_cap() {
+    use graphql_orm::graphql::orm::GRAPHQL_SEMANTIC_CATALOG_EXTENSION_NAME;
+    use graphql_orm_router_protocol::{
+        AuthorizationRequirement, DEFAULT_MAX_EXTENSION_PAYLOAD_BYTES, DescriptorExtension,
+        Fingerprint, OperationDescriptor, ProtocolErrorKind, RootOperationType, SubgraphDescriptor,
+        SubgraphDescriptorBuilder,
+    };
+
+    let base_catalog = graphql_orm_semantic_catalog();
+    let template_entity = base_catalog
+        .entities
+        .iter()
+        .find(|entity| entity.entity_name == "SemanticRecord")
+        .expect("macro-generated SemanticRecord entity")
+        .clone();
+    let template_ops: Vec<_> = base_catalog
+        .operations
+        .iter()
+        .filter(|op| op.generated_entity_name.as_deref() == Some("SemanticRecord"))
+        .cloned()
+        .collect();
+    assert!(
+        !template_ops.is_empty(),
+        "macro-generated SemanticRecord operations must exist"
+    );
+
+    let replace_entity = |text: &str, entity_name: &str| {
+        let lower_name = format!(
+            "{}{}",
+            entity_name[..1].to_ascii_lowercase(),
+            &entity_name[1..]
+        );
+        text.replace("SemanticRecord", entity_name)
+            .replace("semanticRecord", &lower_name)
+            .replace("semantic_record", &lower_name)
+    };
+    fn rewrite_type_ref(
+        type_ref: &GraphqlSemanticTypeRef,
+        replace: &impl Fn(&str) -> String,
+    ) -> GraphqlSemanticTypeRef {
+        match type_ref {
+            GraphqlSemanticTypeRef::Named {
+                name,
+                kind,
+                nullable,
+            } => GraphqlSemanticTypeRef::Named {
+                name: replace(name),
+                kind: *kind,
+                nullable: *nullable,
+            },
+            GraphqlSemanticTypeRef::List {
+                nullable,
+                maximum_items,
+                item,
+            } => GraphqlSemanticTypeRef::List {
+                nullable: *nullable,
+                maximum_items: *maximum_items,
+                item: Box::new(rewrite_type_ref(item, replace)),
+            },
+        }
+    }
+
+    const ENTITY_COUNT: usize = 200;
+    let mut entities = Vec::with_capacity(ENTITY_COUNT);
+    let mut operations = Vec::with_capacity(ENTITY_COUNT * template_ops.len());
+    for index in 0..ENTITY_COUNT {
+        let entity_name = format!("ScaledEntity{index:03}");
+        let rewrite = |text: &str| replace_entity(text, &entity_name);
+        let mut entity = template_entity.clone();
+        entity.entity_name = entity_name.clone();
+        entity.description = rewrite(&entity.description);
+        entity.generated_input_members.clear();
+        let mut fields = entity.fields.into_vec();
+        for field in &mut fields {
+            field.type_ref = rewrite_type_ref(&field.type_ref, &rewrite);
+            if let Some(relationship) = &mut field.relationship {
+                relationship.target = rewrite(&relationship.target);
+                for arg in &mut relationship.arguments {
+                    arg.type_ref = rewrite_type_ref(&arg.type_ref, &rewrite);
+                }
+            }
+        }
+        entity.fields = fields.into_boxed_slice();
+        entities.push(entity);
+
+        for template_op in &template_ops {
+            let arguments = template_op
+                .arguments
+                .iter()
+                .map(|arg| GraphqlSemanticArgumentDescriptor {
+                    graphql_name: arg.graphql_name.clone(),
+                    description: rewrite(&arg.description),
+                    type_ref: rewrite_type_ref(&arg.type_ref, &rewrite),
+                })
+                .collect();
+            let mut op = GraphqlSemanticOperationDescriptor::generated(
+                template_op.kind,
+                template_op
+                    .generated_category
+                    .expect("generated operation category"),
+                entity_name.clone(),
+                rewrite(&template_op.field_name),
+                rewrite(&template_op.description),
+                arguments,
+                rewrite_type_ref(&template_op.result_type, &rewrite),
+                template_op.has_authorization_policy,
+            )
+            .expect("generated scaled operation validates");
+            if let Some(disclosure) = template_op.result_disclosure {
+                op = op
+                    .with_result_disclosure(disclosure)
+                    .expect("scaled result disclosure validates");
+            }
+            if let Some(policy) = template_op.ai_mutation_execution {
+                op = op
+                    .with_ai_mutation_execution(policy)
+                    .expect("scaled mutation policy validates");
+            }
+            if let Some(observation) = &template_op.subscription_observation {
+                op = op
+                    .with_subscription_observation(observation.clone())
+                    .expect("scaled subscription observation validates");
+            }
+            operations.push(op);
+        }
+    }
+
+    let scaled_catalog = GraphqlSemanticCatalog::compose_descriptors(entities, operations)
+        .expect("200-entity semantic catalogue must compose");
+    let inline_bytes = serde_json::to_vec(&scaled_catalog).unwrap().len();
+    assert!(
+        inline_bytes > DEFAULT_MAX_EXTENSION_PAYLOAD_BYTES,
+        "200-entity inline JSON ({inline_bytes} bytes) should exceed 1 MiB"
+    );
+
+    let extension = scaled_catalog
+        .router_protocol_extension()
+        .expect("200-entity semantic extension must fit within default 1 MiB cap");
+    let extension_bytes = serde_json::to_vec(&extension.payload).unwrap().len();
+    assert!(
+        extension_bytes < DEFAULT_MAX_EXTENSION_PAYLOAD_BYTES,
+        "200-entity semantic extension payload ({extension_bytes} bytes) must stay below 1 MiB"
+    );
+
+    let mut builder = SubgraphDescriptorBuilder::new(
+        "scaled_service",
+        "ScaledService",
+        "http://scaled.internal/graphql",
+        "http://scaled.internal/.well-known/sdl",
+        Fingerprint::sha256("scaled-schema"),
+    )
+    .expect("subgraph identity validates")
+    .extension(extension);
+    for op in &scaled_catalog.operations {
+        let root_type = match op.kind {
+            GraphqlOperationKind::Query => RootOperationType::Query,
+            GraphqlOperationKind::Mutation => RootOperationType::Mutation,
+            GraphqlOperationKind::Subscription => RootOperationType::Subscription,
+            other => panic!("unexpected GraphqlOperationKind: {other:?}"),
+        };
+        builder = builder.operation(OperationDescriptor {
+            root_type,
+            field_name: op.field_name.clone(),
+            arguments: Vec::new(),
+            authorization: AuthorizationRequirement::Authenticated,
+        });
+    }
+    let descriptor = builder
+        .build()
+        .expect("200-entity SubgraphDescriptor must build under default cap");
+    let encoded = serde_json::to_string(&descriptor).expect("descriptor serializes");
+    assert!(
+        encoded.len() < 2 * 1024 * 1024,
+        "200-entity complete SubgraphDescriptor ({} bytes) must stay below default 2 MiB descriptor cap",
+        encoded.len()
+    );
+    let decoded = SubgraphDescriptor::from_json_compatible(&encoded)
+        .expect("200-entity SubgraphDescriptor must decode under default cap");
+    let payload = decoded
+        .extensions
+        .iter()
+        .find(|extension| extension.name == GRAPHQL_SEMANTIC_CATALOG_EXTENSION_NAME)
+        .expect("semantic extension survives")
+        .payload
+        .clone();
+    let transported = GraphqlSemanticCatalog::from_extension_payload(payload)
+        .expect("200-entity compact semantic payload decodes");
+    assert_eq!(transported.entities.len(), ENTITY_COUNT);
+    assert_eq!(transported.fingerprint, scaled_catalog.fingerprint);
+
+    // The 1 MiB cap must still refuse genuinely oversized payloads.
+    let oversized = serde_json::json!({
+        "blob": "z".repeat(DEFAULT_MAX_EXTENSION_PAYLOAD_BYTES)
+    });
+    let error = DescriptorExtension::new(GRAPHQL_SEMANTIC_CATALOG_EXTENSION_NAME, 3, oversized)
+        .expect_err("oversized extension payload must still be refused");
+    assert_eq!(error.kind(), ProtocolErrorKind::InvalidDescriptor);
+}
+
 #[cfg(feature = "sqlite")]
 mod described_generated_results {
     use super::*;

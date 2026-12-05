@@ -3,18 +3,18 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: graphql-orm-backup-maintainers
-last_reviewed: 2026-12-04
+last_reviewed: 2026-12-05
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # Migration Guide
 
-## 0.39.0 to 0.40.0: default-on manifest object-size bounds and compaction reads
+## 0.39.0 to 0.41.0: default-on manifest object-size bounds and compaction reads
 
 **Action needed** for hosts that seal format-3 manifests directly through
 `authenticate_manifest` with advisory or unmeasured `ObjectBackupEntry::size_bytes`
-values, or for hosts upgrading from `0.37.0`/`0.38.0` that called
+values, or for hosts upgrading from `0.37.0`, `0.38.0` or `0.39.0` that called
 `ManifestAuthenticator::with_object_size_limits_for_key`:
 
 1. **Default-on format-3 object-size bounds and trailing-byte rejection.**
@@ -66,16 +66,33 @@ values, or for hosts upgrading from `0.37.0`/`0.38.0` that called
 See the [usage guide](docs/usage.md#object-verification-restore-and-compaction-ceilings)
 for configuration details.
 
-## 0.39.0: Storage 0.26 compatibility
+## 0.41.0: Storage 0.27 compatibility
 
 **Action needed** for hosts that pass a storage backend to
 `BlobStoreBackupRepository` or `BlobStoreRestoreObjectSink`. Upgrade the
-host's direct `graphql-orm-storage` dependency to 0.26 from the same release
+host's direct `graphql-orm-storage` dependency to 0.27 from the same release
 or workspace revision as backup so that the host and adapters share a single
 `BlobStore` trait identity. Hosts that construct S3 configs also need to wrap
 their keys in `secrecy::SecretString`. See the
 [storage migration](../graphql-orm-storage/MIGRATION.md#0260-zeroizing-s3-secret-access-keys).
 Existing backup snapshots require no data migration.
+
+## 0.38.0 to 0.39.0: reject trailing bytes beyond authenticated object sizes
+
+**No action** for untampered repositories. Manifest formats, repository layout,
+public signatures, and the opt-in scope of
+`ManifestAuthenticator::with_object_size_limits_for_key` are unchanged.
+
+- **No silent truncation at chunk boundaries (No action).** When a key is
+  configured with `ManifestAuthenticator::with_object_size_limits_for_key`,
+  `verify_manifest_and_objects`, `restore_snapshot`, `restore_objects` (both
+  preflight and sink reads), and `compact_chain` now pass the repository object
+  stream through after checking any declared stream size hint instead of ending
+  the stream at `size_bytes`. Any trailing bytes appended beyond the recorded
+  size—including immediately after a read chunk boundary—are rejected with
+  `BackupError::CapacityExceeded` before hashing or forwarding them to a sink,
+  and compacted manifests record only verified object sizes. See the
+  [usage guide](docs/usage.md#object-verification-and-restore-ceilings).
 
 ## 0.37.0 to 0.38.0: streaming payload codecs, deduplicated reads, and dependency cleanup
 

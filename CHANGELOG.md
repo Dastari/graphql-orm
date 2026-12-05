@@ -14,6 +14,16 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.283.0, operation catalog 0.24.0 (breaking release)
+
+- Merge main's ORM/macros 0.274.0 to 0.281.0, operation catalog 0.21.0 and
+  Backup 0.39.0 changes into the breaking line. The SQL Server temporal-storage
+  checks (#521) now run in the shared single-key repository write runtime, and
+  read-snapshot hook key reads (#833) keep their own path beside the
+  transaction-locked key fetch. Operation catalog 0.24.0 includes both the
+  compact semantic extension encoding and the 16-list nesting limit.
+  [Migration](MIGRATION.md#sync-main-02810-into-the-breaking-release)
+
 ## Unreleased - ORM/macros 0.277.0 (breaking release)
 
 - **Breaking (#1082).** Refuse physical foreign-key emission on relations that
@@ -33,7 +43,7 @@ for historical context.
   `StaticDependentDeletes` runs with `DependentDeleteGuard`.
   [Migration](MIGRATION.md#disable-foreign-key-emission-for-server-only-relations-1082)
 
-## Unreleased - ORM/macros 0.266.0, operation catalog 0.23.0 (breaking release)
+## Unreleased - ORM/macros 0.266.0, operation catalog 0.24.0 (breaking release)
 
 - **Breaking (#1047).** Semantic type references enforce the catalogue's
   16-list nesting limit: decoding stops before reading a deeper item,
@@ -133,6 +143,170 @@ for historical context.
   with a literal dot must be explicitly delimited as a single identifier.
   Generated DDL, reads, writes and row decoding use that column. Conditional
   indexes on literal dotted predicate columns round-trip on SQLite and PostgreSQL.
+
+## Unreleased - ORM/macros 0.281.0
+
+- **No action** (refs #1110). Optimize batched `search_relation` field-policy
+  checks by triggering per-key database-equality rechecks only when a chunk
+  contains a denied target row (keeping mixed-case case-insensitive collations
+  and padded SQL Server `NCHAR(n)` keys on the single batched query when every
+  returned row is allowed) and caching batch field-policy decisions per chunk
+  by target primary key so per-key rechecks do not re-evaluate rows already
+  checked in the batch.
+  [Migration](MIGRATION.md#02810-batched-search-relation-recheck-and-primary-key-policy-cache)
+
+## Unreleased - ORM/macros 0.280.0
+
+- **Action needed** (refs #1101). Redact every field marked
+  `#[graphql_orm(sensitive)]` — primary-key or non-key — in the hook-facing
+  `MutationEvent.changes`, `MutationEvent.id` (when any primary-key column is
+  sensitive), and `EntityState::as_json()` using `"[redacted]"` across every
+  mutation kind (`insert`, `update`, `update_where`, `upsert`, `delete`,
+  `delete_where`, `delete_all`, set deletes, and retention purges) for both
+  GraphQL-generated and repository-only entities on SQLite, PostgreSQL, and SQL
+  Server. Typed state (`event.before::<T>()` / `event.after::<T>()`) remains
+  unredacted host data for GraphQL entities, while repository-only entities
+  with sensitive fields keep their existing redacted JSON-only state.
+  Redaction applies only to the copy dispatched to user hooks so the SQLite
+  change journal keeps real, distinct primary keys for both GraphQL and
+  repository-only entities. `#[serde(rename(serialize = "..."))]` and
+  `#[serde(rename_all(serialize = "..."))]` are recognized for JSON redaction,
+  and unsupported serde rename forms or `#[serde(flatten)]` on sensitive fields
+  fail at derive time. Hosts whose `MutationHook` reads raw sensitive values
+  from `event.id`, `event.changes`, or `EntityState::as_json()` must update
+  those hooks (or read typed GraphQL rows via `event.before::<T>()` /
+  `event.after::<T>()` where appropriate).
+- **No action** (refs #1100). Harden doc-hidden `graphql_orm::__private`
+  helper functions so none accept free-form SQL fragment arguments: replace
+  string lock clauses with a closed `RowLockMode` enum rendered per backend
+  (preserving SQLite, PostgreSQL, and SQL Server locking and table-identifier
+  quoting, including `WITH (UPDLOCK, HOLDLOCK)` on SQL Server post-insert
+  readbacks and bracketed SQL Server table names), build `__find_by_key`
+  predicates internally from declared primary-key metadata, replace raw
+  clause/guard methods on `GeneratedSingleKeyRepository` with
+  `const __GOM_MANAGED_VERSION_COLUMN`, move auth-bearing bulk helpers to
+  `pub(crate)`, require an explicit generated-code call marker
+  (`GeneratedCallToken`), and document the generated-code-only module contract
+  (including why compile-time macro-emitted `const __GOM_INSERT_SQL` remains on
+  the internal traits without accepting caller-supplied SQL). Generated public
+  APIs, GraphQL SDL, and catalogues are unchanged.
+
+[Migration](MIGRATION.md#02800-sensitive-mutation-hook-change-redaction-and-hardened-internal-write-helpers)
+
+## Unreleased - ORM/macros 0.278.0
+
+- **Action needed.** Recheck authority on idle runtime live subscription streams
+  on the periodic recheck timer, recheck `where`-filter field policies on
+  derived `Changed` subscription authority ticks, validate static
+  `search(language = ...)` identifiers at compile time, bind PostgreSQL
+  full-text search language as a `regconfig` parameter and escape backslashes
+  (and unsafe dollar-quote delimiters) in PostgreSQL RLS, journal, and migration
+  DDL string literals, exclude hidden or output-restricted fields (`skip`,
+  `skip_output`, `visible`, `guard`, `inaccessible`, `flatten`) on externally
+  owned `SimpleObject` / `schema_only` entities from `searchable` and
+  `search_json` declarations, enforce per-row field policies on local and
+  batched observed `search_relation` full-text search hits (returning
+  `PAGE_LIMIT_EXCEEDED` on field-policy scan budget exhaustion, honouring
+  `PaginationConfig::max_scanned_rows: None`, re-checking remaining keys per
+  key with the database's own equality whenever a batched chunk has a denied or
+  unmatched target row, and failing closed with
+  `AUTHORIZATION_MISCONFIGURED` for hand-written `SearchableEntity` /
+  `schema_only` relation sources), and add
+  `FieldPolicy::is_read_field_row_independent` to opt row-independent policies
+  back into the single-query native search fast path.
+  [Migration](MIGRATION.md#02780-live-subscription-rechecks-and-search-field-policies)
+
+## Unreleased - ORM/macros 0.276.0
+
+- **No action** (refs #1077). Runtime write authorities can read or check the
+  existence of a referenced row on their active mutation transaction with
+  `MutationContext::execute_runtime_key_read_locked` and
+  `MutationContext::execute_runtime_key_exists_locked`. The methods apply the
+  checked key and host-provided read restrictions under the active transaction's
+  database authority on SQLite, PostgreSQL and SQL Server.
+
+[Migration](MIGRATION.md#02760-transactional-runtime-point-reads)
+
+## Unreleased - ORM/macros 0.275.0
+
+- **No action** (refs #677, #1030). Reduce per-entity macro expansion size,
+  generated `async fn` state machines, and `rustc` compile memory without
+  changing the generated public API, GraphQL SDL, operation catalogues, or SQL:
+  - Hoist single-key repository write and key-read state machines (`insert`,
+    `insert_many`, `update_by_id`, `update_where`, `delete_by_id`,
+    `delete_where`, `replace_all`, bounded updates/deletes, `find_by_key`,
+    `search_similar`, and their `MutationContext` forms) and GraphQL bulk
+    mutations (`updateMany`, `deleteMany`) into shared generic runtime
+    functions in `graphql-orm`.
+  - Share per-entity create and update field-write policy checks across GraphQL
+    and repository paths through static descriptor tables
+    (`GeneratedCreateField` and `GeneratedUpdateField`) instead of inlining
+    per-field `.await` chains into every write resolver and repository helper.
+  - Hand-emit generated `InputObject` (`WhereInput`, `OrderByInput`,
+    `KeysetOrderByInput`, `AggregateMetricInput`, create/update/nested-create
+    inputs, and derived-scalar filters), `Enum` (`AggregateField`), and
+    remaining `SimpleObject` wrappers (`SearchEdge`, `SearchConnection`,
+    `UpsertResult`, `mutation_result!`) over shared runtime helpers.
+  - Replace dead generated private `async fn` field getters on plain
+    `GraphQLEntity` objects with static `GeneratedScalarObjectFields` table
+    dispatch, and extend scalar-object dispatch to entities with `spatial`,
+    managed `RecordVersion`, and `NodeId` fields. These private getters are no
+    longer emitted, so host code in the entity's own module that called one must
+    read the field directly (before: `record.count(ctx).await?`; after:
+    `record.count.clone()`), which does not run the field read check that the
+    getter ran.
+  - Collapse recursive no-op filter and ordering traversals on entities that do
+    not declare related, derived-scalar, clock-dependent, or spatial filters.
+  - Add `scripts/measure-macro-expansion.py` to measure expanded lines,
+    generated `async fn` counts, and single-threaded `rustc` peak RSS using
+    stable tooling.
+  [Migration](MIGRATION.md#02750-reduced-per-entity-macro-expansion-and-shared-repository-write-runtime)
+- **No action.** Repository-only entities with a sensitive primary key now report
+  a `"[redacted]"` event `id` in `update_where`, `delete_where`, and `delete_all`
+  mutation-hook events, where the raw key could previously appear.
+
+## Unreleased - Backup 0.39.0
+
+- **No action** for untampered repositories (refs #1103). Fix opt-in
+  authenticated object-size limits
+  (`ManifestAuthenticator::with_object_size_limits_for_key`) in
+  `graphql-orm-backup` so object streams are passed through after the up-front
+  size-hint check rather than ending at the recorded `size_bytes`. Verification,
+  restore (preflight and sink reads), and compaction now reject trailing bytes
+  beyond the recorded size—including immediately after a read chunk boundary—
+  before hashing or forwarding them to a sink, and compaction records only true
+  verified object sizes.
+  [Migration](MIGRATION.md#backup-0390-reject-trailing-bytes-beyond-authenticated-object-sizes)
+
+## Unreleased - Operation catalog 0.21.0
+
+- **Action needed** for hosts that decode `graphql-orm.semantic-catalog`
+  extensions from producers emitting `compact-v1` payloads (**No action** for
+  inline-only hosts within 1 MiB; refs #1067). Upgrade semantic catalogue
+  readers to `graphql-orm-operation-catalog` 0.21.0+ before enabling compact
+  emission. Add a deduplicated, memory-bounded compact wire encoding
+  (`encoding: "compact-v1"`) for `GraphqlSemanticCatalog` router extensions.
+  Catalogues whose inline JSON fits within 1 MiB continue to emit the existing
+  inline v3 JSON unchanged; larger catalogues automatically switch to
+  `compact-v1` (interning repeated filter input grammars, type references,
+  arguments, and strings so 200+ entities fit comfortably below the default
+  1 MiB descriptor extension cap). Encoder and decoder share table, aggregate,
+  and expanded-memory preflight bounds; `from_extension_payload` decodes both
+  inline and `compact-v1` payloads to the identical catalogue and canonical
+  fingerprint without materializing a second full catalogue during
+  fingerprinting. Also adds `compact_extension_payload`,
+  `compact_router_protocol_extension`, and
+  `router_protocol_extension_with_max_payload_bytes` (with inline fallback when
+  compact bounds cannot be met within a raised carrier budget).
+  [Migration](MIGRATION.md#operation-catalog-0210-compact-semantic-extension-encoding)
+
+## Unreleased - ORM/macros 0.274.0
+
+- **No action** (refs #1067). Add 200-entity generated semantic extension scale
+  and cap-enforcement regression coverage in `graphql-orm` aligned with
+  `graphql-orm-operation-catalog` 0.21.0 and `graphql-orm-router-protocol`
+  0.6.0.
+  [Migration](MIGRATION.md#02740-semantic-extension-scale-coverage)
 
 ## Unreleased - ORM/macros 0.273.0
 

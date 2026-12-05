@@ -3,24 +3,30 @@ title: "graphql-orm-backup"
 kind: reference
 status: active
 owner: graphql-orm-backup-maintainers
-last_reviewed: 2026-12-04
+last_reviewed: 2026-12-05
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # graphql-orm-backup
 
-Version 0.40.0 enforces authenticated format-3 manifest object-size bounds by
+Version 0.41.0 enforces authenticated format-3 manifest object-size bounds by
 default across verification, restore, and deduplicated compaction reads
 (rejecting trailing bytes past the recorded size with
 `BackupError::CapacityExceeded`), deprecates `with_object_size_limits_for_key`
 as a validated no-op, and adds
 `ManifestAuthenticator::without_object_size_limits_for_key` for host-sealed
 manifests with advisory sizes (#1074).
-See the [migration guide](MIGRATION.md#0390-to-0400-default-on-manifest-object-size-bounds-and-compaction-reads).
+See the [migration guide](MIGRATION.md#0390-to-0410-default-on-manifest-object-size-bounds-and-compaction-reads).
 
-Version 0.39.0 uses `graphql-orm-storage` 0.26 for its `BlobStore` adapters.
-See the [migration guide](MIGRATION.md#0390-storage-026-compatibility).
+Version 0.41.0 uses `graphql-orm-storage` 0.27 for its `BlobStore` adapters.
+See the [migration guide](MIGRATION.md#0410-storage-027-compatibility).
+
+Version 0.39.0 fixes opt-in authenticated object-size limits
+(`ManifestAuthenticator::with_object_size_limits_for_key`) so verification,
+restore, and compaction pass object streams through and reject trailing bytes
+beyond the recorded size before hashing or forwarding them to a sink.
+[Migration](MIGRATION.md#0380-to-0390-reject-trailing-bytes-beyond-authenticated-object-sizes).
 
 Version 0.38.0 eliminates redundant repository I/O and blocking codec work:
 object backups batch-deduplicate content keys and check existence before

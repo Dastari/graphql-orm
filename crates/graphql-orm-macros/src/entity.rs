@@ -61,6 +61,10 @@ pub(crate) struct EntityMetadata {
     pub(crate) projections: Vec<ProjectionMetadata>,
     pub(crate) search: Option<SearchEntityMetadata>,
     pub(crate) serde_rename_all: Option<String>,
+    pub(crate) serde_rename_all_span: Option<proc_macro2::Span>,
+    pub(crate) serde_serialize_rename_all: Option<String>,
+    pub(crate) serde_serialize_rename_all_span: Option<proc_macro2::Span>,
+    pub(crate) serde_unsupported_rename_all: Option<proc_macro2::Span>,
     pub(crate) graphql_rename_fields: Option<String>,
     pub(crate) rls: Option<RlsMetadata>,
     pub(crate) compose_complex_object: bool,
@@ -1011,7 +1015,14 @@ pub(crate) fn parse_entity_metadata(attrs: &[syn::Attribute]) -> syn::Result<Ent
                         } else if search_meta.path.is_ident("language") {
                             let value = search_meta.value()?;
                             let lit: syn::LitStr = value.parse()?;
-                            search.language = lit.value();
+                            let language = lit.value();
+                            if !valid_search_language(&language) {
+                                return Err(syn::Error::new(
+                                    lit.span(),
+                                    "search language must be a non-empty lowercase ASCII identifier (a-z, 0-9, _, max 63 characters)",
+                                ));
+                            }
+                            search.language = language;
                         } else if search_meta.path.is_ident("tokenizer") {
                             let value = search_meta.value()?;
                             let lit: syn::LitStr = value.parse()?;
@@ -1237,7 +1248,29 @@ pub(crate) fn parse_entity_metadata(attrs: &[syn::Attribute]) -> syn::Result<Ent
                     let value = meta.value()?;
                     let lit: syn::LitStr = value.parse()?;
                     metadata.serde_rename_all = Some(lit.value());
+                    metadata.serde_rename_all_span = Some(lit.span());
                     Ok(())
+                } else if meta.path.is_ident("rename_all") && meta.input.peek(syn::token::Paren) {
+                    meta.parse_nested_meta(|inner| {
+                        if inner.path.is_ident("serialize") && inner.input.peek(syn::Token![=]) {
+                            let value = inner.value()?;
+                            let lit: syn::LitStr = value.parse()?;
+                            metadata.serde_serialize_rename_all = Some(lit.value());
+                            metadata.serde_serialize_rename_all_span = Some(lit.span());
+                            Ok(())
+                        } else if inner.path.is_ident("deserialize")
+                            && inner.input.peek(syn::Token![=])
+                        {
+                            let value = inner.value()?;
+                            let _lit: syn::LitStr = value.parse()?;
+                            Ok(())
+                        } else {
+                            metadata
+                                .serde_unsupported_rename_all
+                                .get_or_insert(inner.path.span());
+                            skip_foreign_option(&inner)
+                        }
+                    })
                 } else {
                     skip_foreign_option(&meta)
                 }
@@ -1773,11 +1806,14 @@ fn rls_impl_tokens(
         }
     }
     if retention_purge {
+        let raw = table_name.value();
+        let literal = if raw.contains('\\') {
+            format!("E'{}'", raw.replace('\\', "\\\\").replace('\'', "''"))
+        } else {
+            format!("'{}'", raw.replace('\'', "''"))
+        };
         let predicate = syn::LitStr::new(
-            &format!(
-                "current_setting('graphql_orm.retention_entity', true) = '{}'",
-                table_name.value().replace('\'', "''")
-            ),
+            &format!("current_setting('graphql_orm.retention_entity', true) = {literal}"),
             span,
         );
         policies.push(quote! {
@@ -1842,21 +1878,67 @@ pub(crate) fn has_graphql_object_skip(field: &Field) -> bool {
     })
 }
 
-/// Persisted scalar conversion must follow the owner of the output getter.
+fn is_pure_orm_policy_object_guard(option: &syn::Meta) -> bool {
+    let syn::Meta::NameValue(value) = option else {
+        return false;
+    };
+    let syn::Expr::Lit(literal) = &value.value else {
+        return false;
+    };
+    let syn::Lit::Str(raw) = &literal.lit else {
+        return false;
+    };
+    let Ok(syn::Expr::Call(call)) = raw.parse::<syn::Expr>() else {
+        return false;
+    };
+    if call.args.len() != 1 {
+        return false;
+    }
+    let syn::Expr::Path(arg_path) = &call.args[0] else {
+        return false;
+    };
+    if !arg_path.path.is_ident("self") {
+        return false;
+    }
+    let syn::Expr::Path(func_path) = call.func.as_ref() else {
+        return false;
+    };
+    let segments = func_path
+        .path
+        .segments
+        .iter()
+        .map(|segment| segment.ident.to_string())
+        .collect::<Vec<_>>();
+    func_path.path.leading_colon.is_some()
+        && segments
+            == [
+                "graphql_orm",
+                "graphql",
+                "orm",
+                "EntityFieldPolicyGuard",
+                "new",
+            ]
+}
+
+/// Whether a field's GraphQL output is statically readable without checking
+/// `FieldMetadata::read_policy` (which runtime per-hit checks enforce).
 /// ORM-owned getters ignore SimpleObject output flags; delegated and metadata-only
-/// objects must preserve them. Custom visibility/guards cannot be copied to the IR.
-fn scalar_output_is_readable(
+/// objects must preserve them. Custom visibility/guards cannot be copied to the IR
+/// or exposed through search documents.
+fn graphql_output_is_statically_readable(
     field: &Field,
     metadata: &FieldMetadata,
     owns_output: bool,
     object_attrs: &[syn::Attribute],
+    allow_orm_policy_object_guard: bool,
 ) -> bool {
-    if !metadata.graphql_readable() || metadata.read_policy.is_some() {
+    if !metadata.graphql_readable() {
         return false;
     }
     if owns_output {
         return true;
     }
+    let has_policy_marker = allow_orm_policy_object_guard && has_policy_object_marker(object_attrs);
     let restricted = |attrs: &[syn::Attribute], scalar: bool| {
         attrs
             .iter()
@@ -1869,9 +1951,14 @@ fn scalar_output_is_readable(
                     options.iter().any(|option| {
                         let path = option.path();
                         // Dynamic visibility or guards are not runtime authority grants.
-                        // Refuse rather than silently stripping those static constraints.
+                        // Refuse rather than silently stripping those static constraints,
+                        // except for the bare ORM FieldPolicy object guard installed by
+                        // `#[graphql_policy_object]` when the caller enforces FieldPolicy
+                        // at runtime.
                         if path.is_ident("guard") {
-                            return true;
+                            return !(!scalar
+                                && has_policy_marker
+                                && is_pure_orm_policy_object_guard(option));
                         }
                         let boolean_constraint = path.is_ident("visible")
                             || (scalar
@@ -1902,6 +1989,19 @@ fn scalar_output_is_readable(
             })
     };
     !restricted(&field.attrs, true) && !restricted(object_attrs, false)
+}
+
+/// Persisted scalar conversion must follow the owner of the output getter.
+/// ORM-owned getters ignore SimpleObject output flags; delegated and metadata-only
+/// objects must preserve them. Custom visibility/guards cannot be copied to the IR.
+fn scalar_output_is_readable(
+    field: &Field,
+    metadata: &FieldMetadata,
+    owns_output: bool,
+    object_attrs: &[syn::Attribute],
+) -> bool {
+    metadata.read_policy.is_none()
+        && graphql_output_is_statically_readable(field, metadata, owns_output, object_attrs, false)
 }
 
 // Resolve target references as generated SQL does. Metadata column names are
@@ -2688,6 +2788,9 @@ pub(crate) fn skip_foreign_option(option: &syn::meta::ParseNestedMeta<'_>) -> sy
 pub(crate) struct FieldMetadata {
     pub(crate) graphql_name: Option<String>,
     pub(crate) serde_name: Option<String>,
+    pub(crate) serde_serialize_name: Option<String>,
+    pub(crate) serde_unsupported_rename: Option<proc_macro2::Span>,
+    pub(crate) serde_flatten: Option<proc_macro2::Span>,
     pub(crate) db_column: Option<String>,
     pub(crate) db_column_span: Option<proc_macro2::Span>,
     pub(crate) decimal: Option<(u8, u8)>,
@@ -2908,6 +3011,9 @@ impl Default for FieldMetadata {
         Self {
             graphql_name: None,
             serde_name: None,
+            serde_serialize_name: None,
+            serde_unsupported_rename: None,
+            serde_flatten: None,
             db_column: None,
             db_column_span: None,
             decimal: None,
@@ -3832,6 +3938,32 @@ pub(crate) fn parse_field_metadata(field: &Field) -> syn::Result<FieldMetadata> 
                             let lit: syn::LitStr = value.parse()?;
                             meta.serde_name = Some(lit.value());
                             Ok(())
+                        } else if nested.path.is_ident("rename")
+                            && nested.input.peek(syn::token::Paren)
+                        {
+                            nested.parse_nested_meta(|inner| {
+                                if inner.path.is_ident("serialize")
+                                    && inner.input.peek(syn::Token![=])
+                                {
+                                    let value = inner.value()?;
+                                    let lit: syn::LitStr = value.parse()?;
+                                    meta.serde_serialize_name = Some(lit.value());
+                                    Ok(())
+                                } else if inner.path.is_ident("deserialize")
+                                    && inner.input.peek(syn::Token![=])
+                                {
+                                    let value = inner.value()?;
+                                    let _lit: syn::LitStr = value.parse()?;
+                                    Ok(())
+                                } else {
+                                    meta.serde_unsupported_rename
+                                        .get_or_insert(inner.path.span());
+                                    skip_foreign_option(&inner)
+                                }
+                            })
+                        } else if nested.path.is_ident("flatten") {
+                            meta.serde_flatten.get_or_insert(nested.path.span());
+                            skip_foreign_option(&nested)
                         } else {
                             skip_foreign_option(&nested)
                         }
@@ -5673,10 +5805,12 @@ fn generate_entity_tokens(
     // `RecordVersion`; none for CAS-only versions and unversioned entities.
     let mut managed_version_api_name: Option<String> = None;
     let mut repository_field_policy_defs = Vec::new();
+    let mut sensitive_json_keys = std::collections::BTreeSet::new();
     let mut persisted_field_rust_names = Vec::new();
     let mut search_document_field_names = Vec::new();
     let mut search_relation_field_checks = Vec::new();
     let mut search_relation_traversal_checks = Vec::new();
+    let mut search_relation_hit_checks = Vec::new();
     let mut subscription_field_policy_arms = Vec::new();
     let mut semantic_field_defs = Vec::new();
     let hidden_input_member_defs = generated_hidden_input_members(
@@ -6126,6 +6260,71 @@ fn generate_entity_tokens(
                     search_relation_traversal_checks.push(quote! {
                         ::graphql_orm::graphql::orm::authorize_relation_target::<#search_target>(ctx, #is_multiple)?;
                     });
+                    if !schema_only {
+                        let mut key_bindings = Vec::new();
+                        for (index, source_col) in source_columns.iter().enumerate() {
+                            let source_field = parsed_fields
+                                .iter()
+                                .find(|parsed| {
+                                    parsed
+                                        .field
+                                        .ident
+                                        .as_ref()
+                                        .is_some_and(|ident| ident == source_col)
+                                })
+                                .expect("relation source column validated above");
+                            let src_ident = source_field
+                                .field
+                                .ident
+                                .as_ref()
+                                .expect("named struct field");
+                            let arg_ident = quote::format_ident!("__gom_rel_key_{index}");
+                            let value_expr = projection_lookup_sql_value(source_field, &arg_ident);
+                            if is_option_type(&source_field.field.ty) {
+                                key_bindings.push(quote! {
+                                    if let ::core::option::Option::Some(#arg_ident) = __gom_hit.#src_ident.as_ref() {
+                                        __gom_source_values.push(#value_expr);
+                                    } else {
+                                        __gom_skip_relation = true;
+                                    }
+                                });
+                            } else {
+                                key_bindings.push(quote! {
+                                    let #arg_ident = &__gom_hit.#src_ident;
+                                    __gom_source_values.push(#value_expr);
+                                });
+                            }
+                        }
+                        search_relation_hit_checks.push(quote! {
+                            {
+                                let mut __gom_batch_values = ::std::vec::Vec::with_capacity(hits.len());
+                                for __gom_hit in hits {
+                                    #[allow(unused_mut)]
+                                    let mut __gom_skip_relation = false;
+                                    let mut __gom_source_values = ::std::vec::Vec::new();
+                                    #(#key_bindings)*
+                                    if __gom_skip_relation {
+                                        __gom_batch_values.push(::core::option::Option::None);
+                                    } else {
+                                        __gom_batch_values.push(::core::option::Option::Some(__gom_source_values));
+                                    }
+                                }
+                                ::graphql_orm::graphql::orm::authorize_search_relation_target_rows_batch::<
+                                    #search_target,
+                                    #backend_marker,
+                                >(
+                                    typed_db,
+                                    ctx,
+                                    auth,
+                                    &[#(#target_columns_tokens),*],
+                                    &__gom_batch_values,
+                                    &[#(#search_fields),*],
+                                    &mut __gom_allowed_hits,
+                                )
+                                .await?;
+                            }
+                        });
+                    }
                     search_relation_policy_tokens.push(quote! {
                         #relation_read_source
                         #relation_search_source
@@ -6649,6 +6848,57 @@ fn generate_entity_tokens(
                 .map(|policy| quote! { ::core::option::Option::Some(#policy) })
                 .unwrap_or_else(|| quote! { ::core::option::Option::None });
             let sensitive = field_meta.sensitive;
+            if sensitive {
+                if let Some(span) = field_meta.serde_flatten {
+                    return Err(syn::Error::new(
+                        span,
+                        "#[serde(flatten)] is not supported on #[graphql_orm(sensitive)] fields",
+                    ));
+                }
+                if let Some(span) = field_meta.serde_unsupported_rename {
+                    return Err(syn::Error::new(
+                        span,
+                        "unsupported #[serde(rename(...))] option on #[graphql_orm(sensitive)] field; expected serialize or deserialize",
+                    ));
+                }
+                if let Some(span) = entity_meta.serde_unsupported_rename_all {
+                    return Err(syn::Error::new(
+                        span,
+                        "unsupported #[serde(rename_all(...))] option on an entity with #[graphql_orm(sensitive)] fields; expected serialize or deserialize",
+                    ));
+                }
+                sensitive_json_keys.insert(rust_name.clone());
+                sensitive_json_keys.insert(graphql_name.clone());
+                if let Some(column) = field_meta.db_column.as_deref() {
+                    sensitive_json_keys.insert(column.to_string());
+                }
+                if let Some(serde_serialize_name) = field_meta.serde_serialize_name.as_deref() {
+                    sensitive_json_keys.insert(serde_serialize_name.to_string());
+                } else if let Some(serde_name) = field_meta.serde_name.as_deref() {
+                    sensitive_json_keys.insert(serde_name.to_string());
+                } else if let Some((rule, span)) = entity_meta
+                    .serde_serialize_rename_all
+                    .as_deref()
+                    .zip(entity_meta.serde_serialize_rename_all_span)
+                    .or_else(|| {
+                        entity_meta
+                            .serde_rename_all
+                            .as_deref()
+                            .zip(entity_meta.serde_rename_all_span)
+                    })
+                {
+                    let renamed = crate::naming::serde_apply_rename_rule(&rust_name, rule)
+                        .ok_or_else(|| {
+                            syn::Error::new(
+                                span,
+                                format!(
+                                    "unsupported #[serde(rename_all)] rule `{rule}` on an entity with #[graphql_orm(sensitive)] fields"
+                                ),
+                            )
+                        })?;
+                    sensitive_json_keys.insert(renamed);
+                }
+            }
             persisted_field_rust_names.push(rust_name.clone());
             if field_meta.graphql_readable() || field_meta.allow_search_document {
                 search_document_field_names.push(rust_name.clone());
@@ -7093,6 +7343,9 @@ fn generate_entity_tokens(
             search_column_names.push(qualified_db_col_sql.clone());
             quote! { ::core::option::Option::None }
         };
+        let owns_graphql_output = !schema_only
+            && !legacy_graphql_complex
+            && !has_repository_entity_attribute(&input.attrs);
         let search_tokens = if let Some(search) = &field_meta.search {
             if !is_string_type(field_type) {
                 return Err(syn::Error::new(
@@ -7100,7 +7353,13 @@ fn generate_entity_tokens(
                     "graphql_orm(searchable(...)) is only supported on String or Option<String> fields",
                 ));
             }
-            if !field_meta.graphql_readable() {
+            if !graphql_output_is_statically_readable(
+                field,
+                &field_meta,
+                owns_graphql_output,
+                &input.attrs,
+                true,
+            ) {
                 return Err(syn::Error::new(
                     field.span(),
                     "unreadable fields cannot be full-text searchable",
@@ -7161,7 +7420,13 @@ fn generate_entity_tokens(
                     "graphql_orm(search_json(...)) requires a field marked #[graphql_orm(json)]",
                 ));
             }
-            if !field_meta.graphql_readable() {
+            if !graphql_output_is_statically_readable(
+                field,
+                &field_meta,
+                owns_graphql_output,
+                &input.attrs,
+                true,
+            ) {
                 return Err(syn::Error::new(
                     field.span(),
                     "unreadable fields cannot use full-text search_json paths",
@@ -7259,14 +7524,8 @@ fn generate_entity_tokens(
             }
             None => quote! { ::core::option::Option::None },
         };
-        let is_readable = scalar_output_is_readable(
-            field,
-            &field_meta,
-            !schema_only
-                && !legacy_graphql_complex
-                && !has_repository_entity_attribute(&input.attrs),
-            &input.attrs,
-        );
+        let is_readable =
+            scalar_output_is_readable(field, &field_meta, owns_graphql_output, &input.attrs);
         let is_filterable = field_meta.filter && field_meta.filterable.is_some();
         let is_sortable = field_meta.sortable && field_meta.order;
         let is_date_time = field_meta.is_date_field;
@@ -7461,11 +7720,16 @@ fn generate_entity_tokens(
                 ).await
                 .map_err(::graphql_orm::graphql::errors::graphql_error_from_callback)?;
             };
-            let (return_type, return_expr) = if field_meta.time_offset_datetime {
+            let (return_type, return_expr, scalar_read_this) = if field_meta.time_offset_datetime {
                 let value = if is_option_type(field_type) {
                     quote! { self.#field_name }
                 } else {
                     quote! { ::core::option::Option::Some(self.#field_name) }
+                };
+                let value_this = if is_option_type(field_type) {
+                    quote! { this.#field_name }
+                } else {
+                    quote! { ::core::option::Option::Some(this.#field_name) }
                 };
                 (
                     quote! { #field_type },
@@ -7476,45 +7740,77 @@ fn generate_entity_tokens(
                         }
                         ::core::result::Result::Ok(self.#field_name)
                     },
+                    quote! {
+                        if let ::core::option::Option::Some(value) = #value_this {
+                            ::graphql_orm::graphql::orm::validate_offset_datetime(value)
+                                .map_err(::graphql_orm::graphql::errors::graphql_internal_error)?;
+                        }
+                        ::core::result::Result::Ok(
+                            ::graphql_orm::graphql::wrapper_object::ScalarValue::Borrowed(&this.#field_name),
+                        )
+                    },
                 )
             } else if field_meta.spatial.is_some() {
                 if is_option_type(field_type) {
                     (
                         quote! { ::core::option::Option<::graphql_orm::async_graphql::Json<::graphql_orm::serde_json::Value>> },
                         quote! { ::core::result::Result::Ok(self.#field_name.clone().map(::graphql_orm::async_graphql::Json)) },
+                        quote! {
+                            ::core::result::Result::Ok(
+                                ::graphql_orm::graphql::wrapper_object::ScalarValue::Owned(
+                                    ::std::boxed::Box::new(this.#field_name.clone().map(::graphql_orm::async_graphql::Json)),
+                                ),
+                            )
+                        },
                     )
                 } else {
                     (
                         quote! { ::graphql_orm::async_graphql::Json<::graphql_orm::serde_json::Value> },
                         quote! { ::core::result::Result::Ok(::graphql_orm::async_graphql::Json(self.#field_name.clone())) },
+                        quote! {
+                            ::core::result::Result::Ok(
+                                ::graphql_orm::graphql::wrapper_object::ScalarValue::Owned(
+                                    ::std::boxed::Box::new(::graphql_orm::async_graphql::Json(this.#field_name.clone())),
+                                ),
+                            )
+                        },
                     )
                 }
             } else {
                 (
                     quote! { #field_type },
                     quote! { ::core::result::Result::Ok(self.#field_name.clone()) },
+                    quote! {
+                        ::core::result::Result::Ok(
+                            ::graphql_orm::graphql::wrapper_object::ScalarValue::Borrowed(&this.#field_name),
+                        )
+                    },
                 )
             };
             object_field_names.push(graphql_name.clone());
-            if plain_object && field_meta.spatial.is_none() {
+            let scalar_auth = if plain_object {
                 let subscribable = field_meta.subscribe;
-                let policy = quote! {
-                    ::graphql_orm::graphql::wrapper_object::ScalarFieldPolicy {
-                        entity: #entity_name_lit,
-                        field: #graphql_name,
-                        key: #policy_key,
-                        subscribable: #subscribable,
-                    }
+                let auth = quote! {
+                    ::graphql_orm::graphql::wrapper_object::ScalarFieldAuth::Field(
+                        ::graphql_orm::graphql::wrapper_object::ScalarFieldPolicy {
+                            entity: #entity_name_lit,
+                            field: #graphql_name,
+                            key: #policy_key,
+                            subscribable: #subscribable,
+                        }
+                    )
                 };
                 scalar_object_fields.push(crate::scalar_object::Field {
-                    getter: getter_name.clone(),
                     name: graphql_name.clone(),
                     description: description.to_owned(),
                     output_type: return_type.clone(),
-                    read: return_expr.clone(),
-                    policy,
+                    read_this: scalar_read_this.clone(),
+                    auth: auth.clone(),
                 });
-            }
+                Some(auth)
+            } else {
+                None
+            };
             object_field_methods.push(quote! {
                 #[doc = #description]
                 #[graphql(name = #graphql_name)]
@@ -7532,6 +7828,15 @@ fn generate_entity_tokens(
                 let record_version_description = format!(
                     "Managed record version of this {struct_name}: the value of `{graphql_name}`, advanced by every generated write."
                 );
+                if let Some(auth) = scalar_auth {
+                    scalar_object_fields.push(crate::scalar_object::Field {
+                        name: RECORD_VERSION_FIELD.to_owned(),
+                        description: record_version_description.clone(),
+                        output_type: return_type.clone(),
+                        read_this: scalar_read_this,
+                        auth,
+                    });
+                }
                 let method = quote! {
                     #[doc = #record_version_description]
                     #[graphql(name = "RecordVersion")]
@@ -8041,6 +8346,39 @@ fn generate_entity_tokens(
             quote! { self.#search_pk_field.to_string() }
         };
         let search_key_json_fallback = search_key.clone();
+        let search_relation_hit_method = if !search_relation_hit_checks.is_empty() {
+            quote! {
+                fn authorize_search_relation_hits<'a, B: ::graphql_orm::graphql::orm::OrmBackend>(
+                    hits: &'a [&'a Self],
+                    db: &'a ::graphql_orm::db::Database<B>,
+                    ctx: ::core::option::Option<&'a ::graphql_orm::async_graphql::Context<'_>>,
+                    auth: ::core::option::Option<&'a ::graphql_orm::graphql::orm::DbAuthContext>,
+                ) -> ::graphql_orm::futures::future::BoxFuture<'a, ::graphql_orm::async_graphql::Result<::std::vec::Vec<bool>>>
+                where
+                    Self: ::core::marker::Sized + ::core::marker::Send + ::core::marker::Sync,
+                {
+                    ::std::boxed::Box::pin(async move {
+                        let ::core::option::Option::Some(typed_db) =
+                            (db as &dyn ::core::any::Any)
+                                .downcast_ref::<::graphql_orm::db::Database<#backend_marker>>()
+                        else {
+                            return ::core::result::Result::Err(
+                                ::graphql_orm::graphql::errors::OrmPublicError::new(
+                                    ::graphql_orm::graphql::errors::OrmErrorCode::AuthorizationMisconfigured,
+                                )
+                                .with_internal("search_relation hit authorization backend mismatch")
+                                .into_graphql_error(),
+                            );
+                        };
+                        let mut __gom_allowed_hits = ::std::vec![true; hits.len()];
+                        #(#search_relation_hit_checks)*
+                        ::core::result::Result::Ok(__gom_allowed_hits)
+                    })
+                }
+            }
+        } else {
+            quote! {}
+        };
         quote! {
             impl ::graphql_orm::graphql::orm::SearchableEntity for #struct_name {
                 const SEARCH_KEY_IS_BINARY: bool = #search_pk_is_bytes;
@@ -8086,6 +8424,8 @@ fn generate_entity_tokens(
                     #(#search_relation_policy_tokens)*
                     ::core::option::Option::Some(sources)
                 }
+
+                #search_relation_hit_method
             }
         }
     } else {
@@ -8105,30 +8445,46 @@ fn generate_entity_tokens(
         ));
     }
     let aggregate_field_name_str = aggregate_field_name.to_string();
-    let aggregate_graphql_derive = (!has_repository_entity_attribute(&input.attrs))
-        .then(|| quote! { ::graphql_orm::async_graphql::Enum, });
-    let aggregate_graphql_attribute = (!has_repository_entity_attribute(&input.attrs)).then(|| {
-        quote! { #[graphql(name = #aggregate_field_name_str, rename_items = #field_case_rule)] }
-    });
+    let is_repository_entity = has_repository_entity_attribute(&input.attrs);
     let aggregate_field_definition = if aggregate_field_variants.is_empty() {
         quote! {}
     } else {
+        let aggregate_enum_def = if is_repository_entity {
+            quote! {
+                /// Closed public fields accepted by typed aggregate queries for this entity.
+                #[derive(
+                    Clone,
+                    Copy,
+                    Debug,
+                    Eq,
+                    Hash,
+                    PartialEq,
+                )]
+                #[allow(clippy::enum_variant_names)]
+                pub enum #aggregate_field_name {
+                    #(#aggregate_field_variants),*
+                }
+            }
+        } else {
+            crate::input_object::graphql_enum(quote! {
+                /// Closed public fields accepted by typed aggregate queries for this entity.
+                #[derive(
+                    Clone,
+                    Copy,
+                    Debug,
+                    Eq,
+                    Hash,
+                    PartialEq,
+                )]
+                #[graphql(name = #aggregate_field_name_str, rename_items = #field_case_rule)]
+                #[allow(clippy::enum_variant_names)]
+                pub enum #aggregate_field_name {
+                    #(#aggregate_field_variants),*
+                }
+            })
+        };
         quote! {
-        /// Closed public fields accepted by typed aggregate queries for this entity.
-        #[derive(
-            #aggregate_graphql_derive
-            Clone,
-            Copy,
-            Debug,
-            Eq,
-            Hash,
-            PartialEq,
-        )]
-        #aggregate_graphql_attribute
-        #[allow(clippy::enum_variant_names)]
-        pub enum #aggregate_field_name {
-            #(#aggregate_field_variants),*
-        }
+        #aggregate_enum_def
 
         impl ::graphql_orm::graphql::orm::TypedAggregateField<#struct_name>
             for #aggregate_field_name
@@ -8261,6 +8617,13 @@ fn generate_entity_tokens(
             &record,
             &parts,
         );
+        if plain_object {
+            scalar_object_fields.push(crate::federation::node_id_scalar_field(
+                &struct_name_str,
+                &quote! { #entity_name_lit },
+                &parts,
+            ));
+        }
         object_field_names.push("NodeId".to_owned());
         object_field_methods.push(method.clone());
         identity_field_methods.push(method);
@@ -8400,8 +8763,7 @@ fn generate_entity_tokens(
             &declared_field_names,
             &object_field_methods,
         )
-    } else if identity_field_methods.is_empty()
-        && !scalar_object_fields.is_empty()
+    } else if !scalar_object_fields.is_empty()
         && scalar_object_fields.len() == object_field_methods.len()
         && object_field_names
             .iter()
@@ -8460,6 +8822,14 @@ fn generate_entity_tokens(
         quote! {
             const MSSQL_PARAMETER_TYPES: &'static [(&'static str, &'static str)] =
                 &[#(#mssql_parameter_types),*];
+        }
+    });
+    let sensitive_json_keys_impl = (!sensitive_json_keys.is_empty()).then(|| {
+        let keys = sensitive_json_keys.iter().collect::<Vec<_>>();
+        quote! {
+            fn __gom_sensitive_json_keys() -> &'static [&'static str] {
+                &[#(#keys),*]
+            }
         }
     });
     if schema_only {
@@ -8592,6 +8962,7 @@ fn generate_entity_tokens(
                     ];
                     FIELDS
                 }
+                #sensitive_json_keys_impl
             }
 
             impl ::graphql_orm::graphql::orm::GraphqlSemanticResultTypeMetadata for #struct_name {
@@ -8747,6 +9118,12 @@ fn generate_entity_tokens(
                 ::core::option::Option::None
             }
         }
+    } else if related_clock_find.is_empty() {
+        quote! {
+            fn __gom_find_policy_clock(&self) -> ::core::option::Option<::graphql_orm::graphql::orm::PolicyClock> {
+                ::core::option::Option::None
+            }
+        }
     } else {
         quote! {
             fn __gom_find_policy_clock(&self) -> ::core::option::Option<::graphql_orm::graphql::orm::PolicyClock> {
@@ -8782,6 +9159,206 @@ fn generate_entity_tokens(
     } else {
         quote! {}
     };
+    let is_stable_for_closure_body = if closure_stability_checks.is_empty() {
+        quote! { true }
+    } else {
+        quote! {
+            true #(&& #closure_stability_checks)*
+                && [&self.and, &self.or].into_iter().flatten().flatten().all(Self::is_stable_for_closure)
+                && self.not.as_deref().is_none_or(Self::is_stable_for_closure)
+        }
+    };
+    let order_by_prepare_read_body =
+        if relation_order_prepare.is_empty() && derived_order_clock_checks.is_empty() {
+            quote! {
+                let _ = (ctx, budget);
+                ::core::result::Result::Ok(())
+            }
+        } else {
+            quote! {
+                let _ = (ctx, &budget);
+                if ::graphql_orm::graphql::orm::DatabaseOrderBy::requires_policy_clock(self) {
+                    let _ = ::graphql_orm::graphql::orm::require_policy_clock(ctx)?;
+                }
+                #relation_order_clear
+                #(#relation_order_prepare)*
+                ::core::result::Result::Ok(())
+            }
+        };
+    let validate_without_clock_body =
+        if related_validate.is_empty() && filter_validation_checks.is_empty() {
+            quote! { ::core::result::Result::Ok(()) }
+        } else {
+            quote! {
+                #(#related_validate)*
+                #(#filter_validation_checks)*
+                if let ::core::option::Option::Some(filters) = &self.and {
+                    for filter in filters {
+                        filter.__gom_validate_without_clock()?;
+                    }
+                }
+                if let ::core::option::Option::Some(filters) = &self.or {
+                    for filter in filters {
+                        filter.__gom_validate_without_clock()?;
+                    }
+                }
+                if let ::core::option::Option::Some(filter) = &self.not {
+                    filter.__gom_validate_without_clock()?;
+                }
+                ::core::result::Result::Ok(())
+            }
+        };
+    let prepare_read_method = if related_prepare.is_empty() && !has_clock_derived_scalars {
+        quote! {
+            fn __gom_check_budget(
+                &self,
+                depth: usize,
+                budget: &mut ::graphql_orm::graphql::orm::RelationFilterBudget,
+            ) -> ::graphql_orm::async_graphql::Result<()> {
+                if depth > 8 || !budget.take_node() {
+                    return ::core::result::Result::Err(::graphql_orm::graphql::errors::OrmPublicError::new(
+                        ::graphql_orm::graphql::errors::OrmErrorCode::InvalidInput).into_graphql_error());
+                }
+                for filters in [&self.and, &self.or].into_iter().flatten() {
+                    for filter in filters { filter.__gom_check_budget(depth + 1, budget)?; }
+                }
+                if let ::core::option::Option::Some(filter) = self.not.as_deref() {
+                    filter.__gom_check_budget(depth + 1, budget)?;
+                }
+                ::core::result::Result::Ok(())
+            }
+
+            pub fn __gom_prepare_read<'a>(
+                &'a mut self,
+                _ctx: &'a ::graphql_orm::async_graphql::Context<'_>,
+                depth: usize,
+                budget: &'a mut ::graphql_orm::graphql::orm::RelationFilterBudget,
+            ) -> ::std::pin::Pin<::std::boxed::Box<dyn ::std::future::Future<Output = ::graphql_orm::async_graphql::Result<()>> + Send + 'a>> {
+                let result = if depth == 0 {
+                    ::core::result::Result::Ok(())
+                } else {
+                    self.__gom_check_budget(depth, budget)
+                };
+                ::std::boxed::Box::pin(::std::future::ready(result))
+            }
+        }
+    } else {
+        quote! {
+            pub fn __gom_prepare_read<'a>(
+                &'a mut self,
+                ctx: &'a ::graphql_orm::async_graphql::Context<'_>,
+                depth: usize,
+                budget: &'a mut ::graphql_orm::graphql::orm::RelationFilterBudget,
+            ) -> ::std::pin::Pin<::std::boxed::Box<dyn ::std::future::Future<Output = ::graphql_orm::async_graphql::Result<()>> + Send + 'a>> {
+                ::std::boxed::Box::pin(async move {
+                    #derived_clock_prepare
+                    if depth == 0 && !self.__gom_has_related_filters() { return ::core::result::Result::Ok(()); }
+                    if depth > 8 || !budget.take_node() {
+                        return ::core::result::Result::Err(::graphql_orm::graphql::errors::OrmPublicError::new(
+                            ::graphql_orm::graphql::errors::OrmErrorCode::InvalidInput).into_graphql_error());
+                    }
+                    #related_clear
+                    #(#related_prepare)*
+                    for filters in [&mut self.and, &mut self.or].into_iter().flatten() {
+                        for filter in filters { filter.__gom_prepare_read(ctx, depth + 1, budget).await?; }
+                    }
+                    if let ::core::option::Option::Some(filter) = self.not.as_mut() {
+                        filter.__gom_prepare_read(ctx, depth + 1, budget).await?;
+                    }
+                    if self.__gom_has_related_filters() && self.__gom_contains_spatial_filter() {
+                        return ::core::result::Result::Err(::graphql_orm::graphql::errors::OrmPublicError::new(
+                            ::graphql_orm::graphql::errors::OrmErrorCode::InvalidInput).into_graphql_error());
+                    }
+                    ::core::result::Result::Ok(())
+                })
+            }
+        }
+    };
+    let has_related_filters_body = if related_present.is_empty() {
+        quote! { false }
+    } else {
+        quote! {
+            false #(|| #related_present)*
+                || self.and.as_ref().is_some_and(|fs| fs.iter().any(Self::__gom_has_related_filters))
+                || self.or.as_ref().is_some_and(|fs| fs.iter().any(Self::__gom_has_related_filters))
+                || self.not.as_ref().is_some_and(|f| f.__gom_has_related_filters())
+        }
+    };
+    let has_derived_filters_body = if derived_filter_present_checks.is_empty()
+        && related_derived_checks.is_empty()
+    {
+        quote! { false }
+    } else {
+        quote! {
+            false #(|| #derived_filter_present_checks)*
+                #(|| #related_derived_checks)*
+                || self.and.as_ref().is_some_and(|fs| fs.iter().any(Self::__gom_has_derived_filters))
+                || self.or.as_ref().is_some_and(|fs| fs.iter().any(Self::__gom_has_derived_filters))
+                || self.not.as_ref().is_some_and(|f| f.__gom_has_derived_filters())
+        }
+    };
+    let requires_policy_clock_body = if derived_clock_filter_present_checks.is_empty()
+        && related_clock_checks.is_empty()
+    {
+        quote! { false }
+    } else {
+        quote! {
+            false #(|| #derived_clock_filter_present_checks)*
+                #(|| #related_clock_checks)*
+                || self.and.as_ref().is_some_and(|fs| fs.iter().any(Self::__gom_requires_policy_clock))
+                || self.or.as_ref().is_some_and(|fs| fs.iter().any(Self::__gom_requires_policy_clock))
+                || self.not.as_ref().is_some_and(|f| f.__gom_requires_policy_clock())
+        }
+    };
+    let contains_spatial_filter_body = if filter_contains_spatial_checks.is_empty() {
+        quote! { false }
+    } else {
+        quote! {
+            #(#filter_contains_spatial_checks)*
+
+            if let ::core::option::Option::Some(ref and_filters) = self.and {
+                if and_filters.iter().any(|filter| filter.__gom_contains_spatial_filter()) {
+                    return true;
+                }
+            }
+
+            if let ::core::option::Option::Some(ref or_filters) = self.or {
+                if or_filters.iter().any(|filter| filter.__gom_contains_spatial_filter()) {
+                    return true;
+                }
+            }
+
+            if let ::core::option::Option::Some(ref not_filter) = self.not {
+                if not_filter.__gom_contains_spatial_filter() {
+                    return true;
+                }
+            }
+
+            false
+        }
+    };
+    let require_scalar_write_filter_body = if related_present.is_empty()
+        && derived_filter_present_checks.is_empty()
+        && related_derived_checks.is_empty()
+    {
+        quote! { ::core::result::Result::Ok(()) }
+    } else {
+        quote! {
+            if self.__gom_has_related_filters() {
+                return ::core::result::Result::Err(::graphql_orm::graphql::errors::OrmPublicError::with_message(
+                        ::graphql_orm::graphql::errors::OrmErrorCode::InvalidInput,
+                        "Related-row filters are not supported for bulk writes",
+                ));
+            }
+            if self.__gom_has_derived_filters() {
+                return ::core::result::Result::Err(::graphql_orm::graphql::errors::OrmPublicError::with_message(
+                        ::graphql_orm::graphql::errors::OrmErrorCode::InvalidInput,
+                        "Derived scalar filters are not supported for bulk writes",
+                ));
+            }
+            ::core::result::Result::Ok(())
+        }
+    };
     let derived_clock_validate = if has_clock_derived_scalars {
         quote! {
             if self.__gom_requires_policy_clock() && self.__gom_find_policy_clock().is_none() {
@@ -8806,6 +9383,48 @@ fn generate_entity_tokens(
             }
         }
     };
+    let where_input_definition = {
+        let raw = quote! {
+            // WhereInput for filtering
+            #[derive(Default, Clone, Debug)]
+            #[graphql(name = #where_input_name_str, rename_fields = #field_case_rule)]
+            pub struct #where_input_name {
+                #(#where_input_fields)*
+                #related_storage
+                #derived_clock_storage
+
+                /// Logical AND of conditions
+                pub and: ::core::option::Option<::std::vec::Vec<#where_input_name>>,
+
+                /// Logical OR of conditions
+                pub or: ::core::option::Option<::std::vec::Vec<#where_input_name>>,
+
+                /// Logical NOT of condition
+                pub not: ::core::option::Option<::std::boxed::Box<#where_input_name>>,
+            }
+        };
+        if is_repository_entity {
+            raw
+        } else {
+            crate::input_object::input_object(raw)
+        }
+    };
+    let order_by_definition = {
+        let raw = quote! {
+            // OrderByInput for sorting
+            #[derive(Default, Clone, Debug)]
+            #[graphql(name = #order_by_name_str, rename_fields = #field_case_rule)]
+            pub struct #order_by_name {
+                #(#order_by_fields)*
+                #relation_order_storage
+            }
+        };
+        if is_repository_entity {
+            raw
+        } else {
+            crate::input_object::input_object(raw)
+        }
+    };
     Ok(quote! {
         #(#mssql_resolved_type_checks)*
         #empty_order_diagnostic
@@ -8822,31 +9441,9 @@ fn generate_entity_tokens(
         #(#derived_scalar_definitions)*
         #derived_entity_methods_impl
 
-        // WhereInput for filtering
-        #[derive(::graphql_orm::async_graphql::InputObject, Default, Clone, Debug)]
-        #[graphql(name = #where_input_name_str, rename_fields = #field_case_rule)]
-        pub struct #where_input_name {
-            #(#where_input_fields)*
-            #related_storage
-            #derived_clock_storage
+        #where_input_definition
 
-            /// Logical AND of conditions
-            pub and: ::core::option::Option<::std::vec::Vec<#where_input_name>>,
-
-            /// Logical OR of conditions
-            pub or: ::core::option::Option<::std::vec::Vec<#where_input_name>>,
-
-            /// Logical NOT of condition
-            pub not: ::core::option::Option<::std::boxed::Box<#where_input_name>>,
-        }
-
-        // OrderByInput for sorting
-        #[derive(::graphql_orm::async_graphql::InputObject, Default, Clone, Debug)]
-        #[graphql(name = #order_by_name_str, rename_fields = #field_case_rule)]
-        pub struct #order_by_name {
-            #(#order_by_fields)*
-            #relation_order_storage
-        }
+        #order_by_definition
 
         #order_field_definition
 
@@ -8865,13 +9462,7 @@ fn generate_entity_tokens(
                 ctx: &::graphql_orm::async_graphql::Context<'_>,
                 budget: &mut ::graphql_orm::graphql::orm::RelationFilterBudget,
             ) -> ::graphql_orm::async_graphql::Result<()> {
-                let _ = (ctx, &budget);
-                if ::graphql_orm::graphql::orm::DatabaseOrderBy::requires_policy_clock(self) {
-                    let _ = ::graphql_orm::graphql::orm::require_policy_clock(ctx)?;
-                }
-                #relation_order_clear
-                #(#relation_order_prepare)*
-                ::core::result::Result::Ok(())
+                #order_by_prepare_read_body
             }
         }
 
@@ -8995,9 +9586,7 @@ fn generate_entity_tokens(
             fn entity_type_id() -> ::std::any::TypeId { ::std::any::TypeId::of::<#struct_name>() }
             fn backend() -> ::graphql_orm::graphql::orm::DatabaseBackend { <#backend_marker as ::graphql_orm::graphql::orm::OrmBackend>::DIALECT }
             fn is_stable_for_closure(&self) -> bool {
-                true #(&& #closure_stability_checks)*
-                    && [&self.and, &self.or].into_iter().flatten().flatten().all(Self::is_stable_for_closure)
-                    && self.not.as_deref().is_none_or(Self::is_stable_for_closure)
+                #is_stable_for_closure_body
             }
             fn __gom_row_bound_filter(&self) -> ::core::option::Option<::graphql_orm::graphql::orm::RowBoundFilter> {
                 // The filter renders its own conditions for the row it is
@@ -9174,22 +9763,7 @@ fn generate_entity_tokens(
             #derived_clock_methods
 
             fn __gom_validate_without_clock(&self) -> ::graphql_orm::Result<()> {
-                #(#related_validate)*
-                #(#filter_validation_checks)*
-                if let ::core::option::Option::Some(filters) = &self.and {
-                    for filter in filters {
-                        filter.__gom_validate_without_clock()?;
-                    }
-                }
-                if let ::core::option::Option::Some(filters) = &self.or {
-                    for filter in filters {
-                        filter.__gom_validate_without_clock()?;
-                    }
-                }
-                if let ::core::option::Option::Some(filter) = &self.not {
-                    filter.__gom_validate_without_clock()?;
-                }
-                ::core::result::Result::Ok(())
+                #validate_without_clock_body
             }
 
             /// Resolve related-row predicates under the current request authority.
@@ -9211,72 +9785,22 @@ fn generate_entity_tokens(
                 ::core::result::Result::Ok(())
             }
 
-            pub fn __gom_prepare_read<'a>(
-                &'a mut self,
-                ctx: &'a ::graphql_orm::async_graphql::Context<'_>,
-                depth: usize,
-                budget: &'a mut ::graphql_orm::graphql::orm::RelationFilterBudget,
-            ) -> ::std::pin::Pin<::std::boxed::Box<dyn ::std::future::Future<Output = ::graphql_orm::async_graphql::Result<()>> + Send + 'a>> {
-                ::std::boxed::Box::pin(async move {
-                    #derived_clock_prepare
-                    if depth == 0 && !self.__gom_has_related_filters() { return ::core::result::Result::Ok(()); }
-                    if depth > 8 || !budget.take_node() {
-                        return ::core::result::Result::Err(::graphql_orm::graphql::errors::OrmPublicError::new(
-                            ::graphql_orm::graphql::errors::OrmErrorCode::InvalidInput).into_graphql_error());
-                    }
-                    #related_clear
-                    #(#related_prepare)*
-                    for filters in [&mut self.and, &mut self.or].into_iter().flatten() {
-                        for filter in filters { filter.__gom_prepare_read(ctx, depth + 1, budget).await?; }
-                    }
-                    if let ::core::option::Option::Some(filter) = self.not.as_mut() {
-                        filter.__gom_prepare_read(ctx, depth + 1, budget).await?;
-                    }
-                    if self.__gom_has_related_filters() && self.__gom_contains_spatial_filter() {
-                        return ::core::result::Result::Err(::graphql_orm::graphql::errors::OrmPublicError::new(
-                            ::graphql_orm::graphql::errors::OrmErrorCode::InvalidInput).into_graphql_error());
-                    }
-                    ::core::result::Result::Ok(())
-                })
-            }
+            #prepare_read_method
             #[doc(hidden)]
             pub(crate) fn __gom_require_scalar_write_filter(&self) -> ::std::result::Result<(), ::graphql_orm::graphql::errors::OrmPublicError> {
-                if self.__gom_has_related_filters() {
-                    return ::core::result::Result::Err(::graphql_orm::graphql::errors::OrmPublicError::with_message(
-                            ::graphql_orm::graphql::errors::OrmErrorCode::InvalidInput,
-                            "Related-row filters are not supported for bulk writes",
-                    ));
-                }
-                if self.__gom_has_derived_filters() {
-                    return ::core::result::Result::Err(::graphql_orm::graphql::errors::OrmPublicError::with_message(
-                            ::graphql_orm::graphql::errors::OrmErrorCode::InvalidInput,
-                            "Derived scalar filters are not supported for bulk writes",
-                    ));
-                }
-                ::core::result::Result::Ok(())
+                #require_scalar_write_filter_body
             }
 
             fn __gom_has_related_filters(&self) -> bool {
-                false #(|| #related_present)*
-                    || self.and.as_ref().is_some_and(|fs| fs.iter().any(Self::__gom_has_related_filters))
-                    || self.or.as_ref().is_some_and(|fs| fs.iter().any(Self::__gom_has_related_filters))
-                    || self.not.as_ref().is_some_and(|f| f.__gom_has_related_filters())
+                #has_related_filters_body
             }
 
             fn __gom_has_derived_filters(&self) -> bool {
-                false #(|| #derived_filter_present_checks)*
-                    #(|| #related_derived_checks)*
-                    || self.and.as_ref().is_some_and(|fs| fs.iter().any(Self::__gom_has_derived_filters))
-                    || self.or.as_ref().is_some_and(|fs| fs.iter().any(Self::__gom_has_derived_filters))
-                    || self.not.as_ref().is_some_and(|f| f.__gom_has_derived_filters())
+                #has_derived_filters_body
             }
 
             fn __gom_requires_policy_clock(&self) -> bool {
-                false #(|| #derived_clock_filter_present_checks)*
-                    #(|| #related_clock_checks)*
-                    || self.and.as_ref().is_some_and(|fs| fs.iter().any(Self::__gom_requires_policy_clock))
-                    || self.or.as_ref().is_some_and(|fs| fs.iter().any(Self::__gom_requires_policy_clock))
-                    || self.not.as_ref().is_some_and(|f| f.__gom_requires_policy_clock())
+                #requires_policy_clock_body
             }
 
             fn __gom_to_sql_prefilter_conditions(
@@ -9380,27 +9904,7 @@ fn generate_entity_tokens(
             }
 
             fn __gom_contains_spatial_filter(&self) -> bool {
-                #(#filter_contains_spatial_checks)*
-
-                if let ::core::option::Option::Some(ref and_filters) = self.and {
-                    if and_filters.iter().any(|filter| filter.__gom_contains_spatial_filter()) {
-                        return true;
-                    }
-                }
-
-                if let ::core::option::Option::Some(ref or_filters) = self.or {
-                    if or_filters.iter().any(|filter| filter.__gom_contains_spatial_filter()) {
-                        return true;
-                    }
-                }
-
-                if let ::core::option::Option::Some(ref not_filter) = self.not {
-                    if not_filter.__gom_contains_spatial_filter() {
-                        return true;
-                    }
-                }
-
-                false
+                #contains_spatial_filter_body
             }
 
             fn __gom_matches_entity(
@@ -9649,6 +10153,7 @@ fn generate_entity_tokens(
                 ];
                 FIELDS
             }
+            #sensitive_json_keys_impl
 
             fn repository_policy_record(
                 &self,
@@ -12765,13 +13270,13 @@ mod scalar_object_tests {
             }
         };
         let output = generate_graphql_entity(&input).unwrap().to_string();
-        assert!(output.contains("wrapper_object :: resolve_scalar"));
-        assert!(output.contains("async fn value"));
+        assert!(output.contains("wrapper_object :: resolve_scalar_object"));
+        assert!(!output.contains("async fn value"));
         assert!(!output.contains("async_graphql :: Object]"));
     }
 
     #[test]
-    fn objects_with_extra_generated_fields_retain_the_object_renderer() {
+    fn objects_with_version_spatial_and_node_id_use_shared_scalar_dispatch() {
         for field in [
             quote! { #[graphql_orm(version = "managed", default = "0")] version: i64 },
             quote! {
@@ -12780,7 +13285,7 @@ mod scalar_object_tests {
             },
         ] {
             let input = syn::parse_quote! {
-                #[graphql_entity(backend = "sqlite", table = "records")]
+                #[graphql_entity(backend = "sqlite", table = "records", node_id)]
                 struct Record {
                     #[primary_key]
                     id: String,
@@ -12788,8 +13293,205 @@ mod scalar_object_tests {
                 }
             };
             let output = generate_graphql_entity(&input).unwrap().to_string();
-            assert!(output.contains("async_graphql :: Object]"));
-            assert!(!output.contains("wrapper_object :: resolve_scalar"));
+            assert!(output.contains("wrapper_object :: resolve_scalar_object"));
+            assert!(!output.contains("async_graphql :: Object]"));
         }
     }
+
+    #[test]
+    fn search_language_validation_matches_runtime_rule() {
+        for valid in ["english", "simple", "custom_cfg_2"] {
+            let input = syn::parse_quote! {
+                #[graphql_entity(backend = "sqlite", table = "records")]
+                #[graphql_orm(search(index = true, language = #valid))]
+                struct Record {
+                    #[primary_key]
+                    id: String,
+                    #[graphql_orm(searchable(weight = "A"))]
+                    title: String,
+                }
+            };
+            assert!(
+                generate_graphql_entity(&input).is_ok(),
+                "expected valid search language `{valid}` to succeed"
+            );
+        }
+        let too_long = "a".repeat(64);
+        for invalid in ["", "English", "not a configuration", "1english", &too_long] {
+            let input = syn::parse_quote! {
+                #[graphql_entity(backend = "sqlite", table = "records")]
+                #[graphql_orm(search(index = true, language = #invalid))]
+                struct Record {
+                    #[primary_key]
+                    id: String,
+                    #[graphql_orm(searchable(weight = "A"))]
+                    title: String,
+                }
+            };
+            let error = generate_graphql_entity(&input).expect_err(&format!(
+                "expected invalid search language `{invalid}` to fail"
+            ));
+            assert!(
+                error.to_string().contains("search language"),
+                "unexpected error for `{invalid}`: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn externally_owned_restricted_graphql_outputs_cannot_be_searchable() {
+        let restricted_attrs = [
+            "#[graphql(skip)]",
+            "#[graphql(skip = true)]",
+            "#[graphql(skip_output)]",
+            "#[graphql(skip_output = true)]",
+            "#[graphql(visible = false)]",
+            "#[graphql(visible = \"can_view\")]",
+            "#[graphql(guard = \"AdminGuard\")]",
+            "#[graphql(inaccessible)]",
+            "#[graphql(flatten)]",
+        ];
+        for (object_attr, mode) in [("#[graphql(complex)]", ""), ("", ", schema_only = true")] {
+            for field_attr in restricted_attrs {
+                let searchable_input: DeriveInput = syn::parse_str(&format!(
+                    r#"
+                    {object_attr}
+                    #[graphql_entity(backend = "sqlite", table = "records", plural = "Records" {mode})]
+                    #[graphql_orm(search(index = true))]
+                    struct Record {{
+                        #[primary_key]
+                        #[sortable]
+                        id: String,
+                        {field_attr}
+                        #[graphql_orm(searchable(weight = "A"))]
+                        restricted: String,
+                    }}
+                    "#
+                ))
+                .unwrap();
+                let err = generate_graphql_entity(&searchable_input).expect_err(&format!(
+                    "expected `{field_attr}` with `{object_attr}{mode}` to reject searchable"
+                ));
+                assert!(
+                    err.to_string()
+                        .contains("unreadable fields cannot be full-text searchable"),
+                    "{err}"
+                );
+
+                let search_json_input: DeriveInput = syn::parse_str(&format!(
+                    r#"
+                    {object_attr}
+                    #[graphql_entity(backend = "sqlite", table = "records", plural = "Records" {mode})]
+                    #[graphql_orm(search(index = true))]
+                    struct Record {{
+                        #[primary_key]
+                        #[sortable]
+                        id: String,
+                        {field_attr}
+                        #[graphql_orm(json)]
+                        #[graphql_orm(search_json(path = "$.summary", weight = "C"))]
+                        restricted: Content,
+                    }}
+                    "#
+                ))
+                .unwrap();
+                let err = generate_graphql_entity(&search_json_input).expect_err(&format!(
+                    "expected `{field_attr}` with `{object_attr}{mode}` to reject search_json"
+                ));
+                assert!(
+                    err.to_string()
+                        .contains("unreadable fields cannot use full-text search_json paths"),
+                    "{err}"
+                );
+            }
+
+            // Static read_policy paired with a search policy stays accepted when
+            // `#[graphql_policy_object]` enforces FieldPolicy on the SimpleObject
+            // without adding a custom object guard.
+            let policy_input: DeriveInput = syn::parse_str(&format!(
+                r#"
+                {object_attr}
+                #[graphql_orm_policy_object]
+                #[graphql(guard = "::graphql_orm::graphql::orm::EntityFieldPolicyGuard::<_, ::graphql_orm::graphql::orm::SqliteBackend>::new(self)")]
+                #[graphql_entity(backend = "sqlite", table = "records", plural = "Records" {mode})]
+                #[graphql_orm(search(index = true))]
+                struct Record {{
+                    #[primary_key]
+                    #[sortable]
+                    id: String,
+                    #[graphql_orm(read_policy = "record.secret.read")]
+                    #[graphql_orm(searchable(weight = "A", policy = "record.secret.search"))]
+                    secret: String,
+                }}
+                "#
+            ))
+            .unwrap();
+            assert!(
+                generate_graphql_entity(&policy_input).is_ok(),
+                "read_policy + searchable(policy) under graphql_policy_object must remain accepted for `{object_attr}{mode}`"
+            );
+
+            // Adding a custom object guard alongside graphql_policy_object is
+            // still rejected because custom guards are not enforced by search.
+            let combined_guard_input: DeriveInput = syn::parse_str(&format!(
+                r#"
+                {object_attr}
+                #[graphql_orm_policy_object]
+                #[graphql(guard = "::graphql_orm::async_graphql::GuardExt::and(AdminGuard, ::graphql_orm::graphql::orm::EntityFieldPolicyGuard::<_, ::graphql_orm::graphql::orm::SqliteBackend>::new(self))")]
+                #[graphql_entity(backend = "sqlite", table = "records", plural = "Records" {mode})]
+                #[graphql_orm(search(index = true))]
+                struct Record {{
+                    #[primary_key]
+                    #[sortable]
+                    id: String,
+                    #[graphql_orm(searchable(weight = "A"))]
+                    title: String,
+                }}
+                "#
+            ))
+            .unwrap();
+            assert!(
+                generate_graphql_entity(&combined_guard_input).is_err(),
+                "custom object guard combined with graphql_policy_object must still be rejected for `{object_attr}{mode}`"
+            );
+
+            // Explicitly un-hidden output attributes remain accepted.
+            for allowed_attr in [
+                "#[graphql(skip = false)]",
+                "#[graphql(skip_output = false)]",
+                "#[graphql(visible = true)]",
+                "#[graphql(inaccessible = false)]",
+            ] {
+                let allowed_input: DeriveInput = syn::parse_str(&format!(
+                    r#"
+                    {object_attr}
+                    #[graphql_entity(backend = "sqlite", table = "records", plural = "Records" {mode})]
+                    #[graphql_orm(search(index = true))]
+                    struct Record {{
+                        #[primary_key]
+                        #[sortable]
+                        id: String,
+                        {allowed_attr}
+                        #[graphql_orm(searchable(weight = "A"))]
+                        public_title: String,
+                    }}
+                    "#
+                ))
+                .unwrap();
+                assert!(
+                    generate_graphql_entity(&allowed_input).is_ok(),
+                    "expected `{allowed_attr}` with `{object_attr}{mode}` to be accepted"
+                );
+            }
+        }
+    }
+}
+
+fn valid_search_language(language: &str) -> bool {
+    !language.is_empty()
+        && language.len() <= 63
+        && language.starts_with(|c: char| c.is_ascii_lowercase())
+        && language
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
 }

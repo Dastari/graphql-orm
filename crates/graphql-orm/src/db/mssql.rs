@@ -1553,6 +1553,22 @@ impl MssqlRow {
         Self { inner }
     }
 
+    pub(crate) fn try_get_bit(&self, column: &str) -> crate::Result<Option<bool>> {
+        decode_column(self, column, |value| match value {
+            ColumnData::Bit(value) => Ok(*value),
+            _ => Err(incompatible_column("expected a SQL Server bit column")),
+        })
+        .map_err(map_tiberius_error)
+    }
+
+    pub(crate) fn try_get_text(&self, column: &str) -> crate::Result<Option<String>> {
+        decode_column(self, column, |value| match value {
+            ColumnData::String(value) => Ok(value.as_deref().map(str::to_owned)),
+            _ => Err(incompatible_column("expected a SQL Server text column")),
+        })
+        .map_err(map_tiberius_error)
+    }
+
     /// Decode a column by name or ordinal into the requested Rust type.
     ///
     /// # Errors

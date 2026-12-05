@@ -3,12 +3,44 @@ title: graphql-orm-router changelog
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-04
+last_reviewed: 2026-12-05
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.27.0
+
+- **No action.** Carries no changes beyond 0.26.0; renumbered for the
+  next/breaking line.
+  [Migration](MIGRATION.md#0260-to-0270-renumbered-for-the-nextbreaking-line)
+
+## Unreleased - 0.26.0
+
+- **No action** (refs #548). Add an operation-scoped Hive subscription loss
+  hook that binds each authenticated private-bridge subscription operation to
+  Hive's per-operation `REQUEST_IDENTIFIERS` task scope. Client WebSocket
+  broadcast lag and HTTP SSE / multipart subgraph buffer drops now terminate
+  only the affected operation with `SUBSCRIPTION_CONTINUITY_LOST` without
+  closing sibling operations, unrelated subscribers' WebSockets, or gating new
+  subscription admission. `subscribe` handoffs on a single public WebSocket are
+  serialized until Hive binds the operation (bounded by
+  `connectionInitTimeout`), and any subscription on the supported private-bridge
+  path without an active continuity binding is refused fail-closed with `503` /
+  `SUBSCRIPTION_CONTINUITY_LOST` before planning. Weak-reference request
+  tombstones absorb trailing burst drops until Hive tears down the task, while
+  unattributed losses (such as Hive 0.2.19's WebSocket-subgraph executor
+  drainer) retain the fail-closed runtime-wide fallback.
+  [Migration](MIGRATION.md#0250-to-0260-operation-scoped-subscription-loss-and-bounded-descriptor-limits)
+- **No action** (refs #1067). Add bounded configuration knobs for router
+  descriptor and extension payload byte caps:
+  `RouterConfig::with_max_descriptor_bytes` (`maxDescriptorBytes`, default
+  2 MiB, ceiling 16 MiB) and `RouterConfig::with_max_extension_payload_bytes`
+  (`maxExtensionPayloadBytes`, default 1 MiB, ceiling 16 MiB, bounded by
+  `maxDescriptorBytes`), enforced across static polling and dynamic admin
+  registration.
+  [Migration](MIGRATION.md#0250-to-0260-operation-scoped-subscription-loss-and-bounded-descriptor-limits)
 
 ## Unreleased - 0.25.0
 

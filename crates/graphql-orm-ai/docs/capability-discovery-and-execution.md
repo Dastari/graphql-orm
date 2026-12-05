@@ -1077,7 +1077,7 @@ tool.
 
 **Two identities.** The durable tool-call row keeps both. `tool_id` and
 `tool_fingerprint` are the resolved mutation, and the new nullable
-`provider_tool_id` and `provider_tool_fingerprint` (AI schema module 0.86.0)
+`provider_tool_id` and `provider_tool_fingerprint` (AI schema module 0.89.0)
 are the broker execute definition the provider called. A direct row leaves
 both new columns null. Preparation, approval binding, the protected
 arguments (the resolved closed plan), rules and execution use the resolved
@@ -1112,7 +1112,7 @@ agree:
 - a provider fingerprint other than the current fixed-broker execute
   definition is refused.
 
-A direct row, including every row from before schema module 0.86.0, keeps
+A direct row, including every row from before schema module 0.89.0, keeps
 its own arguments and both columns null.
 
 **Database writers.** With the built-in database-managed content
@@ -1288,7 +1288,7 @@ also gives `selection_stale`. A hidden entry does not reach principal
 resolution or operation selection.
 
 **Two identities.** The wait's tool-call row uses the dual identity of a
-brokered mutation (AI schema module 0.86.0): `tool_id` and
+brokered mutation (AI schema module 0.89.0): `tool_id` and
 `tool_fingerprint` are the subscription, `provider_tool_id` and
 `provider_tool_fingerprint` the broker execute definition, the protected
 arguments the `graphql-orm-ai/brokered-call/v1` evidence envelope around the

@@ -1169,3 +1169,1577 @@ async fn relation_search_sources_require_the_relation_and_target_field_policies(
         );
     }
 }
+
+#[tokio::test]
+async fn row_dependent_field_policy_filters_graphql_search_hits_and_counts() {
+    #[derive(Clone, Default)]
+    struct RowDependentNotesPolicy {
+        denied_row_id: &'static str,
+    }
+
+    impl FieldPolicy for RowDependentNotesPolicy {
+        fn can_read_field<'a>(
+            &'a self,
+            _: &'a async_graphql::Context<'_>,
+            _: &'a Database,
+            entity: &'static str,
+            field: &'static str,
+            _: Option<&'static str>,
+            record: Option<&'a (dyn Any + Send + Sync)>,
+        ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+            Box::pin(async move {
+                if entity == "RefMember"
+                    && field == "notes"
+                    && let Some(member) = record.and_then(|r| r.downcast_ref::<staff::RefMember>())
+                {
+                    return Ok(member.id != self.denied_row_id);
+                }
+                Ok(true)
+            })
+        }
+
+        fn can_read_repository_field<'a>(
+            &'a self,
+            _: Option<AccessContext<'a>>,
+            _: &'a Database,
+            entity: &'static str,
+            field: &'static str,
+            policy_key: Option<&'static str>,
+            record: Option<&'a (dyn Any + Send + Sync)>,
+        ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+            Box::pin(async move {
+                if entity == "RefMember"
+                    && field == "notes"
+                    && policy_key == Some("notes.search")
+                    && let Some(member) = record.and_then(|r| r.downcast_ref::<staff::RefMember>())
+                {
+                    return Ok(member.id != self.denied_row_id);
+                }
+                Ok(true)
+            })
+        }
+
+        fn can_write_field<'a>(
+            &'a self,
+            _: &'a async_graphql::Context<'_>,
+            _: &'a Database,
+            _: &'static str,
+            _: &'static str,
+            _: Option<&'static str>,
+            _: Option<&'a (dyn Any + Send + Sync)>,
+            _: Option<&'a (dyn Any + Send + Sync)>,
+        ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+            Box::pin(async { Ok(true) })
+        }
+    }
+
+    for with_scan_config in [true, false] {
+        let mut db = Database::connect_sqlite("sqlite::memory:").await.unwrap();
+        let target = SchemaModel::from_entities(&[
+            staff::RefGroup::metadata(),
+            staff::RefMember::metadata(),
+        ]);
+        let plan = build_migration_plan(
+            DatabaseBackend::Sqlite,
+            &SchemaModel {
+                extensions: Vec::new(),
+                tables: Vec::new(),
+            },
+            &target,
+        );
+        for statement in &plan.statements {
+            graphql_orm::sqlx::query(statement)
+                .execute(db.pool())
+                .await
+                .unwrap();
+        }
+        execute_sql(
+            &db,
+            &[
+                "INSERT INTO ref_groups (id) VALUES ('d')",
+                "INSERT INTO ref_members (id, group_id, name, score, notes) VALUES \
+                 ('e1','d','alpha sharedterm',40,'plain'),\
+                 ('e2','d','beta sharedterm',90,'needleword')",
+            ],
+        )
+        .await;
+        staff::RefMember::rebuild_search_index(&db).await.unwrap();
+        db.set_field_policy(RowDependentNotesPolicy {
+            denied_row_id: "e2",
+        });
+        let db = if with_scan_config {
+            db.with_authorized_scan_config(AuthorizedScanConfig::new([11; 32], 7, 64))
+        } else {
+            db
+        };
+
+        // Repository search must also enforce row-dependent search policy keys.
+        let repo_denied = staff::RefMember::search_db(
+            &db,
+            SearchInput {
+                query: "needleword".to_owned(),
+                mode: Some(SearchMode::Plain),
+                min_score: None,
+            },
+        )
+        .fetch_all()
+        .await;
+        assert!(
+            repo_denied.is_err(),
+            "row-dependent search policy denial must refuse matching repository hit"
+        );
+
+        let schema = staff::schema_builder(db).finish();
+
+        // Searching a term that exists only in e2's row-denied notes field must
+        // return no hits and totalCount 0 even when only `id` is selected.
+        let hidden = schema
+            .execute(Request::new(
+                "{ refMembersSearch(search: {query: \"needleword\"}) { edges { node { id } } pageInfo { totalCount hasNextPage } } }",
+            ))
+            .await;
+        assert!(
+            hidden.errors.is_empty(),
+            "with_scan_config={with_scan_config}: {:?}",
+            hidden.errors
+        );
+        let hidden_json = hidden.data.into_json().unwrap();
+        assert_eq!(
+            hidden_json["refMembersSearch"]["edges"],
+            serde_json::json!([]),
+            "with_scan_config={with_scan_config}: row-denied search source must not surface hit"
+        );
+        assert_eq!(
+            hidden_json["refMembersSearch"]["pageInfo"]["totalCount"],
+            serde_json::json!(0),
+            "with_scan_config={with_scan_config}: row-denied search source must not inflate totalCount"
+        );
+        assert_eq!(
+            hidden_json["refMembersSearch"]["pageInfo"]["hasNextPage"],
+            serde_json::json!(false),
+        );
+
+        // Searching a shared term returns only e1 and counts only e1.
+        let shared = schema
+            .execute(Request::new(
+                "{ refMembersSearch(search: {query: \"sharedterm\"}, page: {limit: 1}) { edges { node { id } } pageInfo { totalCount hasNextPage } } }",
+            ))
+            .await;
+        assert!(
+            shared.errors.is_empty(),
+            "with_scan_config={with_scan_config}: {:?}",
+            shared.errors
+        );
+        let shared_json = shared.data.into_json().unwrap();
+        assert_eq!(
+            shared_json["refMembersSearch"]["edges"],
+            serde_json::json!([{"node": {"id": "e1"}}]),
+            "with_scan_config={with_scan_config}"
+        );
+        assert_eq!(
+            shared_json["refMembersSearch"]["pageInfo"]["totalCount"],
+            serde_json::json!(1),
+            "with_scan_config={with_scan_config}"
+        );
+        assert_eq!(
+            shared_json["refMembersSearch"]["pageInfo"]["hasNextPage"],
+            serde_json::json!(false),
+            "with_scan_config={with_scan_config}"
+        );
+    }
+}
+
+async fn seeded_staff_members(count: usize) -> Database {
+    let db = Database::connect_sqlite("sqlite::memory:").await.unwrap();
+    let target =
+        SchemaModel::from_entities(&[staff::RefGroup::metadata(), staff::RefMember::metadata()]);
+    let plan = build_migration_plan(
+        DatabaseBackend::Sqlite,
+        &SchemaModel {
+            extensions: Vec::new(),
+            tables: Vec::new(),
+        },
+        &target,
+    );
+    for statement in &plan.statements {
+        graphql_orm::sqlx::query(statement)
+            .execute(db.pool())
+            .await
+            .unwrap();
+    }
+    execute_sql(&db, &["INSERT INTO ref_groups (id) VALUES ('d')"]).await;
+    for index in 0..count {
+        graphql_orm::sqlx::query(
+            "INSERT INTO ref_members (id, group_id, name, score, notes) VALUES (?1, 'd', ?2, 10, 'plain')",
+        )
+        .bind(format!("m{index:03}"))
+        .bind(format!("member {index} commonterm"))
+        .execute(db.pool())
+        .await
+        .unwrap();
+    }
+    staff::RefMember::rebuild_search_index(&db).await.unwrap();
+    db
+}
+
+#[tokio::test]
+async fn field_policy_search_scan_budget_returns_page_limit_exceeded_and_honours_unbounded() {
+    let query = "{ refMembersSearch(search: {query: \"commonterm\"}, page: {limit: 2}) { edges { node { id } } pageInfo { totalCount hasNextPage } } }";
+
+    // Exceeding `PaginationConfig::max_scanned_rows` without `AuthorizedScanConfig`
+    // returns `PAGE_LIMIT_EXCEEDED`.
+    let mut db = seeded_staff_members(12).await;
+    db.set_field_policy(FieldAuthority::default());
+    let limited_pagination = db.clone().with_pagination_config(PaginationConfig {
+        max_scanned_rows: Some(5),
+        ..PaginationConfig::default()
+    });
+    let response = staff::schema_builder(limited_pagination)
+        .finish()
+        .execute(Request::new(query).data(subject()))
+        .await;
+    assert_eq!(response.errors.len(), 1, "{response:?}");
+    assert_eq!(
+        response.errors[0].extensions.as_ref().unwrap().get("code"),
+        Some(&async_graphql::Value::from("PAGE_LIMIT_EXCEEDED"))
+    );
+
+    // Exceeding `AuthorizedScanConfig` on a field-policy-only search scan also
+    // returns `PAGE_LIMIT_EXCEEDED`.
+    let limited_scan = db
+        .clone()
+        .with_authorized_scan_config(AuthorizedScanConfig::new([11; 32], 3, 5));
+    let response = staff::schema_builder(limited_scan)
+        .finish()
+        .execute(Request::new(query).data(subject()))
+        .await;
+    assert_eq!(response.errors.len(), 1, "{response:?}");
+    assert_eq!(
+        response.errors[0].extensions.as_ref().unwrap().get("code"),
+        Some(&async_graphql::Value::from("PAGE_LIMIT_EXCEEDED"))
+    );
+
+    // Matching the exact budget boundary succeeds without false refusal.
+    let exact_boundary = db.clone().with_pagination_config(PaginationConfig {
+        max_scanned_rows: Some(12),
+        ..PaginationConfig::default()
+    });
+    let response = staff::schema_builder(exact_boundary)
+        .finish()
+        .execute(Request::new(query).data(subject()))
+        .await;
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    let data = response.data.into_json().unwrap();
+    assert_eq!(data["refMembersSearch"]["pageInfo"]["totalCount"], 12);
+    assert_eq!(data["refMembersSearch"]["pageInfo"]["hasNextPage"], true);
+
+    // `PaginationConfig::max_scanned_rows: None` scans across multiple batches
+    // without imposing a hidden cap.
+    let mut db_many = seeded_staff_members(125).await;
+    db_many.set_field_policy(FieldAuthority::default());
+    let unbounded = db_many.with_pagination_config(PaginationConfig {
+        max_scanned_rows: None,
+        ..PaginationConfig::default()
+    });
+    let response = staff::schema_builder(unbounded)
+        .finish()
+        .execute(Request::new(query).data(subject()))
+        .await;
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    let data = response.data.into_json().unwrap();
+    assert_eq!(data["refMembersSearch"]["pageInfo"]["totalCount"], 125);
+    assert_eq!(
+        data["refMembersSearch"]["edges"].as_array().unwrap().len(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn row_independent_field_policy_restores_native_search_fast_path() {
+    #[derive(Clone)]
+    struct CountingPolicy {
+        row_independent: bool,
+        record_checks: Arc<AtomicUsize>,
+    }
+
+    impl FieldPolicy for CountingPolicy {
+        fn is_read_field_row_independent(
+            &self,
+            _: &'static str,
+            _: &'static str,
+            _: Option<&'static str>,
+        ) -> bool {
+            self.row_independent
+        }
+
+        fn can_read_field<'a>(
+            &'a self,
+            _: &'a async_graphql::Context<'_>,
+            _: &'a Database,
+            _: &'static str,
+            field: &'static str,
+            _: Option<&'static str>,
+            record: Option<&'a (dyn Any + Send + Sync)>,
+        ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+            if record.is_some() && matches!(field, "name" | "notes") {
+                self.record_checks.fetch_add(1, Ordering::SeqCst);
+            }
+            Box::pin(async { Ok(true) })
+        }
+
+        fn can_write_field<'a>(
+            &'a self,
+            _: &'a async_graphql::Context<'_>,
+            _: &'a Database,
+            _: &'static str,
+            _: &'static str,
+            _: Option<&'static str>,
+            _: Option<&'a (dyn Any + Send + Sync)>,
+            _: Option<&'a (dyn Any + Send + Sync)>,
+        ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+            Box::pin(async { Ok(true) })
+        }
+    }
+
+    let query = "{ refMembersSearch(search: {query: \"commonterm\"}, page: {limit: 2}) { edges { node { id } } pageInfo { totalCount } } }";
+
+    // Default (`is_read_field_row_independent == false`) checks every hit.
+    let mut db_default = seeded_staff_members(25).await;
+    let default_checks = Arc::new(AtomicUsize::new(0));
+    db_default.set_field_policy(CountingPolicy {
+        row_independent: false,
+        record_checks: default_checks.clone(),
+    });
+    let response = staff::schema_builder(db_default)
+        .finish()
+        .execute(Request::new(query).data(subject()))
+        .await;
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    assert!(
+        default_checks.load(Ordering::SeqCst) >= 25,
+        "default policy must inspect every matching hit, got {}",
+        default_checks.load(Ordering::SeqCst)
+    );
+
+    // Explicit opt-in (`is_read_field_row_independent == true`) uses the native
+    // connection path directly without per-hit field callbacks.
+    let mut db_fast = seeded_staff_members(25).await;
+    let fast_checks = Arc::new(AtomicUsize::new(0));
+    db_fast.set_field_policy(CountingPolicy {
+        row_independent: true,
+        record_checks: fast_checks.clone(),
+    });
+    let response = staff::schema_builder(db_fast)
+        .finish()
+        .execute(Request::new(query).data(subject()))
+        .await;
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    let data = response.data.into_json().unwrap();
+    assert_eq!(data["refMembersSearch"]["pageInfo"]["totalCount"], 25);
+    assert_eq!(
+        data["refMembersSearch"]["edges"].as_array().unwrap().len(),
+        2
+    );
+    assert_eq!(
+        fast_checks.load(Ordering::SeqCst),
+        0,
+        "row-independent policy must take the single-query native fast path"
+    );
+}
+
+#[tokio::test]
+async fn row_dependent_field_policy_enforces_search_relation_target_rows() {
+    use catalog::{RefCatalog, RefLabel};
+
+    #[derive(Clone)]
+    struct TargetRowLabelPolicy {
+        denied_label_id: &'static str,
+        row_independent: bool,
+        target_record_checks: Arc<AtomicUsize>,
+    }
+
+    impl FieldPolicy for TargetRowLabelPolicy {
+        fn is_read_field_row_independent(
+            &self,
+            _: &'static str,
+            _: &'static str,
+            _: Option<&'static str>,
+        ) -> bool {
+            self.row_independent
+        }
+
+        fn can_read_field<'a>(
+            &'a self,
+            _: &'a async_graphql::Context<'_>,
+            _: &'a Database,
+            entity: &'static str,
+            field: &'static str,
+            _: Option<&'static str>,
+            record: Option<&'a (dyn Any + Send + Sync)>,
+        ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+            Box::pin(async move {
+                if entity == "RefLabel"
+                    && field == "label"
+                    && let Some(label) = record.and_then(|r| r.downcast_ref::<RefLabel>())
+                {
+                    self.target_record_checks.fetch_add(1, Ordering::SeqCst);
+                    return Ok(label.id != self.denied_label_id);
+                }
+                Ok(true)
+            })
+        }
+
+        fn can_read_repository_field<'a>(
+            &'a self,
+            _: Option<AccessContext<'a>>,
+            _: &'a Database,
+            entity: &'static str,
+            field: &'static str,
+            _: Option<&'static str>,
+            record: Option<&'a (dyn Any + Send + Sync)>,
+        ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+            Box::pin(async move {
+                if entity == "RefLabel"
+                    && field == "label"
+                    && let Some(label) = record.and_then(|r| r.downcast_ref::<RefLabel>())
+                {
+                    self.target_record_checks.fetch_add(1, Ordering::SeqCst);
+                    return Ok(label.id != self.denied_label_id);
+                }
+                Ok(true)
+            })
+        }
+
+        fn can_write_field<'a>(
+            &'a self,
+            _: &'a async_graphql::Context<'_>,
+            _: &'a Database,
+            _: &'static str,
+            _: &'static str,
+            _: Option<&'static str>,
+            _: Option<&'a (dyn Any + Send + Sync)>,
+            _: Option<&'a (dyn Any + Send + Sync)>,
+        ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+            Box::pin(async { Ok(true) })
+        }
+    }
+
+    let setup = |row_independent: bool| async move {
+        let mut db = Database::connect_sqlite("sqlite::memory:").await.unwrap();
+        let target = SchemaModel::from_entities(&[RefCatalog::metadata(), RefLabel::metadata()]);
+        let plan = build_migration_plan(
+            DatabaseBackend::Sqlite,
+            &SchemaModel {
+                extensions: Vec::new(),
+                tables: Vec::new(),
+            },
+            &target,
+        );
+        for statement in &plan.statements {
+            graphql_orm::sqlx::query(statement)
+                .execute(db.pool())
+                .await
+                .unwrap();
+        }
+        execute_sql(
+            &db,
+            &[
+                "INSERT INTO ref_catalogs (id, title) VALUES ('c1','sharedcatalog first'),('c2','sharedcatalog second')",
+                "INSERT INTO ref_labels (id, catalog_id, label) VALUES ('l1','c1','restrictedlabel'),('l2','c2','visiblelabel')",
+            ],
+        )
+        .await;
+        RefCatalog::rebuild_search_index(&db).await.unwrap();
+        // Populate the denormalized search documents with the copied relation
+        // chunks (`RefLabel.label`) so search queries can match relation text.
+        let index = RefCatalog::search_index().unwrap();
+        let tx = db.pool().begin().await.unwrap();
+        let mut ctx = graphql_orm::graphql::orm::MutationContext::new(&db, tx);
+        for (id, title, label) in [
+            ("c1", "sharedcatalog first", "restrictedlabel"),
+            ("c2", "sharedcatalog second", "visiblelabel"),
+        ] {
+            let doc = graphql_orm::graphql::orm::SearchDocument {
+                entity_pk: id.to_owned(),
+                entity_pk_json: serde_json::json!(id),
+                chunks: vec![
+                    graphql_orm::graphql::orm::SearchDocumentChunk {
+                        source: graphql_orm::graphql::orm::SearchDocumentSource::Field {
+                            field_name: "title",
+                        },
+                        weight: graphql_orm::graphql::orm::SearchWeight::A,
+                        text: title.to_owned(),
+                    },
+                    graphql_orm::graphql::orm::SearchDocumentChunk {
+                        source: graphql_orm::graphql::orm::SearchDocumentSource::RelationField {
+                            relation_field: "labels",
+                            target_field: "label",
+                        },
+                        weight: graphql_orm::graphql::orm::SearchWeight::B,
+                        text: label.to_owned(),
+                    },
+                ],
+            };
+            graphql_orm::graphql::orm::upsert_search_document_on(&mut ctx, index, &doc)
+                .await
+                .unwrap();
+        }
+        ctx.commit_and_emit().await.unwrap();
+        let checks = Arc::new(AtomicUsize::new(0));
+        db.set_field_policy(TargetRowLabelPolicy {
+            denied_label_id: "l1",
+            row_independent,
+            target_record_checks: checks.clone(),
+        });
+        (db, checks)
+    };
+
+    let (db, checks) = setup(false).await;
+    // Repository search refuses hits whose copied target row is denied.
+    let repo_denied = RefCatalog::search_db(
+        &db,
+        SearchInput {
+            query: "restrictedlabel".to_owned(),
+            mode: Some(SearchMode::Plain),
+            min_score: None,
+        },
+    )
+    .fetch_all()
+    .await;
+    assert!(
+        repo_denied.is_err(),
+        "repository search must refuse hits with a denied search_relation target row"
+    );
+    let repo_allowed = RefCatalog::search_db(
+        &db,
+        SearchInput {
+            query: "visiblelabel".to_owned(),
+            mode: Some(SearchMode::Plain),
+            min_score: None,
+        },
+    )
+    .fetch_all()
+    .await
+    .unwrap();
+    assert_eq!(repo_allowed.len(), 1);
+    assert_eq!(repo_allowed[0].entity.id, "c2");
+
+    // GraphQL search omits hits whose copied target row denies the copied field
+    // and excludes them from totalCount.
+    let schema = catalog::schema_builder(db).finish();
+    let hidden = schema
+        .execute(
+            Request::new(
+                "{ refCatalogsSearch(search: {query: \"restrictedlabel\"}) { edges { node { id } } pageInfo { totalCount hasNextPage } } }",
+            )
+            .data(scoped(&["labels.list"])),
+        )
+        .await;
+    assert!(hidden.errors.is_empty(), "{:?}", hidden.errors);
+    let hidden_json = hidden.data.into_json().unwrap();
+    assert_eq!(
+        hidden_json["refCatalogsSearch"]["edges"],
+        serde_json::json!([])
+    );
+    assert_eq!(
+        hidden_json["refCatalogsSearch"]["pageInfo"]["totalCount"],
+        0
+    );
+    assert_eq!(
+        hidden_json["refCatalogsSearch"]["pageInfo"]["hasNextPage"],
+        false
+    );
+
+    let shared = schema
+        .execute(
+            Request::new(
+                "{ refCatalogsSearch(search: {query: \"sharedcatalog\"}) { edges { node { id } } pageInfo { totalCount } } }",
+            )
+            .data(scoped(&["labels.list"])),
+        )
+        .await;
+    assert!(shared.errors.is_empty(), "{:?}", shared.errors);
+    let shared_json = shared.data.into_json().unwrap();
+    assert_eq!(
+        shared_json["refCatalogsSearch"]["edges"],
+        serde_json::json!([{"node": {"id": "c2"}}])
+    );
+    assert_eq!(
+        shared_json["refCatalogsSearch"]["pageInfo"]["totalCount"],
+        1
+    );
+    assert!(checks.load(Ordering::SeqCst) > 0);
+
+    // When all local and relation sources are declared row-independent, the
+    // native fast path runs with zero per-row target callbacks.
+    let (db_fast, fast_checks) = setup(true).await;
+    let schema_fast = catalog::schema_builder(db_fast).finish();
+    let fast = schema_fast
+        .execute(
+            Request::new(
+                "{ refCatalogsSearch(search: {query: \"sharedcatalog\"}) { edges { node { id } } pageInfo { totalCount } } }",
+            )
+            .data(scoped(&["labels.list"])),
+        )
+        .await;
+    assert!(fast.errors.is_empty(), "{:?}", fast.errors);
+    let fast_json = fast.data.into_json().unwrap();
+    assert_eq!(fast_json["refCatalogsSearch"]["pageInfo"]["totalCount"], 2);
+    assert_eq!(fast_checks.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn search_relation_target_checks_are_batched_per_candidate_batch_and_observed() {
+    use catalog::{RefCatalog, RefLabel};
+    use std::sync::Mutex;
+
+    struct CaptureSql(Arc<Mutex<Vec<String>>>);
+    impl ReadQueryObserver for CaptureSql {
+        fn on_read(&self, sql: &str, _: usize) {
+            self.0.lock().unwrap().push(sql.to_owned());
+        }
+    }
+
+    struct BatchTargetLabelPolicy;
+    impl FieldPolicy for BatchTargetLabelPolicy {
+        fn can_read_field<'a>(
+            &'a self,
+            _: &'a async_graphql::Context<'_>,
+            _: &'a Database,
+            entity: &'static str,
+            field: &'static str,
+            _: Option<&'static str>,
+            record: Option<&'a (dyn Any + Send + Sync)>,
+        ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+            Box::pin(async move {
+                if entity == "RefLabel"
+                    && field == "label"
+                    && let Some(label) = record.and_then(|r| r.downcast_ref::<RefLabel>())
+                {
+                    return Ok(label.id != "l2" && label.id != "l4");
+                }
+                Ok(true)
+            })
+        }
+
+        fn can_read_repository_field<'a>(
+            &'a self,
+            _: Option<AccessContext<'a>>,
+            _: &'a Database,
+            entity: &'static str,
+            field: &'static str,
+            _: Option<&'static str>,
+            record: Option<&'a (dyn Any + Send + Sync)>,
+        ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+            Box::pin(async move {
+                if entity == "RefLabel"
+                    && field == "label"
+                    && let Some(label) = record.and_then(|r| r.downcast_ref::<RefLabel>())
+                {
+                    return Ok(label.id != "l2" && label.id != "l4");
+                }
+                Ok(true)
+            })
+        }
+
+        fn can_write_field<'a>(
+            &'a self,
+            _: &'a async_graphql::Context<'_>,
+            _: &'a Database,
+            _: &'static str,
+            _: &'static str,
+            _: Option<&'static str>,
+            _: Option<&'a (dyn Any + Send + Sync)>,
+            _: Option<&'a (dyn Any + Send + Sync)>,
+        ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+            Box::pin(async { Ok(true) })
+        }
+    }
+
+    let mut db = Database::connect_sqlite("sqlite::memory:").await.unwrap();
+    let target = SchemaModel::from_entities(&[RefCatalog::metadata(), RefLabel::metadata()]);
+    let plan = build_migration_plan(
+        DatabaseBackend::Sqlite,
+        &SchemaModel {
+            extensions: Vec::new(),
+            tables: Vec::new(),
+        },
+        &target,
+    );
+    for statement in &plan.statements {
+        graphql_orm::sqlx::query(statement)
+            .execute(db.pool())
+            .await
+            .unwrap();
+    }
+    execute_sql(
+        &db,
+        &[
+            "INSERT INTO ref_catalogs (id, title) VALUES \
+             ('c1','batchcatalog allowedbatch 1'),\
+             ('c2','batchcatalog denied 2'),\
+             ('c3','batchcatalog allowedbatch 3'),\
+             ('c4','batchcatalog denied 4'),\
+             ('c5','batchcatalog allowedbatch 5')",
+            "INSERT INTO ref_labels (id, catalog_id, label) VALUES \
+             ('l1','c1','ok1'),\
+             ('l2','c2','hidden2'),\
+             ('l3','c3','ok3'),\
+             ('l4','c4','hidden4'),\
+             ('l5','c5','ok5')",
+        ],
+    )
+    .await;
+    RefCatalog::rebuild_search_index(&db).await.unwrap();
+    db.set_field_policy(BatchTargetLabelPolicy);
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let db = db.with_read_query_observer(CaptureSql(observed.clone()));
+
+    let schema = catalog::schema_builder(db.clone()).finish();
+    // An all-allowed batch with exact key matches stays on the single-query
+    // batched `IN (...)` fast path.
+    let allowed_response = schema
+        .execute(
+            Request::new(
+                "{ refCatalogsSearch(search: {query: \"allowedbatch\"}) { edges { node { id } } pageInfo { totalCount } } }",
+            )
+            .data(scoped(&["labels.list"])),
+        )
+        .await;
+    assert!(
+        allowed_response.errors.is_empty(),
+        "{:?}",
+        allowed_response.errors
+    );
+    let allowed_data = allowed_response.data.into_json().unwrap();
+    assert_eq!(
+        allowed_data["refCatalogsSearch"]["pageInfo"]["totalCount"],
+        3
+    );
+    let allowed_target_queries = observed
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|sql| sql.contains("ref_labels"))
+        .cloned()
+        .collect::<Vec<_>>();
+    assert_eq!(
+        allowed_target_queries.len(),
+        1,
+        "all-allowed candidate batch must issue a single observed ref_labels batch query: {allowed_target_queries:?}"
+    );
+    assert!(
+        allowed_target_queries[0].contains(" IN ("),
+        "batched lookup must use IN (...): {}",
+        allowed_target_queries[0]
+    );
+
+    // When a chunk contains denied target rows (`l2`, `l4`), exact-matched denied
+    // keys (`c2`, `c4`) are denied immediately and the remaining not-yet-denied
+    // keys (`c1`, `c3`, `c5`) are re-checked per key using database equality.
+    observed.lock().unwrap().clear();
+    let response = schema
+        .execute(
+            Request::new(
+                "{ refCatalogsSearch(search: {query: \"batchcatalog\"}) { edges { node { id } } pageInfo { totalCount } } }",
+            )
+            .data(scoped(&["labels.list"])),
+        )
+        .await;
+    assert!(response.errors.is_empty(), "{:?}", response.errors);
+    let data = response.data.into_json().unwrap();
+    assert_eq!(data["refCatalogsSearch"]["pageInfo"]["totalCount"], 3);
+    let ids = data["refCatalogsSearch"]["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|edge| edge["node"]["id"].as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(ids.len(), 3);
+    assert!(
+        ids.iter()
+            .all(|id| matches!(id.as_str(), "c1" | "c3" | "c5"))
+    );
+
+    let target_queries = observed
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|sql| sql.contains("ref_labels"))
+        .cloned()
+        .collect::<Vec<_>>();
+    assert_eq!(
+        target_queries.len(),
+        4,
+        "chunk with 2 exact-matched denials and 3 remaining keys must run 1 batch IN (...) query plus 3 per-key rechecks: {target_queries:?}"
+    );
+    assert!(
+        target_queries[0].contains(" IN ("),
+        "initial batched lookup must use IN (...): {}",
+        target_queries[0]
+    );
+    assert!(
+        target_queries[1..]
+            .iter()
+            .all(|sql| !sql.contains(" IN (") && sql.contains(" = ?")),
+        "per-key rechecks must use WHERE col = ?: {target_queries:?}"
+    );
+
+    observed.lock().unwrap().clear();
+    let repo_hits = RefCatalog::search_db(
+        &db,
+        SearchInput {
+            query: "allowedbatch".to_owned(),
+            mode: Some(SearchMode::Plain),
+            min_score: None,
+        },
+    )
+    .fetch_all()
+    .await
+    .unwrap();
+    assert_eq!(repo_hits.len(), 3);
+    let repo_target_queries = observed
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|sql| sql.contains("ref_labels"))
+        .cloned()
+        .collect::<Vec<_>>();
+    assert_eq!(
+        repo_target_queries.len(),
+        1,
+        "repository search must batch ref_labels checks per batch: {repo_target_queries:?}"
+    );
+    assert!(
+        repo_target_queries[0].contains(" IN ("),
+        "repository batched lookup must use IN (...): {}",
+        repo_target_queries[0]
+    );
+}
+
+#[tokio::test]
+async fn search_relation_batch_denies_case_and_trailing_space_collation_variants() {
+    use catalog::{RefCatalog, RefLabel};
+
+    struct DenySpecificLabel(&'static str);
+    impl FieldPolicy for DenySpecificLabel {
+        fn can_read_field<'a>(
+            &'a self,
+            _: &'a async_graphql::Context<'_>,
+            _: &'a Database,
+            entity: &'static str,
+            field: &'static str,
+            _: Option<&'static str>,
+            record: Option<&'a (dyn Any + Send + Sync)>,
+        ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+            Box::pin(async move {
+                if entity == "RefLabel"
+                    && field == "label"
+                    && let Some(label) = record.and_then(|r| r.downcast_ref::<RefLabel>())
+                {
+                    return Ok(label.id != self.0);
+                }
+                Ok(true)
+            })
+        }
+
+        fn can_write_field<'a>(
+            &'a self,
+            _: &'a async_graphql::Context<'_>,
+            _: &'a Database,
+            _: &'static str,
+            _: &'static str,
+            _: Option<&'static str>,
+            _: Option<&'a (dyn Any + Send + Sync)>,
+            _: Option<&'a (dyn Any + Send + Sync)>,
+        ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+            Box::pin(async { Ok(true) })
+        }
+    }
+
+    for (collation, exact_key, variant_key) in
+        [("NOCASE", "abc", "ABC"), ("RTRIM", "pad", "pad   ")]
+    {
+        let mut db = Database::connect_sqlite("sqlite::memory:").await.unwrap();
+        let target = SchemaModel::from_entities(&[RefCatalog::metadata(), RefLabel::metadata()]);
+        let plan = build_migration_plan(
+            DatabaseBackend::Sqlite,
+            &SchemaModel {
+                extensions: Vec::new(),
+                tables: Vec::new(),
+            },
+            &target,
+        );
+        for statement in &plan.statements {
+            let statement =
+                if statement.contains("CREATE TABLE") && statement.contains("ref_labels") {
+                    assert!(
+                        statement.contains("catalog_id TEXT NOT NULL"),
+                        "unexpected ref_labels DDL: {statement}"
+                    );
+                    statement.replace(
+                        "catalog_id TEXT NOT NULL",
+                        &format!("catalog_id TEXT NOT NULL COLLATE {collation}"),
+                    )
+                } else {
+                    statement.clone()
+                };
+            graphql_orm::sqlx::query(&statement)
+                .execute(db.pool())
+                .await
+                .unwrap();
+        }
+        execute_sql(
+            &db,
+            &[
+                &format!(
+                    "INSERT INTO ref_catalogs (id, title) VALUES \
+                     ('{exact_key}','collationbatch first'),\
+                     ('{variant_key}','collationbatch second'),\
+                     ('other','collationbatch third')"
+                ),
+                &format!(
+                    "INSERT INTO ref_labels (id, catalog_id, label) VALUES \
+                     ('l_denied','{exact_key}','restricted'),\
+                     ('l_ok','other','public')"
+                ),
+            ],
+        )
+        .await;
+        RefCatalog::rebuild_search_index(&db).await.unwrap();
+        db.set_field_policy(DenySpecificLabel("l_denied"));
+
+        let schema = catalog::schema_builder(db).finish();
+        let response = schema
+            .execute(
+                Request::new(
+                    "{ refCatalogsSearch(search: {query: \"collationbatch\"}) { edges { node { id } } pageInfo { totalCount } } }",
+                )
+                .data(scoped(&["labels.list"])),
+            )
+            .await;
+        assert!(
+            response.errors.is_empty(),
+            "{collation}: {:?}",
+            response.errors
+        );
+        let data = response.data.into_json().unwrap();
+        assert_eq!(
+            data["refCatalogsSearch"]["edges"],
+            serde_json::json!([{"node": {"id": "other"}}]),
+            "{collation}: denied target row for '{exact_key}' must also deny collation-equivalent hit '{variant_key}'"
+        );
+        assert_eq!(
+            data["refCatalogsSearch"]["pageInfo"]["totalCount"], 1,
+            "{collation}: denied collation-equivalent hit must be excluded from totalCount"
+        );
+    }
+}
+
+#[tokio::test]
+async fn search_relation_batch_denies_custom_collation_accent_width_nul_and_numeric_variants() {
+    use catalog::{RefCatalog, RefLabel};
+    use graphql_orm::sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+
+    struct DenySpecificLabel(&'static str);
+    impl FieldPolicy for DenySpecificLabel {
+        fn can_read_field<'a>(
+            &'a self,
+            _: &'a async_graphql::Context<'_>,
+            _: &'a Database,
+            entity: &'static str,
+            field: &'static str,
+            _: Option<&'static str>,
+            record: Option<&'a (dyn Any + Send + Sync)>,
+        ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+            Box::pin(async move {
+                if entity == "RefLabel"
+                    && field == "label"
+                    && let Some(label) = record.and_then(|r| r.downcast_ref::<RefLabel>())
+                {
+                    return Ok(label.id != self.0);
+                }
+                Ok(true)
+            })
+        }
+
+        fn can_write_field<'a>(
+            &'a self,
+            _: &'a async_graphql::Context<'_>,
+            _: &'a Database,
+            _: &'static str,
+            _: &'static str,
+            _: Option<&'static str>,
+            _: Option<&'a (dyn Any + Send + Sync)>,
+            _: Option<&'a (dyn Any + Send + Sync)>,
+        ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+            Box::pin(async { Ok(true) })
+        }
+    }
+
+    fn fold_for_test_collation(input: &str) -> String {
+        let mut normalized = String::with_capacity(input.len());
+        for ch in input.chars() {
+            let mapped = match ch {
+                '\0' => continue,
+                '\u{3000}' => ' ',
+                '\u{FF01}'..='\u{FF5E}' => char::from_u32(ch as u32 - 0xFEE0).unwrap_or(ch),
+                'é' | 'É' => 'e',
+                other => other,
+            };
+            normalized.push(mapped.to_ascii_lowercase());
+        }
+        // Strip leading zeros from digit runs before dropping punctuation so
+        // punctuation-ignoring and numeric-collation variants both equate.
+        let mut numeric_stripped = String::with_capacity(normalized.len());
+        let bytes = normalized.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i].is_ascii_digit() {
+                let start = i;
+                while i < bytes.len() && bytes[i].is_ascii_digit() {
+                    i += 1;
+                }
+                let trimmed = normalized[start..i].trim_start_matches('0');
+                if trimmed.is_empty() {
+                    numeric_stripped.push('0');
+                } else {
+                    numeric_stripped.push_str(trimmed);
+                }
+            } else {
+                numeric_stripped.push(bytes[i] as char);
+                i += 1;
+            }
+        }
+        numeric_stripped
+            .chars()
+            .filter(|ch| ch.is_ascii_alphanumeric())
+            .collect()
+    }
+
+    let cases: &[(&str, &str, &str)] = &[
+        // (case_name, denied_target_key, variant_hit_key)
+        ("accent_ascii_target", "cafe", "café"),
+        ("accent_nonascii_target", "café", "cafe"),
+        ("fullwidth_ascii_target", "ABC", "ＡＢＣ"),
+        ("fullwidth_nonascii_target", "ＡＢＣ", "ABC"),
+        ("nul_ascii_target", "nul", "nul\0"),
+        ("nul_nonascii_target", "nul\0", "nul"),
+        ("punctuation_and_leading_zero", "item-007", "ITEM_7"),
+        ("numeric_date_leading_zero", "2026-01-05", "2026-1-5"),
+    ];
+
+    for &(case_name, target_key, variant_key) in cases {
+        let options = SqliteConnectOptions::new()
+            .in_memory(true)
+            .collation("FOLD", |left, right| {
+                fold_for_test_collation(left).cmp(&fold_for_test_collation(right))
+            });
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .unwrap();
+        let mut db = Database::builder(pool).build();
+        let target = SchemaModel::from_entities(&[RefCatalog::metadata(), RefLabel::metadata()]);
+        let plan = build_migration_plan(
+            DatabaseBackend::Sqlite,
+            &SchemaModel {
+                extensions: Vec::new(),
+                tables: Vec::new(),
+            },
+            &target,
+        );
+        for statement in &plan.statements {
+            let statement =
+                if statement.contains("CREATE TABLE") && statement.contains("ref_labels") {
+                    assert!(
+                        statement.contains("catalog_id TEXT NOT NULL"),
+                        "unexpected ref_labels DDL: {statement}"
+                    );
+                    statement.replace(
+                        "catalog_id TEXT NOT NULL",
+                        "catalog_id TEXT NOT NULL COLLATE FOLD",
+                    )
+                } else {
+                    statement.clone()
+                };
+            graphql_orm::sqlx::query(&statement)
+                .execute(db.pool())
+                .await
+                .unwrap();
+        }
+        for (id, title) in [
+            (target_key, "collationbatch first"),
+            (variant_key, "collationbatch second"),
+            ("other", "collationbatch third"),
+        ] {
+            graphql_orm::sqlx::query("INSERT INTO ref_catalogs (id, title) VALUES (?1, ?2)")
+                .bind(id)
+                .bind(title)
+                .execute(db.pool())
+                .await
+                .unwrap();
+        }
+        for (id, catalog_id, label) in [
+            ("l_denied", target_key, "restricted"),
+            ("l_ok", "other", "public"),
+        ] {
+            graphql_orm::sqlx::query(
+                "INSERT INTO ref_labels (id, catalog_id, label) VALUES (?1, ?2, ?3)",
+            )
+            .bind(id)
+            .bind(catalog_id)
+            .bind(label)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        }
+        // Sanity check that SQLite's custom collation equates the variant key
+        // with the denied target row.
+        let matched_count: i64 = graphql_orm::sqlx::query_scalar(
+            "SELECT COUNT(*) FROM ref_labels WHERE catalog_id = ?1",
+        )
+        .bind(variant_key)
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(
+            matched_count, 1,
+            "{case_name}: sanity check expected FOLD collation to equate {variant_key:?} with {target_key:?}"
+        );
+
+        RefCatalog::rebuild_search_index(&db).await.unwrap();
+        db.set_field_policy(DenySpecificLabel("l_denied"));
+
+        let schema = catalog::schema_builder(db).finish();
+        let response = schema
+            .execute(
+                Request::new(
+                    "{ refCatalogsSearch(search: {query: \"collationbatch\"}) { edges { node { id } } pageInfo { totalCount } } }",
+                )
+                .data(scoped(&["labels.list"])),
+            )
+            .await;
+        assert!(
+            response.errors.is_empty(),
+            "{case_name}: {:?}",
+            response.errors
+        );
+        let data = response.data.into_json().unwrap();
+        assert_eq!(
+            data["refCatalogsSearch"]["edges"],
+            serde_json::json!([{"node": {"id": "other"}}]),
+            "{case_name}: denied target row for {target_key:?} must also deny collation-equivalent hit {variant_key:?} while keeping unrelated allowed hit visible"
+        );
+        assert_eq!(
+            data["refCatalogsSearch"]["pageInfo"]["totalCount"], 1,
+            "{case_name}: denied collation-equivalent hit must be excluded from totalCount"
+        );
+    }
+}
+
+#[tokio::test]
+async fn search_relation_chunk_denial_uses_database_equality_and_preserves_unrelated_allowed_hits()
+{
+    use catalog::{RefCatalog, RefLabel};
+    use graphql_orm::sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+
+    struct DenyLabelIds(&'static [&'static str]);
+    impl FieldPolicy for DenyLabelIds {
+        fn can_read_field<'a>(
+            &'a self,
+            _: &'a async_graphql::Context<'_>,
+            _: &'a Database,
+            entity: &'static str,
+            field: &'static str,
+            _: Option<&'static str>,
+            record: Option<&'a (dyn Any + Send + Sync)>,
+        ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+            Box::pin(async move {
+                if entity == "RefLabel"
+                    && field == "label"
+                    && let Some(label) = record.and_then(|r| r.downcast_ref::<RefLabel>())
+                {
+                    return Ok(!self.0.contains(&label.id.as_str()));
+                }
+                Ok(true)
+            })
+        }
+
+        fn can_write_field<'a>(
+            &'a self,
+            _: &'a async_graphql::Context<'_>,
+            _: &'a Database,
+            _: &'static str,
+            _: &'static str,
+            _: Option<&'static str>,
+            _: Option<&'a (dyn Any + Send + Sync)>,
+            _: Option<&'a (dyn Any + Send + Sync)>,
+        ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+            Box::pin(async { Ok(true) })
+        }
+    }
+
+    // Custom collation equating ASCII `v` and `w` (like traditional Finnish/Swedish
+    // tailorings) so printable-ASCII strings `vax` and `wax` compare equal.
+    let setup = |denied_ids: &'static [&'static str]| async move {
+        let options =
+            SqliteConnectOptions::new()
+                .in_memory(true)
+                .collation("VW_TRAD", |left, right| {
+                    let fold = |s: &str| s.to_ascii_lowercase().replace('w', "v");
+                    fold(left).cmp(&fold(right))
+                });
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .unwrap();
+        let mut db = Database::builder(pool).build();
+        let target = SchemaModel::from_entities(&[RefCatalog::metadata(), RefLabel::metadata()]);
+        let plan = build_migration_plan(
+            DatabaseBackend::Sqlite,
+            &SchemaModel {
+                extensions: Vec::new(),
+                tables: Vec::new(),
+            },
+            &target,
+        );
+        for statement in &plan.statements {
+            let statement =
+                if statement.contains("CREATE TABLE") && statement.contains("ref_labels") {
+                    statement.replace(
+                        "catalog_id TEXT NOT NULL",
+                        "catalog_id TEXT NOT NULL COLLATE VW_TRAD",
+                    )
+                } else {
+                    statement.clone()
+                };
+            graphql_orm::sqlx::query(&statement)
+                .execute(db.pool())
+                .await
+                .unwrap();
+        }
+        for (id, title) in [
+            ("vax", "dbdecide exact"),
+            ("wax", "dbdecide variant"),
+            ("café", "dbdecide nonascii_denied"),
+            ("other", "dbdecide allowed_ascii"),
+            ("naïve", "dbdecide allowed_nonascii"),
+            ("nolabel", "dbdecide allowed_nolabel"),
+        ] {
+            graphql_orm::sqlx::query("INSERT INTO ref_catalogs (id, title) VALUES (?1, ?2)")
+                .bind(id)
+                .bind(title)
+                .execute(db.pool())
+                .await
+                .unwrap();
+        }
+        for (id, catalog_id, label) in [
+            ("l_vax", "vax", "restricted"),
+            ("l_cafe", "café", "restricted"),
+            ("l_other", "other", "public"),
+            ("l_naive", "naïve", "public"),
+        ] {
+            graphql_orm::sqlx::query(
+                "INSERT INTO ref_labels (id, catalog_id, label) VALUES (?1, ?2, ?3)",
+            )
+            .bind(id)
+            .bind(catalog_id)
+            .bind(label)
+            .execute(db.pool())
+            .await
+            .unwrap();
+        }
+        RefCatalog::rebuild_search_index(&db).await.unwrap();
+        db.set_field_policy(DenyLabelIds(denied_ids));
+        db
+    };
+
+    // Case 1: denying `l_vax` must deny both `vax` and collation-equivalent `wax`
+    // while keeping unrelated hits (`café`, `other`, `naïve`, `nolabel`) visible.
+    let db_vw = setup(&["l_vax"]).await;
+    let schema_vw = catalog::schema_builder(db_vw).finish();
+    let response_vw = schema_vw
+        .execute(
+            Request::new(
+                "{ refCatalogsSearch(search: {query: \"dbdecide\"}) { edges { node { id } } pageInfo { totalCount } } }",
+            )
+            .data(scoped(&["labels.list"])),
+        )
+        .await;
+    assert!(response_vw.errors.is_empty(), "{:?}", response_vw.errors);
+    let data_vw = response_vw.data.into_json().unwrap();
+    let mut ids_vw = data_vw["refCatalogsSearch"]["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|edge| edge["node"]["id"].as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    ids_vw.sort();
+    assert_eq!(
+        ids_vw,
+        vec!["café", "naïve", "nolabel", "other"],
+        "custom VW_TRAD collation must deny `vax` and `wax` without hiding unrelated allowed hits"
+    );
+    assert_eq!(data_vw["refCatalogsSearch"]["pageInfo"]["totalCount"], 4);
+
+    // Case 2: denying a non-ASCII key (`café`) in the same chunk must not hide
+    // unrelated allowed hits (`vax`, `wax`, `other`, `naïve`, `nolabel`).
+    let db_nonascii = setup(&["l_cafe"]).await;
+    let schema_nonascii = catalog::schema_builder(db_nonascii).finish();
+    let response_nonascii = schema_nonascii
+        .execute(
+            Request::new(
+                "{ refCatalogsSearch(search: {query: \"dbdecide\"}) { edges { node { id } } pageInfo { totalCount } } }",
+            )
+            .data(scoped(&["labels.list"])),
+        )
+        .await;
+    assert!(
+        response_nonascii.errors.is_empty(),
+        "{:?}",
+        response_nonascii.errors
+    );
+    let data_nonascii = response_nonascii.data.into_json().unwrap();
+    let mut ids_nonascii = data_nonascii["refCatalogsSearch"]["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|edge| edge["node"]["id"].as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    ids_nonascii.sort();
+    assert_eq!(
+        ids_nonascii,
+        vec!["naïve", "nolabel", "other", "vax", "wax"],
+        "denying a non-ASCII target key must not hide unrelated allowed hits in the same chunk"
+    );
+    assert_eq!(
+        data_nonascii["refCatalogsSearch"]["pageInfo"]["totalCount"],
+        5
+    );
+}
+
+#[tokio::test]
+async fn search_relation_nocase_mixed_case_batch_avoids_redundant_rechecks_and_caches_policy_by_pk()
+{
+    use catalog::{RefCatalog, RefLabel};
+    use std::sync::Mutex;
+
+    struct CaptureSql(Arc<Mutex<Vec<String>>>);
+    impl ReadQueryObserver for CaptureSql {
+        fn on_read(&self, sql: &str, _: usize) {
+            self.0.lock().unwrap().push(sql.to_owned());
+        }
+    }
+
+    #[derive(Clone)]
+    struct CountingPrincipalLabelPolicy {
+        label_checks: Arc<AtomicUsize>,
+    }
+
+    impl FieldPolicy for CountingPrincipalLabelPolicy {
+        fn can_read_field<'a>(
+            &'a self,
+            ctx: &'a async_graphql::Context<'_>,
+            _: &'a Database,
+            entity: &'static str,
+            field: &'static str,
+            _: Option<&'static str>,
+            record: Option<&'a (dyn Any + Send + Sync)>,
+        ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+            Box::pin(async move {
+                if entity == "RefLabel"
+                    && field == "label"
+                    && let Some(label) = record.and_then(|r| r.downcast_ref::<RefLabel>())
+                {
+                    self.label_checks.fetch_add(1, Ordering::SeqCst);
+                    let denied_id = ctx
+                        .data_opt::<AuthSubject>()
+                        .map(|subject| subject.subject())
+                        .and_then(|subject| subject.strip_prefix("deny:"));
+                    return Ok(denied_id != Some(label.id.as_str()));
+                }
+                Ok(true)
+            })
+        }
+
+        fn can_write_field<'a>(
+            &'a self,
+            _: &'a async_graphql::Context<'_>,
+            _: &'a Database,
+            _: &'static str,
+            _: &'static str,
+            _: Option<&'static str>,
+            _: Option<&'a (dyn Any + Send + Sync)>,
+            _: Option<&'a (dyn Any + Send + Sync)>,
+        ) -> BoxFuture<'a, async_graphql::Result<bool>> {
+            Box::pin(async { Ok(true) })
+        }
+    }
+
+    let principal = |subject: &str| {
+        AuthSubject::from_parts(subject, Vec::new(), vec!["labels.list".to_owned()], None)
+    };
+
+    let mut db = Database::connect_sqlite("sqlite::memory:").await.unwrap();
+    let target = SchemaModel::from_entities(&[RefCatalog::metadata(), RefLabel::metadata()]);
+    let plan = build_migration_plan(
+        DatabaseBackend::Sqlite,
+        &SchemaModel {
+            extensions: Vec::new(),
+            tables: Vec::new(),
+        },
+        &target,
+    );
+    for statement in &plan.statements {
+        let statement = if statement.contains("CREATE TABLE") && statement.contains("ref_labels") {
+            assert!(
+                statement.contains("catalog_id TEXT NOT NULL"),
+                "unexpected ref_labels DDL: {statement}"
+            );
+            statement.replace(
+                "catalog_id TEXT NOT NULL",
+                "catalog_id TEXT NOT NULL COLLATE NOCASE",
+            )
+        } else {
+            statement.clone()
+        };
+        graphql_orm::sqlx::query(&statement)
+            .execute(db.pool())
+            .await
+            .unwrap();
+    }
+    execute_sql(
+        &db,
+        &[
+            "INSERT INTO ref_catalogs (id, title) VALUES \
+             ('Alpha','nocaseperf first'),\
+             ('Beta','nocaseperf second'),\
+             ('Gamma','nocaseperf third'),\
+             ('Delta','nocaseperf fourth')",
+            "INSERT INTO ref_labels (id, catalog_id, label) VALUES \
+             ('l_alpha','alpha','public1'),\
+             ('l_beta_ok','beta','public2_extra'),\
+             ('l_beta','beta','public2'),\
+             ('l_gamma','gamma','public3'),\
+             ('l_delta','delta','public4')",
+        ],
+    )
+    .await;
+    RefCatalog::rebuild_search_index(&db).await.unwrap();
+
+    let label_checks = Arc::new(AtomicUsize::new(0));
+    db.set_field_policy(CountingPrincipalLabelPolicy {
+        label_checks: label_checks.clone(),
+    });
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let db = db.with_read_query_observer(CaptureSql(observed.clone()));
+    let schema = catalog::schema_builder(db).finish();
+    let query = "{ refCatalogsSearch(search: {query: \"nocaseperf\"}) { edges { node { id } } pageInfo { totalCount } } }";
+
+    // Case 1: All returned rows are allowed, even though none of the mixed-case
+    // NOCASE keys byte-matches the stored lowercase target keys. This must stay
+    // on the single batched IN (...) query with zero per-key rechecks.
+    let all_allowed = schema
+        .execute(Request::new(query).data(principal("allow-all")))
+        .await;
+    assert!(all_allowed.errors.is_empty(), "{:?}", all_allowed.errors);
+    let all_allowed_json = all_allowed.data.into_json().unwrap();
+    assert_eq!(
+        all_allowed_json["refCatalogsSearch"]["pageInfo"]["totalCount"],
+        4
+    );
+    let target_queries = observed
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|sql| sql.contains("ref_labels"))
+        .cloned()
+        .collect::<Vec<_>>();
+    assert_eq!(
+        target_queries.len(),
+        1,
+        "all-allowed mixed-case NOCASE chunk must issue a single batched IN (...) query without per-key rechecks: {target_queries:?}"
+    );
+    assert!(
+        target_queries[0].contains(" IN ("),
+        "batched lookup must use IN (...): {}",
+        target_queries[0]
+    );
+    assert_eq!(
+        label_checks.load(Ordering::SeqCst),
+        5,
+        "all-allowed chunk must evaluate each target row once"
+    );
+
+    // Case 2: When one target row (`l_beta`) is denied alongside an allowed
+    // sibling row (`l_beta_ok`) on the same key, per-key rechecks run
+    // (1 batch + 4 keys = 5 <= N + 1), deny `Beta`, keep the other 3 visible,
+    // and reuse cached batch policy decisions by target PK without re-evaluating
+    // any already-evaluated target row.
+    observed.lock().unwrap().clear();
+    label_checks.store(0, Ordering::SeqCst);
+    let deny_beta = schema
+        .execute(Request::new(query).data(principal("deny:l_beta")))
+        .await;
+    assert!(deny_beta.errors.is_empty(), "{:?}", deny_beta.errors);
+    let deny_beta_json = deny_beta.data.into_json().unwrap();
+    let mut beta_ids = deny_beta_json["refCatalogsSearch"]["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|edge| edge["node"]["id"].as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    beta_ids.sort();
+    assert_eq!(beta_ids, vec!["Alpha", "Delta", "Gamma"]);
+    assert_eq!(
+        deny_beta_json["refCatalogsSearch"]["pageInfo"]["totalCount"],
+        3
+    );
+    let deny_queries = observed
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|sql| sql.contains("ref_labels"))
+        .cloned()
+        .collect::<Vec<_>>();
+    assert_eq!(
+        deny_queries.len(),
+        5,
+        "chunk with unmatched denial must run 1 batch IN (...) plus 4 per-key rechecks (<= N + 1): {deny_queries:?}"
+    );
+    assert_eq!(
+        label_checks.load(Ordering::SeqCst),
+        5,
+        "per-key rechecks must reuse cached batch policy results by target primary key"
+    );
+
+    // Case 3: Subsequent requests for different principals must never observe
+    // cached decisions from earlier requests.
+    observed.lock().unwrap().clear();
+    label_checks.store(0, Ordering::SeqCst);
+    let deny_gamma = schema
+        .execute(Request::new(query).data(principal("deny:l_gamma")))
+        .await;
+    assert!(deny_gamma.errors.is_empty(), "{:?}", deny_gamma.errors);
+    let deny_gamma_json = deny_gamma.data.into_json().unwrap();
+    let mut gamma_ids = deny_gamma_json["refCatalogsSearch"]["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|edge| edge["node"]["id"].as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    gamma_ids.sort();
+    assert_eq!(gamma_ids, vec!["Alpha", "Beta", "Delta"]);
+    assert_eq!(
+        deny_gamma_json["refCatalogsSearch"]["pageInfo"]["totalCount"],
+        3
+    );
+    assert_eq!(
+        label_checks.load(Ordering::SeqCst),
+        5,
+        "new request must evaluate target rows fresh once per row for the new principal"
+    );
+}

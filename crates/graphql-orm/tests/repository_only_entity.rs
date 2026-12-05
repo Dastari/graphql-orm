@@ -95,6 +95,24 @@ struct RepositoryAuditEvent {
     created_at: i64,
 }
 
+#[derive(RepositoryEntity, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
+#[repository_entity(
+    backend = "sqlite",
+    table = "repository_sealed_keys",
+    plural = "RepositorySealedKeys",
+    default_sort = "id ASC"
+)]
+struct RepositorySealedKey {
+    #[primary_key]
+    #[graphql_orm(auto_generated = false, sensitive)]
+    #[filterable(type = "string")]
+    #[sortable]
+    id: String,
+    #[filterable(type = "string")]
+    cohort: String,
+    note: String,
+}
+
 #[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[graphql_entity(
     backend = "sqlite",
@@ -725,6 +743,118 @@ async fn repository_only_crud_projection_transaction_cas_and_policy_are_shared()
     assert!(
         denied_keyset.is_err(),
         "keyset reads must fail closed when a row policy cannot be rendered into SQL"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn repository_only_sensitive_primary_key_is_redacted_in_every_hook_event_id()
+-> graphql_orm::Result<()> {
+    let mut database = Database::<SqliteBackend>::connect_sqlite("sqlite::memory:").await?;
+    let plan = database
+        .schema()
+        .plan_migration_to_entities(
+            "repository-sealed-key-init",
+            "repository sensitive primary key",
+            &[RepositorySealedKey::metadata()],
+        )
+        .await?;
+    database
+        .schema()
+        .apply_migration(&plan, ApplyOptions::default())
+        .await?;
+    let hook = RecordingRepositoryHook::default();
+    database.set_mutation_hook(hook.clone());
+
+    let mut unredacted = Vec::new();
+    let mut check = |operation: &'static str, action: ChangeAction, rows: usize| {
+        let events = std::mem::take(&mut *hook.events.lock().expect("hook lock"));
+        for phase in [MutationPhase::Before, MutationPhase::After] {
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|event| event.phase == phase && event.action == action)
+                    .count(),
+                rows,
+                "{operation}: {phase:?} events"
+            );
+        }
+        assert_eq!(events.len(), rows * 2, "{operation}: no other events");
+        for event in events {
+            let state_leaks = [&event.before_state, &event.after_state]
+                .into_iter()
+                .flatten()
+                .any(|state| state.as_json().to_string().contains("sealed-"));
+            let changes_leak = event
+                .changes
+                .iter()
+                .any(|change| format!("{:?}", change.value).contains("sealed-"));
+            if event.id != "[redacted]" || state_leaks || changes_leak {
+                unredacted.push((
+                    operation,
+                    event.phase,
+                    event.id,
+                    state_leaks || changes_leak,
+                ));
+            }
+        }
+    };
+
+    for (id, cohort) in [
+        ("sealed-single", "single"),
+        ("sealed-bulk", "bulk"),
+        ("sealed-rest", "rest"),
+    ] {
+        RepositorySealedKey::insert(
+            &database,
+            CreateRepositorySealedKeyInput {
+                id: id.to_string(),
+                cohort: cohort.to_string(),
+                note: "created".to_string(),
+            },
+        )
+        .await?;
+    }
+    check("insert", ChangeAction::Created, 3);
+
+    let bulk = || RepositorySealedKeyWhereInput {
+        cohort: Some(StringFilter {
+            eq: Some("bulk".to_string()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let note = |note: &str| UpdateRepositorySealedKeyInput {
+        note: Some(note.to_string()),
+        ..Default::default()
+    };
+
+    RepositorySealedKey::update_by_id(&database, &"sealed-single".to_string(), note("by id"))
+        .await?
+        .expect("row updated by id");
+    check("update_by_id", ChangeAction::Updated, 1);
+
+    assert_eq!(
+        RepositorySealedKey::update_where(&database, bulk(), note("by filter")).await?,
+        1
+    );
+    check("update_where", ChangeAction::Updated, 1);
+
+    assert!(RepositorySealedKey::delete_by_id(&database, &"sealed-single".to_string()).await?);
+    check("delete_by_id", ChangeAction::Deleted, 1);
+
+    assert_eq!(
+        RepositorySealedKey::delete_where(&database, bulk()).await?,
+        1
+    );
+    check("delete_where", ChangeAction::Deleted, 1);
+
+    assert_eq!(RepositorySealedKey::delete_all(&database).await?, 1);
+    check("delete_all", ChangeAction::Deleted, 1);
+
+    assert!(
+        unredacted.is_empty(),
+        "hook events exposing a sensitive primary key: {unredacted:#?}"
     );
     Ok(())
 }

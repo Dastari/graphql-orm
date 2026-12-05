@@ -1,0 +1,87 @@
+---
+title: "graphql-orm-ai-harnesses changelog"
+kind: reference
+status: active
+owner: graphql-orm-ai-maintainers
+last_reviewed: 2026-12-05
+review_by: 2027-06-05
+supersedes: []
+---
+
+# Changelog
+
+## Unreleased - 0.2.0
+
+- **Fixed (Grok sign-in detection, #1109):** parse the real
+  `$GROK_HOME/auth.json` `"<issuer>::<uuid>"` entry map so Grok instances
+  report `signed_in = true` only when a credential entry object contains a
+  non-empty `key` or `refresh_token` (emptied `{}` or blank-credential files
+  report `signed_in = false` with `credential_owner = None`), and surface the
+  sanitized non-secret `email` as `account_label` when present.
+- **Changed (Codex reasoning-token accounting, #1109):** derive whether
+  `output_tokens` includes `reasoning_output_tokens` from each event's own
+  `last_token_usage.total_tokens` where present (`total == input + output`
+  subtracts reasoning; `total == input + output + reasoning` keeps them
+  disjoint; absent or inconsistent `total_tokens` keeps OpenAI-standard
+  inclusive subtraction) rather than guessing the unverified semantics of
+  `last_usage_includes_reasoning = false`, preventing reasoning-token
+  double-counting.
+- **Hardening & operational polish (#1109):**
+  - Open `transcript_root` atomically with `O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK`
+    on Unix and derive `canonical_root` directly from `/proc/self/fd/<fd>` on
+    Linux to narrow the root-swap window between check and canonicalization.
+  - Pass an explicit minimal system `PATH` (`/usr/local/bin:/usr/bin:/bin` on
+    Unix) to `Mise` updater runs while continuing to omit `HOME` and
+    `profile_env_key`.
+  - Document that native self-updaters update the OS service user's default
+    install rather than a standalone executable under a custom
+    `CODEX_HOME`/`GROK_HOME` (and fail closed on post-update verification if
+    unchanged).
+  - Add direct `O_NONBLOCK` FIFO unit coverage on `open_regular_file_nofollow`
+    and remove the stale `"app-server exclusion"` comment in
+    `tests/transcript_scan.rs`.
+  [Migration](MIGRATION.md#010-to-020-grok-auth-shape-reasoning-accounting-and-scanner-hardening)
+
+## Unreleased - 0.1.0
+
+- **Initial release (ADR-0016 Phase 3, #1056):** introduce companion crate
+  `graphql-orm-ai-harnesses` (`graphql-orm-ai-harnesses -> graphql-orm-ai`)
+  implementing local-CLI drivers for Codex (`codex`), Claude Code
+  (`claude_code`), Grok (`grok_acp`), and Antigravity (`antigravity`) behind a
+  narrow crate-local `LocalHarnessDriver`, `LocalHarnessDriverRegistry`, and
+  `ReviewedCliCommands` seam designed for future `#1036` consolidation without
+  changing `graphql-orm-ai`.
+- Implement verified local-CLI discovery (`--version`), install-origin
+  classification (`NativeInstaller`, `Npm`, `Mise`, `SystemPackageManager`,
+  `WrapperScript`, `ContainerImmutable`, `Unknown`), update advisories, and
+  reviewed fixed-argv updaters using only `--help`-verified subcommands
+  (`codex update` on `codex-cli 0.174.0`, `claude update` on `2.1.336`,
+  `grok update` on `grok 1.0.100`, plus verified non-symlink `mise upgrade`;
+  `Npm` and unverified `antigravity` remain manual-only).
+- Implement read-only external account inspection and 64-char hex SHA-256
+  `credential_fingerprint` computation for Codex (`CODEX_HOME/auth.json` +
+  `codex login status`), Claude Code (`CLAUDE_CONFIG_DIR/.credentials.json` +
+  `claude auth status --json`), and Grok (`GROK_HOME/auth.json`), plus
+  vendor-delegated logout (`codex logout`, `claude auth logout`, `grok logout`).
+  Unverified `antigravity` account status, interactive login flows, standalone
+  CLI model catalogs, and standalone CLI quota probes fail closed honestly as
+  unsupported while supporting real in-band quota ingestion via
+  `LocalHarnessControlPlaneHost::apply_in_band_quota_update`.
+- Harden subprocess and filesystem handling: shell-free execution in an
+  ephemeral empty working directory with `env_clear()` (without hijacking
+  `HOME` or passing `profile_env_key` into native updaters), Unix process-group
+  termination on both timeout and request cancellation/drop, atomic
+  `O_NOFOLLOW | O_NONBLOCK` regular-file opens with `fstat` and canonical-root
+  containment checks, non-blocking consent revocation even while an update holds
+  the per-instance lock, mandatory post-update version-change and binary SHA-256
+  verification, and post-probe consent re-checks.
+- Add deferred opt-in Cargo feature `local-transcript-scan` (off by default),
+  reachable only through
+  `LocalHarnessControlPlaneHost::scan_instance_transcripts` (running inside
+  `tokio::task::spawn_blocking`) using host-bound `transcript_root` and
+  `transcript_owner_subject`, parsing real Claude Code and Codex JSONL
+  transcript schemas with first-`session_meta` forked-subagent attribution,
+  exact OpenAI cached/reasoning token accounting (honouring
+  `last_usage_includes_reasoning`), and caller-supplied `excluded_session_ids`
+  deduplication for sessions already logged by `graphql-orm-ai`.
+  [Migration](MIGRATION.md#010-initial-release)

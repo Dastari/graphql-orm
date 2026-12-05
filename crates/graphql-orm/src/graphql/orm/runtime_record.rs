@@ -693,9 +693,16 @@ impl RuntimeProjection {
     where
         B: RuntimeRowDecoder,
     {
+        self.decode_row_with(|field| B::decode_runtime_value(row, field))
+    }
+
+    pub(super) fn decode_row_with(
+        &self,
+        mut decode: impl FnMut(&RuntimeFieldHandle) -> Result<RuntimeValue, RuntimeRecordError>,
+    ) -> Result<RuntimeRecord, RuntimeRecordError> {
         let mut values = BTreeMap::new();
         for field in &self.fields {
-            let value = B::decode_runtime_value(row, field)?;
+            let value = decode(field)?;
             if matches!(value, RuntimeValue::Null) && !field.nullable {
                 return Err(
                     RuntimeRecordError::new(RuntimeRecordErrorCode::NonNullableNull)
@@ -1335,7 +1342,7 @@ impl RuntimeRowDecoder for NoDefaultBackend {}
 #[cfg(feature = "mssql")]
 impl RuntimeRowDecoder for super::MssqlBackend {}
 
-#[cfg(any(feature = "sqlite", feature = "postgres"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
 fn map_sqlx_decode_error(field: &RuntimeFieldHandle, error: sqlx::Error) -> RuntimeRecordError {
     let code = if matches!(error, sqlx::Error::ColumnNotFound(_)) {
         RuntimeRecordErrorCode::MissingColumn
@@ -1362,7 +1369,7 @@ where
 
 /// A stored decimal outside its definition (for example written by another
 /// client) is rejected, never rounded.
-#[cfg(any(feature = "sqlite", feature = "postgres"))]
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
 fn decimal_value(
     field: &RuntimeFieldHandle,
     definition: super::DecimalDef,
@@ -1534,6 +1541,61 @@ impl RuntimeRowDecoder for super::PostgresBackend {
             }
         }
     }
+}
+
+#[cfg(feature = "mssql")]
+pub(super) fn decode_mssql_point_read_value(
+    row: &crate::db::mssql::MssqlRow,
+    field: &RuntimeFieldHandle,
+) -> Result<RuntimeValue, RuntimeRecordError> {
+    use crate::db::mssql::MssqlScalar;
+
+    fn get<T: MssqlScalar>(
+        row: &crate::db::mssql::MssqlRow,
+        field: &RuntimeFieldHandle,
+    ) -> Result<Option<T>, RuntimeRecordError> {
+        T::try_get_optional(row, field.physical_column())
+            .map_err(|error| map_sqlx_decode_error(field, error))
+    }
+
+    let value = match field.value_kind {
+        RuntimeValueKind::Boolean => row
+            .try_get_bit(field.physical_column())
+            .map_err(|error| map_sqlx_decode_error(field, error))?
+            .map(RuntimeValue::Boolean),
+        RuntimeValueKind::Integer => get(row, field)?.map(RuntimeValue::Integer),
+        RuntimeValueKind::Float => get(row, field)?
+            .map(|value| RuntimeFloat::new(value).map(RuntimeValue::Float))
+            .transpose()
+            .map_err(|error| error.for_field(field))?,
+        RuntimeValueKind::String => row
+            .try_get_text(field.physical_column())
+            .map_err(|error| map_sqlx_decode_error(field, error))?
+            .map(RuntimeValue::String),
+        RuntimeValueKind::Uuid => get(row, field)?.map(RuntimeValue::Uuid),
+        RuntimeValueKind::Json => row
+            .try_get_text(field.physical_column())
+            .map_err(|error| map_sqlx_decode_error(field, error))?
+            .map(|value| serde_json::from_str(&value).map(RuntimeValue::Json))
+            .transpose()
+            .map_err(|error| {
+                RuntimeRecordError::new(RuntimeRecordErrorCode::InvalidValue)
+                    .for_field(field)
+                    .with_source(error)
+            })?,
+        RuntimeValueKind::Bytes => get(row, field)?.map(RuntimeValue::Bytes),
+        RuntimeValueKind::DateTime => get::<String>(row, field)?
+            .map(|value| RuntimeDateTime::parse_stored(&value).map(RuntimeValue::DateTime))
+            .transpose()
+            .map_err(|error| error.for_field(field))?,
+        RuntimeValueKind::Decimal(definition) => {
+            return get::<rust_decimal::Decimal>(row, field)?
+                .map_or(Ok(RuntimeValue::Null), |value| {
+                    decimal_value(field, definition, value)
+                });
+        }
+    };
+    Ok(value.unwrap_or(RuntimeValue::Null))
 }
 
 #[cfg(all(test, feature = "postgres"))]

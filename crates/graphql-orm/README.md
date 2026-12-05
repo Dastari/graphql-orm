@@ -10,14 +10,59 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.283.0 is the breaking line with main's 0.274.0 to 0.281.0 changes
+merged in. [Migration](../../MIGRATION.md#sync-main-02810-into-the-breaking-release).
+
 The breaking release (0.267.0) binds generated SQL Server writes to declared
 physical temporal columns natively by default.
 [Field migration](../../MIGRATION.md#declare-sql-server-temporal-storage-521).
 
-Version 0.266.0 re-exports operation catalog 0.23.0, whose
+Version 0.266.0 re-exports operation catalog 0.24.0, whose
 `GraphqlSemanticTypeRef` now implements `Drop` and, with `parse_graphql_type`,
 is limited to 16 nested lists.
 [Migration](../../MIGRATION.md#limit-semantic-type-reference-nesting-1047)
+
+Version 0.281.0 optimizes batched `search_relation` field-policy checks by
+triggering per-key database-equality rechecks only when a chunk contains a
+denied target row and caching batch field-policy results per chunk by target
+primary key.
+[Migration](../../MIGRATION.md#02810-batched-search-relation-recheck-and-primary-key-policy-cache).
+
+Version 0.280.0 redacts every `#[graphql_orm(sensitive)]` primary-key and
+non-key field value in hook-facing `event.changes`, `event.id`, and
+`EntityState::as_json()` across all mutation kinds for both GraphQL-generated
+and repository-only entities (while keeping typed `event.before::<T>()` /
+`event.after::<T>()` unredacted for GraphQL entities and preserving real row
+keys in the SQLite change journal), and hardens doc-hidden
+`graphql_orm::__private` helper functions with a closed per-backend
+`RowLockMode`, explicit generated-code call marker (`GeneratedCallToken`), and
+reduced visibility so no `__private` helper function accepts free-form SQL
+fragment arguments.
+[Migration](../../MIGRATION.md#02800-sensitive-mutation-hook-change-redaction-and-hardened-internal-write-helpers)
+
+Version 0.278.0 adds periodic authority rechecks to idle runtime live streams,
+rechecks `where`-filter field policies on derived `Changed` authority ticks,
+binds PostgreSQL full-text search language as a `regconfig` parameter while
+escaping backslashes in PostgreSQL RLS, journal, and migration DDL string
+literals, enforces per-row field policies on local and `search_relation`
+full-text search hits, and adds `FieldPolicy::is_read_field_row_independent`.
+[Migration](../../MIGRATION.md#02780-live-subscription-rechecks-and-search-field-policies).
+
+Version 0.276.0 adds
+[transactional runtime point reads](../../docs/reference/graphql-orm/runtime-queries.md#transactional-locked-point-reads)
+for write authorization on SQLite, PostgreSQL and SQL Server.
+
+Version 0.275.0 adds shared generic runtime helpers for single-key repository
+writes, bulk GraphQL mutations, per-field write policy tables, hand-emitted
+input/enum/scalar-object dispatch, and reproducible macro-expansion
+measurement (`scripts/measure-macro-expansion.py`) without changing generated
+public APIs, GraphQL SDL, or SQL.
+[Migration](../../MIGRATION.md#02750-reduced-per-entity-macro-expansion-and-shared-repository-write-runtime)
+
+Version 0.274.0 adds 200-entity generated semantic extension scale and
+cap-enforcement regression coverage aligned with
+`graphql-orm-operation-catalog` 0.21.0 and `graphql-orm-router-protocol`
+0.6.0. [Migration](../../MIGRATION.md#02740-semantic-extension-scale-coverage)
 
 Version 0.273.0 preserves queued dispatch during cancelled generated writes,
 corrects batched SQL Server temporal relations, and gives post-image row policies

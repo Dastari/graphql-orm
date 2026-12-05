@@ -10,6 +10,12 @@ supersedes: []
 
 # graphql-orm-router-protocol
 
+Version 0.6.0 exports `DEFAULT_MAX_EXTENSION_PAYLOAD_BYTES` (1 MiB) and
+`MAX_CONFIGURABLE_EXTENSION_PAYLOAD_BYTES` (16 MiB) and adds bounded
+configurable extension payload validation helpers while preserving the 1 MiB
+default and protocol wire major 1. See
+[MIGRATION.md](MIGRATION.md#050-to-060-bounded-configurable-extension-payload-limits).
+
 Version 0.5.0 bounds `DescriptorExtension` validation to at most 124 JSON
 container levels (`serde_json`'s 127-level document limit minus the 3 wrapping
 container levels of `SubgraphDescriptor`'s `extensions[].payload`) and enforces

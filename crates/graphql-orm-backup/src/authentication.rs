@@ -337,7 +337,7 @@ impl ManifestAuthenticator {
     /// Returns [`BackupError::InvalidManifestKey`] if the key is neither the
     /// signing key nor a registered previous key.
     #[deprecated(
-        since = "0.40.0",
+        since = "0.41.0",
         note = "authenticated format-3 manifests now enforce recorded object sizes by default; remove this call or use `without_object_size_limits_for_key` to opt a key out"
     )]
     pub fn with_object_size_limits_for_key(self, key: &ManifestKey) -> Result<Self, BackupError> {

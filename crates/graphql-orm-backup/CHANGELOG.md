@@ -3,14 +3,14 @@ title: "Changelog"
 kind: reference
 status: active
 owner: graphql-orm-backup-maintainers
-last_reviewed: 2026-12-04
+last_reviewed: 2026-12-05
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # Changelog
 
-## Unreleased - 0.40.0
+## Unreleased - 0.41.0
 
 - **Breaking (Action needed):** Enforce authenticated format-3 manifest
   `ObjectBackupEntry::size_bytes` read ceilings by default without opt-in across
@@ -19,23 +19,35 @@ supersedes: []
   verification retaining per-manifest provenance and keeping the smallest
   recorded size per `content_key` across enforcing manifests), failing with
   `BackupError::CapacityExceeded` on oversized hints or trailing bytes (#1074).
-  - Remove the early-stop stream wrapper in `ObjectReadBounds::open` so trailing
-    bytes past the recorded size (including at chunk-aligned boundaries) fail
-    verification, restore, and compaction instead of silently truncating, and
-    compacted manifests record true measured sizes.
+  - Trailing bytes past the recorded size (including at chunk-aligned
+    boundaries) fail verification, restore, and compaction on every enforcing
+    key, and compacted manifests record true measured sizes. Backup 0.39.0
+    already did this for opted-in keys.
   - Add `ManifestAuthenticator::without_object_size_limits_for_key(&key)` as an
     explicit per-key opt-out for host-sealed format-3 manifests with advisory
     sizes; keep `ManifestAuthenticator::with_object_size_limits_for_key` as a
     deprecated validated no-op. Historical format-1 and format-2 manifests keep
     using `BackupCapacityLimits::object_bytes`.
-  - [Migration](MIGRATION.md#0390-to-0400-default-on-manifest-object-size-bounds-and-compaction-reads)
+  - [Migration](MIGRATION.md#0390-to-0410-default-on-manifest-object-size-bounds-and-compaction-reads)
+- **Breaking (Action needed):** Upgrade to `graphql-orm-storage` 0.27.0 for
+  repository and restore adapters that expose `BlobStore`. Storage 0.26 and
+  later use `secrecy::SecretString` for S3 secret access keys.
+  [Migration](MIGRATION.md#0410-storage-027-compatibility)
 
 ## Unreleased - 0.39.0
 
-- **Breaking (Action needed):** Upgrade to `graphql-orm-storage` 0.26.0 for
-  repository and restore adapters that expose `BlobStore`. Storage 0.26
-  uses `secrecy::SecretString` for S3 secret access keys.
-  [Migration](MIGRATION.md#0390-storage-026-compatibility)
+- **Reject trailing bytes under opt-in authenticated object-size limits (No
+  action for untampered repositories; refs #1103):**
+  - Keep the up-front stream size-hint check, but pass the object stream
+    through rather than ending it once `size_bytes` have been yielded.
+    Verification, restore (preflight and sink
+    reads), and compaction now reject trailing bytes appended beyond the
+    recorded size—including immediately after a read chunk boundary—with
+    `BackupError::CapacityExceeded` before hashing or forwarding them to a sink,
+    and compaction never writes a manifest recording a truncated object size.
+  - The check still applies only when object-size limits are enabled with
+    `ManifestAuthenticator::with_object_size_limits_for_key`.
+  - [Migration](MIGRATION.md#0380-to-0390-reject-trailing-bytes-beyond-authenticated-object-sizes).
 
 ## Unreleased - 0.38.0
 

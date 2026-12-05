@@ -358,11 +358,14 @@ pub(in crate::operations) fn keyset(
             }
         };
         let runtime_order_definitions = if runtime_keyset_available {
+            let keyset_order_struct = crate::input_object::input_object(quote! {
+                /// Scalar-only runtime keyset order. Each list entry must select
+                /// exactly one field; NULL values sort last in either direction.
+                #[derive(Default, Clone, Debug)]
+                pub struct #keyset_order_input { #(#runtime_fields)* }
+            });
             quote! {
-                    /// Scalar-only runtime keyset order. Each list entry must select
-                    /// exactly one field; NULL values sort last in either direction.
-                    #[derive(::graphql_orm::async_graphql::InputObject, Default, Clone, Debug)]
-                    pub struct #keyset_order_input { #(#runtime_fields)* }
+                    #keyset_order_struct
                     impl #keyset_order_input {
                         #runtime_ordered_method
 
