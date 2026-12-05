@@ -5,10 +5,15 @@ on:
   push:
     branches:
       - main
+  # Weekly, only the fresh-consumers job runs; scripts/check-ci-schedule.py
+  # requires every other job to exclude this event.
+  schedule:
+    - cron: "41 4 * * 1"
 
-# Superseded PR heads share a group; main runs are never canceled.
+# Superseded PR heads share a group; main runs are never canceled. Scheduled
+# runs have their own group, so they never displace a queued main run.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && 'schedule' || github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Keep line information for most jobs. AI jobs disable debug data below;
@@ -39,6 +44,7 @@ jobs:
       - uses: ./.github/actions/owned-postgres-complete
 
   dependency-audit:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -61,6 +67,7 @@ jobs:
           if-no-files-found: error
 
   workspace-integrity:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -87,6 +94,7 @@ jobs:
           python3 scripts/check-release-state.py
           scripts/check-release-manifest.sh
           python3 scripts/check-ci-orm-split.py
+          python3 scripts/check-ci-schedule.py
           python3 scripts/test-router-notices.py
           python3 scripts/check-workflow-supply-chain.py
           python3 scripts/test-workflow-supply-chain.py
@@ -137,6 +145,7 @@ jobs:
 
   s3-security:
     name: Owned S3 transport and single-attempt deletion
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -166,6 +175,7 @@ jobs:
   # backends, and the PostgreSQL and SQL Server lanes.
   orm:
     name: ORM default suite, Clippy and Rustdoc
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 70
     steps:
@@ -213,6 +223,7 @@ jobs:
 
   schema-export:
     name: Dedicated schema export
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -230,6 +241,7 @@ jobs:
 
   orm-fixtures:
     name: ORM fixture workspaces
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -249,6 +261,7 @@ jobs:
 
   orm-runtime-graphql:
     name: ORM runtime GraphQL on owned backends
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -273,6 +286,7 @@ jobs:
   # the fixture runner tests, never into the source tree.
   orm-backends:
     name: ORM PostgreSQL and SQL Server lanes
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 100
     steps:
@@ -346,6 +360,7 @@ jobs:
 
   orm-security-sqlite:
     name: Current authority and subscription privacy (SQLite)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -370,6 +385,7 @@ jobs:
 
   orm-security-portable:
     name: Portable authorization and scan bounds (${{ matrix.backend }})
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -398,6 +414,7 @@ jobs:
 
   sqlserver-security:
     name: Owned SQL Server transport and transaction checks
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -419,6 +436,7 @@ jobs:
         run: cargo nextest run --profile ci-mssql -p graphql-orm --locked --no-default-features --features mssql --test mssql_owned_connections --run-ignored ignored-only
 
   orm-text-group-pages:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -451,6 +469,7 @@ jobs:
           cargo clippy --manifest-path crates/graphql-orm/tests/fixtures/repository-aggregate-consumer/Cargo.toml --target-dir target/fixtures --locked --no-default-features --features sqlite --all-targets -- -D warnings
 
   orm-policy-projections:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -476,6 +495,7 @@ jobs:
   # every snake-case naming variable together (#267, #508).
   orm-case-features:
     name: ORM snake-case naming
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
@@ -496,6 +516,7 @@ jobs:
   # them across parallel runners, mirroring release.yml.
   ai-provider-matrix:
     name: Enumerate AI provider lanes
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -514,6 +535,7 @@ jobs:
 
   ai-provider-tests:
     name: AI provider tests (${{ matrix.provider }})
+    if: github.event_name != 'schedule'
     needs: ai-provider-matrix
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -554,6 +576,7 @@ jobs:
           free -m
 
   companions:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 150
     env:
@@ -594,6 +617,7 @@ jobs:
       - run: RUSTDOCFLAGS="-D warnings -D missing_docs" cargo doc -p graphql-orm-ai -p graphql-orm-ai-harnesses -p graphql-orm-operation-catalog -p graphql-orm-ai-tool-profiles --features graphql-orm-ai/provider-openai,graphql-orm-ai/provider-anthropic,graphql-orm-ai/provider-xai,graphql-orm-ai/provider-ollama,graphql-orm-ai/provider-openai-compatible,graphql-orm-ai/provider-chat-completions,graphql-orm-ai/local-harness,graphql-orm-ai-harnesses/local-transcript-scan --no-deps
 
   ai-provider-tls:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -606,6 +630,7 @@ jobs:
         run: scripts/check-ai-provider-tls.sh all
 
   router:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -641,6 +666,7 @@ jobs:
   # and on PRs that touch toolchain-affecting paths, have an unknown diff, or
   # have a differing or unresolved toolchain pin in ci.yml.
   router-msrv:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -667,6 +693,22 @@ jobs:
           CARGO_BUILD_JOBS: "2"
         run: cargo check --workspace --all-targets --locked
 
+  # Downstream consumers resolve without this repository's lockfiles, so the
+  # optional storage providers are also built from a fresh resolution. The
+  # weekly schedule catches new dependency releases between pull requests.
+  fresh-consumers:
+    name: Fresh storage consumers without a lockfile
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1
+      - run: python3 scripts/check-storage-fresh-consumers.py
+
   package-release-policy:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
@@ -679,6 +721,7 @@ jobs:
       - run: scripts/check-package-release-policy.sh "${BASE_SHA}"
 
   alternate-features:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -726,6 +769,7 @@ jobs:
           python3 scripts/verify-smb-backport.py --archive "${archive}"
 
   ai-postgres-parity:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -745,6 +789,7 @@ jobs:
         run: scripts/run-owned-database-lanes.sh ai-postgres
 
   ai-mssql-parity:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -849,6 +894,19 @@ jobs:
           rust-toolchain: 1.97.1
           baseline-root: ../graphql-orm-baseline/crates/graphql-orm-storage
           feature-group: default-features
+      # The default features build only `local`. Mirror this lane in
+      # scripts/check-semver.sh.
+      - if: steps.companion-baseline.outputs.exists == 'true'
+        uses: obi1kenobi/cargo-semver-checks-action@6b69fcf40e9b5fb17adeb57e4b6ecd020649a239 # v2
+        with:
+          manifest-path: crates/graphql-orm-storage/Cargo.toml
+          package: graphql-orm-storage
+          verbose: true
+          rust-toolchain: 1.97.1
+          baseline-root: ../graphql-orm-baseline/crates/graphql-orm-storage
+          feature-group: only-explicit-features
+          features: local,s3,smb
+          prefix-key: storage-providers
       - if: steps.companion-baseline.outputs.exists == 'true'
         uses: obi1kenobi/cargo-semver-checks-action@6b69fcf40e9b5fb17adeb57e4b6ecd020649a239 # v2
         with:
