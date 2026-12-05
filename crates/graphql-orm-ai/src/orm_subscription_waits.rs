@@ -43,6 +43,8 @@ use crate::{
 };
 
 const MAXIMUM_SAFE_FINGERPRINT_BYTES: usize = 64;
+const MAXIMUM_FAILURE_WRITES_PER_PASS: usize = 8;
+const REPEAT_FAILURE_WARN_COOLDOWN_SECONDS: i64 = 60;
 
 /// Deployment-owned persistence and worker ceilings for durable waits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -926,10 +928,22 @@ impl OrmAiSubscriptionWaitService {
     ///
     /// Each candidate is validated, quarantined, or claimed in its own
     /// state-machine transaction so a failing quarantine hook on one waiter
-    /// rolls back atomically without aborting other candidates. A failed
-    /// candidate is durably recorded in `graphql_orm_ai_audit_events`, logged
-    /// with safe identifiers only, and rotated behind unrotated waiters so
-    /// subsequent claim passes continue without starvation.
+    /// rolls back atomically without aborting other candidates. All waiting
+    /// and expired-claimed candidates share one unified ordering by
+    /// `(updated_at, row_version, id)` (with freshly timed-out waiting rows
+    /// prioritized once their `expires_at` elapses) so rotated waiters cannot
+    /// be starved behind busy healthy queues and timeouts remain bounded.
+    ///
+    /// On an unowned `waiting` row, `claim_expires_at` stores the non-drifting
+    /// rotation timestamp (`now`, never a live claim lease) and is cleared on
+    /// claim, release, quarantine, adoption, or cancellation. A durable audit
+    /// row (`ai.subscription_wait.claim_quarantine_failed` or
+    /// `ai.subscription_wait.claim_candidate_failed`) is written once when a
+    /// waiter transitions into the rotated failing state; repeat failures in
+    /// the same episode rotate `row_version` without inserting additional
+    /// audit rows, rate-limit `tracing::warn!`, and cap per-pass failure
+    /// rotation writes at `MAXIMUM_FAILURE_WRITES_PER_PASS`. Successful
+    /// claim-time quarantine records `ai.subscription_wait.claim_quarantined`.
     ///
     /// # Errors
     ///
@@ -951,6 +965,7 @@ impl OrmAiSubscriptionWaitService {
         .await
         .map_err(map_transaction)?;
         let mut last_error = None;
+        let mut failure_writes = 0_usize;
         for candidate in candidates {
             let attempt_state = Arc::new(Mutex::new(WaiterClaimAttemptState {
                 observed_version: candidate.row_version,
@@ -1017,6 +1032,16 @@ impl OrmAiSubscriptionWaitService {
                         "subscription_wait_claim_candidate_skipped",
                     )
                 };
+                if failure_writes >= MAXIMUM_FAILURE_WRITES_PER_PASS {
+                    tracing::debug!(
+                        waiter_id = %candidate.id,
+                        run_id = %candidate.run_id,
+                        code = tracing_code,
+                        "AI subscription-wait claim candidate failed after per-pass rotation write bound"
+                    );
+                    last_error = Some(error);
+                    continue;
+                }
                 let record = FailedWaiterCandidate {
                     waiter_id: candidate.id,
                     run_id: candidate.run_id,
@@ -1032,7 +1057,8 @@ impl OrmAiSubscriptionWaitService {
                 })
                 .await
                 {
-                    Ok(true) => {
+                    Ok(CandidateFailureRecordOutcome::RecordedFirstFailure) => {
+                        failure_writes = failure_writes.saturating_add(1);
                         tracing::warn!(
                             waiter_id = %candidate.id,
                             run_id = %candidate.run_id,
@@ -1041,9 +1067,29 @@ impl OrmAiSubscriptionWaitService {
                         );
                         last_error = Some(error);
                     }
-                    Ok(false) => {}
+                    Ok(CandidateFailureRecordOutcome::RotatedRepeatFailure { log_warning }) => {
+                        failure_writes = failure_writes.saturating_add(1);
+                        if log_warning {
+                            tracing::warn!(
+                                waiter_id = %candidate.id,
+                                run_id = %candidate.run_id,
+                                code = tracing_code,
+                                "AI subscription-wait claim candidate failed repeatedly and was rotated"
+                            );
+                        } else {
+                            tracing::debug!(
+                                waiter_id = %candidate.id,
+                                run_id = %candidate.run_id,
+                                code = tracing_code,
+                                "AI subscription-wait claim candidate failed repeatedly within warning cooldown"
+                            );
+                        }
+                        last_error = Some(error);
+                    }
+                    Ok(CandidateFailureRecordOutcome::AlreadyProgressed) => {}
                     Err(AiError::RuntimeNotReady) => return Err(AiError::RuntimeNotReady),
                     Err(record_error) => {
+                        failure_writes = failure_writes.saturating_add(1);
                         tracing::warn!(
                             waiter_id = %candidate.id,
                             run_id = %candidate.run_id,
@@ -1077,20 +1123,50 @@ impl OrmAiSubscriptionWaitService {
                     crate::orm_runtime_recovery::require_live_epoch(tx).await?;
                     let maximum = i64::try_from(maximum_scan)
                         .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?;
-                    let mut unrotated = Vec::new();
-                    let mut unrotated_filters = vec![AiSubscriptionWaiterRecordWhereInput {
-                        state: Some(StringFilter {
-                            eq: Some("waiting".to_owned()),
+                    let mut candidates = Vec::new();
+                    let mut filters = vec![
+                        // Unrotated waiting rows (`claim_expires_at IS NULL`).
+                        AiSubscriptionWaiterRecordWhereInput {
+                            state: Some(StringFilter {
+                                eq: Some("waiting".to_owned()),
+                                ..Default::default()
+                            }),
+                            claim_expires_at: Some(IntFilter {
+                                is_null: Some(true),
+                                ..Default::default()
+                            }),
                             ..Default::default()
-                        }),
-                        claim_expires_at: Some(IntFilter {
-                            is_null: Some(true),
+                        },
+                        // Previously rotated waiting rows (`claim_expires_at` holds the
+                        // non-drifting rotation stamp) are always sampled alongside
+                        // unrotated rows so busy queues cannot starve retries.
+                        AiSubscriptionWaiterRecordWhereInput {
+                            state: Some(StringFilter {
+                                eq: Some("waiting".to_owned()),
+                                ..Default::default()
+                            }),
+                            claim_expires_at: Some(IntFilter {
+                                is_null: Some(false),
+                                ..Default::default()
+                            }),
                             ..Default::default()
-                        }),
-                        ..Default::default()
-                    }];
+                        },
+                    ];
                     if let Ok(now_i32) = i32::try_from(now_unix) {
-                        unrotated_filters.push(AiSubscriptionWaiterRecordWhereInput {
+                        // Timed-out waiting rows (uses idx_graphql_orm_ai_subscription_waiters_expiry)
+                        // so timeouts cannot be starved behind non-expired waiters.
+                        filters.push(AiSubscriptionWaiterRecordWhereInput {
+                            state: Some(StringFilter {
+                                eq: Some("waiting".to_owned()),
+                                ..Default::default()
+                            }),
+                            expires_at: Some(IntFilter {
+                                lte: Some(now_i32),
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        });
+                        filters.push(AiSubscriptionWaiterRecordWhereInput {
                             state: Some(StringFilter {
                                 eq: Some("claimed".to_owned()),
                                 ..Default::default()
@@ -1101,7 +1177,7 @@ impl OrmAiSubscriptionWaitService {
                             }),
                             ..Default::default()
                         });
-                        unrotated_filters.push(AiSubscriptionWaiterRecordWhereInput {
+                        filters.push(AiSubscriptionWaiterRecordWhereInput {
                             state: Some(StringFilter {
                                 eq: Some("claimed".to_owned()),
                                 ..Default::default()
@@ -1113,7 +1189,7 @@ impl OrmAiSubscriptionWaitService {
                             ..Default::default()
                         });
                     } else {
-                        unrotated_filters.push(AiSubscriptionWaiterRecordWhereInput {
+                        filters.push(AiSubscriptionWaiterRecordWhereInput {
                             state: Some(StringFilter {
                                 eq: Some("claimed".to_owned()),
                                 ..Default::default()
@@ -1121,7 +1197,7 @@ impl OrmAiSubscriptionWaitService {
                             ..Default::default()
                         });
                     }
-                    for filter in unrotated_filters {
+                    for filter in filters {
                         let mut rows = tx
                             .query::<AiSubscriptionWaiterRecord>()
                             .filter(filter)
@@ -1130,52 +1206,20 @@ impl OrmAiSubscriptionWaitService {
                             .fetch_all()
                             .await
                             .map_err(OrmPublicError::from)?;
-                        unrotated.append(&mut rows);
+                        candidates.append(&mut rows);
                     }
-                    unrotated.retain(|waiter| {
+                    candidates.retain(|waiter| {
                         waiter.state == "waiting"
                             || (waiter.state == "claimed"
                                 && !waiter
                                     .claim_expires_at
                                     .is_some_and(|expires| expires > now_unix))
                     });
-                    unrotated.sort_by_key(|waiter| (waiter.updated_at, waiter.id));
                     let mut seen = BTreeSet::new();
-                    unrotated.retain(|waiter| seen.insert(waiter.id));
-                    unrotated.truncate(maximum_scan);
-
-                    if unrotated.len() < maximum_scan {
-                        let remaining = maximum_scan - unrotated.len();
-                        let mut rotated = tx
-                            .query::<AiSubscriptionWaiterRecord>()
-                            .filter(AiSubscriptionWaiterRecordWhereInput {
-                                state: Some(StringFilter {
-                                    eq: Some("waiting".to_owned()),
-                                    ..Default::default()
-                                }),
-                                claim_expires_at: Some(IntFilter {
-                                    is_null: Some(false),
-                                    ..Default::default()
-                                }),
-                                ..Default::default()
-                            })
-                            .default_order()
-                            .internal_limit(maximum)
-                            .fetch_all()
-                            .await
-                            .map_err(OrmPublicError::from)?;
-                        rotated.retain(|waiter| seen.insert(waiter.id));
-                        rotated.sort_by_key(|waiter| {
-                            (
-                                waiter.claim_expires_at.unwrap_or(0),
-                                waiter.updated_at,
-                                waiter.id,
-                            )
-                        });
-                        rotated.truncate(remaining);
-                        unrotated.extend(rotated);
-                    }
-                    Ok(unrotated)
+                    candidates.retain(|waiter| seen.insert(waiter.id));
+                    candidates.sort_by_key(|waiter| candidate_sort_key(waiter, now_unix));
+                    candidates.truncate(maximum_scan);
+                    Ok(candidates)
                 })
             })
             .await
@@ -1378,10 +1422,15 @@ impl OrmAiSubscriptionWaitService {
             .await
     }
 
+    /// Rotates a failed candidate behind peers by bumping its `row_version` and
+    /// `updated_at` and stamping `claim_expires_at` to `now` on the unowned
+    /// `waiting` row (never a live claim lease). Writes a durable audit row
+    /// only on the first transition into the rotated failing state; repeat
+    /// failures in the same episode avoid inserting additional audit rows.
     async fn record_candidate_failure_and_rotate(
         &self,
         failed: FailedWaiterCandidate,
-    ) -> Result<bool, AiError> {
+    ) -> Result<CandidateFailureRecordOutcome, AiError> {
         retry_transaction(self.limits.maximum_transaction_retries, || {
             let failed = failed.clone();
             self.custody_database()
@@ -1393,7 +1442,7 @@ impl OrmAiSubscriptionWaitService {
                             .await
                             .map_err(OrmPublicError::from)?
                         else {
-                            return Ok(false);
+                            return Ok(CandidateFailureRecordOutcome::AlreadyProgressed);
                         };
                         let now_unix = failed.now.unix_timestamp();
                         if current.row_version != failed.observed_version
@@ -1403,10 +1452,12 @@ impl OrmAiSubscriptionWaitService {
                                     .claim_expires_at
                                     .is_some_and(|expires| expires > now_unix))
                         {
-                            return Ok(false);
+                            return Ok(CandidateFailureRecordOutcome::AlreadyProgressed);
                         }
-                        let stamp =
-                            now_unix.max(current.claim_expires_at.unwrap_or(0).saturating_add(1));
+                        let previous_rotation_stamp = (current.state == "waiting")
+                            .then_some(current.claim_expires_at)
+                            .flatten();
+                        let first_failure_transition = previous_rotation_stamp.is_none();
                         let updated = tx
                             .compare_and_swap::<AiSubscriptionWaiterRecord>(
                                 &failed.waiter_id,
@@ -1415,30 +1466,37 @@ impl OrmAiSubscriptionWaitService {
                                 UpdateAiSubscriptionWaiterRecordInput {
                                     state: Some("waiting".to_owned()),
                                     claim_owner: Some(None),
-                                    claim_expires_at: Some(Some(stamp)),
+                                    claim_expires_at: Some(Some(now_unix)),
                                     ..Default::default()
                                 },
                             )
                             .await
                             .map_err(OrmPublicError::from)?;
                         if !matches!(updated, ConditionalUpdateOutcome::Updated(_)) {
-                            return Ok(false);
+                            return Ok(CandidateFailureRecordOutcome::AlreadyProgressed);
                         }
-                        tx.insert::<AiAuditEventRecord>(CreateAiAuditEventRecordInput {
-                            actor_principal_kind: "ai_worker".to_owned(),
-                            actor_subject: failed.worker_id,
-                            action: failed.audit_action.to_owned(),
-                            resource_kind: "ai_subscription_waiter".to_owned(),
-                            resource_reference: failed.waiter_id.to_string(),
-                            outcome: "failed".to_owned(),
-                            reason_code: failed.reason_code.to_owned(),
-                            correlation_id: failed.run_id.to_string(),
-                            causation_id: Some(failed.waiter_id.to_string()),
-                            policy_version: None,
-                        })
-                        .await
-                        .map_err(OrmPublicError::from)?;
-                        Ok(true)
+                        if first_failure_transition {
+                            tx.insert::<AiAuditEventRecord>(CreateAiAuditEventRecordInput {
+                                actor_principal_kind: "ai_worker".to_owned(),
+                                actor_subject: failed.worker_id,
+                                action: failed.audit_action.to_owned(),
+                                resource_kind: "ai_subscription_waiter".to_owned(),
+                                resource_reference: failed.waiter_id.to_string(),
+                                outcome: "failed".to_owned(),
+                                reason_code: failed.reason_code.to_owned(),
+                                correlation_id: failed.run_id.to_string(),
+                                causation_id: Some(failed.waiter_id.to_string()),
+                                policy_version: None,
+                            })
+                            .await
+                            .map_err(OrmPublicError::from)?;
+                            return Ok(CandidateFailureRecordOutcome::RecordedFirstFailure);
+                        }
+                        let log_warning = previous_rotation_stamp.is_none_or(|previous| {
+                            now_unix.saturating_sub(previous)
+                                >= REPEAT_FAILURE_WARN_COOLDOWN_SECONDS
+                        });
+                        Ok(CandidateFailureRecordOutcome::RotatedRepeatFailure { log_warning })
                     })
                 })
         })
@@ -3812,6 +3870,42 @@ struct WaiterClaimAttemptState {
     attempted_quarantine: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CandidateFailureRecordOutcome {
+    AlreadyProgressed,
+    RecordedFirstFailure,
+    RotatedRepeatFailure { log_warning: bool },
+}
+
+/// Single unified ordering key across unrotated waiting, expired claimed, and
+/// rotated waiting candidates.
+///
+/// Freshly timed-out waiting rows (`expires_at <= now_unix` whose rotation
+/// stamp predates `expires_at`) sort first so timeout processing is never
+/// starved; if such a row fails after `expires_at`, its rotation stamp moves
+/// to `now_unix >= expires_at` so it yields back into fair rotation.
+/// Otherwise all rows share one `(updated_at, row_version, rotated_tiebreak,
+/// id)` order so rotated waiters advance ahead of busier peers as `updated_at`
+/// or `row_version` progresses.
+fn candidate_sort_key(
+    waiter: &AiSubscriptionWaiterRecord,
+    now_unix: i64,
+) -> (bool, i64, i64, u8, Uuid) {
+    let overdue_for_timeout = waiter.state == "waiting"
+        && waiter.expires_at <= now_unix
+        && waiter
+            .claim_expires_at
+            .is_none_or(|stamp| stamp < waiter.expires_at);
+    let rotated_tiebreak = u8::from(waiter.state == "waiting" && waiter.claim_expires_at.is_some());
+    (
+        !overdue_for_timeout,
+        waiter.updated_at,
+        waiter.row_version,
+        rotated_tiebreak,
+        waiter.id,
+    )
+}
+
 #[derive(Clone)]
 struct FailedWaiterCandidate {
     waiter_id: Uuid,
@@ -4198,7 +4292,7 @@ mod tests {
         }
     }
 
-    #[allow(dead_code)]
+    #[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
     struct TestProviderSessions {
         database: Database<AiOrmBackend>,
         parks: AtomicUsize,
@@ -4448,7 +4542,7 @@ mod tests {
         opened_positions: Arc<Mutex<Vec<String>>>,
     }
 
-    #[allow(dead_code)]
+    #[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
     impl TestReplaySource {
         fn push(&self, item: AiReplayableSubscriptionSourceItem) {
             self.items
@@ -4618,7 +4712,7 @@ mod tests {
         .expect("test rule usage")
     }
 
-    #[allow(dead_code)]
+    #[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
     struct WaitFixture {
         database: Database<AiOrmBackend>,
         service: Arc<OrmAiSubscriptionWaitService>,
@@ -4845,7 +4939,7 @@ mod tests {
         }
     }
 
-    #[allow(dead_code)]
+    #[cfg_attr(not(feature = "sqlite"), allow(dead_code))]
     impl WaitFixture {
         fn service_with_limits(
             &self,
@@ -6114,6 +6208,8 @@ mod tests {
         let first_rotation_stamp = bad_waiter
             .claim_expires_at
             .expect("failed waiter should be rotated with a progress stamp");
+        assert_eq!(first_rotation_stamp, TEST_NOW);
+        let first_rotation_version = bad_waiter.row_version;
         let bad_run = AiRunRecord::find_by_id(&fixture.database, &unquarantinable.run_id)
             .await
             .expect("bad run lookup")
@@ -6188,8 +6284,8 @@ mod tests {
         );
 
         // Pass 3: with only the unquarantinable waiter remaining, claim_next
-        // surfaces the persistence failure and records another durable attempt
-        // rather than silently dropping the waiter.
+        // surfaces the persistence failure and advances rotation without
+        // appending another durable audit row for the same failure episode.
         assert!(matches!(
             fixture.service.claim_next("isolation-worker-3").await,
             Err(AiError::PersistenceFailed)
@@ -6199,17 +6295,24 @@ mod tests {
             "ai.subscription_wait.claim_quarantine_failed",
         )
         .await;
-        assert_eq!(failures_after_retry.len(), 2);
+        assert_eq!(
+            failures_after_retry.len(),
+            1,
+            "repeat failures in the same episode must not append unbounded durable audit rows"
+        );
         let rotated_again =
             AiSubscriptionWaiterRecord::find_by_id(&fixture.database, &unquarantinable.id)
                 .await
                 .expect("bad waiter lookup")
                 .expect("bad waiter exists");
         assert!(
-            rotated_again
-                .claim_expires_at
-                .is_some_and(|stamp| stamp > first_rotation_stamp),
-            "repeated failure in the same second should still advance rotation stamp"
+            rotated_again.row_version > first_rotation_version,
+            "repeated failure in the same second should still advance rotation version"
+        );
+        assert_eq!(
+            rotated_again.claim_expires_at,
+            Some(first_rotation_stamp),
+            "rotation stamp must stay pinned to current time instead of drifting ahead"
         );
 
         // Pass 4: repairing the inbox stream lets a subsequent claim pass
@@ -6361,5 +6464,299 @@ mod tests {
             .expect("second pass should claim healthy waiter")
             .expect("healthy waiter should be claimed");
         assert_eq!(claim.waiter_id().0, good.id);
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn sqlite_rotated_healthy_waiter_is_not_starved_and_processes_timeout() {
+        struct RefuseWaitAdoptionReads {
+            refuse: Arc<AtomicBool>,
+        }
+
+        impl graphql_orm::graphql::orm::EntityPolicy<AiOrmBackend> for RefuseWaitAdoptionReads {
+            fn can_access_entity<'a>(
+                &'a self,
+                _context: Option<&'a async_graphql::Context<'_>>,
+                _database: &'a Database<AiOrmBackend>,
+                entity_name: &'static str,
+                _policy_key: Option<&'static str>,
+                kind: graphql_orm::graphql::orm::EntityAccessKind,
+                surface: graphql_orm::graphql::orm::EntityAccessSurface,
+            ) -> graphql_orm::futures::future::BoxFuture<'a, async_graphql::Result<bool>>
+            {
+                let refused = entity_name == "AiSubscriptionWaitAdoptionRecord"
+                    && kind == graphql_orm::graphql::orm::EntityAccessKind::Read
+                    && self.refuse.load(Ordering::SeqCst);
+                let allowed = surface == graphql_orm::graphql::orm::EntityAccessSurface::Repository
+                    && !refused;
+                Box::pin(async move { Ok(allowed) })
+            }
+        }
+
+        const SCAN_WINDOW: usize = 4;
+        let limits = AiSubscriptionWaitLimits::new(
+            Duration::minutes(2),
+            Duration::minutes(5),
+            SCAN_WINDOW,
+            4,
+            512 * 1024,
+            512 * 1024,
+        )
+        .expect("bounded scan limits");
+        let fixture = wait_fixture_with_limits(limits).await;
+
+        // Register one waiter at TEST_NOW (timeout = TEST_NOW + 60) and trigger
+        // a genuine non-quarantine operational failure so it rotates with
+        // `ai.subscription_wait.claim_candidate_failed`.
+        let rotated_retry_wait = fixture.register().await;
+        let refuse = Arc::new(AtomicBool::new(true));
+        let mut guarded_db = fixture.database.clone();
+        guarded_db.set_entity_policy(RefuseWaitAdoptionReads {
+            refuse: refuse.clone(),
+        });
+        let guarded_runs = OrmAiRunService::new(
+            guarded_db,
+            fixture.clock.clone(),
+            crate::AiRunServiceLimits::new(Duration::minutes(5), Duration::minutes(5), 16, 3, 8)
+                .expect("run limits"),
+        );
+        let guarded_service = OrmAiSubscriptionWaitService::new(
+            guarded_runs,
+            fixture.runtime.clone(),
+            fixture.sources.clone(),
+            Arc::new(TestRules(fixture.rules.clone())),
+            Arc::new(TestEgressAudit),
+            fixture.clock.clone(),
+            limits,
+        )
+        .with_provider_session_service(fixture.provider_sessions.clone());
+
+        // First failing pass rotates the waiter and writes one durable
+        // `claim_candidate_failed` audit event.
+        assert!(matches!(
+            guarded_service.claim_next("transient-fail-worker-1").await,
+            Err(AiError::Forbidden)
+        ));
+        let claim_failures = load_waiter_audit_events(
+            &fixture.database,
+            "ai.subscription_wait.claim_candidate_failed",
+        )
+        .await;
+        assert_eq!(claim_failures.len(), 1);
+        assert_eq!(
+            claim_failures[0].resource_reference,
+            rotated_retry_wait.waiter_id().0.to_string()
+        );
+        assert_eq!(claim_failures[0].outcome, "failed");
+        assert_eq!(
+            claim_failures[0].reason_code,
+            "subscription_wait_claim_failed"
+        );
+        assert_eq!(claim_failures[0].resource_kind, "ai_subscription_waiter");
+        assert!(
+            load_waiter_audit_events(
+                &fixture.database,
+                "ai.subscription_wait.claim_quarantine_failed"
+            )
+            .await
+            .is_empty(),
+            "operational read refusal must not quarantine or log as quarantine failure"
+        );
+
+        // A second failing pass while the refusal persists must not grow the
+        // durable audit log, even as rotation versions advance.
+        assert!(matches!(
+            guarded_service.claim_next("transient-fail-worker-2").await,
+            Err(AiError::Forbidden)
+        ));
+        assert_eq!(
+            load_waiter_audit_events(
+                &fixture.database,
+                "ai.subscription_wait.claim_candidate_failed"
+            )
+            .await
+            .len(),
+            1,
+            "repeat claim_candidate_failed passes must not append unbounded audit rows"
+        );
+        let rotated_record = AiSubscriptionWaiterRecord::find_by_id(
+            &fixture.database,
+            &rotated_retry_wait.waiter_id().0,
+        )
+        .await
+        .expect("rotated waiter lookup")
+        .expect("rotated waiter exists");
+        assert_eq!(rotated_record.state, "waiting");
+        assert_eq!(rotated_record.claim_expires_at, Some(TEST_NOW));
+        assert_eq!(rotated_record.row_version, 2);
+
+        // Transient refusal recovers. Advance the clock slightly and add more
+        // than one full scan window (`SCAN_WINDOW + 2 = 6`) of healthy waiters
+        // with later timeouts (`TEST_NOW + 70`).
+        refuse.store(false, Ordering::SeqCst);
+        fixture.clock.advance_seconds(10);
+        for _ in 0..(SCAN_WINDOW + 2) {
+            let _ = fixture.register().await;
+        }
+
+        // Keep cycling healthy waiters via `process_next` (stream ends with no
+        // event, so each healthy waiter releases back to `waiting` with
+        // `claim_expires_at = None`). Even with >1 scan window of healthy
+        // waiters, the rotated waiter is retried within bounded passes.
+        let mut retried = false;
+        for pass in 0..(SCAN_WINDOW * 4) {
+            let outcome = fixture
+                .service
+                .process_next(format!("fair-worker-{pass}"))
+                .await
+                .expect("healthy pass should succeed");
+            if outcome
+                == (AiSubscriptionWaitWorkerOutcome::Waiting {
+                    waiter_id: rotated_retry_wait.waiter_id(),
+                })
+            {
+                retried = true;
+                break;
+            }
+        }
+        assert!(
+            retried,
+            "rotated waiter must be retried within bounded passes behind >1 scan window of healthy waiters"
+        );
+
+        // Now verify a rotated waiter whose `expires_at` elapses cannot have
+        // its timeout starved behind >1 scan window of non-expired healthy
+        // waiters. Rotate `rotated_retry_wait` directly via CAS with a
+        // pre-expiry rotation stamp and high row_version (simulating repeated
+        // transient failures before expiry), then advance past `TEST_NOW + 60`
+        // while the 6 healthy waiters still expire at `TEST_NOW + 70`.
+        let before_timeout = AiSubscriptionWaiterRecord::find_by_id(
+            &fixture.database,
+            &rotated_retry_wait.waiter_id().0,
+        )
+        .await
+        .expect("waiter lookup")
+        .expect("waiter exists");
+        fixture
+            .database
+            .transaction(TransactionMode::Default, move |tx| {
+                Box::pin(async move {
+                    let updated = tx
+                        .compare_and_swap::<AiSubscriptionWaiterRecord>(
+                            &before_timeout.id,
+                            before_timeout.row_version,
+                            waiter_exact_state("waiting"),
+                            UpdateAiSubscriptionWaiterRecordInput {
+                                state: Some("waiting".to_owned()),
+                                claim_owner: Some(None),
+                                claim_expires_at: Some(Some(TEST_NOW + 10)),
+                                ..Default::default()
+                            },
+                        )
+                        .await
+                        .map_err(OrmPublicError::from)?;
+                    if !matches!(updated, ConditionalUpdateOutcome::Updated(_)) {
+                        return Err(OrmPublicError::new(OrmErrorCode::Conflict));
+                    }
+                    Ok(())
+                })
+            })
+            .await
+            .expect("pre-timeout rotated state should commit");
+        let confirmed_rotated = AiSubscriptionWaiterRecord::find_by_id(
+            &fixture.database,
+            &rotated_retry_wait.waiter_id().0,
+        )
+        .await
+        .expect("waiter lookup")
+        .expect("waiter exists");
+        assert_eq!(confirmed_rotated.state, "waiting");
+        assert_eq!(confirmed_rotated.claim_expires_at, Some(TEST_NOW + 10));
+
+        // Advance clock to TEST_NOW + 61 (past rotated_retry_wait's expiry of
+        // TEST_NOW + 60, while the 6 healthy waiters remain active until TEST_NOW + 70).
+        fixture.clock.advance_seconds(51);
+        let outcome = fixture
+            .service
+            .process_next("timeout-worker-1")
+            .await
+            .expect("overdue rotated waiter timeout pass should succeed");
+        assert_eq!(
+            outcome,
+            AiSubscriptionWaitWorkerOutcome::Queued {
+                waiter_id: rotated_retry_wait.waiter_id(),
+                run_id: rotated_retry_wait.run_id(),
+            },
+            "timed-out rotated waiter must be claimed and queued for timeout without starvation"
+        );
+    }
+
+    #[tokio::test]
+    #[cfg_attr(not(feature = "sqlite"), ignore = "requires a disposable database")]
+    async fn database_parity_concurrent_wait_claim_race_awards_one_winner_without_rotating() {
+        let fixture = wait_fixture().await;
+        let registered = fixture.register().await;
+
+        for round in 0..3 {
+            let left_worker = format!("parity-race-left-{round}");
+            let right_worker = format!("parity-race-right-{round}");
+            let (left, right) = tokio::join!(
+                fixture.service.claim_next(left_worker),
+                fixture.service.claim_next(right_worker),
+            );
+            let claims = [
+                left.expect("left racer should succeed without spurious failure"),
+                right.expect("right racer should succeed without spurious failure"),
+            ];
+            assert_eq!(
+                claims.iter().filter(|claim| claim.is_some()).count(),
+                1,
+                "round {round}: exactly one racing worker must win the claim"
+            );
+            let winner = claims
+                .into_iter()
+                .flatten()
+                .next()
+                .expect("one winning claim");
+            assert_eq!(winner.waiter_id(), registered.waiter_id());
+            assert_eq!(winner.run_id(), registered.run_id());
+
+            // Losing a race must never record a failure audit event or rotate a
+            // healthy waiter.
+            assert!(
+                load_waiter_audit_events(
+                    &fixture.database,
+                    "ai.subscription_wait.claim_candidate_failed"
+                )
+                .await
+                .is_empty(),
+                "round {round}: losing a claim race must not emit claim_candidate_failed"
+            );
+            assert!(
+                load_waiter_audit_events(
+                    &fixture.database,
+                    "ai.subscription_wait.claim_quarantine_failed"
+                )
+                .await
+                .is_empty(),
+                "round {round}: losing a claim race must not emit claim_quarantine_failed"
+            );
+
+            fixture
+                .service
+                .release_claim(&winner)
+                .await
+                .expect("winning worker should release cleanly");
+            let released = AiSubscriptionWaiterRecord::find_by_id(
+                &fixture.database,
+                &registered.waiter_id().0,
+            )
+            .await
+            .expect("released waiter lookup")
+            .expect("waiter should exist");
+            assert_eq!(released.state, "waiting");
+            assert_eq!(released.claim_owner, None);
+            assert_eq!(released.claim_expires_at, None);
+        }
     }
 }
