@@ -10,6 +10,13 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.189.0
+
+- **Fixed:** Forward `FieldPolicy::is_read_field_row_independent` through
+  `CustodyFieldPolicy` to the host `FieldPolicy` so row-independence opt-ins
+  configured on the host policy are preserved on the custody database handle.
+  [Migration](MIGRATION.md#01850-to-01890-custody-field-policy-row-independence-forwarding)
+
 ## Unreleased - 0.187.0
 
 - **Changed:** Local harness registration and reviewed updater plans reject

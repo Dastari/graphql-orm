@@ -31,7 +31,7 @@ GATES = ["replay-scoped-integrity", "replay-scoped-positive"]
 EXCLUDED_JOBS = [
     "workspace-integrity", "neutral-packages", "s3-security", "orm",
     "orm-runtime-graphql", "orm-backends", "orm-security-sqlite", "orm-security-portable", "sqlserver-security",
-    "ai-provider-matrix", "ai-provider-lanes", "ai-graphql-naming",
+    "ai-provider-matrix", "ai-provider-lanes", "ai-graphql-naming", "ai-harnesses",
     "ai-postgres-parity", "alternate-features", "router", "router-msrv",
     "schema-export", "dependency-audit", "owned-postgres-complete",
 ]

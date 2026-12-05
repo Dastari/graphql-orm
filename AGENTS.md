@@ -30,7 +30,8 @@ under a crate add package-local invariants.
 - The workspace contains `graphql-orm`, `graphql-orm-macros`,
   `graphql-orm-operation-catalog`, `graphql-orm-storage`,
   `graphql-orm-backup`, `graphql-orm-ai-tool-profiles`, `graphql-orm-ai`,
-  `graphql-orm-router-protocol`, and `graphql-orm-router`.
+  `graphql-orm-ai-harnesses`, `graphql-orm-router-protocol`, and
+  `graphql-orm-router`.
 - `agql-auth` remains external. Adopt a reviewed full revision or a published
   version release tag whose full locked commit is retained in the release manifest.
   Do not modify its repository unless the task explicitly includes it.
@@ -44,6 +45,7 @@ under a crate add package-local invariants.
   - `graphql-orm-ai -> graphql-orm-ai-tool-profiles`
   - `graphql-orm-ai -> graphql-orm-operation-catalog`
   - `graphql-orm-ai -> graphql-orm-storage`
+  - `graphql-orm-ai-harnesses -> graphql-orm-ai`
   - `graphql-orm-ai-tool-profiles -> graphql-orm-operation-catalog`
   - `graphql-orm-ai-tool-profiles -> graphql-orm-router-protocol` (dev-only)
   - `graphql-orm-backup -> graphql-orm` (optional)

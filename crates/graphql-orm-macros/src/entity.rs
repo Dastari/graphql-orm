@@ -1013,7 +1013,14 @@ pub(crate) fn parse_entity_metadata(attrs: &[syn::Attribute]) -> syn::Result<Ent
                         } else if search_meta.path.is_ident("language") {
                             let value = search_meta.value()?;
                             let lit: syn::LitStr = value.parse()?;
-                            search.language = lit.value();
+                            let language = lit.value();
+                            if !valid_search_language(&language) {
+                                return Err(syn::Error::new(
+                                    lit.span(),
+                                    "search language must be a non-empty lowercase ASCII identifier (a-z, 0-9, _, max 63 characters)",
+                                ));
+                            }
+                            search.language = language;
                         } else if search_meta.path.is_ident("tokenizer") {
                             let value = search_meta.value()?;
                             let lit: syn::LitStr = value.parse()?;
@@ -1775,11 +1782,14 @@ fn rls_impl_tokens(
         }
     }
     if retention_purge {
+        let raw = table_name.value();
+        let literal = if raw.contains('\\') {
+            format!("E'{}'", raw.replace('\\', "\\\\").replace('\'', "''"))
+        } else {
+            format!("'{}'", raw.replace('\'', "''"))
+        };
         let predicate = syn::LitStr::new(
-            &format!(
-                "current_setting('graphql_orm.retention_entity', true) = '{}'",
-                table_name.value().replace('\'', "''")
-            ),
+            &format!("current_setting('graphql_orm.retention_entity', true) = {literal}"),
             span,
         );
         policies.push(quote! {
@@ -1844,21 +1854,67 @@ pub(crate) fn has_graphql_object_skip(field: &Field) -> bool {
     })
 }
 
-/// Persisted scalar conversion must follow the owner of the output getter.
+fn is_pure_orm_policy_object_guard(option: &syn::Meta) -> bool {
+    let syn::Meta::NameValue(value) = option else {
+        return false;
+    };
+    let syn::Expr::Lit(literal) = &value.value else {
+        return false;
+    };
+    let syn::Lit::Str(raw) = &literal.lit else {
+        return false;
+    };
+    let Ok(syn::Expr::Call(call)) = raw.parse::<syn::Expr>() else {
+        return false;
+    };
+    if call.args.len() != 1 {
+        return false;
+    }
+    let syn::Expr::Path(arg_path) = &call.args[0] else {
+        return false;
+    };
+    if !arg_path.path.is_ident("self") {
+        return false;
+    }
+    let syn::Expr::Path(func_path) = call.func.as_ref() else {
+        return false;
+    };
+    let segments = func_path
+        .path
+        .segments
+        .iter()
+        .map(|segment| segment.ident.to_string())
+        .collect::<Vec<_>>();
+    func_path.path.leading_colon.is_some()
+        && segments
+            == [
+                "graphql_orm",
+                "graphql",
+                "orm",
+                "EntityFieldPolicyGuard",
+                "new",
+            ]
+}
+
+/// Whether a field's GraphQL output is statically readable without checking
+/// `FieldMetadata::read_policy` (which runtime per-hit checks enforce).
 /// ORM-owned getters ignore SimpleObject output flags; delegated and metadata-only
-/// objects must preserve them. Custom visibility/guards cannot be copied to the IR.
-fn scalar_output_is_readable(
+/// objects must preserve them. Custom visibility/guards cannot be copied to the IR
+/// or exposed through search documents.
+fn graphql_output_is_statically_readable(
     field: &Field,
     metadata: &FieldMetadata,
     owns_output: bool,
     object_attrs: &[syn::Attribute],
+    allow_orm_policy_object_guard: bool,
 ) -> bool {
-    if !metadata.graphql_readable() || metadata.read_policy.is_some() {
+    if !metadata.graphql_readable() {
         return false;
     }
     if owns_output {
         return true;
     }
+    let has_policy_marker = allow_orm_policy_object_guard && has_policy_object_marker(object_attrs);
     let restricted = |attrs: &[syn::Attribute], scalar: bool| {
         attrs
             .iter()
@@ -1871,9 +1927,14 @@ fn scalar_output_is_readable(
                     options.iter().any(|option| {
                         let path = option.path();
                         // Dynamic visibility or guards are not runtime authority grants.
-                        // Refuse rather than silently stripping those static constraints.
+                        // Refuse rather than silently stripping those static constraints,
+                        // except for the bare ORM FieldPolicy object guard installed by
+                        // `#[graphql_policy_object]` when the caller enforces FieldPolicy
+                        // at runtime.
                         if path.is_ident("guard") {
-                            return true;
+                            return !(!scalar
+                                && has_policy_marker
+                                && is_pure_orm_policy_object_guard(option));
                         }
                         let boolean_constraint = path.is_ident("visible")
                             || (scalar
@@ -1904,6 +1965,19 @@ fn scalar_output_is_readable(
             })
     };
     !restricted(&field.attrs, true) && !restricted(object_attrs, false)
+}
+
+/// Persisted scalar conversion must follow the owner of the output getter.
+/// ORM-owned getters ignore SimpleObject output flags; delegated and metadata-only
+/// objects must preserve them. Custom visibility/guards cannot be copied to the IR.
+fn scalar_output_is_readable(
+    field: &Field,
+    metadata: &FieldMetadata,
+    owns_output: bool,
+    object_attrs: &[syn::Attribute],
+) -> bool {
+    metadata.read_policy.is_none()
+        && graphql_output_is_statically_readable(field, metadata, owns_output, object_attrs, false)
 }
 
 // Resolve target references as generated SQL does. Metadata column names are
@@ -5550,6 +5624,7 @@ fn generate_entity_tokens(
     let mut persisted_field_rust_names = Vec::new();
     let mut search_relation_field_checks = Vec::new();
     let mut search_relation_traversal_checks = Vec::new();
+    let mut search_relation_hit_checks = Vec::new();
     let mut subscription_field_policy_arms = Vec::new();
     let mut semantic_field_defs = Vec::new();
     let hidden_input_member_defs = generated_hidden_input_members(
@@ -5988,6 +6063,71 @@ fn generate_entity_tokens(
                     search_relation_traversal_checks.push(quote! {
                         ::graphql_orm::graphql::orm::authorize_relation_target::<#search_target>(ctx, #is_multiple)?;
                     });
+                    if !schema_only {
+                        let mut key_bindings = Vec::new();
+                        for (index, source_col) in source_columns.iter().enumerate() {
+                            let source_field = parsed_fields
+                                .iter()
+                                .find(|parsed| {
+                                    parsed
+                                        .field
+                                        .ident
+                                        .as_ref()
+                                        .is_some_and(|ident| ident == source_col)
+                                })
+                                .expect("relation source column validated above");
+                            let src_ident = source_field
+                                .field
+                                .ident
+                                .as_ref()
+                                .expect("named struct field");
+                            let arg_ident = quote::format_ident!("__gom_rel_key_{index}");
+                            let value_expr = projection_lookup_sql_value(source_field, &arg_ident);
+                            if is_option_type(&source_field.field.ty) {
+                                key_bindings.push(quote! {
+                                    if let ::core::option::Option::Some(#arg_ident) = __gom_hit.#src_ident.as_ref() {
+                                        __gom_source_values.push(#value_expr);
+                                    } else {
+                                        __gom_skip_relation = true;
+                                    }
+                                });
+                            } else {
+                                key_bindings.push(quote! {
+                                    let #arg_ident = &__gom_hit.#src_ident;
+                                    __gom_source_values.push(#value_expr);
+                                });
+                            }
+                        }
+                        search_relation_hit_checks.push(quote! {
+                            {
+                                let mut __gom_batch_values = ::std::vec::Vec::with_capacity(hits.len());
+                                for __gom_hit in hits {
+                                    #[allow(unused_mut)]
+                                    let mut __gom_skip_relation = false;
+                                    let mut __gom_source_values = ::std::vec::Vec::new();
+                                    #(#key_bindings)*
+                                    if __gom_skip_relation {
+                                        __gom_batch_values.push(::core::option::Option::None);
+                                    } else {
+                                        __gom_batch_values.push(::core::option::Option::Some(__gom_source_values));
+                                    }
+                                }
+                                ::graphql_orm::graphql::orm::authorize_search_relation_target_rows_batch::<
+                                    #search_target,
+                                    #backend_marker,
+                                >(
+                                    typed_db,
+                                    ctx,
+                                    auth,
+                                    &[#(#target_columns_tokens),*],
+                                    &__gom_batch_values,
+                                    &[#(#search_fields),*],
+                                    &mut __gom_allowed_hits,
+                                )
+                                .await?;
+                            }
+                        });
+                    }
                     search_relation_policy_tokens.push(quote! {
                         #relation_read_source
                         #relation_search_source
@@ -6946,6 +7086,9 @@ fn generate_entity_tokens(
             search_column_names.push(qualified_db_col_sql.clone());
             quote! { ::core::option::Option::None }
         };
+        let owns_graphql_output = !schema_only
+            && !legacy_graphql_complex
+            && !has_repository_entity_attribute(&input.attrs);
         let search_tokens = if let Some(search) = &field_meta.search {
             if !is_string_type(field_type) {
                 return Err(syn::Error::new(
@@ -6953,7 +7096,13 @@ fn generate_entity_tokens(
                     "graphql_orm(searchable(...)) is only supported on String or Option<String> fields",
                 ));
             }
-            if !field_meta.graphql_readable() {
+            if !graphql_output_is_statically_readable(
+                field,
+                &field_meta,
+                owns_graphql_output,
+                &input.attrs,
+                true,
+            ) {
                 return Err(syn::Error::new(
                     field.span(),
                     "unreadable fields cannot be full-text searchable",
@@ -7014,7 +7163,13 @@ fn generate_entity_tokens(
                     "graphql_orm(search_json(...)) requires a field marked #[graphql_orm(json)]",
                 ));
             }
-            if !field_meta.graphql_readable() {
+            if !graphql_output_is_statically_readable(
+                field,
+                &field_meta,
+                owns_graphql_output,
+                &input.attrs,
+                true,
+            ) {
                 return Err(syn::Error::new(
                     field.span(),
                     "unreadable fields cannot use full-text search_json paths",
@@ -7104,14 +7259,8 @@ fn generate_entity_tokens(
             }
             None => quote! { ::core::option::Option::None },
         };
-        let is_readable = scalar_output_is_readable(
-            field,
-            &field_meta,
-            !schema_only
-                && !legacy_graphql_complex
-                && !has_repository_entity_attribute(&input.attrs),
-            &input.attrs,
-        );
+        let is_readable =
+            scalar_output_is_readable(field, &field_meta, owns_graphql_output, &input.attrs);
         let is_filterable = field_meta.filter && field_meta.filterable.is_some();
         let is_sortable = field_meta.sortable && field_meta.order;
         let is_date_time = field_meta.is_date_field;
@@ -7911,6 +8060,39 @@ fn generate_entity_tokens(
             quote! { self.#search_pk_field.to_string() }
         };
         let search_key_json_fallback = search_key.clone();
+        let search_relation_hit_method = if !search_relation_hit_checks.is_empty() {
+            quote! {
+                fn authorize_search_relation_hits<'a, B: ::graphql_orm::graphql::orm::OrmBackend>(
+                    hits: &'a [&'a Self],
+                    db: &'a ::graphql_orm::db::Database<B>,
+                    ctx: ::core::option::Option<&'a ::graphql_orm::async_graphql::Context<'_>>,
+                    auth: ::core::option::Option<&'a ::graphql_orm::graphql::orm::DbAuthContext>,
+                ) -> ::graphql_orm::futures::future::BoxFuture<'a, ::graphql_orm::async_graphql::Result<::std::vec::Vec<bool>>>
+                where
+                    Self: ::core::marker::Sized + ::core::marker::Send + ::core::marker::Sync,
+                {
+                    ::std::boxed::Box::pin(async move {
+                        let ::core::option::Option::Some(typed_db) =
+                            (db as &dyn ::core::any::Any)
+                                .downcast_ref::<::graphql_orm::db::Database<#backend_marker>>()
+                        else {
+                            return ::core::result::Result::Err(
+                                ::graphql_orm::graphql::errors::OrmPublicError::new(
+                                    ::graphql_orm::graphql::errors::OrmErrorCode::AuthorizationMisconfigured,
+                                )
+                                .with_internal("search_relation hit authorization backend mismatch")
+                                .into_graphql_error(),
+                            );
+                        };
+                        let mut __gom_allowed_hits = ::std::vec![true; hits.len()];
+                        #(#search_relation_hit_checks)*
+                        ::core::result::Result::Ok(__gom_allowed_hits)
+                    })
+                }
+            }
+        } else {
+            quote! {}
+        };
         quote! {
             impl ::graphql_orm::graphql::orm::SearchableEntity for #struct_name {
                 const SEARCH_KEY_IS_BINARY: bool = #search_pk_is_bytes;
@@ -7956,6 +8138,8 @@ fn generate_entity_tokens(
                     #(#search_relation_policy_tokens)*
                     ::core::option::Option::Some(sources)
                 }
+
+                #search_relation_hit_method
             }
         }
     } else {
@@ -12625,4 +12809,201 @@ mod scalar_object_tests {
             assert!(!output.contains("async_graphql :: Object]"));
         }
     }
+
+    #[test]
+    fn search_language_validation_matches_runtime_rule() {
+        for valid in ["english", "simple", "custom_cfg_2"] {
+            let input = syn::parse_quote! {
+                #[graphql_entity(backend = "sqlite", table = "records")]
+                #[graphql_orm(search(index = true, language = #valid))]
+                struct Record {
+                    #[primary_key]
+                    id: String,
+                    #[graphql_orm(searchable(weight = "A"))]
+                    title: String,
+                }
+            };
+            assert!(
+                generate_graphql_entity(&input).is_ok(),
+                "expected valid search language `{valid}` to succeed"
+            );
+        }
+        let too_long = "a".repeat(64);
+        for invalid in ["", "English", "not a configuration", "1english", &too_long] {
+            let input = syn::parse_quote! {
+                #[graphql_entity(backend = "sqlite", table = "records")]
+                #[graphql_orm(search(index = true, language = #invalid))]
+                struct Record {
+                    #[primary_key]
+                    id: String,
+                    #[graphql_orm(searchable(weight = "A"))]
+                    title: String,
+                }
+            };
+            let error = generate_graphql_entity(&input).expect_err(&format!(
+                "expected invalid search language `{invalid}` to fail"
+            ));
+            assert!(
+                error.to_string().contains("search language"),
+                "unexpected error for `{invalid}`: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn externally_owned_restricted_graphql_outputs_cannot_be_searchable() {
+        let restricted_attrs = [
+            "#[graphql(skip)]",
+            "#[graphql(skip = true)]",
+            "#[graphql(skip_output)]",
+            "#[graphql(skip_output = true)]",
+            "#[graphql(visible = false)]",
+            "#[graphql(visible = \"can_view\")]",
+            "#[graphql(guard = \"AdminGuard\")]",
+            "#[graphql(inaccessible)]",
+            "#[graphql(flatten)]",
+        ];
+        for (object_attr, mode) in [("#[graphql(complex)]", ""), ("", ", schema_only = true")] {
+            for field_attr in restricted_attrs {
+                let searchable_input: DeriveInput = syn::parse_str(&format!(
+                    r#"
+                    {object_attr}
+                    #[graphql_entity(backend = "sqlite", table = "records", plural = "Records" {mode})]
+                    #[graphql_orm(search(index = true))]
+                    struct Record {{
+                        #[primary_key]
+                        #[sortable]
+                        id: String,
+                        {field_attr}
+                        #[graphql_orm(searchable(weight = "A"))]
+                        restricted: String,
+                    }}
+                    "#
+                ))
+                .unwrap();
+                let err = generate_graphql_entity(&searchable_input).expect_err(&format!(
+                    "expected `{field_attr}` with `{object_attr}{mode}` to reject searchable"
+                ));
+                assert!(
+                    err.to_string()
+                        .contains("unreadable fields cannot be full-text searchable"),
+                    "{err}"
+                );
+
+                let search_json_input: DeriveInput = syn::parse_str(&format!(
+                    r#"
+                    {object_attr}
+                    #[graphql_entity(backend = "sqlite", table = "records", plural = "Records" {mode})]
+                    #[graphql_orm(search(index = true))]
+                    struct Record {{
+                        #[primary_key]
+                        #[sortable]
+                        id: String,
+                        {field_attr}
+                        #[graphql_orm(json)]
+                        #[graphql_orm(search_json(path = "$.summary", weight = "C"))]
+                        restricted: Content,
+                    }}
+                    "#
+                ))
+                .unwrap();
+                let err = generate_graphql_entity(&search_json_input).expect_err(&format!(
+                    "expected `{field_attr}` with `{object_attr}{mode}` to reject search_json"
+                ));
+                assert!(
+                    err.to_string()
+                        .contains("unreadable fields cannot use full-text search_json paths"),
+                    "{err}"
+                );
+            }
+
+            // Static read_policy paired with a search policy stays accepted when
+            // `#[graphql_policy_object]` enforces FieldPolicy on the SimpleObject
+            // without adding a custom object guard.
+            let policy_input: DeriveInput = syn::parse_str(&format!(
+                r#"
+                {object_attr}
+                #[graphql_orm_policy_object]
+                #[graphql(guard = "::graphql_orm::graphql::orm::EntityFieldPolicyGuard::<_, ::graphql_orm::graphql::orm::SqliteBackend>::new(self)")]
+                #[graphql_entity(backend = "sqlite", table = "records", plural = "Records" {mode})]
+                #[graphql_orm(search(index = true))]
+                struct Record {{
+                    #[primary_key]
+                    #[sortable]
+                    id: String,
+                    #[graphql_orm(read_policy = "record.secret.read")]
+                    #[graphql_orm(searchable(weight = "A", policy = "record.secret.search"))]
+                    secret: String,
+                }}
+                "#
+            ))
+            .unwrap();
+            assert!(
+                generate_graphql_entity(&policy_input).is_ok(),
+                "read_policy + searchable(policy) under graphql_policy_object must remain accepted for `{object_attr}{mode}`"
+            );
+
+            // Adding a custom object guard alongside graphql_policy_object is
+            // still rejected because custom guards are not enforced by search.
+            let combined_guard_input: DeriveInput = syn::parse_str(&format!(
+                r#"
+                {object_attr}
+                #[graphql_orm_policy_object]
+                #[graphql(guard = "::graphql_orm::async_graphql::GuardExt::and(AdminGuard, ::graphql_orm::graphql::orm::EntityFieldPolicyGuard::<_, ::graphql_orm::graphql::orm::SqliteBackend>::new(self))")]
+                #[graphql_entity(backend = "sqlite", table = "records", plural = "Records" {mode})]
+                #[graphql_orm(search(index = true))]
+                struct Record {{
+                    #[primary_key]
+                    #[sortable]
+                    id: String,
+                    #[graphql_orm(searchable(weight = "A"))]
+                    title: String,
+                }}
+                "#
+            ))
+            .unwrap();
+            assert!(
+                generate_graphql_entity(&combined_guard_input).is_err(),
+                "custom object guard combined with graphql_policy_object must still be rejected for `{object_attr}{mode}`"
+            );
+
+            // Explicitly un-hidden output attributes remain accepted.
+            for allowed_attr in [
+                "#[graphql(skip = false)]",
+                "#[graphql(skip_output = false)]",
+                "#[graphql(visible = true)]",
+                "#[graphql(inaccessible = false)]",
+            ] {
+                let allowed_input: DeriveInput = syn::parse_str(&format!(
+                    r#"
+                    {object_attr}
+                    #[graphql_entity(backend = "sqlite", table = "records", plural = "Records" {mode})]
+                    #[graphql_orm(search(index = true))]
+                    struct Record {{
+                        #[primary_key]
+                        #[sortable]
+                        id: String,
+                        {allowed_attr}
+                        #[graphql_orm(searchable(weight = "A"))]
+                        public_title: String,
+                    }}
+                    "#
+                ))
+                .unwrap();
+                assert!(
+                    generate_graphql_entity(&allowed_input).is_ok(),
+                    "expected `{allowed_attr}` with `{object_attr}{mode}` to be accepted"
+                );
+            }
+        }
+    }
+}
+
+fn valid_search_language(language: &str) -> bool {
+    !language.is_empty()
+        && language.len() <= 63
+        && language.starts_with(|c: char| c.is_ascii_lowercase())
+        && language
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
 }

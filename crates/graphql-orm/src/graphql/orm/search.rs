@@ -168,6 +168,60 @@ pub trait SearchableEntity: DatabaseSearchSchema {
             Ok(())
         }
     }
+
+    /// Evaluate per-hit field read policies on rows referenced by this entity's
+    /// `search_relation` declarations across a batch of candidate hits.
+    ///
+    /// Generated entities batch-load matching target rows per relation per
+    /// candidate batch for any relation whose copied target fields are not
+    /// declared row-independent, and evaluate their field policies against each
+    /// matched target record. The default fails closed when the entity declares
+    /// relation search sources.
+    #[doc(hidden)]
+    fn authorize_search_relation_hits<'a, B: OrmBackend>(
+        hits: &'a [&'a Self],
+        _db: &'a crate::db::Database<B>,
+        _ctx: Option<&'a async_graphql::Context<'_>>,
+        _auth: Option<&'a DbAuthContext>,
+    ) -> futures::future::BoxFuture<'a, async_graphql::Result<Vec<bool>>>
+    where
+        Self: Sized + Send + Sync,
+    {
+        Box::pin(async move {
+            if Self::search_index().is_some_and(|index| !index.relations.is_empty()) {
+                Err(crate::graphql::errors::OrmPublicError::new(
+                    crate::graphql::errors::OrmErrorCode::AuthorizationMisconfigured,
+                )
+                .with_internal(
+                    "search_relation entity does not implement per-hit relation field authorization",
+                )
+                .into_graphql_error())
+            } else {
+                Ok(vec![true; hits.len()])
+            }
+        })
+    }
+
+    /// Evaluate per-hit field read policies on rows referenced by this entity's
+    /// `search_relation` declarations for a single candidate hit.
+    ///
+    /// Delegates to [`Self::authorize_search_relation_hits`].
+    #[doc(hidden)]
+    fn authorize_search_relation_hit<'a, B: OrmBackend>(
+        &'a self,
+        db: &'a crate::db::Database<B>,
+        ctx: Option<&'a async_graphql::Context<'_>>,
+        auth: Option<&'a DbAuthContext>,
+    ) -> futures::future::BoxFuture<'a, async_graphql::Result<bool>>
+    where
+        Self: Sized + Send + Sync,
+    {
+        Box::pin(async move {
+            let hits = [self];
+            let allowed = Self::authorize_search_relation_hits(&hits, db, ctx, auth).await?;
+            Ok(allowed.into_iter().next().unwrap_or(false))
+        })
+    }
 }
 
 /// Longest identifier PostgreSQL keeps. It truncates a longer one silently,
@@ -704,7 +758,7 @@ where
             .map_err(crate::graphql::errors::sqlx_error_from_graphql)
     }
 
-    async fn ensure_hit_fields(&self, hit: &SearchHit<T>) -> crate::Result<()> {
+    async fn ensure_hit_local_fields(&self, hit: &SearchHit<T>) -> crate::Result<()> {
         let metadata = T::metadata();
         let record = hit.entity.repository_policy_record();
         for field in T::repository_field_policies() {
@@ -719,6 +773,50 @@ where
                 .await
                 .map_err(crate::graphql::errors::sqlx_error_from_public)?;
         }
+        let search_fields =
+            super::read_authorization::row_dependent_local_search_source_field_policies::<T, B>(
+                self.db,
+            )
+            .map_err(crate::graphql::errors::sqlx_error_from_public)?;
+        for (field_name, policy_key) in search_fields {
+            let already_checked = T::repository_field_policies()
+                .iter()
+                .any(|field| field.api_name == field_name && field.read_policy == policy_key);
+            if already_checked {
+                continue;
+            }
+            self.db
+                .ensure_repository_readable_field(
+                    None,
+                    metadata.entity_name,
+                    field_name,
+                    policy_key,
+                    record,
+                )
+                .await
+                .map_err(crate::graphql::errors::sqlx_error_from_public)?;
+        }
+        Ok(())
+    }
+
+    async fn ensure_batch_relation_fields(&self, hits: &[SearchHit<T>]) -> crate::Result<()> {
+        if hits.is_empty() {
+            return Ok(());
+        }
+        if super::read_authorization::has_row_dependent_search_relation_sources::<T, B>(self.db)
+            .map_err(crate::graphql::errors::sqlx_error_from_public)?
+        {
+            let hit_refs = hits.iter().map(|hit| &hit.entity).collect::<Vec<_>>();
+            let allowed =
+                T::authorize_search_relation_hits(&hit_refs, self.db, None, self.auth.as_ref())
+                    .await
+                    .map_err(crate::graphql::errors::sqlx_error_from_graphql)?;
+            if allowed.len() != hits.len() || allowed.into_iter().any(|ok| !ok) {
+                return Err(crate::graphql::errors::sqlx_error_from_public(
+                    crate::graphql::errors::OrmPublicError::forbidden(),
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -731,12 +829,13 @@ where
         let mut refused = false;
         for hit in hits {
             if self.hit_readable(&hit).await? {
-                self.ensure_hit_fields(&hit).await?;
+                self.ensure_hit_local_fields(&hit).await?;
                 visible.push(hit);
             } else {
                 refused = true;
             }
         }
+        self.ensure_batch_relation_fields(&visible).await?;
         Ok((visible, refused))
     }
 
@@ -833,6 +932,7 @@ where
             native = true;
             let fetched = hits.len();
             let mut examined = 0;
+            let mut batch_visible = Vec::new();
             for hit in hits.into_iter().take(batch.examine) {
                 if !scan.wants_more() {
                     break;
@@ -840,10 +940,12 @@ where
                 examined += 1;
                 let readable = self.hit_readable(&hit).await?;
                 if scan.record(readable) {
-                    self.ensure_hit_fields(&hit).await?;
-                    visible.push(hit);
+                    self.ensure_hit_local_fields(&hit).await?;
+                    batch_visible.push(hit);
                 }
             }
+            self.ensure_batch_relation_fields(&batch_visible).await?;
+            visible.extend(batch_visible);
             scan.finish_batch(batch, fetched, examined);
         }
         Ok(visible)
@@ -889,9 +991,10 @@ where
                 skip -= 1;
                 continue;
             }
-            self.ensure_hit_fields(&hit).await?;
+            self.ensure_hit_local_fields(&hit).await?;
             visible.push(hit);
         }
+        self.ensure_batch_relation_fields(&visible).await?;
         Ok(visible)
     }
 }
@@ -1290,6 +1393,12 @@ where
             };
             format!("{}, {helper_alias}.{score_column}", columns.join(", "))
         };
+        let lang_bind = if use_projected_key {
+            B::DIALECT.placeholder(values.len() + 1)
+        } else {
+            "?".to_owned()
+        };
+        values.push(SqlValue::String(index.language.to_owned()));
         let bind = if use_projected_key {
             B::DIALECT.placeholder(values.len() + 1)
         } else {
@@ -1300,10 +1409,9 @@ where
             "SELECT {projection} FROM {source} \
              JOIN (SELECT entity_pk AS {key_column}, \
              CAST(ts_rank_cd(document_vector, q.query) AS DOUBLE PRECISION) AS {score_column} \
-             FROM {search_table} CROSS JOIN {function}('{}', {bind}) q(query) \
+             FROM {search_table} CROSS JOIN {function}(CAST({lang_bind} AS text)::regconfig, {bind}) q(query) \
              WHERE document_vector @@ q.query) {helper_alias} \
              ON {helper_alias}.{key_column} = {document_key} WHERE 1 = 1",
-            index.language.replace('\'', "''"),
         );
         if !use_projected_key {
             self.append_filter_sql(&mut sql, &mut values);
@@ -1518,6 +1626,13 @@ where
             .ensure_filter_valid()
             .map_err(graphql_error_from_sqlx)?;
         super::authorize_search_sources::<T, B>(db, super::SearchAccess::Graphql(ctx)).await?;
+        let local_field_policies =
+            super::read_authorization::row_dependent_local_search_source_field_policies::<T, B>(db)
+                .map_err(OrmPublicError::into_graphql_error)?;
+        let has_row_dependent_relations =
+            super::read_authorization::has_row_dependent_search_relation_sources::<T, B>(db)
+                .map_err(OrmPublicError::into_graphql_error)?;
+        let requires_field_checks = !local_field_policies.is_empty() || has_row_dependent_relations;
         let visibility = db
             .read_visibility::<T>(Some(ctx), EntityAccessSurface::GraphqlQuery)
             .await
@@ -1540,39 +1655,83 @@ where
         self.query.page = page.clone();
         self.explicit_limit = None;
         self.builder_offset = false;
-        if matches!(
-            visibility,
-            ReadVisibility::Complete(_) | ReadVisibility::Unrestricted
-        ) && let Some(result) = self.try_fetch_native_connection(auth).await
+        if !requires_field_checks
+            && matches!(
+                visibility,
+                ReadVisibility::Complete(_) | ReadVisibility::Unrestricted
+            )
+            && let Some(result) = self.try_fetch_native_connection(auth).await
         {
             return result.map_err(graphql_error_from_sqlx);
         }
-        let config = db.authorized_scan_config().ok_or_else(invalid)?;
-        if config.batch_size == 0 || config.max_scanned_rows == 0 {
-            return Err(invalid());
-        }
+        let field_policy_only_scan =
+            !visibility.requires_residual_checks() && requires_field_checks;
+        let (batch_size, max_scanned_rows): (u32, Option<u64>) =
+            if let Some(config) = db.authorized_scan_config() {
+                if config.batch_size == 0 || config.max_scanned_rows == 0 {
+                    return Err(invalid());
+                }
+                (config.batch_size, Some(u64::from(config.max_scanned_rows)))
+            } else if field_policy_only_scan {
+                let pagination = db.pagination_config();
+                let max_scanned = pagination
+                    .max_scanned_rows
+                    .map(|value| u64::try_from(value.max(0)).unwrap_or(0));
+                let batch = pagination
+                    .max_limit
+                    .or(pagination.default_limit)
+                    .and_then(|value| u32::try_from(value).ok())
+                    .filter(|&value| value > 0)
+                    .unwrap_or(100);
+                (batch, max_scanned)
+            } else {
+                return Err(invalid());
+            };
+        let budget_exceeded = || {
+            if field_policy_only_scan {
+                OrmPublicError::new(OrmErrorCode::PageLimitExceeded).into_graphql_error()
+            } else {
+                invalid()
+            }
+        };
         let resolved = db
             .client_pagination_config()
             .resolve_client_page(page.as_ref(), true)
             .map_err(|error| error.into_graphql_error())?;
         let offset = resolved.offset.max(0) as usize;
         let limit = resolved.limit.ok_or_else(invalid)?.max(0) as usize;
-        let window = offset
-            .saturating_add(limit)
-            .min(config.max_scanned_rows as usize);
+        let window = match max_scanned_rows {
+            Some(cap) => offset
+                .saturating_add(limit)
+                .min(usize::try_from(cap).unwrap_or(usize::MAX)),
+            None => offset.saturating_add(limit),
+        };
         self.pagination_config = PaginationConfig::unbounded().into();
         let mut native = None;
-        let mut scanned = 0_u32;
+        let mut scanned = 0_u64;
         let mut total = 0_i64;
         let mut retained: Vec<SearchHit<T>> = Vec::new();
         loop {
-            let size = config.batch_size.min(config.max_scanned_rows - scanned);
-            if size == 0 {
-                return Err(invalid());
-            }
+            let (size, look_ahead) = match max_scanned_rows {
+                Some(cap) => {
+                    let remaining = cap.saturating_sub(scanned);
+                    if remaining == 0 {
+                        if field_policy_only_scan {
+                            (1_u32, true)
+                        } else {
+                            return Err(invalid());
+                        }
+                    } else {
+                        let step = u64::from(batch_size).min(remaining);
+                        (u32::try_from(step).unwrap_or(batch_size), false)
+                    }
+                }
+                None => (batch_size, false),
+            };
+            let offset_i64 = i64::try_from(scanned).map_err(|_| budget_exceeded())?;
             let candidate_page = PageInput {
                 limit: Some(i64::from(size)),
-                offset: Some(i64::from(scanned)),
+                offset: Some(offset_i64),
             };
             self.query.page = Some(candidate_page.clone());
             let (hits, fetched) = if native != Some(false) {
@@ -1583,7 +1742,9 @@ where
                         let fetched = hits.len();
                         (hits, fetched)
                     }
-                    None if native == Some(true) => return Err(invalid()),
+                    None if native == Some(true) || db.authorized_scan_config().is_none() => {
+                        return Err(invalid());
+                    }
                     None => {
                         native = Some(false);
                         let rows = self
@@ -1612,7 +1773,14 @@ where
                 let fetched = rows.len();
                 (self.score_entities(rows), fetched)
             };
-            scanned += fetched as u32;
+            if look_ahead {
+                if fetched == 0 {
+                    break;
+                }
+                return Err(budget_exceeded());
+            }
+            scanned = scanned.saturating_add(u64::try_from(fetched).unwrap_or(u64::MAX));
+            let mut batch_candidates = Vec::with_capacity(hits.len());
             for hit in hits {
                 if visibility.requires_residual_checks()
                     && !db
@@ -1628,6 +1796,40 @@ where
                 {
                     continue;
                 }
+                if !local_field_policies.is_empty()
+                    && !super::read_authorization::authorize_hit_search_sources::<T, B>(
+                        db,
+                        ctx,
+                        &local_field_policies,
+                        &hit.entity,
+                    )
+                    .await?
+                {
+                    continue;
+                }
+                batch_candidates.push(hit);
+            }
+            if has_row_dependent_relations && !batch_candidates.is_empty() {
+                let hit_refs = batch_candidates
+                    .iter()
+                    .map(|hit| &hit.entity)
+                    .collect::<Vec<_>>();
+                let allowed =
+                    T::authorize_search_relation_hits(&hit_refs, db, Some(ctx), auth).await?;
+                if allowed.len() != batch_candidates.len() {
+                    return Err(crate::graphql::errors::OrmPublicError::new(
+                        crate::graphql::errors::OrmErrorCode::AuthorizationMisconfigured,
+                    )
+                    .with_internal("search_relation hit authorization returned mismatched length")
+                    .into_graphql_error());
+                }
+                batch_candidates = batch_candidates
+                    .into_iter()
+                    .zip(allowed)
+                    .filter_map(|(hit, ok)| ok.then_some(hit))
+                    .collect();
+            }
+            for hit in batch_candidates {
                 if native == Some(true) {
                     if total >= offset as i64 && retained.len() < limit {
                         retained.push(hit);
@@ -1836,24 +2038,27 @@ where
         "INSERT INTO {table} \
          (entity_pk, entity_pk_json, document_text, document_vector, updated_at) \
          VALUES (?, ?::jsonb, ?, \
-         setweight(to_tsvector('{}', ?), 'A') || \
-         setweight(to_tsvector('{}', ?), 'B') || \
-         setweight(to_tsvector('{}', ?), 'C') || \
-         setweight(to_tsvector('{}', ?), 'D'), ?) \
+         setweight(to_tsvector(CAST(? AS text)::regconfig, ?), 'A') || \
+         setweight(to_tsvector(CAST(? AS text)::regconfig, ?), 'B') || \
+         setweight(to_tsvector(CAST(? AS text)::regconfig, ?), 'C') || \
+         setweight(to_tsvector(CAST(? AS text)::regconfig, ?), 'D'), ?) \
          ON CONFLICT (entity_pk) DO UPDATE SET \
          entity_pk_json = EXCLUDED.entity_pk_json, \
          document_text = EXCLUDED.document_text, \
          document_vector = EXCLUDED.document_vector, \
          updated_at = EXCLUDED.updated_at",
-        language, language, language, language
     );
     let values = vec![
         SqlValue::String(document.entity_pk.clone()),
         SqlValue::Json(document.entity_pk_json.clone()),
         SqlValue::String(document.document_text()),
+        SqlValue::String(language.to_owned()),
         SqlValue::String(document.text_for_weight(SearchWeight::A)),
+        SqlValue::String(language.to_owned()),
         SqlValue::String(document.text_for_weight(SearchWeight::B)),
+        SqlValue::String(language.to_owned()),
         SqlValue::String(document.text_for_weight(SearchWeight::C)),
+        SqlValue::String(language.to_owned()),
         SqlValue::String(document.text_for_weight(SearchWeight::D)),
         SqlValue::Int(current_epoch_seconds()),
     ];
@@ -2045,15 +2250,20 @@ mod postgres_tests {
             )
             .limit(20);
             for count_only in [false, true] {
-                let (sql, _) = query.render_postgres_search(
+                let (sql, values) = query.render_postgres_search(
                     IndexedRecord::search_index().unwrap(),
                     count_only,
                     true,
                 );
-                let plan: Vec<String> = sqlx::query_scalar(&format!("EXPLAIN (COSTS OFF) {sql}"))
-                    .bind(term)
-                    .fetch_all(&mut *tx)
-                    .await?;
+                let explain_sql = format!("EXPLAIN (COSTS OFF) {sql}");
+                let mut explain = sqlx::query_scalar(&explain_sql);
+                for value in values {
+                    let SqlValue::String(text) = value else {
+                        panic!("expected string search parameter");
+                    };
+                    explain = explain.bind(text);
+                }
+                let plan: Vec<String> = explain.fetch_all(&mut *tx).await?;
                 let plan = plan.join("\n");
                 assert_eq!(
                     plan.contains("Index Cond: (entity_pk ="),
@@ -2069,6 +2279,121 @@ mod postgres_tests {
             }
             tx.rollback().await?;
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn postgres_search_binds_language_as_parameter() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://localhost/unused")
+            .unwrap();
+        let query = EntitySearchQuery::<IndexedRecord, (), PostgresBackend>::new(
+            &pool,
+            SearchInput {
+                query: "needle".into(),
+                mode: None,
+                min_score: None,
+            },
+        );
+        let mut index = *IndexedRecord::search_index().unwrap();
+        let invalid_language = "not a configuration";
+        index.language = invalid_language;
+        for count_only in [false, true] {
+            let (sql, values) = query.render_postgres_search(&index, count_only, true);
+            assert!(
+                !sql.contains(invalid_language),
+                "language must be bound as a parameter, not interpolated into SQL: {sql}"
+            );
+            assert!(sql.contains("regconfig"), "{sql}");
+            assert!(
+                values.iter().any(
+                    |value| matches!(value, SqlValue::String(text) if text == invalid_language)
+                ),
+                "language must appear in bound parameter values: {values:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires test-owned PostgreSQL container"]
+    async fn postgres_search_upsert_binds_language_as_parameter()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::graphql::orm::migrations::owned_postgres_support::OwnedPostgres;
+        use crate::graphql::orm::{MutationContext, SearchIndexStrategy};
+
+        let pool = OwnedPostgres::pool("search-lang-bind", 1).await?;
+        let table = search_table_name("public.lang_bind_records");
+        sqlx::raw_sql(&format!(
+            "SET statement_timeout = '10s';
+             CREATE TABLE {table} (
+                 entity_pk TEXT PRIMARY KEY,
+                 entity_pk_json JSONB NOT NULL,
+                 document_text TEXT NOT NULL,
+                 document_vector TSVECTOR NOT NULL,
+                 updated_at BIGINT NOT NULL
+             );"
+        ))
+        .execute(&pool)
+        .await?;
+
+        let valid_index = SearchIndexDef {
+            entity_name: "LangBindRecord",
+            table_name: "public.lang_bind_records",
+            primary_key: "id",
+            index_name: "__graphql_orm_search_public_lang_bind_records_idx",
+            strategy: SearchIndexStrategy::PostgresTsvector,
+            enabled: true,
+            language: "english",
+            tokenizer: "unicode61",
+            min_token_len: 2,
+            fallback_enabled: false,
+            fields: &[],
+            json_paths: &[],
+            relations: &[],
+        };
+        let document = SearchDocument {
+            entity_pk: "doc-1".into(),
+            entity_pk_json: serde_json::json!("doc-1"),
+            chunks: vec![SearchDocumentChunk {
+                source: SearchDocumentSource::Field {
+                    field_name: "title",
+                },
+                weight: SearchWeight::A,
+                text: "search binding works".into(),
+            }],
+        };
+
+        let db = crate::db::Database::<PostgresBackend>::new(pool.clone());
+        let tx = pool.begin().await?;
+        let mut ctx = MutationContext::<PostgresBackend>::new(&db, tx);
+        upsert_search_document_on(&mut ctx, &valid_index, &document).await?;
+        ctx.commit_and_emit().await?;
+
+        let invalid_index = SearchIndexDef {
+            language: "not'a configuration",
+            ..valid_index
+        };
+        let invalid_doc = SearchDocument {
+            entity_pk: "doc-2".into(),
+            entity_pk_json: serde_json::json!("doc-2"),
+            ..document
+        };
+        let tx = pool.begin().await?;
+        let mut ctx = MutationContext::<PostgresBackend>::new(&db, tx);
+        let result = upsert_search_document_on(&mut ctx, &invalid_index, &invalid_doc).await;
+        let _ = ctx.rollback().await;
+        let error = result.expect_err("invalid search language must be rejected as a parameter");
+        let message = error.to_string();
+        assert!(
+            message.contains("invalid name syntax")
+                || (message.contains("text search configuration")
+                    && message.contains("does not exist")),
+            "expected regconfig parameter error, got: {message}"
+        );
+        let count: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table}"))
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(count, 1, "invalid language upsert must not insert a row");
         Ok(())
     }
 }
