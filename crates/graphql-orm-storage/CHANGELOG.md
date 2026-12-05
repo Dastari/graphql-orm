@@ -10,6 +10,16 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.28.0
+
+- No API or runtime change. Versions 0.26.0 and 0.27.0 are reserved for the
+  next breaking release.
+- Add loopback regression tests for the automatic S3 multipart buffer budget,
+  and for the abort of a refused or cancelled write.
+- CI checks the semver of the `local`, `s3` and `smb` features together, and
+  builds consumers of `smb`, `smb` with `s3`, `s3`, and backup with `smb`
+  without a lockfile, on every change and weekly.
+
 ## Unreleased - 0.25.0
 
 - Coalesce small SMB stream frames into negotiated WRITE requests and publish

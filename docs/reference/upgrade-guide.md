@@ -72,6 +72,10 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.273.0; `graphql-orm-macros` 0.273.0; `graphql-orm-operation-catalog` 0.20.0; `graphql-orm-storage` 0.25.0; `graphql-orm-backup` 0.38.0; `graphql-orm-ai-tool-profiles` 0.34.0; `graphql-orm-ai` 0.185.0; `graphql-orm-router-protocol` 0.5.0; `graphql-orm-router` 0.25.0.
 
+- **No action** — Storage 0.28.0 adds regression tests for the S3 multipart
+  buffer budget and fresh-resolution CI builds of the optional providers, with
+  no API or runtime change.
+  [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0250-to-0280-provider-regression-coverage)
 - **No action** — AI 0.189.0 forwards
   `FieldPolicy::is_read_field_row_independent` through `CustodyFieldPolicy` so a
   host's row-independence opt-in survives the custody database handle.
