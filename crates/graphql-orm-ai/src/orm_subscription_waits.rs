@@ -22,8 +22,8 @@ use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use crate::orm_runs::{
-    append_terminal_run_event, canonical_second, coordinator_checkpoint_hash, exact_state,
-    load_and_validate_active_lease,
+    append_attempt_outcome, append_terminal_run_event, canonical_second,
+    coordinator_checkpoint_hash, exact_state, load_and_validate_active_lease,
 };
 use crate::orm_sessions::map_protection;
 use crate::orm_tools::{
@@ -745,25 +745,28 @@ impl OrmAiSubscriptionWaitService {
         // compiled and authorized as the resolved subscription only.
         let (resolved, broker_run) =
             Box::pin(self.resolve_registration_call(lease, provider_result, &context)).await?;
-        let compiled = self
-            .runtime
-            .tool_catalog()
-            .compile_subscription_capability(
-                &resolved.tool_id,
-                &resolved.tool_fingerprint,
-                resolved.arguments.clone(),
-            )?;
-        if broker_run.is_some() {
+        let compiled = if broker_run.is_some() {
             let delivery = context.delivery.as_ref().ok_or(AiError::Forbidden)?;
+            let ceiling = self
+                .runtime
+                .effective_changed_where_ceiling(delivery.session().changed_where_ceiling());
             self.runtime
                 .tool_catalog()
-                .subscription_capability(&resolved.tool_id)
-                .ok_or(AiError::Forbidden)?
-                .check_changed_where_ceiling(
-                    &resolved.arguments,
-                    delivery.session().changed_where_ceiling(),
-                )?;
-        }
+                .compile_subscription_capability_with_changed_where_ceiling(
+                    &resolved.tool_id,
+                    &resolved.tool_fingerprint,
+                    resolved.arguments.clone(),
+                    ceiling,
+                )?
+        } else {
+            self.runtime
+                .tool_catalog()
+                .compile_subscription_capability(
+                    &resolved.tool_id,
+                    &resolved.tool_fingerprint,
+                    resolved.arguments.clone(),
+                )?
+        };
         let (
             descriptor,
             disclosure_schema,
@@ -1390,21 +1393,8 @@ impl OrmAiSubscriptionWaitService {
     ) -> Result<AiSubscriptionWaitWorkerOutcome, AiError> {
         let opened = match self.open_claim(&claim).await {
             Ok(opened) => opened,
-            Err(error) if capability_is_stale(&error) => {
-                self.close_claim(&claim, AiRunState::Failed, "capability_stale")
-                    .await?;
-                return Ok(AiSubscriptionWaitWorkerOutcome::Closed {
-                    waiter_id: claim.waiter_id,
-                    run_id: claim.run_id,
-                });
-            }
-            Err(AiError::Forbidden | AiError::NotFound | AiError::ReauthorizationFailed) => {
-                self.close_claim(&claim, AiRunState::Failed, "subscription_authority_revoked")
-                    .await?;
-                return Ok(AiSubscriptionWaitWorkerOutcome::Closed {
-                    waiter_id: claim.waiter_id,
-                    run_id: claim.run_id,
-                });
+            Err(error) if refusal_close_reason(&error).is_some() => {
+                return self.close_refused(&claim, error).await;
             }
             Err(error) => return Err(error),
         };
@@ -1623,7 +1613,7 @@ impl OrmAiSubscriptionWaitService {
                         run_id: claim.run_id,
                     });
                 }
-                Err(error) => return Err(map_source(error)),
+                Err(error) => return Err(OutcomeQueueError::Other(map_source(error))),
             };
             let validated = self.runtime.validate_compiled_subscription_event(
                 &opened.descriptor,
@@ -1672,7 +1662,7 @@ impl OrmAiSubscriptionWaitService {
             }
             self.advance_cursor_and_release(&claim, &opened, &event)
                 .await?;
-            Ok(AiSubscriptionWaitWorkerOutcome::Waiting {
+            Ok::<_, OutcomeQueueError>(AiSubscriptionWaitWorkerOutcome::Waiting {
                 waiter_id: claim.waiter_id,
             })
         };
@@ -1685,27 +1675,22 @@ impl OrmAiSubscriptionWaitService {
         .await
         {
             Ok(Ok(outcome)) => Ok(outcome),
-            Ok(Err(error)) if capability_is_stale(&error) => {
-                self.close_claim(&claim, AiRunState::Failed, "capability_stale")
+            Ok(Err(OutcomeQueueError::AuditedEgressDenied)) => {
+                self.close_claim(&claim, AiRunState::Failed, "subscription_egress_denied")
                     .await?;
                 Ok(AiSubscriptionWaitWorkerOutcome::Closed {
                     waiter_id: claim.waiter_id,
                     run_id: claim.run_id,
                 })
             }
-            Ok(Err(AiError::Forbidden | AiError::NotFound | AiError::ReauthorizationFailed)) => {
-                self.close_claim(&claim, AiRunState::Failed, "subscription_authority_revoked")
-                    .await?;
-                Ok(AiSubscriptionWaitWorkerOutcome::Closed {
-                    waiter_id: claim.waiter_id,
-                    run_id: claim.run_id,
-                })
+            Ok(Err(OutcomeQueueError::Other(error))) if refusal_close_reason(&error).is_some() => {
+                self.close_refused(&claim, error).await
             }
-            Ok(Err(
+            Ok(Err(OutcomeQueueError::Other(
                 AiError::InvalidInput(_)
                 | AiError::ToolExecutionFailed
                 | AiError::PersistenceFailed,
-            )) => {
+            ))) => {
                 self.close_claim(
                     &claim,
                     AiRunState::RecoveryRequired,
@@ -1717,7 +1702,7 @@ impl OrmAiSubscriptionWaitService {
                     run_id: claim.run_id,
                 })
             }
-            Ok(Err(error)) => Err(error),
+            Ok(Err(OutcomeQueueError::Other(error))) => Err(error),
             Err(_) => {
                 self.close_claim(
                     &claim,
@@ -1734,9 +1719,10 @@ impl OrmAiSubscriptionWaitService {
     }
 
     /// Queues the timeout outcome of one opened wait. A refusal from the
-    /// delivery checks (a stale or replaced capability, or revoked authority,
-    /// broker policy included) closes the wait with its documented code
-    /// instead of leaving the claim held until it expires.
+    /// delivery checks (a stale or replaced capability, revoked authority
+    /// including broker policy, or an audited egress denial) closes the wait
+    /// with its documented code instead of leaving the claim held until it
+    /// expires.
     async fn queue_timeout(
         &self,
         claim: &AiSubscriptionWaitClaim,
@@ -1750,26 +1736,28 @@ impl OrmAiSubscriptionWaitService {
                 waiter_id: claim.waiter_id,
                 run_id: claim.run_id,
             }),
-            Err(error) => self.close_refused(claim, error).await,
+            Err(OutcomeQueueError::AuditedEgressDenied) => {
+                self.close_claim(claim, AiRunState::Failed, "subscription_egress_denied")
+                    .await?;
+                Ok(AiSubscriptionWaitWorkerOutcome::Closed {
+                    waiter_id: claim.waiter_id,
+                    run_id: claim.run_id,
+                })
+            }
+            Err(OutcomeQueueError::Other(error)) => self.close_refused(claim, error).await,
         }
     }
 
     /// Closes a claimed wait for a delivery refusal: `capability_stale` for a
-    /// removed or replaced capability, `subscription_authority_revoked` for
-    /// revoked authority. Any other error is returned unchanged.
+    /// removed or replaced capability and `subscription_authority_revoked` for
+    /// revoked authority. Audited egress denials are closed explicitly by the
+    /// egress decision boundary; any other error is returned unchanged.
     async fn close_refused(
         &self,
         claim: &AiSubscriptionWaitClaim,
         error: AiError,
     ) -> Result<AiSubscriptionWaitWorkerOutcome, AiError> {
-        let reason = if capability_is_stale(&error) {
-            "capability_stale"
-        } else if matches!(
-            error,
-            AiError::Forbidden | AiError::NotFound | AiError::ReauthorizationFailed
-        ) {
-            "subscription_authority_revoked"
-        } else {
+        let Some(reason) = refusal_close_reason(&error) else {
             return Err(error);
         };
         self.close_claim(claim, AiRunState::Failed, reason).await?;
@@ -1911,7 +1899,7 @@ impl OrmAiSubscriptionWaitService {
         opened: &OpenedWait,
         event: &AiReplayableSubscriptionEvent,
         validated: crate::AiToolExecutionResult,
-    ) -> Result<(), AiError> {
+    ) -> Result<(), OutcomeQueueError> {
         let output = validated.model_output();
         let event_fingerprint = canonical_json_hash(&json!({
             "eventId": event.event_id(),
@@ -1943,11 +1931,11 @@ impl OrmAiSubscriptionWaitService {
         outcome_kind: &str,
         event: Option<&AiReplayableSubscriptionEvent>,
         validated_event: Option<&crate::AiToolExecutionResult>,
-    ) -> Result<(), AiError> {
+    ) -> Result<(), OutcomeQueueError> {
         let error_code = match outcome_kind {
             "timeout" => "AI_SUBSCRIPTION_WAIT_TIMEOUT",
             "event_limit" => "AI_SUBSCRIPTION_WAIT_EVENT_LIMIT",
-            _ => return Err(AiError::Conflict),
+            _ => return Err(AiError::Conflict.into()),
         };
         let source = AiDataSourceRef {
             kind: "subscription_wait_outcome".to_owned(),
@@ -1964,7 +1952,7 @@ impl OrmAiSubscriptionWaitService {
                 "output": validated.model_output(),
             }))?),
             (None, None) => None,
-            _ => return Err(AiError::Conflict),
+            _ => return Err(AiError::Conflict.into()),
         };
         self.queue_outcome(
             claim,
@@ -1988,7 +1976,7 @@ impl OrmAiSubscriptionWaitService {
         event: Option<&AiReplayableSubscriptionEvent>,
         source_event_fingerprint: Option<String>,
         mut source: AiDataSourceRef,
-    ) -> Result<(), AiError> {
+    ) -> Result<(), OutcomeQueueError> {
         // Every outcome reveals information about the compiled wait, even
         // when it contains only a runtime error code and no selected data.
         source.classification = source
@@ -2053,7 +2041,9 @@ impl OrmAiSubscriptionWaitService {
             .authorize_egress(&opened.principal_reference, &manifest)
             .await?;
         self.egress_audit.record(&manifest, &decision).await?;
-        decision.authorize(&manifest)?;
+        if decision.authorize(&manifest).is_err() {
+            return Err(OutcomeQueueError::AuditedEgressDenied);
+        }
         let policy = self.current_protection_policy(&principal, &scope).await?;
         let position =
             event.map_or_else(|| opened.position.clone(), |event| event.position().clone());
@@ -2168,6 +2158,7 @@ impl OrmAiSubscriptionWaitService {
             },
         )
         .await
+        .map_err(OutcomeQueueError::Other)
     }
 
     async fn persist_adoption(
@@ -2764,7 +2755,11 @@ impl OrmAiSubscriptionWaitService {
         self.egress_audit
             .record(&outcome.egress_manifest, &decision)
             .await?;
-        decision.authorize(&outcome.egress_manifest)?;
+        if decision.authorize(&outcome.egress_manifest).is_err() {
+            self.close_adoption_egress_denied(lease, &waiter, &adoption)
+                .await?;
+            return Err(AiError::EgressDenied);
+        }
         let continuation = crate::AiAgentContinuation::from_subscription_result(
             outcome.pending_continuation,
             provider.reasoning_effort,
@@ -2784,6 +2779,236 @@ impl OrmAiSubscriptionWaitService {
             request_payload.rule_fingerprint,
             request_payload.rule_usage,
         )))
+    }
+
+    async fn close_adoption_egress_denied(
+        &self,
+        lease: &AiRunLease,
+        waiter: &AiSubscriptionWaiterRecord,
+        adoption: &AiSubscriptionWaitAdoptionRecord,
+    ) -> Result<(), AiError> {
+        let lease = lease.clone();
+        let waiter_id = waiter.id;
+        let adoption_id = adoption.id;
+        let tool_call_id = adoption.tool_call_id;
+        let now = canonical_second(self.clock.now());
+        retry_transaction(self.limits.maximum_transaction_retries, || {
+            let lease = lease.clone();
+            self.custody_database()
+                .transaction(TransactionMode::StateMachine, move |tx| {
+                    Box::pin(async move {
+                        crate::orm_runtime_recovery::require_live_epoch(tx).await?;
+                        let run = load_and_validate_active_lease(tx, &lease, now).await?;
+                        let adoption = tx
+                            .find_by_id::<AiSubscriptionWaitAdoptionRecord>(&adoption_id)
+                            .await
+                            .map_err(OrmPublicError::from)?
+                            .ok_or_else(OrmPublicError::not_found)?;
+                        let waiter = tx
+                            .find_by_id::<AiSubscriptionWaiterRecord>(&waiter_id)
+                            .await
+                            .map_err(OrmPublicError::from)?
+                            .ok_or_else(OrmPublicError::not_found)?;
+                        let call = tx
+                            .find_by_id::<AiToolCallRecord>(&tool_call_id)
+                            .await
+                            .map_err(OrmPublicError::from)?
+                            .ok_or_else(OrmPublicError::not_found)?;
+                        let step = tx
+                            .find_by_id::<AiRunStepRecord>(&tool_call_id)
+                            .await
+                            .map_err(OrmPublicError::from)?
+                            .ok_or_else(OrmPublicError::not_found)?;
+                        if run.state != AiRunState::Running.as_str()
+                            || !AiRunState::Running.can_transition_to(AiRunState::Failed)
+                            || run.latest_checkpoint_id != Some(adoption.id)
+                            || adoption.run_id != run.id
+                            || adoption.waiter_id != waiter.id
+                            || adoption.tool_call_id != waiter.tool_call_id
+                            || adoption.state != "queued"
+                            || adoption.claimed_attempt_id.is_some()
+                            || adoption.claimed_lease_generation.is_some()
+                            || adoption.consumed_at.is_some()
+                            || waiter.run_id != run.id
+                            || waiter.session_id != run.session_id
+                            || waiter.state != "adopted"
+                            || waiter.claim_owner.is_some()
+                            || waiter.claim_expires_at.is_some()
+                            || call.run_id != run.id
+                            || call.state != "waiting_subscription"
+                            || call.completed_at.is_some()
+                            || step.run_id != run.id
+                            || step.state != "waiting_subscription"
+                        {
+                            return Err(OrmPublicError::new(OrmErrorCode::Conflict));
+                        }
+                        let reason_code = "subscription_egress_denied";
+                        if !matches!(
+                            tx.compare_and_swap::<AiSubscriptionWaitAdoptionRecord>(
+                                &adoption.id,
+                                adoption.row_version,
+                                AiSubscriptionWaitAdoptionRecordWhereInput {
+                                    state: Some(StringFilter {
+                                        eq: Some("queued".to_owned()),
+                                        ..Default::default()
+                                    }),
+                                    ..Default::default()
+                                },
+                                UpdateAiSubscriptionWaitAdoptionRecordInput {
+                                    state: Some("failed".to_owned()),
+                                    ..Default::default()
+                                },
+                            )
+                            .await
+                            .map_err(OrmPublicError::from)?,
+                            ConditionalUpdateOutcome::Updated(_)
+                        ) || !matches!(
+                            tx.compare_and_swap::<AiSubscriptionWaiterRecord>(
+                                &waiter.id,
+                                waiter.row_version,
+                                waiter_exact_state(&waiter.state),
+                                UpdateAiSubscriptionWaiterRecordInput {
+                                    state: Some("failed".to_owned()),
+                                    claim_owner: Some(None),
+                                    claim_expires_at: Some(None),
+                                    ..Default::default()
+                                },
+                            )
+                            .await
+                            .map_err(OrmPublicError::from)?,
+                            ConditionalUpdateOutcome::Updated(_)
+                        ) || !matches!(
+                            tx.compare_and_swap::<AiToolCallRecord>(
+                                &call.id,
+                                call.row_version,
+                                tool_call_exact_state(&call.state),
+                                UpdateAiToolCallRecordInput {
+                                    state: Some("failed".to_owned()),
+                                    authorization_code: Some(Some(reason_code.to_owned())),
+                                    completed_at: Some(Some(now.unix_timestamp())),
+                                    ..Default::default()
+                                },
+                            )
+                            .await
+                            .map_err(OrmPublicError::from)?,
+                            ConditionalUpdateOutcome::Updated(_)
+                        ) || !matches!(
+                            tx.compare_and_swap::<AiRunStepRecord>(
+                                &step.id,
+                                step.row_version,
+                                run_step_row_version_only(),
+                                UpdateAiRunStepRecordInput {
+                                    state: Some("failed".to_owned()),
+                                    finished_at: Some(Some(now.unix_timestamp())),
+                                    error_code: Some(Some(reason_code.to_owned())),
+                                    ..Default::default()
+                                },
+                            )
+                            .await
+                            .map_err(OrmPublicError::from)?,
+                            ConditionalUpdateOutcome::Updated(_)
+                        ) || !matches!(
+                            tx.compare_and_swap::<AiRunRecord>(
+                                &run.id,
+                                run.row_version,
+                                exact_state(&run.state),
+                                UpdateAiRunRecordInput {
+                                    recovery_examined_at: (run.recovery_examined_at != 0)
+                                        .then_some(0),
+                                    state: Some(AiRunState::Failed.as_str().to_owned()),
+                                    lease_owner: Some(None),
+                                    lease_expires_at: Some(None),
+                                    lease_heartbeat_at: Some(None),
+                                    next_attempt_at: Some(None),
+                                    latest_checkpoint_id: Some(None),
+                                    error_code: Some(Some(reason_code.to_owned())),
+                                    ..Default::default()
+                                },
+                            )
+                            .await
+                            .map_err(OrmPublicError::from)?,
+                            ConditionalUpdateOutcome::Updated(_)
+                        ) {
+                            return Err(OrmPublicError::new(OrmErrorCode::Conflict));
+                        }
+                        append_attempt_outcome(
+                            tx,
+                            &lease,
+                            AiRunState::Failed,
+                            reason_code.to_owned(),
+                            None,
+                            now,
+                        )
+                        .await?;
+                        append_terminal_run_event(
+                            tx,
+                            &run,
+                            AiRunState::Failed,
+                            Some(reason_code),
+                            now,
+                        )
+                        .await
+                    })
+                })
+        })
+        .await
+        .map_err(map_transaction)
+    }
+
+    async fn adoption_egress_denied_closed(&self, lease: &AiRunLease) -> Result<bool, AiError> {
+        let Some(checkpoint_id) = lease.latest_checkpoint_id() else {
+            return Ok(false);
+        };
+        let Some(adoption) =
+            AiSubscriptionWaitAdoptionRecord::find_by_id(self.custody_database(), &checkpoint_id)
+                .await
+                .map_err(|error| map_orm(OrmPublicError::from(error)))?
+        else {
+            return Ok(false);
+        };
+        if adoption.run_id != lease.run_id().0 || adoption.state != "failed" {
+            return Ok(false);
+        }
+        let Some(run) = AiRunRecord::find_by_id(self.custody_database(), &lease.run_id().0)
+            .await
+            .map_err(|error| map_orm(OrmPublicError::from(error)))?
+        else {
+            return Ok(false);
+        };
+        let Some(waiter) =
+            AiSubscriptionWaiterRecord::find_by_id(self.custody_database(), &adoption.waiter_id)
+                .await
+                .map_err(|error| map_orm(OrmPublicError::from(error)))?
+        else {
+            return Ok(false);
+        };
+        let Some(call) =
+            AiToolCallRecord::find_by_id(self.custody_database(), &adoption.tool_call_id)
+                .await
+                .map_err(|error| map_orm(OrmPublicError::from(error)))?
+        else {
+            return Ok(false);
+        };
+        let Some(step) =
+            AiRunStepRecord::find_by_id(self.custody_database(), &adoption.tool_call_id)
+                .await
+                .map_err(|error| map_orm(OrmPublicError::from(error)))?
+        else {
+            return Ok(false);
+        };
+        Ok(run.state == AiRunState::Failed.as_str()
+            && run.error_code.as_deref() == Some("subscription_egress_denied")
+            && run.attempt_id == Some(lease.attempt_id())
+            && run.lease_generation == lease.lease_generation()
+            && run.latest_checkpoint_id.is_none()
+            && waiter.run_id == run.id
+            && waiter.state == "failed"
+            && call.run_id == run.id
+            && call.state == "failed"
+            && call.authorization_code.as_deref() == Some("subscription_egress_denied")
+            && step.run_id == run.id
+            && step.state == "failed"
+            && step.error_code.as_deref() == Some("subscription_egress_denied"))
     }
 
     async fn claim_adoption(
@@ -4252,6 +4477,18 @@ impl crate::AiAgentCheckpointAdopter for AiSubscriptionCheckpointAdopter {
             .await
     }
 
+    async fn subscription_adoption_egress_denied_closed(
+        &self,
+        lease: &AiRunLease,
+    ) -> Result<bool, AiError> {
+        if self.waits.adoption_egress_denied_closed(lease).await? {
+            return Ok(true);
+        }
+        self.fallback
+            .subscription_adoption_egress_denied_closed(lease)
+            .await
+    }
+
     async fn adopt_tool_batch(
         &self,
         lease: &AiRunLease,
@@ -4294,6 +4531,18 @@ impl crate::AiAgentSupervisedCheckpointControl for AiSupervisedSubscriptionCheck
         // The fallback's own admission runs inside the version bracket.
         self.waits
             .admit_bracketed(lease, || self.fallback.admit_subscription_results(lease))
+            .await
+    }
+
+    async fn subscription_adoption_egress_denied_closed(
+        &self,
+        lease: &AiRunLease,
+    ) -> Result<bool, AiError> {
+        if self.waits.adoption_egress_denied_closed(lease).await? {
+            return Ok(true);
+        }
+        self.fallback
+            .subscription_adoption_egress_denied_closed(lease)
             .await
     }
 
@@ -4348,9 +4597,43 @@ impl crate::AiAgentSupervisedCheckpointControl for AiSupervisedSubscriptionCheck
     }
 }
 
+/// Result error for queuing a subscription wait outcome, keeping an audited
+/// egress denial distinct from audit-sink, persistence, or pre-decision errors
+/// that happen to surface [`AiError::EgressDenied`].
+enum OutcomeQueueError {
+    AuditedEgressDenied,
+    Other(AiError),
+}
+
+impl From<AiError> for OutcomeQueueError {
+    fn from(error: AiError) -> Self {
+        Self::Other(error)
+    }
+}
+
 /// Whether `error` reports a removed or replaced subscription capability.
 fn capability_is_stale(error: &AiError) -> bool {
     matches!(error, AiError::InvalidInput(message) if message == crate::AI_CAPABILITY_STALE)
+}
+
+/// Terminal close reason for a wait-worker refusal, or `None` when the error
+/// must remain unhandled by `close_refused`.
+///
+/// Only audited egress decisions close as `subscription_egress_denied`, via
+/// [`OutcomeQueueError::AuditedEgressDenied`]; an arbitrary
+/// [`AiError::EgressDenied`] from an audit sink or pre-decision step is never
+/// mapped here.
+fn refusal_close_reason(error: &AiError) -> Option<&'static str> {
+    if capability_is_stale(error) {
+        Some("capability_stale")
+    } else if matches!(
+        error,
+        AiError::Forbidden | AiError::NotFound | AiError::ReauthorizationFailed
+    ) {
+        Some("subscription_authority_revoked")
+    } else {
+        None
+    }
 }
 
 fn enforce_size(value: &serde_json::Value, maximum: usize) -> Result<(), AiError> {
@@ -4743,6 +5026,13 @@ mod tests {
             _lease: &AiRunLease,
         ) -> Result<Vec<crate::AiWithheldSubscriptionResult>, AiError> {
             Ok(Vec::new())
+        }
+
+        async fn subscription_adoption_egress_denied_closed(
+            &self,
+            _lease: &AiRunLease,
+        ) -> Result<bool, AiError> {
+            Ok(false)
         }
 
         async fn adopt(

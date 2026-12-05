@@ -510,10 +510,12 @@ pub(crate) fn generate_graphql_relations(
             let is_readable = r.read_policy.is_none();
             let has_source_condition = r.source_condition.is_some();
             let has_target_condition = r.target_condition.is_some();
+            let has_server_only_keys = r.associate_by_match;
             quote! {
                 ::graphql_orm::graphql::orm::RelationMetadata {
                     has_source_condition: #has_source_condition,
                     has_target_condition: #has_target_condition,
+                    has_server_only_keys: #has_server_only_keys,
                     is_readable: #is_readable && _generated_output.contains(&#graphql_name),
                     field_name: #graphql_name,
                     target_type: #target_type,
@@ -1450,6 +1452,92 @@ mod object_visibility_tests {
             .unwrap();
             let generated = generate_graphql_relations(&input).unwrap().to_string();
             assert!(!generated.contains("async fn hidden_relation"));
+        }
+    }
+
+    #[test]
+    fn graphql_relations_refuse_server_only_key_foreign_keys() {
+        for backend in crate::backend::enabled_backends() {
+            let backend = backend.name();
+            for (extra_opts, field_ty, expected) in [
+                (
+                    "",
+                    "Option<Target>",
+                    "to-one relations with server_only_key require `emit_fk = false`",
+                ),
+                (
+                    ", emit_fk = true",
+                    "Option<Target>",
+                    "to-one relations with server_only_key require `emit_fk = false`",
+                ),
+                (
+                    ", multiple, emit_fk = true",
+                    "Vec<Target>",
+                    "relations with server_only_key cannot set `emit_fk = true`",
+                ),
+            ] {
+                let input: DeriveInput = syn::parse_str(&format!(
+                    r#"
+                    #[graphql(complex)]
+                    #[graphql_entity(backend = "{backend}", table = "sources", plural = "Sources")]
+                    struct Source {{
+                        #[primary_key]
+                        id: i32,
+                        target_id: i32,
+                        #[graphql(skip)]
+                        #[graphql_orm(private)]
+                        partition: i32,
+                        #[graphql(skip)]
+                        #[relation(
+                            target = "Target",
+                            from = ["target_id", "partition"],
+                            to = ["id", "partition"],
+                            server_only_key(from = "partition", to = "partition")
+                            {extra_opts}
+                        )]
+                        target: {field_ty},
+                    }}
+                    "#
+                ))
+                .unwrap();
+                let error = generate_graphql_relations(&input)
+                    .expect_err("GraphQLRelations must refuse server_only_key with emit_fk");
+                assert!(
+                    error.to_string().contains(expected),
+                    "{backend} ({extra_opts}): {error}"
+                );
+            }
+
+            let ok_input: DeriveInput = syn::parse_str(&format!(
+                r#"
+                #[graphql(complex)]
+                #[graphql_entity(backend = "{backend}", table = "sources", plural = "Sources")]
+                struct Source {{
+                    #[primary_key]
+                    id: i32,
+                    target_id: i32,
+                    #[graphql(skip)]
+                    #[graphql_orm(private)]
+                    partition: i32,
+                    #[graphql(skip)]
+                    #[relation(
+                        target = "Target",
+                        from = ["target_id", "partition"],
+                        to = ["id", "partition"],
+                        server_only_key(from = "partition", to = "partition"),
+                        emit_fk = false
+                    )]
+                    target: Option<Target>,
+                }}
+                "#
+            ))
+            .unwrap();
+            let generated = generate_graphql_relations(&ok_input).unwrap().to_string();
+            let relation = generated.split("RelationMetadata {").nth(1).unwrap();
+            assert!(
+                relation.contains("has_server_only_keys : true"),
+                "{backend}: {relation}"
+            );
         }
     }
 }

@@ -1464,7 +1464,7 @@ pub(crate) struct AiSubscriptionWaitAdoptionRecord {
     #[backup(redact)]
     #[graphql_orm(json, read = false, filter = false, order = false, subscribe = false)]
     pub protected_outcome: Option<serde_json::Value>,
-    /// Queued/claimed/consumed/recovery-required lifecycle.
+    /// Queued/claimed/consumed/cancelled/failed/recovery-required lifecycle.
     #[filterable(type = "string")]
     pub state: String,
     /// Timestamp when the existing run queue became authoritative.
@@ -2608,7 +2608,7 @@ pub(crate) struct AiRuntimeRecoveryRecord {
 /// Stable schema module ID.
 pub const AI_SCHEMA_MODULE_ID: &str = "com.dastari.graphql-orm-ai";
 /// Current AI schema module version.
-pub const AI_SCHEMA_MODULE_VERSION: &str = "0.86.0";
+pub const AI_SCHEMA_MODULE_VERSION: &str = "0.87.0";
 /// Reserved table namespace.
 pub const AI_TABLE_NAMESPACE: &str = "graphql_orm_ai_";
 

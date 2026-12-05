@@ -10,6 +10,38 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.188.0 (breaking release)
+
+- **Breaking (#1043).** Clamp the fixed broker's Changed predicate ceiling to
+  the runtime's `AiDeploymentEgressBoundary::maximum_classification` (and never
+  above `Restricted`) during broker describe, `describe_type`, and wait
+  registration. When destination egress policy denies any durable wait outcome
+  (timeout, matched event, or event limit) at queueing or at adoption after
+  auditing the decision, the wait worker or checkpoint adopter atomically closes
+  the wait, adoption (when present), tool call, step, and run as `Failed` with
+  terminal code `subscription_egress_denied` (and both read-only and supervised
+  coordinators report `Failed` instead of entering `RecoveryRequired`), while
+  audit-sink or pre-decision failures never close as
+  `subscription_egress_denied`. Advances `AI_SCHEMA_MODULE_VERSION` to `0.87.0`
+  (upgrading from released `0.85.0` combines `#551`'s two additive nullable
+  tool-call columns with `#1043`'s new persisted `"failed"` adoption state, with
+  no row backfill and zero additional DDL steps from the unreleased `0.86.0`
+  integration module; restoring an older backup onto `0.87.0` passes the
+  verified backup manifest's authentic module fingerprint to
+  `reconcile_restore`, reviews the expected
+  `AI_RESTORE_SCHEMA_FINGERPRINT_MISMATCH` fatal issue with clean checkpoint
+  audits, and opens a live `0.87.0` epoch via `acknowledge_reviewed_restore`;
+  older builds report fatal issues at reconcile and acknowledgement accepts
+  them by design, so operators must never acknowledge a newer-backup mismatch
+  or roll back in place). Removes the default implementation of
+  `subscription_adoption_egress_denied_closed` on `AiAgentCheckpointAdopter`
+  and `AiAgentSupervisedCheckpointControl` so custom wrappers must forward it
+  explicitly. Broker wait registration compiles through one shared
+  ceiling-checked path against the exact projected predicate set so hidden and
+  unknown predicate fields follow the same path and return the same
+  `AiError::InvalidInput` schema-mismatch error.
+  [Migration](MIGRATION.md#clamp-broker-changed-predicate-ceiling-and-unify-registration-errors-1043)
+
 ## Unreleased - 0.186.0 (breaking release)
 
 - **Breaking (Action needed):** Attachment APIs that expose `BlobStore` or

@@ -1253,6 +1253,28 @@ pub trait AiAgentCheckpointAdopter: Send + Sync {
         &self,
         lease: &AiRunLease,
     ) -> Result<Vec<crate::AiWithheldSubscriptionResult>, AiError>;
+
+    /// Reports whether an [`AiError::EgressDenied`] returned by
+    /// [`Self::adopt_tool_batch`] already durably closed the subscription
+    /// wait, adoption, tool call, step, and run with terminal code
+    /// `subscription_egress_denied`.
+    ///
+    /// This method is required with no default implementation so every adapter
+    /// decides it explicitly: an adapter that resumes no durable waits returns
+    /// `Ok(false)`; the bundled durable-wait adapter verifies durable closure
+    /// for the exact lease; and any wrapper around a durable-wait adapter must
+    /// forward this call to the inner adapter. Otherwise the coordinator would
+    /// attempt a second terminal `RecoveryRequired` transition against a run
+    /// already closed as `Failed`, surfacing `AiError::Conflict` and reporting
+    /// `LeaseLost` to provider cleanup.
+    ///
+    /// # Errors
+    ///
+    /// Returns a safe error if the durable closure check cannot be read.
+    async fn subscription_adoption_egress_denied_closed(
+        &self,
+        lease: &AiRunLease,
+    ) -> Result<bool, AiError>;
 }
 
 #[async_trait]
@@ -1530,6 +1552,17 @@ impl AiReadOnlyAgentCoordinator {
             let adoption = self.checkpoint_adopter.adopt_tool_batch(&lease).await;
             let adopted = match adoption {
                 Ok(Some(adopted)) => adopted,
+                Err(AiError::EgressDenied)
+                    if self
+                        .checkpoint_adopter
+                        .subscription_adoption_egress_denied_closed(&lease)
+                        .await? =>
+                {
+                    return Ok(Failed {
+                        provider_turns: 0,
+                        total_tool_calls: 0,
+                    });
+                }
                 Ok(None) | Err(_) => {
                     let guard = AiAgentLoopGuard::new(&lease, self.limits.loop_limits);
                     return self
@@ -3455,6 +3488,13 @@ mod tests {
             Ok(Vec::new())
         }
 
+        async fn subscription_adoption_egress_denied_closed(
+            &self,
+            _lease: &AiRunLease,
+        ) -> Result<bool, AiError> {
+            Ok(false)
+        }
+
         async fn adopt_tool_batch(
             &self,
             lease: &AiRunLease,
@@ -3709,6 +3749,13 @@ mod tests {
             _lease: &AiRunLease,
         ) -> Result<Vec<crate::AiWithheldSubscriptionResult>, AiError> {
             Ok(Vec::new())
+        }
+
+        async fn subscription_adoption_egress_denied_closed(
+            &self,
+            _lease: &AiRunLease,
+        ) -> Result<bool, AiError> {
+            Ok(false)
         }
 
         async fn adopt_tool_batch(
@@ -5691,6 +5738,15 @@ mod tests {
                 Vec::new()
             })
         }
+
+        async fn subscription_adoption_egress_denied_closed(
+            &self,
+            lease: &AiRunLease,
+        ) -> Result<bool, AiError> {
+            self.inner
+                .subscription_adoption_egress_denied_closed(lease)
+                .await
+        }
     }
 
     /// Rules that resolve as the test rules and set `refuse` while they
@@ -5910,6 +5966,13 @@ mod tests {
             _lease: &AiRunLease,
         ) -> Result<Vec<crate::AiWithheldSubscriptionResult>, AiError> {
             Ok(Vec::new())
+        }
+
+        async fn subscription_adoption_egress_denied_closed(
+            &self,
+            _lease: &AiRunLease,
+        ) -> Result<bool, AiError> {
+            Ok(false)
         }
 
         async fn adopt_tool_batch(

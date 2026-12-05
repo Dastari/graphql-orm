@@ -859,6 +859,15 @@ impl OwnedSchemaModel {
         mut self,
         entities: &[&EntityMetadata],
     ) -> Result<Self, RuntimeMigrationDiagnostics> {
+        if let Some((entity, relation)) = super::core::find_server_only_foreign_key(entities) {
+            return Err(RuntimeMigrationDiagnostics(vec![
+                RuntimeMigrationDiagnostic {
+                    code: RuntimeMigrationDiagnosticCode::InvalidPhysicalContract,
+                    collection: CollectionId::new(entity.table_name).ok(),
+                    subject: Some(relation.field_name.to_owned()),
+                },
+            ]));
+        }
         let other = Self::from_entities(entities);
         self.tables.extend(other.tables);
         self.extensions.extend(other.extensions);

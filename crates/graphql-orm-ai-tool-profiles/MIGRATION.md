@@ -12,6 +12,26 @@ supersedes: []
 
 ## Breaking release (unreleased)
 
+### Uniform Changed predicate ceiling refusal (#1043)
+
+**Action needed** in tool profiles 0.48.0 for callers that match
+`AiError::EgressDenied` from
+`AiGraphqlSubscriptionCapability::check_changed_where_ceiling`. No database
+migration is needed.
+
+- `check_changed_where_ceiling` now prevalidates the JSON plan, clamps `Secret`
+  to `Restricted`, and checks Changed predicate fields against the exact
+  predicate set visible under `broker_projection`, returning
+  `AiError::InvalidInput` with the same schema-mismatch message and validation
+  path for hidden and unknown predicate fields (`"compact subscription plan
+  does not match the capability schema"` for compact plans, or `"subscription
+  plan does not match the capability schema"` for legacy plans).
+- `AiGraphqlSubscriptionCapability::compile_compact_with_changed_where_ceiling`
+  runs structural prevalidation once, checks the ceiling-projected predicate
+  set, and compiles the compact plan without re-running prevalidation.
+- `AiGraphqlSubscriptionCapability::broker_projection` also clamps `Secret` to
+  `Restricted`.
+
 ### Validate AI tools against finished SDL (#912)
 
 **Action needed** in tool profiles 0.46.0. Manifest decoding and registration

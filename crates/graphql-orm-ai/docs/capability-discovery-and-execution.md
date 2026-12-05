@@ -1176,11 +1176,21 @@ closes predicate projection for that entity.
 The fixed broker defaults to a Public predicate ceiling. To allow higher
 classifications, set `AiCapabilityBrokerSession::with_changed_where_ceiling`
 when building the broker turn, using a ceiling permitted by the current
-destination's egress policy. Describe omits predicates above the ceiling and
-wait registration refuses plans that supply them. Every outcome, including
-timeouts and event limits, carries at least the highest classification of
-the predicate and selected fields. Result delivery still requires exact
-egress authorization.
+destination's egress policy. `Secret` is clamped to `Restricted`, and the
+runtime also clamps the session ceiling to
+`AiDeploymentEgressBoundary::maximum_classification` during broker describe,
+`describe_type`, and wait registration. Describe omits predicates above the
+effective ceiling, and wait registration checks predicate fields against that
+exact projected predicate set before JSON Schema validation so hidden and
+unknown predicate fields follow the same path and return the same
+`InvalidInput` schema-mismatch error, before any source opens. Every outcome,
+including timeouts and event limits, carries at least the highest
+classification of the predicate and selected fields. Result delivery and
+adoption still require exact audited egress authorization; if destination
+egress denies an outcome class after recording the audit decision, the wait,
+adoption (when present), tool call, step, and run close as `Failed` with
+`subscription_egress_denied`. Audit-sink or pre-decision errors are not mapped
+to `subscription_egress_denied`.
 
 Execute accepts dotted argument paths such as `where.status.eq` or
 `where.status.in.0`, using the casing in the signature.

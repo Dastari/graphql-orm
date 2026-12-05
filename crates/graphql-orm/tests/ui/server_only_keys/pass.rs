@@ -43,6 +43,14 @@ struct Source {
         emit_fk = false
     )]
     targets: Vec<Target>,
+    #[relation(
+        target = "Target",
+        from = ["id", "partition"],
+        to = ["source_id", "partition"],
+        server_only_key(from = "partition", to = "partition"),
+        multiple
+    )]
+    default_targets: Vec<Target>,
 }
 
 #[derive(GraphQLEntity, Clone, Debug, serde::Serialize, serde::Deserialize)]

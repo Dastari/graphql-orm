@@ -387,6 +387,7 @@ async fn check_brokered_changed_where(internal_only: bool) {
             run: &run,
             session: delivery.session(),
             catalog: runtime.tool_catalog(),
+            deployment_egress_ceiling: runtime.deployment_egress_maximum_classification(),
             maximum_output_bytes: 65_536,
         };
         let description = metadata.dispatch(
@@ -544,7 +545,11 @@ async fn check_brokered_changed_where(internal_only: bool) {
             assert_eq!(
                 (
                     advertises_where,
-                    matches!(registered, Err(AiError::EgressDenied))
+                    matches!(
+                        registered,
+                        Err(AiError::InvalidInput(ref message))
+                            if message == "compact subscription plan does not match the capability schema"
+                    )
                 ),
                 (false, true),
                 "{signature}"
@@ -2299,6 +2304,13 @@ impl crate::AiAgentSupervisedCheckpointControl for ChangingFallback {
         tokio::task::yield_now().await;
         Ok(Vec::new())
     }
+
+    async fn subscription_adoption_egress_denied_closed(
+        &self,
+        _lease: &AiRunLease,
+    ) -> Result<bool, AiError> {
+        Ok(false)
+    }
 }
 
 fn withheld_ids(
@@ -2474,4 +2486,1460 @@ async fn sqlite_a_broker_without_a_revocation_version_cannot_broker_waits() {
         service.admit_subscription_results(&lease).await,
         Err(AiError::Forbidden)
     ));
+}
+
+struct CappedEgressPolicy {
+    maximum_classification: DataClassification,
+}
+
+#[async_trait]
+impl crate::AiEgressPolicy for CappedEgressPolicy {
+    async fn authorize(
+        &self,
+        principal: &ResolvedPrincipal,
+        manifest: &AiEgressManifest,
+    ) -> crate::AiEgressDecision {
+        if manifest.maximum_classification() > self.maximum_classification {
+            crate::AiEgressDecision::deny(
+                manifest,
+                crate::AiEgressReason::ClassificationDenied,
+                "capped-egress-v1",
+                principal.principal().subject(),
+            )
+        } else {
+            crate::AiEgressDecision::allow(
+                manifest,
+                "capped-egress-v1",
+                principal.principal().subject(),
+            )
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn changed_runtime_with_egress(
+    fixture: &WaitFixture,
+    catalog: &crate::AiGraphqlSubscriptionCapabilityCatalog,
+    deployment_maximum: DataClassification,
+    egress_policy: Arc<dyn crate::AiEgressPolicy>,
+) -> Arc<crate::AiRuntime> {
+    let mut tool_catalog = crate::AiToolCatalog::new();
+    tool_catalog
+        .register_subscription_capability_catalog(catalog)
+        .expect("subscription catalog registers");
+    let mut generated_policy = crate::AiGeneratedGraphqlTargetPolicySet::new();
+    generated_policy
+        .bind(
+            crate::AiGeneratedGraphqlTargetPolicyBinding::new(
+                fixture.target_id.clone(),
+                catalog.finished_schema_fingerprint(),
+                catalog.semantic_catalog_fingerprint(),
+            )
+            .expect("target binding")
+            .allow_replayable_subscriptions(),
+        )
+        .expect("target policy binds");
+    let mut targets = crate::GraphqlExecutionTargetRegistry::new();
+    targets
+        .register(crate::GraphqlExecutionTarget {
+            id: fixture.target_id.clone(),
+            class: crate::GraphqlExecutionTargetClass::Local,
+            audience: None,
+            resource_type: None,
+            resource_id: None,
+            schema_fingerprint: catalog.finished_schema_fingerprint().to_owned(),
+        })
+        .expect("target registers");
+    let runtime = crate::AiRuntime::builder()
+        .principal_resolver(Arc::new(TestPrincipalResolver {
+            principal: fixture.principal.clone(),
+            active: fixture.principal_active.clone(),
+            clock: fixture.clock.clone(),
+        }))
+        .access_policy(Arc::new(TestAccess(fixture.access_allowed.clone())))
+        .tool_authorization_policy(Arc::new(TestToolPolicy))
+        .request_context_factory(Arc::new(TestContextFactory))
+        .graphql_executor(Arc::new(TestGraphqlExecutor))
+        .graphql_targets(targets)
+        .egress_policy(egress_policy)
+        .deployment_egress(crate::AiDeploymentEgressBoundary {
+            allowed_destination_trust: BTreeSet::from([crate::AiDestinationTrust::Local]),
+            allowed_capabilities: BTreeSet::from([crate::AiEgressCapability::ToolResult]),
+            maximum_classification: deployment_maximum,
+            maximum_bytes: 64 * 1024,
+            maximum_attachments: 0,
+        })
+        .maximum_tool_maturity(ToolMaturity::ReadOnly)
+        .generated_graphql_target_policy(generated_policy)
+        .tool_catalog(tool_catalog)
+        .secret_store(Arc::new(crate::EnvironmentSecretStore::new()))
+        .content_protection_policy_resolver(Arc::new(TestProtection))
+        .content_protector(Arc::new(crate::DatabaseManagedContentProtector))
+        .build()
+        .expect("changed runtime builds");
+    runtime
+        .start_gate()
+        .open(&crate::orm_runtime_recovery::open_test_epoch(&fixture.database).await)
+        .expect("runtime opens");
+    Arc::new(runtime)
+}
+
+async fn setup_filtered_changed_fixture(
+    fixture: &WaitFixture,
+) -> (
+    crate::AiGraphqlSubscriptionCapabilityCatalog,
+    GraphqlSemanticCatalog,
+    String,
+    String,
+    String,
+    String,
+) {
+    use filtered_changed::*;
+    use graphql_orm::prelude::*;
+
+    let migration = fixture
+        .database
+        .schema()
+        .plan_migration_to_entities(
+            "broker-changed",
+            "broker Changed fixture",
+            &[BrokerChangedRecord::metadata()],
+        )
+        .await
+        .expect("plan Changed fixture");
+    fixture
+        .database
+        .schema()
+        .apply_migration(&migration, ApplyOptions::default())
+        .await
+        .expect("apply Changed fixture");
+    let target_database = fixture.database.clone().with_subscription_key_limit(2);
+    let schema = schema_builder(target_database.clone()).finish();
+    let generated = graphql_orm_semantic_catalog();
+    let operation = generated
+        .operations
+        .iter()
+        .find(|operation| operation.kind == GraphqlOperationKind::Subscription)
+        .expect("Changed operation")
+        .clone()
+        .with_subscription_observation(GraphqlSubscriptionObservationDescriptor {
+            replay_mode: GraphqlSubscriptionReplayMode::ReplayThenLive,
+            maximum_duration_seconds: Some(120),
+            maximum_events: Some(20),
+            condition_fields: Vec::new(),
+        })
+        .expect("host-reviewed subscription observation");
+    let root = operation.field_name.clone();
+    let where_arg = operation
+        .arguments
+        .iter()
+        .find(|argument| argument.graphql_name.eq_ignore_ascii_case("where"))
+        .expect("generated Where argument")
+        .graphql_name
+        .clone();
+    let semantics = GraphqlSemanticCatalog::compose_descriptors(
+        generated.entities.iter().cloned(),
+        [operation],
+    )
+    .expect("host subscription catalogue");
+    let field = |name: &str| {
+        semantics
+            .entities
+            .iter()
+            .flat_map(|entity| &entity.fields)
+            .find(|field| field.field_name.eq_ignore_ascii_case(name))
+            .expect("generated entity field")
+            .field_name
+            .clone()
+    };
+    let status = field("status");
+    let id = field("id");
+    let sdl = schema.sdl();
+    let catalog = crate::AiGraphqlSubscriptionCapabilityCatalog::compile_with_options(
+        "broker-changed",
+        fixture.target_id.clone(),
+        &sdl,
+        &semantics,
+        crate::AiGraphqlSubscriptionCapabilityLimits {
+            changed_where_target_maximum_items: Some(
+                target_database.subscription_key_limit().try_into().unwrap(),
+            ),
+            ..Default::default()
+        },
+        crate::orm_subscription_capability_options(
+            &target_database,
+            &[BrokerChangedRecord::metadata()],
+            Default::default(),
+        ),
+    )
+    .expect("Changed capability catalogue");
+    *fixture.broker_index.0.write().expect("index lock") = Arc::new(WaitCurrentIndex::index(
+        &fixture.target_id,
+        &semantics,
+        &catalog,
+        true,
+    ));
+    (catalog, semantics, root, where_arg, status, id)
+}
+
+#[tokio::test]
+async fn broker_changed_where_ceiling_clamped_to_deployment_egress_and_uniform_registration_errors()
+{
+    let fixture = wait_fixture().await;
+    let (catalog, semantics, _root, where_arg, status, id) =
+        setup_filtered_changed_fixture(&fixture).await;
+    let eq = match status.as_str() {
+        "Status" => "Eq",
+        "STATUS" => "EQ",
+        _ => "eq",
+    };
+
+    // `Secret` is clamped to `Restricted` on the broker session itself.
+    let secret_session = AiCapabilityBrokerSession::new(AiCapabilityDeliveryLimits::default())
+        .expect("broker session")
+        .with_changed_where_ceiling(DataClassification::Secret);
+    assert_eq!(
+        secret_session.changed_where_ceiling(),
+        DataClassification::Restricted
+    );
+
+    // Host requests Confidential predicates on the broker session, but the
+    // runtime's deployment egress boundary permits only Internal.
+    let delivery = fixture.delivery_for_changed_where(DataClassification::Confidential);
+    let runtime = changed_runtime_with_egress(
+        &fixture,
+        &catalog,
+        DataClassification::Internal,
+        Arc::new(TestEgress),
+    )
+    .await;
+    let tools = crate::OrmAiApplicationToolCallService::new(
+        fixture.run_service.clone(),
+        runtime.clone(),
+        Arc::new(TestEgressAudit),
+        fixture.clock.clone(),
+        crate::AiApplicationToolCallLimits::new(
+            8_192,
+            65_536,
+            4,
+            4,
+            Duration::seconds(30),
+            Duration::seconds(10),
+        )
+        .expect("tool limits"),
+    );
+    let route = AiToolResultEgressRoute::new(
+        "test-profile",
+        "local-test",
+        crate::AiDestinationTrust::Local,
+        "continue_broker_call",
+        "none",
+        "egress-v1",
+    )
+    .expect("egress route");
+    let lease = fixture.start_lease().await;
+    let run = AiCapabilityRunBinding::from_lease(
+        &lease,
+        ProviderKind::OpenAi,
+        delivery.session_binding(),
+    );
+    let discovery = fixture
+        .broker
+        .dispatch_discover(
+            lease.principal_reference(),
+            &run,
+            delivery.session(),
+            &json!({"text": "broker changed record", "kind": "generated_subscription", "maximumResults": 4}),
+        )
+        .await
+        .expect("discover Changed capability");
+    let candidate = &discovery["candidates"][0];
+    let describe_def = delivery
+        .broker_definition(AiCapabilityBrokerOperation::Describe)
+        .expect("describe definition");
+    let describe_call = AiProviderCallResult::test_result(
+        &lease,
+        None,
+        "clamped-describe-response",
+        vec![(
+            "clamped-describe",
+            AiCapabilityBrokerOperation::Describe.tool_id(),
+            json!({
+                "capabilityId": candidate["capabilityId"],
+                "candidateReference": candidate["candidateReference"],
+            }),
+        )],
+    )
+    .test_with_tool_binding(
+        0,
+        describe_def.provider_name.clone(),
+        describe_def.fingerprint.clone(),
+    )
+    .test_with_offered_tools(delivery.current_tools());
+    let described = tools
+        .execute_capability_broker_call(
+            &lease,
+            &describe_call,
+            crate::AiApplicationToolCallContext::new(
+                0,
+                0,
+                fixture.scope.clone(),
+                "clamped-describe-correlation",
+                "clamped-describe-response",
+            )
+            .expect("tool context"),
+            route,
+            &delivery,
+        )
+        .await
+        .expect("describe persists");
+    let Some(ModelInputBlock::ToolResult { output, .. }) = described.model_input() else {
+        panic!("describe answers the broker call");
+    };
+    let rendered = output.to_string();
+    assert!(
+        !rendered.contains(&format!("{where_arg}?:")) && !rendered.contains("ChangedWhereInput"),
+        "describe must clamp Changed predicates to deployment egress: {rendered}"
+    );
+    let loaded_reference = delivery
+        .session()
+        .loaded_bindings()
+        .first()
+        .expect("describe loaded the subscription")
+        .audit_reference();
+    let lease = described.into_lease();
+
+    let mut sources = crate::AiReplayableSubscriptionSourceRegistry::new();
+    sources
+        .register(
+            crate::AiReplayableSubscriptionSourceDescriptor::new(
+                "changed-test-source",
+                "v1",
+                fixture.target_id.clone(),
+                semantics.operations[0].fingerprint.clone(),
+            )
+            .expect("source descriptor"),
+            Arc::new(fixture.source.clone()),
+        )
+        .expect("source registration");
+    let service = OrmAiSubscriptionWaitService::new(
+        fixture.run_service.clone(),
+        runtime,
+        Arc::new(sources),
+        Arc::new(TestRules(fixture.rules.clone())),
+        Arc::new(TestEgressAudit),
+        fixture.clock.clone(),
+        AiSubscriptionWaitLimits::default(),
+    )
+    .with_capability_broker(fixture.broker.clone());
+    let execute = delivery
+        .broker_definition(AiCapabilityBrokerOperation::Execute)
+        .expect("execute definition");
+
+    let try_register = |call_id: &str, arg_name: String, arg_value: Value| {
+        let result = AiProviderCallResult::test_result(
+            &lease,
+            None,
+            "clamped-register-response",
+            vec![(
+                call_id,
+                AiCapabilityBrokerOperation::Execute.tool_id(),
+                json!({
+                    "loadedReference": loaded_reference,
+                    "arguments": [{"name": arg_name, "value": arg_value}],
+                    "selections": [id],
+                    "observation": {"timeoutSeconds": 60, "maximumEvents": 2}
+                }),
+            )],
+        )
+        .test_with_tool_binding(
+            0,
+            execute.provider_name.clone(),
+            execute.fingerprint.clone(),
+        )
+        .test_with_offered_tools(delivery.current_tools());
+        let resolution = AiAgentRuleResolution::new(fixture.rules.clone(), fixture.clock.now())
+            .expect("rule resolution");
+        let context = AiSubscriptionWaitRegistrationContext::new(
+            fixture.scope.clone(),
+            "subscription-wait-correlation",
+            AiToolResultEgressRoute::new(
+                "test-profile",
+                "local-test",
+                crate::AiDestinationTrust::Local,
+                "continue_subscription_wait",
+                "none",
+                "egress-v1",
+            )
+            .expect("egress route"),
+            resolution,
+            test_rule_usage(),
+            1,
+            1,
+        )
+        .expect("registration context")
+        .with_capability_delivery(delivery.clone());
+        let service = &service;
+        let lease = &lease;
+        async move { service.register_wait(lease, &result, context).await }
+    };
+
+    let hidden_err = try_register(
+        "hidden-predicate",
+        format!("{where_arg}.{status}.{eq}"),
+        json!("ready"),
+    )
+    .await
+    .expect_err("predicate above deployment egress ceiling must be refused");
+    let hidden_bad_operand_err = try_register(
+        "hidden-bad-operand",
+        format!("{where_arg}.{status}.{eq}"),
+        json!(123),
+    )
+    .await
+    .expect_err("hidden predicate with bad operand must be refused");
+    let unknown_err = try_register(
+        "unknown-predicate",
+        format!("{where_arg}.unknownField.{eq}"),
+        json!("ready"),
+    )
+    .await
+    .expect_err("unknown predicate field must be refused");
+    let unknown_bad_operand_err = try_register(
+        "unknown-bad-operand",
+        format!("{where_arg}.unknownField.{eq}"),
+        json!(123),
+    )
+    .await
+    .expect_err("unknown predicate field with bad operand must be refused");
+
+    assert_eq!(format!("{hidden_err:?}"), format!("{unknown_err:?}"));
+    assert_eq!(
+        format!("{hidden_bad_operand_err:?}"),
+        format!("{unknown_err:?}")
+    );
+    assert_eq!(
+        format!("{unknown_bad_operand_err:?}"),
+        format!("{unknown_err:?}")
+    );
+    assert!(matches!(
+        hidden_err,
+        AiError::InvalidInput(ref message)
+            if message == "compact subscription plan does not match the capability schema"
+    ));
+    assert!(fixture.source.captured_requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn egress_denied_subscription_wait_outcome_closes_with_terminal_code() {
+    for mode in ["timeout", "matched"] {
+        let fixture = wait_fixture().await;
+        let (catalog, semantics, root, where_arg, status, id) =
+            setup_filtered_changed_fixture(&fixture).await;
+        let eq = match status.as_str() {
+            "Status" => "Eq",
+            "STATUS" => "EQ",
+            _ => "eq",
+        };
+        let operation_fingerprint = &semantics.operations[0].fingerprint;
+
+        // Deployment allows Confidential (e.g. for another destination), host
+        // raises broker session ceiling to Confidential, but the destination's
+        // egress policy only allows Internal.
+        let delivery = fixture.delivery_for_changed_where(DataClassification::Confidential);
+        let runtime = changed_runtime_with_egress(
+            &fixture,
+            &catalog,
+            DataClassification::Confidential,
+            Arc::new(CappedEgressPolicy {
+                maximum_classification: DataClassification::Internal,
+            }),
+        )
+        .await;
+        let lease = fixture.start_lease().await;
+        let run = AiCapabilityRunBinding::from_lease(
+            &lease,
+            ProviderKind::OpenAi,
+            delivery.session_binding(),
+        );
+        let discovery = fixture
+            .broker
+            .dispatch_discover(
+                lease.principal_reference(),
+                &run,
+                delivery.session(),
+                &json!({"text": "broker changed record", "kind": "generated_subscription", "maximumResults": 4}),
+            )
+            .await
+            .expect("discover Changed capability");
+        let candidate = &discovery["candidates"][0];
+        let tools = crate::OrmAiApplicationToolCallService::new(
+            fixture.run_service.clone(),
+            runtime.clone(),
+            Arc::new(TestEgressAudit),
+            fixture.clock.clone(),
+            crate::AiApplicationToolCallLimits::new(
+                8_192,
+                65_536,
+                4,
+                4,
+                Duration::seconds(30),
+                Duration::seconds(10),
+            )
+            .expect("tool limits"),
+        );
+        let route = AiToolResultEgressRoute::new(
+            "test-profile",
+            "local-test",
+            crate::AiDestinationTrust::Local,
+            "continue_broker_call",
+            "none",
+            "egress-v1",
+        )
+        .expect("egress route");
+        let describe_def = delivery
+            .broker_definition(AiCapabilityBrokerOperation::Describe)
+            .expect("describe definition");
+        let describe_call = AiProviderCallResult::test_result(
+            &lease,
+            None,
+            "egress-denied-describe",
+            vec![(
+                "egress-denied-describe",
+                AiCapabilityBrokerOperation::Describe.tool_id(),
+                json!({
+                    "capabilityId": candidate["capabilityId"],
+                    "candidateReference": candidate["candidateReference"],
+                }),
+            )],
+        )
+        .test_with_tool_binding(
+            0,
+            describe_def.provider_name.clone(),
+            describe_def.fingerprint.clone(),
+        )
+        .test_with_offered_tools(delivery.current_tools());
+        let described = tools
+            .execute_capability_broker_call(
+                &lease,
+                &describe_call,
+                crate::AiApplicationToolCallContext::new(
+                    0,
+                    0,
+                    fixture.scope.clone(),
+                    "egress-denied-describe-correlation",
+                    "egress-denied-describe",
+                )
+                .expect("tool context"),
+                route,
+                &delivery,
+            )
+            .await
+            .expect("describe persists");
+        let loaded_reference = delivery
+            .session()
+            .loaded_bindings()
+            .first()
+            .expect("describe loaded the subscription")
+            .audit_reference();
+        let lease = described.into_lease();
+
+        let mut sources = crate::AiReplayableSubscriptionSourceRegistry::new();
+        sources
+            .register(
+                crate::AiReplayableSubscriptionSourceDescriptor::new(
+                    "changed-test-source",
+                    "v1",
+                    fixture.target_id.clone(),
+                    operation_fingerprint.clone(),
+                )
+                .expect("source descriptor"),
+                Arc::new(fixture.source.clone()),
+            )
+            .expect("source registration");
+        let audit = Arc::new(ChangedOutcomeAudit::default());
+        let service = OrmAiSubscriptionWaitService::new(
+            fixture.run_service.clone(),
+            runtime,
+            Arc::new(sources),
+            Arc::new(TestRules(fixture.rules.clone())),
+            audit.clone(),
+            fixture.clock.clone(),
+            AiSubscriptionWaitLimits::default(),
+        )
+        .with_capability_broker(fixture.broker.clone());
+        let execute = delivery
+            .broker_definition(AiCapabilityBrokerOperation::Execute)
+            .expect("execute definition");
+
+        let call_id = format!("egress-denied-{mode}");
+        let result = AiProviderCallResult::test_result(
+            &lease,
+            None,
+            "egress-denied-register",
+            vec![(
+                call_id.as_str(),
+                AiCapabilityBrokerOperation::Execute.tool_id(),
+                json!({
+                    "loadedReference": loaded_reference,
+                    "arguments": [{"name": format!("{where_arg}.{status}.{eq}"), "value": "ready"}],
+                    "selections": [id],
+                    "observation": {"timeoutSeconds": 60, "maximumEvents": 1},
+                }),
+            )],
+        )
+        .test_with_tool_binding(
+            0,
+            execute.provider_name.clone(),
+            execute.fingerprint.clone(),
+        )
+        .test_with_offered_tools(delivery.current_tools());
+        let registered = fixture
+            .register_result(
+                &service,
+                &fixture.rules,
+                &lease,
+                result,
+                Some(delivery),
+                test_rule_usage(),
+            )
+            .await
+            .expect("wait registers under deployment boundary");
+
+        if mode == "timeout" {
+            fixture.clock.advance_seconds(60);
+        } else {
+            let captured_doc = fixture
+                .source
+                .captured_requests
+                .lock()
+                .unwrap()
+                .last()
+                .expect("captured subscription request")
+                .document
+                .clone();
+            let wrapper = captured_doc
+                .split("{ ")
+                .nth(2)
+                .and_then(|rest| rest.split_whitespace().next())
+                .expect("Changed wrapper field in compiled document");
+            let position =
+                AiSubscriptionReplayPosition::new(json!({"sequence": 1}), json!({"head": 1}))
+                    .expect("event position");
+            fixture
+                .source
+                .push(AiReplayableSubscriptionSourceItem::Event(
+                    AiReplayableSubscriptionEvent::new(
+                        "event-1",
+                        position,
+                        json!({(root): {(wrapper): {(id): "rec-1"}}}),
+                    )
+                    .expect("source event"),
+                ));
+        }
+
+        let outcome = service
+            .process_next(format!("egress-denied-worker-{mode}"))
+            .await
+            .unwrap_or_else(|error| panic!("{mode}: process_next should close cleanly: {error:?}"));
+        assert!(
+            matches!(
+                outcome,
+                AiSubscriptionWaitWorkerOutcome::Closed { waiter_id, run_id }
+                    if waiter_id == registered.waiter_id() && run_id == registered.run_id()
+            ),
+            "{mode}: expected Closed outcome, got {outcome:?}"
+        );
+        assert_eq!(
+            audit.0.lock().unwrap().len(),
+            1,
+            "{mode}: denial must be audited"
+        );
+        assert_eq!(
+            audit.0.lock().unwrap()[0].maximum_classification(),
+            DataClassification::Confidential
+        );
+
+        let waiter =
+            AiSubscriptionWaiterRecord::find_by_id(&fixture.database, &registered.waiter_id().0)
+                .await
+                .unwrap()
+                .unwrap();
+        let run_row = AiRunRecord::find_by_id(&fixture.database, &registered.run_id().0)
+            .await
+            .unwrap()
+            .unwrap();
+        let call = AiToolCallRecord::find_by_id(&fixture.database, &registered.tool_call_id().0)
+            .await
+            .unwrap()
+            .unwrap();
+        let step = AiRunStepRecord::find_by_id(&fixture.database, &registered.tool_call_id().0)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(waiter.state, "failed", "{mode}");
+        assert!(waiter.claim_owner.is_none(), "{mode}");
+        assert!(waiter.claim_expires_at.is_none(), "{mode}");
+        assert_eq!(run_row.state, AiRunState::Failed.as_str(), "{mode}");
+        assert_eq!(
+            run_row.error_code.as_deref(),
+            Some("subscription_egress_denied"),
+            "{mode}"
+        );
+        assert_eq!(call.state, "failed", "{mode}");
+        assert_eq!(
+            call.authorization_code.as_deref(),
+            Some("subscription_egress_denied"),
+            "{mode}"
+        );
+        assert_eq!(step.state, "failed", "{mode}");
+        assert_eq!(
+            step.error_code.as_deref(),
+            Some("subscription_egress_denied"),
+            "{mode}"
+        );
+        assert!(matches!(
+            service
+                .process_next("second-worker")
+                .await
+                .expect("idle poll"),
+            AiSubscriptionWaitWorkerOutcome::Idle
+        ));
+    }
+
+    // Event-limit refusal also closes with `subscription_egress_denied`.
+    let fixture = wait_fixture().await;
+    let runtime = changed_runtime_with_egress(
+        &fixture,
+        &fixture.capability_catalog,
+        DataClassification::Internal,
+        Arc::new(CappedEgressPolicy {
+            maximum_classification: DataClassification::Public,
+        }),
+    )
+    .await;
+    let audit = Arc::new(ChangedOutcomeAudit::default());
+    let service = OrmAiSubscriptionWaitService::new(
+        fixture.run_service.clone(),
+        runtime,
+        fixture.sources.clone(),
+        Arc::new(TestRules(fixture.rules.clone())),
+        audit.clone(),
+        fixture.clock.clone(),
+        AiSubscriptionWaitLimits::default(),
+    )
+    .with_capability_broker(fixture.broker.clone());
+    let lease = fixture.start_lease().await;
+    let delivery = fixture.brokered_delivery(true);
+    let loaded = fixture.load_subscription(&delivery, &lease).await;
+    let execute = delivery
+        .broker_definition(AiCapabilityBrokerOperation::Execute)
+        .expect("execute definition");
+    let result = AiProviderCallResult::test_result(
+        &lease,
+        None,
+        "egress-denied-event-limit",
+        vec![(
+            "egress-denied-event-limit",
+            AiCapabilityBrokerOperation::Execute.tool_id(),
+            json!({
+                "loadedReference": loaded,
+                "arguments": [{"name": "id", "value": "wanted"}],
+                "selections": ["id", "name"],
+                "observation": {
+                    "timeoutSeconds": 60,
+                    "maximumEvents": 1,
+                    "condition": {"field": "id", "operator": "equal", "value": "wanted"}
+                }
+            }),
+        )],
+    )
+    .test_with_tool_binding(
+        0,
+        execute.provider_name.clone(),
+        execute.fingerprint.clone(),
+    )
+    .test_with_offered_tools(delivery.current_tools());
+    let registered = fixture
+        .register_result(
+            &service,
+            &fixture.rules,
+            &lease,
+            result,
+            Some(delivery),
+            test_rule_usage(),
+        )
+        .await
+        .expect("event-limit wait registers");
+    fixture.source.push(fixture.event(1, "other"));
+    let outcome = service
+        .process_next("egress-denied-event-limit-worker")
+        .await
+        .expect("event-limit egress denial closes cleanly");
+    assert!(matches!(
+        outcome,
+        AiSubscriptionWaitWorkerOutcome::Closed { waiter_id, run_id }
+            if waiter_id == registered.waiter_id() && run_id == registered.run_id()
+    ));
+    let run_row = AiRunRecord::find_by_id(&fixture.database, &registered.run_id().0)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(run_row.state, AiRunState::Failed.as_str());
+    assert_eq!(
+        run_row.error_code.as_deref(),
+        Some("subscription_egress_denied")
+    );
+    assert!(matches!(
+        service
+            .process_next("second-worker")
+            .await
+            .expect("idle poll"),
+        AiSubscriptionWaitWorkerOutcome::Idle
+    ));
+}
+
+struct ToggleableEgressPolicy {
+    allow: Arc<AtomicBool>,
+}
+
+#[async_trait]
+impl crate::AiEgressPolicy for ToggleableEgressPolicy {
+    async fn authorize(
+        &self,
+        principal: &ResolvedPrincipal,
+        manifest: &AiEgressManifest,
+    ) -> crate::AiEgressDecision {
+        if self.allow.load(Ordering::SeqCst) {
+            crate::AiEgressDecision::allow(
+                manifest,
+                "toggleable-egress-v1",
+                principal.principal().subject(),
+            )
+        } else {
+            crate::AiEgressDecision::deny(
+                manifest,
+                crate::AiEgressReason::PolicyDenied,
+                "toggleable-egress-v1",
+                principal.principal().subject(),
+            )
+        }
+    }
+}
+
+struct RecordingFaultEgressAudit {
+    fail_after: usize,
+    decisions: std::sync::Mutex<Vec<bool>>,
+}
+
+impl RecordingFaultEgressAudit {
+    fn always_fail_egress_denied() -> Self {
+        Self {
+            fail_after: 0,
+            decisions: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    fn fail_on_call(call_index: usize) -> Self {
+        Self {
+            fail_after: call_index,
+            decisions: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    fn record_all() -> Self {
+        Self {
+            fail_after: usize::MAX,
+            decisions: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+}
+
+#[async_trait]
+impl AiEgressDecisionAudit for RecordingFaultEgressAudit {
+    async fn record(
+        &self,
+        _manifest: &AiEgressManifest,
+        decision: &crate::AiEgressDecision,
+    ) -> Result<(), AiError> {
+        let mut guard = self.decisions.lock().unwrap();
+        if guard.len() >= self.fail_after {
+            return Err(AiError::EgressDenied);
+        }
+        guard.push(decision.outcome == crate::AiEgressOutcome::Allow);
+        Ok(())
+    }
+}
+
+struct UnusedCoordinatorStub;
+
+#[async_trait]
+impl crate::AiAgentProviderTurnExecutor for UnusedCoordinatorStub {
+    async fn execute_turn(
+        &self,
+        _lease: &AiRunLease,
+        _plan: crate::AiProviderCallPlan,
+    ) -> Result<AiProviderCallResult, AiError> {
+        panic!("provider executor must not be called when adoption fails");
+    }
+}
+
+#[async_trait]
+impl crate::AiAgentReadOnlyToolExecutor for UnusedCoordinatorStub {
+    async fn execute_tool(
+        &self,
+        _lease: &AiRunLease,
+        _provider_result: &AiProviderCallResult,
+        _context: crate::AiApplicationToolCallContext,
+        _route: AiToolResultEgressRoute,
+    ) -> Result<crate::AiPersistedApplicationToolCall, AiError> {
+        panic!("tool executor must not be called when adoption fails");
+    }
+}
+
+#[async_trait]
+impl crate::AiAgentProviderOutputWriter for UnusedCoordinatorStub {
+    async fn persist_output(
+        &self,
+        _lease: &AiRunLease,
+        _result: &AiProviderCallResult,
+    ) -> Result<crate::AiPersistedProviderOutput, AiError> {
+        panic!("output writer must not be called when adoption fails");
+    }
+}
+
+#[async_trait]
+impl crate::AiAgentCheckpointWriter for UnusedCoordinatorStub {
+    async fn persist_provider_turn(
+        &self,
+        _lease: &AiRunLease,
+        _result: &AiProviderCallResult,
+        _scope: &AiScope,
+        _correlation_id: &str,
+        _route: &AiToolResultEgressRoute,
+        _rules: &crate::AiResolvedRuleSet,
+        _rule_usage: AiRuleRunUsage,
+        _provider_turns: u32,
+        _total_tool_calls: u32,
+    ) -> Result<AiRunLease, AiError> {
+        panic!("checkpoint writer must not be called when adoption fails");
+    }
+
+    async fn persist_tool_batch(
+        &self,
+        _lease: &AiRunLease,
+        _result: &AiProviderCallResult,
+        _completed_tools: &[crate::AiPersistedApplicationToolCall],
+        _continuation: &crate::AiAgentContinuation,
+        _scope: &AiScope,
+        _correlation_id: &str,
+        _route: &AiToolResultEgressRoute,
+        _rules: &crate::AiResolvedRuleSet,
+        _rule_usage: AiRuleRunUsage,
+        _provider_turns: u32,
+        _total_tool_calls: u32,
+    ) -> Result<AiRunLease, AiError> {
+        panic!("checkpoint writer must not be called when adoption fails");
+    }
+}
+
+#[async_trait]
+impl crate::AiAgentCheckpointAdopter for UnusedCoordinatorStub {
+    async fn adopt_tool_batch(
+        &self,
+        _lease: &AiRunLease,
+    ) -> Result<Option<crate::AiAdoptedReadOnlyToolBatch>, AiError> {
+        Ok(None)
+    }
+
+    async fn consume_before_provider(
+        &self,
+        _lease: &AiRunLease,
+        _checkpoint_id: Uuid,
+    ) -> Result<AiRunLease, AiError> {
+        panic!("fallback consume must not be called when adoption fails");
+    }
+
+    async fn admit_subscription_results(
+        &self,
+        _lease: &AiRunLease,
+    ) -> Result<Vec<crate::AiWithheldSubscriptionResult>, AiError> {
+        Ok(Vec::new())
+    }
+
+    async fn subscription_adoption_egress_denied_closed(
+        &self,
+        _lease: &AiRunLease,
+    ) -> Result<bool, AiError> {
+        Ok(false)
+    }
+}
+
+#[async_trait]
+impl crate::AiAgentRuleResolver for UnusedCoordinatorStub {
+    async fn resolve_rules(
+        &self,
+        _lease: &AiRunLease,
+        _scope: &AiScope,
+    ) -> Result<AiAgentRuleResolution, AiError> {
+        panic!("rule resolver must not be called when adoption fails");
+    }
+}
+
+#[async_trait]
+impl crate::AiReadOnlyAgentTurnPlanner for UnusedCoordinatorStub {
+    async fn initial_plan(
+        &self,
+        _lease: &AiRunLease,
+    ) -> Result<crate::AiReadOnlyAgentTurnPlan, AiError> {
+        panic!("initial planner must not be called when adoption fails");
+    }
+
+    async fn continuation_plan(
+        &self,
+        _lease: &AiRunLease,
+        _provider_turns: u32,
+        _continuation: crate::AiAgentContinuation,
+    ) -> Result<crate::AiReadOnlyAgentTurnPlan, AiError> {
+        panic!("continuation planner must not be called when adoption fails");
+    }
+}
+
+#[async_trait]
+impl crate::AiAgentSupervisedApprovalStager for UnusedCoordinatorStub {
+    async fn stage(
+        &self,
+        _lease: &AiRunLease,
+        _result: &AiProviderCallResult,
+        _context: crate::AiApplicationToolCallContext,
+        _expires_at: time::OffsetDateTime,
+        _recent_mfa_required: bool,
+    ) -> Result<crate::AiSupervisedApprovalWait, AiError> {
+        panic!("approval stager must not be called when adoption fails");
+    }
+}
+
+#[async_trait]
+impl crate::AiAgentAutomaticMutationExecutor for UnusedCoordinatorStub {
+    async fn execute(
+        &self,
+        _lease: &AiRunLease,
+        _result: &AiProviderCallResult,
+        _context: crate::AiApplicationToolCallContext,
+        _route: AiToolResultEgressRoute,
+    ) -> Result<crate::AiConsequentialToolCallOutcome, AiError> {
+        panic!("automatic executor must not be called when adoption fails");
+    }
+}
+
+#[async_trait]
+impl crate::AiAgentSupervisedResumeExecutor for UnusedCoordinatorStub {
+    async fn resume(
+        &self,
+        _claim: &crate::AiApprovedRunClaim,
+    ) -> Result<crate::AiSupervisedResumeOutcome, AiError> {
+        panic!("resume executor must not be called when adoption fails");
+    }
+}
+
+#[async_trait]
+impl crate::AiSupervisedAgentTurnPlanner for UnusedCoordinatorStub {
+    async fn initial_plan(
+        &self,
+        _lease: &AiRunLease,
+    ) -> Result<crate::AiSupervisedAgentTurnPlan, AiError> {
+        panic!("supervised initial planner must not be called when adoption fails");
+    }
+
+    async fn continuation_plan(
+        &self,
+        _lease: &AiRunLease,
+        _provider_turns: u32,
+        _continuation: crate::AiAgentContinuation,
+    ) -> Result<crate::AiSupervisedAgentTurnPlan, AiError> {
+        panic!("supervised continuation planner must not be called when adoption fails");
+    }
+}
+
+#[tokio::test]
+async fn adoption_egress_denial_closes_run_with_terminal_code_in_both_coordinators() {
+    for coordinator_kind in ["read_only", "supervised"] {
+        let fixture = wait_fixture().await;
+        let allow_egress = Arc::new(AtomicBool::new(true));
+        let runtime = changed_runtime_with_egress(
+            &fixture,
+            &fixture.capability_catalog,
+            DataClassification::Internal,
+            Arc::new(ToggleableEgressPolicy {
+                allow: allow_egress.clone(),
+            }),
+        )
+        .await;
+        let audit = Arc::new(RecordingFaultEgressAudit::record_all());
+        let service = Arc::new(
+            OrmAiSubscriptionWaitService::new(
+                fixture.run_service.clone(),
+                runtime,
+                fixture.sources.clone(),
+                Arc::new(TestRules(fixture.rules.clone())),
+                audit.clone(),
+                fixture.clock.clone(),
+                AiSubscriptionWaitLimits::default(),
+            )
+            .with_capability_broker(fixture.broker.clone()),
+        );
+        let registered = fixture
+            .register_brokered(&service, &fixture.rules, "adopt-egress-denied")
+            .await
+            .expect("wait registers while egress policy allows");
+        fixture.source.push(fixture.event(1, "wanted"));
+        assert!(matches!(
+            service.process_next("adopt-queue-worker").await,
+            Ok(AiSubscriptionWaitWorkerOutcome::Queued { .. })
+        ));
+        assert_eq!(*audit.decisions.lock().unwrap(), vec![true]);
+
+        // Policy changes to deny after the outcome was queued and before
+        // adoption resumes the run.
+        allow_egress.store(false, Ordering::SeqCst);
+
+        let claimed = fixture
+            .run_service
+            .claim_next("adopt-resume-worker")
+            .await
+            .expect("claim succeeds")
+            .expect("queued adoption is claimable");
+        let checkpoint_id = claimed
+            .latest_checkpoint_id()
+            .expect("claimed run points at queued adoption");
+        let stub = Arc::new(UnusedCoordinatorStub);
+        let loop_limits = crate::AiAgentLoopLimits::new(4, 4).expect("loop limits");
+        if coordinator_kind == "read_only" {
+            let adopter = Arc::new(AiSubscriptionCheckpointAdopter::new(
+                service.clone(),
+                stub.clone(),
+            ));
+            let coordinator = crate::AiReadOnlyAgentCoordinator::new(
+                Arc::new(fixture.run_service.clone()),
+                stub.clone(),
+                stub.clone(),
+                stub.clone(),
+                stub.clone(),
+                adopter,
+                stub.clone(),
+                stub.clone(),
+                crate::AiReadOnlyAgentCoordinatorLimits::new(loop_limits, Duration::seconds(5))
+                    .expect("coordinator limits"),
+            );
+            let outcome = coordinator
+                .execute_claimed(&claimed)
+                .await
+                .expect("read-only coordinator closes denied adoption cleanly");
+            assert_eq!(
+                outcome,
+                crate::AiReadOnlyAgentRunOutcome::Failed {
+                    provider_turns: 0,
+                    total_tool_calls: 0,
+                }
+            );
+        } else {
+            let control = Arc::new(AiSupervisedSubscriptionCheckpointControl::new(
+                service.clone(),
+                Arc::new(EmptySupervisedCheckpointControl),
+            ));
+            let coordinator = crate::AiSupervisedAgentCoordinator::new(
+                Arc::new(fixture.run_service.clone()),
+                stub.clone(),
+                stub.clone(),
+                stub.clone(),
+                control,
+                stub.clone(),
+                stub.clone(),
+                stub.clone(),
+                stub.clone(),
+                stub.clone(),
+                fixture.clock.clone(),
+                crate::AiSupervisedAgentCoordinatorLimits::new(
+                    loop_limits,
+                    Duration::seconds(5),
+                    Duration::minutes(10),
+                    false,
+                )
+                .expect("supervised coordinator limits"),
+            );
+            let outcome = coordinator
+                .execute_claimed(&claimed)
+                .await
+                .expect("supervised coordinator closes denied adoption cleanly");
+            assert_eq!(
+                outcome,
+                crate::AiSupervisedAgentRunOutcome::Failed {
+                    provider_turns: 0,
+                    total_tool_calls: 0,
+                }
+            );
+        }
+
+        assert_eq!(
+            *audit.decisions.lock().unwrap(),
+            vec![true, false],
+            "{coordinator_kind}: adoption denial must be audited"
+        );
+        let run_row = AiRunRecord::find_by_id(&fixture.database, &registered.run_id().0)
+            .await
+            .unwrap()
+            .unwrap();
+        let waiter =
+            AiSubscriptionWaiterRecord::find_by_id(&fixture.database, &registered.waiter_id().0)
+                .await
+                .unwrap()
+                .unwrap();
+        let adoption =
+            AiSubscriptionWaitAdoptionRecord::find_by_id(&fixture.database, &checkpoint_id)
+                .await
+                .unwrap()
+                .unwrap();
+        let call = AiToolCallRecord::find_by_id(&fixture.database, &registered.tool_call_id().0)
+            .await
+            .unwrap()
+            .unwrap();
+        let step = AiRunStepRecord::find_by_id(&fixture.database, &registered.tool_call_id().0)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            run_row.state,
+            AiRunState::Failed.as_str(),
+            "{coordinator_kind}"
+        );
+        assert_eq!(
+            run_row.error_code.as_deref(),
+            Some("subscription_egress_denied"),
+            "{coordinator_kind}"
+        );
+        assert!(run_row.latest_checkpoint_id.is_none(), "{coordinator_kind}");
+        assert!(run_row.lease_owner.is_none(), "{coordinator_kind}");
+        assert_eq!(waiter.state, "failed", "{coordinator_kind}");
+        assert!(waiter.claim_owner.is_none(), "{coordinator_kind}");
+        assert!(waiter.claim_expires_at.is_none(), "{coordinator_kind}");
+        assert_eq!(adoption.state, "failed", "{coordinator_kind}");
+        assert!(adoption.claimed_attempt_id.is_none(), "{coordinator_kind}");
+        assert!(adoption.consumed_at.is_none(), "{coordinator_kind}");
+        assert_eq!(call.state, "failed", "{coordinator_kind}");
+        assert_eq!(
+            call.authorization_code.as_deref(),
+            Some("subscription_egress_denied"),
+            "{coordinator_kind}"
+        );
+        assert!(call.completed_at.is_some(), "{coordinator_kind}");
+        assert_eq!(step.state, "failed", "{coordinator_kind}");
+        assert_eq!(
+            step.error_code.as_deref(),
+            Some("subscription_egress_denied"),
+            "{coordinator_kind}"
+        );
+        assert!(step.finished_at.is_some(), "{coordinator_kind}");
+        let attempt_outcomes = AiRunAttemptOutcomeRecord::query(fixture.database.pool())
+            .filter(AiRunAttemptOutcomeRecordWhereInput {
+                run_id: Some(UuidFilter {
+                    eq: Some(registered.run_id().0),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .fetch_all()
+            .await
+            .unwrap();
+        assert!(
+            attempt_outcomes.iter().any(|row| {
+                row.attempt_id == claimed.attempt_id()
+                    && row.final_state == AiRunState::Failed.as_str()
+                    && row.outcome_code == "subscription_egress_denied"
+            }),
+            "{coordinator_kind}: expected terminal attempt outcome"
+        );
+    }
+
+    // If the audit sink itself fails with AiError::EgressDenied during
+    // adoption under an allowing policy, the adoption is NOT closed as
+    // `subscription_egress_denied`.
+    let fixture = wait_fixture().await;
+    let runtime = changed_runtime_with_egress(
+        &fixture,
+        &fixture.capability_catalog,
+        DataClassification::Internal,
+        Arc::new(TestEgress),
+    )
+    .await;
+    let audit = Arc::new(RecordingFaultEgressAudit::fail_on_call(1));
+    let service = Arc::new(
+        OrmAiSubscriptionWaitService::new(
+            fixture.run_service.clone(),
+            runtime,
+            fixture.sources.clone(),
+            Arc::new(TestRules(fixture.rules.clone())),
+            audit,
+            fixture.clock.clone(),
+            AiSubscriptionWaitLimits::default(),
+        )
+        .with_capability_broker(fixture.broker.clone()),
+    );
+    let registered = fixture
+        .register_brokered(&service, &fixture.rules, "adopt-audit-sink-fault")
+        .await
+        .expect("wait registers");
+    fixture.source.push(fixture.event(1, "wanted"));
+    assert!(matches!(
+        service.process_next("adopt-audit-queue-worker").await,
+        Ok(AiSubscriptionWaitWorkerOutcome::Queued { .. })
+    ));
+    let claimed = fixture
+        .run_service
+        .claim_next("adopt-audit-resume-worker")
+        .await
+        .expect("claim succeeds")
+        .expect("queued adoption is claimable");
+    let checkpoint_id = claimed
+        .latest_checkpoint_id()
+        .expect("claimed run points at queued adoption");
+    let stub = Arc::new(UnusedCoordinatorStub);
+    let adopter = Arc::new(AiSubscriptionCheckpointAdopter::new(service, stub.clone()));
+    let coordinator = crate::AiReadOnlyAgentCoordinator::new(
+        Arc::new(fixture.run_service.clone()),
+        stub.clone(),
+        stub.clone(),
+        stub.clone(),
+        stub.clone(),
+        adopter,
+        stub.clone(),
+        stub,
+        crate::AiReadOnlyAgentCoordinatorLimits::new(
+            crate::AiAgentLoopLimits::new(4, 4).expect("loop limits"),
+            Duration::seconds(5),
+        )
+        .expect("coordinator limits"),
+    );
+    let outcome = coordinator
+        .execute_claimed(&claimed)
+        .await
+        .expect("coordinator routes audit-sink error to recovery");
+    assert!(matches!(
+        outcome,
+        crate::AiReadOnlyAgentRunOutcome::RecoveryRequired { .. }
+    ));
+    let run_row = AiRunRecord::find_by_id(&fixture.database, &registered.run_id().0)
+        .await
+        .unwrap()
+        .unwrap();
+    let waiter =
+        AiSubscriptionWaiterRecord::find_by_id(&fixture.database, &registered.waiter_id().0)
+            .await
+            .unwrap()
+            .unwrap();
+    let adoption = AiSubscriptionWaitAdoptionRecord::find_by_id(&fixture.database, &checkpoint_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(run_row.state, AiRunState::RecoveryRequired.as_str());
+    assert_ne!(
+        run_row.error_code.as_deref(),
+        Some("subscription_egress_denied")
+    );
+    assert_eq!(waiter.state, "adopted");
+    assert_eq!(adoption.state, "queued");
+}
+
+#[tokio::test]
+async fn audit_sink_egress_denied_error_does_not_close_wait_as_egress_denied() {
+    for mode in ["timeout", "matched"] {
+        let fixture = wait_fixture().await;
+        let runtime = changed_runtime_with_egress(
+            &fixture,
+            &fixture.capability_catalog,
+            DataClassification::Internal,
+            Arc::new(TestEgress),
+        )
+        .await;
+        let service = OrmAiSubscriptionWaitService::new(
+            fixture.run_service.clone(),
+            runtime,
+            fixture.sources.clone(),
+            Arc::new(TestRules(fixture.rules.clone())),
+            Arc::new(RecordingFaultEgressAudit::always_fail_egress_denied()),
+            fixture.clock.clone(),
+            AiSubscriptionWaitLimits::default(),
+        )
+        .with_capability_broker(fixture.broker.clone());
+        let registered = fixture
+            .register_brokered(
+                &service,
+                &fixture.rules,
+                &format!("audit-sink-fault-{mode}"),
+            )
+            .await
+            .expect("wait registers");
+        if mode == "timeout" {
+            fixture.clock.advance_seconds(60);
+        } else {
+            fixture.source.push(fixture.event(1, "wanted"));
+        }
+
+        let err = service
+            .process_next(format!("audit-sink-fault-worker-{mode}"))
+            .await
+            .expect_err("audit sink EgressDenied must propagate as error, not close the wait");
+        assert!(
+            matches!(err, AiError::EgressDenied),
+            "{mode}: expected EgressDenied, got {err:?}"
+        );
+
+        let run_row = AiRunRecord::find_by_id(&fixture.database, &registered.run_id().0)
+            .await
+            .unwrap()
+            .unwrap();
+        let waiter =
+            AiSubscriptionWaiterRecord::find_by_id(&fixture.database, &registered.waiter_id().0)
+                .await
+                .unwrap()
+                .unwrap();
+        let call = AiToolCallRecord::find_by_id(&fixture.database, &registered.tool_call_id().0)
+            .await
+            .unwrap()
+            .unwrap();
+        let step = AiRunStepRecord::find_by_id(&fixture.database, &registered.tool_call_id().0)
+            .await
+            .unwrap()
+            .unwrap();
+        let adoptions = AiSubscriptionWaitAdoptionRecord::query(fixture.database.pool())
+            .filter(AiSubscriptionWaitAdoptionRecordWhereInput {
+                waiter_id: Some(UuidFilter {
+                    eq: Some(registered.waiter_id().0),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .fetch_all()
+            .await
+            .unwrap();
+        assert_eq!(
+            run_row.state,
+            AiRunState::WaitingSubscription.as_str(),
+            "{mode}"
+        );
+        assert_eq!(
+            run_row.error_code.as_deref(),
+            Some("subscription_wait_registered"),
+            "{mode}"
+        );
+        assert_eq!(waiter.state, "claimed", "{mode}");
+        assert_eq!(call.state, "waiting_subscription", "{mode}");
+        assert_eq!(
+            call.authorization_code.as_deref(),
+            Some("waiting_subscription"),
+            "{mode}"
+        );
+        assert_eq!(step.state, "waiting_subscription", "{mode}");
+        assert!(step.error_code.is_none(), "{mode}");
+        assert!(adoptions.is_empty(), "{mode}");
+    }
 }

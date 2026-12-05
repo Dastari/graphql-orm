@@ -2807,12 +2807,17 @@ impl AiCapabilityBrokerSession {
     }
 
     /// Sets the maximum classification of a Changed predicate the provider
-    /// may use in this broker turn. Defaults to Public. Hosts must bind a
-    /// ceiling no higher than the destination's current egress policy.
-    /// Exact result egress authorization still applies to every outcome.
+    /// may use in this broker turn. Defaults to Public. `Secret` is clamped
+    /// to `Restricted`, and the runtime also clamps this ceiling to its
+    /// [`crate::AiDeploymentEgressBoundary::maximum_classification`] during
+    /// broker describe and wait registration. Hosts must still bind a ceiling
+    /// no higher than the destination's current egress policy; if egress
+    /// refuses an outcome class at delivery, the wait closes with terminal
+    /// code `subscription_egress_denied`. Exact result egress authorization
+    /// still applies to every outcome.
     #[must_use]
     pub fn with_changed_where_ceiling(mut self, ceiling: DataClassification) -> Self {
-        self.changed_where_ceiling = ceiling;
+        self.changed_where_ceiling = ceiling.min(DataClassification::Restricted);
         self
     }
 

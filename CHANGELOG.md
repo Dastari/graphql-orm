@@ -14,6 +14,25 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.277.0 (breaking release)
+
+- **Breaking (#1082).** Refuse physical foreign-key emission on relations that
+  declare a `server_only_key`: to-one relations must set `emit_fk = false`,
+  `multiple` relations cannot set `emit_fk = true`, and static-to-runtime
+  conversion plus entity-driven schema validation and migration planning
+  (`SchemaManager::validate_against_entities`,
+  `SchemaManager::plan_migration_to_entities*`, and
+  `OwnedSchemaModel::with_static_entities`) refuse hand-built
+  `RelationMetadata` combining `has_server_only_keys` with
+  `emit_foreign_key = true`. Review deployed constraints on affected tuples for
+  removal; without the foreign key, the database no longer enforces referential
+  integrity or `on_delete` (`cascade`/`set_null` leave dependents untouched and
+  `restrict` allows deleting referenced targets), so enforce dependent deletes
+  in application code (such as a `Before` hook using `MutationContext`) and
+  remove stale `on_delete = "cascade"` / `"set_null"` declarations where
+  `StaticDependentDeletes` runs with `DependentDeleteGuard`.
+  [Migration](MIGRATION.md#disable-foreign-key-emission-for-server-only-relations-1082)
+
 ## Unreleased - ORM/macros 0.266.0, operation catalog 0.23.0 (breaking release)
 
 - **Breaking (#1047).** Semantic type references enforce the catalogue's

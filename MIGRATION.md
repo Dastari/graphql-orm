@@ -43,6 +43,129 @@ directly through `authenticate_manifest` with advisory or unmeasured
   readable). See the
   [backup migration](crates/graphql-orm-backup/MIGRATION.md#0390-to-0400-default-on-manifest-object-size-bounds-and-compaction-reads).
 
+### Disable foreign-key emission for server-only relations (#1082)
+
+**Action needed** in ORM/macros 0.277.0. Set `emit_fk = false` on every
+to-one relation with a `server_only_key`, including declarations that relied
+on the default, and remove `emit_fk = true` if set on a `multiple` relation
+with a `server_only_key`. The relation still joins on the complete key. A
+database foreign-key check on that tuple can disclose the existence of a target
+row through a write to the source table.
+
+Review deployed constraints on the affected tuple. Apply a migration to
+remove the constraint from databases that serve client writes. The attribute
+change updates the desired schema.
+
+Removing the physical foreign key also removes database enforcement of
+referential integrity and `on_delete` on that tuple:
+
+- With `on_delete = "cascade"` or `on_delete = "set_null"`, deleting a target
+  row leaves orphaned (or unmodified) source rows instead of cascading or
+  nullifying them at the database level.
+- With `on_delete = "restrict"` (the default), deleting a referenced target row
+  now succeeds instead of being refused by the database.
+- Static derives continue to accept `on_delete` alongside `emit_fk = false`
+  (matching other `emit_fk = false` relations), so an existing `on_delete`
+  attribute remains inert in DDL unless removed.
+- Handle dependent cleanup, reassignment, or delete blocking in application
+  code (for example, deleting or updating dependents through `MutationContext`
+  in a `Before` hook).
+- `StaticDependentDeletes` only discovers and applies dependent writes along
+  single-column physical foreign keys (and `#[graphql_entity(dependent_deletes)]`
+  rejects composite-key relations at compile time), so it does not cascade,
+  nullify, or restrict a `server_only_key` relation. When
+  `DependentDeleteGuard` is attached to the request context,
+  `StaticDependentDeletes` also refuses target deletes if any registered entity
+  has a to-one relation targeting the deleted entity (or a reachable cascade
+  target) with `emit_foreign_key == false` and `on_delete != DeletePolicy::Restrict`
+  (`cascade` or `set_null`), because the ORM cannot prove that non-FK delete
+  policy on that path. Remove stale `on_delete = "cascade"` / `"set_null"`
+  declarations from those relations when switching to `emit_fk = false`. On the
+  runtime schema path, static-to-runtime conversion drops `on_delete` to `None`
+  when `emit_foreign_key` is `false`, and
+  `RuntimeMutationRequest::with_dependent_changes` acts only on physical foreign
+  keys.
+
+If you construct `RelationMetadata` directly, set `has_server_only_keys` to
+reflect the key pairs in the relation and keep `emit_foreign_key = false`
+whenever `has_server_only_keys` is `true`. Both static-to-runtime conversion
+paths refuse the combination with `server_only_relation_foreign_key`, and
+entity-driven schema validation and migration planning
+(`SchemaManager::validate_against_entities`,
+`SchemaManager::plan_migration_to_entities*`, and
+`OwnedSchemaModel::with_static_entities`) refuse it as well. Infallible direct
+constructors (`SchemaModel::from_entities`, `TableModel::from`,
+`SchemaTarget::from_entities`, `SchemaStage::from_entities`, and
+`backup_descriptors_from_entities`) read `emit_foreign_key` directly without
+inspecting `has_server_only_keys`. In exhaustive matches on
+`RuntimeSchemaDiagnosticCode`, handle `ServerOnlyRelationForeignKey`.
+
+### Clamp broker Changed predicate ceiling and unify registration errors (#1043)
+
+**Action needed** in AI 0.188.0 and tool profiles 0.48.0 for ORM deployments
+(AI schema module `0.87.0`), custom `AiAgentCheckpointAdopter` /
+`AiAgentSupervisedCheckpointControl` implementations and wrappers, and callers
+that match `AiError::EgressDenied` on brokered Changed subscription registration
+or `check_changed_where_ceiling`, or inspect durable wait terminal codes.
+
+- **AI schema module `0.87.0`.** This breaking release advances
+  `AI_SCHEMA_MODULE_VERSION` from released `0.85.0` (on `main` / AI `0.181.0`)
+  to `0.87.0`, combining `#551`'s two additive nullable tool-call columns
+  (`provider_tool_id`, `provider_tool_fingerprint`, no backfill) with `#1043`'s
+  new persisted `"failed"` adoption state on
+  `graphql_orm_ai_subscription_wait_adoptions` (zero additional DDL steps from
+  the unreleased `0.86.0` integration module). On in-place upgrade, apply
+  `AiSchemaModule` `0.87.0` and let in-flight runs finish before
+  `readiness_proof()` records the live `0.87.0` successor epoch. Older builds
+  report fatal `AI_RESTORE_SCHEMA_FINGERPRINT_MISMATCH` at `reconcile_restore`
+  on `0.87.0` backups (and `AI_RESTORE_COORDINATOR_CHECKPOINT_INVALID` for
+  `"failed"` adoptions if the fingerprint check were bypassed); because
+  `acknowledge_reviewed_restore` accepts fatal issues by design, operators must
+  never acknowledge a newer-backup mismatch or roll back in place. To restore
+  an older (`0.85.0` or unreleased `0.86.0`) backup onto `0.87.0`, restore the
+  tables, apply the `AiSchemaModule` `0.87.0` migration plan (zero DDL from
+  `0.86.0`), run `reconcile_restore` with the **authentic module fingerprint
+  from the verified backup manifest**, review the expected fingerprint
+  mismatch, and call `acknowledge_reviewed_restore` to open a live `0.87.0`
+  epoch. A `0.85.0` backup must first be restored into a target that still has
+  the older schema it was taken from, because the portable restore requires the
+  backup's schema hash to match the target's exactly; apply the `0.87.0` plan
+  after that restore. A backup without pending waiters should show no
+  coordinator-checkpoint issue. A backup with pending waiters (`waiting`,
+  `claimed`, or `adopted` without a `consumed` adoption) always reports
+  `AI_RESTORE_COORDINATOR_CHECKPOINT_INVALID`, because closure does not rewrite
+  them; see the AI migration for what to check before acknowledging.
+- **Required checkpoint-trait method.** `AiAgentCheckpointAdopter` and
+  `AiAgentSupervisedCheckpointControl` require
+  `subscription_adoption_egress_denied_closed` with no default implementation;
+  non-subscription adapters return `Ok(false)` and wrappers around the bundled
+  subscription checkpoint adapters must forward it to avoid `AiError::Conflict`
+  and `LeaseLost` cleanup after an adoption-time egress denial closes the run.
+- `AiCapabilityBrokerSession::with_changed_where_ceiling`,
+  `AiGraphqlSubscriptionCapability::broker_projection`, and
+  `AiGraphqlSubscriptionCapability::check_changed_where_ceiling` clamp `Secret`
+  to `Restricted`. The runtime also clamps the broker predicate ceiling to
+  `AiDeploymentEgressBoundary::maximum_classification` during describe,
+  `describe_type`, and wait registration.
+- Wait registration validates Changed predicate fields against the exact
+  ceiling-projected predicate set before JSON Schema validation (via
+  `AiGraphqlSubscriptionCapability::compile_compact_with_changed_where_ceiling`),
+  so hidden and unknown predicate fields follow the same path and return the
+  same `AiError::InvalidInput` schema-mismatch error.
+- When destination egress policy denies a durable wait outcome (timeout,
+  matched event, or event limit) at queueing or at adoption after recording the
+  egress audit decision, the waiter, adoption (when present), tool call, step,
+  and run close atomically in state `Failed` with terminal code
+  `subscription_egress_denied`, and both read-only and supervised coordinators
+  return `Failed` instead of `RecoveryRequired` (assuming any custom wrapper
+  forwards `subscription_adoption_egress_denied_closed`). Audit-sink or
+  pre-decision errors are never mapped to `subscription_egress_denied`.
+
+See the
+[AI migration](crates/graphql-orm-ai/MIGRATION.md#clamp-broker-changed-predicate-ceiling-and-unify-registration-errors-1043)
+and
+[tool-profiles migration](crates/graphql-orm-ai-tool-profiles/MIGRATION.md#uniform-changed-predicate-ceiling-refusal-1043).
+
 ### Wrap S3 secret access keys (#1045)
 
 **Action needed** in Storage 0.26.0. Convert the value assigned to
@@ -399,11 +522,13 @@ catalogue, index and existing plan fingerprints are unchanged, and approvals
 stay valid. See the [AI migration guide](crates/graphql-orm-ai/MIGRATION.md#capability-broker-version-3-551).
 No data migration is needed.
 
-### 8. Apply AI schema module 0.86.0 for brokered generated mutations (#551)
+### 8. Apply AI schema module 0.87.0 for brokered generated mutations (#551)
 
 **Action needed** for hosts of the graphql-orm-ai ORM services. Apply AI
-schema module 0.86.0: two nullable tool-call columns record the
-provider-facing identity of a call routed through the fixed broker. There is
+schema module 0.87.0 (superseding the unreleased 0.86.0 module in this breaking
+release): upgrading from released 0.85.0 adds two nullable tool-call columns to
+record the provider-facing identity of a call routed through the fixed broker
+alongside `#1043`'s persisted `"failed"` adoption state. There is
 no backfill and existing rows stay direct calls. A fixed-broker session can
 now opt in to generated mutations with
 `AiCapabilityBrokerSession::with_brokered_mutations` under the classified

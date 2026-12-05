@@ -42,8 +42,12 @@ the service with `OrmAiSubscriptionWaitService::with_capability_broker`: the
 host's broker, configured with `with_revocation_version`, re-admits such a
 wait for its registering run at registration
 and at every claim, delivery and resumption, so a removed broker entry
-closes it as `capability_stale` and a revoked broker policy as
-`subscription_authority_revoked`.
+closes it as `capability_stale`, a revoked broker policy as
+`subscription_authority_revoked`, and an audited egress refusal on any outcome
+(timeout, matched event, or event limit) at delivery or adoption closes the
+wait, adoption (when present), tool call, step, and run as `Failed` with
+`subscription_egress_denied`. Audit-sink or pre-decision failures are never
+mapped to `subscription_egress_denied`.
 
 Hierarchical rules admit a subscription by its capability fingerprint, the
 fingerprint of its offered definition, never the broker's or a per-plan one.

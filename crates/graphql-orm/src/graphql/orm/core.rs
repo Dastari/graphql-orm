@@ -6417,6 +6417,22 @@ pub struct RelationMetadata {
     /// Whether the static resolver applies an additional target filter.
     /// Presence only: both runtime conversion entry points must refuse this relation.
     pub has_target_condition: bool,
+    /// Whether any key pair of this relation is declared with `server_only_key`.
+    ///
+    /// Static-to-runtime conversion (`RuntimeSchema::from_static_entities*`,
+    /// `RuntimeSchema::from_static_entities_for_repository*`),
+    /// `OwnedSchemaModel::with_static_entities`, and entity-driven
+    /// `SchemaManager` validation/planning (`validate_against_entities`,
+    /// `plan_migration_to_entities*`) refuse relations that combine
+    /// `has_server_only_keys` with `emit_foreign_key = true`.
+    ///
+    /// Infallible direct constructors (`SchemaModel::from_entities`,
+    /// `TableModel::from`, `SchemaTarget::from_entities`,
+    /// `SchemaStage::from_entities`, `backup_descriptors_from_entities`) read
+    /// `emit_foreign_key` directly and do not validate this flag; callers
+    /// constructing `RelationMetadata` by hand must set `emit_foreign_key = false`
+    /// whenever `has_server_only_keys` is `true`.
+    pub has_server_only_keys: bool,
     /// Effective static output eligibility. Host authority cannot reopen hidden relations.
     pub is_readable: bool,
     pub field_name: &'static str,
@@ -7227,6 +7243,28 @@ impl SchemaModel {
     pub fn from_entities(entities: &[&EntityMetadata]) -> Self {
         super::owned_schema::OwnedSchemaModel::from_entities(entities).into_legacy()
     }
+}
+
+pub(super) fn find_server_only_foreign_key<'a>(
+    entities: &[&'a EntityMetadata],
+) -> Option<(&'a EntityMetadata, &'a RelationMetadata)> {
+    entities.iter().find_map(|entity| {
+        entity
+            .relations
+            .iter()
+            .find(|relation| relation.has_server_only_keys && relation.emit_foreign_key)
+            .map(|relation| (*entity, relation))
+    })
+}
+
+pub(super) fn validate_static_entity_relations(entities: &[&EntityMetadata]) -> crate::Result<()> {
+    if let Some((entity, relation)) = find_server_only_foreign_key(entities) {
+        return Err(sqlx::Error::Protocol(format!(
+            "entity `{}` relation `{}` combines server_only_key with emit_foreign_key; set emit_fk = false because a foreign key over a server-only key can reveal whether a target row exists",
+            entity.entity_name, relation.field_name
+        )));
+    }
+    Ok(())
 }
 
 /// Retain the physical name used by backup descriptors for a literal dotted
