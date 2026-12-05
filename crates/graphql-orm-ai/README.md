@@ -10,6 +10,15 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.194.0 isolates per-candidate subscription-wait claiming and quarantine in
+`OrmAiSubscriptionWaitService::claim_next` into separate state-machine
+transactions so a failing quarantine hook on one waiter rolls back atomically,
+records a durable audit event (`ai.subscription_wait.claim_quarantine_failed`),
+and rotates behind unrotated waiters instead of blocking claims for other
+waiters across SQLite, PostgreSQL, and MSSQL. No schema or data migration is
+needed (`AI_SCHEMA_MODULE_VERSION` remains `0.88.0`).
+See the [migration guide](MIGRATION.md#01900-to-01940-subscription-wait-quarantine-isolation).
+
 AI 0.190.0 adds per-principal session triage (`AiSessionTriageService`,
 `OrmAiSessionTriageService`, `AiSessionSnoozeWakeupService`) for
 settle/unsettle (`settled_at`, `settled_override`, `unsettled_at`, including

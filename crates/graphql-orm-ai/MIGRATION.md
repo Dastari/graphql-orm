@@ -10,6 +10,27 @@ supersedes: []
 
 # Migration Guide
 
+## 0.190.0 to 0.194.0: subscription-wait quarantine isolation
+
+**No action** for existing hosts. No schema or data migration is needed
+(`AI_SCHEMA_MODULE_VERSION` remains `0.88.0`).
+
+- `OrmAiSubscriptionWaitService::claim_next` now processes each candidate
+  waiter in its own `TransactionMode::StateMachine` transaction instead of
+  combining every scanned candidate into a single transaction.
+- When quarantining one malformed waiter fails (for example, because the owning
+  session's triage or inbox stream row is corrupted during
+  `on_run_terminal(..., RecoveryRequired, ..)`), only that waiter's quarantine
+  transaction rolls back. The waiter remains unquarantined and atomically
+  rotates behind unrotated candidates while recording a safe, redacted
+  `ai.subscription_wait.claim_quarantine_failed` audit event and tracing
+  warning, so other waiters continue to be claimed without blocking. Once the
+  underlying corruption is repaired, a subsequent claim pass retries and
+  atomically quarantines the waiter (recording
+  `ai.subscription_wait.claim_quarantined`).
+- Single-worker claim fencing, atomic per-waiter quarantine, and closed-epoch
+  refusals are unchanged across SQLite, PostgreSQL, and MSSQL.
+
 ## 0.189.0 to 0.190.0: session triage and visit tracking
 
 **Action needed** to apply the additive `AiSchemaModule` `0.88.0` migration and

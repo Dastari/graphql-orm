@@ -10,6 +10,23 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.194.0
+
+- **Fixed:** `OrmAiSubscriptionWaitService::claim_next` now validates,
+  quarantines, or claims each subscription-wait candidate in its own
+  `TransactionMode::StateMachine` transaction (#1108). When quarantining one
+  waiter fails (for example, because the owning session's triage or inbox row
+  fails inside `on_run_terminal(..., RecoveryRequired, ..)`), only that
+  candidate's transaction rolls back atomically; the failure is durably
+  recorded in `graphql_orm_ai_audit_events`
+  (`ai.subscription_wait.claim_quarantine_failed`) and logged with safe
+  identifiers only, the waiter is rotated behind unrotated candidates without
+  dropping it, and other healthy or quarantinable waiters continue to be
+  processed across SQLite, PostgreSQL, and MSSQL. Successful claim-time
+  quarantine also records a durable `ai.subscription_wait.claim_quarantined`
+  audit event.
+  [Migration](MIGRATION.md#01900-to-01940-subscription-wait-quarantine-isolation)
+
 ## Unreleased - 0.190.0
 
 - **Added:** per-principal session triage and lightweight visit/unread tracking
