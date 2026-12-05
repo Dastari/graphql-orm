@@ -10,6 +10,11 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.282.0 changes no behaviour: it covers the `search_relation`
+primary-key policy cache for Uuid, Bool, Bytes and composite target keys and
+corrects the notes on that cache.
+[Migration](../../MIGRATION.md#02820-search-relation-primary-key-cache-coverage).
+
 Version 0.281.0 optimizes batched `search_relation` field-policy checks by
 triggering per-key database-equality rechecks only when a chunk contains a
 denied target row and caching batch field-policy results per chunk by target
