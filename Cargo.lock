@@ -3160,7 +3160,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-ai"
-version = "0.190.0"
+version = "0.195.0"
 dependencies = [
  "agql-auth",
  "async-graphql",
@@ -3176,6 +3176,7 @@ dependencies = [
  "hex",
  "hmac 0.12.1",
  "image",
+ "jiff",
  "jsonschema 0.47.0",
  "rcgen",
  "reqwest 0.13.4",
@@ -4391,6 +4392,7 @@ dependencies = [
  "defmt",
  "jiff-core",
  "jiff-static",
+ "jiff-tzdb",
  "log",
  "portable-atomic",
  "portable-atomic-util",
@@ -4417,6 +4419,12 @@ dependencies = [
  "quote",
  "syn 2.0.117",
 ]
+
+[[package]]
+name = "jiff-tzdb"
+version = "0.1.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0980fca2cc272465bd60e82397607ba9f33add9e48defd77923301bbd03808f2"
 
 [[package]]
 name = "jni"

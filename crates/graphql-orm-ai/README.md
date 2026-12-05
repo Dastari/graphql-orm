@@ -3,12 +3,35 @@ title: "graphql-orm-ai"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-04
-review_by: 2027-06-04
+last_reviewed: 2026-12-05
+review_by: 2027-06-05
 supersedes: []
 ---
 
 # graphql-orm-ai
+
+AI 0.195.0 adds Phase 2 of the AI harness control plane (#1055, ADR-0016):
+5-channel disjoint token accounting (`uncached_input_tokens`,
+`cached_input_tokens`, `cache_write_input_tokens`, `output_tokens`,
+`reasoning_output_tokens`), harness/instance attribution and automatic integer
+`cache_savings_microunits` calculation (`AiUsageRecordingDetails`,
+`AiBudgetService::reconcile_with_usage_details`,
+`AiPricingPolicyView::estimate_cost_breakdown`; built-in provider loops continue
+using `reconcile` with `0` sub-channels while hosts call
+`reconcile_with_usage_details` or external ingestion for full 5-channel
+attribution), bounded IANA-timezone usage rollups (via bundled `jiff`/`jiff-tzdb`,
+no `chrono`/`chrono-tz`) and 5-channel detail queries (`AiUsageRollupService`,
+`OrmAiUsageRollupService`, `AiUsageRollupLimits`, composable
+`AiUsageRollupQueryRoot` exposing `aiUsageRollup` and `aiUsageDetails` under
+`AiUsageAccessPolicy` with exact top-level `distinct_session_count` and
+`OwnPrincipal` principal-subject redaction), and server-verified consent-gated,
+scope-isolated idempotent host ingestion (`AiExternalUsageIngestionService`,
+`OrmAiExternalUsageIngestionService` backed by `AiHarnessDiscoveryService`).
+Leaves `AiUsageView` unchanged and bumps `AI_SCHEMA_MODULE_VERSION` to
+`0.90.0` (strictly additive columns and `(created_at DESC, id DESC)` index on
+`graphql_orm_ai_usage_entries` plus append-only
+`graphql_orm_ai_external_usage_entries` across SQLite, PostgreSQL, and MSSQL).
+See the [migration guide](MIGRATION.md#01900-to-01950-usage-sub-channels-iana-rollups-and-external-ingestion).
 
 AI 0.190.0 adds per-principal session triage (`AiSessionTriageService`,
 `OrmAiSessionTriageService`, `AiSessionSnoozeWakeupService`) for
