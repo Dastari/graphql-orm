@@ -310,6 +310,8 @@ RSS or total snapshot size: provider-owned buffers/current chunks, parsed JSON,
 accumulated rows and adapter/application allocations still require a separate
 resource budget. See the migration guide before restoring large existing data.
 
+<a id="object-verification-and-restore-ceilings"></a>
+
 ### Object verification, restore, and compaction ceilings
 
 Format-3 manifests written by `graphql-orm-backup` 0.17.0 or later always

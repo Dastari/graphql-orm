@@ -135,7 +135,7 @@ your current signing key through
 `ManifestAuthenticator::with_object_size_limits_for_key`. If you seal
 manifests yourself with `authenticate_manifest`, designate a key only if every
 format-3 manifest sealed with it records measured sizes. See the
-[usage guide](docs/usage.md#object-verification-restore-and-compaction-ceilings).
+[usage guide](docs/usage.md#object-verification-and-restore-ceilings).
 
 **No action** for deduplication. Backup bounds dedupe comparison reads by the
 confirmed source size and rejects repository blobs that exceed it with

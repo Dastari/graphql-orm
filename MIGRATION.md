@@ -741,24 +741,16 @@ stay in place.
 ## 0.269.0: Opaque catalog indexes
 
 **Action needed** if a migration depended on automatically dropping or
-replacing a live index with opaque metadata, or if an existing covering index
-shares its name with a plain declared index. Schema diffs omit automatic drops
-and replacements for these indexes on retained tables. PostgreSQL preserves
-covering index columns (`INCLUDE`) separately from ordered key columns as
-opaque catalog metadata, along with unmodeled methods, operator classes,
-collations, and `NULLS` ordering. SQLite preserves index collations other than
-`BINARY`. Validation and the schema manager report an index mismatch when a
-declared index shares the name and differs from the live index. Review previous
-plans that touch these indexes, and use a backend-specific migration if you
-intend to remove or replace one.
-
-In `0.269.0` on `main`, SQL Server covering indexes were also treated as opaque
-catalog metadata. In the breaking release, non-filtered SQL Server covering
-indexes move to modeled `included_columns` (planning destructive replacement
-against a plain declaration instead of omitting automatic replacement), while
-filtered SQL Server indexes with unparseable `WHERE` predicates—including
-filtered covering indexes—remain opaque; see
-[6. Review SQL Server covering indexes in schema plans (#880)](#6-review-sql-server-covering-indexes-in-schema-plans-880).
+replacing a live index with opaque metadata, or if an existing SQL Server
+covering index shares its name with a plain declared index. Schema diffs omit
+automatic drops and replacements for these indexes on retained tables.
+PostgreSQL and SQL Server preserve covering index columns separately from
+their ordered key columns. PostgreSQL also preserves unmodeled methods,
+operator classes, collations, and NULLS ordering. SQLite preserves index
+collations other than BINARY. Validation and the schema manager report an index
+mismatch when a declared index shares the name and differs from the live
+index. Review previous plans that touch these indexes, and use a
+backend-specific migration if you intend to remove or replace one.
 
 ## 0.269.0: Quoted PostgreSQL identifiers
 
