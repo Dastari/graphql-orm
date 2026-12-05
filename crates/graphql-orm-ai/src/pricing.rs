@@ -41,6 +41,166 @@ pub struct AiPricingPolicyView {
     pub created_at: i64,
 }
 
+/// Integer-only per-category cost breakdown computed from an immutable
+/// [`AiPricingPolicyView`].
+///
+/// All monetary values are integer microunits using the same conservative
+/// ceiling-division rounding as [`crate::OrmAiPricingService`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct AiPricingCostBreakdown {
+    /// Fixed per-call microunits.
+    pub fixed_call_microunits: u64,
+    /// Uncached input-token microunits.
+    pub uncached_input_microunits: u64,
+    /// Cached input-token microunits.
+    pub cached_input_microunits: u64,
+    /// Output-token microunits (covers standard plus reasoning output tokens).
+    pub output_microunits: u64,
+    /// Provider-hosted web-search microunits.
+    pub web_search_microunits: u64,
+    /// Provider-hosted file-search microunits.
+    pub file_search_microunits: u64,
+    /// Total settled microunits across all categories.
+    pub total_cost_microunits: u64,
+    /// Microunits saved by cached input tokens relative to the uncached input
+    /// rate.
+    pub cache_savings_microunits: u64,
+}
+
+impl AiPricingPolicyView {
+    /// Computes the integer microunits saved by `cached_input_tokens` relative
+    /// to charging those same tokens at `input_microunits_per_million`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AiError::InvalidConfiguration`] when the policy contains
+    /// negative rates, when `cached_input_microunits_per_million` exceeds
+    /// `input_microunits_per_million`, or on integer arithmetic overflow.
+    pub fn estimate_cache_savings_microunits(
+        &self,
+        cached_input_tokens: u64,
+    ) -> Result<u64, AiError> {
+        let input_rate = u64::try_from(self.input_microunits_per_million).map_err(|_| {
+            AiError::InvalidConfiguration("negative stored pricing rate".to_owned())
+        })?;
+        let cached_rate =
+            u64::try_from(self.cached_input_microunits_per_million).map_err(|_| {
+                AiError::InvalidConfiguration("negative stored pricing rate".to_owned())
+            })?;
+        if cached_rate > input_rate {
+            return Err(AiError::InvalidConfiguration(
+                "cached input rate exceeds uncached input rate".to_owned(),
+            ));
+        }
+        let uncached_cost = price_tokens_per_million(cached_input_tokens, input_rate)?;
+        let cached_cost = price_tokens_per_million(cached_input_tokens, cached_rate)?;
+        Ok(uncached_cost.saturating_sub(cached_cost))
+    }
+
+    /// Computes a per-category integer microunit cost breakdown and cache
+    /// savings for one provider call under this immutable pricing version.
+    ///
+    /// `total_input_tokens` includes `cached_input_tokens` (`cached_input_tokens
+    /// <= total_input_tokens`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AiError::InvalidInput`] when `cached_input_tokens >
+    /// total_input_tokens`, or [`AiError::InvalidConfiguration`] for negative
+    /// rates, inverted cache rates, or arithmetic overflow.
+    pub fn estimate_cost_breakdown(
+        &self,
+        total_input_tokens: u64,
+        cached_input_tokens: u64,
+        total_output_tokens: u64,
+        web_search_calls: u64,
+        file_search_calls: u64,
+    ) -> Result<AiPricingCostBreakdown, AiError> {
+        let uncached_input_tokens = total_input_tokens
+            .checked_sub(cached_input_tokens)
+            .ok_or_else(|| {
+                AiError::InvalidInput("cached input tokens exceed total input tokens".to_owned())
+            })?;
+        let fixed_call_microunits = u64::try_from(self.fixed_call_microunits).map_err(|_| {
+            AiError::InvalidConfiguration("negative stored pricing rate".to_owned())
+        })?;
+        let input_rate = u64::try_from(self.input_microunits_per_million).map_err(|_| {
+            AiError::InvalidConfiguration("negative stored pricing rate".to_owned())
+        })?;
+        let cached_rate =
+            u64::try_from(self.cached_input_microunits_per_million).map_err(|_| {
+                AiError::InvalidConfiguration("negative stored pricing rate".to_owned())
+            })?;
+        let output_rate = u64::try_from(self.output_microunits_per_million).map_err(|_| {
+            AiError::InvalidConfiguration("negative stored pricing rate".to_owned())
+        })?;
+        let web_search_rate = u64::try_from(self.web_search_microunits_per_call).map_err(|_| {
+            AiError::InvalidConfiguration("negative stored pricing rate".to_owned())
+        })?;
+        let file_search_rate =
+            u64::try_from(self.file_search_microunits_per_call).map_err(|_| {
+                AiError::InvalidConfiguration("negative stored pricing rate".to_owned())
+            })?;
+        if cached_rate > input_rate {
+            return Err(AiError::InvalidConfiguration(
+                "cached input rate exceeds uncached input rate".to_owned(),
+            ));
+        }
+
+        let uncached_input_microunits =
+            price_tokens_per_million(uncached_input_tokens, input_rate)?;
+        let cached_input_microunits = price_tokens_per_million(cached_input_tokens, cached_rate)?;
+        let output_microunits = price_tokens_per_million(total_output_tokens, output_rate)?;
+        let web_search_microunits =
+            web_search_calls
+                .checked_mul(web_search_rate)
+                .ok_or_else(|| {
+                    AiError::InvalidConfiguration("pricing arithmetic overflow".to_owned())
+                })?;
+        let file_search_microunits =
+            file_search_calls
+                .checked_mul(file_search_rate)
+                .ok_or_else(|| {
+                    AiError::InvalidConfiguration("pricing arithmetic overflow".to_owned())
+                })?;
+        let total_cost_microunits = fixed_call_microunits
+            .checked_add(uncached_input_microunits)
+            .and_then(|value| value.checked_add(cached_input_microunits))
+            .and_then(|value| value.checked_add(output_microunits))
+            .and_then(|value| value.checked_add(web_search_microunits))
+            .and_then(|value| value.checked_add(file_search_microunits))
+            .ok_or_else(|| {
+                AiError::InvalidConfiguration("pricing arithmetic overflow".to_owned())
+            })?;
+        let cache_savings_microunits =
+            self.estimate_cache_savings_microunits(cached_input_tokens)?;
+
+        Ok(AiPricingCostBreakdown {
+            fixed_call_microunits,
+            uncached_input_microunits,
+            cached_input_microunits,
+            output_microunits,
+            web_search_microunits,
+            file_search_microunits,
+            total_cost_microunits,
+            cache_savings_microunits,
+        })
+    }
+}
+
+pub(crate) fn price_tokens_per_million(units: u64, rate: u64) -> Result<u64, AiError> {
+    const RATE_DENOMINATOR: u64 = 1_000_000;
+    if units == 0 || rate == 0 {
+        return Ok(0);
+    }
+    units
+        .checked_mul(rate)
+        .and_then(|value| value.checked_add(RATE_DENOMINATOR - 1))
+        .map(|value| value / RATE_DENOMINATOR)
+        .ok_or_else(|| AiError::InvalidConfiguration("pricing arithmetic overflow".to_owned()))
+}
+
 /// Creates one immutable pricing version.
 #[derive(Clone, Debug, InputObject)]
 #[cfg_attr(graphql_case_pascal, graphql(rename_fields = "PascalCase"))]

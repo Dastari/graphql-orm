@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.282.0 aligns with
+[ORM 0.282.0](../../MIGRATION.md#02820-search-relation-primary-key-cache-coverage).
+
 Version 0.281.0 aligns with
 [ORM 0.281.0](../../MIGRATION.md#02810-batched-search-relation-recheck-and-primary-key-policy-cache).
 

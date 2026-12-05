@@ -70,7 +70,50 @@ changelog to decide.
 
 Changes merged to main after the latest workspace release.
 
-Versions on main (bold where they differ from the latest release): `graphql-orm` 0.278.0; `graphql-orm-macros` 0.278.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.25.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.34.0; `graphql-orm-ai` 0.189.0; `graphql-orm-ai-harnesses` 0.1.0; `graphql-orm-router-protocol` 0.6.0; `graphql-orm-router` 0.26.0.
+Versions on main (bold where they differ from the latest release): `graphql-orm` 0.281.0; `graphql-orm-macros` 0.281.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.28.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.34.0; `graphql-orm-ai` 0.190.0; `graphql-orm-ai-harnesses` 0.2.0; `graphql-orm-router-protocol` 0.6.0; `graphql-orm-router` 0.26.0.
+
+- **No action** — AI 0.196.0 changes tests only: the session triage tests no
+  longer fail intermittently on a wall-clock second boundary. No library,
+  API, SDL or schema changes.
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01950-to-01960-session-triage-test-clock)
+- **Action needed** to apply strictly additive `AiSchemaModule` `0.90.0` across
+  SQLite, PostgreSQL, and MSSQL (zero `AlterColumn` or destructive steps; no
+  data migration needed; `AiUsageView` is unchanged). AI 0.195.0 adds 5-channel
+  disjoint token sub-channels (`cache_write_input_tokens`,
+  `reasoning_output_tokens`), harness/instance attribution and automatic
+  `cache_savings_microunits` (`AiUsageRecordingDetails`,
+  `AiBudgetService::reconcile_with_usage_details`,
+  `AiPricingPolicyView::estimate_cost_breakdown`), bounded IANA-timezone usage
+  rollups via bundled `jiff`/`jiff-tzdb` and 5-channel detail queries
+  (`AiUsageRollupService`, `OrmAiUsageRollupService`, composable
+  `AiUsageRollupQueryRoot` exposing `aiUsageRollup` and `aiUsageDetails` under
+  `AiUsageAccessPolicy` with `OwnPrincipal` subject redaction and exact
+  `distinct_session_count`), and server-verified consent-gated, scope-isolated
+  external usage ingestion (`AiExternalUsageIngestionService` /
+  `OrmAiExternalUsageIngestionService` backed by `AiHarnessDiscoveryService` on
+  `graphql_orm_ai_external_usage_entries`) (#1055). Refresh `Cargo.lock` for
+  the direct `jiff`/`jiff-tzdb` dependency.
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01940-to-01950-usage-sub-channels-iana-rollups-and-external-ingestion)
+- **No action** — AI 0.194.0 isolates per-candidate subscription-wait
+  quarantine and claiming in `OrmAiSubscriptionWaitService::claim_next` into
+  separate state-machine transactions, orders all waiting/expired-claimed
+  candidates on a unified `(updated_at, row_version, id)` key with
+  overdue-timeout priority so rotated waiters and timeouts cannot be starved,
+  and records redacted durable audit events once per failure episode
+  (`ai.subscription_wait.claim_quarantine_failed` /
+  `ai.subscription_wait.claim_candidate_failed`, plus
+  `ai.subscription_wait.claim_quarantined` on quarantine) across SQLite,
+  PostgreSQL, and MSSQL (#1108; `AI_SCHEMA_MODULE_VERSION` remains `0.88.0`).
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01900-to-01940-subscription-wait-quarantine-isolation)
+- **No action** — ORM/macros 0.282.0 changes no behaviour: it adds
+  `search_relation` primary-key policy-cache coverage for Uuid, Bool, Bytes and
+  composite target keys and corrects the notes on that cache.
+  [Migration](../../MIGRATION.md#02820-search-relation-primary-key-cache-coverage)
+### workspace-2026.12.05.2
+
+Commit `11a85b9f31cf` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.05.2)
+
+Packages (changed in bold): **`graphql-orm` 0.281.0**; **`graphql-orm-macros` 0.281.0**; `graphql-orm-operation-catalog` 0.21.0; **`graphql-orm-storage` 0.28.0**; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.34.0; **`graphql-orm-ai` 0.190.0**; **`graphql-orm-ai-harnesses` 0.2.0**; `graphql-orm-router-protocol` 0.6.0; `graphql-orm-router` 0.26.0.
 
 - **No action** — ORM/macros 0.281.0 optimizes batched `search_relation`
   field-policy checks by running per-key rechecks only on chunks that contain a
@@ -112,6 +155,10 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   sensitive values from `event.id`, `event.changes`, or `as_json()` must update
   those hooks.
   [Migration](../../MIGRATION.md#02800-sensitive-mutation-hook-change-redaction-and-hardened-internal-write-helpers)
+- **No action** — Storage 0.28.0 adds regression tests for the S3 multipart
+  buffer budget and fresh-resolution CI builds of the optional providers, with
+  no API or runtime change.
+  [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0250-to-0280-provider-regression-coverage)
 
 ### workspace-2026.12.05.1
 
@@ -119,10 +166,6 @@ Commit `5af71672e853` · [release notes](https://github.com/Dastari/graphql-orm/
 
 Packages (changed in bold): **`graphql-orm` 0.278.0**; **`graphql-orm-macros` 0.278.0**; **`graphql-orm-operation-catalog` 0.21.0**; `graphql-orm-storage` 0.25.0; **`graphql-orm-backup` 0.39.0**; `graphql-orm-ai-tool-profiles` 0.34.0; **`graphql-orm-ai` 0.189.0**; **`graphql-orm-ai-harnesses` 0.1.0**; **`graphql-orm-router-protocol` 0.6.0**; **`graphql-orm-router` 0.26.0**.
 
-- **No action** — Storage 0.28.0 adds regression tests for the S3 multipart
-  buffer budget and fresh-resolution CI builds of the optional providers, with
-  no API or runtime change.
-  [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0250-to-0280-provider-regression-coverage)
 - **No action** — AI 0.189.0 forwards
   `FieldPolicy::is_read_field_row_independent` through `CustodyFieldPolicy` so a
   host's row-independence opt-in survives the custody database handle.
