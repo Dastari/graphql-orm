@@ -10,6 +10,11 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.196.0 changes tests only: the session triage test fixture no longer
+depends on where a wall-clock second boundary falls. Library behaviour, public
+API, GraphQL SDL and schema are unchanged from 0.190.0.
+See the [migration guide](MIGRATION.md#01900-to-01960-session-triage-test-clock).
+
 AI 0.190.0 adds per-principal session triage (`AiSessionTriageService`,
 `OrmAiSessionTriageService`, `AiSessionSnoozeWakeupService`) for
 settle/unsettle (`settled_at`, `settled_override`, `unsettled_at`, including
