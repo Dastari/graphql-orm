@@ -1870,6 +1870,65 @@ pub(crate) fn emit_entity_methods(
     }
 }
 
+/// Emit a static `scalar_object::Field` descriptor for a derived scalar.
+pub(crate) fn emit_scalar_object_field(
+    derived: &ResolvedDerivedScalar,
+    columns: &[DerivedColumnInfo<'_>],
+    entity_name_lit: &str,
+) -> crate::scalar_object::Field {
+    let graphql_name = derived.graphql_name.clone();
+    let description = derived.description.clone();
+    let out_ty = derived.output_type_tokens();
+    let eval_ident = derived.eval_method_ident();
+    let self_policy = match &derived.read_policy {
+        Some(key) => quote! { ::core::option::Option::Some(#key) },
+        None => quote! { ::core::option::Option::None },
+    };
+    let sources: Vec<(String, TokenStream)> = derived
+        .referenced_column_indices
+        .iter()
+        .map(|&idx| {
+            let src_api = columns[idx].graphql_name.clone();
+            let src_policy = match &columns[idx].read_policy {
+                Some(key) => quote! { ::core::option::Option::Some(#key) },
+                None => quote! { ::core::option::Option::None },
+            };
+            (src_api, src_policy)
+        })
+        .collect();
+    let read_this = if derived.uses_clock {
+        quote! {
+            let __gom_clock = ::graphql_orm::graphql::orm::require_policy_clock(ctx)?;
+            ::core::result::Result::Ok(
+                ::graphql_orm::graphql::wrapper_object::ScalarValue::Owned(
+                    ::std::boxed::Box::new(this.#eval_ident(__gom_clock)),
+                ),
+            )
+        }
+    } else {
+        quote! {
+            ::core::result::Result::Ok(
+                ::graphql_orm::graphql::wrapper_object::ScalarValue::Owned(
+                    ::std::boxed::Box::new(this.#eval_ident()),
+                ),
+            )
+        }
+    };
+
+    crate::scalar_object::Field {
+        name: graphql_name.clone(),
+        description,
+        output_type: out_ty,
+        read_this,
+        auth: crate::scalar_object::FieldAuth::DerivedScalar {
+            entity: quote! { #entity_name_lit },
+            field: graphql_name,
+            key: self_policy,
+            sources,
+        },
+    }
+}
+
 /// Emit the GraphQL object getter method for a derived scalar.
 pub(crate) fn emit_object_getter(
     derived: &ResolvedDerivedScalar,

@@ -72,6 +72,13 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.278.0; `graphql-orm-macros` 0.278.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.25.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.34.0; `graphql-orm-ai` 0.189.0; `graphql-orm-ai-harnesses` 0.1.0; `graphql-orm-router-protocol` 0.6.0; `graphql-orm-router` 0.26.0.
 
+- **No action** — ORM/macros 0.285.0 hoists the remaining per-entity repository
+  write state machines (`upsert`, `compare_and_swap`, append-only `insert`,
+  composite-key writes, and bounded wrappers) into hardened doc-hidden runtime
+  helpers, deduplicates internal bulk write loops, and extends shared
+  `scalar_object` dispatch to entities with `federation_key` and
+  `derived_scalar` fields without changing generated public APIs, SDL, or SQL.
+  [Migration](../../MIGRATION.md#02850-hoisted-repository-write-modes-and-extended-scalar-object-dispatch)
 - **No action** — ORM/macros 0.281.0 optimizes batched `search_relation`
   field-policy checks by running per-key rechecks only on chunks that contain a
   denied target row and caching batch field-policy decisions per chunk by
