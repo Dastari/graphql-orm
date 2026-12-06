@@ -72,6 +72,14 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.286.0; `graphql-orm-macros` 0.286.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.29.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.34.0; `graphql-orm-ai` 0.200.0; `graphql-orm-ai-harnesses` 0.2.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.28.0.
 
+- **No action** — ORM/macros 0.292.0 (skipping `0.291.0` reserved on
+  `next/breaking`) makes `ORDER BY` column deduplication handle dotted/quoted
+  column names and dialect-aware case rules across SQL Server, SQLite, and
+  PostgreSQL, respawns the `Changed` subscription replay expiry reaper if a
+  replay ring outlives a shut-down Tokio runtime, and drops the direct
+  `Inflector` dependency from `graphql-orm-macros` with byte-identical GraphQL
+  naming (refs #1030).
+  ([Migration](../../MIGRATION.md#02920-dialect-aware-sort-deduplication-replay-reaper-recovery-and-inflector-removal))
 - **No action** — ORM/macros 0.290.0 adds SQLite live table rebuild support for
   legacy inline column-level `CHECK (...)` and `CONSTRAINT <name> CHECK (...)`
   constraints across `SetCheckConstraints` and `AlterColumn` migrations while

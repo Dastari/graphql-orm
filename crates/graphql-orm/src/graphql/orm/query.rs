@@ -1194,18 +1194,63 @@ impl SortExpression {
     }
 }
 
-/// Whether one term of `clause` orders directly by `column`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct SortColumn {
+    name: String,
+    quoted: bool,
+}
+
+impl SortColumn {
+    fn postgres_name(&self) -> std::borrow::Cow<'_, str> {
+        if self.quoted {
+            std::borrow::Cow::Borrowed(self.name.as_str())
+        } else {
+            std::borrow::Cow::Owned(self.name.to_ascii_lowercase())
+        }
+    }
+
+    fn matches(&self, other: &Self, dialect: DatabaseBackend) -> bool {
+        match dialect {
+            DatabaseBackend::Postgres => {
+                // PostgreSQL folds unquoted identifiers to ASCII lowercase and
+                // preserves exact case inside double-quoted identifiers.
+                self.postgres_name() == other.postgres_name()
+            }
+            DatabaseBackend::Sqlite | DatabaseBackend::Mssql | DatabaseBackend::Mysql => {
+                // SQLite, MySQL, and standard case-insensitive SQL Server
+                // collations resolve column names ASCII case-insensitively
+                // regardless of quoting (and SQL Server rejects duplicate
+                // ORDER BY columns under CI collations with error 169).
+                self.name.eq_ignore_ascii_case(&other.name)
+            }
+        }
+    }
+}
+
+/// Whether one term of `clause` orders directly by `column` on `dialect`.
 ///
 /// A term counts only when its expression is exactly the column, optionally
 /// qualified and quoted, followed by an optional direction and `NULLS` clause.
 /// An expression that merely mentions the column, such as
 /// `CASE WHEN id > 0 THEN 0 ELSE 1 END`, does not order by it, so callers that
 /// append a primary-key tiebreak still append one.
-pub(crate) fn sort_clause_orders_by_column(clause: &str, column: &str) -> bool {
-    let expected = unquote_identifier(column);
+pub(crate) fn sort_clause_orders_by_column(
+    dialect: DatabaseBackend,
+    clause: &str,
+    column: &str,
+) -> bool {
+    let expected = parse_column_identifier(dialect, column);
+    sort_clause_orders_by_parsed_column(dialect, clause, &expected)
+}
+
+fn sort_clause_orders_by_parsed_column(
+    dialect: DatabaseBackend,
+    clause: &str,
+    expected: &SortColumn,
+) -> bool {
     split_sort_terms(clause)
         .into_iter()
-        .any(|term| sort_term_column(term).is_some_and(|name| name == expected))
+        .any(|term| sort_term_column(term).is_some_and(|name| name.matches(expected, dialect)))
 }
 
 /// Whether a default sort can be evaluated against a projection of these
@@ -1241,11 +1286,12 @@ pub(crate) fn postgres_sort_uses_projected_columns(clause: &str, columns: &[&str
 /// SQL Server refuses an `ORDER BY` list that names a column twice, so a
 /// default order is appended to existing terms through this.
 pub(crate) fn sort_terms_not_ordered_by(
+    dialect: DatabaseBackend,
     clause: &str,
     ordered: &[SortExpression],
 ) -> Option<String> {
     let mut terms = Vec::new();
-    let mut seen_columns: Vec<String> = Vec::new();
+    let mut seen_columns: Vec<SortColumn> = Vec::new();
     for term in split_sort_terms(clause)
         .into_iter()
         .map(str::trim)
@@ -1254,8 +1300,10 @@ pub(crate) fn sort_terms_not_ordered_by(
         if let Some(column) = sort_term_column(term) {
             if ordered
                 .iter()
-                .any(|sort| sort_clause_orders_by_column(&sort.clause, &column))
-                || seen_columns.iter().any(|seen| seen == &column)
+                .any(|sort| sort_clause_orders_by_parsed_column(dialect, &sort.clause, &column))
+                || seen_columns
+                    .iter()
+                    .any(|seen| seen.matches(&column, dialect))
             {
                 continue;
             }
@@ -1263,21 +1311,40 @@ pub(crate) fn sort_terms_not_ordered_by(
         }
         terms.push(term);
     }
-    (!terms.is_empty()).then(|| terms.join(", "))
+    let rebuilt = (!terms.is_empty()).then(|| terms.join(", "));
+    debug_assert_eq!(
+        rebuilt
+            .as_deref()
+            .map_or(0, |text| count_placeholders_for(dialect, text)),
+        count_placeholders_for(dialect, clause),
+        "dropped sort terms must not carry bind placeholders"
+    );
+    rebuilt
 }
 
-fn unquote_identifier(identifier: &str) -> std::borrow::Cow<'_, str> {
+fn parse_column_identifier(dialect: DatabaseBackend, identifier: &str) -> SortColumn {
     match identifier_path_column(identifier) {
-        Some(column) => std::borrow::Cow::Owned(column),
-        None => std::borrow::Cow::Borrowed(identifier),
+        Some(mut column) => {
+            if dialect == DatabaseBackend::Postgres
+                && !column.quoted
+                && dialect.render_identifier(&column.name).starts_with('"')
+            {
+                column.quoted = true;
+            }
+            column
+        }
+        None => SortColumn {
+            name: identifier.to_owned(),
+            quoted: true,
+        },
     }
 }
 
 /// Parse a bare or dot-qualified identifier path and return its final unquoted
-/// segment name. Returns `None` when `identifier` is not a well-formed
-/// identifier path (for example a raw unquoted column name containing spaces
-/// or delimiter characters).
-fn identifier_path_column(identifier: &str) -> Option<String> {
+/// segment name and whether that segment was delimited. Returns `None` when
+/// `identifier` is not a well-formed identifier path (for example a raw
+/// unquoted column name containing spaces or delimiter characters).
+fn identifier_path_column(identifier: &str) -> Option<SortColumn> {
     let mut rest = identifier;
     if rest.is_empty() {
         return None;
@@ -1333,7 +1400,7 @@ pub(crate) fn split_sort_terms(clause: &str) -> Vec<&str> {
 /// segment may be bare (`id`), double-quoted (`"id"`, with `""` escapes),
 /// bracketed (`[id]`, with `]]` escapes and trailing spaces ignored, as SQL
 /// Server does) or backticked. Anything else is an expression.
-fn sort_term_column(term: &str) -> Option<String> {
+fn sort_term_column(term: &str) -> Option<SortColumn> {
     fn strip_trailing_word<'a>(text: &'a str, word: &str) -> Option<&'a str> {
         let prefix_len = text.len().checked_sub(word.len())?;
         if !text.is_char_boundary(prefix_len) || !text[prefix_len..].eq_ignore_ascii_case(word) {
@@ -1363,8 +1430,8 @@ fn sort_term_column(term: &str) -> Option<String> {
 }
 
 /// Parse one identifier segment from the start of `text`, returning its
-/// unquoted name and the remaining text.
-fn identifier_segment(text: &str) -> Option<(String, &str)> {
+/// unquoted name, whether it was delimited, and the remaining text.
+fn identifier_segment(text: &str) -> Option<(SortColumn, &str)> {
     let quoted = |open: char, close: char| -> Option<(String, &str)> {
         let body = text.strip_prefix(open)?;
         let mut name = String::new();
@@ -1382,21 +1449,27 @@ fn identifier_segment(text: &str) -> Option<(String, &str)> {
         }
         None
     };
-    let (name, rest) = match text.chars().next()? {
-        '"' => quoted('"', '"')?,
-        '`' => quoted('`', '`')?,
+    let (name, quoted, rest) = match text.chars().next()? {
+        '"' => {
+            let (name, rest) = quoted('"', '"')?;
+            (name, true, rest)
+        }
+        '`' => {
+            let (name, rest) = quoted('`', '`')?;
+            (name, true, rest)
+        }
         '[' => {
             let (name, rest) = quoted('[', ']')?;
-            (name.trim_end().to_owned(), rest)
+            (name.trim_end().to_owned(), true, rest)
         }
         _ => {
             let end = text
                 .find(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
                 .unwrap_or(text.len());
-            (text[..end].to_owned(), &text[end..])
+            (text[..end].to_owned(), false, &text[end..])
         }
     };
-    (!name.is_empty()).then_some((name, rest))
+    (!name.is_empty()).then_some((SortColumn { name, quoted }, rest))
 }
 
 /// Named bind values returned by an entity-owned computed-order provider.
@@ -5460,7 +5533,7 @@ where
         for primary_key in <P::Entity as DatabaseEntity>::PRIMARY_KEYS {
             if !sorts
                 .iter()
-                .any(|sort| sort_clause_orders_by_column(&sort.clause, primary_key))
+                .any(|sort| sort_clause_orders_by_column(B::DIALECT, &sort.clause, primary_key))
             {
                 sorts.push(SortExpression {
                     clause: format!("{} ASC", B::DIALECT.render_identifier_path(primary_key)),
@@ -6443,7 +6516,7 @@ where
         for primary_key in T::PRIMARY_KEYS {
             if !sorts
                 .iter()
-                .any(|sort| sort_clause_orders_by_column(&sort.clause, primary_key))
+                .any(|sort| sort_clause_orders_by_column(B::DIALECT, &sort.clause, primary_key))
             {
                 sorts.push(SortExpression::unbound(format!(
                     "{} ASC",
@@ -8731,8 +8804,14 @@ mod visible_row_scan_tests {
             "rank ASC, id ASC",
             "\"rank\" desc, \"id\" asc",
         ] {
-            assert!(sort_clause_orders_by_column(clause, "id"), "{clause}");
-            assert!(sort_clause_orders_by_column(clause, "\"id\""), "{clause}");
+            assert!(
+                sort_clause_orders_by_column(DatabaseBackend::Sqlite, clause, "id"),
+                "{clause}"
+            );
+            assert!(
+                sort_clause_orders_by_column(DatabaseBackend::Sqlite, clause, "\"id\""),
+                "{clause}"
+            );
         }
         // Expressions that only mention the key do not order by it.
         for clause in [
@@ -8744,7 +8823,10 @@ mod visible_row_scan_tests {
             "'id' ASC",
             "grid ASC",
         ] {
-            assert!(!sort_clause_orders_by_column(clause, "id"), "{clause}");
+            assert!(
+                !sort_clause_orders_by_column(DatabaseBackend::Sqlite, clause, "id"),
+                "{clause}"
+            );
         }
     }
 
@@ -8761,15 +8843,27 @@ mod visible_row_scan_tests {
             "[page_rows].[id ] ASC",
             "rank ASC, page_rows . id DESC",
         ] {
-            assert!(sort_clause_orders_by_column(clause, "id"), "{clause}");
+            assert!(
+                sort_clause_orders_by_column(DatabaseBackend::Sqlite, clause, "id"),
+                "{clause}"
+            );
         }
         // Quoted names keep their exact text and escapes.
         assert!(sort_clause_orders_by_column(
+            DatabaseBackend::Sqlite,
             "\"odd\"\"key\" ASC",
             "odd\"key"
         ));
-        assert!(sort_clause_orders_by_column("[odd]]key] ASC", "odd]key"));
-        assert!(!sort_clause_orders_by_column("\"id \" ASC", "id"));
+        assert!(sort_clause_orders_by_column(
+            DatabaseBackend::Mssql,
+            "[odd]]key] ASC",
+            "odd]key"
+        ));
+        assert!(!sort_clause_orders_by_column(
+            DatabaseBackend::Sqlite,
+            "\"id \" ASC",
+            "id"
+        ));
         // Expressions stay expressions, however they are spaced.
         for clause in [
             "page_rows . id + 1 DESC",
@@ -8779,7 +8873,10 @@ mod visible_row_scan_tests {
             "page_rows . ASC",
             "\"page_rows\" . \"id ASC",
         ] {
-            assert!(!sort_clause_orders_by_column(clause, "id"), "{clause}");
+            assert!(
+                !sort_clause_orders_by_column(DatabaseBackend::Sqlite, clause, "id"),
+                "{clause}"
+            );
         }
     }
 
@@ -8787,58 +8884,172 @@ mod visible_row_scan_tests {
     fn composite_keys_and_nullable_sort_columns_keep_missing_key_terms() {
         // One component of a composite key present: only the other is missing.
         let clause = "\"tenant\" ASC";
-        assert!(sort_clause_orders_by_column(clause, "tenant"));
-        assert!(!sort_clause_orders_by_column(clause, "id"));
+        assert!(sort_clause_orders_by_column(
+            DatabaseBackend::Sqlite,
+            clause,
+            "tenant"
+        ));
+        assert!(!sort_clause_orders_by_column(
+            DatabaseBackend::Sqlite,
+            clause,
+            "id"
+        ));
         // A nullable sort column orders by itself, not by the key.
         let clause = "\"label\" ASC NULLS FIRST";
-        assert!(sort_clause_orders_by_column(clause, "label"));
-        assert!(!sort_clause_orders_by_column(clause, "id"));
+        assert!(sort_clause_orders_by_column(
+            DatabaseBackend::Sqlite,
+            clause,
+            "label"
+        ));
+        assert!(!sort_clause_orders_by_column(
+            DatabaseBackend::Sqlite,
+            clause,
+            "id"
+        ));
     }
 
     #[test]
     fn sort_and_identifier_parsing_handles_qualified_and_escaped_names() {
         // Qualified column arguments must match their trailing column name, not get corrupted.
         assert!(sort_clause_orders_by_column(
+            DatabaseBackend::Postgres,
             "\"t\".\"id\" ASC",
             "\"t\".\"id\""
         ));
-        assert!(sort_clause_orders_by_column("id DESC", "\"t\".\"id\""));
         assert!(sort_clause_orders_by_column(
+            DatabaseBackend::Postgres,
+            "id DESC",
+            "\"t\".\"id\""
+        ));
+        assert!(sort_clause_orders_by_column(
+            DatabaseBackend::Mssql,
             "[dbo].[t].[id] ASC",
             "[dbo].[t].[id]"
         ));
         assert!(sort_clause_orders_by_column(
+            DatabaseBackend::Mssql,
             "[dbo].[t].[id ] ASC",
             "[dbo].[t].[id ]"
         ));
         assert!(sort_clause_orders_by_column(
+            DatabaseBackend::Postgres,
             "\"odd\"\"key\" ASC",
             "\"odd\"\"key\""
         ));
-        assert!(sort_clause_orders_by_column("[odd]]key] ASC", "[odd]]key]"));
-        assert!(sort_clause_orders_by_column("`odd``key` ASC", "`odd``key`"));
+        assert!(sort_clause_orders_by_column(
+            DatabaseBackend::Mssql,
+            "[odd]]key] ASC",
+            "[odd]]key]"
+        ));
+        assert!(sort_clause_orders_by_column(
+            DatabaseBackend::Sqlite,
+            "`odd``key` ASC",
+            "`odd``key`"
+        ));
 
         // Escaped SQL Server brackets and double quotes containing commas must not split terms.
         assert_eq!(
             split_sort_terms("[a]],b] ASC, \"c\"\",d\" DESC NULLS  LAST, [e] ASC"),
             vec!["[a]],b] ASC", " \"c\"\",d\" DESC NULLS  LAST", " [e] ASC"]
         );
-        assert!(sort_clause_orders_by_column("[a]],b] ASC, c DESC", "a],b"));
         assert!(sort_clause_orders_by_column(
+            DatabaseBackend::Mssql,
+            "[a]],b] ASC, c DESC",
+            "a],b"
+        ));
+        assert!(sort_clause_orders_by_column(
+            DatabaseBackend::Mssql,
             "[a]],b] ASC, c DESC",
             "[a]],b]"
         ));
         assert!(sort_clause_orders_by_column(
+            DatabaseBackend::Postgres,
             "\"c\"\",d\" DESC NULLS  LAST",
             "\"c\"\",d\""
         ));
         assert_eq!(
             sort_terms_not_ordered_by(
+                DatabaseBackend::Mssql,
                 "[a]],b] ASC, c DESC, c ASC",
                 &[SortExpression::unbound("[a]],b] DESC".to_owned())],
             ),
             Some("c DESC".to_owned())
         );
+    }
+
+    #[test]
+    fn sort_terms_not_ordered_by_dedups_columns_containing_dots_or_quotes() {
+        assert_eq!(
+            sort_terms_not_ordered_by(
+                DatabaseBackend::Mssql,
+                "[a.b] DESC",
+                &[SortExpression::unbound("[a.b] ASC".to_owned())],
+            ),
+            None
+        );
+        assert_eq!(
+            sort_terms_not_ordered_by(
+                DatabaseBackend::Mssql,
+                "[\"q\"] DESC",
+                &[SortExpression::unbound("[\"q\"] ASC".to_owned())],
+            ),
+            None
+        );
+        assert_eq!(
+            sort_terms_not_ordered_by(
+                DatabaseBackend::Postgres,
+                "\"a.b\" DESC, \"c\" ASC",
+                &[SortExpression::unbound("\"a.b\" ASC".to_owned())],
+            ),
+            Some("\"c\" ASC".to_owned())
+        );
+        // Case-insensitive dedup for dotted/quoted identifiers on MSSQL & SQLite,
+        // and case-sensitive preservation for quoted identifiers on PostgreSQL.
+        assert_eq!(
+            sort_terms_not_ordered_by(
+                DatabaseBackend::Mssql,
+                "[A.B] DESC, [Owner_Id] DESC, [rank] ASC",
+                &[
+                    SortExpression::unbound("[a.b] ASC".to_owned()),
+                    SortExpression::unbound("[owner_id] ASC".to_owned()),
+                ],
+            ),
+            Some("[rank] ASC".to_owned())
+        );
+        assert_eq!(
+            sort_terms_not_ordered_by(
+                DatabaseBackend::Sqlite,
+                "\"Owner_Id\" DESC, \"rank\" ASC",
+                &[SortExpression::unbound("\"owner_id\" ASC".to_owned())],
+            ),
+            Some("\"rank\" ASC".to_owned())
+        );
+        assert_eq!(
+            sort_terms_not_ordered_by(
+                DatabaseBackend::Postgres,
+                "Owner_Id DESC, \"OwnerId\" DESC, \"ownerid\" ASC",
+                &[
+                    SortExpression::unbound("owner_id ASC".to_owned()),
+                    SortExpression::unbound("\"ownerid\" DESC".to_owned()),
+                ],
+            ),
+            Some("\"OwnerId\" DESC".to_owned())
+        );
+        assert!(!sort_clause_orders_by_column(
+            DatabaseBackend::Postgres,
+            "\"OwnerId\" DESC",
+            "OwnerId"
+        ));
+        assert!(sort_clause_orders_by_column(
+            DatabaseBackend::Postgres,
+            "OwnerId DESC",
+            "ownerid"
+        ));
+        assert!(sort_clause_orders_by_column(
+            DatabaseBackend::Postgres,
+            "\"Order\" DESC",
+            "Order"
+        ));
     }
 
     #[test]
