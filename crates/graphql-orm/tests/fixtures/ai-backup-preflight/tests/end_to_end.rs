@@ -38,11 +38,12 @@ impl BackupObjectIndex for EmptyObjectIndex {
         Ok(Vec::new())
     }
 
-    async fn objects_from_full_export(
+    async fn start_full_export_object_collection(
         &self,
-        _tables: &[graphql_orm_backup::BackupTableExport],
-    ) -> Result<Vec<BackupObjectRef>, BackupError> {
-        Ok(Vec::new())
+    ) -> Result<Box<dyn graphql_orm_backup::FullExportObjectCollector>, BackupError> {
+        Ok(Box::new(
+            graphql_orm_backup::StaticFullExportObjectCollector::empty(),
+        ))
     }
 
     async fn list_objects_for_incremental_backup(

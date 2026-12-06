@@ -46,9 +46,9 @@ pub struct CompactChainResult {
 /// before writing any payload, and removes its payloads if it fails or is
 /// cancelled before the manifest write.
 ///
-/// `Create` and `Update` incremental changes whose `row` is `None` have no row
-/// body to materialize and are ignored, preserving compatibility with chains
-/// produced by [`crate::create_incremental_backup`].
+/// `Create` and `Update` incremental changes whose `row` is `None` are refused
+/// fail-closed with [`BackupError::MissingCompactionChangeRow`] before writing
+/// any synthetic table blobs or manifest.
 /// Every format-2 input requires its own host-held checksum in
 /// [`crate::LegacyManifestPolicy::TrustPinned`]. A valid unbound seal alone
 /// cannot establish the repository provenance of the synthetic full.
@@ -191,15 +191,26 @@ async fn compact_chain_inner(
                     ),
                 });
             }
-            let rows = table_rows.entry(change.table_name.clone()).or_default();
             match change.action {
                 BackupChangeAction::Create | BackupChangeAction::Update => {
-                    if let Some(row) = change.row {
-                        rows.insert(change.primary_key, row);
-                    }
+                    let Some(row) = change.row else {
+                        return Err(BackupError::MissingCompactionChangeRow {
+                            snapshot_id: manifest.snapshot_id,
+                            table_name: change.table_name,
+                            primary_key: change.primary_key,
+                            action: change.action,
+                        });
+                    };
+                    table_rows
+                        .entry(change.table_name)
+                        .or_default()
+                        .insert(change.primary_key, row);
                 }
                 BackupChangeAction::Delete => {
-                    rows.remove(&change.primary_key);
+                    table_rows
+                        .entry(change.table_name)
+                        .or_default()
+                        .remove(&change.primary_key);
                 }
             }
         }

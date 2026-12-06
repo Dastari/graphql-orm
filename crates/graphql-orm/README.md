@@ -3,12 +3,21 @@ title: "graphql-orm"
 kind: reference
 status: active
 owner: graphql-orm-maintainers
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-06
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # `graphql-orm`
+
+Version 0.287.0 replaces the full-in-memory `&BTreeMap<String, Vec<BackupRow>>`
+argument on `GraphqlOrmBackupRuntime::restore_backup_rows` (and the free
+function `restore_backup_rows`) with a per-table streaming
+`BackupTableRowSource` so restore holds only one table's rows in memory at a
+time while preserving single-transaction atomicity, TOCTOU-safe emptiness
+checks, incremental cross-table reference verification, and self-cycle handling
+(#1130).
+[Migration](../../MIGRATION.md#per-table-streaming-backup-exportrestore-and-fail-closed-row-less-compaction-1130).
 
 Version 0.284.0 extends `search_relation` compile-time readability checks to
 externally owned hidden or guarded target fields (#905), and replaces

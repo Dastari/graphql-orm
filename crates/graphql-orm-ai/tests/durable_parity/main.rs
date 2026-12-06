@@ -2155,7 +2155,7 @@ async fn owned_postgres_backup_restore_preflight_enforces_module_identity_before
             &current_meta,
             &backup_schema,
             &target_schema,
-            &exported_rows,
+            &mut exported_rows.clone(),
             &RestoreContext::empty_database(),
         )
         .await
@@ -2179,7 +2179,7 @@ async fn owned_postgres_backup_restore_preflight_enforces_module_identity_before
             &bad_meta,
             &backup_schema,
             &target_schema,
-            &exported_rows,
+            &mut exported_rows.clone(),
             &RestoreContext::empty_database(),
         )
         .await
@@ -2200,7 +2200,7 @@ async fn owned_postgres_backup_restore_preflight_enforces_module_identity_before
             &BTreeMap::new(),
             &backup_schema,
             &target_schema,
-            &exported_rows,
+            &mut exported_rows.clone(),
             &RestoreContext::empty_database(),
         )
         .await
@@ -2225,7 +2225,7 @@ async fn owned_postgres_backup_restore_preflight_enforces_module_identity_before
             &older_meta,
             &backup_schema,
             &target_schema,
-            &exported_rows,
+            &mut exported_rows.clone(),
             &RestoreContext::empty_database(),
         )
         .await
@@ -2268,7 +2268,7 @@ async fn owned_postgres_backup_restore_preflight_enforces_module_identity_before
             &current_meta,
             &backup_schema,
             &target_schema,
-            &exported_rows,
+            &mut exported_rows.clone(),
             &RestoreContext::empty_database(),
         )
         .await
@@ -2318,7 +2318,7 @@ async fn owned_postgres_backup_restore_preflight_enforces_module_identity_before
             &divergent_meta,
             &backup_schema,
             &target_schema,
-            &exported_rows,
+            &mut exported_rows.clone(),
             &RestoreContext::empty_database(),
         )
         .await
@@ -2358,7 +2358,7 @@ async fn owned_postgres_backup_restore_preflight_enforces_module_identity_before
             &BTreeMap::new(),
             &backup_schema,
             &target_schema,
-            &exported_rows,
+            &mut exported_rows.clone(),
             &RestoreContext::empty_database(),
         )
         .await

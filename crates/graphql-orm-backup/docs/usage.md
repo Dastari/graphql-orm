@@ -332,9 +332,13 @@ most 256 MiB of decoded bytes per payload and 512 MiB per manifest stage by
 default. Objects are unbounded by default; set `object_bytes` to cap each one.
 
 Backups, incremental backups and compaction enforce the same limits from the
-same repository handle before writing: decoded payload and stage sizes and
-declared object sizes before any write, the compressed size while encoding,
-streamed object sizes while writing, and the manifest size before sealing it.
+same repository handle: full backups stream one table at a time and enforce
+decoded payload, cumulative stage, and compressed payload limits while encoding
+each table (removing any uploaded snapshot payloads if a later table or object
+fails before sealing the manifest); incremental backups and compaction check
+decoded payload and stage sizes before any payload write; all writers check
+declared object sizes before object uploads, streamed object sizes while
+writing, and the manifest size before sealing it.
 They fail with `BackupError::BackupCapacityExceeded`, which names the payload
 and the `BackupCapacityLimitKind`, so a backup never produces a snapshot that
 restore with the same configuration refuses. Configure reviewed larger finite limits with `BackupCapacityLimits` on

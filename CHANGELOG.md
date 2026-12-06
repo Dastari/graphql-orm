@@ -14,6 +14,21 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.287.0 (breaking release)
+
+- **Action needed — Breaking (#1130).** Replaced the full-in-memory
+  `&BTreeMap<String, Vec<BackupRow>>` parameter on
+  `GraphqlOrmBackupRuntime::restore_backup_rows` and
+  `graphql_orm::graphql::orm::restore_backup_rows` with a per-table streaming
+  `source: &mut S where S: BackupTableRowSource + ?Sized` (with
+  `BTreeMap<String, Vec<BackupRow>>` implementing `BackupTableRowSource` by
+  moving rows out per table). Restore continues to execute every table's
+  emptiness check, row validation, incremental cross-table foreign-key
+  verification, self-cycle staging, row-count/row-hash verification, and runtime
+  search index reset inside one atomic write transaction while holding only one
+  table's rows in memory at a time.
+  [Migration](MIGRATION.md#per-table-streaming-backup-exportrestore-and-fail-closed-row-less-compaction-1130)
+
 ## Unreleased - ORM/macros 0.284.0 (breaking release)
 
 - **Action needed — Breaking (#905).** Generated relation search documents

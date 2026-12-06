@@ -610,33 +610,38 @@ impl AiBackupRestorePreflight {
         Ok((decision, imported))
     }
 
-    /// Validates backup metadata and, only when admitted, restores rows through
+    /// Validates backup metadata and, only when admitted, restores rows by
+    /// streaming one table at a time through
     /// [`graphql_orm::graphql::orm::GraphqlOrmBackupRuntime::restore_backup_rows`].
     ///
     /// Callers must pass the **authenticated** manifest metadata from the same
-    /// snapshot as `backup_schema` and `rows_by_table`. Refuses newer-module,
+    /// snapshot as `backup_schema` and `source`. Refuses newer-module,
     /// malformed, and (when `require_identity(true)` is set) missing backup
-    /// metadata before opening any transaction or touching target tables.
+    /// metadata before polling `source`, opening any transaction, or touching
+    /// target tables.
     ///
     /// # Errors
     ///
     /// Returns [`AiBackupRestoreError::Preflight`] before any database work
     /// starts, or [`AiBackupRestoreError::Import`] if row restoration fails.
     #[cfg(any(feature = "sqlite", feature = "postgres"))]
-    pub async fn restore_backup_rows(
+    pub async fn restore_backup_rows<S>(
         &self,
         database: &graphql_orm::db::Database<crate::AiOrmBackend>,
         metadata: &BTreeMap<String, String>,
         backup_schema: &graphql_orm::graphql::orm::GraphqlOrmSchemaSnapshot,
         current_schema: &graphql_orm::graphql::orm::GraphqlOrmSchemaSnapshot,
-        rows_by_table: &BTreeMap<String, Vec<graphql_orm::graphql::orm::BackupRow>>,
+        source: &mut S,
         context: &graphql_orm::graphql::orm::RestoreContext,
-    ) -> Result<AiBackupRestorePreflightDecision, AiBackupRestoreError> {
+    ) -> Result<AiBackupRestorePreflightDecision, AiBackupRestoreError>
+    where
+        S: graphql_orm::graphql::orm::BackupTableRowSource + ?Sized,
+    {
         use graphql_orm::graphql::orm::GraphqlOrmBackupRuntime;
 
         let decision = self.check_metadata(metadata)?;
         database
-            .restore_backup_rows(backup_schema, current_schema, rows_by_table, context)
+            .restore_backup_rows(backup_schema, current_schema, source, context)
             .await?;
         Ok(decision)
     }
@@ -1083,7 +1088,7 @@ mod tests {
                     &newer_meta,
                     &backup_schema,
                     &newer_target_schema,
-                    &exported_rows,
+                    &mut exported_rows.clone(),
                     &RestoreContext::empty_database(),
                 )
                 .await
@@ -1115,7 +1120,7 @@ mod tests {
                     &bad_meta,
                     &backup_schema,
                     &bad_schema,
-                    &exported_rows,
+                    &mut exported_rows.clone(),
                     &RestoreContext::empty_database(),
                 )
                 .await
@@ -1142,7 +1147,7 @@ mod tests {
                     &same_ver_mismatch_meta,
                     &backup_schema,
                     &same_ver_schema,
-                    &exported_rows,
+                    &mut exported_rows.clone(),
                     &RestoreContext::empty_database(),
                 )
                 .await
@@ -1191,7 +1196,7 @@ mod tests {
                     &BTreeMap::new(),
                     &backup_schema,
                     &strict_schema,
-                    &exported_rows,
+                    &mut exported_rows.clone(),
                     &RestoreContext::empty_database(),
                 )
                 .await
@@ -1219,7 +1224,7 @@ mod tests {
                     &older_backup_meta,
                     &backup_schema,
                     &older_target_schema,
-                    &exported_rows,
+                    &mut exported_rows.clone(),
                     &RestoreContext::empty_database(),
                 )
                 .await
@@ -1278,7 +1283,7 @@ mod tests {
                     &same_meta,
                     &backup_schema,
                     &same_target_schema,
-                    &exported_rows,
+                    &mut exported_rows.clone(),
                     &RestoreContext::empty_database(),
                 )
                 .await
@@ -1326,7 +1331,7 @@ mod tests {
                     &BTreeMap::new(),
                     &backup_schema,
                     &legacy_target_schema,
-                    &exported_rows,
+                    &mut exported_rows.clone(),
                     &RestoreContext::empty_database(),
                 )
                 .await

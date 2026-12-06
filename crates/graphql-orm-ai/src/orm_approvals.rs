@@ -4955,8 +4955,14 @@ type Record { id: ID! }
         let target = migrated_database().await;
         let entities = crate::AiSchemaModule.entities().to_vec();
         let current = target.schema_snapshot("ai-approval-test-v1", &entities);
+        let mut restore_source = rows.clone();
         target
-            .restore_backup_rows(schema, &current, rows, &RestoreContext::empty_database())
+            .restore_backup_rows(
+                schema,
+                &current,
+                &mut restore_source,
+                &RestoreContext::empty_database(),
+            )
             .await
             .expect("snapshot should restore into an empty target");
         target

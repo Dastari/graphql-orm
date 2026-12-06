@@ -129,8 +129,8 @@ pub use compact::{
     CompactChainRequest, CompactChainResult, compact_chain, compact_chain_with_options,
 };
 pub use database::{
-    BackupChangeAction, BackupChangeExport, BackupRow, BackupTableExport, GraphqlOrmBackupAdapter,
-    GraphqlOrmBackupSchema,
+    BackupChangeAction, BackupChangeExport, BackupRow, BackupTableExport, BackupTableExportSink,
+    BackupTableExportSource, GraphqlOrmBackupAdapter, GraphqlOrmBackupSchema,
 };
 pub use error::BackupError;
 #[cfg(feature = "orm")]
@@ -157,7 +157,9 @@ pub use metadata::{
     MAX_MANIFEST_METADATA_TOTAL_BYTES, MAX_MANIFEST_METADATA_VALUE_BYTES,
     validate_manifest_metadata, validate_manifest_metadata_key, validate_manifest_metadata_value,
 };
-pub use object_index::{BackupObjectIndex, BackupObjectRef};
+pub use object_index::{
+    BackupObjectIndex, BackupObjectRef, FullExportObjectCollector, StaticFullExportObjectCollector,
+};
 #[cfg(all(
     feature = "orm",
     not(all(feature = "orm-sqlite", feature = "orm-postgres"))

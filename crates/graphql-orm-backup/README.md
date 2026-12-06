@@ -3,12 +3,21 @@ title: "graphql-orm-backup"
 kind: reference
 status: active
 owner: graphql-orm-backup-maintainers
-last_reviewed: 2026-12-05
+last_reviewed: 2026-12-06
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # graphql-orm-backup
+
+Version 0.43.0 streams full backup export and restore one table at a time via
+`BackupTableExportSink`, `BackupTableExportSource`, and
+`FullExportObjectCollector` / `StaticFullExportObjectCollector` (preserving
+single-transaction restore atomicity, TOCTOU-safe emptiness checks, capacity
+limits, and metadata preflight) and refuses row-less `Create`/`Update`
+incremental changes in `compact_chain` fail-closed with
+`BackupError::MissingCompactionChangeRow` (#1130).
+[Migration](MIGRATION.md#0420-to-0430-per-table-streaming-full-exportrestore-and-fail-closed-row-less-compaction-1130).
 
 Version 0.42.0 marks `BackupSnapshotManifest` `#[non_exhaustive]` (adding
 `BackupSnapshotManifest::builder` / `BackupSnapshotManifestBuilder`), adds

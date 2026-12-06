@@ -132,17 +132,16 @@ and compaction writers first acquire the repository lock and validate/create the
 host-pinned identity before claiming a snapshot, exporting rows or writing payloads.
 Manifest publication checks the durable identity again.
 
-1. Read schema snapshot from `GraphqlOrmBackupAdapter`.
-2. Export all backup-enabled tables through `GraphqlOrmBackupAdapter`.
-3. Derive object references from those exported rows through `BackupObjectIndex::objects_from_full_export`.
-4. Serialize table exports as JSON Lines.
-5. Compress table exports with zstd, checksum the stored compressed bytes, and write them to the backup repository.
-6. Load and checksum each object from `BackupObjectIndex`.
-7. Write object blobs by content-addressed key if missing.
-8. Build manifest, refusing table names, digests or object keys that restore
+1. Read schema snapshot from `GraphqlOrmBackupAdapter` and initialize a `FullExportObjectCollector` via `BackupObjectIndex::start_full_export_object_collection`.
+2. Stream backup-enabled tables one at a time through `GraphqlOrmBackupAdapter::export_full` into a `BackupTableExportSink`.
+3. For each streamed table, feed it to `FullExportObjectCollector::visit_table`, serialize as JSON Lines, compress with zstd while enforcing `BackupCapacityLimits`, checksum the stored compressed bytes, and write the table blob to the backup repository.
+4. Finalize object references through `FullExportObjectCollector::finish`.
+5. Load and checksum each object from `BackupObjectIndex`.
+6. Write object blobs by content-addressed key if missing.
+7. Build manifest, refusing table names, digests or object keys that restore
    would reject.
-9. Set the manifest checksum and seal it with the host key.
-10. Write manifest last.
+8. Set the manifest checksum and seal it with the host key.
+9. Write manifest last (cleaning up any uploaded snapshot payloads if an earlier step fails).
 
 The built-in adapter exports all tables in a PostgreSQL `REPEATABLE READ
 READ ONLY` transaction or a SQLite read transaction. SQLite establishes its

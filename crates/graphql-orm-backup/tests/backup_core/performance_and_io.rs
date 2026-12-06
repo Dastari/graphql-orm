@@ -236,11 +236,12 @@ impl InstrumentedObjectIndex {
 
 #[async_trait]
 impl BackupObjectIndex for InstrumentedObjectIndex {
-    async fn objects_from_full_export(
+    async fn start_full_export_object_collection(
         &self,
-        _: &[BackupTableExport],
-    ) -> Result<Vec<BackupObjectRef>, BackupError> {
-        Ok(self.refs.clone())
+    ) -> Result<Box<dyn graphql_orm_backup::FullExportObjectCollector>, BackupError> {
+        Ok(Box::new(
+            graphql_orm_backup::StaticFullExportObjectCollector::new(self.refs.clone()),
+        ))
     }
 
     async fn list_objects_for_full_backup(&self) -> Result<Vec<BackupObjectRef>, BackupError> {
@@ -455,8 +456,14 @@ impl GraphqlOrmBackupAdapter for MockDb {
         Ok(self.restored_full.lock().expect("full").is_empty())
     }
 
-    async fn export_full(&self) -> Result<Vec<BackupTableExport>, BackupError> {
-        Ok(self.tables.clone())
+    async fn export_full(
+        &self,
+        sink: &mut dyn graphql_orm_backup::BackupTableExportSink,
+    ) -> Result<(), BackupError> {
+        for table in &self.tables {
+            sink.write_table(table.clone()).await?;
+        }
+        Ok(())
     }
 
     async fn export_incremental(&self, _: Uuid) -> Result<Vec<BackupChangeExport>, BackupError> {
@@ -466,10 +473,16 @@ impl GraphqlOrmBackupAdapter for MockDb {
     async fn restore_full(
         &self,
         _: GraphqlOrmBackupSchema,
-        export: Vec<BackupTableExport>,
+        source: &mut dyn graphql_orm_backup::BackupTableExportSource,
         _: RestoreContext,
     ) -> Result<(), BackupError> {
-        *self.restored_full.lock().expect("full") = export;
+        let mut tables = Vec::new();
+        for name in source.table_names() {
+            if let Some(table) = source.take_table(&name).await? {
+                tables.push(table);
+            }
+        }
+        *self.restored_full.lock().expect("full") = tables;
         Ok(())
     }
 
@@ -987,7 +1000,7 @@ async fn compact_chain_ignores_create_or_update_change_without_row() {
             .expect("write inc manifest");
 
         let compact_id = Uuid::from_u128(302);
-        let compacted = compact_chain(
+        let err = compact_chain(
             &repo,
             CompactChainRequest {
                 snapshot_id: compact_id,
@@ -998,30 +1011,36 @@ async fn compact_chain_ignores_create_or_update_change_without_row() {
             },
         )
         .await
-        .expect("row-less Create/Update change compacts non-breakingly");
-        assert_eq!(
-            compacted.manifest.database.row_count, 1,
-            "row-less {action:?} is ignored without altering existing rows"
+        .expect_err("row-less Create/Update change must fail closed during compaction");
+        assert!(
+            matches!(
+                err,
+                BackupError::MissingCompactionChangeRow {
+                    snapshot_id,
+                    ref table_name,
+                    ref primary_key,
+                    action: ref actual_action,
+                } if snapshot_id == inc_id
+                    && table_name == "users"
+                    && primary_key == "2"
+                    && *actual_action == action
+            ),
+            "expected MissingCompactionChangeRow for {action:?}, got {err:?}"
         );
-        let restored_target = MockDb::default();
-        restore_snapshot(
-            &repo,
-            &restored_target,
-            compact_id,
-            RestoreContext::empty_database(),
-        )
-        .await
-        .expect("restore compacted");
-        let restored_users = restored_target
-            .restored_full
-            .lock()
-            .expect("full")
-            .iter()
-            .find(|t| t.table_name == "users")
-            .expect("users table")
-            .rows
-            .clone();
-        assert_eq!(restored_users, vec![row("users", "1", "Ada")]);
+        assert!(
+            !repo
+                .blob_exists(&snapshot_manifest_key(compact_id))
+                .await
+                .expect("exists"),
+            "refused compaction must not seal a synthetic manifest"
+        );
+        assert!(
+            repo.list_blobs(&format!("snapshots/{compact_id}/"))
+                .await
+                .expect("list")
+                .is_empty(),
+            "refused compaction must leave zero partial blobs"
+        );
     }
 }
 
@@ -1255,4 +1274,190 @@ async fn dedup_race_reuses_streamed_source_hash_without_second_source_read() {
         1,
         "existing repository blob is still verified once"
     );
+}
+
+#[tokio::test]
+async fn full_backup_and_restore_stream_one_table_at_a_time_and_reject_partial_consumption() {
+    use graphql_orm_backup::{
+        BackupTableExportSink, BackupTableExportSource, RestoreFailurePhase, database_table_key,
+    };
+
+    let (auth, _) = authenticator_with_size_limits();
+    let repo = Arc::new(InstrumentedRepo::new(auth));
+    let snapshot_id = Uuid::from_u128(600);
+
+    // Custom streaming adapter that checks table 1 is already uploaded to the
+    // repository BEFORE yielding table 2 during `export_full`, and during
+    // `restore_full` checks table 2 is not fetched until after table 1 is consumed.
+    struct StreamingOrderDb {
+        repo: Arc<InstrumentedRepo>,
+        snapshot_id: Uuid,
+        skip_second_table_on_restore: bool,
+        restored: Mutex<Vec<BackupTableExport>>,
+    }
+
+    #[async_trait]
+    impl GraphqlOrmBackupAdapter for StreamingOrderDb {
+        fn backup_metadata(&self) -> Result<BTreeMap<String, String>, BackupError> {
+            Ok(BTreeMap::new())
+        }
+
+        fn validate_restore_metadata(
+            &self,
+            _metadata: &BTreeMap<String, String>,
+        ) -> Result<(), BackupError> {
+            Ok(())
+        }
+
+        async fn schema_snapshot(&self) -> Result<GraphqlOrmBackupSchema, BackupError> {
+            Ok(GraphqlOrmBackupSchema {
+                backend: "sqlite".to_string(),
+                migration_version: "20261206".to_string(),
+                schema_hash: "schema-streaming-1130".to_string(),
+            })
+        }
+
+        async fn restore_target_is_empty(&self) -> Result<bool, BackupError> {
+            Ok(true)
+        }
+
+        async fn export_full(
+            &self,
+            sink: &mut dyn BackupTableExportSink,
+        ) -> Result<(), BackupError> {
+            sink.write_table(BackupTableExport {
+                table_name: "users".to_string(),
+                rows: vec![row("users", "1", "Ada")],
+            })
+            .await?;
+            // Table 1 must already be persisted in the repository before table 2 is exported.
+            let users_key = database_table_key(self.snapshot_id, "users");
+            assert!(
+                self.repo.raw_blob(&users_key).is_some(),
+                "create_full_backup must stream and upload table 1 before requesting table 2"
+            );
+            sink.write_table(BackupTableExport {
+                table_name: "notes".to_string(),
+                rows: vec![row("notes", "10", "hello")],
+            })
+            .await?;
+            Ok(())
+        }
+
+        async fn export_incremental(
+            &self,
+            _: Uuid,
+        ) -> Result<Vec<BackupChangeExport>, BackupError> {
+            Ok(Vec::new())
+        }
+
+        async fn restore_full(
+            &self,
+            _: GraphqlOrmBackupSchema,
+            source: &mut dyn BackupTableExportSource,
+            _: RestoreContext,
+        ) -> Result<(), BackupError> {
+            let names = source.table_names();
+            assert_eq!(names, vec!["users".to_string(), "notes".to_string()]);
+            // Validation read both table blobs once (db_payload_gets == 2).
+            let before_first = self.repo.counters.db_payload_gets.load(Ordering::SeqCst);
+            let users = source
+                .take_table("users")
+                .await?
+                .expect("users table present");
+            let after_first = self.repo.counters.db_payload_gets.load(Ordering::SeqCst);
+            assert_eq!(
+                after_first - before_first,
+                1,
+                "taking table 1 must read only table 1's payload from repository"
+            );
+            self.restored.lock().expect("restored").push(users);
+            if self.skip_second_table_on_restore {
+                return Ok(());
+            }
+            let notes = source
+                .take_table("notes")
+                .await?
+                .expect("notes table present");
+            let after_second = self.repo.counters.db_payload_gets.load(Ordering::SeqCst);
+            assert_eq!(
+                after_second - after_first,
+                1,
+                "taking table 2 must read table 2's payload on demand"
+            );
+            self.restored.lock().expect("restored").push(notes);
+            Ok(())
+        }
+
+        async fn restore_incremental(
+            &self,
+            _: Vec<BackupChangeExport>,
+            _: RestoreContext,
+        ) -> Result<(), BackupError> {
+            Ok(())
+        }
+    }
+
+    let db = StreamingOrderDb {
+        repo: Arc::clone(&repo),
+        snapshot_id,
+        skip_second_table_on_restore: false,
+        restored: Mutex::new(Vec::new()),
+    };
+    let objects = InstrumentedObjectIndex::new(Vec::new());
+    create_full_backup(
+        repo.as_ref(),
+        &db,
+        &objects,
+        FullBackupRequest {
+            snapshot_id,
+            created_at: 600,
+            app_id: "perf-app".to_string(),
+            app_version: "1.0.0".to_string(),
+        },
+    )
+    .await
+    .expect("streaming full backup");
+
+    repo.counters.reset();
+    let result = restore_snapshot(
+        repo.as_ref(),
+        &db,
+        snapshot_id,
+        RestoreContext::empty_database(),
+    )
+    .await
+    .expect("streaming restore");
+    assert_eq!(result.full_table_count, 2);
+    assert_eq!(result.full_row_count, 2);
+    assert_eq!(db.restored.lock().expect("restored").len(), 2);
+
+    // An adapter that returns Ok(()) without consuming every table fails closed.
+    let partial_db = StreamingOrderDb {
+        repo: Arc::clone(&repo),
+        snapshot_id,
+        skip_second_table_on_restore: true,
+        restored: Mutex::new(Vec::new()),
+    };
+    repo.counters.reset();
+    let err = restore_snapshot(
+        repo.as_ref(),
+        &partial_db,
+        snapshot_id,
+        RestoreContext::empty_database(),
+    )
+    .await
+    .expect_err("incomplete consumption must fail closed");
+    match err {
+        BackupError::RestoreStageFailed { progress, source } => {
+            assert_eq!(progress.phase, RestoreFailurePhase::Apply);
+            assert!(
+                source
+                    .to_string()
+                    .contains("without consuming all snapshot tables: notes"),
+                "unexpected error: {source}"
+            );
+        }
+        other => panic!("expected RestoreStageFailed(Apply), got {other:?}"),
+    }
 }

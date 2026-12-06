@@ -3,12 +3,40 @@ title: "Changelog"
 kind: reference
 status: active
 owner: graphql-orm-backup-maintainers
-last_reviewed: 2026-12-05
+last_reviewed: 2026-12-06
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.43.0
+
+- **Breaking (Action needed, #1130):** Stream full backup export and restore one
+  table at a time instead of buffering every table in memory:
+  - Added `BackupTableExportSink` (implemented for `Vec<BackupTableExport>`) and
+    changed `GraphqlOrmBackupAdapter::export_full` to stream one
+    `BackupTableExport` at a time into `&mut dyn BackupTableExportSink`.
+    `create_full_backup*` derives object references, encodes JSONL+zstd with
+    `BackupCapacityLimits` enforcement, and uploads each table before requesting
+    the next, cleaning up written snapshot payloads if any later step fails.
+  - Added `BackupTableExportSource` (implemented for `Vec<BackupTableExport>`)
+    and changed `GraphqlOrmBackupAdapter::restore_full` to pull tables on demand
+    from `&mut dyn BackupTableExportSource` in foreign-key restore order while
+    keeping `OrmBackupAdapter` restores inside a single atomic write transaction
+    and preserving typed `BackupError` causes across the ORM boundary.
+    `restore_snapshot*` fails closed if `restore_full` returns `Ok(())` without
+    consuming every snapshot table.
+  - Added `FullExportObjectCollector` and `StaticFullExportObjectCollector` and
+    replaced `BackupObjectIndex::objects_from_full_export` with
+    `BackupObjectIndex::start_full_export_object_collection` (failing closed by
+    default).
+- **Breaking (Action needed, #1130):** `compact_chain` and
+  `compact_chain_with_options` now refuse incremental `Create` and `Update`
+  changes with `row: None` fail-closed with
+  `BackupError::MissingCompactionChangeRow` before writing any synthetic table
+  blobs or manifest.
+  - [Migration](MIGRATION.md#0420-to-0430-per-table-streaming-full-exportrestore-and-fail-closed-row-less-compaction-1130).
 
 ## Unreleased - 0.42.0
 

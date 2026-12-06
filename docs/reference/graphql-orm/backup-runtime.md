@@ -3,7 +3,7 @@ title: "Backup Runtime API"
 kind: reference
 status: active
 owner: graphql-orm-maintainers
-last_reviewed: 2026-11-15
+last_reviewed: 2026-12-06
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -105,16 +105,25 @@ database
     .restore_backup_rows(
         &backup_schema_snapshot,
         &current_schema_snapshot,
-        &rows_by_table,
+        &mut rows_source,
         &RestoreContext::empty_database(),
     )
     .await?;
 ```
 
-Before importing any table, restore checks schema compatibility, table names, every table's row
-shapes and value kinds (including canonical portable DateTime text), in-snapshot references, and
-in `EmptyDatabase` mode the emptiness of all target tables. `DryRun` performs the input checks
-without importing rows. A late invalid row shape or value therefore leaves every target table untouched.
+`restore_backup_rows` accepts any `S: BackupTableRowSource + ?Sized` (including
+`BTreeMap<String, Vec<BackupRow>>`, which moves each table's rows out on demand)
+and streams one table at a time in deterministic `(restore_order, table_name)`
+order. Before opening a write transaction, restore checks schema compatibility
+and validates every declared table name (rejecting unknown or duplicate tables).
+In `EmptyDatabase` mode, it verifies inside the write transaction that every
+target table is empty, then streams each table: validating row shapes, value
+kinds (including canonical portable DateTime text), and cross-table in-snapshot
+references, inserting the table's rows, checking its row count and re-exported
+row hashes, and dropping the table's rows before requesting the next table.
+`DryRun` runs the same per-table validation without opening a write transaction.
+Any late validation, reference, source-read, or database error rolls back every
+earlier table atomically, leaving every target table untouched.
 
 `restore_backup_rows` imports every table of the snapshot in one transaction, on PostgreSQL and
 SQLite. Each table's row count and re-exported row hashes are checked inside that transaction, and

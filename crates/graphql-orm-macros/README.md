@@ -10,6 +10,10 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.287.0 aligns with
+[ORM 0.287.0](../../MIGRATION.md#per-table-streaming-backup-exportrestore-and-fail-closed-row-less-compaction-1130)
+for the per-table streaming backup restore source contract (#1130).
+
 Version 0.284.0 aligns with ORM 0.284.0: `search_relation` reuses the static
 GraphQL output readability check on externally owned targets (`#[graphql(skip)]`,
 `skip_output`, `visible`, `guard`, `inaccessible`, `flatten`, and struct-level

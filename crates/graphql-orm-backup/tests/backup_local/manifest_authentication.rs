@@ -1839,11 +1839,14 @@ impl BackupObjectIndex for MockObjectIndex {
             .await
     }
 
-    async fn objects_from_full_export(
+    async fn start_full_export_object_collection(
         &self,
-        _: &[graphql_orm_backup::BackupTableExport],
-    ) -> Result<Vec<BackupObjectRef>, BackupError> {
-        self.list_objects_for_full_backup().await
+    ) -> Result<Box<dyn graphql_orm_backup::FullExportObjectCollector>, BackupError> {
+        Ok(Box::new(
+            graphql_orm_backup::StaticFullExportObjectCollector::new(
+                self.list_objects_for_full_backup().await?,
+            ),
+        ))
     }
 
     async fn list_objects_for_full_backup(&self) -> Result<Vec<BackupObjectRef>, BackupError> {
@@ -1905,8 +1908,14 @@ impl GraphqlOrmBackupAdapter for MockDatabase {
         Ok(true)
     }
 
-    async fn export_full(&self) -> Result<Vec<BackupTableExport>, BackupError> {
-        Ok(self.tables.clone())
+    async fn export_full(
+        &self,
+        sink: &mut dyn graphql_orm_backup::BackupTableExportSink,
+    ) -> Result<(), BackupError> {
+        for table in &self.tables {
+            sink.write_table(table.clone()).await?;
+        }
+        Ok(())
     }
 
     async fn export_incremental(
@@ -1919,10 +1928,16 @@ impl GraphqlOrmBackupAdapter for MockDatabase {
     async fn restore_full(
         &self,
         _backup_schema: GraphqlOrmBackupSchema,
-        export: Vec<BackupTableExport>,
+        source: &mut dyn graphql_orm_backup::BackupTableExportSource,
         _context: RestoreContext,
     ) -> Result<(), BackupError> {
-        self.restored.lock().expect("restored").extend(export);
+        let mut tables = Vec::new();
+        for name in source.table_names() {
+            if let Some(table) = source.take_table(&name).await? {
+                tables.push(table);
+            }
+        }
+        self.restored.lock().expect("restored").extend(tables);
         Ok(())
     }
 
@@ -2500,7 +2515,7 @@ async fn review_1089_r2_corrupt_object_blob_refused_before_database_write() {
     );
 }
 
-/// R4: compaction of a chain containing a row-less Create change.
+/// Compaction of a chain containing a row-less Create change fails closed (#1130).
 #[tokio::test]
 async fn review_1089_r4_rowless_create_change_compaction() {
     let temp = TempDir::new().expect("temp dir");
@@ -2516,10 +2531,22 @@ async fn review_1089_r4_rowless_create_change_compaction() {
         },
     )
     .await;
-    let result = compact_chain(&inner, compact_request(incremental.snapshot_id)).await;
+    let err = compact_chain(&inner, compact_request(incremental.snapshot_id))
+        .await
+        .expect_err("row-less Create change must be refused during compaction");
     assert!(
-        result.is_ok(),
-        "existing chain with a row-less Create change no longer compacts: {result:?}"
+        matches!(
+            err,
+            BackupError::MissingCompactionChangeRow {
+                snapshot_id,
+                ref table_name,
+                ref primary_key,
+                action: graphql_orm_backup::BackupChangeAction::Create,
+            } if snapshot_id == incremental.snapshot_id
+                && table_name == "users"
+                && primary_key == "2"
+        ),
+        "expected MissingCompactionChangeRow, got {err:?}"
     );
 }
 
@@ -2672,8 +2699,9 @@ impl BackupRepository for PayloadPutCounter {
     }
 }
 
-/// R5: usage.md promises decoded payload and stage sizes are checked before
-/// any write.
+/// Streaming full backup enforces `stage_bytes` across tables, refuses the
+/// snapshot with `BackupCapacityExceeded`, and removes any earlier table
+/// payloads it uploaded before returning (#1130).
 #[tokio::test]
 async fn review_1089_r5_stage_limit_refused_before_any_payload_write() {
     let temp = TempDir::new().expect("temp dir");
@@ -2705,12 +2733,13 @@ async fn review_1089_r5_stage_limit_refused_before_any_payload_write() {
         },
         bytes,
     };
+    let snapshot_id = Uuid::new_v4();
     let error = create_full_backup(
         &repo,
         &database,
         &objects,
         FullBackupRequest {
-            snapshot_id: Uuid::new_v4(),
+            snapshot_id,
             created_at: 1_775_174_400,
             app_id: "example-app".to_string(),
             app_version: "0.1.0".to_string(),
@@ -2722,10 +2751,16 @@ async fn review_1089_r5_stage_limit_refused_before_any_payload_write() {
         matches!(error, BackupError::BackupCapacityExceeded { .. }),
         "{error:?}"
     );
-    assert_eq!(
-        repo.puts.load(std::sync::atomic::Ordering::SeqCst),
-        0,
-        "a payload was written before the stage limit refused the backup"
+    assert!(
+        repo.puts.load(std::sync::atomic::Ordering::SeqCst) <= 1,
+        "at most the first table that fit within stage_bytes may be streamed before table 2 fails"
+    );
+    assert!(
+        repo.list_blobs(&format!("snapshots/{snapshot_id}/"))
+            .await
+            .expect("list snapshot blobs")
+            .is_empty(),
+        "failed streaming backup must clean up any table payloads written before stage_bytes failed"
     );
 }
 
