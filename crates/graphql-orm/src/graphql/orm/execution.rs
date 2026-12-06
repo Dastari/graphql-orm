@@ -1625,7 +1625,27 @@ async fn validate_owned_sqlite_rebuild_plan(
     use super::runtime_migration::{RuntimeMigrationDiagnosticCode, rejection};
     use sqlx::Row;
     // The canonical index model has no expression or collation storage. Never
-    // silently replace a managed index after lossy catalog interpretation.
+    // silently replace a managed index after lossy catalog interpretation,
+    // unless the plan explicitly replaces that reviewed index.
+    let explicitly_replaced = |table: &str, name: &str| {
+        let has_drop = plan.steps().iter().any(|step| {
+            matches!(
+                step.step(),
+                super::owned_schema::OwnedMigrationStep::DropIndex { table_name, index_name }
+                    if table_name.eq_ignore_ascii_case(table)
+                        && index_name.eq_ignore_ascii_case(name)
+            )
+        });
+        let has_create = plan.steps().iter().any(|step| {
+            matches!(
+                step.step(),
+                super::owned_schema::OwnedMigrationStep::CreateIndex { table_name, index }
+                    if table_name.eq_ignore_ascii_case(table)
+                        && index.name.eq_ignore_ascii_case(name)
+            )
+        });
+        has_drop && has_create
+    };
     for table in plan.ownership().tables() {
         let indexes = sqlx::query("SELECT name, partial FROM pragma_index_list(?)")
             .bind(table)
@@ -1633,6 +1653,9 @@ async fn validate_owned_sqlite_rebuild_plan(
             .await?;
         for index in indexes {
             let name: String = index.try_get("name")?;
+            if explicitly_replaced(table, &name) {
+                continue;
+            }
             let members = sqlx::query("SELECT cid, coll FROM pragma_index_xinfo(?) WHERE key = 1")
                 .bind(&name)
                 .fetch_all(&mut *connection)

@@ -10,6 +10,40 @@ supersedes: []
 
 # Migration Guide
 
+## 0.286.0: SQLite migration rebuild fixes and opt-in opaque index replacement
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together.
+
+- **Unquoted legacy SQLite `CONSTRAINT` names (#1143):** SQLite live table
+  rebuilds now match `CONSTRAINT <name> CHECK (...)`, `FOREIGN KEY (...)`,
+  `UNIQUE (...)`, and `PRIMARY KEY (...)` clauses whether `<name>` was unquoted
+  in pre-existing `sqlite_master` DDL or double-quoted in synthesized rebuild
+  DDL. Exact case sensitivity, special-character quoting, double-quoted
+  expression literals, and unmodeled user constraints remain preserved, and
+  mismatched or unknown constraints still fail closed.
+- **SQLite `SetCompositeUniques` alongside indexes and additive columns (#1144):**
+  `CreateIndex`, `DropIndex`, and additive `AddColumn` steps (without
+  non-constant defaults or column-level `PRIMARY KEY`/`UNIQUE`) on the same
+  SQLite table no longer mark `SetCompositeUniques` as an unsupported mixed
+  rebuild. Additive `ALTER TABLE ADD COLUMN` statements run before the
+  composite-unique rebuild (and are staged inside a rolled-back savepoint
+  during preflight/preparation) and index steps run after the rebuild.
+  Incompatible mixed steps on the same table (`AlterColumn`, `DropColumn`,
+  `SetCheckConstraints`, foreign-key changes, non-constant-default `AddColumn`,
+  `SetAppendOnly`, and search-index changes) continue to fail closed.
+- **Opt-in replacement of reviewed opaque catalog indexes (#1145):**
+  Adds `OpaqueIndexReplacements` (`new`, `allow`, `allow_all`, `is_empty`,
+  `iter`) alongside additive `SchemaManager` planning methods
+  (`plan_migration_to_entities_with_replacements`,
+  `plan_migration_with_options_and_replacements`,
+  `plan_schema_target_with_replacements`, and
+  `plan_owned_migration_with_replacements`), leaving `PlanOptions` and existing
+  planning methods unchanged. Default planning keeps failing closed on any
+  conflicting opaque catalog index. When a conflicting `(table_name, index_name)`
+  pair is explicitly allowlisted, planning emits `DropIndex` + `CreateIndex`,
+  classified as `MigrationRisk::Destructive` and still requiring
+  `ApplyOptions::allow_destructive = true` at apply time.
+
 ## 0.285.0: Hoisted repository writes and default runtime GraphQL max depth 20
 
 **No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together.

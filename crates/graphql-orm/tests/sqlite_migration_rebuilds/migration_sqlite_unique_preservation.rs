@@ -722,3 +722,596 @@ async fn diagnostic_preparation_preserves_host_tables_and_live_rebuild_refuses_c
     }
     Ok(())
 }
+
+#[derive(GraphQLEntity, Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[graphql_entity(
+    backend = "sqlite",
+    table = "items",
+    schema_policy = "managed",
+    unique_composite = "scope_id,name",
+    index = "scope_id"
+)]
+struct ScopedItemWithIndex {
+    #[primary_key]
+    #[sortable]
+    #[graphql_orm(auto_generated = false)]
+    id: String,
+    scope_id: String,
+    name: String,
+}
+
+#[tokio::test]
+async fn composite_unique_with_index_changes_succeeds_on_populated_table() -> graphql_orm::Result<()>
+{
+    // 1. Adding unique_composite together with CreateIndex on a populated table.
+    let db = setup(&[
+        "CREATE TABLE items (id TEXT NOT NULL PRIMARY KEY, scope_id TEXT NOT NULL, name TEXT NOT NULL)",
+        "INSERT INTO items (rowid, id, scope_id, name) VALUES (10, 'i1', 's1', 'alpha'), (20, 'i2', 's1', 'beta')",
+    ])
+    .await?;
+
+    let plan = db
+        .schema()
+        .plan_migration_to_entities_with_options(
+            "add-unique-and-index",
+            "add composite unique and index",
+            &[ScopedItemWithIndex::metadata()],
+            PlanOptions::managed_tables_only(),
+        )
+        .await?;
+    assert!(
+        plan.steps
+            .iter()
+            .any(|s| matches!(s.step, MigrationStep::SetCompositeUniques { .. })),
+        "{plan:?}"
+    );
+    assert!(
+        plan.steps
+            .iter()
+            .any(|s| matches!(s.step, MigrationStep::CreateIndex { .. })),
+        "{plan:?}"
+    );
+
+    db.schema()
+        .apply_migration(&plan, ApplyOptions::default())
+        .await?;
+
+    let rows: Vec<(i64, String, String, String)> =
+        sqlx::query_as("SELECT rowid, id, scope_id, name FROM items ORDER BY rowid")
+            .fetch_all(db.pool())
+            .await?;
+    assert_eq!(
+        rows,
+        vec![
+            (10, "i1".into(), "s1".into(), "alpha".into()),
+            (20, "i2".into(), "s1".into(), "beta".into()),
+        ]
+    );
+    assert!(
+        sqlx::query("INSERT INTO items (id, scope_id, name) VALUES ('i3', 's1', 'alpha')")
+            .execute(db.pool())
+            .await
+            .is_err(),
+        "composite unique must reject duplicate (scope_id, name)"
+    );
+    let replan = db
+        .schema()
+        .plan_migration_to_entities_with_options(
+            "replan",
+            "unchanged",
+            &[ScopedItemWithIndex::metadata()],
+            PlanOptions::managed_tables_only(),
+        )
+        .await?;
+    assert!(replan.steps.is_empty(), "{replan:?}");
+
+    // 2. Adding unique_composite together with BOTH DropIndex and CreateIndex.
+    let db_drop = setup(&[
+        "CREATE TABLE items (id TEXT NOT NULL PRIMARY KEY, scope_id TEXT NOT NULL, name TEXT NOT NULL)",
+        "CREATE INDEX idx_items_legacy_name ON items (name)",
+        "INSERT INTO items (rowid, id, scope_id, name) VALUES (30, 'i1', 's1', 'alpha')",
+    ])
+    .await?;
+    let plan = db_drop
+        .schema()
+        .plan_migration_to_entities_with_options(
+            "unique-drop-create-index",
+            "add composite unique while swapping indexes",
+            &[ScopedItemWithIndex::metadata()],
+            PlanOptions::managed_tables_only(),
+        )
+        .await?;
+    assert!(
+        plan.steps
+            .iter()
+            .any(|s| matches!(s.step, MigrationStep::DropIndex { .. }))
+    );
+    assert!(
+        plan.steps
+            .iter()
+            .any(|s| matches!(s.step, MigrationStep::CreateIndex { .. }))
+    );
+    assert!(
+        plan.steps
+            .iter()
+            .any(|s| matches!(s.step, MigrationStep::SetCompositeUniques { .. }))
+    );
+
+    db_drop
+        .schema()
+        .apply_migration(&plan, approved_options())
+        .await?;
+
+    let legacy_exists: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_items_legacy_name'",
+    )
+    .fetch_one(db_drop.pool())
+    .await?;
+    assert_eq!(legacy_exists, 0);
+    let row: (i64, String) = sqlx::query_as("SELECT rowid, name FROM items")
+        .fetch_one(db_drop.pool())
+        .await?;
+    assert_eq!(row, (30, "alpha".into()));
+    let replan = db_drop
+        .schema()
+        .plan_migration_to_entities_with_options(
+            "replan",
+            "unchanged",
+            &[ScopedItemWithIndex::metadata()],
+            PlanOptions::managed_tables_only(),
+        )
+        .await?;
+    assert!(replan.steps.is_empty(), "{replan:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn composite_unique_with_additive_columns_and_index_succeeds_in_one_migration()
+-> graphql_orm::Result<()> {
+    let db = setup(&[
+        "CREATE TABLE items (id TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL)",
+        "CREATE INDEX idx_items_existing ON items (name)",
+        "INSERT INTO items (rowid, id, name) VALUES (10, 'i1', 'alpha'), (20, 'i2', 'beta')",
+    ])
+    .await?;
+
+    let current = introspect_sqlite_schema(db.pool()).await?;
+    let mut target = current.clone();
+    let table = &mut target.tables[0];
+    table.columns.push(ColumnModel {
+        name: "org_id".into(),
+        sql_type: "TEXT".into(),
+        spatial: None,
+        nullable: false,
+        is_primary_key: false,
+        is_unique: false,
+        default: Some("'default_org'".into()),
+    });
+    table.columns.push(ColumnModel {
+        name: "label".into(),
+        sql_type: "TEXT".into(),
+        spatial: None,
+        nullable: true,
+        is_primary_key: false,
+        is_unique: false,
+        default: None,
+    });
+    table
+        .composite_unique_indexes
+        .push(vec!["org_id".into(), "id".into()]);
+    table
+        .indexes
+        .push(IndexDef::new("idx_items_org_label", &["org_id", "label"]));
+
+    let plan = db.schema().plan_migration_with_options(
+        "add-cols-unique-index",
+        "add defaulted and nullable columns with composite unique and index",
+        &current,
+        &target,
+        PlanOptions::managed_tables_only(),
+    )?;
+    assert!(
+        plan.steps
+            .iter()
+            .any(|s| matches!(s.step, MigrationStep::AddColumn { .. }))
+    );
+    assert!(
+        plan.steps
+            .iter()
+            .any(|s| matches!(s.step, MigrationStep::SetCompositeUniques { .. }))
+    );
+    assert!(
+        plan.steps
+            .iter()
+            .any(|s| matches!(s.step, MigrationStep::CreateIndex { .. }))
+    );
+
+    db.schema()
+        .apply_migration(&plan, ApplyOptions::default())
+        .await?;
+
+    let rows: Vec<(i64, String, String, String, Option<String>)> =
+        sqlx::query_as("SELECT rowid, id, name, org_id, label FROM items ORDER BY rowid")
+            .fetch_all(db.pool())
+            .await?;
+    assert_eq!(
+        rows,
+        vec![
+            (10, "i1".into(), "alpha".into(), "default_org".into(), None),
+            (20, "i2".into(), "beta".into(), "default_org".into(), None),
+        ]
+    );
+    // NOT NULL on org_id must be enforced.
+    assert!(
+        sqlx::query("INSERT INTO items (id, name, org_id) VALUES ('i3', 'gamma', NULL)")
+            .execute(db.pool())
+            .await
+            .is_err()
+    );
+    // Composite unique on (org_id, id) must be enforced, while default value applies on omitted org_id.
+    sqlx::query("INSERT INTO items (id, name) VALUES ('i3', 'gamma')")
+        .execute(db.pool())
+        .await?;
+    let i3_org: String = sqlx::query_scalar("SELECT org_id FROM items WHERE id = 'i3'")
+        .fetch_one(db.pool())
+        .await?;
+    assert_eq!(i3_org, "default_org");
+
+    let indexes: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='items' AND sql IS NOT NULL ORDER BY name",
+    )
+    .fetch_all(db.pool())
+    .await?;
+    assert_eq!(indexes, vec!["idx_items_existing", "idx_items_org_label"]);
+    clean(&db, &target).await
+}
+
+#[tokio::test]
+async fn composite_unique_with_add_column_rolls_back_on_duplicate_violation()
+-> graphql_orm::Result<()> {
+    let db = setup(&[
+        "CREATE TABLE items (id TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL)",
+        "INSERT INTO items (id, name) VALUES ('i1', 'dup'), ('i2', 'dup')",
+    ])
+    .await?;
+
+    let current = introspect_sqlite_schema(db.pool()).await?;
+    let mut target = current.clone();
+    let table = &mut target.tables[0];
+    table.columns.push(ColumnModel {
+        name: "org_id".into(),
+        sql_type: "TEXT".into(),
+        spatial: None,
+        nullable: false,
+        is_primary_key: false,
+        is_unique: false,
+        default: Some("'same_org'".into()),
+    });
+    table
+        .composite_unique_indexes
+        .push(vec!["org_id".into(), "name".into()]);
+
+    let plan = db.schema().plan_migration_with_options(
+        "dup-unique",
+        "add column and failing composite unique",
+        &current,
+        &target,
+        PlanOptions::managed_tables_only(),
+    )?;
+    let err = db
+        .schema()
+        .apply_migration(
+            &plan,
+            ApplyOptions {
+                record_history: false,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("unique constraint"),
+        "expected sanitized unique violation, got: {err}"
+    );
+    // The AddColumn must have rolled back with the failed rebuild.
+    clean(&db, &current).await
+}
+
+#[tokio::test]
+async fn composite_unique_mixed_with_incompatible_steps_still_refuses() -> graphql_orm::Result<()> {
+    for case in [
+        "alter_column",
+        "drop_column",
+        "check_constraint",
+        "add_foreign_key",
+        "non_constant_default_add_column",
+        "append_only",
+        "search_index",
+    ] {
+        let db = setup(&[
+            "CREATE TABLE parents (id TEXT NOT NULL PRIMARY KEY)",
+            "INSERT INTO parents (id) VALUES ('p1')",
+            "CREATE TABLE items (id TEXT NOT NULL PRIMARY KEY, a TEXT NOT NULL, b TEXT NOT NULL, extra TEXT)",
+            "INSERT INTO items (id, a, b, extra) VALUES ('i1', 'p1', 'b1', 'keep')",
+        ])
+        .await?;
+
+        let current = introspect_sqlite_schema(db.pool()).await?;
+        let mut target = current.clone();
+        let table = target
+            .tables
+            .iter_mut()
+            .find(|t| t.table_name == "items")
+            .unwrap();
+        table
+            .composite_unique_indexes
+            .push(vec!["a".into(), "b".into()]);
+        match case {
+            "alter_column" => {
+                table
+                    .columns
+                    .iter_mut()
+                    .find(|c| c.name == "a")
+                    .unwrap()
+                    .nullable = true;
+            }
+            "drop_column" => {
+                table.columns.retain(|c| c.name != "extra");
+            }
+            "check_constraint" => {
+                table.check_constraints.push(CheckConstraintModel {
+                    name: "chk_a".into(),
+                    expression: "a <> ''".into(),
+                });
+            }
+            "add_foreign_key" => {
+                table.foreign_keys.push(ForeignKeyModel::single(
+                    "a",
+                    "parents",
+                    "id",
+                    false,
+                    DeletePolicy::Restrict,
+                ));
+            }
+            "non_constant_default_add_column" => {
+                table.columns.push(ColumnModel {
+                    name: "created_at".into(),
+                    sql_type: "TEXT".into(),
+                    spatial: None,
+                    nullable: false,
+                    is_primary_key: false,
+                    is_unique: false,
+                    default: Some("CURRENT_TIMESTAMP".into()),
+                });
+            }
+            "append_only" => {
+                table.append_only = true;
+            }
+            "search_index" => {
+                table.search_indexes.push(SearchIndexModel {
+                    name: "idx_items_search".into(),
+                    table_name: "items".into(),
+                    entity_name: "Item".into(),
+                    primary_key: "id".into(),
+                    strategy: SearchIndexStrategy::SqliteFts5,
+                    language: "english".into(),
+                    tokenizer: "unicode61".into(),
+                    min_token_len: 2,
+                    fallback_enabled: false,
+                    fields: Vec::new(),
+                    json_paths: Vec::new(),
+                    relations: Vec::new(),
+                    readiness_tracked: false,
+                });
+            }
+            _ => unreachable!(),
+        }
+
+        let plan = db.schema().plan_migration_with_options(
+            format!("refuse-{case}"),
+            "unsupported mixed composite unique",
+            &current,
+            &target,
+            PlanOptions::managed_tables_only(),
+        )?;
+        let before: Vec<(String, String)> = sqlx::query_as(
+            "SELECT name,sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY name",
+        )
+        .fetch_all(db.pool())
+        .await?;
+        let error = db
+            .schema()
+            .apply_migration(
+                &plan,
+                ApplyOptions {
+                    allow_destructive: true,
+                    record_history: false,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("UnsupportedCapability"),
+            "case={case}: expected UnsupportedCapability, got {error}"
+        );
+        let after: Vec<(String, String)> = sqlx::query_as(
+            "SELECT name,sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY name",
+        )
+        .fetch_all(db.pool())
+        .await?;
+        assert_eq!(before, after, "case={case}: schema must remain untouched");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn same_name_index_redefinition_with_add_column_and_composite_unique_preserves_rows_and_replaces_index()
+-> graphql_orm::Result<()> {
+    let db = setup(&[
+        "CREATE TABLE items (id TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL)",
+        "CREATE INDEX idx_items_x ON items (name)",
+        "INSERT INTO items (rowid, id, name) VALUES (10, 'i1', 'alpha'), (20, 'i2', 'beta')",
+    ])
+    .await?;
+
+    let current = introspect_sqlite_schema(db.pool()).await?;
+    let mut target = current.clone();
+    let table = &mut target.tables[0];
+    table.columns.push(ColumnModel {
+        name: "org_id".into(),
+        sql_type: "TEXT".into(),
+        spatial: None,
+        nullable: false,
+        is_primary_key: false,
+        is_unique: false,
+        default: Some("'org1'".into()),
+    });
+    table
+        .composite_unique_indexes
+        .push(vec!["org_id".into(), "id".into()]);
+    table.indexes = vec![IndexDef::new("idx_items_x", &["org_id", "name"])];
+
+    let plan = db.schema().plan_migration_with_options(
+        "redefine-idx-add-col-unique",
+        "redefine same-name index alongside additive column and composite unique",
+        &current,
+        &target,
+        PlanOptions::managed_tables_only(),
+    )?;
+    assert!(
+        plan.steps
+            .iter()
+            .any(|s| matches!(s.step, MigrationStep::AddColumn { .. }))
+    );
+    assert!(
+        plan.steps
+            .iter()
+            .any(|s| matches!(s.step, MigrationStep::SetCompositeUniques { .. }))
+    );
+    assert!(plan.steps.iter().any(|s| matches!(
+        s.step,
+        MigrationStep::DropIndex { ref index_name, .. } if index_name == "idx_items_x"
+    )));
+    assert!(plan.steps.iter().any(|s| matches!(
+        s.step,
+        MigrationStep::CreateIndex { ref index, .. } if index.name == "idx_items_x"
+    )));
+
+    db.schema()
+        .apply_migration(&plan, approved_options())
+        .await?;
+
+    let rows: Vec<(i64, String, String, String)> =
+        sqlx::query_as("SELECT rowid, id, name, org_id FROM items ORDER BY rowid")
+            .fetch_all(db.pool())
+            .await?;
+    assert_eq!(
+        rows,
+        vec![
+            (10, "i1".into(), "alpha".into(), "org1".into()),
+            (20, "i2".into(), "beta".into(), "org1".into()),
+        ]
+    );
+    let idx_cols: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_index_info('idx_items_x') ORDER BY seqno")
+            .fetch_all(db.pool())
+            .await?;
+    assert_eq!(idx_cols, vec!["org_id", "name"]);
+
+    clean(&db, &target).await
+}
+
+#[tokio::test]
+async fn allowlisted_opaque_partial_index_replacement_with_composite_unique_succeeds()
+-> graphql_orm::Result<()> {
+    let db = setup(&[
+        "CREATE TABLE requests (id TEXT NOT NULL PRIMARY KEY, scope_id TEXT NOT NULL, status TEXT NOT NULL, expires_at INTEGER NOT NULL)",
+        "CREATE INDEX idx_requests_pending_expiry ON requests(expires_at) WHERE status = 'pending'",
+        "INSERT INTO requests (rowid, id, scope_id, status, expires_at) VALUES (10, 'r1', 's1', 'pending', 100), (20, 'r2', 's1', 'done', 200)",
+    ])
+    .await?;
+
+    let current = introspect_sqlite_schema(db.pool()).await?;
+    let mut target = current.clone();
+    let table = &mut target.tables[0];
+    table
+        .composite_unique_indexes
+        .push(vec!["scope_id".into(), "id".into()]);
+    table.indexes = vec![IndexDef::new(
+        "idx_requests_pending_expiry",
+        &["status", "expires_at"],
+    )];
+
+    // Default planning without allowlist fails closed.
+    let err = db
+        .schema()
+        .plan_migration_with_options(
+            "opaque-default-fail",
+            "default rejects opaque conflict",
+            &current,
+            &target,
+            PlanOptions::managed_tables_only(),
+        )
+        .expect_err("default options must fail closed on opaque partial index conflict");
+    assert!(
+        err.to_string().contains(
+            "Index requests.idx_requests_pending_expiry has opaque catalog metadata and differs from the declaration"
+        ),
+        "{err}"
+    );
+
+    // Allowlisting the reviewed index plans DropIndex + CreateIndex alongside SetCompositeUniques.
+    let replacements =
+        OpaqueIndexReplacements::new().allow("requests", "idx_requests_pending_expiry");
+    let plan = db.schema().plan_migration_with_options_and_replacements(
+        "opaque-replace-with-unique",
+        "replace reviewed opaque partial index alongside composite unique",
+        &current,
+        &target,
+        PlanOptions::managed_tables_only(),
+        &replacements,
+    )?;
+
+    // Destructive DropIndex still requires allow_destructive.
+    let refused = db
+        .schema()
+        .apply_migration(&plan, ApplyOptions::default())
+        .await
+        .expect_err("destructive replacement must require allow_destructive");
+    assert!(
+        refused.to_string().contains("destructive"),
+        "expected destructive refusal, got: {refused}"
+    );
+
+    db.schema()
+        .apply_migration(&plan, approved_options())
+        .await?;
+
+    let rows: Vec<(i64, String, String, String, i64)> = sqlx::query_as(
+        "SELECT rowid, id, scope_id, status, expires_at FROM requests ORDER BY rowid",
+    )
+    .fetch_all(db.pool())
+    .await?;
+    assert_eq!(
+        rows,
+        vec![
+            (10, "r1".into(), "s1".into(), "pending".into(), 100),
+            (20, "r2".into(), "s1".into(), "done".into(), 200),
+        ]
+    );
+    let partial: i64 = sqlx::query_scalar(
+        "SELECT partial FROM pragma_index_list('requests') WHERE name = 'idx_requests_pending_expiry'",
+    )
+    .fetch_one(db.pool())
+    .await?;
+    assert_eq!(partial, 0, "replaced index must no longer be partial");
+    let idx_cols: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM pragma_index_info('idx_requests_pending_expiry') ORDER BY seqno",
+    )
+    .fetch_all(db.pool())
+    .await?;
+    assert_eq!(idx_cols, vec!["status", "expires_at"]);
+
+    clean(&db, &target).await
+}

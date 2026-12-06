@@ -955,6 +955,10 @@ impl OwnedPlannedMigrationStep {
     pub fn table_name(&self) -> Option<&str> {
         migration_step_table_name(&StepRef::from(&self.step))
     }
+    #[cfg(feature = "sqlite")]
+    pub(super) fn step(&self) -> &OwnedMigrationStep {
+        &self.step
+    }
 }
 
 /// Immutable owned plan bound to explicit ownership, backend and introspected baseline.
@@ -1412,7 +1416,7 @@ impl SchemaManager<'_, super::SqliteBackend> {
             description.into(),
             target,
             ownership,
-            options,
+            super::core::PlanSettings::with_options(options),
             Some(table),
         )
         .await
@@ -1525,12 +1529,34 @@ impl<'db, B: RuntimeMigrationBackend> SchemaManager<'db, B> {
         ownership: &ManagedTableSet,
         options: PlanOptions,
     ) -> Result<OwnedPlannedMigration, RuntimeMigrationError> {
+        self.plan_owned_migration_with_replacements(
+            version,
+            description,
+            target,
+            ownership,
+            options,
+            super::core::PlanSettings::default_replacements(),
+        )
+        .await
+    }
+
+    /// Read-only bounded planning with a scoped allowlist of reviewed opaque
+    /// catalog indexes that may be replaced with `DropIndex` + `CreateIndex`.
+    pub async fn plan_owned_migration_with_replacements(
+        &self,
+        version: impl Into<String>,
+        description: impl Into<String>,
+        target: &OwnedSchemaModel,
+        ownership: &ManagedTableSet,
+        options: PlanOptions,
+        replacements: &super::core::OpaqueIndexReplacements,
+    ) -> Result<OwnedPlannedMigration, RuntimeMigrationError> {
         self.plan_owned_migration_inner(
             version.into(),
             description.into(),
             target,
             ownership,
-            options,
+            super::core::PlanSettings::new(options, replacements),
             None,
         )
         .await
@@ -1542,7 +1568,7 @@ impl<'db, B: RuntimeMigrationBackend> SchemaManager<'db, B> {
         description: String,
         target: &OwnedSchemaModel,
         ownership: &ManagedTableSet,
-        options: PlanOptions,
+        settings: super::core::PlanSettings<'_>,
         sqlite_text_key_table: Option<&str>,
     ) -> Result<OwnedPlannedMigration, RuntimeMigrationError> {
         supported::<B>()?;
@@ -1578,12 +1604,13 @@ impl<'db, B: RuntimeMigrationBackend> SchemaManager<'db, B> {
             Ok(current) => current,
             Err(error) => return dependencies.and(Err(error)),
         };
-        let scoped = scoped_current(&current, ownership, options, target);
-        let mut physical = build_migration_plan_views_with(
+        let scoped = scoped_current(&current, ownership, settings.options, target);
+        let mut physical = super::migrations::build_migration_plan_views_with_settings(
             B::DIALECT,
             &scoped.borrowed(),
             &target.borrowed(),
             DefaultEquivalence::TypedLiteralsV1,
+            settings,
         )
         .map_err(|_| rejection(RuntimeMigrationDiagnosticCode::InvalidPhysicalContract))?;
         let sqlite_text_key_table = if let Some(table) = sqlite_text_key_table {

@@ -387,10 +387,36 @@ fn clauses(sql: &str) -> Result<(Vec<String>, String), sqlx::Error> {
     }
     Err(unsupported())
 }
+fn is_named_table_constraint(sql: &str, ts: &[Token]) -> bool {
+    ts.first().is_some_and(|t| t.keyword("constraint"))
+        && ts.get(1).and_then(|t| t.ident.as_ref()).is_some()
+        && match ts.get(2) {
+            Some(t) if t.keyword("check") || t.keyword("unique") => {
+                ts.get(3).is_some_and(|open| punctuation(sql, open, "("))
+            }
+            Some(t) if t.keyword("foreign") || t.keyword("primary") => {
+                ts.get(3).is_some_and(|key| key.keyword("key"))
+                    && ts.get(4).is_some_and(|open| punctuation(sql, open, "("))
+            }
+            _ => false,
+        }
+}
+
 fn signature(sql: &str) -> Result<Vec<String>, sqlx::Error> {
-    Ok(tokens(sql)?
+    let ts = tokens(sql)?;
+    let named_constraint = is_named_table_constraint(sql, &ts);
+    Ok(ts
         .iter()
-        .map(|t| {
+        .enumerate()
+        .map(|(index, t)| {
+            if named_constraint && index == 1 {
+                // In `CONSTRAINT <name> CHECK|UNIQUE|FOREIGN KEY|PRIMARY KEY (...)`,
+                // `<name>` is always a constraint identifier, never an expression
+                // literal. Normalize unquoted vs delimited forms while keeping
+                // exact case and special-character semantics intact.
+                let ident = t.ident.as_deref().unwrap_or("");
+                return DatabaseBackend::Sqlite.delimit_raw_identifier(ident);
+            }
             // SQLite accepts double-quoted string literals in some expression
             // contexts. Never fold their bytes as if proven identifiers.
             if t.quoted {
@@ -752,6 +778,8 @@ async fn validate_incoming_keys(
 pub(crate) struct Prepared {
     table: String,
     temporary: String,
+    source_sql: String,
+    source_columns: Vec<String>,
     create: String,
     writable: Vec<String>,
     all: Vec<String>,
@@ -778,36 +806,141 @@ pub(crate) async fn preflight<S: AsRef<str>>(
     Ok(())
 }
 
+fn alter_table_add_column_target(sql: &str) -> Option<String> {
+    let ts = tokens(sql).ok()?;
+    if ts.len() >= 5
+        && ts[0].keyword("alter")
+        && ts[1].keyword("table")
+        && ts[3].keyword("add")
+        && ts[4].keyword("column")
+    {
+        return ts[2].ident.clone();
+    }
+    if ts.len() >= 7
+        && ts[0].keyword("alter")
+        && ts[1].keyword("table")
+        && ts[2].keyword("main")
+        && punctuation(sql, &ts[3], ".")
+        && ts[5].keyword("add")
+        && ts[6].keyword("column")
+    {
+        return ts[4].ident.clone();
+    }
+    None
+}
+
 /// Prepare every directive in `statements`, keyed by statement index, before
 /// the executor runs any migration statement.
 ///
-/// Directives are prepared in plan order against the schema as it is now.
-/// Each one also learns the foreign keys that the tables rebuilt by earlier
-/// directives will be left with, so a plan that removes a child's foreign key
-/// and then the parent key it referenced is not refused for a constraint the
-/// plan itself removes first.
+/// Callers must invoke `prepare_all` inside an enclosing transaction that is
+/// rolled back on error.
+///
+/// Directives are prepared in plan order against the schema as it is now,
+/// except that any `ALTER TABLE <table> ADD COLUMN ...` statements preceding a
+/// composite-unique rebuild on that same table are staged inside a rolled-back
+/// savepoint so the rebuild inspects the exact post-`ADD COLUMN` table shape.
+/// Each directive also learns the foreign keys that the tables rebuilt by
+/// earlier directives will be left with, so a plan that removes a child's
+/// foreign key and then the parent key it referenced is not refused for a
+/// constraint the plan itself removes first.
 pub(crate) async fn prepare_all<S: AsRef<str>>(
     conn: &mut sqlx::SqliteConnection,
     statements: &[S],
     owned: bool,
 ) -> Result<std::collections::BTreeMap<usize, Prepared>, sqlx::Error> {
-    let mut prepared = std::collections::BTreeMap::new();
-    let mut scheduled = Vec::new();
+    let mut composite_unique_directives = std::collections::BTreeMap::<String, usize>::new();
     for (index, statement) in statements.iter().enumerate() {
-        if let Some(input) = directive(statement.as_ref()) {
-            let input = input?;
-            if input.tighten_text_primary_key && !owned {
-                return Err(unsupported());
-            }
-            let scoped = input.tighten_text_primary_key;
-            let rebuild = prepare_scheduled(conn, input, &scheduled)
-                .await
-                .map_err(|error| if scoped { error } else { unsupported() })?;
-            scheduled.push(rebuild.scheduled_foreign_keys(conn).await?);
-            prepared.insert(index, rebuild);
+        if let Some(Ok(input)) = directive(statement.as_ref())
+            && input.ddl.is_none()
+            && !input.mixed
+        {
+            composite_unique_directives.insert(input.table.to_ascii_lowercase(), index);
         }
     }
-    Ok(prepared)
+    let stage_add_columns = !composite_unique_directives.is_empty()
+        && statements.iter().enumerate().any(|(index, statement)| {
+            alter_table_add_column_target(statement.as_ref()).is_some_and(|target| {
+                composite_unique_directives
+                    .get(&target.to_ascii_lowercase())
+                    .is_some_and(|&directive_index| index < directive_index)
+            })
+        });
+    if stage_add_columns {
+        sqlx::query("SAVEPOINT graphql_orm_prepare_all")
+            .execute(&mut *conn)
+            .await?;
+    }
+    let result = async {
+        let mut prepared = std::collections::BTreeMap::new();
+        let mut scheduled = Vec::new();
+        for (index, statement) in statements.iter().enumerate() {
+            if stage_add_columns
+                && let Some(target) = alter_table_add_column_target(statement.as_ref())
+                && composite_unique_directives
+                    .get(&target.to_ascii_lowercase())
+                    .is_some_and(|&directive_index| index < directive_index)
+            {
+                if unique_identifier(&target).1 {
+                    return Err(unsupported());
+                }
+                let temp_shadow: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM temp.sqlite_master WHERE name=? COLLATE NOCASE",
+                )
+                .bind(&target)
+                .fetch_one(&mut *conn)
+                .await?;
+                if temp_shadow != 0 {
+                    return Err(unsupported());
+                }
+                let table_info: Option<(String, i64)> = sqlx::query_as(
+                    "SELECT type, wr FROM pragma_table_list() WHERE schema='main' AND name=? COLLATE NOCASE",
+                )
+                .bind(&target)
+                .fetch_optional(&mut *conn)
+                .await?;
+                if !matches!(table_info, Some((ref kind, 0)) if kind == "table") {
+                    return Err(unsupported());
+                }
+                sqlx::query(statement.as_ref()).execute(&mut *conn).await?;
+                continue;
+            }
+            if let Some(input) = directive(statement.as_ref()) {
+                let input = input?;
+                if input.tighten_text_primary_key && !owned {
+                    return Err(unsupported());
+                }
+                let scoped = input.tighten_text_primary_key;
+                let rebuild = prepare_scheduled(conn, input, &scheduled)
+                    .await
+                    .map_err(|error| if scoped { error } else { unsupported() })?;
+                scheduled.push(rebuild.scheduled_foreign_keys(conn).await?);
+                prepared.insert(index, rebuild);
+            }
+        }
+        Ok(prepared)
+    }
+    .await;
+    if stage_add_columns {
+        match sqlx::query("ROLLBACK TO graphql_orm_prepare_all")
+            .execute(&mut *conn)
+            .await
+        {
+            Ok(_) => {
+                let release = sqlx::query("RELEASE graphql_orm_prepare_all")
+                    .execute(&mut *conn)
+                    .await;
+                if result.is_ok() {
+                    release?;
+                }
+            }
+            Err(rollback_err) => {
+                if result.is_ok() {
+                    return Err(rollback_err);
+                }
+            }
+        }
+    }
+    result
 }
 
 /// Prepare one directive on its own, against the schema as it is now.
@@ -988,6 +1121,8 @@ async fn prepare_scheduled(
     Ok(Prepared {
         table,
         temporary,
+        source_sql: sql,
+        source_columns,
         create,
         writable,
         all,
@@ -1103,6 +1238,25 @@ impl Prepared {
         // excused here: the catalog must show that no remaining foreign key
         // references a key this rebuild removes.
         incoming_keys_preserved(conn, &self.table, &self.before, &self.expected, &[]).await?;
+        // Fail closed if the live table shape differs from the shape inspected
+        // during preparation (for example, an unstaged `ALTER TABLE` ran before
+        // this rebuild directive), so a rebuild can never silently drop columns.
+        let live_sql: Option<String> =
+            sqlx::query_scalar("SELECT sql FROM main.sqlite_master WHERE type='table' AND name=?")
+                .bind(&self.table)
+                .fetch_optional(&mut *conn)
+                .await?;
+        if live_sql.as_deref() != Some(self.source_sql.as_str()) {
+            return Err(unsupported());
+        }
+        let live_columns: Vec<String> =
+            sqlx::query_scalar("SELECT name FROM pragma_table_xinfo(?, 'main') ORDER BY cid")
+                .bind(&self.table)
+                .fetch_all(&mut *conn)
+                .await?;
+        if live_columns != self.source_columns {
+            return Err(unsupported());
+        }
         let table = format!("main.{}", quote(&self.table));
         let temporary = format!("main.{}", quote(&self.temporary));
         let columns = std::iter::once(quote(&self.rowid))
@@ -1224,6 +1378,86 @@ mod recovery_tests {
         );
     }
 
+    #[test]
+    fn named_constraint_signatures_match_unquoted_and_quoted_without_weakening_guards() {
+        // Legacy unquoted vs synthesized double-quoted CHECK / FOREIGN KEY / UNIQUE constraints match.
+        assert_eq!(
+            signature("CONSTRAINT graphql_orm_check_events_kind_one_of CHECK (kind IN ('A', 'B'))")
+                .unwrap(),
+            signature(
+                r#"CONSTRAINT "graphql_orm_check_events_kind_one_of" CHECK (kind IN ('A', 'B'))"#
+            )
+            .unwrap()
+        );
+        assert_eq!(
+            signature(
+                "CONSTRAINT fk_orders_user_id_users_id FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE RESTRICT"
+            )
+            .unwrap(),
+            signature(
+                r#"CONSTRAINT "fk_orders_user_id_users_id" FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE RESTRICT"#
+            )
+            .unwrap()
+        );
+        assert_eq!(
+            signature("CONSTRAINT legacy_uq UNIQUE (a, b)").unwrap(),
+            signature(r#"CONSTRAINT "legacy_uq" UNIQUE (a, b)"#).unwrap()
+        );
+        assert_eq!(
+            signature("CONSTRAINT MyCheck CHECK (kind IN ('A', 'B'))").unwrap(),
+            signature(r#"CONSTRAINT "MyCheck" CHECK (kind IN ('A', 'B'))"#).unwrap()
+        );
+
+        // Case differences, special-character differences, and quoted literals inside CHECK remain distinct.
+        assert_ne!(
+            signature(r#"CONSTRAINT "MyCheck" CHECK (kind IN ('A', 'B'))"#).unwrap(),
+            signature(r#"CONSTRAINT "mycheck" CHECK (kind IN ('A', 'B'))"#).unwrap()
+        );
+        assert_ne!(
+            signature(r#"CONSTRAINT "my check" CHECK (a > 0)"#).unwrap(),
+            signature(r#"CONSTRAINT "my_check" CHECK (a > 0)"#).unwrap()
+        );
+        assert_ne!(
+            signature(r#"CONSTRAINT c1 CHECK (kind = "Secret")"#).unwrap(),
+            signature(r#"CONSTRAINT "c1" CHECK (kind = "secret")"#).unwrap()
+        );
+
+        // rewrite_table replaces unquoted named UNIQUE/CHECK while preserving an unmodeled user constraint.
+        let rewritten = rewrite_table(
+            "CREATE TABLE events (id TEXT NOT NULL PRIMARY KEY, kind TEXT NOT NULL, CONSTRAINT graphql_orm_check_events_kind_one_of CHECK (kind IN ('A', 'B')), CONSTRAINT user_extra CHECK (length(id) > 0), CONSTRAINT legacy_uq UNIQUE (id, kind))",
+            "__graphql_orm_events_new",
+            r#"CREATE TABLE events (id TEXT NOT NULL PRIMARY KEY, kind TEXT NOT NULL, CONSTRAINT "graphql_orm_check_events_kind_one_of" CHECK (kind IN ('A', 'B')), CONSTRAINT "legacy_uq" UNIQUE (id, kind))"#,
+            r#"CREATE TABLE events (id TEXT NOT NULL PRIMARY KEY, kind TEXT NOT NULL, CONSTRAINT "graphql_orm_check_events_kind_one_of" CHECK (kind IN ('A', 'B', 'C')))"#,
+            false,
+        )
+        .expect("unquoted named CHECK and UNIQUE should match synthesized quoted old DDL");
+        assert!(rewritten.contains("CONSTRAINT user_extra CHECK (length(id) > 0)"));
+        assert!(rewritten.contains("CHECK (kind IN ('A', 'B', 'C'))"));
+        assert!(!rewritten.contains("legacy_uq"));
+
+        // Mismatched or differently cased constraint names still fail closed.
+        assert!(
+            rewrite_table(
+                "CREATE TABLE events (id TEXT NOT NULL PRIMARY KEY, kind TEXT NOT NULL, CONSTRAINT custom_name CHECK (kind IN ('A', 'B')))",
+                "__graphql_orm_events_new",
+                r#"CREATE TABLE events (id TEXT NOT NULL PRIMARY KEY, kind TEXT NOT NULL, CONSTRAINT "graphql_orm_check_events_kind_one_of" CHECK (kind IN ('A', 'B')))"#,
+                r#"CREATE TABLE events (id TEXT NOT NULL PRIMARY KEY, kind TEXT NOT NULL, CONSTRAINT "graphql_orm_check_events_kind_one_of" CHECK (kind IN ('A', 'B', 'C')))"#,
+                false,
+            )
+            .is_err()
+        );
+        assert!(
+            rewrite_table(
+                r#"CREATE TABLE events (id TEXT NOT NULL PRIMARY KEY, kind TEXT NOT NULL, CONSTRAINT "MyCheck" CHECK (kind IN ('A', 'B')))"#,
+                "__graphql_orm_events_new",
+                r#"CREATE TABLE events (id TEXT NOT NULL PRIMARY KEY, kind TEXT NOT NULL, CONSTRAINT "mycheck" CHECK (kind IN ('A', 'B')))"#,
+                r#"CREATE TABLE events (id TEXT NOT NULL PRIMARY KEY, kind TEXT NOT NULL, CONSTRAINT "mycheck" CHECK (kind IN ('A', 'B', 'C')))"#,
+                false,
+            )
+            .is_err()
+        );
+    }
+
     #[tokio::test]
     async fn cancelled_live_column_rebuild_rolls_back_and_retries() -> Result<(), sqlx::Error> {
         for new in [
@@ -1296,6 +1530,55 @@ mod recovery_tests {
             prepare(&mut tx, input()).await?.apply(&mut tx).await?;
             tx.commit().await?;
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn apply_fails_closed_if_live_table_shape_changes_after_prepare()
+    -> Result<(), sqlx::Error> {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await?;
+        sqlx::query(
+            "CREATE TABLE probe(id TEXT PRIMARY KEY NOT NULL, a TEXT NOT NULL, b TEXT NOT NULL)",
+        )
+        .execute(&pool)
+        .await?;
+        sqlx::query("INSERT INTO probe (id, a, b) VALUES ('1', 'x', 'y')")
+            .execute(&pool)
+            .await?;
+
+        let input = Directive {
+            table: "probe".into(),
+            before: vec![],
+            after: vec![vec!["a".into(), "b".into()]],
+            mixed: false,
+            ddl: None,
+            tighten_text_primary_key: false,
+        };
+
+        let mut tx = pool.begin().await?;
+        let prepared = prepare(&mut tx, input).await?;
+        // Simulate an unstaged ALTER TABLE ADD COLUMN running between prepare and apply.
+        sqlx::query("ALTER TABLE probe ADD COLUMN unstaged TEXT NOT NULL DEFAULT 'keep'")
+            .execute(&mut *tx)
+            .await?;
+        let err = prepared
+            .apply(&mut tx)
+            .await
+            .expect_err("apply must fail closed when live columns differ from prepared shape");
+        assert!(
+            err.to_string().contains("UnsupportedCapability"),
+            "expected UnsupportedCapability, got: {err}"
+        );
+        // The unstaged column must still exist (never silently dropped by a rebuild).
+        let cols: Vec<String> =
+            sqlx::query_scalar("SELECT name FROM pragma_table_xinfo('probe', 'main') ORDER BY cid")
+                .fetch_all(&mut *tx)
+                .await?;
+        assert_eq!(cols, vec!["id", "a", "b", "unstaged"]);
+        tx.rollback().await?;
         Ok(())
     }
 }

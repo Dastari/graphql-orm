@@ -685,3 +685,137 @@ async fn empty_primary_changes_still_refuse_incoming_fks_and_sequence_history()
     }
     Ok(())
 }
+
+#[derive(GraphQLEntity, Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[graphql_entity(backend = "sqlite", table = "events", schema_policy = "managed")]
+struct LegacyEventRecord {
+    #[primary_key]
+    #[sortable]
+    #[graphql_orm(auto_generated = false)]
+    id: String,
+    #[graphql_orm(one_of = ["A", "B", "C"])]
+    kind: String,
+}
+
+#[tokio::test]
+async fn unquoted_legacy_check_constraint_rebuild_succeeds_without_data_loss()
+-> graphql_orm::Result<()> {
+    let db = setup(&[
+        "CREATE TABLE events (
+            id TEXT NOT NULL PRIMARY KEY,
+            kind TEXT NOT NULL,
+            CONSTRAINT graphql_orm_check_events_kind_one_of CHECK (kind IN ('A', 'B'))
+        )",
+        "INSERT INTO events (rowid, id, kind) VALUES (11, 'e1', 'A'), (22, 'e2', 'B')",
+    ])
+    .await?;
+
+    let plan = db
+        .schema()
+        .plan_migration_to_entities_with_options(
+            "upgrade-check",
+            "expand legacy unquoted check constraint",
+            &[LegacyEventRecord::metadata()],
+            PlanOptions::managed_tables_only(),
+        )
+        .await?;
+    assert!(!plan.steps.is_empty());
+
+    db.schema()
+        .apply_migration(
+            &plan,
+            ApplyOptions {
+                allow_destructive: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+
+    let rows: Vec<(i64, String, String)> =
+        sqlx::query_as("SELECT rowid, id, kind FROM events ORDER BY rowid")
+            .fetch_all(db.pool())
+            .await?;
+    assert_eq!(
+        rows,
+        vec![(11, "e1".into(), "A".into()), (22, "e2".into(), "B".into()),]
+    );
+
+    sqlx::query("INSERT INTO events (id, kind) VALUES ('e3', 'C')")
+        .execute(db.pool())
+        .await?;
+    assert!(
+        sqlx::query("INSERT INTO events (id, kind) VALUES ('e4', 'D')")
+            .execute(db.pool())
+            .await
+            .is_err(),
+        "updated CHECK constraint must reject undeclared values"
+    );
+
+    let replan = db
+        .schema()
+        .plan_migration_to_entities_with_options(
+            "upgrade-check-replan",
+            "verify clean after rebuild",
+            &[LegacyEventRecord::metadata()],
+            PlanOptions::managed_tables_only(),
+        )
+        .await?;
+    assert!(replan.steps.is_empty(), "{replan:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn unquoted_legacy_foreign_key_constraint_rebuild_succeeds_without_data_loss()
+-> graphql_orm::Result<()> {
+    let db = setup(&[
+        "CREATE TABLE parents (id TEXT NOT NULL PRIMARY KEY)",
+        "INSERT INTO parents (id) VALUES ('p1')",
+        "CREATE TABLE children (
+            id TEXT NOT NULL PRIMARY KEY,
+            parent_id TEXT NOT NULL,
+            CONSTRAINT fk_children_parent_id_parents_id FOREIGN KEY (parent_id) REFERENCES parents(id) ON DELETE RESTRICT
+        )",
+        "INSERT INTO children (rowid, id, parent_id) VALUES (7, 'c1', 'p1')",
+    ])
+    .await?;
+
+    let current = introspect_sqlite_schema(db.pool()).await?;
+    let mut target = current.clone();
+    let table = target
+        .tables
+        .iter_mut()
+        .find(|t| t.table_name == "children")
+        .unwrap();
+    table.foreign_keys[0].on_delete = DeletePolicy::Cascade;
+
+    let plan = db.schema().plan_migration_with_options(
+        "upgrade-fk",
+        "update legacy unquoted foreign key policy",
+        &current,
+        &target,
+        PlanOptions::managed_tables_only(),
+    )?;
+    assert!(!plan.steps.is_empty());
+
+    db.schema()
+        .apply_migration(
+            &plan,
+            ApplyOptions {
+                allow_destructive: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+
+    let row: (i64, String, String) = sqlx::query_as("SELECT rowid, id, parent_id FROM children")
+        .fetch_one(db.pool())
+        .await?;
+    assert_eq!(row, (7, "c1".into(), "p1".into()));
+
+    let on_delete: String =
+        sqlx::query_scalar("SELECT on_delete FROM pragma_foreign_key_list('children')")
+            .fetch_one(db.pool())
+            .await?;
+    assert_eq!(on_delete, "CASCADE");
+    clean(&db, &target).await
+}

@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.286.0 aligns with
+[ORM 0.286.0](../../MIGRATION.md#02860-sqlite-migration-rebuild-fixes-and-opt-in-opaque-index-replacement).
+
 Version 0.285.0 delegates generated `upsert`, `upsert_many`, `compare_and_swap`,
 append-only `insert`, composite-key repository writes, and standalone bounded
 write wrappers to shared runtime helpers in `graphql-orm` and routes entities

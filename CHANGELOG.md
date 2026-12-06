@@ -14,6 +14,35 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.286.0
+
+- **No action** (refs #1143). Match SQLite table-level `CONSTRAINT <name> CHECK (...)`,
+  `FOREIGN KEY (...)`, `UNIQUE (...)`, and `PRIMARY KEY (...)` identifiers in
+  `sqlite_unique_rebuild::signature()` regardless of whether `<name>` was unquoted in
+  pre-existing `sqlite_master` DDL or double-quoted in synthesized rebuild DDL, while
+  preserving exact case sensitivity, special-character quoting, double-quoted expression
+  literals, and unmodeled user constraints.
+  [Migration](MIGRATION.md#02860-sqlite-migration-rebuild-fixes-and-opt-in-opaque-index-replacement)
+- **No action** (refs #1144). Allow SQLite `SetCompositeUniques` rebuilds in the same
+  planned migration as `CreateIndex`, `DropIndex`, and additive `AddColumn` steps on the
+  same table (executing additive `ALTER TABLE ADD COLUMN` before the composite-unique
+  rebuild and index changes after it), while continuing to fail closed on incompatible
+  mixed steps (`AlterColumn`, `DropColumn`, `SetCheckConstraints`, foreign-key changes,
+  non-constant-default `AddColumn`, `SetAppendOnly`, or search-index changes).
+  [Migration](MIGRATION.md#02860-sqlite-migration-rebuild-fixes-and-opt-in-opaque-index-replacement)
+- **No action** (refs #1145). Add `OpaqueIndexReplacements` (`new`, `allow`,
+  `allow_all`, `is_empty`, `iter`) and additive `SchemaManager` planning methods
+  (`plan_migration_to_entities_with_replacements`,
+  `plan_migration_with_options_and_replacements`,
+  `plan_schema_target_with_replacements`, and
+  `plan_owned_migration_with_replacements`) so hosts adopting legacy tables can
+  explicitly allowlist reviewed `(table_name, index_name)` opaque catalog
+  indexes (such as legacy partial indexes) for `DropIndex` + `CreateIndex`
+  replacement without changing `PlanOptions`. Default planning keeps failing
+  closed on opaque index conflicts, and allowlisted replacements remain
+  `MigrationRisk::Destructive` and require `ApplyOptions::allow_destructive`.
+  [Migration](MIGRATION.md#02860-sqlite-migration-rebuild-fixes-and-opt-in-opaque-index-replacement)
+
 ## Unreleased - ORM/macros 0.285.0
 
 - **No action** (refs #677, refs #1030). Follow up on #1099 (which already
