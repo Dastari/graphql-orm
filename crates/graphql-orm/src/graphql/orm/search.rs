@@ -270,10 +270,7 @@ pub fn search_table_name(table_name: &str) -> String {
     }
     use sha2::Digest;
     let digest = sha2::Sha256::digest(table_name.as_bytes());
-    let suffix = digest[..SEARCH_TABLE_DIGEST_DIGITS / 2]
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
+    let suffix = super::core::encode_hex_lower(&digest[..SEARCH_TABLE_DIGEST_DIGITS / 2]);
     // Sanitized names are ASCII, so any byte offset is a character boundary.
     let kept = (MAX_SEARCH_TABLE_NAME_BYTES - suffix.len() - 1).min(name.len());
     format!("{}_{suffix}", &name[..kept])

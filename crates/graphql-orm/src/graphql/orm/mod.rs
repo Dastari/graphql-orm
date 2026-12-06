@@ -119,6 +119,7 @@ pub(crate) async fn begin_change_journal_transaction<B: WriteBackend>(
 }
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 pub use backup::*;
+pub(crate) use core::encode_hex_lower;
 pub use core::*;
 pub use dialect::*;
 pub use execution::*;

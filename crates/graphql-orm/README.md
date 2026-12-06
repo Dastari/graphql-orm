@@ -10,6 +10,19 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.289.0 fixes batched relation `ORDER BY` deduplication against grouping
+foreign-key columns while preserving bound sort values, fixes qualified and
+escaped identifier/sort parsing across `query`, `runtime_schema`, and macro
+reserved-table checks, explicitly clears retention context and rolls back
+poisoned `RetentionContext::commit_and_emit` transactions without masking the
+poisoned error, and adds internal runtime performance improvements (skipping
+unselected relation count/row SQL, removing duplicate `checked_filter()` calls,
+sharing `Database<B>` state in `Arc<DatabaseInner<B>>`, replacing per-entity
+1 Hz idle `ChangedReplay` polling with an on-demand expiry reaper, borrowing
+column lists and skipping placeholder scans on plain sort clauses, and avoiding
+per-byte hex and per-commit MSSQL `format!` allocations; refs #1030).
+[Migration](../../MIGRATION.md#02890-batched-relation-ordering-sort-parsing-poisoned-retention-cleanup-and-runtime-performance).
+
 Version 0.286.0 fixes SQLite live table rebuilds on legacy unquoted
 `CONSTRAINT` names (#1143), supports SQLite `SetCompositeUniques` alongside
 `CreateIndex`, `DropIndex`, and additive `AddColumn` steps on the same table

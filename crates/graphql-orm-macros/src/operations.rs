@@ -5553,19 +5553,6 @@ fn generate_graphql_operations_unfiltered(
                 )
                 .await
             }
-
-            #[doc(hidden)]
-            async fn __gom_upsert_with_mutation_context<'a>(
-                hook_ctx: &'a mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
-                input: #create_input,
-            ) -> ::graphql_orm::Result<::graphql_orm::graphql::orm::UpsertOutcome<Self>> {
-                ::graphql_orm::__private::repository_write::__upsert_in_context::<Self, #backend_marker>(
-                    ::graphql_orm::__private::GeneratedCallToken::__generated_code_only(),
-                    hook_ctx,
-                    input,
-                )
-                .await
-            }
         }
     } else {
         quote! {}
@@ -6816,20 +6803,6 @@ fn generate_graphql_operations_unfiltered(
                     .await
                 }
 
-                #[doc(hidden)]
-                #[allow(clippy::ptr_arg)]
-                async fn __gom_fetch_by_id_on(
-                    hook_ctx: &mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
-                    id: &#key_type,
-                ) -> ::graphql_orm::Result<::std::option::Option<Self>> {
-                    Self::__gom_fetch_by_id_locking(
-                        hook_ctx,
-                        id,
-                        ::graphql_orm::__private::repository_write::RowLockMode::ForUpdate,
-                    )
-                    .await
-                }
-
                 // PostgreSQL `SELECT ... FOR UPDATE` returns a row only when it also passes
                 // the table's UPDATE policy. A transaction already holds the lock on a row it
                 // has just inserted, so the read-back of a created row takes no lock: it then
@@ -6999,23 +6972,6 @@ fn generate_graphql_operations_unfiltered(
                         hook_ctx,
                         key,
                         ::graphql_orm::__private::repository_write::RowLockMode::ForUpdate,
-                    )
-                    .await
-                }
-
-                // PostgreSQL `SELECT ... FOR UPDATE` returns a row only when it also passes
-                // the table's UPDATE policy. A transaction already holds the lock on a row it
-                // has just inserted, so the read-back of a created row takes no lock: it then
-                // needs the SELECT policy alone, as an append-only entity declares.
-                #[doc(hidden)]
-                async fn __gom_fetch_created_by_key_on(
-                    hook_ctx: &mut ::graphql_orm::graphql::orm::MutationContext<'_, #backend_marker>,
-                    key: &#key_type,
-                ) -> ::graphql_orm::Result<::std::option::Option<Self>> {
-                    Self::__gom_fetch_by_key_locking(
-                        hook_ctx,
-                        key,
-                        ::graphql_orm::__private::repository_write::RowLockMode::CreatedRowReadback,
                     )
                     .await
                 }
@@ -10015,10 +9971,8 @@ mod hoisted_write_modes_tests {
         .to_string();
         assert!(body_of(&upsert_cas, "pub async fn upsert (").contains("__upsert ::"));
         assert!(body_of(&upsert_cas, "pub async fn upsert_many <").contains("__upsert_many ::"));
-        assert!(
-            body_of(&upsert_cas, "async fn __gom_upsert_with_mutation_context <")
-                .contains("__upsert_in_context ::")
-        );
+        assert!(!upsert_cas.contains("__gom_upsert_with_mutation_context"));
+        assert!(upsert_cas.contains("__upsert_in_mutation_context ::"));
         assert!(
             body_of(&upsert_cas, "async fn __gom_fetch_by_upsert_key_on (")
                 .contains("__fetch_by_upsert_key ::")
@@ -10063,6 +10017,7 @@ mod hoisted_write_modes_tests {
             body_of(&append_only, "async fn __gom_fetch_by_id_locking (")
                 .contains("__append_only_fetch_by_id_locking ::")
         );
+        assert!(!append_only.contains("async fn __gom_fetch_by_id_on ("));
         assert!(append_only.contains("GeneratedAppendOnlyRepository for AppendEvent"));
 
         let composite = generate_graphql_operations(&syn::parse_quote! {
@@ -10088,6 +10043,7 @@ mod hoisted_write_modes_tests {
             body_of(&composite, "async fn __gom_fetch_by_key_locking (")
                 .contains("__composite_fetch_by_key_locking ::")
         );
+        assert!(!composite.contains("__gom_fetch_created_by_key_on"));
         assert!(
             body_of(&composite, "async fn __gom_insert_with_mutation_context (")
                 .contains("__composite_insert_in_context ::")

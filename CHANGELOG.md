@@ -14,6 +14,41 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.289.0
+
+- **No action** (refs #1030). Deduplicate caller `ORDER BY` terms against grouping
+  foreign-key columns (and earlier caller sort columns) in batched relation loaders
+  (`load_relation_statement` / `load_relation_statement_by_match`) while preserving
+  bound `sort.values` in exact placeholder order, preventing SQL Server error 169
+  when a relation sort overlaps a foreign-key column.
+  [Migration](MIGRATION.md#02890-batched-relation-ordering-sort-parsing-poisoned-retention-cleanup-and-runtime-performance)
+- **No action** (refs #1030). Fix sort and identifier parsing edge cases:
+  `unquote_identifier` now resolves dot-qualified paths and escaped delimiters
+  (`""`, `]]`, `` `` ``), `split_sort_terms` handles doubled closing delimiters
+  such as `[a]],b]` without splitting inside quoted identifiers,
+  `runtime_schema::parse_default_sort` respects quoted identifiers and parenthesized
+  expressions instead of naive comma/whitespace splitting (and unwraps double-quoted
+  SQLite reserved names), and macro `backend_table_name_is_reserved` respects
+  backend-specific delimiters and escapes.
+  [Migration](MIGRATION.md#02890-batched-relation-ordering-sort-parsing-poisoned-retention-cleanup-and-runtime-performance)
+- **No action** (refs #1030). Explicitly clear retention context and await
+  transaction rollback in `RetentionContext::commit_and_emit` when the context is
+  poisoned (or when clearing retention context fails) without masking the original
+  error, and clear retention context before rolling back in `RetentionContext::rollback`.
+  [Migration](MIGRATION.md#02890-batched-relation-ordering-sort-parsing-poisoned-retention-cleanup-and-runtime-performance)
+- **No action** (refs #1030). Internal runtime performance and codegen cleanups:
+  skip building unused `count_sql` / `row_sql` in batched relation loaders when
+  unselected, eliminate duplicate `checked_filter()` validation passes on entity
+  queries, share immutable `Database<B>` fields behind `Arc<DatabaseInner<B>>`
+  (preserving fresh per-clone `HandleIdentity` and copy-on-write setters), replace
+  per-entity 1 Hz idle `ChangedReplay` polling tasks with an on-demand
+  expiry-deadline reaper, borrow column lists and skip placeholder lexing on plain
+  sort clauses, eliminate per-byte `String` hex allocations and per-commit MSSQL
+  `format!` allocations, and remove dead generated async helpers left after #1134
+  (`__gom_upsert_with_mutation_context`, append-only `__gom_fetch_by_id_on`, and
+  composite `__gom_fetch_created_by_key_on`).
+  [Migration](MIGRATION.md#02890-batched-relation-ordering-sort-parsing-poisoned-retention-cleanup-and-runtime-performance)
+
 ## Unreleased - ORM/macros 0.286.0
 
 - **No action** (refs #1143). Match SQLite table-level `CONSTRAINT <name> CHECK (...)`,

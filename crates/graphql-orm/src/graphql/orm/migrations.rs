@@ -1307,12 +1307,10 @@ fn mssql_append_only_body(trigger: &str, table: &str) -> String {
 }
 
 fn constraint_comment(expression: &str) -> String {
-    let hex = expression
-        .as_bytes()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
-    format!("graphql-orm:{hex}")
+    let mut out = String::with_capacity("graphql-orm:".len() + expression.len() * 2);
+    out.push_str("graphql-orm:");
+    super::core::push_hex_lower(&mut out, expression.as_bytes());
+    out
 }
 
 #[cfg(feature = "postgres")]

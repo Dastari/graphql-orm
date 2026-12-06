@@ -88,7 +88,7 @@ fn cursor_checksum(version: u8, order: &str, values: &[KeysetValue]) -> String {
 }
 
 fn hex_encode(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    crate::graphql::orm::encode_hex_lower(bytes)
 }
 
 fn hex_decode(value: &str) -> Option<Vec<u8>> {
