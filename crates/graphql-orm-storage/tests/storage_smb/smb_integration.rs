@@ -383,6 +383,93 @@ async fn samba_oversized_chunk_cancellation_and_concurrency_matrix() {
     .await
     .expect("cancelled direct write cleanup");
 
+    // Dropping concurrent uploads mid-pipeline must recover the shared SMB
+    // connection so dropped WRITE futures cannot starve the 128-credit pool.
+    let mut pipeline_cancel_config = test_config(format!("{root}/pipeline-cancel"));
+    pipeline_cancel_config.max_transfer_concurrency = 8;
+    let pipeline_cancel_store = Arc::new(
+        SmbStorageBackend::connect(pipeline_cancel_config)
+            .await
+            .expect("connect pipeline cancel store"),
+    );
+    let generation_before = pipeline_cancel_store
+        .diagnostics()
+        .await
+        .connection_generation;
+    let one_mib = Bytes::from(vec![0x5a_u8; 1024 * 1024]);
+    let mut cancelled_tasks = Vec::new();
+    for index in 0..2 {
+        let store = Arc::clone(&pipeline_cancel_store);
+        let chunk = one_mib.clone();
+        cancelled_tasks.push(tokio::spawn(async move {
+            let endless = stream::repeat_with(move || Ok(chunk.clone()));
+            let _ = store
+                .put_blob(
+                    &format!("cancel/pipeline-{index}.bin"),
+                    StorageByteStream::new(Box::pin(endless)),
+                    BlobPutOptions::default(),
+                )
+                .await;
+        }));
+    }
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if pipeline_cancel_store.diagnostics().await.write_requests >= 8 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("mid-pipeline writes dispatched");
+    for task in cancelled_tasks {
+        task.abort();
+        let _ = task.await;
+    }
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if pipeline_cancel_store
+                .diagnostics()
+                .await
+                .connection_generation
+                > generation_before
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("mid-pipeline cancellation must recover the SMB connection");
+
+    // Subsequent upload + read on the same backend must complete promptly
+    // without stalling on leaked credits.
+    let after_recovery = Bytes::from_static(b"post-cancellation payload");
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        pipeline_cancel_store.put_blob(
+            "cancel/after-recovery.bin",
+            StorageByteStream::from_bytes(after_recovery.clone()),
+            BlobPutOptions::default(),
+        ),
+    )
+    .await
+    .expect("post-recovery put must not stall on credits")
+    .expect("post-recovery put");
+    let loaded = tokio::time::timeout(
+        Duration::from_secs(10),
+        pipeline_cancel_store.get_blob("cancel/after-recovery.bin"),
+    )
+    .await
+    .expect("post-recovery get must not stall on credits")
+    .expect("post-recovery get");
+    assert_eq!(
+        collect_storage_stream(loaded.body)
+            .await
+            .expect("collect post-recovery payload"),
+        after_recovery
+    );
+
     for concurrency in [1_usize, 2, 4, 8] {
         let prefix = format!("{root}/concurrency-{concurrency}");
         let expected_directory_depth = prefix.split('/').count() + 1;
