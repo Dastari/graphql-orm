@@ -28,8 +28,9 @@ supersedes: []
     500 ms WebSocket authority polling with one shared gateway-wide authority
     monitor and `watch` channel per `SubscriptionGateway`.
   - Index WebSocket bridge operations by internal operation ID for `O(1)` frame
-    routing and raise the bounded loopback bridge queue from 32 frames to
-    `broadcastCapacity.clamp(256, 4096)`.
+    routing and scale the bounded loopback bridge queue with
+    `broadcastCapacity.clamp(32, 4096)` (preserving the ~2 MiB worst-case
+    per-connection buffer bound under the default `32`).
   - Deduplicate subgraph SDL parsing during Federation composition into a single
     `cynic_parser` pass per subgraph, move synchronous candidate snapshot
     construction onto `spawn_blocking` outside `LifecycleState`, fetch subgraph

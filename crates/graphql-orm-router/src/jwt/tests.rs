@@ -1923,3 +1923,79 @@ fn jwks_provider_wait_for_authority_change_wakes_immediately_on_key_rotation() {
             assert_eq!(provider.verification_generation(), Some(2));
         });
 }
+
+#[cfg(feature = "auth-agql")]
+#[test]
+fn concurrent_role_scope_commits_preserve_generation_and_snapshot_agreement() {
+    let keys = JwksFixture::start(jwks("key-a"));
+    let catalogue = JwksFixture::start(signed_catalogue("key-a", 1_000, 1_100));
+    let clock = Arc::new(TestClock::at(1_000));
+    let provider = provider_with_catalogue(&keys, &catalogue, clock);
+    initialize(&provider).unwrap();
+    let catalogue_config = provider
+        .config
+        .role_scope_catalogue
+        .clone()
+        .expect("catalogue config");
+    let raw_catalogue = RoleScopeCatalogue::new(
+        "revision-7",
+        [RoleScopeDefinition::new("inventory.read")],
+        [RoleScopeGrant::new(
+            "inventory-operator",
+            "Inventory operator",
+            ["inventory.read"],
+        )],
+    );
+    let expires_at = UNIX_EPOCH + Duration::from_secs(1_100);
+
+    let threads = 8;
+    let commits_per_thread = 50;
+    let barrier = std::sync::Barrier::new(threads);
+    thread::scope(|scope| {
+        for _ in 0..threads {
+            let provider = provider.clone();
+            let config = catalogue_config.clone();
+            let raw_catalogue = raw_catalogue.clone();
+            let barrier = &barrier;
+            scope.spawn(move || {
+                barrier.wait();
+                for _ in 0..commits_per_thread {
+                    let expansion = StaticRoleScopeExpansion::new(&raw_catalogue).unwrap();
+                    let committed_gen = provider
+                        .commit_role_scope_catalogue(&config, expires_at, expansion)
+                        .unwrap();
+                    let observed_gen = provider.authority_generation().unwrap();
+                    assert!(
+                        observed_gen >= committed_gen,
+                        "authority_generation ({observed_gen}) must never lag behind a committed snapshot ({committed_gen})"
+                    );
+                }
+            });
+        }
+    });
+
+    let expected_generation = (threads * commits_per_thread) as u64;
+    let stored = provider
+        .role_scope_cache
+        .load_full()
+        .expect("committed role-scope snapshot must be present");
+    assert_eq!(stored.generation, expected_generation);
+    assert_eq!(provider.authority_generation(), Some(expected_generation));
+
+    let credential = token(
+        "key-a",
+        json!({
+            "sub": "user-7",
+            "iss": "https://issuer.test",
+            "aud": "graphql-router",
+            "exp": 9_000,
+            "authorization_roles": ["inventory-operator"]
+        }),
+    );
+    let principal = provider.authenticate_bearer(&credential).unwrap();
+    assert_eq!(principal.authority_generation(), Some(expected_generation));
+    assert_eq!(
+        principal.authority_generation(),
+        provider.authority_generation()
+    );
+}

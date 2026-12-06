@@ -518,6 +518,10 @@ pub struct JwksAuthenticationProvider {
     last_unknown_key_refresh: Arc<RwLock<Option<SystemTime>>>,
     #[cfg(feature = "auth-agql")]
     role_scope_cache: Arc<ArcSwapOption<RoleScopeCache>>,
+    /// Serializes role-scope catalogue commits so generation numbers are
+    /// derived from and stored atomically with each accepted snapshot.
+    #[cfg(feature = "auth-agql")]
+    role_scope_commit: Arc<Mutex<()>>,
     #[cfg(feature = "auth-agql")]
     role_scope_validation: Option<Arc<Validation>>,
     #[cfg(feature = "auth-agql")]
@@ -532,9 +536,6 @@ pub struct JwksAuthenticationProvider {
     role_scope_stale_refusals: Arc<AtomicU64>,
     #[cfg(feature = "auth-agql")]
     role_scope_refresh_failure_total: Arc<AtomicU64>,
-    /// Incremented each time a role-scope catalogue snapshot is accepted.
-    #[cfg(feature = "auth-agql")]
-    role_scope_generation: Arc<AtomicU64>,
 }
 
 impl JwksAuthenticationProvider {
@@ -583,6 +584,8 @@ impl JwksAuthenticationProvider {
             #[cfg(feature = "auth-agql")]
             role_scope_cache: Arc::new(ArcSwapOption::empty()),
             #[cfg(feature = "auth-agql")]
+            role_scope_commit: Arc::new(Mutex::new(())),
+            #[cfg(feature = "auth-agql")]
             role_scope_validation,
             #[cfg(feature = "auth-agql")]
             role_scope_refresh_in_flight: Arc::new(AtomicBool::new(false)),
@@ -596,8 +599,6 @@ impl JwksAuthenticationProvider {
             role_scope_stale_refusals: Arc::new(AtomicU64::new(0)),
             #[cfg(feature = "auth-agql")]
             role_scope_refresh_failure_total: Arc::new(AtomicU64::new(0)),
-            #[cfg(feature = "auth-agql")]
-            role_scope_generation: Arc::new(AtomicU64::new(0)),
         })
     }
 
@@ -762,6 +763,24 @@ impl JwksAuthenticationProvider {
             .ok_or_else(|| {
                 AuthenticationError::unavailable("role-scope catalogue expiry is invalid")
             })?;
+        self.commit_role_scope_catalogue(config, expires_at, provider)?;
+        self.role_scope_refresh_failures.store(0, Ordering::Release);
+        *self.role_scope_retry_after.write().map_err(|_| {
+            AuthenticationError::unavailable("role-scope catalogue retry state is unavailable")
+        })? = None;
+        Ok(())
+    }
+
+    #[cfg(feature = "auth-agql")]
+    fn commit_role_scope_catalogue(
+        &self,
+        config: &RoleScopeCatalogueConfig,
+        expires_at: SystemTime,
+        provider: StaticRoleScopeExpansion,
+    ) -> Result<u64, AuthenticationError> {
+        let _commit = self.role_scope_commit.lock().map_err(|_| {
+            AuthenticationError::unavailable("role-scope catalogue cache is unavailable")
+        })?;
         // Wall time is read once here, to turn the signed expiry into a
         // remaining lifetime; the deadlines then follow the monotonic clock.
         let loaded_at = self.config.clock.now();
@@ -776,9 +795,10 @@ impl JwksAuthenticationProvider {
             .checked_add(config.maximum_staleness)
             .unwrap_or(stale_at);
         let generation = self
-            .role_scope_generation
-            .fetch_add(1, Ordering::AcqRel)
-            .wrapping_add(1);
+            .role_scope_cache
+            .load()
+            .as_deref()
+            .map_or(1, |previous| previous.generation.wrapping_add(1));
         self.role_scope_cache.store(Some(Arc::new(RoleScopeCache {
             loaded_at,
             stale_at,
@@ -788,11 +808,7 @@ impl JwksAuthenticationProvider {
         })));
         self.authority_changes
             .send_modify(|seq| *seq = seq.wrapping_add(1));
-        self.role_scope_refresh_failures.store(0, Ordering::Release);
-        *self.role_scope_retry_after.write().map_err(|_| {
-            AuthenticationError::unavailable("role-scope catalogue retry state is unavailable")
-        })? = None;
-        Ok(())
+        Ok(generation)
     }
 
     #[cfg(feature = "auth-agql")]
@@ -1151,10 +1167,12 @@ impl AuthenticationProvider for JwksAuthenticationProvider {
 
     #[cfg(feature = "auth-agql")]
     fn authority_generation(&self) -> Option<u64> {
-        self.config
-            .role_scope_catalogue
-            .is_some()
-            .then(|| self.role_scope_generation.load(Ordering::Acquire))
+        self.config.role_scope_catalogue.is_some().then(|| {
+            self.role_scope_cache
+                .load()
+                .as_deref()
+                .map_or(0, |cache| cache.generation)
+        })
     }
 
     /// Reports `None` while the key set cannot verify credentials (not yet

@@ -338,8 +338,14 @@ fn router_child_entrypoint() {
                         .with_request_limits(RequestLimits::new().with_max_fields(6));
                 }
                 if let Ok(settings) = env::var(SUBGRAPH_ERROR_SETTINGS_ENV) {
-                    // Validate the file-config JSON shape, then apply only the
-                    // subgraph error settings onto the fixture's RouterConfig.
+                    // Validate the file-config JSON shape through
+                    // `RouterFileConfig::from_json().into_router_config()`.
+                    // Because `RouterConfig`'s `subgraph_error_masking` and
+                    // `subgraph_error_logging` fields are `pub(crate)`, this
+                    // public-API wire harness mirrors those fields onto the
+                    // fixture's `RouterConfig`; the end-to-end file-config
+                    // mapping itself is verified by unit tests in
+                    // `crates/graphql-orm-router/src/file_config.rs`.
                     let raw: Value = serde_json::from_str(&settings).unwrap();
                     let mut validation_doc = raw.clone();
                     validation_doc["listener"] = json!(std::net::SocketAddr::from(([127, 0, 0, 1], 0)).to_string());
@@ -397,6 +403,10 @@ fn router_child_entrypoint() {
                 let prepared = config.prepare().await.expect("static graph should prepare");
                 assert_eq!(prepared.active_graph().version(), 1);
                 if let Some(control) = &control {
+                    // The parent test assigns a dedicated per-child `TMPDIR`.
+                    // Snapshot discovery relies on the private
+                    // `graphql-orm-persisted-*` temp-directory prefix created
+                    // by `persisted.rs`.
                     let snapshot_path = fs::read_dir(env::temp_dir())
                         .expect("read test TMPDIR")
                         .filter_map(Result::ok)

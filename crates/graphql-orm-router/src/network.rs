@@ -222,90 +222,11 @@ impl NetworkPolicy {
         Ok(())
     }
 
-    pub(crate) fn classify_execution_endpoint(&self, value: &str) -> EndpointValidation {
-        let Ok(url) = Url::parse(value) else {
-            return EndpointValidation::FullResolve;
-        };
-        if !matches!(url.scheme(), "http" | "https")
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.query().is_some()
-            || url.fragment().is_some()
-        {
-            return EndpointValidation::FullResolve;
-        }
-        let Some(raw_host) = url.host_str() else {
-            return EndpointValidation::FullResolve;
-        };
-        let host = raw_host.trim_end_matches('.').to_ascii_lowercase();
-        let Some(port) = url.port_or_known_default() else {
-            return EndpointValidation::FullResolve;
-        };
-        if !self.allowed_hosts.contains(&host) || !self.allowed_ports.contains(&port) {
-            return EndpointValidation::FullResolve;
-        }
-        match url.host() {
-            Some(Host::Ipv4(address)) => {
-                if self
-                    .validate_address(
-                        normalize_ip(IpAddr::V4(address)),
-                        "dynamic GraphQL endpoint",
-                    )
-                    .is_ok()
-                {
-                    EndpointValidation::ValidatedIpLiteral
-                } else {
-                    EndpointValidation::FullResolve
-                }
-            }
-            Some(Host::Ipv6(address)) => {
-                if self
-                    .validate_address(
-                        normalize_ip(IpAddr::V6(address)),
-                        "dynamic GraphQL endpoint",
-                    )
-                    .is_ok()
-                {
-                    EndpointValidation::ValidatedIpLiteral
-                } else {
-                    EndpointValidation::FullResolve
-                }
-            }
-            Some(Host::Domain(_)) => EndpointValidation::Domain { host, port },
-            None => EndpointValidation::FullResolve,
-        }
-    }
-
-    pub(crate) async fn validate_domain(
-        &self,
-        host: &str,
-        port: u16,
-        field: &str,
-    ) -> Result<(), RouterError> {
-        let mut addresses =
-            hive_router::tokio::time::timeout(self.dns_timeout, self.resolver.resolve(host, port))
-                .await
-                .map_err(|_| policy_error(field, "DNS resolution timed out"))??;
-        addresses = addresses.into_iter().map(normalize_ip).collect();
-        addresses.sort();
-        addresses.dedup();
-        if addresses.is_empty() || addresses.len() > self.max_resolved_addresses {
-            return Err(policy_error(
-                field,
-                "resolved address set is empty or exceeds its configured bound",
-            ));
-        }
-        for address in &addresses {
-            self.validate_address(*address, field)?;
-        }
-        Ok(())
-    }
-
-    pub(crate) async fn resolve_url(
+    fn parse_static_endpoint(
         &self,
         value: &str,
         field: &str,
-    ) -> Result<ResolvedUrl, RouterError> {
+    ) -> Result<StaticEndpoint, RouterError> {
         let url = Url::parse(value).map_err(|_| policy_error(field, "is not an absolute URL"))?;
         if !matches!(url.scheme(), "http" | "https")
             || !url.username().is_empty()
@@ -332,18 +253,66 @@ impl NetworkPolicy {
                 "destination host or port is not allowlisted",
             ));
         }
-
-        let mut addresses = match url.host() {
-            Some(Host::Ipv4(address)) => vec![IpAddr::V4(address)],
-            Some(Host::Ipv6(address)) => vec![IpAddr::V6(address)],
-            Some(Host::Domain(_)) => hive_router::tokio::time::timeout(
-                self.dns_timeout,
-                self.resolver.resolve(&host, port),
-            )
-            .await
-            .map_err(|_| policy_error(field, "DNS resolution timed out"))??,
+        let target = match url.host() {
+            Some(Host::Ipv4(address)) => {
+                if self.max_resolved_addresses == 0 {
+                    return Err(policy_error(
+                        field,
+                        "resolved address set is empty or exceeds its configured bound",
+                    ));
+                }
+                let address = normalize_ip(IpAddr::V4(address));
+                self.validate_address(address, field)?;
+                StaticEndpointTarget::Ip(address)
+            }
+            Some(Host::Ipv6(address)) => {
+                if self.max_resolved_addresses == 0 {
+                    return Err(policy_error(
+                        field,
+                        "resolved address set is empty or exceeds its configured bound",
+                    ));
+                }
+                let address = normalize_ip(IpAddr::V6(address));
+                self.validate_address(address, field)?;
+                StaticEndpointTarget::Ip(address)
+            }
+            Some(Host::Domain(_)) => StaticEndpointTarget::Domain,
             None => return Err(policy_error(field, "does not contain a host")),
         };
+        Ok(StaticEndpoint {
+            url,
+            host,
+            port,
+            target,
+        })
+    }
+
+    pub(crate) fn classify_execution_endpoint(&self, value: &str) -> EndpointValidation {
+        match self.parse_static_endpoint(value, "dynamic GraphQL endpoint") {
+            Ok(StaticEndpoint {
+                target: StaticEndpointTarget::Ip(_),
+                ..
+            }) => EndpointValidation::ValidatedIpLiteral,
+            Ok(StaticEndpoint {
+                host,
+                port,
+                target: StaticEndpointTarget::Domain,
+                ..
+            }) => EndpointValidation::Domain { host, port },
+            Err(_) => EndpointValidation::FullResolve,
+        }
+    }
+
+    async fn resolve_domain_addresses(
+        &self,
+        host: &str,
+        port: u16,
+        field: &str,
+    ) -> Result<Vec<IpAddr>, RouterError> {
+        let mut addresses =
+            hive_router::tokio::time::timeout(self.dns_timeout, self.resolver.resolve(host, port))
+                .await
+                .map_err(|_| policy_error(field, "DNS resolution timed out"))??;
         addresses = addresses.into_iter().map(normalize_ip).collect();
         addresses.sort();
         addresses.dedup();
@@ -356,12 +325,38 @@ impl NetworkPolicy {
         for address in &addresses {
             self.validate_address(*address, field)?;
         }
+        Ok(addresses)
+    }
+
+    pub(crate) async fn validate_domain(
+        &self,
+        host: &str,
+        port: u16,
+        field: &str,
+    ) -> Result<(), RouterError> {
+        self.resolve_domain_addresses(host, port, field).await?;
+        Ok(())
+    }
+
+    pub(crate) async fn resolve_url(
+        &self,
+        value: &str,
+        field: &str,
+    ) -> Result<ResolvedUrl, RouterError> {
+        let parsed = self.parse_static_endpoint(value, field)?;
+        let addresses = match parsed.target {
+            StaticEndpointTarget::Ip(address) => vec![address],
+            StaticEndpointTarget::Domain => {
+                self.resolve_domain_addresses(&parsed.host, parsed.port, field)
+                    .await?
+            }
+        };
         Ok(ResolvedUrl {
-            url,
-            host,
+            url: parsed.url,
+            host: parsed.host,
             addresses: addresses
                 .into_iter()
-                .map(|address| SocketAddr::new(address, port))
+                .map(|address| SocketAddr::new(address, parsed.port))
                 .collect(),
         })
     }
@@ -530,6 +525,18 @@ fn ipv6_mask(prefix: u8) -> u128 {
     }
 }
 
+struct StaticEndpoint {
+    url: Url,
+    host: String,
+    port: u16,
+    target: StaticEndpointTarget,
+}
+
+enum StaticEndpointTarget {
+    Ip(IpAddr),
+    Domain,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -644,5 +651,54 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[ntex::test]
+    async fn classify_execution_endpoint_agrees_with_resolve_url_for_static_checks() {
+        let policy = NetworkPolicy::new()
+            .allow_host("203.0.113.10")
+            .allow_host("2001:db8::1")
+            .allow_host("127.0.0.1")
+            .allow_host("service.example")
+            .allow_port(443)
+            .allow_port(80)
+            .allow_network("203.0.113.0/24".parse().unwrap())
+            .allow_network("2001:db8::/32".parse().unwrap())
+            .allow_network("127.0.0.0/8".parse().unwrap())
+            .with_resolver(Arc::new(FixedResolver(vec![
+                "203.0.113.10".parse().unwrap(),
+            ])));
+
+        for url in [
+            "https://203.0.113.10/graphql",
+            "https://[2001:db8::1]/graphql",
+            "http://127.0.0.1/graphql",
+            "https://service.example/graphql",
+            "https://203.0.113.10:8443/graphql",
+            "https://user@203.0.113.10/graphql",
+            "https://203.0.113.10/graphql?x=1",
+            "https://203.0.113.10/graphql#frag",
+            "ftp://203.0.113.10/graphql",
+            "not-a-url",
+        ] {
+            let class = policy.classify_execution_endpoint(url);
+            let resolved = policy.resolve_url(url, "GraphQL").await;
+            match class {
+                EndpointValidation::ValidatedIpLiteral => {
+                    assert!(resolved.is_ok(), "ValidatedIpLiteral must resolve: {url}");
+                }
+                EndpointValidation::Domain { ref host, port } => {
+                    assert_eq!(host, "service.example");
+                    assert_eq!(port, 443);
+                    assert!(resolved.is_ok());
+                }
+                EndpointValidation::FullResolve => {
+                    assert!(
+                        resolved.is_err(),
+                        "FullResolve fallback must fail resolve_url: {url}"
+                    );
+                }
+            }
+        }
     }
 }

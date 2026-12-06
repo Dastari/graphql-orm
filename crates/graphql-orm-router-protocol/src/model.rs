@@ -663,7 +663,8 @@ impl SubgraphDescriptor {
     }
 
     fn is_canonical(&self) -> bool {
-        self.required_semantics
+        let canonical = self
+            .required_semantics
             .windows(2)
             .all(|pair| pair[0] < pair[1])
             && is_operations_canonical(&self.operations)
@@ -674,7 +675,22 @@ impl SubgraphDescriptor {
             && self
                 .extensions
                 .iter()
-                .all(|extension| is_json_canonical(&extension.payload))
+                .all(|extension| is_json_canonical(&extension.payload));
+        #[cfg(debug_assertions)]
+        if canonical {
+            let mut roundtrip = self.clone();
+            roundtrip.canonicalize();
+            debug_assert_eq!(
+                &roundtrip, self,
+                "SubgraphDescriptor::is_canonical() drifted from canonicalize()"
+            );
+            debug_assert_eq!(
+                serde_json::to_vec(&roundtrip).ok(),
+                serde_json::to_vec(self).ok(),
+                "SubgraphDescriptor::is_canonical() JSON ordering drifted from canonicalize()"
+            );
+        }
+        canonical
     }
 
     fn authorization_fingerprint_canonical(&self) -> Fingerprint {
@@ -1433,5 +1449,196 @@ mod tests {
         .build()
         .unwrap_err();
         assert_eq!(error.kind(), ProtocolErrorKind::FingerprintMismatch);
+    }
+
+    #[test]
+    fn is_canonical_matches_canonicalize_across_canonical_and_non_canonical_descriptors() {
+        let base = SubgraphDescriptorBuilder::new(
+            "svc-1",
+            "orders",
+            "https://orders.internal/graphql",
+            "https://orders.internal/sdl",
+            Fingerprint::sha256(b"type Query { a: String b(z: Int, a: Int): String }"),
+        )
+        .unwrap()
+        .require_semantic("scopeTemplates")
+        .require_semantic("authorizationMetadata")
+        .operation(OperationDescriptor {
+            root_type: RootOperationType::Query,
+            field_name: "a".to_string(),
+            arguments: vec![],
+            authorization: AuthorizationRequirement::Public,
+        })
+        .operation(OperationDescriptor {
+            root_type: RootOperationType::Query,
+            field_name: "b".to_string(),
+            arguments: vec![
+                ArgumentDescriptor {
+                    name: "z".to_string(),
+                    graphql_type: "Int".to_string(),
+                    required: false,
+                },
+                ArgumentDescriptor {
+                    name: "a".to_string(),
+                    graphql_type: "Int".to_string(),
+                    required: false,
+                },
+            ],
+            authorization: AuthorizationRequirement::AnyScopes {
+                alternatives: vec![
+                    ScopeSet {
+                        scopes: vec![
+                            ScopeTemplate::parse("orders.write").unwrap(),
+                            ScopeTemplate::parse("orders.read").unwrap(),
+                        ],
+                    },
+                    ScopeSet {
+                        scopes: vec![ScopeTemplate::parse("orders.admin").unwrap()],
+                    },
+                ],
+            },
+        })
+        .operation(OperationDescriptor {
+            root_type: RootOperationType::Mutation,
+            field_name: "update".to_string(),
+            arguments: vec![],
+            authorization: AuthorizationRequirement::AllScopes {
+                scopes: vec![
+                    ScopeTemplate::parse("orders.write").unwrap(),
+                    ScopeTemplate::parse("orders.audit").unwrap(),
+                ],
+            },
+        })
+        .operation(OperationDescriptor {
+            root_type: RootOperationType::Subscription,
+            field_name: "events".to_string(),
+            arguments: vec![],
+            authorization: AuthorizationRequirement::SubgraphOnly {
+                policy: UnrepresentablePolicy {
+                    code: UnrepresentablePolicyCode::Dynamic,
+                    detail: "per-record policy".to_string(),
+                },
+            },
+        })
+        .extension(DescriptorExtension::new("ext-b", 1, json!({"b": 2, "a": 1})).unwrap())
+        .extension(
+            DescriptorExtension::new("ext-a", 1, json!({"nested": {"y": 2, "x": 1}})).unwrap(),
+        )
+        .build()
+        .unwrap();
+
+        let assert_invariant = |descriptor: &SubgraphDescriptor, expect_canonical: bool| {
+            assert_eq!(descriptor.is_canonical(), expect_canonical);
+            let mut canonical = descriptor.clone();
+            canonical.canonicalize();
+            if descriptor.is_canonical() {
+                assert_eq!(canonical, *descriptor);
+                assert_eq!(
+                    serde_json::to_vec(&canonical).unwrap(),
+                    serde_json::to_vec(descriptor).unwrap()
+                );
+            }
+            assert!(canonical.is_canonical());
+            assert_eq!(
+                descriptor.authorization_fingerprint(),
+                canonical.authorization_fingerprint()
+            );
+            assert_eq!(
+                descriptor.combined_fingerprint(),
+                canonical.combined_fingerprint()
+            );
+        };
+
+        assert_invariant(&base, true);
+
+        // 1. Unsorted required_semantics
+        let mut d = base.clone();
+        d.required_semantics.reverse();
+        assert_invariant(&d, false);
+
+        // 2. Duplicate required_semantics
+        let mut d = base.clone();
+        d.required_semantics.push(d.required_semantics[0].clone());
+        d.required_semantics.sort();
+        assert_invariant(&d, false);
+
+        // 3. Unsorted operations
+        let mut d = base.clone();
+        d.operations.reverse();
+        assert_invariant(&d, false);
+
+        // 4. Unsorted operation arguments
+        let mut d = base.clone();
+        let op_b = d
+            .operations
+            .iter_mut()
+            .find(|op| op.field_name == "b")
+            .unwrap();
+        op_b.arguments.reverse();
+        assert_invariant(&d, false);
+
+        // 5. Unsorted & duplicate AllScopes
+        let mut d = base.clone();
+        let op_mut = d
+            .operations
+            .iter_mut()
+            .find(|op| op.field_name == "update")
+            .unwrap();
+        if let AuthorizationRequirement::AllScopes { scopes } = &mut op_mut.authorization {
+            scopes.reverse();
+        }
+        assert_invariant(&d, false);
+        let mut d = base.clone();
+        let op_mut = d
+            .operations
+            .iter_mut()
+            .find(|op| op.field_name == "update")
+            .unwrap();
+        if let AuthorizationRequirement::AllScopes { scopes } = &mut op_mut.authorization {
+            scopes.push(scopes[0].clone());
+            scopes.sort();
+        }
+        assert_invariant(&d, false);
+
+        // 6. Unsorted AnyScopes alternatives & inner scopes
+        let mut d = base.clone();
+        let op_b = d
+            .operations
+            .iter_mut()
+            .find(|op| op.field_name == "b")
+            .unwrap();
+        if let AuthorizationRequirement::AnyScopes { alternatives } = &mut op_b.authorization {
+            alternatives.reverse();
+        }
+        assert_invariant(&d, false);
+        let mut d = base.clone();
+        let op_b = d
+            .operations
+            .iter_mut()
+            .find(|op| op.field_name == "b")
+            .unwrap();
+        if let AuthorizationRequirement::AnyScopes { alternatives } = &mut op_b.authorization {
+            let alt = alternatives
+                .iter_mut()
+                .find(|alt| alt.scopes.len() == 2)
+                .unwrap();
+            alt.scopes.reverse();
+        }
+        assert_invariant(&d, false);
+
+        // 7. Unsorted extensions
+        let mut d = base.clone();
+        d.extensions.reverse();
+        assert_invariant(&d, false);
+
+        // 8. Non-canonical JSON object key order inside extension payload
+        // (only distinguishable when serde_json preserve_order is enabled).
+        let mut unsorted_map = serde_json::Map::new();
+        unsorted_map.insert("z".to_string(), json!(1));
+        unsorted_map.insert("a".to_string(), json!(2));
+        let mut d = base.clone();
+        d.extensions[0].payload = Value::Object(unsorted_map);
+        let expect_json_canonical = is_json_canonical(&d.extensions[0].payload);
+        assert_invariant(&d, expect_json_canonical);
     }
 }

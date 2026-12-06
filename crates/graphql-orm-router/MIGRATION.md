@@ -30,8 +30,10 @@ verification, and WebSocket close semantics are unchanged.
    optionally override `AuthenticationProvider::wait_for_authority_change` for
    immediate in-process push notifications (as `JwksAuthenticationProvider`
    does). Bridge frame routing uses an `O(1)` reverse index, and the bounded
-   loopback subscription bridge queue sizes to `broadcastCapacity.clamp(256,
-   4096)`.
+   loopback subscription bridge queue scales with `broadcastCapacity.clamp(32,
+   4096)` (preserving the default 32-frame / ~2 MiB worst-case per-connection
+   buffer bound while letting deployments that raise `broadcastCapacity` scale
+   the bridge queue up to 4096 frames).
 3. **Composition, refresh, and request-path optimizations (No action):**
    Subgraph SDLs are parsed once per composition, candidate snapshot builds run
    on `spawn_blocking` without holding the lifecycle state lock, refresh rounds

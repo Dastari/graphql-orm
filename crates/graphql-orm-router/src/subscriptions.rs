@@ -33,9 +33,11 @@ pub(crate) const INTERNAL_SUBSCRIPTION_CONNECTION_HEADER: &str = "x-graphql-orm-
 pub(crate) const INTERNAL_SUBSCRIPTION_VARIABLES_EXTENSION: &str = "graphqlOrmRouterVariables";
 const GRAPHQL_TRANSPORT_WS: &str = "graphql-transport-ws";
 const MAX_AUTHORIZATION_VARIABLE_BYTES: usize = 4 * 1024;
-/// Default bounded capacity of the per-connection loopback subscription bridge
-/// queue between Hive's internal WebSocket and the public socket.
-const DEFAULT_BRIDGE_QUEUE_CAPACITY: usize = 256;
+/// Lower bound on the per-connection loopback subscription bridge queue
+/// between Hive's internal WebSocket and the public socket. Matches the
+/// default `broadcast_capacity` (`32`), preserving the ~2 MiB worst-case
+/// per-connection buffer bound under default settings.
+const MIN_BRIDGE_QUEUE_CAPACITY: usize = 32;
 /// Upper bound on the per-connection loopback subscription bridge queue.
 const MAX_BRIDGE_QUEUE_CAPACITY: usize = 4_096;
 const MAX_AUTHORIZATION_VARIABLE_VALUE_BYTES: usize = 1024;
@@ -287,7 +289,25 @@ impl SubscriptionGateway {
     fn subscribe_authority_watch(
         self: &Arc<Self>,
     ) -> hive_router::tokio::sync::watch::Receiver<u64> {
+        let (rx, _) = self.subscribe_authority_watch_with_handle();
+        rx
+    }
+
+    fn subscribe_authority_watch_with_handle(
+        self: &Arc<Self>,
+    ) -> (
+        hive_router::tokio::sync::watch::Receiver<u64>,
+        Option<hive_router::tokio::task::JoinHandle<()>>,
+    ) {
         let rx = self.authority_watch_tx.subscribe();
+        // Capture baseline generations synchronously before spawning so any
+        // rotation committed before the monitor's first poll still wakes every
+        // subscriber.
+        let baseline = (
+            self.authentication.authority_generation(),
+            self.authentication.verification_generation(),
+        );
+        let mut monitor = None;
         if self
             .authority_watch_started
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -295,12 +315,32 @@ impl SubscriptionGateway {
         {
             if let Ok(handle) = hive_router::tokio::runtime::Handle::try_current() {
                 let gateway = Arc::downgrade(self);
-                handle.spawn(async move {
-                    run_shared_authority_monitor(gateway).await;
-                });
+                let guard = AuthorityWatchGuard::new(gateway.clone());
+                monitor = Some(handle.spawn(async move {
+                    run_shared_authority_monitor(gateway, baseline, guard).await;
+                }));
             } else {
                 self.authority_watch_started.store(false, Ordering::Release);
             }
+        }
+        (rx, monitor)
+    }
+
+    /// Subscribes a watched connection to the shared authority monitor and
+    /// immediately marks the receiver changed if a generation already moved
+    /// between authentication and subscribing.
+    fn subscribe_authority_watch_for(
+        self: &Arc<Self>,
+        authority: &ConnectionAuthority,
+    ) -> hive_router::tokio::sync::watch::Receiver<u64> {
+        let mut rx = self.subscribe_authority_watch();
+        let already_changed = (authority.authority_generation.is_some()
+            && self.authentication.authority_generation() != authority.authority_generation)
+            || (authority.verification_generation.is_some()
+                && self.authentication.verification_generation()
+                    != authority.verification_generation);
+        if already_changed {
+            rx.mark_changed();
         }
         rx
     }
@@ -308,7 +348,7 @@ impl SubscriptionGateway {
     fn bridge_queue_capacity(&self) -> usize {
         self.config
             .broadcast_capacity
-            .clamp(DEFAULT_BRIDGE_QUEUE_CAPACITY, MAX_BRIDGE_QUEUE_CAPACITY)
+            .clamp(MIN_BRIDGE_QUEUE_CAPACITY, MAX_BRIDGE_QUEUE_CAPACITY)
     }
 
     fn try_reserve_connection_attempt(&self) -> bool {
@@ -597,10 +637,12 @@ enum AuthorityCheck {
 
 /// How often a connection whose authority has lapsed checks it again.
 const AUTHORITY_RETRY: std::time::Duration = std::time::Duration::from_millis(500);
-/// How often an authenticated connection checks the provider's authority and
-/// verification key generations without client activity. Each check is a
-/// cheap provider read; for `JwksAuthenticationProvider` the key generation
-/// read also checks key-set freshness under the cache's read lock.
+/// Fallback poll interval for the gateway-wide shared authority monitor when
+/// there is no push notification (for example, TTL-based key-set staleness or
+/// custom providers without [`AuthenticationProvider::wait_for_authority_change`]).
+/// Each poll performs lock-free provider generation reads; for
+/// `JwksAuthenticationProvider`, the key generation read also checks key-set
+/// freshness from the cached snapshot.
 const AUTHORITY_GENERATION_POLL: std::time::Duration = std::time::Duration::from_millis(500);
 
 struct Operation {
@@ -1194,10 +1236,6 @@ async fn initialize_connection(
             .terminate_with_public_close(4401, "Invalid bearer credential");
     };
     let gateway = state.borrow().gateway.clone();
-    // Subscribe before authenticating so any generation change that lands while
-    // authenticating or connecting the internal bridge wakes the watcher
-    // immediately instead of being missed.
-    let authority_watch = gateway.subscribe_authority_watch();
     // The recorded generation is the one whose keys verified this bearer, so
     // a key-set refresh racing the handshake cannot leave the socket
     // unwatched.
@@ -1239,7 +1277,9 @@ async fn initialize_connection(
             .terminate_with_public_close(1013, "Too many connections");
     };
     let authority = ConnectionAuthority::from_principal(token, &principal, verification_generation);
-    let watch_authority = authority.is_some();
+    let authority_watch = authority
+        .as_ref()
+        .map(|authority| gateway.subscribe_authority_watch_for(authority));
     {
         let mut state = state.borrow_mut();
         state.permit = Some(permit);
@@ -1248,7 +1288,7 @@ async fn initialize_connection(
         state.public_sink = Some(external_sink.clone());
         state.last_activity = Instant::now();
     }
-    if watch_authority {
+    if let Some(authority_watch) = authority_watch {
         spawn_authority_watch(
             Rc::downgrade(&state),
             external_sink.clone(),
@@ -2218,6 +2258,36 @@ async fn enforce_authority(state: &SharedConnectionState) -> AuthorityCheck {
     }
 }
 
+/// Resets [`SubscriptionGateway::authority_watch_started`] if the shared
+/// authority monitor task is cancelled, dropped before its first poll, or
+/// panics before reaching its normal idle shutdown.
+struct AuthorityWatchGuard {
+    gateway: std::sync::Weak<SubscriptionGateway>,
+    active: bool,
+}
+
+impl AuthorityWatchGuard {
+    fn new(gateway: std::sync::Weak<SubscriptionGateway>) -> Self {
+        Self {
+            gateway,
+            active: true,
+        }
+    }
+}
+
+impl Drop for AuthorityWatchGuard {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
+        if let Some(gateway) = self.gateway.upgrade() {
+            gateway
+                .authority_watch_started
+                .store(false, Ordering::Release);
+        }
+    }
+}
+
 /// Single gateway-wide authority monitor shared by every open WebSocket.
 ///
 /// Wakes immediately when the provider supports in-process change notifications
@@ -2226,16 +2296,11 @@ async fn enforce_authority(state: &SharedConnectionState) -> AuthorityCheck {
 /// providers without push hooks notify all connections through one shared
 /// `watch` channel instead of spawning a 500 ms timer per socket. Exits cleanly
 /// when no WebSocket receivers remain, and restarts lazily on the next socket.
-async fn run_shared_authority_monitor(gateway: std::sync::Weak<SubscriptionGateway>) {
-    let mut last = {
-        let Some(gateway) = gateway.upgrade() else {
-            return;
-        };
-        (
-            gateway.authentication.authority_generation(),
-            gateway.authentication.verification_generation(),
-        )
-    };
+async fn run_shared_authority_monitor(
+    gateway: std::sync::Weak<SubscriptionGateway>,
+    mut last: (Option<u64>, Option<u64>),
+    mut guard: AuthorityWatchGuard,
+) {
     loop {
         let Some(gateway) = gateway.upgrade() else {
             return;
@@ -2274,6 +2339,10 @@ async fn run_shared_authority_monitor(gateway: std::sync::Weak<SubscriptionGatew
             }
         }
         if all_closed {
+            // Disarm the drop guard before releasing the flag so a newly
+            // spawned monitor claiming `true` is never clobbered when this
+            // exiting task drops.
+            guard.active = false;
             gateway
                 .authority_watch_started
                 .store(false, Ordering::Release);
@@ -2283,6 +2352,7 @@ async fn run_shared_authority_monitor(gateway: std::sync::Weak<SubscriptionGatew
                     .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
                     .is_ok()
             {
+                guard.active = true;
                 continue;
             }
             return;
@@ -3629,6 +3699,216 @@ mod tests {
             .expect("watch channel must remain open");
     }
 
+    #[ntex::test]
+    async fn shared_authority_monitor_catches_rotation_before_first_poll() {
+        #[derive(Debug)]
+        struct PushAuthProvider {
+            generation: std::sync::atomic::AtomicU64,
+            changes: hive_router::tokio::sync::watch::Sender<u64>,
+        }
+
+        impl AuthenticationProvider for PushAuthProvider {
+            fn authenticate_bearer(
+                &self,
+                _token: &str,
+            ) -> Result<crate::AuthenticatedPrincipal, crate::AuthenticationError> {
+                crate::AuthenticatedPrincipal::new(
+                    "subject",
+                    ["scope"],
+                    SystemTime::now().checked_add(Duration::from_secs(60)),
+                )
+            }
+
+            fn verification_generation(&self) -> Option<u64> {
+                Some(self.generation.load(Ordering::Acquire))
+            }
+
+            fn wait_for_authority_change(&self) -> Option<futures::future::BoxFuture<'_, ()>> {
+                let mut rx = self.changes.subscribe();
+                Some(Box::pin(async move {
+                    let _ = rx.changed().await;
+                }))
+            }
+        }
+
+        let (changes, _) = hive_router::tokio::sync::watch::channel(0_u64);
+        let provider = Arc::new(PushAuthProvider {
+            generation: std::sync::atomic::AtomicU64::new(1),
+            changes,
+        });
+        let gateway = SubscriptionGateway::new(
+            SubscriptionConfig::default(),
+            provider.clone(),
+            InternalSubscriptionEndpoint::generate().unwrap(),
+            "127.0.0.1:4000".parse().unwrap(),
+            Arc::new(RouterMetrics::default()),
+            None,
+            false,
+        );
+
+        // Subscribe at generation 1, record generation 1, and rotate to 2 +
+        // notify BEFORE yielding so the spawned monitor has not been polled yet.
+        let mut rx = gateway.subscribe_authority_watch();
+        assert_eq!(provider.verification_generation(), Some(1));
+        provider.generation.store(2, Ordering::Release);
+        provider.changes.send_modify(|n| *n += 1);
+
+        hive_router::tokio::time::timeout(Duration::from_millis(250), rx.changed())
+            .await
+            .expect(
+                "subscriber must wake promptly for rotation committed before monitor first poll",
+            )
+            .expect("watch channel must remain open");
+    }
+
+    #[ntex::test]
+    async fn shared_authority_monitor_cancellation_resets_started_flag_and_allows_respawn() {
+        #[derive(Debug)]
+        struct PushAuthProvider {
+            generation: std::sync::atomic::AtomicU64,
+            changes: hive_router::tokio::sync::watch::Sender<u64>,
+        }
+
+        impl AuthenticationProvider for PushAuthProvider {
+            fn authenticate_bearer(
+                &self,
+                _token: &str,
+            ) -> Result<crate::AuthenticatedPrincipal, crate::AuthenticationError> {
+                crate::AuthenticatedPrincipal::new(
+                    "subject",
+                    ["scope"],
+                    SystemTime::now().checked_add(Duration::from_secs(60)),
+                )
+            }
+
+            fn verification_generation(&self) -> Option<u64> {
+                Some(self.generation.load(Ordering::Acquire))
+            }
+
+            fn wait_for_authority_change(&self) -> Option<futures::future::BoxFuture<'_, ()>> {
+                let mut rx = self.changes.subscribe();
+                Some(Box::pin(async move {
+                    let _ = rx.changed().await;
+                }))
+            }
+        }
+
+        let (changes, _) = hive_router::tokio::sync::watch::channel(0_u64);
+        let provider = Arc::new(PushAuthProvider {
+            generation: std::sync::atomic::AtomicU64::new(1),
+            changes,
+        });
+        let gateway = SubscriptionGateway::new(
+            SubscriptionConfig::default(),
+            provider.clone(),
+            InternalSubscriptionEndpoint::generate().unwrap(),
+            "127.0.0.1:4000".parse().unwrap(),
+            Arc::new(RouterMetrics::default()),
+            None,
+            false,
+        );
+
+        let (mut rx1, monitor) = gateway.subscribe_authority_watch_with_handle();
+        let monitor = monitor.expect("first subscriber must spawn monitor");
+        assert!(gateway.authority_watch_started.load(Ordering::Acquire));
+
+        // Let the monitor enter its select! wait, then abort it to simulate
+        // worker cancellation while a receiver is still open.
+        hive_router::tokio::time::sleep(Duration::from_millis(15)).await;
+        monitor.abort();
+        let _ = monitor.await;
+        assert!(
+            !gateway.authority_watch_started.load(Ordering::Acquire),
+            "cancelling the monitor task must clear authority_watch_started"
+        );
+
+        // A subsequent subscriber must respawn the monitor, and rotations must
+        // wake both existing and new receivers.
+        let (mut rx2, respawned) = gateway.subscribe_authority_watch_with_handle();
+        assert!(
+            respawned.is_some(),
+            "subsequent subscriber must respawn monitor"
+        );
+        assert!(gateway.authority_watch_started.load(Ordering::Acquire));
+
+        provider.generation.store(2, Ordering::Release);
+        provider.changes.send_modify(|n| *n += 1);
+
+        for rx in [&mut rx1, &mut rx2] {
+            hive_router::tokio::time::timeout(Duration::from_millis(250), rx.changed())
+                .await
+                .expect("respawned monitor must deliver generation-change wakeups")
+                .expect("watch channel must remain open");
+        }
+    }
+
+    #[ntex::test]
+    async fn watched_connection_subscribe_catches_pre_subscribe_rotation_and_skips_unwatched() {
+        #[derive(Debug)]
+        struct PushAuthProvider {
+            generation: std::sync::atomic::AtomicU64,
+            changes: hive_router::tokio::sync::watch::Sender<u64>,
+        }
+
+        impl AuthenticationProvider for PushAuthProvider {
+            fn authenticate_bearer(
+                &self,
+                _token: &str,
+            ) -> Result<crate::AuthenticatedPrincipal, crate::AuthenticationError> {
+                crate::AuthenticatedPrincipal::new(
+                    "subject",
+                    ["scope"],
+                    SystemTime::now().checked_add(Duration::from_secs(60)),
+                )
+            }
+
+            fn verification_generation(&self) -> Option<u64> {
+                Some(self.generation.load(Ordering::Acquire))
+            }
+
+            fn wait_for_authority_change(&self) -> Option<futures::future::BoxFuture<'_, ()>> {
+                let mut rx = self.changes.subscribe();
+                Some(Box::pin(async move {
+                    let _ = rx.changed().await;
+                }))
+            }
+        }
+
+        let (changes, _) = hive_router::tokio::sync::watch::channel(0_u64);
+        let provider = Arc::new(PushAuthProvider {
+            generation: std::sync::atomic::AtomicU64::new(1),
+            changes,
+        });
+        let gateway = SubscriptionGateway::new(
+            SubscriptionConfig::default(),
+            provider.clone(),
+            InternalSubscriptionEndpoint::generate().unwrap(),
+            "127.0.0.1:4000".parse().unwrap(),
+            Arc::new(RouterMetrics::default()),
+            None,
+            false,
+        );
+
+        let principal = provider.authenticate_bearer("token").unwrap();
+        // An unwatched principal produces `None` and never spawns the monitor.
+        assert!(ConnectionAuthority::from_principal("token", &principal, None).is_none());
+        assert!(!gateway.authority_watch_started.load(Ordering::Acquire));
+
+        // Simulate a rotation landing after authenticating at gen 1 and before
+        // subscribing to the shared monitor.
+        let authority = ConnectionAuthority::from_principal("token", &principal, Some(1))
+            .expect("tracked verification generation produces ConnectionAuthority");
+        provider.generation.store(2, Ordering::Release);
+        provider.changes.send_modify(|n| *n += 1);
+
+        let mut rx = gateway.subscribe_authority_watch_for(&authority);
+        assert!(gateway.authority_watch_started.load(Ordering::Acquire));
+        hive_router::tokio::time::timeout(Duration::from_millis(100), rx.changed())
+            .await
+            .expect("rotation between auth and subscribe must immediately mark receiver changed")
+            .expect("watch channel must remain open");
+    }
+
     #[test]
     fn indexed_operation_lookup_stays_synchronized_across_insert_remove_and_terminate() {
         let gateway = test_gateway();
@@ -3672,8 +3952,9 @@ mod tests {
             )
             .bridge_queue_capacity()
         };
-        assert_eq!(make(2), DEFAULT_BRIDGE_QUEUE_CAPACITY);
-        assert_eq!(make(32), DEFAULT_BRIDGE_QUEUE_CAPACITY);
+        assert_eq!(make(2), MIN_BRIDGE_QUEUE_CAPACITY);
+        assert_eq!(make(32), 32);
+        assert_eq!(make(256), 256);
         assert_eq!(make(1024), 1024);
         assert_eq!(make(100_000), MAX_BRIDGE_QUEUE_CAPACITY);
     }
