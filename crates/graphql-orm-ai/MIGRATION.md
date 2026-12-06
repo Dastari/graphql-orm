@@ -12,22 +12,31 @@ supersedes: []
 
 ## 0.196.0 to 0.200.0: scope key bounds, injectable session clock, and usage/waiter follow-ups
 
-**No action** for existing hosts unless a caller constructs `AiScope` values
-exceeding 450 UTF-16 code units per component (`scope.id` / `tenant_id`) or
-1,536 combined UTF-16 bytes across `(kind, id, tenant_id)`. No schema or data
-migration is needed (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`; versions
-`0.197.0`–`0.199.0` are reserved on `next/breaking`).
+**Action needed** for hosts whose SQLite or PostgreSQL `AiScope` components
+(`kind`, `id`, or `tenant_id`) can exceed 450 UTF-16 code units per component
+or 768 combined UTF-16 code units (1,536 UTF-16 bytes). No schema migration is
+needed (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`; versions
+`0.197.0`–`0.199.0` are reserved on `next/breaking`), and no data migration path
+is provided for over-bound scopes.
 
 - **Cross-backend `AiScope` persistence bounds (#1124):** shared scope
   validation now enforces `AI_SCOPE_KIND_MAX_UTF8_BYTES` (`128`),
   `AI_SCOPE_COMPONENT_MAX_UTF8_BYTES` (`512`),
   `AI_SCOPE_COMPONENT_MAX_UTF16_UNITS` (`450`, matching MSSQL `NVARCHAR(450)`),
-  and `AI_SCOPE_MAX_COMBINED_UTF16_BYTES` (`1_536` UTF-16 bytes across `kind`,
-  `id`, and optional `tenant_id`) so every accepted scope fits within SQL
-  Server's 1,700-byte nonclustered index key limit on
-  `idx_graphql_orm_ai_budget_reservations_scope_state`. Over-long scopes now
-  fail closed with `AiError::InvalidInput` before any database write on
-  SQLite, PostgreSQL, and MSSQL.
+  and `AI_SCOPE_MAX_COMBINED_UTF16_BYTES` (`1_536` UTF-16 bytes / `768`
+  combined UTF-16 units across `kind`, `id`, and optional `tenant_id`) so every
+  accepted scope fits within SQL Server's 1,700-byte nonclustered index key
+  limit on `idx_graphql_orm_ai_budget_reservations_scope_state`. Over-long
+  scopes now fail closed with `AiError::InvalidInput` before any database write
+  on SQLite, PostgreSQL, and MSSQL. In addition, egress (`orm_egress.rs`) and
+  tool-call contexts (`orm_tools.rs`) tighten from the previous 1,024-byte
+  `scope.id` cap to 450 UTF-16 units and now validate `tenant_id`. Existing
+  SQLite/PostgreSQL rows previously stored with over-bound scopes remain
+  readable through retention and export (`orm_session_retention.rs` retains the
+  legacy 128/512/512 read bounds), but later writes, message sends, or budget
+  reservations targeting those scopes fail closed with `AiError::InvalidInput`.
+  Audit existing scope generators and persisted SQLite/PostgreSQL scopes before
+  upgrading if any component can exceed the new bounds.
 - **Injectable `Clock` on `OrmAiSessionService` (#1126):** call the additive
   `.with_clock(clock)` builder to share an injected `Arc<dyn Clock>` with
   `OrmAiRunService` and other clock-driven services; callers that omit it
@@ -41,10 +50,15 @@ migration is needed (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`; versions
   - Concurrent duplicate writes now retry on
     `OrmErrorCode::ConstraintViolation` as well as `OrmErrorCode::Conflict`.
   - `AiHarnessDiscoveryService` gains an additive default method
-    `resolve_harnesses(&self, principal, scope, instance_ids)` so hosts that
-    probe harnesses on demand can avoid probing unrelated broken harnesses
-    during ingestion; `OrmAiExternalUsageIngestionService` validates only
-    instances referenced by the batch.
+    `resolve_harnesses(&self, principal, scope, instance_ids)` (defaulting to
+    `list_harnesses` filtered to `instance_ids`), and
+    `OrmAiExternalUsageIngestionService` validates only instances referenced by
+    the batch. Filtering isolates unrelated invalid or duplicate *entries*
+    returned by discovery implementations, while hosts whose `list_harnesses`
+    fails as a whole when an unrelated probe errors must override
+    `resolve_harnesses`. Overriding `resolve_harnesses` on the bundled
+    `LocalHarnessControlPlaneHost` (`graphql-orm-ai-harnesses`) is tracked as
+    follow-up `#1137`.
   - `AiUsageDetailView` now implements `Default` and provides
     `AiUsageDetailView::new(id, source, created_at)` for host-built detail
     pages.
@@ -64,8 +78,12 @@ migration is needed (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`; versions
   `OrmAiSubscriptionWaitService::claim_next` removes the 8-per-pass failure
   rotation write cap (bounding rotation writes by `maximum_candidate_scan`),
   rate-limits repeat-failure `tracing::warn!` logs to once per 60-second
-  interval per waiter even under faster retry cadences, and records a new
-  durable audit event when a waiter's failure kind changes mid-episode.
+  interval per waiter even under faster retry cadences, and provides
+  best-effort, per-service-instance auditing when a waiter's failure kind
+  changes mid-episode (tracked in an in-memory map capped at 1,024 waiters,
+  writing at most one durable audit row per distinct failure kind per episode
+  on a given service instance; kind transitions across separate worker
+  processes, restarts, or after state eviction are not re-audited).
 
 ## 0.195.0 to 0.196.0: session triage test clock
 

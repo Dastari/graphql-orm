@@ -45,6 +45,17 @@ use crate::{
 const MAXIMUM_SAFE_FINGERPRINT_BYTES: usize = 64;
 const REPEAT_FAILURE_WARN_COOLDOWN_SECONDS: i64 = 60;
 const MAXIMUM_TRACKED_FAILURE_STATES: usize = 1_024;
+const FAILURE_KIND_CLAIM_FAILED: u8 = 1 << 0;
+const FAILURE_KIND_QUARANTINE_FAILED: u8 = 1 << 1;
+const FAILURE_KIND_OTHER: u8 = 1 << 2;
+
+fn failure_kind_bit(audit_action: &'static str) -> u8 {
+    match audit_action {
+        "ai.subscription_wait.claim_candidate_failed" => FAILURE_KIND_CLAIM_FAILED,
+        "ai.subscription_wait.claim_quarantine_failed" => FAILURE_KIND_QUARANTINE_FAILED,
+        _ => FAILURE_KIND_OTHER,
+    }
+}
 
 /// Deployment-owned persistence and worker ceilings for durable waits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -478,22 +489,28 @@ impl OrmAiSubscriptionWaitService {
     }
 
     fn failure_kind_changed(&self, waiter_id: Uuid, audit_action: &'static str) -> bool {
+        let bit = failure_kind_bit(audit_action);
         let guard = self
             .failure_episode_state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         guard
             .get(&waiter_id)
-            .is_some_and(|state| state.last_audit_action != audit_action)
+            .is_some_and(|state| state.audited_kinds & bit == 0)
     }
 
     fn record_failure_warning(&self, waiter_id: Uuid, now_unix: i64, audit_action: &'static str) {
+        let bit = failure_kind_bit(audit_action);
         let mut guard = self
             .failure_episode_state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !guard.contains_key(&waiter_id)
-            && guard.len() >= MAXIMUM_TRACKED_FAILURE_STATES
+        if let Some(state) = guard.get_mut(&waiter_id) {
+            state.last_warned_at = now_unix;
+            state.audited_kinds |= bit;
+            return;
+        }
+        if guard.len() >= MAXIMUM_TRACKED_FAILURE_STATES
             && let Some(oldest_id) = guard
                 .iter()
                 .min_by_key(|(_, state)| state.last_warned_at)
@@ -505,7 +522,7 @@ impl OrmAiSubscriptionWaitService {
             waiter_id,
             WaiterFailureState {
                 last_warned_at: now_unix,
-                last_audit_action: audit_action,
+                audited_kinds: bit,
             },
         );
     }
@@ -517,15 +534,16 @@ impl OrmAiSubscriptionWaitService {
         previous_rotation_stamp: Option<i64>,
         audit_action: &'static str,
     ) -> bool {
+        let bit = failure_kind_bit(audit_action);
         let mut guard = self
             .failure_episode_state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(state) = guard.get_mut(&waiter_id) {
+            state.audited_kinds |= bit;
             if now_unix.saturating_sub(state.last_warned_at) >= REPEAT_FAILURE_WARN_COOLDOWN_SECONDS
             {
                 state.last_warned_at = now_unix;
-                state.last_audit_action = audit_action;
                 return true;
             }
             return false;
@@ -550,7 +568,7 @@ impl OrmAiSubscriptionWaitService {
             waiter_id,
             WaiterFailureState {
                 last_warned_at: anchor,
-                last_audit_action: audit_action,
+                audited_kinds: bit,
             },
         );
         should_warn
@@ -1028,10 +1046,17 @@ impl OrmAiSubscriptionWaitService {
     /// claim, release, quarantine, adoption, or cancellation. A durable audit
     /// row (`ai.subscription_wait.claim_quarantine_failed` or
     /// `ai.subscription_wait.claim_candidate_failed`) is written when a waiter
-    /// first transitions into the rotated failing state and whenever its
-    /// observed failure kind changes mid-episode; repeat failures of the same
-    /// kind rotate `row_version` without inserting additional audit rows and
-    /// rate-limit `tracing::warn!` to at most once per
+    /// first transitions into the rotated failing state. Mid-episode
+    /// failure-kind transitions are additionally audited on a best-effort,
+    /// per-service-instance basis using an in-memory map capped at
+    /// `MAXIMUM_TRACKED_FAILURE_STATES` (1,024 waiters), writing at most one
+    /// durable audit row per distinct failure kind per episode on a given
+    /// service instance (preventing unbounded audit growth if a waiter
+    /// oscillates between failure kinds); kind transitions observed across
+    /// separate worker processes, restarts, or after state eviction are not
+    /// re-audited. Repeat failures of an already-audited kind rotate
+    /// `row_version` without inserting additional audit rows and rate-limit
+    /// `tracing::warn!` to at most once per
     /// `REPEAT_FAILURE_WARN_COOLDOWN_SECONDS` (60 s) per waiter. Per-pass
     /// failure-rotation work is bounded directly by
     /// `self.limits.maximum_candidate_scan()`. Successful claim-time quarantine
@@ -1526,9 +1551,13 @@ impl OrmAiSubscriptionWaitService {
     /// Rotates a failed candidate behind peers by bumping its `row_version` and
     /// `updated_at` and stamping `claim_expires_at` to `now` on the unowned
     /// `waiting` row (never a live claim lease). Writes a durable audit row on
-    /// the first transition into the rotated failing state or when the observed
-    /// failure kind changes mid-episode; repeat failures of the same kind avoid
-    /// inserting additional audit rows.
+    /// the first transition into the rotated failing state or when
+    /// `failed.audit_on_kind_change` signals a best-effort, per-instance
+    /// mid-episode failure-kind change (capped to at most one audit row per
+    /// distinct failure kind per episode on a given service instance; kind
+    /// changes across separate worker processes, restarts, or after in-memory
+    /// state eviction are not re-audited). Repeat failures of an
+    /// already-audited kind avoid inserting additional audit rows.
     async fn record_candidate_failure_and_rotate(
         &self,
         failed: FailedWaiterCandidate,
@@ -3974,7 +4003,7 @@ struct WaiterClaimAttemptState {
 #[derive(Clone, Copy, Debug)]
 struct WaiterFailureState {
     last_warned_at: i64,
-    last_audit_action: &'static str,
+    audited_kinds: u8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -6981,8 +7010,10 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn claim_next_repeat_failure_warning_is_true_rate_limit() {
-        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-        use tracing::instrument::WithSubscriber as _;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        const CLAIM_ACTION: &str = "ai.subscription_wait.claim_candidate_failed";
+        const QUARANTINE_ACTION: &str = "ai.subscription_wait.claim_quarantine_failed";
 
         struct RefuseWaitAdoptionReads {
             refuse: Arc<AtomicBool>,
@@ -7008,44 +7039,6 @@ mod tests {
             }
         }
 
-        struct CountingSubscriber {
-            warns: Arc<AtomicUsize>,
-            debugs: Arc<AtomicUsize>,
-        }
-
-        impl tracing::Subscriber for CountingSubscriber {
-            fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-                metadata.target().contains("orm_subscription_waits")
-            }
-
-            fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-                tracing::span::Id::from_u64(1)
-            }
-
-            fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
-
-            fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {
-            }
-
-            fn event(&self, event: &tracing::Event<'_>) {
-                if !event.metadata().target().contains("orm_subscription_waits") {
-                    return;
-                }
-                match *event.metadata().level() {
-                    tracing::Level::WARN => {
-                        self.warns.fetch_add(1, Ordering::SeqCst);
-                    }
-                    tracing::Level::DEBUG => {
-                        self.debugs.fetch_add(1, Ordering::SeqCst);
-                    }
-                    _ => {}
-                }
-            }
-
-            fn enter(&self, _span: &tracing::span::Id) {}
-            fn exit(&self, _span: &tracing::span::Id) {}
-        }
-
         let limits = AiSubscriptionWaitLimits::new(
             Duration::minutes(2),
             Duration::minutes(5),
@@ -7056,96 +7049,227 @@ mod tests {
         )
         .expect("limits");
         let fixture = wait_fixture_with_limits(limits).await;
-        let _wait = fixture.register().await;
+        let wait = fixture.register().await;
+        let waiter_id = wait.waiter_id().0;
 
         let refuse = Arc::new(AtomicBool::new(true));
         let mut guarded_db = fixture.database.clone();
         guarded_db.set_entity_policy(RefuseWaitAdoptionReads {
             refuse: refuse.clone(),
         });
-        let guarded_runs = OrmAiRunService::new(
-            guarded_db,
-            fixture.clock.clone(),
-            crate::AiRunServiceLimits::new(Duration::minutes(5), Duration::minutes(5), 16, 3, 8)
+        let make_guarded_service = || {
+            let guarded_runs = OrmAiRunService::new(
+                guarded_db.clone(),
+                fixture.clock.clone(),
+                crate::AiRunServiceLimits::new(
+                    Duration::minutes(5),
+                    Duration::minutes(5),
+                    16,
+                    3,
+                    8,
+                )
                 .expect("run limits"),
-        );
-        let guarded_service = OrmAiSubscriptionWaitService::new(
-            guarded_runs,
-            fixture.runtime.clone(),
-            fixture.sources.clone(),
-            Arc::new(TestRules(fixture.rules.clone())),
-            Arc::new(TestEgressAudit),
-            fixture.clock.clone(),
-            limits,
-        )
-        .with_provider_session_service(fixture.provider_sessions.clone());
-
-        let warns = Arc::new(AtomicUsize::new(0));
-        let debugs = Arc::new(AtomicUsize::new(0));
-        let subscriber = CountingSubscriber {
-            warns: warns.clone(),
-            debugs: debugs.clone(),
+            );
+            OrmAiSubscriptionWaitService::new(
+                guarded_runs,
+                fixture.runtime.clone(),
+                fixture.sources.clone(),
+                Arc::new(TestRules(fixture.rules.clone())),
+                Arc::new(TestEgressAudit),
+                fixture.clock.clone(),
+                limits,
+            )
+            .with_provider_session_service(fixture.provider_sessions.clone())
         };
 
-        async {
-            // t=0: first failure emits WARN.
-            assert!(matches!(
-                guarded_service.claim_next("rate-limit-worker").await,
-                Err(AiError::Forbidden)
-            ));
-            assert_eq!(warns.load(Ordering::SeqCst), 1);
-            assert_eq!(debugs.load(Ordering::SeqCst), 0);
+        // 1. Direct deterministic unit test of the rate-limit decision logic
+        //    (avoiding global tracing-core callsite interest races across parallel tests).
+        let unit_service = make_guarded_service();
+        let synthetic_waiter = Uuid::new_v4();
+        unit_service.record_failure_warning(synthetic_waiter, 1_000, CLAIM_ACTION);
+        for offset in [10, 20, 30, 40, 50] {
+            assert!(
+                !unit_service.should_warn_repeat_failure(
+                    synthetic_waiter,
+                    1_000 + offset,
+                    Some(1_000 + offset - 10),
+                    CLAIM_ACTION,
+                ),
+                "t=+{offset}s must remain suppressed within the 60s window"
+            );
+        }
+        assert!(
+            unit_service.should_warn_repeat_failure(
+                synthetic_waiter,
+                1_060,
+                Some(1_050),
+                CLAIM_ACTION,
+            ),
+            "true 60s rate limit must warn again at t=+60s despite 10s retry cadence"
+        );
+        assert!(
+            !unit_service.should_warn_repeat_failure(
+                synthetic_waiter,
+                1_070,
+                Some(1_060),
+                CLAIM_ACTION,
+            ),
+            "t=+70s must remain suppressed after the t=+60s warning"
+        );
+        assert!(
+            unit_service.should_warn_repeat_failure(
+                synthetic_waiter,
+                1_120,
+                Some(1_070),
+                CLAIM_ACTION,
+            ),
+            "true 60s rate limit must warn again at t=+120s"
+        );
 
-            // t=10, 20, 30, 40, 50: retries within the 60s window emit DEBUG only.
-            for step in 1..=5 {
-                fixture.clock.advance_seconds(10);
-                assert!(matches!(
-                    guarded_service.claim_next("rate-limit-worker").await,
-                    Err(AiError::Forbidden)
-                ));
-                assert_eq!(
-                    warns.load(Ordering::SeqCst),
-                    1,
-                    "step {step} (t={}s) must remain suppressed within 60s window",
-                    step * 10
-                );
-                assert_eq!(debugs.load(Ordering::SeqCst), step);
-            }
+        // Restart seeding from a persisted rotation stamp: within 60s stays quiet
+        // and anchors at the persisted stamp so the next warning fires at +60s.
+        let restarted_waiter = Uuid::new_v4();
+        assert!(
+            !unit_service.should_warn_repeat_failure(
+                restarted_waiter,
+                2_010,
+                Some(2_000),
+                CLAIM_ACTION,
+            ),
+            "restart 10s after persisted rotation stamp must not burst a warning"
+        );
+        assert!(
+            !unit_service.should_warn_repeat_failure(
+                restarted_waiter,
+                2_050,
+                Some(2_010),
+                CLAIM_ACTION,
+            ),
+            "restart anchor must stay at persisted stamp 2_000 through t=2_050"
+        );
+        assert!(
+            unit_service.should_warn_repeat_failure(
+                restarted_waiter,
+                2_060,
+                Some(2_050),
+                CLAIM_ACTION,
+            ),
+            "restart anchor 2_000 must allow warning at t=2_060"
+        );
 
-            // t=60: 60s elapsed since the last WARN at t=0, even though retries
-            // ran every 10s -> MUST emit a second WARN!
+        // Restart when persisted rotation stamp is already >= 60s old warns immediately.
+        let stale_restart_waiter = Uuid::new_v4();
+        assert!(unit_service.should_warn_repeat_failure(
+            stale_restart_waiter,
+            3_060,
+            Some(3_000),
+            CLAIM_ACTION,
+        ));
+        assert!(!unit_service.should_warn_repeat_failure(
+            stale_restart_waiter,
+            3_070,
+            Some(3_060),
+            CLAIM_ACTION,
+        ));
+
+        // Failure-kind change tracking: audits each distinct kind at most once per episode
+        // (preventing unbounded audit growth under A/B/A/B oscillation).
+        assert!(!unit_service.failure_kind_changed(synthetic_waiter, CLAIM_ACTION));
+        assert!(unit_service.failure_kind_changed(synthetic_waiter, QUARANTINE_ACTION));
+        unit_service.record_failure_warning(synthetic_waiter, 1_125, QUARANTINE_ACTION);
+        assert!(!unit_service.failure_kind_changed(synthetic_waiter, QUARANTINE_ACTION));
+        assert!(
+            !unit_service.failure_kind_changed(synthetic_waiter, CLAIM_ACTION),
+            "oscillating back to an already-audited failure kind in the same episode must not re-audit"
+        );
+        unit_service.clear_failure_episode(synthetic_waiter);
+        assert!(!unit_service.failure_kind_changed(synthetic_waiter, QUARANTINE_ACTION));
+
+        // 2. End-to-end claim_next state-machine check across t=0..180s (including restart).
+        let guarded_service = make_guarded_service();
+        let last_warned_at = |svc: &OrmAiSubscriptionWaitService| {
+            svc.failure_episode_state
+                .lock()
+                .expect("failure episode mutex")
+                .get(&waiter_id)
+                .map(|state| state.last_warned_at)
+        };
+
+        // t=0: first failure transition records initial warning anchor at TEST_NOW.
+        assert!(matches!(
+            guarded_service.claim_next("rate-limit-worker").await,
+            Err(AiError::Forbidden)
+        ));
+        assert_eq!(last_warned_at(&guarded_service), Some(TEST_NOW));
+
+        // t=10, 20, 30, 40, 50: rotation stamp advances on disk, warning anchor stays at TEST_NOW.
+        for step in 1..=5_i64 {
             fixture.clock.advance_seconds(10);
             assert!(matches!(
                 guarded_service.claim_next("rate-limit-worker").await,
                 Err(AiError::Forbidden)
             ));
             assert_eq!(
-                warns.load(Ordering::SeqCst),
-                2,
-                "true 60s rate limit must warn again at t=60s despite 10s retry cadence"
+                last_warned_at(&guarded_service),
+                Some(TEST_NOW),
+                "step {step} (t={}s) must keep warning anchor at TEST_NOW",
+                step * 10
             );
-            assert_eq!(debugs.load(Ordering::SeqCst), 5);
-
-            // t=70: suppressed again for the next 60s window.
-            fixture.clock.advance_seconds(10);
-            assert!(matches!(
-                guarded_service.claim_next("rate-limit-worker").await,
-                Err(AiError::Forbidden)
-            ));
-            assert_eq!(warns.load(Ordering::SeqCst), 2);
-            assert_eq!(debugs.load(Ordering::SeqCst), 6);
-
-            // t=120: 60s elapsed since the t=60 WARN -> emits third WARN.
-            fixture.clock.advance_seconds(50);
-            assert!(matches!(
-                guarded_service.claim_next("rate-limit-worker").await,
-                Err(AiError::Forbidden)
-            ));
-            assert_eq!(warns.load(Ordering::SeqCst), 3);
-            assert_eq!(debugs.load(Ordering::SeqCst), 6);
+            let persisted = AiSubscriptionWaiterRecord::find_by_id(&fixture.database, &waiter_id)
+                .await
+                .expect("waiter lookup")
+                .expect("waiter exists");
+            assert_eq!(persisted.claim_expires_at, Some(TEST_NOW + step * 10));
         }
-        .with_subscriber(subscriber)
-        .await;
+
+        // t=60: 60s elapsed since TEST_NOW -> warning anchor advances to TEST_NOW + 60.
+        fixture.clock.advance_seconds(10);
+        assert!(matches!(
+            guarded_service.claim_next("rate-limit-worker").await,
+            Err(AiError::Forbidden)
+        ));
+        assert_eq!(last_warned_at(&guarded_service), Some(TEST_NOW + 60));
+
+        // t=70: suppressed again -> anchor stays at TEST_NOW + 60.
+        fixture.clock.advance_seconds(10);
+        assert!(matches!(
+            guarded_service.claim_next("rate-limit-worker").await,
+            Err(AiError::Forbidden)
+        ));
+        assert_eq!(last_warned_at(&guarded_service), Some(TEST_NOW + 60));
+
+        // t=120: 60s elapsed since t=60 -> warning anchor advances to TEST_NOW + 120.
+        fixture.clock.advance_seconds(50);
+        assert!(matches!(
+            guarded_service.claim_next("rate-limit-worker").await,
+            Err(AiError::Forbidden)
+        ));
+        assert_eq!(last_warned_at(&guarded_service), Some(TEST_NOW + 120));
+
+        // Simulated restart at t=130 (10s after persisted rotation stamp TEST_NOW + 120):
+        // fresh service seeds from the persisted stamp rather than warning immediately,
+        // then warns at t=180.
+        let restarted_service = make_guarded_service();
+        fixture.clock.advance_seconds(10);
+        assert!(matches!(
+            restarted_service.claim_next("rate-limit-worker").await,
+            Err(AiError::Forbidden)
+        ));
+        assert_eq!(last_warned_at(&restarted_service), Some(TEST_NOW + 120));
+
+        fixture.clock.advance_seconds(40);
+        assert!(matches!(
+            restarted_service.claim_next("rate-limit-worker").await,
+            Err(AiError::Forbidden)
+        ));
+        assert_eq!(last_warned_at(&restarted_service), Some(TEST_NOW + 120));
+
+        fixture.clock.advance_seconds(10);
+        assert!(matches!(
+            restarted_service.claim_next("rate-limit-worker").await,
+            Err(AiError::Forbidden)
+        ));
+        assert_eq!(last_warned_at(&restarted_service), Some(TEST_NOW + 180));
     }
 
     #[cfg(feature = "sqlite")]

@@ -292,7 +292,8 @@ async fn reserve_for_usage_test(
         Arc::new(AllowAllAiAccess),
         Arc::new(AllowAllProtection),
         Arc::new(DatabaseManagedContentProtector),
-    );
+    )
+    .with_clock(clock.clone());
     let session_id = match existing_session {
         Some(id) => id,
         None => {

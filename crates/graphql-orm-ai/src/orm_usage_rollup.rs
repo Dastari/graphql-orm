@@ -746,9 +746,13 @@ impl AiUsageRollupService for OrmAiUsageRollupService {
 /// the host's [`AiHarnessDiscoveryService`] via
 /// [`AiHarnessDiscoveryService::resolve_harnesses`], requiring that every
 /// referenced instance exists in `scope`, is enabled, matches `harness_kind`,
-/// and carries live `usage_access == AiHarnessUsageAccess::Allowed`. Enforces
-/// owner-principal tenant isolation, live runtime recovery epochs, atomic
-/// batch rollback on payload conflict, and per-scope idempotent
+/// and carries live `usage_access == AiHarnessUsageAccess::Allowed`. Filtering
+/// isolates unrelated invalid or duplicate *entries* returned by discovery,
+/// while hosts whose `list_harnesses` fails as a whole on an unrelated probe
+/// must override [`AiHarnessDiscoveryService::resolve_harnesses`] (tracked for
+/// the bundled `LocalHarnessControlPlaneHost` in `graphql-orm-ai-harnesses` as
+/// `#1137`). Enforces owner-principal tenant isolation, live runtime recovery
+/// epochs, atomic batch rollback on payload conflict, and per-scope idempotent
 /// `(scope_key, dedupe_key)` deduplication (with bounded retries on concurrent
 /// duplicate writes).
 ///
@@ -1145,6 +1149,9 @@ impl AiExternalUsageIngestionService for OrmAiExternalUsageIngestionService {
                     // PostgreSQL, MSSQL, and SQLite); retry so exact
                     // duplicates skip idempotently while payload mismatches
                     // still roll back atomically and fail closed with Conflict.
+                    // The loop is bounded (`MAXIMUM_INGEST_TRANSACTION_RETRIES = 4`),
+                    // so any non-duplicate constraint error also terminates
+                    // cleanly after the bounded retries.
                     tokio::task::yield_now().await;
                 }
                 Err(error) => return Err(map_transaction(error)),

@@ -136,11 +136,13 @@ pub trait AiHarnessDiscoveryService: Send + Sync {
     ///
     /// The default implementation delegates to [`Self::list_harnesses`] once
     /// and retains only entries whose `instance_id` appears in `instance_ids`.
-    /// Hosts whose `list_harnesses` probes every configured harness (for
-    /// example local-process discovery hosts) should override this method to
-    /// inspect only the requested instances so an unrelated broken or
-    /// misconfigured harness cannot block consent verification for healthy
-    /// instances.
+    /// That filtering isolates unrelated invalid or duplicate *entries*
+    /// returned by discovery implementations, but does not prevent a whole-list
+    /// error when [`Self::list_harnesses`] fails on an unrelated probe. Hosts
+    /// whose `list_harnesses` fails as a whole must override this method to
+    /// inspect only the requested instances (overriding `resolve_harnesses` on
+    /// the bundled `LocalHarnessControlPlaneHost` in `graphql-orm-ai-harnesses`
+    /// is tracked as follow-up `#1137`).
     ///
     /// # Errors
     ///

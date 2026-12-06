@@ -10,25 +10,37 @@ supersedes: []
 
 # graphql-orm-ai
 
-AI 0.200.0 is a strictly additive follow-up release (`AI_SCHEMA_MODULE_VERSION`
-remains `0.90.0`; versions `0.197.0`–`0.199.0` are reserved on `next/breaking`):
-tightens shared `AiScope` persistence bounds (`AI_SCOPE_COMPONENT_MAX_UTF16_UNITS = 450`,
-`AI_SCOPE_MAX_COMBINED_UTF16_BYTES = 1_536`) so every validated scope fits
+AI 0.200.0 is a post-Train-7 follow-up release (`AI_SCHEMA_MODULE_VERSION`
+remains `0.90.0`; versions `0.197.0`–`0.199.0` are reserved on `next/breaking`;
+**Action needed** for hosts whose SQLite/PostgreSQL scopes can exceed 450 UTF-16
+units per component or 768 combined units): tightens shared `AiScope`
+persistence bounds (`AI_SCOPE_COMPONENT_MAX_UTF16_UNITS = 450`,
+`AI_SCOPE_MAX_COMBINED_UTF16_BYTES = 1_536`) — including egress (`orm_egress.rs`)
+and tool-call contexts (`orm_tools.rs`), which drop from 1,024-byte `scope.id`
+to 450 UTF-16 units and now validate `tenant_id` — so every validated scope fits
 within SQL Server's 1,700-byte nonclustered index key limit before any write
-(#1124); adds additive `OrmAiSessionService::with_clock` so session and run
-services share one clock (#1126); makes external usage ingestion batches atomic
-on mid-batch `Conflict`, retries concurrent unique-constraint races on
-`OrmErrorCode::ConstraintViolation`, adds additive
-`AiHarnessDiscoveryService::resolve_harnesses` so ingestion resolves only
-referenced instances, adds `Default` / `AiUsageDetailView::new`, and clarifies
-matched-row `max_rows_scanned`, `(created_at DESC, id DESC)` index /
+while existing over-bound SQLite/PostgreSQL rows stay readable through
+retention/export but fail later writes, sends, or budget reservations with
+`AiError::InvalidInput` (#1124); adds additive `OrmAiSessionService::with_clock`
+so session and run services share one clock (#1126); makes external usage
+ingestion batches atomic on mid-batch `Conflict`, retries concurrent
+unique-constraint races on `OrmErrorCode::ConstraintViolation`, adds additive
+`AiHarnessDiscoveryService::resolve_harnesses` (filtering isolates unrelated
+invalid or duplicate *entries* returned by discovery, while hosts whose
+`list_harnesses` fails as a whole must override `resolve_harnesses`; the
+bundled `LocalHarnessControlPlaneHost` override is tracked as `#1137`), adds
+`Default` / `AiUsageDetailView::new`, and clarifies matched-row
+`max_rows_scanned`, `(created_at DESC, id DESC)` index /
 `created_from`–`created_to` filtering guidance, bundled IANA tzdb (`2026f` via
 `jiff-tzdb 0.1.10`, governed by consumer `Cargo.lock`), pre-transaction consent
 check TOCTOU semantics, and the trusted `AiHarnessDiscoveryService` boundary
 (#1127); and updates `OrmAiSubscriptionWaitService::claim_next` to bound
 failure-rotation writes by `maximum_candidate_scan`, emit true 60-second
-rate-limited repeat-failure warnings, and audit mid-episode failure-kind
-changes (#1128).
+rate-limited repeat-failure warnings, and perform best-effort,
+per-service-instance auditing of mid-episode failure-kind changes (capped in
+memory at 1,024 waiters and at most one audit row per distinct kind per episode;
+transitions across processes, restarts, or after eviction are not re-audited)
+(#1128).
 See the [migration guide](MIGRATION.md#01960-to-02000-scope-key-bounds-injectable-session-clock-and-usagewaiter-follow-ups).
 
 AI 0.196.0 changes tests only: the session triage test fixture no longer

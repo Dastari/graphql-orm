@@ -12,18 +12,24 @@ supersedes: []
 
 ## Unreleased - 0.200.0
 
-- **Fixed (scope persistence bounds across backends, #1124):** tightened shared
-  `AiScope` validation across budget, usage, usage-rollup, configuration,
-  pricing, sessions, skills, rules, egress, and tool-context services with
-  exported constants `AI_SCOPE_KIND_MAX_UTF8_BYTES` (`128`),
+- **Changed (scope persistence bounds across backends, #1124):** tightened
+  shared `AiScope` validation across budget, usage, usage-rollup,
+  configuration, pricing, sessions, skills, rules, egress, and tool-context
+  services with exported constants `AI_SCOPE_KIND_MAX_UTF8_BYTES` (`128`),
   `AI_SCOPE_COMPONENT_MAX_UTF8_BYTES` (`512`),
   `AI_SCOPE_COMPONENT_MAX_UTF16_UNITS` (`450`, matching MSSQL
   `NVARCHAR(450)`), and `AI_SCOPE_MAX_COMBINED_UTF16_BYTES` (`1_536` UTF-16
-  bytes across `kind`, `id`, and optional `tenant_id`). Over-long scopes now
-  fail closed with typed `AiError::InvalidInput` before any database write on
-  SQLite, PostgreSQL, and MSSQL instead of exceeding SQL Server's 1,700-byte
-  nonclustered index key limit on
-  `idx_graphql_orm_ai_budget_reservations_scope_state`.
+  bytes / `768` combined UTF-16 units across `kind`, `id`, and optional
+  `tenant_id`). Over-long scopes now fail closed with typed
+  `AiError::InvalidInput` before any database write on SQLite, PostgreSQL, and
+  MSSQL instead of exceeding SQL Server's 1,700-byte nonclustered index key
+  limit on `idx_graphql_orm_ai_budget_reservations_scope_state`. Egress
+  (`orm_egress.rs`) and tool-call contexts (`orm_tools.rs`) tighten from the
+  previous 1,024-byte `scope.id` cap to 450 UTF-16 units and now validate
+  `tenant_id`. Existing SQLite/PostgreSQL rows stored with over-bound scopes
+  remain readable through retention/export (`orm_session_retention.rs` keeps the
+  legacy 128/512/512 read bounds) but fail later writes, sends, or budget
+  reservations with `AiError::InvalidInput`.
 - **Added (injectable session clock, #1126):** added additive builder
   `OrmAiSessionService::with_clock(Arc<dyn Clock>)` (defaulting to
   `SystemClock`) so hosts and tests can share one clock across session and run
@@ -42,10 +48,14 @@ supersedes: []
     `AiHarnessDiscoveryService::resolve_harnesses(&self, principal, scope, instance_ids)`
     (defaulting to `list_harnesses` filtered to `instance_ids`) and updated
     `OrmAiExternalUsageIngestionService` to resolve and validate only harness
-    instances referenced by the batch so unrelated broken or duplicate
-    discovery entries cannot block ingestion for consented instances (while
-    still rejecting invalid, duplicate, disabled, mismatched, unknown, or
-    unconsented referenced instances).
+    instances referenced by the batch. Filtering isolates unrelated invalid or
+    duplicate *entries* returned by discovery implementations (while still
+    rejecting invalid, duplicate, disabled, mismatched, unknown, or unconsented
+    referenced instances), whereas hosts whose `list_harnesses` fails as a
+    whole when an unrelated probe errors must override `resolve_harnesses`
+    (overriding `resolve_harnesses` on the bundled
+    `LocalHarnessControlPlaneHost` in `graphql-orm-ai-harnesses` is tracked as
+    follow-up `#1137`).
   - Added `Default` and `AiUsageDetailView::new(...)` for host construction of
     detail pages.
   - Clarified rustdoc and docs for `max_rows_scanned` (bounds matched rows, not
@@ -62,11 +72,14 @@ supersedes: []
   - Changed repeat-failure warning cooldown to a true per-waiter 60-second rate
     limit rather than suppressing warnings permanently when retried faster than
     the cooldown interval.
-  - Audited mid-episode failure-kind transitions (for example
+  - Added best-effort, per-service-instance auditing for mid-episode
+    failure-kind transitions (for example
     `ai.subscription_wait.claim_candidate_failed` transitioning to
-    `ai.subscription_wait.claim_quarantine_failed`) with a new durable audit
-    event while still suppressing duplicate rows for repeated failures of the
-    same kind.
+    `ai.subscription_wait.claim_quarantine_failed`) using an in-memory map
+    capped at 1,024 waiters (writing at most one durable audit row per distinct
+    failure kind per episode on a given service instance so oscillating failure
+    kinds cannot cause unbounded audit growth; transitions across separate
+    worker processes, restarts, or after state eviction are not re-audited).
 - **No schema changes:** `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
 
 ## Unreleased - 0.196.0

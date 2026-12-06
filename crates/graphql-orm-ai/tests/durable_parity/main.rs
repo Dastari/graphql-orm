@@ -832,14 +832,16 @@ async fn owned_database_runs_generated_migration_sessions_skills_rules_and_fenci
         Some(&AiRestoreAuditStatus::Complete)
     );
 
+    let now = OffsetDateTime::from_unix_timestamp(OffsetDateTime::now_utc().unix_timestamp())
+        .expect("current whole-second test time should validate");
+    let clock = Arc::new(FixedClock::new(now));
     let sessions = OrmAiSessionService::new(
         database.clone(),
         Arc::new(AllowAll),
         Arc::new(ProtectionPolicy),
         Arc::new(DatabaseManagedContentProtector),
-    );
-    let now = OffsetDateTime::from_unix_timestamp(OffsetDateTime::now_utc().unix_timestamp())
-        .expect("current whole-second test time should validate");
+    )
+    .with_clock(clock.clone());
     let principal = principal(now);
     #[cfg(feature = "provider-openai-core")]
     verify_webhook_receipt_parity(&database, now).await;
@@ -874,15 +876,18 @@ async fn owned_database_runs_generated_migration_sessions_skills_rules_and_fenci
     use futures::StreamExt as _;
 
     let subscription = OrmAiSubscriptionService::new(
-        Arc::new(OrmAiSessionService::new(
-            database.clone(),
-            Arc::new(AllowAll),
-            Arc::new(ProtectionPolicy),
-            Arc::new(DatabaseManagedContentProtector),
-        )),
+        Arc::new(
+            OrmAiSessionService::new(
+                database.clone(),
+                Arc::new(AllowAll),
+                Arc::new(ProtectionPolicy),
+                Arc::new(DatabaseManagedContentProtector),
+            )
+            .with_clock(clock.clone()),
+        ),
         Arc::new(ParityPrincipalResolver {
             principal: principal.clone(),
-            clock: Arc::new(FixedClock::new(now)),
+            clock: clock.clone(),
         }),
     );
     let mut events = subscription
@@ -981,9 +986,6 @@ async fn owned_database_runs_generated_migration_sessions_skills_rules_and_fenci
         )
         .await
         .expect("first database message should enqueue title work");
-    let title_clock = Arc::new(FixedClock::new(
-        OffsetDateTime::now_utc() + Duration::seconds(2),
-    ));
     let title_work = OrmAiSessionTitleWorkService::new(
         database.clone(),
         Arc::new(AllowAll),
@@ -991,9 +993,9 @@ async fn owned_database_runs_generated_migration_sessions_skills_rules_and_fenci
         Arc::new(DatabaseManagedContentProtector),
         Arc::new(ParityPrincipalResolver {
             principal: principal.clone(),
-            clock: title_clock.clone(),
+            clock: clock.clone(),
         }),
-        title_clock,
+        clock.clone(),
         AiSessionTitleWorkLimits::default(),
     );
     let title_claim = match title_work
@@ -1039,7 +1041,7 @@ async fn owned_database_runs_generated_migration_sessions_skills_rules_and_fenci
             required_context: None,
             match_mode: AssuranceMatchMode::All,
         },
-        Arc::new(FixedClock::new(now)),
+        clock.clone(),
     );
     let skill = skills
         .upsert_skill(
@@ -1122,7 +1124,7 @@ async fn owned_database_runs_generated_migration_sessions_skills_rules_and_fenci
             required_context: None,
             match_mode: AssuranceMatchMode::All,
         },
-        Arc::new(FixedClock::new(now)),
+        clock.clone(),
         rule_deployment_limits(),
     );
     rules
@@ -1171,7 +1173,7 @@ async fn owned_database_runs_generated_migration_sessions_skills_rules_and_fenci
 
     let runs = OrmAiRunService::new(
         database,
-        Arc::new(SystemClock),
+        clock,
         AiRunServiceLimits::new(Duration::seconds(30), Duration::minutes(5), 16, 2, 8)
             .expect("run limits should validate"),
     );
@@ -1414,14 +1416,16 @@ async fn owned_database_retries_serialization_failures_in_concurrent_run_transit
     .readiness_proof()
     .await
     .expect("a test store should record its first live epoch");
+    let now = OffsetDateTime::from_unix_timestamp(OffsetDateTime::now_utc().unix_timestamp())
+        .expect("current whole-second test time should validate");
+    let clock = Arc::new(FixedClock::new(now));
     let sessions = OrmAiSessionService::new(
         database.clone(),
         Arc::new(AllowAll),
         Arc::new(ProtectionPolicy),
         Arc::new(DatabaseManagedContentProtector),
-    );
-    let now = OffsetDateTime::from_unix_timestamp(OffsetDateTime::now_utc().unix_timestamp())
-        .expect("current whole-second test time should validate");
+    )
+    .with_clock(clock.clone());
     let principal = principal(now);
     const RUNS: usize = 8;
     for index in 0..RUNS {
@@ -1456,7 +1460,7 @@ async fn owned_database_retries_serialization_failures_in_concurrent_run_transit
     }
     let runs = Arc::new(OrmAiRunService::new(
         database.clone(),
-        Arc::new(SystemClock),
+        clock,
         AiRunServiceLimits::new(Duration::seconds(60), Duration::minutes(5), 16, 2, 16)
             .expect("run limits should validate"),
     ));
@@ -1545,14 +1549,16 @@ async fn owned_postgres_row_security_hiding_a_session_skips_instead_of_quarantin
     .readiness_proof()
     .await
     .expect("a test store should record its first live epoch");
+    let now = OffsetDateTime::from_unix_timestamp(OffsetDateTime::now_utc().unix_timestamp())
+        .expect("current whole-second test time should validate");
+    let clock = Arc::new(FixedClock::new(now));
     let sessions = OrmAiSessionService::new(
         database.clone(),
         Arc::new(AllowAll),
         Arc::new(ProtectionPolicy),
         Arc::new(DatabaseManagedContentProtector),
-    );
-    let now = OffsetDateTime::from_unix_timestamp(OffsetDateTime::now_utc().unix_timestamp())
-        .expect("current whole-second test time should validate");
+    )
+    .with_clock(clock.clone());
     let principal = principal(now);
     let session = sessions
         .create_session(
@@ -1584,7 +1590,7 @@ async fn owned_postgres_row_security_hiding_a_session_skips_instead_of_quarantin
         .expect("message should queue a run");
     let limits = AiRunServiceLimits::new(Duration::seconds(60), Duration::minutes(5), 16, 2, 8)
         .expect("run limits should validate");
-    let owner_runs = OrmAiRunService::new(database.clone(), Arc::new(SystemClock), limits);
+    let owner_runs = OrmAiRunService::new(database.clone(), clock.clone(), limits);
     let claimed = owner_runs
         .claim_next("postgres-rls-worker")
         .await
@@ -1642,7 +1648,7 @@ async fn owned_postgres_row_security_hiding_a_session_skips_instead_of_quarantin
         vec![Some(true), None, Some(true)],
         "probe must use catalog operators despite search_path shadowing"
     );
-    let role_runs = OrmAiRunService::new(role_database.clone(), Arc::new(SystemClock), limits);
+    let role_runs = OrmAiRunService::new(role_database.clone(), clock, limits);
     for _ in 0..2 {
         let report = role_runs
             .recover_expired_leases()
@@ -2047,7 +2053,8 @@ async fn owned_database_session_triage_and_visit_tracking_roundtrip() {
         access.clone(),
         protection_policy.clone(),
         protector.clone(),
-    );
+    )
+    .with_clock(clock.clone());
     let triage = OrmAiSessionTriageService::new(database.clone(), access.clone(), clock.clone());
 
     let alice = AuthPrincipal::User(AuthUser {
