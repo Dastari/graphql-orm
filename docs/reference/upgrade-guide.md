@@ -3,7 +3,7 @@ title: Cumulative upgrade guide
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-05
+last_reviewed: 2026-12-06
 review_by: 2027-06-04
 supersedes: []
 ---
@@ -77,6 +77,17 @@ changelog to decide.
   `flatten` (while keeping bare `#[graphql_policy_object]` guards allowed), and
   aligns `RelationMetadata::is_readable` for generated relations.
   [Migration](../../MIGRATION.md#require-statically-exposed-relation-fields-for-search_relation-1139)
+- **No action** (Backup 0.44.0, #1148). Hardens the built-in streaming export
+  sinks (`StreamingTableUploadSink` and `CollectingPlanSink`) against dropped
+  or cancelled `write_table` futures: dropping a future partway through or
+  before its first poll poisons the sink so subsequent writes fail,
+  `create_full_backup*` and `plan_full_backup` fail closed even if
+  `export_full` returns `Ok(())`, no partial manifest is sealed, and partial
+  table payloads are cleaned up. Also clarifies that `DryRun` restore validates
+  portable `DateTime` values without opening a write transaction.
+  [Migration](../../MIGRATION.md#cancel-safe-streaming-backup-export-sinks-1148) ·
+  [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0430-to-0440-cancel-safe-export-table-sinks-1148)
+
 - **Action needed** (ORM/macros 0.288.0, storage 0.31.0, AI 0.203.0, router
   0.30.0, router-protocol 0.7.0). Syncs `main` through
   `workspace-2026.12.06.1` into the breaking release, keeping every entry

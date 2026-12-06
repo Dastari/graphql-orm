@@ -75,9 +75,10 @@ every backend:
   `±infinity`, or a UTC instant outside years 0001–9999 (including when offset normalization or
   microsecond rounding crosses that boundary), or leap-second text (`SS = 60`, checked before
   rounding can carry it into the next minute);
-- restore accepts only canonical text within that range (other text or another value kind is
-  refused before commit—rolling back the restore transaction—including in `DryRun`). PostgreSQL
-  restores bind the parsed instant as a native `TIMESTAMPTZ` parameter;
+- restore accepts only canonical text within that range: in `EmptyDatabase` mode, other text or
+  another value kind is refused before commit and rolls back the restore transaction; `DryRun`
+  runs the same validation and refuses invalid values without opening a write transaction.
+  PostgreSQL restores bind the parsed instant as a native `TIMESTAMPTZ` parameter;
 - restore writes the stored values; no default, clock or automatic timestamp applies.
 
 PostgreSQL normalizes a leap-second literal when storing it. Export preserves that normalized

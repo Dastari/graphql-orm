@@ -3,7 +3,7 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-04
+last_reviewed: 2026-12-06
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -100,6 +100,20 @@ pub struct Note {
 ```
 
 No database or data migration is required.
+
+### Cancel-safe streaming backup export sinks (#1148)
+
+**No action** in `graphql-orm-backup` 0.44.0.
+
+- Built-in `BackupTableExportSink` implementations (`StreamingTableUploadSink`
+  in `create_full_backup*` and `CollectingPlanSink` in `plan_full_backup`) now
+  pre-latch a cancellation sentinel before returning each `write_table` future
+  and clear it only on `Ok(())` completion (preserving the underlying error
+  detail on `Err`). Dropping or cancelling a `write_table` future before
+  completion now poisons the sink so subsequent writes and finalization fail
+  closed even if `export_full` returns `Ok(())`, preventing partial snapshots
+  from sealing and cleaning up uploaded table payloads. See
+  [Backup migration](crates/graphql-orm-backup/MIGRATION.md#0430-to-0440-cancel-safe-export-table-sinks-1148).
 
 ### Sync main workspace-2026.12.06.1 into the breaking release
 

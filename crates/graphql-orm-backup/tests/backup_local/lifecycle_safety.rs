@@ -2952,6 +2952,8 @@ async fn swallowed_export_sink_error_poisons_sink_fails_closed_and_cleans_up_par
             &err,
             BackupError::Database { message }
                 if message.contains("export_full returned Ok after table sink failed")
+                    && message.contains("../escape")
+                    && !message.contains("cancelled")
         ),
         "unexpected error: {err:?}"
     );
@@ -2964,6 +2966,267 @@ async fn swallowed_export_sink_error_poisons_sink_fails_closed_and_cleans_up_par
         "partial table payload blobs must be cleaned up on failure"
     );
     assert_unlocked(&repository).await;
+}
+
+/// Dropping or cancelling a `StreamingTableUploadSink::write_table` future
+/// partway through (or before its first poll) must poison the sink so
+/// subsequent writes fail, `create_full_backup` fails closed even if
+/// `export_full` returns `Ok(())`, no manifest is sealed, and partial table
+/// payload blobs are cleaned up.
+#[tokio::test]
+async fn cancelled_export_sink_write_poisons_sink_fails_closed_and_cleans_up_partial_blobs() {
+    struct StallingPutRepository {
+        inner: LocalBackupRepository,
+        stall_suffix: String,
+        entered: Arc<AtomicBool>,
+    }
+
+    #[async_trait]
+    impl BackupRepository for StallingPutRepository {
+        fn capacity_limits(&self) -> BackupCapacityLimits {
+            self.inner.capacity_limits()
+        }
+
+        fn manifest_authenticator(&self) -> Option<&ManifestAuthenticator> {
+            self.inner.manifest_authenticator()
+        }
+
+        async fn put_blob(&self, key: &str, body: Bytes) -> Result<(), BackupError> {
+            self.inner.put_blob(key, body).await?;
+            if key.ends_with(&self.stall_suffix) {
+                self.entered.store(true, Ordering::SeqCst);
+                std::future::pending::<()>().await;
+            }
+            Ok(())
+        }
+
+        async fn put_blob_stream(
+            &self,
+            key: &str,
+            body: StorageByteStream,
+        ) -> Result<(), BackupError> {
+            self.inner.put_blob_stream(key, body).await
+        }
+
+        async fn put_blob_if_absent(&self, key: &str, body: Bytes) -> Result<bool, BackupError> {
+            self.inner.put_blob_if_absent(key, body).await
+        }
+
+        async fn put_blob_stream_if_absent(
+            &self,
+            key: &str,
+            body: StorageByteStream,
+        ) -> Result<bool, BackupError> {
+            self.inner.put_blob_stream_if_absent(key, body).await
+        }
+
+        async fn get_blob(&self, key: &str) -> Result<Bytes, BackupError> {
+            self.inner.get_blob(key).await
+        }
+
+        async fn get_blob_stream(&self, key: &str) -> Result<StorageByteStream, BackupError> {
+            self.inner.get_blob_stream(key).await
+        }
+
+        async fn blob_exists(&self, key: &str) -> Result<bool, BackupError> {
+            self.inner.blob_exists(key).await
+        }
+
+        async fn list_blobs(&self, prefix: &str) -> Result<Vec<String>, BackupError> {
+            self.inner.list_blobs(prefix).await
+        }
+
+        async fn delete_blob(&self, key: &str) -> Result<(), BackupError> {
+            self.inner.delete_blob(key).await
+        }
+
+        async fn delete_blob_once(&self, key: &str) -> Result<(), BackupError> {
+            self.inner.delete_blob_once(key).await
+        }
+    }
+
+    enum CancelMode {
+        MidFlight(Arc<AtomicBool>),
+        Unpolled,
+    }
+
+    struct CancellingExportAdapter {
+        inner: Database,
+        mode: CancelMode,
+        after_cancel_rejected: AtomicBool,
+    }
+
+    #[async_trait]
+    impl GraphqlOrmBackupAdapter for CancellingExportAdapter {
+        fn backup_metadata(
+            &self,
+        ) -> Result<std::collections::BTreeMap<String, String>, BackupError> {
+            self.inner.backup_metadata()
+        }
+
+        fn validate_restore_metadata(
+            &self,
+            metadata: &std::collections::BTreeMap<String, String>,
+        ) -> Result<(), BackupError> {
+            self.inner.validate_restore_metadata(metadata)
+        }
+
+        async fn schema_snapshot(&self) -> Result<GraphqlOrmBackupSchema, BackupError> {
+            self.inner.schema_snapshot().await
+        }
+
+        async fn restore_target_is_empty(&self) -> Result<bool, BackupError> {
+            self.inner.restore_target_is_empty().await
+        }
+
+        async fn export_full(
+            &self,
+            sink: &mut dyn graphql_orm_backup::BackupTableExportSink,
+        ) -> Result<(), BackupError> {
+            // 1. First table uploads normally.
+            sink.write_table(self.inner.tables[0].clone()).await?;
+            // 2. Second table's future is dropped either mid-flight or before polling.
+            match &self.mode {
+                CancelMode::MidFlight(entered) => {
+                    let mut fut = sink.write_table(self.inner.tables[1].clone());
+                    tokio::select! {
+                        res = &mut fut => {
+                            panic!("stalled write_table unexpectedly resolved: {res:?}");
+                        }
+                        () = async {
+                            while !entered.load(Ordering::SeqCst) {
+                                tokio::task::yield_now().await;
+                            }
+                        } => {}
+                    }
+                    drop(fut);
+                }
+                CancelMode::Unpolled => {
+                    let fut = sink.write_table(self.inner.tables[1].clone());
+                    drop(fut);
+                }
+            }
+            // 3. Subsequent writes to the poisoned sink must be rejected.
+            let after_cancel = sink.write_table(self.inner.tables[2].clone()).await;
+            self.after_cancel_rejected
+                .store(after_cancel.is_err(), Ordering::SeqCst);
+            // 4. Adapter mistakenly returns Ok(()).
+            Ok(())
+        }
+
+        async fn export_incremental(
+            &self,
+            parent_snapshot_id: Uuid,
+        ) -> Result<Vec<BackupChangeExport>, BackupError> {
+            self.inner.export_incremental(parent_snapshot_id).await
+        }
+
+        async fn restore_full(
+            &self,
+            backup_schema: GraphqlOrmBackupSchema,
+            source: &mut dyn graphql_orm_backup::BackupTableExportSource,
+            context: RestoreContext,
+        ) -> Result<(), BackupError> {
+            self.inner
+                .restore_full(backup_schema, source, context)
+                .await
+        }
+
+        async fn restore_incremental(
+            &self,
+            changes: Vec<BackupChangeExport>,
+            context: RestoreContext,
+        ) -> Result<(), BackupError> {
+            self.inner.restore_incremental(changes, context).await
+        }
+    }
+
+    // Case 1: write_table future cancelled mid-flight inside put_blob.
+    {
+        let temp = TempDir::new().expect("temp dir");
+        let entered = Arc::new(AtomicBool::new(false));
+        let repo = StallingPutRepository {
+            inner: repository(&temp),
+            stall_suffix: "/interrupted.jsonl.zst".to_string(),
+            entered: Arc::clone(&entered),
+        };
+        let adapter = CancellingExportAdapter {
+            inner: Database::with_rows("small", 1)
+                .and_table("interrupted", 2)
+                .and_table("after_cancel", 1),
+            mode: CancelMode::MidFlight(entered),
+            after_cancel_rejected: AtomicBool::new(false),
+        };
+
+        let err = create_full_backup(&repo, &adapter, &Objects::default(), full_request(id(1), 1))
+            .await
+            .expect_err("mid-flight dropped write_table must never seal a partial backup");
+
+        assert!(
+            adapter.after_cancel_rejected.load(Ordering::SeqCst),
+            "sink poisoned by mid-flight drop must reject subsequent writes"
+        );
+        assert!(
+            matches!(
+                &err,
+                BackupError::Database { message }
+                    if message.contains("export_full returned Ok after table sink failed")
+                        && message.contains("interrupted")
+                        && message.contains("cancelled")
+            ),
+            "unexpected error: {err:?}"
+        );
+        assert!(
+            load_manifest(&repo.inner, id(1)).await.is_err(),
+            "manifest must never be sealed after a cancelled table write"
+        );
+        assert!(
+            snapshot_blobs(&repo.inner, id(1)).await.is_empty(),
+            "earlier and interrupted table blobs must be cleaned up on failure"
+        );
+        assert_unlocked(&repo.inner).await;
+    }
+
+    // Case 2: write_table future dropped before its first poll.
+    {
+        let temp = TempDir::new().expect("temp dir");
+        let repo = repository(&temp);
+        let adapter = CancellingExportAdapter {
+            inner: Database::with_rows("small", 1)
+                .and_table("interrupted", 2)
+                .and_table("after_cancel", 1),
+            mode: CancelMode::Unpolled,
+            after_cancel_rejected: AtomicBool::new(false),
+        };
+
+        let err = create_full_backup(&repo, &adapter, &Objects::default(), full_request(id(2), 2))
+            .await
+            .expect_err("unpolled dropped write_table must never seal a partial backup");
+
+        assert!(
+            adapter.after_cancel_rejected.load(Ordering::SeqCst),
+            "sink poisoned by unpolled drop must reject subsequent writes"
+        );
+        assert!(
+            matches!(
+                &err,
+                BackupError::Database { message }
+                    if message.contains("export_full returned Ok after table sink failed")
+                        && message.contains("interrupted")
+                        && message.contains("cancelled")
+            ),
+            "unexpected error: {err:?}"
+        );
+        assert!(
+            load_manifest(&repo, id(2)).await.is_err(),
+            "manifest must never be sealed after an unpolled dropped table write"
+        );
+        assert!(
+            snapshot_blobs(&repo, id(2)).await.is_empty(),
+            "earlier table blobs must be cleaned up on failure"
+        );
+        assert_unlocked(&repo).await;
+    }
 }
 
 /// `plan_full_backup` also poisons its collecting sink and fails closed when
@@ -3113,7 +3376,232 @@ async fn swallowed_plan_sink_error_poisons_sink_and_fails_closed() {
             &err,
             BackupError::Database { message }
                 if message.contains("export_full returned Ok after table sink failed")
+                    && message.contains("collector failure")
+                    && !message.contains("cancelled")
         ),
         "unexpected error: {err:?}"
     );
+}
+
+/// Dropping or cancelling a `CollectingPlanSink::write_table` future partway
+/// through (or before its first poll) must poison the sink so subsequent writes
+/// fail and `plan_full_backup` fails closed even if `export_full` returns
+/// `Ok(())`.
+#[tokio::test]
+async fn cancelled_plan_sink_write_poisons_sink_and_fails_closed() {
+    struct StallingCollector {
+        entered: Arc<AtomicBool>,
+    }
+
+    #[async_trait]
+    impl graphql_orm_backup::FullExportObjectCollector for StallingCollector {
+        async fn visit_table(
+            &mut self,
+            table: &graphql_orm_backup::BackupTableExport,
+        ) -> Result<(), BackupError> {
+            if table.table_name == "interrupted" {
+                self.entered.store(true, Ordering::SeqCst);
+                std::future::pending::<()>().await;
+            }
+            Ok(())
+        }
+
+        async fn finish(self: Box<Self>) -> Result<Vec<BackupObjectRef>, BackupError> {
+            Ok(Vec::new())
+        }
+    }
+
+    struct StallingObjectIndex {
+        entered: Arc<AtomicBool>,
+    }
+
+    #[async_trait]
+    impl BackupObjectIndex for StallingObjectIndex {
+        async fn list_objects_for_full_backup(&self) -> Result<Vec<BackupObjectRef>, BackupError> {
+            Ok(Vec::new())
+        }
+
+        async fn list_objects_for_incremental_backup(
+            &self,
+            _parent_snapshot_id: Uuid,
+        ) -> Result<Vec<BackupObjectRef>, BackupError> {
+            Ok(Vec::new())
+        }
+
+        async fn start_full_export_object_collection(
+            &self,
+        ) -> Result<Box<dyn graphql_orm_backup::FullExportObjectCollector>, BackupError> {
+            Ok(Box::new(StallingCollector {
+                entered: Arc::clone(&self.entered),
+            }))
+        }
+
+        async fn objects_from_incremental_export(
+            &self,
+            _parent_snapshot_id: Uuid,
+            _changes: &[BackupChangeExport],
+        ) -> Result<Vec<BackupObjectRef>, BackupError> {
+            Ok(Vec::new())
+        }
+
+        async fn load_object(&self, object: &BackupObjectRef) -> Result<Bytes, BackupError> {
+            Err(BackupError::MissingBlob {
+                key: object.storage_key.clone(),
+            })
+        }
+    }
+
+    enum CancelMode {
+        MidFlight(Arc<AtomicBool>),
+        Unpolled,
+    }
+
+    struct CancellingPlanAdapter {
+        inner: Database,
+        mode: CancelMode,
+        after_cancel_rejected: AtomicBool,
+    }
+
+    #[async_trait]
+    impl GraphqlOrmBackupAdapter for CancellingPlanAdapter {
+        fn backup_metadata(
+            &self,
+        ) -> Result<std::collections::BTreeMap<String, String>, BackupError> {
+            self.inner.backup_metadata()
+        }
+
+        fn validate_restore_metadata(
+            &self,
+            metadata: &std::collections::BTreeMap<String, String>,
+        ) -> Result<(), BackupError> {
+            self.inner.validate_restore_metadata(metadata)
+        }
+
+        async fn schema_snapshot(&self) -> Result<GraphqlOrmBackupSchema, BackupError> {
+            self.inner.schema_snapshot().await
+        }
+
+        async fn restore_target_is_empty(&self) -> Result<bool, BackupError> {
+            self.inner.restore_target_is_empty().await
+        }
+
+        async fn export_full(
+            &self,
+            sink: &mut dyn graphql_orm_backup::BackupTableExportSink,
+        ) -> Result<(), BackupError> {
+            sink.write_table(self.inner.tables[0].clone()).await?;
+            match &self.mode {
+                CancelMode::MidFlight(entered) => {
+                    let mut fut = sink.write_table(self.inner.tables[1].clone());
+                    tokio::select! {
+                        res = &mut fut => {
+                            panic!("stalled plan write_table unexpectedly resolved: {res:?}");
+                        }
+                        () = async {
+                            while !entered.load(Ordering::SeqCst) {
+                                tokio::task::yield_now().await;
+                            }
+                        } => {}
+                    }
+                    drop(fut);
+                }
+                CancelMode::Unpolled => {
+                    let fut = sink.write_table(self.inner.tables[1].clone());
+                    drop(fut);
+                }
+            }
+            let after_cancel = sink.write_table(self.inner.tables[2].clone()).await;
+            self.after_cancel_rejected
+                .store(after_cancel.is_err(), Ordering::SeqCst);
+            Ok(())
+        }
+
+        async fn export_incremental(
+            &self,
+            parent_snapshot_id: Uuid,
+        ) -> Result<Vec<BackupChangeExport>, BackupError> {
+            self.inner.export_incremental(parent_snapshot_id).await
+        }
+
+        async fn restore_full(
+            &self,
+            backup_schema: GraphqlOrmBackupSchema,
+            source: &mut dyn graphql_orm_backup::BackupTableExportSource,
+            context: RestoreContext,
+        ) -> Result<(), BackupError> {
+            self.inner
+                .restore_full(backup_schema, source, context)
+                .await
+        }
+
+        async fn restore_incremental(
+            &self,
+            changes: Vec<BackupChangeExport>,
+            context: RestoreContext,
+        ) -> Result<(), BackupError> {
+            self.inner.restore_incremental(changes, context).await
+        }
+    }
+
+    // Case 1: write_table future cancelled mid-flight inside visit_table.
+    {
+        let entered = Arc::new(AtomicBool::new(false));
+        let adapter = CancellingPlanAdapter {
+            inner: Database::with_rows("small", 1)
+                .and_table("interrupted", 1)
+                .and_table("after_cancel", 1),
+            mode: CancelMode::MidFlight(Arc::clone(&entered)),
+            after_cancel_rejected: AtomicBool::new(false),
+        };
+        let err = graphql_orm_backup::plan_full_backup(&adapter, &StallingObjectIndex { entered })
+            .await
+            .expect_err("mid-flight dropped plan write_table must fail closed");
+        assert!(
+            adapter.after_cancel_rejected.load(Ordering::SeqCst),
+            "plan sink poisoned by mid-flight drop must reject subsequent writes"
+        );
+        assert!(
+            matches!(
+                &err,
+                BackupError::Database { message }
+                    if message.contains("export_full returned Ok after table sink failed")
+                        && message.contains("interrupted")
+                        && message.contains("cancelled")
+            ),
+            "unexpected error: {err:?}"
+        );
+    }
+
+    // Case 2: write_table future dropped before its first poll.
+    {
+        let adapter = CancellingPlanAdapter {
+            inner: Database::with_rows("small", 1)
+                .and_table("interrupted", 1)
+                .and_table("after_cancel", 1),
+            mode: CancelMode::Unpolled,
+            after_cancel_rejected: AtomicBool::new(false),
+        };
+        let err = graphql_orm_backup::plan_full_backup(
+            &adapter,
+            &StallingObjectIndex {
+                entered: Arc::new(AtomicBool::new(false)),
+            },
+        )
+        .await
+        .expect_err("unpolled dropped plan write_table must fail closed");
+        assert!(
+            adapter.after_cancel_rejected.load(Ordering::SeqCst),
+            "plan sink poisoned by unpolled drop must reject subsequent writes"
+        );
+        assert!(
+            matches!(
+                &err,
+                BackupError::Database { message }
+                    if message.contains("export_full returned Ok after table sink failed")
+                        && message.contains("interrupted")
+                        && message.contains("cancelled")
+            ),
+            "unexpected error: {err:?}"
+        );
+    }
 }
