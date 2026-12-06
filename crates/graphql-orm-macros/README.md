@@ -15,7 +15,7 @@ append-only `insert`, composite-key repository writes, and standalone bounded
 write wrappers to shared runtime helpers in `graphql-orm` and routes entities
 with `federation_key` and `derived_scalar` attributes through shared
 `scalar_object` dispatch. It aligns with
-[ORM 0.285.0](../../MIGRATION.md#02850-hoisted-repository-write-modes-and-extended-scalar-object-dispatch).
+[ORM 0.285.0](../../MIGRATION.md#02850-hoisted-repository-writes-and-default-runtime-graphql-max-depth-20).
 
 Version 0.282.0 aligns with
 [ORM 0.282.0](../../MIGRATION.md#02820-search-relation-primary-key-cache-coverage).

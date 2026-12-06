@@ -78,7 +78,12 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   helpers, deduplicates internal bulk write loops, and extends shared
   `scalar_object` dispatch to entities with `federation_key` and
   `derived_scalar` fields without changing generated public APIs, SDL, or SQL.
-  [Migration](../../MIGRATION.md#02850-hoisted-repository-write-modes-and-extended-scalar-object-dispatch)
+  It also raises `RuntimeGraphqlLimits::default().max_depth` from `16` to `20`
+  so standard `graphql@17` introspection queries (depth 17) succeed out of the
+  box while preserving all other default limits and `restricted_by` clamping
+  (hosts that want `16` can explicitly pass `max_depth: 16` or call
+  `limit_depth(16)`) (#1138).
+  [Migration](../../MIGRATION.md#02850-hoisted-repository-writes-and-default-runtime-graphql-max-depth-20)
 - **No action** — Router 0.28.0 (skipping `0.27.0` reserved on `next/breaking`)
   removes per-request persisted-document `Mutex` and JWT `RwLock` contention
   via `ArcSwap`, single-pass JWS header validation, and precomputed

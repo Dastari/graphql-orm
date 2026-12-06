@@ -34,7 +34,15 @@ for historical context.
   (-15.0%); `plain` moves from 214,692 to 214,740 lines and 1,448.9 MiB to
   1,445.9 MiB RSS; `full-stack` moves from 327,946 to 327,994 lines and
   2,019.7 MiB to 2,018.4 MiB RSS.
-  [Migration](MIGRATION.md#02850-hoisted-repository-write-modes-and-extended-scalar-object-dispatch)
+  [Migration](MIGRATION.md#02850-hoisted-repository-writes-and-default-runtime-graphql-max-depth-20)
+- **No action** (refs #1138). Raise `RuntimeGraphqlLimits::default().max_depth`
+  from `16` to `20` so standard `graphql@17` introspection queries (which nest
+  `ofType` nine levels deep, reaching depth 17) are accepted out of the box
+  while leaving all other default limits and `restricted_by` clamping
+  unchanged. Hosts that want the previous limit of `16` can explicitly pass
+  `RuntimeGraphqlLimits { max_depth: 16, ..Default::default() }` or call
+  `RuntimeGraphqlComposer::limit_depth(16)`.
+  [Migration](MIGRATION.md#02850-hoisted-repository-writes-and-default-runtime-graphql-max-depth-20)
 
 ## Unreleased - ORM/macros 0.282.0
 

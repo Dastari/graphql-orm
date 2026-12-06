@@ -2257,3 +2257,224 @@ async fn static_conditional_relations_refuse_every_read_path_before_permissive_a
     );
     assert!(authority.0.load(Ordering::SeqCst) > 0);
 }
+
+fn introspection_query_with_of_type_levels(levels: usize) -> String {
+    let mut type_ref = String::from("kind name");
+    for _ in 0..levels {
+        type_ref = format!("kind name ofType {{ {type_ref} }}");
+    }
+    format!(
+        r#"
+        query IntrospectionQuery {{
+          __schema {{
+            description
+            queryType {{ name kind }}
+            mutationType {{ name kind }}
+            subscriptionType {{ name kind }}
+            types {{
+              ...FullType
+            }}
+            directives {{
+              name
+              description
+              isRepeatable
+              locations
+              args(includeDeprecated: true) {{
+                ...InputValue
+              }}
+            }}
+          }}
+        }}
+
+        fragment FullType on __Type {{
+          kind
+          name
+          description
+          specifiedByURL
+          isOneOf
+          fields(includeDeprecated: true) {{
+            name
+            description
+            args(includeDeprecated: true) {{
+              ...InputValue
+            }}
+            type {{
+              ...TypeRef
+            }}
+            isDeprecated
+            deprecationReason
+          }}
+          inputFields(includeDeprecated: true) {{
+            ...InputValue
+          }}
+          interfaces {{
+            ...TypeRef
+          }}
+          enumValues(includeDeprecated: true) {{
+            name
+            description
+            isDeprecated
+            deprecationReason
+          }}
+          possibleTypes {{
+            ...TypeRef
+          }}
+        }}
+
+        fragment InputValue on __InputValue {{
+          name
+          description
+          type {{ ...TypeRef }}
+          defaultValue
+          isDeprecated
+          deprecationReason
+        }}
+
+        fragment TypeRef on __Type {{
+          {type_ref}
+        }}
+        "#
+    )
+}
+
+#[tokio::test]
+async fn default_max_depth_accepts_graphql_17_introspection_and_refuses_deeper_queries() {
+    #[cfg(feature = "postgres")]
+    let mut owned = owned_postgres::OwnedPostgres::start("runtime-graphql-depth").unwrap();
+    #[cfg(feature = "postgres")]
+    let database = Database::connect_postgres(&owned.url).await.unwrap();
+    #[cfg(all(feature = "sqlite", not(feature = "postgres")))]
+    let database = Database::connect_sqlite("sqlite::memory:").await.unwrap();
+    let runtime = schema();
+    let build_api = |limits: RuntimeGraphqlLimits| {
+        let module = RuntimeGraphqlModule::compile(runtime.clone(), Default::default()).unwrap();
+        RuntimeGraphqlComposer::new(database.clone(), "Query", limits)
+            .unwrap()
+            .cursor_protection(
+                Arc::new(TestAead),
+                RuntimeCursorAudience::new("depth-tests").unwrap(),
+                Default::default(),
+            )
+            .unwrap()
+            .install(module)
+            .unwrap()
+            .finish()
+            .unwrap()
+    };
+
+    // Standard graphql@17 getIntrospectionQuery() nests `ofType` 9 levels deep:
+    // __schema -> types -> ...FullType -> fields -> args -> ...InputValue -> type -> ...TypeRef
+    // -> 9 * ofType -> kind/name (depth 17 under GraphQL validation depth counting).
+    let default_api = build_api(RuntimeGraphqlLimits::default());
+    let introspection_depth_17 = introspection_query_with_of_type_levels(9);
+    let accepted = default_api
+        .execute(Request::new(&introspection_depth_17))
+        .await;
+    assert!(
+        accepted.errors.is_empty(),
+        "expected depth-17 introspection query to succeed under default limits, got: {:?}",
+        accepted.errors
+    );
+    let data = accepted.data.into_json().unwrap();
+    assert_eq!(data["__schema"]["queryType"]["name"], "Query");
+
+    // Depth 20 (ofType nested 12 levels deep) stays within the default limit of 20.
+    let at_limit = default_api
+        .execute(Request::new(introspection_query_with_of_type_levels(12)))
+        .await;
+    assert!(
+        at_limit.errors.is_empty(),
+        "expected depth-20 query to succeed under default limits, got: {:?}",
+        at_limit.errors
+    );
+
+    let assert_refused_validation = |response: async_graphql::Response, context: &str| {
+        assert_eq!(
+            response.errors.len(),
+            1,
+            "{context}, got: {:?}",
+            response.errors
+        );
+        assert_eq!(response.errors[0].message, "invalid_graphql_input");
+        let code = response.errors[0]
+            .extensions
+            .as_ref()
+            .and_then(|ext| ext.get("code"));
+        assert_eq!(
+            code,
+            Some(&async_graphql::Value::from("invalid_graphql_input")),
+            "{context}"
+        );
+    };
+
+    // Depth 21 (ofType nested 13 levels deep) exceeds default max_depth = 20 and is refused.
+    let too_deep_query = introspection_query_with_of_type_levels(13);
+    let too_deep = default_api.execute(Request::new(&too_deep_query)).await;
+    assert_refused_validation(too_deep, "expected depth-21 query to be refused");
+
+    // Per-request budgets above default max_depth = 20 are clamped by restricted_by
+    // and cannot bypass the installed limit.
+    let authority = Arc::new(Authority {
+        deny_child: AtomicBool::new(false),
+        deny_count: AtomicBool::new(false),
+        calls: AtomicUsize::new(0),
+        tenant: "north",
+    });
+    let looser_budget_request = Request::new(&too_deep_query).data(
+        RuntimeGraphqlRequest::<Backend>::new(
+            runtime.fingerprint(),
+            authority,
+            None,
+            RuntimeGraphqlLimits {
+                max_depth: 32,
+                ..Default::default()
+            },
+        )
+        .with_cursor_scope("depth-tests"),
+    );
+    let refused_looser_budget = default_api.execute(looser_budget_request).await;
+    assert_refused_validation(
+        refused_looser_budget,
+        "expected per-request max_depth=32 to be clamped to default 20",
+    );
+
+    // Hosts that explicitly configure a stricter max_depth (e.g., previous default 16)
+    // still refuse the depth-17 introspection query.
+    let stricter_api = build_api(RuntimeGraphqlLimits {
+        max_depth: 16,
+        ..Default::default()
+    });
+    let refused_by_stricter = stricter_api
+        .execute(Request::new(&introspection_depth_17))
+        .await;
+    assert_refused_validation(
+        refused_by_stricter,
+        "expected depth-17 query to be refused under max_depth=16",
+    );
+
+    // Composer::limit_depth(16) also preserves the stricter bound.
+    let limit_depth_module =
+        RuntimeGraphqlModule::compile(runtime.clone(), Default::default()).unwrap();
+    let limit_depth_api = RuntimeGraphqlComposer::new(database, "Query", Default::default())
+        .unwrap()
+        .cursor_protection(
+            Arc::new(TestAead),
+            RuntimeCursorAudience::new("depth-tests-limit").unwrap(),
+            Default::default(),
+        )
+        .unwrap()
+        .limit_depth(16)
+        .install(limit_depth_module)
+        .unwrap()
+        .finish()
+        .unwrap();
+    let refused_by_limit_depth = limit_depth_api
+        .execute(Request::new(&introspection_depth_17))
+        .await;
+    assert_refused_validation(
+        refused_by_limit_depth,
+        "expected depth-17 query to be refused under limit_depth(16)",
+    );
+    #[cfg(feature = "postgres")]
+    owned.cleanup().unwrap();
+}

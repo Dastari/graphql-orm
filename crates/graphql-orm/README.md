@@ -18,7 +18,10 @@ runtime bulk-update and bulk-delete loops, extends shared `scalar_object`
 dispatch to entities with `federation_key` and `derived_scalar` fields, and
 adds the `--shape write-modes` fixture to `scripts/measure-macro-expansion.py`
 without changing generated public APIs, GraphQL SDL, or SQL.
-[Migration](../../MIGRATION.md#02850-hoisted-repository-write-modes-and-extended-scalar-object-dispatch).
+It also raises `RuntimeGraphqlLimits::default().max_depth` from `16` to
+`20` so standard `graphql@17` introspection queries (depth 17) succeed out of
+the box while keeping all other defaults and `restricted_by` clamping intact.
+[Migration](../../MIGRATION.md#02850-hoisted-repository-writes-and-default-runtime-graphql-max-depth-20).
 
 Version 0.282.0 changes no behaviour: it covers the `search_relation`
 primary-key policy cache for Uuid, Bool, Bytes and composite target keys and
