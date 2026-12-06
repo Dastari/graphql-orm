@@ -572,8 +572,12 @@ pub fn graphql_complex_object(args: TokenStream, input: TokenStream) -> TokenStr
         quote! {
             impl #self_ty {
                 #[doc(hidden)]
+                pub const __GOM_EXPOSED_RELATION_FIELDS: &'static [&'static str] =
+                    Self::__GOM_GENERATED_RELATION_FIELDS;
+
+                #[doc(hidden)]
                 pub fn __gom_exposed_relation_fields() -> &'static [&'static str] {
-                    Self::__gom_generated_relation_fields()
+                    Self::__GOM_EXPOSED_RELATION_FIELDS
                 }
             }
         }

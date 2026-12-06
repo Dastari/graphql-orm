@@ -1920,6 +1920,62 @@ fn is_pure_orm_policy_object_guard(option: &syn::Meta) -> bool {
             ]
 }
 
+fn graphql_attrs_have_output_restriction(
+    attrs: &[syn::Attribute],
+    check_field_options: bool,
+    allow_implementation_skip: bool,
+    allow_pure_policy_object_guard: bool,
+) -> bool {
+    attrs
+        .iter()
+        .filter(|attr| attr.path().is_ident("graphql"))
+        .any(|attr| {
+            attr.parse_args_with(
+                syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+            )
+            .map_or(true, |options| {
+                options.iter().any(|option| {
+                    let path = option.path();
+                    // Dynamic visibility or guards are not runtime authority grants.
+                    // Refuse rather than silently stripping those static constraints,
+                    // except for the bare ORM FieldPolicy object guard installed by
+                    // `#[graphql_policy_object]` when the caller enforces FieldPolicy
+                    // at runtime.
+                    if path.is_ident("guard") {
+                        return !(!check_field_options
+                            && allow_pure_policy_object_guard
+                            && is_pure_orm_policy_object_guard(option));
+                    }
+                    let is_skip = path.is_ident("skip") || path.is_ident("skip_output");
+                    let boolean_constraint = path.is_ident("visible")
+                        || (check_field_options
+                            && ((!allow_implementation_skip && is_skip)
+                                || path.is_ident("flatten")
+                                || path.is_ident("inaccessible")));
+                    if !boolean_constraint {
+                        return false;
+                    }
+                    let boolean = match option {
+                        syn::Meta::Path(_) => Some(true),
+                        syn::Meta::NameValue(value) => match &value.value {
+                            syn::Expr::Lit(literal) => match &literal.lit {
+                                syn::Lit::Bool(value) => Some(value.value),
+                                _ => None,
+                            },
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    if path.is_ident("visible") {
+                        boolean != Some(true)
+                    } else {
+                        boolean != Some(false)
+                    }
+                })
+            })
+        })
+}
+
 /// Whether a field's GraphQL output is statically readable without checking
 /// `FieldMetadata::read_policy` (which runtime per-hit checks enforce).
 /// ORM-owned getters ignore SimpleObject output flags; delegated and metadata-only
@@ -1939,56 +1995,31 @@ fn graphql_output_is_statically_readable(
         return true;
     }
     let has_policy_marker = allow_orm_policy_object_guard && has_policy_object_marker(object_attrs);
-    let restricted = |attrs: &[syn::Attribute], scalar: bool| {
-        attrs
-            .iter()
-            .filter(|attr| attr.path().is_ident("graphql"))
-            .any(|attr| {
-                attr.parse_args_with(
-                    syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
-                )
-                .map_or(true, |options| {
-                    options.iter().any(|option| {
-                        let path = option.path();
-                        // Dynamic visibility or guards are not runtime authority grants.
-                        // Refuse rather than silently stripping those static constraints,
-                        // except for the bare ORM FieldPolicy object guard installed by
-                        // `#[graphql_policy_object]` when the caller enforces FieldPolicy
-                        // at runtime.
-                        if path.is_ident("guard") {
-                            return !(!scalar
-                                && has_policy_marker
-                                && is_pure_orm_policy_object_guard(option));
-                        }
-                        let boolean_constraint = path.is_ident("visible")
-                            || (scalar
-                                && ["skip", "skip_output", "flatten", "inaccessible"]
-                                    .iter()
-                                    .any(|name| path.is_ident(name)));
-                        if !boolean_constraint {
-                            return false;
-                        }
-                        let boolean = match option {
-                            syn::Meta::Path(_) => Some(true),
-                            syn::Meta::NameValue(value) => match &value.value {
-                                syn::Expr::Lit(literal) => match &literal.lit {
-                                    syn::Lit::Bool(value) => Some(value.value),
-                                    _ => None,
-                                },
-                                _ => None,
-                            },
-                            _ => None,
-                        };
-                        if path.is_ident("visible") {
-                            boolean != Some(true)
-                        } else {
-                            boolean != Some(false)
-                        }
-                    })
-                })
-            })
-    };
-    !restricted(&field.attrs, true) && !restricted(object_attrs, false)
+    !graphql_attrs_have_output_restriction(&field.attrs, true, false, false)
+        && !graphql_attrs_have_output_restriction(object_attrs, false, false, has_policy_marker)
+}
+
+/// Whether a relation field can be statically readable when `GraphQLRelations`
+/// owns its GraphQL resolver (proven by `__GOM_EXPOSED_RELATION_FIELDS`).
+///
+/// `SimpleObject` requires an implementation `#[graphql(skip)]` or
+/// `#[graphql(skip_output)]` on the struct storage field so the generated
+/// `ComplexObject` resolver serves the relation instead. Struct-level `visible`
+/// or custom `guard` attributes still wrap the GraphQL object (including
+/// `ComplexObject` fields), and field-level `visible`, `guard`, `inaccessible`,
+/// or `flatten` attributes are never implementation skips and must fail closed.
+pub(crate) fn relation_generated_output_is_statically_readable(
+    field: &Field,
+    metadata: &FieldMetadata,
+    object_attrs: &[syn::Attribute],
+    allow_orm_policy_object_guard: bool,
+) -> bool {
+    if !metadata.graphql_readable() {
+        return false;
+    }
+    let has_policy_marker = allow_orm_policy_object_guard && has_policy_object_marker(object_attrs);
+    !graphql_attrs_have_output_restriction(&field.attrs, true, true, false)
+        && !graphql_attrs_have_output_restriction(object_attrs, false, false, has_policy_marker)
 }
 
 /// Persisted scalar conversion must follow the owner of the output getter.
@@ -6219,6 +6250,60 @@ fn generate_entity_tokens(
                             "search_relation requires a GraphQL-readable relation",
                         ));
                     }
+                    let is_repository_entity = has_repository_entity_attribute(&input.attrs);
+                    if owns_graphql_output {
+                        return Err(syn::Error::new_spanned(
+                            field,
+                            format!(
+                                "search_relation relation `{graphql_name}` of `{struct_name}` is not exposed on the generated GraphQL object; derive `SimpleObject` and `GraphQLRelations` with `#[graphql(complex)]` (and `#[graphql(skip)]` on the relation field), or remove `search_relation`"
+                            ),
+                        ));
+                    }
+                    let relation_delegated_readable = graphql_output_is_statically_readable(
+                        field,
+                        &field_meta,
+                        false,
+                        &input.attrs,
+                        true,
+                    );
+                    let relation_generated_readable = !is_repository_entity
+                        && relation_generated_output_is_statically_readable(
+                            field,
+                            &field_meta,
+                            &input.attrs,
+                            true,
+                        );
+                    if !relation_delegated_readable && !relation_generated_readable {
+                        return Err(syn::Error::new_spanned(
+                            field,
+                            format!(
+                                "search_relation relation `{graphql_name}` of `{struct_name}` is hidden or guarded in GraphQL output; remove the output restriction or remove `search_relation`"
+                            ),
+                        ));
+                    }
+                    if !relation_delegated_readable {
+                        let unexposed = format!(
+                            "search_relation relation `{graphql_name}` of `{struct_name}` is not exposed in GraphQL output; derive `GraphQLRelations` (and mount `#[graphql_complex_object]` without custom options when using `compose_complex_object`), expose the field on an externally owned output, or remove `search_relation`"
+                        );
+                        search_relation_field_checks.push(
+                            ::quote::quote_spanned! {field.span()=>
+                                const _: () = {
+                                    #[allow(dead_code)]
+                                    trait OutputFallback {
+                                        const __GOM_EXPOSED_RELATION_FIELDS: &'static [&'static str] = &[];
+                                    }
+                                    impl<T> OutputFallback for T {}
+                                    ::std::assert!(
+                                        ::graphql_orm::graphql::orm::generated_field_names_contain(
+                                            #struct_name::__GOM_EXPOSED_RELATION_FIELDS,
+                                            #graphql_name,
+                                        ),
+                                        #unexposed,
+                                    );
+                                };
+                            },
+                        );
+                    }
                     let search_weight =
                         search_weight_tokens(&search_relation.weight, field.span())?;
                     let search_fields = search_relation
@@ -6401,8 +6486,13 @@ fn generate_entity_tokens(
                 let delegated_readable =
                     scalar_output_is_readable(field, &field_meta, false, &input.attrs)
                         && (schema_only || legacy_graphql_complex);
-                let generated_readable =
-                    scalar_output_is_readable(field, &field_meta, true, &input.attrs);
+                let generated_readable = field_meta.read_policy.is_none()
+                    && relation_generated_output_is_statically_readable(
+                        field,
+                        &field_meta,
+                        &input.attrs,
+                        false,
+                    );
                 let has_source_condition = field_meta.relation_source_condition.is_some();
                 let has_target_condition = field_meta.relation_target_condition.is_some();
                 let key_visibility = relation_key_visibility_tokens(&key_disclosures);
@@ -8721,8 +8811,11 @@ fn generate_entity_tokens(
 
                 impl #struct_name {
                     #[doc(hidden)]
+                    pub const __GOM_GENERATED_RELATION_FIELDS: &'static [&'static str] = &[];
+
+                    #[doc(hidden)]
                     pub fn __gom_generated_relation_fields() -> &'static [&'static str] {
-                        &[]
+                        Self::__GOM_GENERATED_RELATION_FIELDS
                     }
                 }
             }
@@ -8766,8 +8859,11 @@ fn generate_entity_tokens(
 
             impl #struct_name {
                 #[doc(hidden)]
+                pub const __GOM_GENERATED_RELATION_FIELDS: &'static [&'static str] = &[];
+
+                #[doc(hidden)]
                 pub fn __gom_generated_relation_fields() -> &'static [&'static str] {
-                    &[]
+                    Self::__GOM_GENERATED_RELATION_FIELDS
                 }
             }
         }
@@ -13761,6 +13857,256 @@ mod scalar_object_tests {
                 err.to_string()
                     .contains("allow_search_document) requires a persisted field"),
                 "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn search_relation_rejects_unexposed_and_guarded_relations() {
+        // Plain GraphQLEntity owns #[Object] without relation resolvers, so a relation
+        // field cannot be exposed on it and must fail closed.
+        for field_attr in [
+            "",
+            "#[graphql(skip)]",
+            "#[graphql(skip_output)]",
+            "#[graphql(visible = false)]",
+            "#[graphql(guard = \"AdminGuard\")]",
+        ] {
+            let input: DeriveInput = syn::parse_str(&format!(
+                r#"
+                #[graphql_entity(backend = "sqlite", table = "notes", plural = "Notes")]
+                #[graphql_orm(search(index = true))]
+                struct Note {{
+                    #[primary_key]
+                    #[sortable]
+                    id: String,
+                    {field_attr}
+                    #[graphql_orm(search_relation(fields = ["label"]))]
+                    #[relation(target = "Label", from = "id", to = "note_id", multiple, emit_fk = false)]
+                    labels: Vec<Label>,
+                }}
+                "#
+            ))
+            .unwrap();
+            let err = generate_graphql_entity(&input)
+                .expect_err("plain GraphQLEntity search_relation must fail closed");
+            assert!(
+                err.to_string().contains("search_relation"),
+                "unexpected error for plain GraphQLEntity `{field_attr}`: {err}"
+            );
+        }
+
+        // Externally owned outputs reject field-level visible/guard/inaccessible/flatten
+        // and struct-level visible/custom guard immediately.
+        let always_rejected_field_attrs = [
+            "#[graphql(visible = false)]",
+            "#[graphql(visible = \"can_view\")]",
+            "#[graphql(guard = \"AdminGuard\")]",
+            "#[graphql(inaccessible)]",
+            "#[graphql(flatten)]",
+            "#[graphql(skip, visible = false)]",
+            "#[graphql(skip, guard = \"AdminGuard\")]",
+        ];
+        for (entity_attr, object_attr, mode) in [
+            ("graphql_entity", "#[graphql(complex)]", ""),
+            ("graphql_entity", "", ", schema_only = true"),
+            ("repository_entity", "", ""),
+        ] {
+            for field_attr in always_rejected_field_attrs {
+                let input: DeriveInput = syn::parse_str(&format!(
+                    r#"
+                    {object_attr}
+                    #[{entity_attr}(backend = "sqlite", table = "notes", plural = "Notes" {mode})]
+                    #[graphql_orm(search(index = true))]
+                    struct Note {{
+                        #[primary_key]
+                        id: String,
+                        {field_attr}
+                        #[graphql_orm(search_relation(fields = ["label"]))]
+                        #[relation(target = "Label", from = "id", to = "note_id", multiple, emit_fk = false)]
+                        labels: Vec<Label>,
+                    }}
+                    "#
+                ))
+                .unwrap();
+                let err = generate_graphql_entity(&input).expect_err(&format!(
+                    "expected `{field_attr}` with `{entity_attr}{object_attr}{mode}` to fail"
+                ));
+                assert!(
+                    err.to_string().contains("search_relation"),
+                    "unexpected error for `{field_attr}`: {err}"
+                );
+            }
+
+            for struct_attr in [
+                "#[graphql(visible = false)]",
+                "#[graphql(visible = \"can_view\")]",
+                "#[graphql(guard = \"AdminGuard\")]",
+            ] {
+                for field_attr in ["", "#[graphql(skip)]"] {
+                    let input: DeriveInput = syn::parse_str(&format!(
+                        r#"
+                        {object_attr}
+                        {struct_attr}
+                        #[{entity_attr}(backend = "sqlite", table = "notes", plural = "Notes" {mode})]
+                        #[graphql_orm(search(index = true))]
+                        struct Note {{
+                            #[primary_key]
+                            id: String,
+                            {field_attr}
+                            #[graphql_orm(search_relation(fields = ["label"]))]
+                            #[relation(target = "Label", from = "id", to = "note_id", multiple, emit_fk = false)]
+                            labels: Vec<Label>,
+                        }}
+                        "#
+                    ))
+                    .unwrap();
+                    let err = generate_graphql_entity(&input).expect_err(&format!(
+                        "expected struct `{struct_attr}` + field `{field_attr}` with `{entity_attr}{object_attr}{mode}` to fail"
+                    ));
+                    assert!(
+                        err.to_string().contains("search_relation"),
+                        "unexpected error for struct `{struct_attr}`: {err}"
+                    );
+                }
+            }
+        }
+
+        // RepositoryEntity cannot derive GraphQLRelations, so skip/skip_output fail immediately.
+        for field_attr in [
+            "#[graphql(skip)]",
+            "#[graphql(skip = true)]",
+            "#[graphql(skip_output)]",
+            "#[graphql(skip_output = true)]",
+        ] {
+            let input: DeriveInput = syn::parse_str(&format!(
+                r#"
+                #[repository_entity(backend = "sqlite", table = "notes", plural = "Notes")]
+                #[graphql_orm(search(index = true))]
+                struct Note {{
+                    #[primary_key]
+                    #[sortable]
+                    id: String,
+                    {field_attr}
+                    #[graphql_orm(search_relation(fields = ["label"]))]
+                    #[relation(target = "Label", from = "id", to = "note_id", multiple, emit_fk = false)]
+                    labels: Vec<Label>,
+                }}
+                "#
+            ))
+            .unwrap();
+            let err = generate_graphql_entity(&input)
+                .expect_err("RepositoryEntity skip/skip_output search_relation must fail");
+            assert!(err.to_string().contains("search_relation"), "{err}");
+        }
+
+        // On #[graphql(complex)] and schema_only = true, skip/skip_output require a
+        // compile-time __GOM_EXPOSED_RELATION_FIELDS witness from GraphQLRelations.
+        for (object_attr, mode) in [("#[graphql(complex)]", ""), ("", ", schema_only = true")] {
+            for field_attr in [
+                "#[graphql(skip)]",
+                "#[graphql(skip = true)]",
+                "#[graphql(skip_output)]",
+                "#[graphql(skip_output = true)]",
+            ] {
+                let input: DeriveInput = syn::parse_str(&format!(
+                    r#"
+                    {object_attr}
+                    #[graphql_entity(backend = "sqlite", table = "notes", plural = "Notes" {mode})]
+                    #[graphql_orm(search(index = true))]
+                    struct Note {{
+                        #[primary_key]
+                        id: String,
+                        {field_attr}
+                        #[graphql_orm(search_relation(fields = ["label"]))]
+                        #[relation(target = "Label", from = "id", to = "note_id", multiple, emit_fk = false)]
+                        labels: Vec<Label>,
+                    }}
+                    "#
+                ))
+                .unwrap();
+                let tokens = generate_graphql_entity(&input).unwrap().to_string();
+                assert!(
+                    tokens.contains("__GOM_EXPOSED_RELATION_FIELDS"),
+                    "expected compile-time __GOM_EXPOSED_RELATION_FIELDS witness for `{field_attr}` with `{object_attr}{mode}`"
+                );
+            }
+        }
+
+        // Pure #[graphql_policy_object] guard keeps skipped GraphQLRelations search_relation
+        // eligible (verified against __GOM_EXPOSED_RELATION_FIELDS) and unskipped delegated
+        // relations directly eligible.
+        let policy_input: DeriveInput = syn::parse_quote! {
+            #[graphql(complex)]
+            #[graphql_orm_policy_object]
+            #[graphql(guard = "::graphql_orm::graphql::orm::EntityFieldPolicyGuard::<_, ::graphql_orm::graphql::orm::SqliteBackend>::new(self)")]
+            #[graphql_entity(backend = "sqlite", table = "notes", plural = "Notes")]
+            #[graphql_orm(search(index = true))]
+            struct PolicyNote {
+                #[primary_key]
+                #[sortable]
+                id: String,
+                #[graphql(skip)]
+                #[graphql_orm(search_relation(fields = ["label"]))]
+                #[relation(target = "Label", from = "id", to = "note_id", multiple, emit_fk = false)]
+                labels: Vec<Label>,
+            }
+        };
+        let policy_tokens = generate_graphql_entity(&policy_input).unwrap().to_string();
+        assert!(policy_tokens.contains("__GOM_EXPOSED_RELATION_FIELDS"));
+    }
+
+    #[test]
+    fn relation_metadata_rejects_struct_and_field_visible_or_guard_on_generated_relations() {
+        for (struct_attr, field_attr) in [
+            ("#[graphql(complex, visible = false)]", "#[graphql(skip)]"),
+            (
+                "#[graphql(complex, guard = \"AdminGuard\")]",
+                "#[graphql(skip)]",
+            ),
+            ("#[graphql(complex)]", "#[graphql(skip, visible = false)]"),
+            (
+                "#[graphql(complex)]",
+                "#[graphql(skip, guard = \"AdminGuard\")]",
+            ),
+            ("#[graphql(complex)]", "#[graphql(skip, inaccessible)]"),
+        ] {
+            let input: DeriveInput = syn::parse_str(&format!(
+                r#"
+                {struct_attr}
+                #[graphql_entity(backend = "sqlite", table = "records", plural = "Records")]
+                struct Record {{
+                    #[primary_key]
+                    #[sortable]
+                    id: i64,
+                    {field_attr}
+                    #[relation(target = "Record", from = "id", to = "id", emit_fk = false)]
+                    related: Option<Box<Record>>,
+                }}
+                "#
+            ))
+            .unwrap();
+            let entity_tokens = generate_graphql_entity(&input).unwrap().to_string();
+            let entity_rel = entity_tokens.split("RelationMetadata {").nth(1).unwrap();
+            assert!(
+                entity_rel
+                    .split("is_readable : ")
+                    .nth(1)
+                    .unwrap()
+                    .starts_with("false || (false &&"),
+                "entity RelationMetadata must be unreadable for {struct_attr} / {field_attr}: {entity_rel}"
+            );
+            let rel_tokens = crate::relations::generate_graphql_relations(&input)
+                .unwrap()
+                .to_string();
+            let rel_meta = rel_tokens.split("RelationMetadata {").nth(1).unwrap();
+            assert!(
+                rel_meta
+                    .split("is_readable : ")
+                    .nth(1)
+                    .unwrap()
+                    .starts_with("false &&"),
+                "relations RelationMetadata must be unreadable for {struct_attr} / {field_attr}: {rel_meta}"
             );
         }
     }

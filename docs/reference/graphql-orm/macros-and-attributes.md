@@ -872,7 +872,11 @@ these options:
 | `spatial` | `(kind = "geometry", geometry_type = "Geometry" | "Point" | "LineString" | "Polygon" | "MultiPoint" | "MultiLineString" | "MultiPolygon" | "GeometryCollection", srid = integer, index = bool, index_method = "gist")`; defaults: geometry, `Geometry`, 4326, false, GiST |
 
 Unreadable fields (`private`, `read = false`, or `input_only`) cannot declare
-scalar, JSON-path or relation search. A protected searchable field needs an
+scalar, JSON-path or relation search, and `search_relation` also requires the
+relation field itself to be statically exposed in GraphQL output without custom
+`visible` or `guard` restrictions (including a `GraphQLRelations` / bare
+`#[graphql_complex_object]` witness when using `#[graphql(skip)]` or
+`#[graphql(skip_output)]`). A protected searchable field needs an
 explicit `policy`. Spatial fields are JSON-shaped and cannot be ordered. The
 [backend guide](backends.md#spatial-support) explains the PostgreSQL/SQLite
 execution difference and the MSSQL compile-time limitation.

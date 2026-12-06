@@ -1,3 +1,4 @@
+use graphql_orm::async_graphql::SimpleObject;
 use graphql_orm::prelude::*;
 
 #[derive(GraphQLEntity, Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -11,7 +12,8 @@ struct UiLabel {
     label: String,
 }
 
-#[derive(GraphQLEntity, Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(GraphQLEntity, SimpleObject, Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[graphql(complex)]
 #[graphql_entity(backend = "sqlite", table = "ui_notes", plural = "UiNotes")]
 #[graphql_orm(search(index = true))]
 struct UiNote {
@@ -24,5 +26,8 @@ struct UiNote {
     #[relation(target = "UiLabel", from = "id", to = "note_id", multiple, emit_fk = false)]
     labels: Vec<UiLabel>,
 }
+
+#[graphql_orm::async_graphql::ComplexObject]
+impl UiNote {}
 
 fn main() {}

@@ -10,6 +10,14 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.291.0 aligns `search_relation` compile-time checks with relation-level
+GraphQL output exposure (#1139), rejecting unexposed relations on plain
+`GraphQLEntity` structs, skipped relations without a `GraphQLRelations` / bare
+`#[graphql_complex_object]` exposure witness, and relations or entities
+restricted by `visible`, custom `guard`, `inaccessible`, or `flatten`, while
+keeping bare `#[graphql_policy_object]` guards supported.
+[Migration](../../MIGRATION.md#require-statically-exposed-relation-fields-for-search_relation-1139).
+
 Version 0.288.0 merges main's 0.282.0 to 0.286.0 changes (hoisted repository
 write helpers, default runtime GraphQL `max_depth` 20, SQLite migration rebuild
 fixes and opt-in opaque-index replacement) into the breaking line.

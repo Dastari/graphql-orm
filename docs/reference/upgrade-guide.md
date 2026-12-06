@@ -68,6 +68,15 @@ changelog to decide.
 
 ### Unreleased
 
+- **Action needed** (ORM/macros 0.291.0). Enforces compile-time relation-level
+  GraphQL exposure checks for `search_relation` (#1139): rejects relations on
+  plain `GraphQLEntity` objects (which emit no relation resolvers), skipped
+  relations (`#[graphql(skip)]` / `skip_output`) lacking a `GraphQLRelations`
+  or bare `#[graphql_complex_object]` exposure witness, and relations or
+  entities restricted by `visible`, custom `guard`, `inaccessible`, or
+  `flatten` (while keeping bare `#[graphql_policy_object]` guards allowed), and
+  aligns `RelationMetadata::is_readable` for generated relations.
+  [Migration](../../MIGRATION.md#require-statically-exposed-relation-fields-for-search_relation-1139)
 - **Action needed** (ORM/macros 0.288.0, storage 0.31.0, AI 0.203.0, router
   0.30.0, router-protocol 0.7.0). Syncs `main` through
   `workspace-2026.12.06.1` into the breaking release, keeping every entry

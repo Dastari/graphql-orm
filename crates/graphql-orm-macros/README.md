@@ -10,6 +10,16 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.291.0 aligns with
+[ORM 0.291.0](../../MIGRATION.md#require-statically-exposed-relation-fields-for-search_relation-1139):
+`search_relation` now requires the relation field itself to be statically
+exposed in GraphQL output (verified against `__GOM_EXPOSED_RELATION_FIELDS` for
+implementation-skipped `GraphQLRelations` fields and failing closed on plain
+`GraphQLEntity`, unmounted/guarded composed complex objects, and field- or
+struct-level `visible`, custom `guard`, `inaccessible`, or `flatten`), and
+aligns `RelationMetadata::is_readable` in `GraphQLEntity` and
+`GraphQLRelations` (#1139).
+
 Version 0.288.0 aligns with
 [ORM 0.288.0](../../MIGRATION.md#sync-main-workspace-202612061-into-the-breaking-release),
 which merges main's 0.282.0 to 0.286.0 changes (including the hoisted repository

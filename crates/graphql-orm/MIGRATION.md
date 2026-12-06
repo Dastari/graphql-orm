@@ -12,6 +12,27 @@ supersedes: []
 
 ## Breaking release (unreleased)
 
+### Require statically exposed relation fields for `search_relation` (#1139)
+
+**Action needed** in `graphql-orm` / `graphql-orm-macros` 0.291.0 for entities
+that declare `#[graphql_orm(search_relation(...))]` on a relation field that is
+not statically exposed in GraphQL output.
+
+`search_relation` now fails closed at compile time when the relation field is
+not exposed on the entity's GraphQL object (including plain `GraphQLEntity`
+without `SimpleObject` + `GraphQLRelations`), when an externally owned relation
+carries `#[graphql(skip)]` or `#[graphql(skip_output)]` without a compile-time
+`GraphQLRelations` / bare `#[graphql_complex_object]` exposure witness, or when
+the relation or entity carries `#[graphql(visible = ...)]`, a custom
+`#[graphql(guard = "...")]`, `#[graphql(inaccessible)]`, or
+`#[graphql(flatten)]`. `#[graphql_policy_object]`'s bare ORM field-policy guard
+remains accepted. Either expose the relation through `SimpleObject` +
+`#[graphql(complex)]` + `GraphQLRelations` (mounting bare
+`#[graphql_complex_object]` when using `compose_complex_object`), remove the
+output restriction, or remove `search_relation`.
+
+[Workspace migration guide](../../MIGRATION.md#require-statically-exposed-relation-fields-for-search_relation-1139)
+
 ### Per-table streaming backup restore source (#1130)
 
 **Action needed** in `graphql-orm` / `graphql-orm-macros` 0.287.0 for callers

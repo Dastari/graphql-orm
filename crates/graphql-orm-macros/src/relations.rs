@@ -4,8 +4,9 @@ use crate::entity::{
     RelationConditionMetadata, RelationConditionValue, RelationKeyDisclosure,
     collect_parsed_fields, graphql_relation_target_checks, has_graphql_complex,
     parse_entity_metadata, relation_certified_columns, relation_change_propagation_tokens,
-    relation_delete_policy_tokens, relation_key_disclosure_mask, relation_key_visibility_tokens,
-    relation_target_ident, resolver_auth_mode_tokens, validate_graphql_relation_keys,
+    relation_delete_policy_tokens, relation_generated_output_is_statically_readable,
+    relation_key_disclosure_mask, relation_key_visibility_tokens, relation_target_ident,
+    resolver_auth_mode_tokens, validate_graphql_relation_keys,
 };
 use crate::naming::graphql_field_name;
 use crate::relationship_contract::GeneratedRelationshipArgumentContract;
@@ -15,6 +16,7 @@ struct RelationDef {
     field_name: syn::Ident,
     graphql_name: String,
     read_policy: Option<String>,
+    statically_readable: bool,
     description: String,
     target_type_str: String,
     target_span: proc_macro2::Span,
@@ -468,6 +470,13 @@ pub(crate) fn generate_graphql_relations(
         relations.push(RelationDef {
             field_name,
             read_policy: meta.read_policy.clone(),
+            statically_readable: meta.read_policy.is_none()
+                && relation_generated_output_is_statically_readable(
+                    field,
+                    meta,
+                    &input.attrs,
+                    false,
+                ),
             graphql_name,
             description: meta
                 .description
@@ -510,7 +519,7 @@ pub(crate) fn generate_graphql_relations(
             let emit_foreign_key = r.emit_foreign_key;
             let on_delete = &r.on_delete;
             let propagate_change = &r.propagate_change;
-            let is_readable = r.read_policy.is_none();
+            let is_readable = r.statically_readable;
             let has_source_condition = r.source_condition.is_some();
             let has_target_condition = r.target_condition.is_some();
             let key_visibility = relation_key_visibility_tokens(&r.key_disclosures);
@@ -1166,8 +1175,12 @@ pub(crate) fn generate_graphql_relations(
         let exposed = if !entity_meta.compose_complex_object {
             quote! {
                 #[doc(hidden)]
+                pub const __GOM_EXPOSED_RELATION_FIELDS: &'static [&'static str] =
+                    Self::__GOM_GENERATED_RELATION_FIELDS;
+
+                #[doc(hidden)]
                 pub fn __gom_exposed_relation_fields() -> &'static [&'static str] {
-                    Self::__gom_generated_relation_fields()
+                    Self::__GOM_EXPOSED_RELATION_FIELDS
                 }
 
                 /// Relation fields whose generated resolver this object
@@ -1184,8 +1197,11 @@ pub(crate) fn generate_graphql_relations(
         };
         quote! {
             #[doc(hidden)]
+            pub const __GOM_GENERATED_RELATION_FIELDS: &'static [&'static str] = &[#(#fields),*];
+
+            #[doc(hidden)]
             pub fn __gom_generated_relation_fields() -> &'static [&'static str] {
-                &[#(#fields),*]
+                Self::__GOM_GENERATED_RELATION_FIELDS
             }
 
             /// Generated relation fields that a `SimpleObject` getter of the

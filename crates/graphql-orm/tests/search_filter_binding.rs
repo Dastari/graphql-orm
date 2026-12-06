@@ -255,8 +255,15 @@ mod mssql_collation_search {
     use std::any::Any;
 
     #[derive(
-        GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize,
+        GraphQLEntity,
+        GraphQLOperations,
+        graphql_orm::async_graphql::SimpleObject,
+        Clone,
+        Debug,
+        serde::Serialize,
+        serde::Deserialize,
     )]
+    #[graphql(complex)]
     #[graphql_entity(
         backend = "mssql",
         table = "mssql_collation_catalogs",
@@ -282,6 +289,9 @@ mod mssql_collation_search {
         )]
         pub labels: Vec<MssqlCollationLabel>,
     }
+
+    #[graphql_orm::async_graphql::ComplexObject]
+    impl MssqlCollationCatalog {}
 
     #[derive(
         GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize,

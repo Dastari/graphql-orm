@@ -14,6 +14,25 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.291.0 (breaking release)
+
+- **Action needed — Breaking (#1139).** `#[graphql_orm(search_relation(...))]`
+  now verifies at compile time that the relation field itself is statically
+  exposed in GraphQL output, not only `field_meta.graphql_readable()`. Plain
+  `GraphQLEntity` structs (whose generated `#[Object]` emits no relation
+  resolvers), externally owned relations with `#[graphql(skip)]` or
+  `#[graphql(skip_output)]` lacking a `GraphQLRelations` / bare
+  `#[graphql_complex_object]` compile-time exposure witness
+  (`__GOM_EXPOSED_RELATION_FIELDS`), `RepositoryEntity` relations with `skip`
+  or `skip_output`, and relations or structs with `#[graphql(visible = ...)]`,
+  custom `#[graphql(guard = "...")]`, `#[graphql(inaccessible)]`, or
+  `#[graphql(flatten)]` are rejected at compile time (while bare
+  `#[graphql_policy_object]` guards remain supported). `RelationMetadata::is_readable`
+  in both `GraphQLEntity` and `GraphQLRelations` also now rejects struct-level
+  `visible`/`guard` and field-level `visible`/`guard`/`inaccessible`/`flatten`
+  on generated relations.
+  [Migration](MIGRATION.md#require-statically-exposed-relation-fields-for-search_relation-1139)
+
 ## Unreleased - ORM/macros 0.288.0, storage 0.31.0, AI 0.203.0, router 0.30.0 (breaking release)
 
 - **Action needed — Sync main (`workspace-2026.12.06.1`) into the breaking

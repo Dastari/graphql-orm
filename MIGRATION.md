@@ -12,6 +12,95 @@ supersedes: []
 
 ## Breaking release (unreleased)
 
+### Require statically exposed relation fields for `search_relation` (#1139)
+
+**Action needed** in `graphql-orm` / `graphql-orm-macros` 0.291.0 for entities
+that declare `#[graphql_orm(search_relation(...))]` on a relation field that is
+not statically exposed in GraphQL output.
+
+`search_relation` previously checked only `field_meta.graphql_readable()`,
+which allowed search documents to index target text through relations that were
+hidden, guarded, unmounted, or never emitted on the entity's GraphQL object.
+In 0.291.0, `search_relation` fails closed at compile time unless the relation
+field itself is statically exposed without custom visibility or guards:
+
+- **Plain `#[derive(GraphQLEntity)]` entities** (ORM-owned `#[Object]`, without
+  `#[graphql(complex)]`, `schema_only = true`, or `RepositoryEntity`) do not
+  emit relation resolvers on their generated GraphQL object and can no longer
+  declare `search_relation`. Derive `SimpleObject` and `GraphQLRelations` with
+  `#[graphql(complex)]` and `#[graphql(skip)]` on the relation field (or remove
+  `search_relation`).
+- **Externally owned outputs** (`#[graphql(complex)]`, `schema_only = true`,
+  `GraphQLSchemaEntity`, `RepositoryEntity`) reject relation fields carrying
+  `#[graphql(visible = ...)]`, `#[graphql(guard = "...")]`,
+  `#[graphql(inaccessible)]`, or `#[graphql(flatten)]`, as well as entities
+  with struct-level `#[graphql(visible = ...)]` or a custom
+  `#[graphql(guard = "...")]` (the bare ORM guard added by
+  `#[graphql_policy_object]` remains allowed because search enforces
+  `FieldPolicy` at runtime).
+- **Implementation-skipped relations** (`#[graphql(skip)]` or
+  `#[graphql(skip_output)]`) on `#[graphql(complex)]` or `schema_only = true`
+  entities are accepted only when `GraphQLRelations` exposes the relation field
+  at compile time (`__GOM_EXPOSED_RELATION_FIELDS`); for
+  `#[graphql_orm(compose_complex_object)]`, the entity must mount the generated
+  relations via bare `#[graphql_complex_object]` (with no custom options).
+  `RepositoryEntity` cannot derive `GraphQLRelations`, so `#[graphql(skip)]`
+  and `#[graphql(skip_output)]` on a `search_relation` field are rejected.
+- `RelationMetadata::is_readable` emitted by both `GraphQLEntity` and
+  `GraphQLRelations` also now fails closed on struct-level `visible` / `guard`
+  and field-level `visible` / `guard` / `inaccessible` / `flatten` attributes
+  on generated relations.
+
+Before (plain `GraphQLEntity` never exposes `labels` on `type Note`):
+
+```rust
+#[derive(GraphQLEntity, GraphQLOperations, Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[graphql_entity(backend = "sqlite", table = "notes", plural = "Notes")]
+#[graphql_orm(search(index = true))]
+pub struct Note {
+    #[primary_key]
+    #[sortable]
+    pub id: String,
+    #[graphql_orm(searchable(weight = "A"))]
+    pub title: String,
+    #[graphql_orm(search_relation(fields = ["label"]))]
+    #[relation(target = "Label", from = "id", to = "note_id", multiple, emit_fk = false)]
+    pub labels: Vec<Label>,
+}
+```
+
+After (expose `labels` through `SimpleObject` + `GraphQLRelations`, or remove
+`search_relation`):
+
+```rust
+#[derive(
+    GraphQLEntity,
+    GraphQLOperations,
+    GraphQLRelations,
+    SimpleObject,
+    Clone,
+    Debug,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+#[graphql(complex)]
+#[graphql_entity(backend = "sqlite", table = "notes", plural = "Notes")]
+#[graphql_orm(search(index = true))]
+pub struct Note {
+    #[primary_key]
+    #[sortable]
+    pub id: String,
+    #[graphql_orm(searchable(weight = "A"))]
+    pub title: String,
+    #[graphql(skip)]
+    #[graphql_orm(search_relation(fields = ["label"]))]
+    #[relation(target = "Label", from = "id", to = "note_id", multiple, emit_fk = false)]
+    pub labels: Vec<Label>,
+}
+```
+
+No database or data migration is required.
+
 ### Sync main workspace-2026.12.06.1 into the breaking release
 
 **Action needed** for graphql-orm-ai ORM deployments: apply AI schema module
