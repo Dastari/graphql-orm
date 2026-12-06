@@ -1803,14 +1803,30 @@ fn generated_resolver_schema_signature(
     }
     if let Some(transient) = &entity_meta.transient_input {
         let ty = &transient.ty;
-        signature.push_str(&format!(
-            "transient_input={:?} name={:?} required={} max_bytes={} max_nodes={}\n",
-            quote!(#ty).to_string(),
-            transient.name,
-            transient.required,
-            transient.max_bytes,
-            transient.max_nodes
-        ));
+        if transient.on.is_upsert_only() {
+            signature.push_str(&format!(
+                "transient_input={:?} name={:?} required={} max_bytes={} max_nodes={}\n",
+                quote!(#ty).to_string(),
+                transient.name,
+                transient.required,
+                transient.max_bytes,
+                transient.max_nodes
+            ));
+        } else {
+            let on = transient.on.canonical_list().join(",");
+            signature.push_str(&format!(
+                "transient_input={:?} on={:?} name={:?} required={} max_bytes={} max_nodes={}\n",
+                quote!(#ty).to_string(),
+                on,
+                transient.name,
+                transient.required,
+                transient.max_bytes,
+                transient.max_nodes
+            ));
+        }
+    }
+    if entity_meta.delete_expected_version_required.is_some() {
+        signature.push_str("delete_expected_version=required\n");
     }
     if entity_meta.upsert_acknowledge.is_some() {
         signature.push_str("upsert_acknowledge=true\n");
@@ -2551,10 +2567,32 @@ fn generate_graphql_operations_unfiltered(
         (quote! {}, quote! { ::std::option::Option::None })
     };
     // `update_expected_version = "required"` makes only the update's argument
-    // non-null; delete keeps its optional argument (#851).
+    // non-null (#851); `delete_expected_version = "required"` makes only the
+    // delete's argument non-null (#1171).
     let (update_expected_version_param, update_expected_version_binding) = if managed_version_field
         .is_some()
         && entity_meta.update_expected_version_required.is_some()
+    {
+        (
+            quote! {
+                #[graphql(
+                    name = #expected_version_arg_name,
+                    desc = "Required. Apply only if the record's current managed version equals this value; otherwise fail with CONFLICT and write nothing"
+                )]
+                #[__gom_catalogue_type(i64)]
+                expected_version: i64,
+            },
+            quote! { ::std::option::Option::Some(expected_version) },
+        )
+    } else {
+        (
+            expected_version_param.clone(),
+            expected_version_binding.clone(),
+        )
+    };
+    let (delete_expected_version_param, delete_expected_version_binding) = if managed_version_field
+        .is_some()
+        && entity_meta.delete_expected_version_required.is_some()
     {
         (
             quote! {
@@ -5191,9 +5229,11 @@ fn generate_graphql_operations_unfiltered(
             }
         }
     }
-    // #908: a principal-bound key, a transient input and a hook
-    // acknowledgement belong to the generated GraphQL upsert. A generated
-    // create has no binding and would store the key type's default value.
+    // #908: a principal-bound key and a hook acknowledgement belong to the
+    // generated GraphQL upsert. A generated create has no binding and would
+    // store the key type's default value.
+    // #1171: `transient_input` may target any subset of `create`, `update`,
+    // `delete`, and `upsert`, and each selected mutation must be generated.
     {
         let shape_selected = |shape: &str| {
             entity_meta
@@ -5208,10 +5248,6 @@ fn generate_graphql_operations_unfiltered(
                 "upsert_bound_key",
                 entity_meta.upsert_bound_keys.first().map(|key| key.span),
             ),
-            (
-                "transient_input",
-                entity_meta.transient_input.as_ref().map(|input| input.span),
-            ),
             ("upsert_acknowledge", entity_meta.upsert_acknowledge),
         ] {
             let Some(span) = span else {
@@ -5223,6 +5259,67 @@ fn generate_graphql_operations_unfiltered(
                     format!(
                         "{option} requires the generated GraphQL upsert mutation: declare upsert = \"...\" over public or bound key fields, keep mutations enabled and select upsert in mutation_shapes"
                     ),
+                ));
+            }
+        }
+        if let Some(transient) = &entity_meta.transient_input {
+            if transient.on.upsert && !public_upsert {
+                return Err(syn::Error::new(
+                    transient.span,
+                    "transient_input requires the generated GraphQL upsert mutation: declare upsert = \"...\" over public or bound key fields, keep mutations enabled and select upsert in mutation_shapes",
+                ));
+            }
+            if transient.on.create {
+                if !(mutations_disabled.is_none()
+                    && generates_public_create
+                    && shape_selected("create"))
+                {
+                    return Err(syn::Error::new(
+                        transient.on_span,
+                        "transient_input on `create` requires the generated GraphQL create mutation: keep mutations enabled, include a public create field and select create in mutation_shapes",
+                    ));
+                }
+                if entity_meta.nested_create_keys.is_some() {
+                    return Err(syn::Error::new(
+                        transient.span,
+                        "transient_input on `create` cannot be combined with nested_create_keys: nested child creates do not carry the child's transient input argument",
+                    ));
+                }
+            }
+            if transient.on.update
+                && !(mutations_disabled.is_none()
+                    && generates_public_update
+                    && shape_selected("update"))
+            {
+                return Err(syn::Error::new(
+                    transient.on_span,
+                    "transient_input on `update` requires the generated GraphQL update mutation: keep mutations enabled, include a public update field and select update in mutation_shapes",
+                ));
+            }
+            if transient.on.delete
+                && !(mutations_disabled.is_none()
+                    && generates_standard_write_surface
+                    && shape_selected("delete"))
+            {
+                return Err(syn::Error::new(
+                    transient.on_span,
+                    "transient_input on `delete` requires the generated GraphQL delete mutation: keep mutations enabled on a writable single-key entity and select delete in mutation_shapes",
+                ));
+            }
+            let transient_arg_name = apply_graphql_case(&transient.name, argument_case);
+            if (transient.on.update || transient.on.delete) && transient_arg_name == id_arg_name {
+                return Err(syn::Error::new(
+                    transient.name_span,
+                    "transient_input name collides with the generated `id` argument",
+                ));
+            }
+            if (transient.on.update || transient.on.delete)
+                && managed_version_field.is_some()
+                && transient_arg_name == expected_version_arg_name
+            {
+                return Err(syn::Error::new(
+                    transient.name_span,
+                    "transient_input name collides with the generated `expected_version` argument",
                 ));
             }
         }
@@ -5241,12 +5338,21 @@ fn generate_graphql_operations_unfiltered(
     // existing row would bypass them, so the entity must not generate one.
     // A declared `set_null` relation lets the database (or a dependent-delete
     // plan) rewrite the row when its parent is deleted, so it is refused too.
-    // `cascade` deletes the row instead, and deletes are not guarded.
+    // `cascade` deletes the row instead, and is refused by
+    // `delete_expected_version = "required"` (#1171).
     let set_null_relation = fields.iter().find_map(|field| {
         parse_field_metadata(field)
             .ok()
             .filter(|meta| {
                 meta.is_relation && meta.relation_on_delete.as_deref() == Some("set_null")
+            })
+            .and_then(|_| field.ident.as_ref().map(ToString::to_string))
+    });
+    let cascade_relation = fields.iter().find_map(|field| {
+        parse_field_metadata(field)
+            .ok()
+            .filter(|meta| {
+                meta.is_relation && meta.relation_on_delete.as_deref() == Some("cascade")
             })
             .and_then(|_| field.ident.as_ref().map(ToString::to_string))
     });
@@ -5293,6 +5399,35 @@ fn generate_graphql_operations_unfiltered(
         };
         if let Some(refusal) = refusal {
             return Err(syn::Error::new(span, format!("{option} {refusal}")));
+        }
+    }
+    if let Some(span) = entity_meta.delete_expected_version_required {
+        let shape_selected = |shape: &str| {
+            entity_meta
+                .mutation_shapes
+                .as_ref()
+                .is_none_or(|shapes| shapes.iter().any(|selected| selected == shape))
+        };
+        let refusal = if mutations_disabled.is_some() || !generates_standard_write_surface {
+            Some("requires the generated delete mutation".to_owned())
+        } else if !shape_selected("delete") {
+            Some("requires mutation_shapes to select delete".to_owned())
+        } else if !entity_meta.dependent_deletes && shape_selected("delete_many") {
+            Some("requires mutation_shapes without delete_many: a bulk delete removes existing rows without a per-row ExpectedVersion".to_owned())
+        } else if let Some(relation) = cascade_relation.as_deref() {
+            Some(format!(
+                "cannot be combined with relation `{relation}` declaring on_delete = \"cascade\": deleting the related row would delete this row without its ExpectedVersion. Use restrict or set_null"
+            ))
+        } else if managed_version_field.is_none() {
+            Some("requires a #[graphql_orm(version = \"managed\")] field".to_owned())
+        } else {
+            None
+        };
+        if let Some(refusal) = refusal {
+            return Err(syn::Error::new(
+                span,
+                format!("delete_expected_version = \"required\" {refusal}"),
+            ));
         }
     }
     // Every supported entity profile emits a real Changed subscription,
@@ -5555,7 +5690,8 @@ fn generate_graphql_operations_unfiltered(
         })
         .collect::<proc_macro2::TokenStream>();
     let mut transient_arg_name: Option<String> = None;
-    let (transient_argument, transient_store) = match &entity_meta.transient_input {
+    let mut transient_default_check = quote! {};
+    let (transient_argument, transient_store, upsert_store) = match &entity_meta.transient_input {
         Some(transient) => {
             let ty = &transient.ty;
             let (max_bytes, max_nodes) = (transient.max_bytes, transient.max_nodes);
@@ -5575,11 +5711,17 @@ fn generate_graphql_operations_unfiltered(
                     directive = ::graphql_orm::graphql::orm::transient_input_argument::apply()
                 )]
             };
+            transient_default_check = quote! {
+                ::graphql_orm::graphql::orm::__refuse_transient_variable_defaults(ctx, #name)?;
+            };
             transient_arg_name = Some(name);
             // The catalogue records the declared type, not the wrapper.
+            // Create/update/delete store through `hook_ctx`; the upsert
+            // adapter stores through its `__gom_tx` binding.
             if transient.required {
                 (
                     quote! { #attribute #[__gom_catalogue_type(#ty)] __gom_transient: #bounded, },
+                    quote! { hook_ctx.__set_transient_input::<#ty>(__gom_transient.0)?; },
                     quote! { __gom_tx.__set_transient_input::<#ty>(__gom_transient.0)?; },
                 )
             } else {
@@ -5591,14 +5733,75 @@ fn generate_graphql_operations_unfiltered(
                     },
                     quote! {
                         if let ::std::option::Option::Some(__gom_transient) = __gom_transient {
+                            hook_ctx.__set_transient_input::<#ty>(__gom_transient.0)?;
+                        }
+                    },
+                    quote! {
+                        if let ::std::option::Option::Some(__gom_transient) = __gom_transient {
                             __gom_tx.__set_transient_input::<#ty>(__gom_transient.0)?;
                         }
                     },
                 )
             }
         }
-        None => (quote! {}, quote! {}),
+        None => (quote! {}, quote! {}, quote! {}),
     };
+    let transient_for = |enabled: bool| {
+        if enabled {
+            (
+                transient_argument.clone(),
+                transient_default_check.clone(),
+                transient_store.clone(),
+                true,
+            )
+        } else {
+            (quote! {}, quote! {}, quote! {}, false)
+        }
+    };
+    // Upsert checks request-variable defaults through the adapter's
+    // `__GOM_TRANSIENT_ARGUMENT`, and only when `on` includes `upsert`.
+    let upsert_has_transient = entity_meta
+        .transient_input
+        .as_ref()
+        .is_some_and(|t| t.on.upsert);
+    let (upsert_transient_argument, upsert_transient_store) = if upsert_has_transient {
+        (transient_argument.clone(), upsert_store.clone())
+    } else {
+        (quote! {}, quote! {})
+    };
+    let (
+        create_transient_argument,
+        create_transient_default_check,
+        create_transient_store,
+        create_has_transient,
+    ) = transient_for(
+        entity_meta
+            .transient_input
+            .as_ref()
+            .is_some_and(|t| t.on.create),
+    );
+    let (
+        update_transient_argument,
+        update_transient_default_check,
+        update_transient_store,
+        update_has_transient,
+    ) = transient_for(
+        entity_meta
+            .transient_input
+            .as_ref()
+            .is_some_and(|t| t.on.update),
+    );
+    let (
+        delete_transient_argument,
+        delete_transient_default_check,
+        delete_transient_store,
+        delete_has_transient,
+    ) = transient_for(
+        entity_meta
+            .transient_input
+            .as_ref()
+            .is_some_and(|t| t.on.delete),
+    );
     let (upsert_graphql_method, upsert_lookup_impl) =
         mutations::upsert::resolver(mutations::upsert::ResolverInput {
             upsert_operation_description: &upsert_operation_description,
@@ -5620,9 +5823,11 @@ fn generate_graphql_operations_unfiltered(
             mutation_output_release: &mutation_output_release,
             generates_public_upsert: mutations_disabled.is_none() && generates_public_upsert,
             bound_keys: &upsert_bound_key_pairs,
-            transient_arg_name: transient_arg_name.as_deref(),
-            transient_argument: &transient_argument,
-            transient_store: &transient_store,
+            transient_arg_name: transient_arg_name
+                .as_deref()
+                .filter(|_| upsert_has_transient),
+            transient_argument: &upsert_transient_argument,
+            transient_store: &upsert_transient_store,
             acknowledge: entity_meta.upsert_acknowledge.is_some(),
         });
     let upsert_lookup_impl = if entity_meta
@@ -6322,6 +6527,10 @@ fn generate_graphql_operations_unfiltered(
                 tenant: nested_create.child_tenant,
                 owner: nested_create.child_owner,
             }),
+            transient_argument: &create_transient_argument,
+            transient_default_check: &create_transient_default_check,
+            transient_store: &create_transient_store,
+            has_transient_input: create_has_transient,
         });
 
     let generated_subscription_surface = if subscriptions_disabled.is_some() {
@@ -8250,6 +8459,10 @@ fn generate_graphql_operations_unfiltered(
             update_many_scope_arguments: &update_many_scope_arguments,
             notify_bulk_updated: &notify_bulk_updated,
             generates_public_update: mutations_disabled.is_none() && generates_public_update,
+            transient_argument: &update_transient_argument,
+            transient_default_check: &update_transient_default_check,
+            transient_store: &update_transient_store,
+            has_transient_input: update_has_transient,
         });
 
     let update_adapter = if disabled_mutation_fields.contains(&update_mutation_name.as_str()) {
@@ -8303,9 +8516,9 @@ fn generate_graphql_operations_unfiltered(
             id_arg_name: &id_arg_name,
             id_arg_description: &id_arg_description,
             pk_type: &pk_type,
-            expected_version_param: &expected_version_param,
+            expected_version_param: &delete_expected_version_param,
             result_type: &result_type,
-            expected_version_binding: &expected_version_binding,
+            expected_version_binding: &delete_expected_version_binding,
             delete_scope_arguments: &delete_scope_arguments,
             backend_marker: &backend_marker,
             struct_name,
@@ -8314,6 +8527,10 @@ fn generate_graphql_operations_unfiltered(
             pk_id_for_entity: &pk_id_for_entity,
             sql_table_name: &sql_table_name,
             notify_on_deleted: &notify_on_deleted,
+            transient_argument: &delete_transient_argument,
+            transient_default_check: &delete_transient_default_check,
+            transient_store: &delete_transient_store,
+            has_transient_input: delete_has_transient,
         });
     let delete_adapter = if disabled_mutation_fields.contains(&delete_mutation_name.as_str()) {
         quote! {}

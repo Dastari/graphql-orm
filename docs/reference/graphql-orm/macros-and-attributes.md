@@ -65,7 +65,7 @@ surface. In a build with more than one backend feature, `backend` is required.
 | `nested_create_keys` | a Rust field name or an ordered array of Rust field names | absent; opts a child into [generated nested create](runtime-and-writes.md#creating-a-parent-with-child-rows) with those fields supplied by the parent |
 | `upsert` | comma-separated columns | at least one column; may appear once |
 | `upsert_bound_key` | `(field = "conflict_key_field", binding = "path::Type")` | absent; repeatable, once per field. The generated GraphQL upsert takes that private conflict-key member from `PrincipalKeyBinding::bind`, never from the client. Requires `mutation_shapes` without `create` and a column no other field or implicit writer shares; rejected on `repository_entity` and with nested creates. See [principal-bound conflict keys](runtime-and-writes.md#principal-bound-conflict-keys) |
-| `transient_input` | `(type = "path::InputType", on = "upsert", name = "argument", required = bool, max_bytes = n, max_nodes = n)` | absent; `on` is required and accepts `upsert`; `name` defaults to `transient`, `required` to `true`, `max_bytes` to 65536 and `max_nodes` to 1024. Adds a typed, size-bounded, `secret` argument that the input transform and hooks read and nothing stores. See [transient mutation input](runtime-and-writes.md#transient-mutation-input) |
+| `transient_input` | `(type = "path::InputType", on = "create,update,delete,upsert", name = "argument", required = bool, max_bytes = n, max_nodes = n)` | absent; `on` is required and accepts any non-empty comma-separated subset of `create`, `update`, `delete`, `upsert`; `name` defaults to `transient`, `required` to `true`, `max_bytes` to 65536 and `max_nodes` to 1024. Adds a typed, size-bounded, `secret` argument that the input transform and hooks read and nothing stores. Bulk mutations (`update_many` / `delete_many`) do not carry entity-level `transient_input`; exclude them via `mutation_shapes` (or use `delete_expected_version = "required"`, which forbids `delete_many`) when enforcing a required transient input, and treat `ctx.transient_input()` as optional in hooks. See [transient mutation input](runtime-and-writes.md#transient-mutation-input) |
 | `upsert_acknowledge` | `true` | absent; the generated GraphQL upsert's `Before` hook may answer with the existing row and `action: null` without writing. See [acknowledging a retry](runtime-and-writes.md#acknowledging-a-retry-without-writing) |
 | `unique_composite` | comma-separated columns | at least two columns; repeatable |
 | `index`, `unique_index` | `"a,b"` or `(name = "…", columns = ["…"], directions = ["asc" | "desc"])` | at least one column; direction count must match columns |
@@ -75,6 +75,7 @@ surface. In a build with more than one backend feature, `backend` is required.
 | `aggregate_source` | boolean | `false`; requires `aggregate = true`; the aggregate root returns `<Entity>AggregateResultRow` with a [`SourceEntity` field](client-metadata.md#aggregate-source-entity) |
 | `node_id` | marker | generates the global `NodeId: ID!` field and a resolvable `@key(fields: "NodeId")`; see [global NodeId](federation.md#global-nodeid); rejected on `repository_entity`, schema-only entities and on float, nullable or read-policy primary-key fields |
 | `update_expected_version` | `"required"` | absent; the generated update's `ExpectedVersion` becomes `Int!`. Requires a managed version and no generated `update_many` or `upsert`. See [required `ExpectedVersion`](#required-expectedversion) |
+| `delete_expected_version` | `"required"` | absent; the generated delete's `ExpectedVersion` becomes `Int!`. Requires a managed version, no generated `delete_many`, and no relation declaring `on_delete = "cascade"`. See [required `ExpectedVersion`](#required-expectedversion) |
 | `update_assurance` | `(select = "path::to::fn", levels = "policy,policy")` | absent; the generated update selects its assurance level per request. Requires no generated `update_many` or `upsert`. See [conditional update assurance](#conditional-update-assurance) |
 
 The bare `federation_key` keys on the primary key in declaration order.
@@ -1706,9 +1707,10 @@ struct Review {
   `GRAPHQL_VALIDATION_FAILED`. A stale value fails with `CONFLICT`. In every case nothing is
   written and no `Changed` event is committed.
 - A matching value advances the version exactly once, as an optional `ExpectedVersion` does.
-- Delete keeps its optional argument. Repository and transaction writes are host writes and are
-  unaffected; use `compare_and_swap` for the same check there.
-- The derive refuses the option in these cases:
+- Delete keeps its optional argument unless `delete_expected_version = "required"` is also declared.
+  Repository and transaction writes are host writes and are unaffected; use `compare_and_swap` for
+  the same check there.
+- The derive refuses `update_expected_version = "required"` in these cases:
   - without a `version = "managed"` field;
   - without a generated update root (`mutations = false`, or `mutation_shapes` without `update`);
   - with `dependent_deletes`;
@@ -1716,9 +1718,27 @@ struct Review {
     [`mutation_shapes`](#generated-mutation-shapes).
   - with a relation declaring `on_delete = "set_null"`. Deleting the related row would clear this
     row's key in the database, or in a dependent-delete plan, without the version check. Use
-    `restrict`, or `cascade`, which deletes the row instead. Deletes are not guarded.
+    `restrict`, or `cascade`, which deletes the row instead.
 
   Each of those paths rewrites existing rows without a per-row `ExpectedVersion`.
+
+`#[graphql_entity(delete_expected_version = "required")]` applies the same requirement to the
+generated single-row delete of a managed-version entity:
+
+- The SDL declares `ExpectedVersion: Int!` on the delete (and `i64` in the operation catalogue).
+  Update keeps its optional argument unless `update_expected_version = "required"` is also declared.
+- An omitted or null value is refused by GraphQL validation before the resolver runs. A missing row
+  returns `NotFound`; a stale value fails with `CONFLICT` before any hook, dependent delete,
+  change-journal entry, or notification runs; and the `DELETE` statement enforces
+  `WHERE <pk> = ? AND <version> = <expected>` atomically across SQLite, PostgreSQL, and SQL Server.
+- Works on both standalone single-row deletes and `dependent_deletes` roots.
+- The derive refuses `delete_expected_version = "required"` without a `version = "managed"` field,
+  without a generated `delete` root, when `delete_many` is generated (omit `delete_many` via
+  `mutation_shapes` or use `dependent_deletes`), or when the entity declares a relation with
+  `on_delete = "cascade"` (which would delete the row without its `ExpectedVersion`).
+- `RuntimeSchema::from_static_entities` and `from_static_entities_for_repository` fail closed on
+  entities declaring `delete_expected_version = "required"`, because the runtime IR does not
+  represent required delete versions.
 
 See [paths these options do not cover](#paths-the-update-options-do-not-cover).
 

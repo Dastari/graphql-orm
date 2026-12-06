@@ -851,10 +851,14 @@ The guarantee covers generated GraphQL surfaces. These remain yours to review:
 
 ### Transient mutation input
 
-`transient_input(type = "path::Type", on = "upsert")` adds one typed argument to the generated
-upsert. `type` is any `async_graphql::InputType`. `name` sets the argument name before the schema's
-argument case is applied (default `transient`). `required = false` makes the argument nullable.
-`on` is required and accepts `upsert` only.
+`transient_input(type = "path::Type", on = "create,update,delete,upsert")` adds one typed argument to
+each selected generated mutation. `type` is any `async_graphql::InputType` (including scalars such
+as `String` or custom `#[derive(InputObject)]` types). `name` sets the argument name before the
+schema's argument case is applied (default `transient`), and must not collide with generated
+arguments on the targeted mutations (`input`, `id`, or `expected_version`). `required = false` makes
+the argument nullable. `on` is required and accepts any non-empty comma-separated subset of
+`create`, `update`, `delete`, and `upsert`; each listed mutation must be generated for the entity,
+and `on` covering `create` cannot be combined with `nested_create_keys` on a child entity.
 
 The request value is bounded. `max_bytes` (default 65536, at most 1048576) limits the bytes of its
 strings, enum names, binary values and object keys, counting eight per number. `max_nodes`
@@ -868,13 +872,14 @@ Your type's own coercion error is discarded, because it can quote the value it r
 operation that declares a default value for a variable used in the transient argument is refused
 with `INVALID_INPUT`: a default is part of the query text.
 
-The resolver stores the value on the upsert's own transaction before the input transform runs:
+The resolver stores the value on the mutation's own transaction before the input transform (for
+`create`, `update`, and `upsert`) and mutation hooks (`Before` and `After`, including `delete`) run:
 
 ```rust,ignore
-// In WriteInputTransform::before_upsert_with_context:
+// In WriteInputTransform::before_create_with_context / before_update_with_context / before_upsert_with_context:
 let proof = write_ctx.transient_input::<SnapshotProof>();
 
-// In MutationHook::on_mutation, in both phases:
+// In MutationHook::on_mutation, in both phases (including delete):
 let proof = hook_ctx.transient_input::<SnapshotProof>();
 ```
 

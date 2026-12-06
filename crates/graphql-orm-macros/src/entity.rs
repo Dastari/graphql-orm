@@ -92,6 +92,9 @@ pub(crate) struct EntityMetadata {
     /// `update_expected_version = "required"`: the generated update's
     /// `ExpectedVersion` argument is non-null (#851).
     pub(crate) update_expected_version_required: Option<proc_macro2::Span>,
+    /// `delete_expected_version = "required"`: the generated delete's
+    /// `ExpectedVersion` argument is non-null (#1171).
+    pub(crate) delete_expected_version_required: Option<proc_macro2::Span>,
     /// `update_assurance(select = "...", levels = "...")`: the generated
     /// update selects its assurance level per request (#851).
     pub(crate) update_assurance: Option<UpdateAssuranceMetadata>,
@@ -99,8 +102,9 @@ pub(crate) struct EntityMetadata {
     /// columns the generated GraphQL upsert binds from the request principal
     /// (#908).
     pub(crate) upsert_bound_keys: Vec<UpsertBoundKeyMetadata>,
-    /// `transient_input(type = "...", on = "upsert")`: a typed, non-persisted
-    /// argument the mutation exposes to its transform and hooks (#908, #221).
+    /// `transient_input(type = "...", on = "create,update,delete,upsert")`: a
+    /// typed, non-persisted argument the selected mutation(s) expose to
+    /// transforms and hooks (#908, #221, #1171).
     pub(crate) transient_input: Option<TransientInputMetadata>,
     /// `upsert_acknowledge = true`: the generated GraphQL upsert's `Before`
     /// hook may acknowledge a request without writing (#908).
@@ -123,6 +127,38 @@ pub(crate) struct UpsertBoundKeyMetadata {
     pub(crate) span: proc_macro2::Span,
 }
 
+/// Which generated mutations carry a declared `transient_input` argument.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct TransientInputOperations {
+    pub(crate) create: bool,
+    pub(crate) update: bool,
+    pub(crate) delete: bool,
+    pub(crate) upsert: bool,
+}
+
+impl TransientInputOperations {
+    pub(crate) fn is_upsert_only(self) -> bool {
+        !self.create && !self.update && !self.delete && self.upsert
+    }
+
+    pub(crate) fn canonical_list(self) -> Vec<&'static str> {
+        let mut names = Vec::new();
+        if self.create {
+            names.push("create");
+        }
+        if self.update {
+            names.push("update");
+        }
+        if self.delete {
+            names.push("delete");
+        }
+        if self.upsert {
+            names.push("upsert");
+        }
+        names
+    }
+}
+
 /// A declared typed transient mutation input.
 #[derive(Clone)]
 pub(crate) struct TransientInputMetadata {
@@ -130,6 +166,10 @@ pub(crate) struct TransientInputMetadata {
     pub(crate) ty: syn::Type,
     /// The argument name before the schema's argument case is applied.
     pub(crate) name: String,
+    pub(crate) name_span: proc_macro2::Span,
+    /// Generated mutations that carry this transient input argument.
+    pub(crate) on: TransientInputOperations,
+    pub(crate) on_span: proc_macro2::Span,
     pub(crate) required: bool,
     /// Largest accepted request value, in bytes.
     pub(crate) max_bytes: usize,
@@ -417,6 +457,21 @@ pub(crate) fn parse_entity_metadata(attrs: &[syn::Attribute]) -> syn::Result<Ent
                         ));
                     }
                     metadata.update_expected_version_required = Some(lit.span());
+                } else if meta.path.is_ident("delete_expected_version") {
+                    if attribute_name == "repository_entity" {
+                        return Err(meta.error("delete_expected_version requires a GraphQL entity"));
+                    }
+                    if metadata.delete_expected_version_required.is_some() {
+                        return Err(meta.error("delete_expected_version may only be declared once per entity"));
+                    }
+                    let lit: syn::LitStr = meta.value()?.parse()?;
+                    if lit.value() != "required" {
+                        return Err(syn::Error::new(
+                            lit.span(),
+                            "delete_expected_version accepts only \"required\"; omit it to keep ExpectedVersion optional",
+                        ));
+                    }
+                    metadata.delete_expected_version_required = Some(lit.span());
                 } else if meta.path.is_ident("update_assurance") {
                     if attribute_name == "repository_entity" {
                         return Err(meta.error("update_assurance requires a GraphQL entity"));
@@ -509,8 +564,8 @@ pub(crate) fn parse_entity_metadata(attrs: &[syn::Attribute]) -> syn::Result<Ent
                     }
                     let span = meta.path.span();
                     let mut ty = None;
-                    let mut name = None;
-                    let mut on = None;
+                    let mut name: Option<(String, proc_macro2::Span)> = None;
+                    let mut on: Option<(TransientInputOperations, proc_macro2::Span)> = None;
                     let mut required = None;
                     let mut max_bytes = None;
                     let mut max_nodes = None;
@@ -538,19 +593,42 @@ pub(crate) fn parse_entity_metadata(attrs: &[syn::Attribute]) -> syn::Result<Ent
                                     "transient_input name must be an ASCII GraphQL argument name other than `input`",
                                 ));
                             }
-                            name = Some(value);
+                            name = Some((value, lit.span()));
                         } else if option.path.is_ident("on") {
                             if on.is_some() {
                                 return Err(option.error("transient_input on may only be declared once"));
                             }
                             let lit: syn::LitStr = option.value()?.parse()?;
-                            if lit.value() != "upsert" {
+                            let value = lit.value();
+                            if value.trim().is_empty() {
                                 return Err(syn::Error::new(
                                     lit.span(),
-                                    "transient_input supports on = \"upsert\" only; other generated mutations do not carry a transient input yet",
+                                    "transient_input on must select at least one of create, update, delete, upsert",
                                 ));
                             }
-                            on = Some(());
+                            let mut ops = TransientInputOperations::default();
+                            for item in value.split(',').map(str::trim) {
+                                let slot = match item {
+                                    "create" => &mut ops.create,
+                                    "update" => &mut ops.update,
+                                    "delete" => &mut ops.delete,
+                                    "upsert" => &mut ops.upsert,
+                                    _ => {
+                                        return Err(syn::Error::new(
+                                            lit.span(),
+                                            "transient_input on accepts create, update, delete, upsert",
+                                        ));
+                                    }
+                                };
+                                if *slot {
+                                    return Err(syn::Error::new(
+                                        lit.span(),
+                                        "transient_input on must not repeat a mutation",
+                                    ));
+                                }
+                                *slot = true;
+                            }
+                            on = Some((ops, lit.span()));
                         } else if option.path.is_ident("required") {
                             if required.is_some() {
                                 return Err(option.error("transient_input required may only be declared once"));
@@ -587,12 +665,19 @@ pub(crate) fn parse_entity_metadata(attrs: &[syn::Attribute]) -> syn::Result<Ent
                     let ty = ty.ok_or_else(|| {
                         syn::Error::new(span, "transient_input requires type = \"<path to an InputType>\"")
                     })?;
-                    on.ok_or_else(|| {
-                        syn::Error::new(span, "transient_input requires on = \"upsert\": name the generated mutation that carries it")
+                    let (on, on_span) = on.ok_or_else(|| {
+                        syn::Error::new(
+                            span,
+                            "transient_input requires on = \"create,update,delete,upsert\": name the generated mutation(s) that carry it",
+                        )
                     })?;
+                    let (name, name_span) = name.unwrap_or_else(|| ("transient".to_owned(), span));
                     metadata.transient_input = Some(TransientInputMetadata {
                         ty,
-                        name: name.unwrap_or_else(|| "transient".to_owned()),
+                        name,
+                        name_span,
+                        on,
+                        on_span,
                         required: required.unwrap_or(true),
                         max_bytes: max_bytes.unwrap_or(TRANSIENT_INPUT_DEFAULT_MAX_BYTES),
                         max_nodes: max_nodes.unwrap_or(TRANSIENT_INPUT_DEFAULT_MAX_NODES),
@@ -5097,7 +5182,7 @@ fn generate_entity_tokens(
     // typed metadata constructor then records its table, so conversions that
     // would serve it without the update checks (the runtime IR) refuse it.
     // Other entities emit nothing.
-    let guarded_update_schema_method = if entity_meta.update_expected_version_required.is_some()
+    let mut guarded_update_schema_method = if entity_meta.update_expected_version_required.is_some()
         || entity_meta.update_assurance.is_some()
     {
         quote::quote! {
@@ -5108,6 +5193,13 @@ fn generate_entity_tokens(
     } else {
         quote::quote! {}
     };
+    if entity_meta.delete_expected_version_required.is_some() {
+        guarded_update_schema_method.extend(quote::quote! {
+            fn __gom_guarded_delete() -> bool {
+                true
+            }
+        });
+    }
     let backend = resolve_backend(
         entity_meta.backend.as_ref(),
         struct_name.span(),

@@ -3092,6 +3092,14 @@ impl RuntimeSchema {
                     None,
                 ));
             }
+            if super::is_guarded_delete_table(entity.table_name) {
+                diagnostics.push(RuntimeSchemaDiagnostic::scoped(
+                    RuntimeSchemaDiagnosticCode::UnsupportedCapability,
+                    "delete_expected_version is not represented in the runtime IR".to_string(),
+                    &cid,
+                    None,
+                ));
+            }
             if entity.read_policy.is_some() || entity.write_policy.is_some() {
                 diagnostics.push(RuntimeSchemaDiagnostic::scoped(
                     RuntimeSchemaDiagnosticCode::UnsupportedCapability,

@@ -432,8 +432,9 @@ pub mod __private {
             __run_generated_upsert, GeneratedUpsert, GeneratedUpsertOutcome, GeneratedUpsertState,
         };
         pub use crate::graphql::orm::write_pipeline::standalone_create::{
-            __generated_create_composite_hook_id, __run_generated_create, GeneratedCreate,
-            GeneratedCreateInsert, GeneratedCreateState,
+            __generated_create_composite_hook_id, __run_generated_create,
+            __run_generated_create_with_transient, GeneratedCreate, GeneratedCreateInsert,
+            GeneratedCreateState,
         };
     }
 

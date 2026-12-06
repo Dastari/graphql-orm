@@ -10,13 +10,34 @@ supersedes: []
 
 # Migration Guide
 
-## 0.295.0: Centralize generated GraphQL upsert in the runtime write pipeline
+## 0.296.0: Transient input on create, update, delete and required delete expected version
 
-**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together (skipping
-`0.293.0`, reserved on `next/breaking`). Public APIs,
-GraphQL SDL, operation catalogues, callback ordering, and authorization
-invariants remain unchanged.
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together
+(skipping `0.293.0`–`0.295.0`, reserved on concurrent branches; `0.293.0` on `next/breaking`). Existing entities
+that do not declare `transient_input` on `create`/`update`/`delete` or
+`delete_expected_version = "required"` keep byte-identical generated GraphQL
+SDL, operation catalogues, and runtime behavior.
 
+- **Entity-level `transient_input` on `create`, `update`, `delete`, and `upsert` (#1171):**
+  `#[graphql_entity(transient_input(type = "...", on = "create,update,delete,upsert", ...))]`
+  now accepts any non-empty comma-separated subset of `create`, `update`,
+  `delete`, and `upsert`. Each selected mutation gains the bounded, `secret`,
+  `@transientInput`-annotated argument (supporting both scalar types such as
+  `String` and `#[derive(InputObject)]` types, and optional `required = false`)
+  and attaches the request value to `MutationContext` before
+  `WriteInputTransform` (`create`/`update`/`upsert`) and `Before`/`After`
+  `MutationHook` callbacks run. Values are never persisted, never appear in
+  `MutationEvent`, `Changed` events, or the change journal, and are dropped
+  before commit or rollback.
+- **Required `delete_expected_version = "required"` (#1171):**
+  mirroring `update_expected_version = "required"`, declaring
+  `delete_expected_version = "required"` on a managed-version entity makes
+  `expectedVersion` non-null (`Int!` / `i64`) on the generated single-row delete
+  mutation (including `dependent_deletes` roots), refuses missing/null inputs at
+  GraphQL validation, distinguishes `NotFound` from `Conflict`, enforces
+  `WHERE <pk> = ? AND <version> = <expected>` atomically across SQLite,
+  PostgreSQL, and SQL Server, rejects `delete_many` and `on_delete = "cascade"`
+  relations at compile time, and fails closed in `RuntimeSchema` conversion.
 - **Runtime write pipeline for generated GraphQL `upsert` (refs #724, #677):**
   generated GraphQL `upsert` resolvers now delegate their request admission,
   principal-bound key resolution/checks, entity admission, `before_upsert`

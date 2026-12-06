@@ -72,18 +72,25 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.292.0; `graphql-orm-macros` 0.292.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.32.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.51.0; `graphql-orm-ai` 0.204.0; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.31.0.
 
-- **No action** — ORM/macros 0.295.0 (skipping `0.293.0`, reserved on
-  `next/breaking`) centralizes generated GraphQL `upsert` execution in the
-  doc-hidden runtime write pipeline
+- **No action** — ORM/macros 0.296.0 (skipping `0.293.0`–`0.295.0`, reserved on
+  concurrent branches) extends entity-level `transient_input` `on = ...` to
+  accept any non-empty subset of `create`, `update`, `delete`, and `upsert`
+  (delivering the bounded, `secret`, `@transientInput` argument to
+  `WriteInputTransform` and `Before`/`After` `MutationHook` callbacks) and adds
+  opt-in `delete_expected_version = "required"` (mirroring
+  `update_expected_version = "required"`) for atomic optimistic concurrency on
+  generated single-row deletes (#1171). It also centralizes generated GraphQL
+  `upsert` execution in the doc-hidden runtime write pipeline
   (`graphql_orm::__private::write_pipeline::__run_generated_upsert`), keeping
   all authorization, hook, principal-bound key, transient-input,
   `upsert_acknowledge`, rollback, journal, and SDL invariants unchanged while
-  removing ~229 expanded Rust lines per upsert entity (refs #724, #677). It also
+  removing ~229 expanded Rust lines per upsert entity (refs #724, #677), and
   groups 15 SQLite-only integration tests into three harnesses
   (`sqlite_authorization_contracts`, `sqlite_federation_keys`, and
   `sqlite_write_exposure_contracts`) with identical coverage and no public API
-  or runtime changes (refs #771).
-  [Migration](../../MIGRATION.md#02950-centralize-generated-graphql-upsert-in-the-runtime-write-pipeline)
+  or runtime changes (refs #771). Existing entities without the new options are
+  unchanged.
+  [Migration](../../MIGRATION.md#02960-transient-input-on-create-update-delete-and-required-delete-expected-version)
 - **No action** — Storage 0.33.0 batches concurrent local multipart receipt
   commits and directory syncs per upload while preserving strict crash-safety
   ordering, hashes single-part local multipart completions in one SHA-256 pass,
