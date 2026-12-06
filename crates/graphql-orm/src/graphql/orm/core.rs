@@ -7697,10 +7697,11 @@ impl Default for ApplyOptions {
 /// Options that affect how migration plans are built.
 ///
 /// The default is [`PlanOptions::managed_tables_only`]: a plan never drops a
-/// live table merely because the target schema does not declare it. The ORM
-/// keeps no record of which tables it created, so an undeclared table may
-/// belong to the host or to another application in a shared database.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// live table merely because the target schema does not declare it, and
+/// conflicting opaque catalog indexes (such as legacy partial indexes sharing a
+/// declared ORM index name) fail closed during planning.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PlanOptions {
     /// Ignore live tables that are not present in the target schema.
     ///
@@ -7708,6 +7709,7 @@ pub struct PlanOptions {
     /// declare is treated as drift and a `DROP TABLE` is planned for it,
     /// whoever created it.
     pub ignore_unmanaged_tables: bool,
+    replaceable_opaque_indexes: std::collections::BTreeSet<(String, String)>,
 }
 
 impl PlanOptions {
@@ -7722,6 +7724,7 @@ impl PlanOptions {
     pub const fn strict() -> Self {
         Self {
             ignore_unmanaged_tables: false,
+            replaceable_opaque_indexes: std::collections::BTreeSet::new(),
         }
     }
 
@@ -7730,7 +7733,109 @@ impl PlanOptions {
     pub const fn managed_tables_only() -> Self {
         Self {
             ignore_unmanaged_tables: true,
+            replaceable_opaque_indexes: std::collections::BTreeSet::new(),
         }
+    }
+
+    /// Allow planning `DropIndex` + `CreateIndex` to replace one reviewed
+    /// opaque catalog index (for example a legacy partial index) on
+    /// `table_name` that shares a declared ORM index's name and differs from
+    /// the declaration.
+    ///
+    /// Replacement steps remain [`MigrationRisk::Destructive`] and still
+    /// require [`ApplyOptions::allow_destructive`] at apply time. Any opaque
+    /// index conflict not present in this allowlist continues to fail closed.
+    pub fn allow_replacing_opaque_index(
+        mut self,
+        table_name: impl Into<String>,
+        index_name: impl Into<String>,
+    ) -> Self {
+        self.replaceable_opaque_indexes
+            .insert((table_name.into(), index_name.into()));
+        self
+    }
+
+    /// Allow planning `DropIndex` + `CreateIndex` to replace each reviewed
+    /// `(table_name, index_name)` opaque catalog index in `indexes`.
+    ///
+    /// Replacement steps remain [`MigrationRisk::Destructive`] and still
+    /// require [`ApplyOptions::allow_destructive`] at apply time. Any opaque
+    /// index conflict not present in this allowlist continues to fail closed.
+    pub fn allow_replacing_opaque_indexes<T, I>(
+        mut self,
+        indexes: impl IntoIterator<Item = (T, I)>,
+    ) -> Self
+    where
+        T: Into<String>,
+        I: Into<String>,
+    {
+        self.replaceable_opaque_indexes.extend(
+            indexes
+                .into_iter()
+                .map(|(table, index)| (table.into(), index.into())),
+        );
+        self
+    }
+
+    /// Reviewed `(table_name, index_name)` opaque catalog indexes explicitly
+    /// allowlisted for `DropIndex` + `CreateIndex` replacement.
+    pub fn replaceable_opaque_indexes(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.replaceable_opaque_indexes
+            .iter()
+            .map(|(table, index)| (table.as_str(), index.as_str()))
+    }
+
+    #[cfg(feature = "owned-planning-replay")]
+    pub(super) fn has_replaceable_opaque_indexes(&self) -> bool {
+        !self.replaceable_opaque_indexes.is_empty()
+    }
+
+    pub(super) fn allows_replacing_opaque_index(
+        &self,
+        backend: DatabaseBackend,
+        table_name: &str,
+        index_name: &str,
+    ) -> bool {
+        if self.replaceable_opaque_indexes.is_empty() {
+            return false;
+        }
+        let matches_table = |allowed: &str| match backend {
+            DatabaseBackend::Sqlite => backend
+                .identifier_part_name(allowed)
+                .eq_ignore_ascii_case(&backend.identifier_part_name(table_name)),
+            DatabaseBackend::Postgres => {
+                super::dialect::postgres_resolved_identifier_parts(allowed)
+                    == super::dialect::postgres_resolved_identifier_parts(table_name)
+            }
+            DatabaseBackend::Mssql => {
+                match (
+                    backend.mssql_schema_and_table(allowed),
+                    backend.mssql_schema_and_table(table_name),
+                ) {
+                    (Some(a), Some(b)) => a == b,
+                    _ => allowed == table_name,
+                }
+            }
+            DatabaseBackend::Mysql => allowed == table_name,
+        };
+        let matches_index = |allowed: &str| match backend {
+            DatabaseBackend::Sqlite => backend
+                .identifier_part_name(allowed)
+                .eq_ignore_ascii_case(&backend.identifier_part_name(index_name)),
+            DatabaseBackend::Postgres => {
+                super::dialect::postgres_resolved_identifier(allowed)
+                    == super::dialect::postgres_resolved_identifier(index_name)
+            }
+            DatabaseBackend::Mssql => {
+                backend.identifier_part_name(allowed) == backend.identifier_part_name(index_name)
+            }
+            DatabaseBackend::Mysql => allowed == index_name,
+        };
+        self.replaceable_opaque_indexes
+            .iter()
+            .any(|(allowed_table, allowed_index)| {
+                matches_table(allowed_table) && matches_index(allowed_index)
+            })
     }
 }
 

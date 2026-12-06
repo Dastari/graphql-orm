@@ -113,7 +113,7 @@ async fn run_sqlite(
             "untouched unowned metadata",
             &base,
             &own,
-            options,
+            options.clone(),
         )
         .await?;
         retained.push(check(&p, w)?);
@@ -255,7 +255,7 @@ async fn run_postgres(
             "untouched unowned metadata",
             &base,
             &own,
-            options,
+            options.clone(),
         )
         .await?;
         retained.push(check(&p, w)?);
@@ -462,7 +462,13 @@ async fn capture<B: RuntimeMigrationBackend>(
     REPLAY_OBSERVATIONS.store(0, SeqCst);
     let ordinary = db
         .schema()
-        .plan_owned_migration(version.clone(), description, target, ownership, options)
+        .plan_owned_migration(
+            version.clone(),
+            description,
+            target,
+            ownership,
+            options.clone(),
+        )
         .await?;
     let count = REPLAY_OBSERVATIONS.swap(0, SeqCst);
     let manager = db.schema();

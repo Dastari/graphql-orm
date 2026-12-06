@@ -804,6 +804,200 @@ async fn sqlite_nonbinary_index_is_opaque_and_survives_table_rebuild() -> graphq
     Ok(())
 }
 
+#[cfg(feature = "sqlite")]
+#[derive(GraphQLEntity, Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[graphql_entity(
+    backend = "sqlite",
+    table = "requests",
+    schema_policy = "managed",
+    index(
+        name = "idx_requests_pending_expiry",
+        columns = ["status", "expires_at"]
+    )
+)]
+struct AdoptedRequestRecord {
+    #[primary_key]
+    #[sortable]
+    #[graphql_orm(auto_generated = false)]
+    id: String,
+    status: String,
+    expires_at: i64,
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn sqlite_opt_in_opaque_partial_index_replacement_requires_allowlist_and_destructive_apply()
+-> graphql_orm::Result<()> {
+    let db = Database::<SqliteBackend>::connect_sqlite_with_options(
+        "sqlite::memory:",
+        graphql_orm::db::ConnectionOptions::default().max_connections(1),
+    )
+    .await?;
+    for sql in [
+        "CREATE TABLE requests (id TEXT NOT NULL PRIMARY KEY, status TEXT NOT NULL, expires_at INTEGER NOT NULL)",
+        "CREATE INDEX idx_requests_pending_expiry ON requests(expires_at) WHERE status = 'pending'",
+        "INSERT INTO requests (id, status, expires_at) VALUES ('r1', 'pending', 100), ('r2', 'done', 200)",
+    ] {
+        graphql_orm::sqlx::query(sql).execute(db.pool()).await?;
+    }
+
+    // 1. Default PlanOptions::managed_tables_only() fails closed with the exact mismatch message.
+    let err = db
+        .schema()
+        .plan_migration_to_entities_with_options(
+            "adopt-default",
+            "default rejects opaque conflict",
+            &[AdoptedRequestRecord::metadata()],
+            PlanOptions::managed_tables_only(),
+        )
+        .await
+        .expect_err("default options must fail closed on opaque partial index conflict");
+    assert!(
+        err.to_string().contains(
+            "Index requests.idx_requests_pending_expiry has opaque catalog metadata and differs from the declaration"
+        ),
+        "{err}"
+    );
+
+    // 2. Allowlisting a different index or table still fails closed.
+    for wrong_options in [
+        PlanOptions::managed_tables_only()
+            .allow_replacing_opaque_index("requests", "idx_other_index"),
+        PlanOptions::managed_tables_only()
+            .allow_replacing_opaque_index("other_table", "idx_requests_pending_expiry"),
+    ] {
+        let err = db
+            .schema()
+            .plan_migration_to_entities_with_options(
+                "adopt-wrong",
+                "mismatched allowlist must still reject",
+                &[AdoptedRequestRecord::metadata()],
+                wrong_options,
+            )
+            .await
+            .expect_err("unrelated allowlist entry must still fail closed");
+        assert!(
+            err.to_string().contains(
+                "Index requests.idx_requests_pending_expiry has opaque catalog metadata and differs from the declaration"
+            ),
+            "{err}"
+        );
+    }
+
+    // 3. Case-variant and SQLite-quoted allowlist spellings match the reviewed pair.
+    for variant in [
+        PlanOptions::managed_tables_only()
+            .allow_replacing_opaque_index("Requests", "IDX_REQUESTS_PENDING_EXPIRY"),
+        PlanOptions::managed_tables_only()
+            .allow_replacing_opaque_indexes([("\"requests\"", "\"idx_requests_pending_expiry\"")]),
+    ] {
+        let variant_plan = db
+            .schema()
+            .plan_migration_to_entities_with_options(
+                "adopt-variant",
+                "case or quoted allowlist",
+                &[AdoptedRequestRecord::metadata()],
+                variant,
+            )
+            .await?;
+        assert_eq!(variant_plan.steps.len(), 2);
+        assert_eq!(variant_plan.steps[0].risk, MigrationRisk::Destructive);
+        assert!(matches!(
+            variant_plan.steps[0].step,
+            MigrationStep::DropIndex {
+                ref table_name,
+                ref index_name,
+            } if table_name == "requests" && index_name == "idx_requests_pending_expiry"
+        ));
+        assert!(matches!(
+            variant_plan.steps[1].step,
+            MigrationStep::CreateIndex {
+                ref table_name,
+                ref index,
+            } if table_name == "requests" && index.name == "idx_requests_pending_expiry"
+        ));
+    }
+
+    // 4. Exact allowlist plans DropIndex + CreateIndex as Destructive, refuses apply without
+    //    allow_destructive, and applies cleanly with allow_destructive: true.
+    let options = PlanOptions::managed_tables_only()
+        .allow_replacing_opaque_index("requests", "idx_requests_pending_expiry");
+    assert_eq!(
+        options.replaceable_opaque_indexes().collect::<Vec<_>>(),
+        vec![("requests", "idx_requests_pending_expiry")]
+    );
+    let plan = db
+        .schema()
+        .plan_migration_to_entities_with_options(
+            "adopt-requests",
+            "replace reviewed legacy partial index",
+            &[AdoptedRequestRecord::metadata()],
+            options,
+        )
+        .await?;
+    assert_eq!(plan.steps.len(), 2);
+    assert_eq!(plan.steps[0].risk, MigrationRisk::Destructive);
+
+    let refused = db
+        .schema()
+        .apply_migration(&plan, ApplyOptions::default())
+        .await
+        .expect_err("destructive index replacement must require allow_destructive");
+    assert!(
+        refused.to_string().contains("destructive"),
+        "expected destructive refusal, got: {refused}"
+    );
+
+    db.schema()
+        .apply_migration(
+            &plan,
+            ApplyOptions {
+                allow_destructive: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+
+    let partial: i64 = graphql_orm::sqlx::query_scalar(
+        "SELECT partial FROM pragma_index_list('requests') WHERE name = 'idx_requests_pending_expiry'",
+    )
+    .fetch_one(db.pool())
+    .await?;
+    assert_eq!(partial, 0, "replaced index must no longer be partial");
+
+    let columns: Vec<String> = graphql_orm::sqlx::query_scalar(
+        "SELECT name FROM pragma_index_info('idx_requests_pending_expiry') ORDER BY seqno",
+    )
+    .fetch_all(db.pool())
+    .await?;
+    assert_eq!(columns, vec!["status", "expires_at"]);
+
+    let rows: Vec<(String, String, i64)> =
+        graphql_orm::sqlx::query_as("SELECT id, status, expires_at FROM requests ORDER BY id")
+            .fetch_all(db.pool())
+            .await?;
+    assert_eq!(
+        rows,
+        vec![
+            ("r1".into(), "pending".into(), 100),
+            ("r2".into(), "done".into(), 200),
+        ]
+    );
+
+    // 5. Re-planning with default options is now clean and empty.
+    let replan = db
+        .schema()
+        .plan_migration_to_entities_with_options(
+            "adopt-requests-replan",
+            "verify clean after replacement",
+            &[AdoptedRequestRecord::metadata()],
+            PlanOptions::managed_tables_only(),
+        )
+        .await?;
+    assert!(replan.steps.is_empty(), "{replan:?}");
+    Ok(())
+}
+
 #[cfg(feature = "postgres")]
 #[tokio::test]
 #[ignore = "requires test-owned PostgreSQL container"]

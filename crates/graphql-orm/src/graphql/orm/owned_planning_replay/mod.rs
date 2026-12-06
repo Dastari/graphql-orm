@@ -437,7 +437,7 @@ fn compute(data: &Data, limits: OwnedPlanningReplayLimits, l: &mut Ledger) -> R<
         &data.source,
         &data.target,
         &data.ownership,
-        data.options,
+        &data.options,
         limits,
         a,
         b,
@@ -457,7 +457,7 @@ fn compute_after_target(
     current: &OwnedSchemaModel,
     target: &OwnedSchemaModel,
     ownership: &ManagedTableSet,
-    options: PlanOptions,
+    options: &PlanOptions,
     limits: OwnedPlanningReplayLimits,
     a: Size,
     b: Size,
@@ -983,7 +983,7 @@ impl OwnedPlanningReplayWitness {
             version: self.data.version.clone(),
             description: self.data.description.clone(),
             ownership: self.data.ownership.clone(),
-            options: self.data.options,
+            options: self.data.options.clone(),
         })
     }
 }
@@ -1026,7 +1026,7 @@ impl VerifiedOwnedPlanningReplay {
     }
     /// Original scoping options.
     pub fn options(&self) -> PlanOptions {
-        self.options
+        self.options.clone()
     }
     /// Complete ordered passive steps with risk/reason.
     pub fn steps(&self) -> &[OwnedPlannedMigrationStep] {
@@ -1087,6 +1087,9 @@ impl<B: RuntimeMigrationBackend> SchemaManager<'_, B> {
         if !self.policy().allows_planning() {
             return Err(rejection(RuntimeMigrationDiagnosticCode::PolicyDenied).into());
         }
+        if options.has_replaceable_opaque_indexes() {
+            return Err(rejection(RuntimeMigrationDiagnosticCode::InvalidPhysicalContract).into());
+        }
         let mut l = Ledger::for_recipe(recipe);
         let b = profile_check_once(target, limits, &mut l)?;
         let c = accounting::target(target, b, &mut l, limits.max_encoded_bytes)?;
@@ -1109,7 +1112,7 @@ impl<B: RuntimeMigrationBackend> SchemaManager<'_, B> {
             &current,
             target,
             ownership,
-            options,
+            &options,
             limits,
             a,
             b,

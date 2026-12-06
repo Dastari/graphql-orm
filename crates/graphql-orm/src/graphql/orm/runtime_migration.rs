@@ -955,6 +955,10 @@ impl OwnedPlannedMigrationStep {
     pub fn table_name(&self) -> Option<&str> {
         migration_step_table_name(&StepRef::from(&self.step))
     }
+    #[cfg(feature = "sqlite")]
+    pub(super) fn step(&self) -> &OwnedMigrationStep {
+        &self.step
+    }
 }
 
 /// Immutable owned plan bound to explicit ownership, backend and introspected baseline.
@@ -1112,7 +1116,7 @@ impl OwnedPlannedMigration {
         let scoped = scoped_current(
             current,
             &self.ownership,
-            PlanOptions::managed_tables_only(),
+            &PlanOptions::managed_tables_only(),
             &self.target,
         );
         let remaining = super::migrations::diff_schema_views_with(
@@ -1508,7 +1512,7 @@ impl<'db, B: RuntimeMigrationBackend> SchemaManager<'db, B> {
             DefaultEquivalence::TypedLiteralsV1,
             None,
         )?;
-        let scoped = scoped_current(&current, ownership, PlanOptions::strict(), target);
+        let scoped = scoped_current(&current, ownership, &PlanOptions::strict(), target);
         Ok(validate_schema_views(
             B::DIALECT.name(),
             self.policy(),
@@ -1578,12 +1582,13 @@ impl<'db, B: RuntimeMigrationBackend> SchemaManager<'db, B> {
             Ok(current) => current,
             Err(error) => return dependencies.and(Err(error)),
         };
-        let scoped = scoped_current(&current, ownership, options, target);
-        let mut physical = build_migration_plan_views_with(
+        let scoped = scoped_current(&current, ownership, &options, target);
+        let mut physical = super::migrations::build_migration_plan_views_with_options(
             B::DIALECT,
             &scoped.borrowed(),
             &target.borrowed(),
             DefaultEquivalence::TypedLiteralsV1,
+            &options,
         )
         .map_err(|_| rejection(RuntimeMigrationDiagnosticCode::InvalidPhysicalContract))?;
         let sqlite_text_key_table = if let Some(table) = sqlite_text_key_table {
@@ -1860,7 +1865,7 @@ impl<'db, B: RuntimeMigrationBackend> SchemaManager<'db, B> {
             DefaultEquivalence::TypedLiteralsV1,
             None,
         )?;
-        let scoped = scoped_current(&current, ownership, PlanOptions::strict(), target);
+        let scoped = scoped_current(&current, ownership, &PlanOptions::strict(), target);
         let matches = |current: &OwnedSchemaModel, target: &OwnedSchemaModel| {
             build_migration_plan_views_with(
                 B::DIALECT,
@@ -1930,7 +1935,7 @@ fn supported<B: RuntimeMigrationBackend>() -> Result<(), RuntimeMigrationError> 
 fn scoped_current(
     current: &OwnedSchemaModel,
     ownership: &ManagedTableSet,
-    options: PlanOptions,
+    options: &PlanOptions,
     target: &OwnedSchemaModel,
 ) -> OwnedSchemaModel {
     OwnedSchemaModel {

@@ -10,7 +10,7 @@ use super::execution::{
 };
 use super::migrations::{
     classify_migration_steps_for_backend, opaque_index_mismatch_message, schema_after_stage,
-    try_build_migration_plan, validate_migration_step_capabilities,
+    try_build_migration_plan_with_options, validate_migration_step_capabilities,
 };
 use super::owned_schema::{SchemaRef, StepRef};
 use super::rls::{
@@ -252,7 +252,7 @@ impl<'db, B: OrmBackend> SchemaManager<'db, B> {
     ) -> crate::Result<PlannedMigration> {
         ensure_planning_policy(self.policy(), "plan schema migration")?;
         target.validate_physical_contract()?;
-        let planned_current = schema_current_for_plan(current, target, options);
+        let planned_current = schema_current_for_plan(current, target, &options);
         plan_migration_for_backend::<B>(
             version.into(),
             description.into(),
@@ -260,6 +260,7 @@ impl<'db, B: OrmBackend> SchemaManager<'db, B> {
             target.stable_hash(),
             &planned_current,
             target,
+            &options,
         )
     }
 
@@ -351,7 +352,7 @@ impl<'db, B: OrmBackend> SchemaManager<'db, B> {
             &declared_tables([&target.schema]),
         )
         .await?;
-        let planned_current = schema_current_for_plan(&current, &target.schema, options);
+        let planned_current = schema_current_for_plan(&current, &target.schema, &options);
         let migration = plan_migration_for_backend::<B>(
             version.clone(),
             description.clone(),
@@ -359,6 +360,7 @@ impl<'db, B: OrmBackend> SchemaManager<'db, B> {
             target.schema.stable_hash(),
             &planned_current,
             &target.schema,
+            &options,
         )?;
         refuse_taken_search_helpers::<B>(self.database.pool(), &migration).await?;
         let rls = build_schema_target_rls_plan(B::DIALECT, self.policy(), target);
@@ -706,6 +708,7 @@ impl<'db, B: OrmBackend> SchemaManager<'db, B> {
         );
         let mut stages = Vec::new();
 
+        let default_options = PlanOptions::default();
         for stage in path {
             let planned = plan_migration_for_backend::<B>(
                 stage.version.clone(),
@@ -714,6 +717,7 @@ impl<'db, B: OrmBackend> SchemaManager<'db, B> {
                 stage.target_schema_hash.clone(),
                 &current_schema,
                 &stage.target_schema,
+                &default_options,
             )?;
             current_schema = schema_after_stage(&current_schema, &stage.target_schema);
             source_schema_hash = current_schema.stable_hash();
@@ -1056,7 +1060,7 @@ pub(super) fn retain_stage_tables<'a>(
 fn schema_current_for_plan(
     current: &SchemaModel,
     target: &SchemaModel,
-    options: PlanOptions,
+    options: &PlanOptions,
 ) -> SchemaModel {
     if !options.ignore_unmanaged_tables {
         return current.clone();
@@ -1202,6 +1206,7 @@ fn plan_migration_for_backend<B: OrmBackend>(
     target_schema_hash: String,
     current: &SchemaModel,
     target: &SchemaModel,
+    options: &PlanOptions,
 ) -> crate::Result<PlannedMigration> {
     if let Some(conflict) = super::migrations::table_identifier_conflict(
         B::DIALECT,
@@ -1217,7 +1222,7 @@ fn plan_migration_for_backend<B: OrmBackend>(
     ) {
         return Err(conflict.into_error());
     }
-    let plan = try_build_migration_plan(B::DIALECT, current, target)?;
+    let plan = try_build_migration_plan_with_options(B::DIALECT, current, target, options)?;
     validate_migration_step_capabilities(B::DIALECT, plan.steps.iter().map(StepRef::from))?;
     let steps = classify_migration_steps_for_backend(B::DIALECT, &plan.steps, current);
     let plan_hash = stable_plan_hash(B::DIALECT.name(), &steps, &plan.statements);

@@ -10,6 +10,15 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.286.0 fixes SQLite live table rebuilds on legacy unquoted
+`CONSTRAINT` names (#1143), supports SQLite `SetCompositeUniques` alongside
+`CreateIndex`, `DropIndex`, and additive `AddColumn` steps on the same table
+(#1144), and adds scoped opt-in replacement of reviewed opaque catalog indexes
+on `PlanOptions` (`allow_replacing_opaque_index` /
+`allow_replacing_opaque_indexes`) while keeping default planning fail-closed
+and replacement destructive (#1145).
+[Migration](../../MIGRATION.md#02860-sqlite-migration-rebuild-fixes-and-opt-in-opaque-index-replacement).
+
 Version 0.285.0 hoists the remaining generated repository write state machines
 (`upsert`, `upsert_many`, `compare_and_swap`, append-only `insert`,
 composite-key mutations, and standalone bounded write wrappers) into hardened
