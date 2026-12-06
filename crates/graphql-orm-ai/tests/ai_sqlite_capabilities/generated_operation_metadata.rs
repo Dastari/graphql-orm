@@ -1,7 +1,5 @@
 //! Generated application operation metadata and AI classification.
 
-#![cfg(feature = "sqlite")]
-
 use graphql_orm::prelude::*;
 use graphql_orm_ai::*;
 use serde_json::json;

@@ -78,6 +78,21 @@ Commit `6268b31902b4` · [release notes](https://github.com/Dastari/graphql-orm/
 
 Packages (changed in bold): **`graphql-orm` 0.290.0**; **`graphql-orm-macros` 0.290.0**; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.29.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.50.0; `graphql-orm-ai` 0.202.0; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.29.0.
 
+- **No action** — AI 0.204.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
+  `0.203.0` is reserved on `next/breaking`) switches
+  `OrmAiSessionRetentionService` chunked key deletes to single-statement bounded
+  set deletes (`delete_keys_set_bounded`), adds a local defense-in-depth
+  `record.session_id == session_id` check in `OrmAiApprovalService::approvals`,
+  pins non-claimable run exclusion in `load_claim_candidates` tests, refreshes
+  rustdoc notes for `LocalHarnessControlPlaneHost::resolve_harnesses` (`0.4.0+`),
+  and consolidates 27 unreferenced AI integration test files into 3 module
+  suites (#1035, #1127, #1128).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02020-to-02040-set-based-retention-deletes-approval-session-guard-and-test-consolidation)
+- **No action** — AI tool profiles 0.51.0 compiles replayable subscription
+  capabilities without building and discarding intermediate query-mode plan
+  schemas and documents the deterministic lazy-rebuild invariant on
+  `argument_schema()` (#1035).
+  [Migration](../../crates/graphql-orm-ai-tool-profiles/MIGRATION.md#0510-subscription-capability-compilation-and-argument-schema-invariant-docs)
 - **No action** — ORM/macros 0.290.0 adds SQLite live table rebuild support for
   legacy inline column-level `CHECK (...)` and `CONSTRAINT <name> CHECK (...)`
   constraints across `SetCheckConstraints` and `AlterColumn` migrations while
