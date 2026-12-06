@@ -7,6 +7,7 @@
 //! them explicitly in an [`AiHarnessEnvironmentAllowlist`].
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 
 use crate::AiError;
 
@@ -22,21 +23,34 @@ pub const MAX_AI_HARNESS_ENVIRONMENT_NAME_BYTES: usize = 128;
 /// value.
 pub const MAX_AI_HARNESS_ENVIRONMENT_VALUE_BYTES: usize = 32 * 1024;
 
+/// Case-insensitive prefixes for dynamic-linker, interpreter, and tool-config
+/// injection variables that are never accepted in a local harness environment
+/// allowlist or command environment map.
+const DISALLOWED_ENV_NAME_PREFIXES: &[&str] = &["LD_", "DYLD_", "PYTHON", "PERL5", "GIT_CONFIG"];
+
 /// Process-injection, dynamic-linker, and shell/interpreter startup variables
 /// that are never accepted in a local harness environment allowlist or command
 /// environment map.
 const DISALLOWED_EXACT_ENV_NAMES: &[&str] = &[
-    "BASH_ENV",
     "BASHOPTS",
+    "BASH_ENV",
     "ENV",
+    "GCONV_PATH",
+    "GIT_EXEC_PATH",
+    "GIT_SSH_COMMAND",
     "IFS",
     "JAVA_TOOL_OPTIONS",
+    "JDK_JAVA_OPTIONS",
+    "LUA_INIT",
     "NODE_OPTIONS",
-    "PERL5OPT",
+    "NODE_PATH",
+    "PERLLIB",
     "PROMPT_COMMAND",
-    "PYTHONSTARTUP",
+    "RUBYLIB",
     "RUBYOPT",
     "SHELLOPTS",
+    "SSLKEYLOGFILE",
+    "ZDOTDIR",
     "_JAVA_OPTIONS",
 ];
 
@@ -44,7 +58,12 @@ const DISALLOWED_EXACT_ENV_NAMES: &[&str] = &[
 ///
 /// Requires a non-empty ASCII portable identifier (`[A-Za-z_][A-Za-z0-9_]*`)
 /// bounded by [`MAX_AI_HARNESS_ENVIRONMENT_NAME_BYTES`], and refuses
-/// dynamic-linker (`LD_*`, `DYLD_*`) and shell/interpreter injection variables.
+/// dynamic-linker (`LD_*`, `DYLD_*`), interpreter (`PYTHON*`, `PERL5*`,
+/// `PERLLIB`, `RUBYOPT`, `RUBYLIB`, `NODE_OPTIONS`, `NODE_PATH`,
+/// `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `_JAVA_OPTIONS`, `LUA_INIT`),
+/// Git/shell/loader (`GIT_CONFIG*`, `GIT_SSH_COMMAND`, `GIT_EXEC_PATH`,
+/// `GCONV_PATH`, `ZDOTDIR`, `BASH_ENV`, `ENV`, `IFS`, `PROMPT_COMMAND`,
+/// `SHELLOPTS`, `BASHOPTS`), and TLS key-logging (`SSLKEYLOGFILE`) variables.
 ///
 /// # Errors
 ///
@@ -70,8 +89,9 @@ pub fn validate_harness_environment_variable_name(name: &str) -> Result<(), AiEr
         ));
     }
     let upper = name.to_ascii_uppercase();
-    if upper.starts_with("LD_")
-        || upper.starts_with("DYLD_")
+    if DISALLOWED_ENV_NAME_PREFIXES
+        .iter()
+        .any(|prefix| upper.starts_with(prefix))
         || DISALLOWED_EXACT_ENV_NAMES.contains(&upper.as_str())
     {
         return Err(AiError::InvalidConfiguration(
@@ -214,22 +234,52 @@ impl AiHarnessEnvironmentAllowlist {
     }
 
     /// Collects only the allowlisted variables from the current process
-    /// environment (`std::env::vars()`), omitting all other host variables.
+    /// environment (`std::env::vars_os()`), omitting all other host variables.
     ///
-    /// Returns an empty map immediately without reading `std::env::vars()`
-    /// when the allowlist is empty. Launchers should call
-    /// `Command::env_clear()` and pass only the returned map (plus any
-    /// launcher-owned isolation variables).
+    /// Unrelated host variables (including those with non-UTF-8 keys or values)
+    /// are ignored without panicking. Returns an empty map immediately without
+    /// reading the process environment when the allowlist is empty. Launchers
+    /// should call `Command::env_clear()` and pass only the returned map (plus
+    /// any launcher-owned isolation variables).
     ///
     /// # Errors
     ///
     /// Returns [`AiError::InvalidConfiguration`] when an allowlisted host
-    /// variable's value fails [`validate_harness_environment_entry`].
+    /// variable's value is not valid UTF-8 or fails
+    /// [`validate_harness_environment_entry`].
     pub fn collect_process_environment(&self) -> Result<BTreeMap<String, String>, AiError> {
         if self.variables.is_empty() {
             return Ok(BTreeMap::new());
         }
-        self.filter_environment(std::env::vars())
+        self.filter_os_environment(std::env::vars_os())
+    }
+
+    fn filter_os_environment(
+        &self,
+        ambient: impl IntoIterator<Item = (OsString, OsString)>,
+    ) -> Result<BTreeMap<String, String>, AiError> {
+        if self.variables.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let mut filtered = BTreeMap::new();
+        for (raw_key, raw_value) in ambient {
+            let Ok(key) = raw_key.into_string() else {
+                // Non-UTF-8 keys can never match a validated ASCII allowlist
+                // entry, so skip them without panicking.
+                continue;
+            };
+            if !self.variables.contains(&key) {
+                continue;
+            }
+            let value = raw_value.into_string().map_err(|_| {
+                AiError::InvalidConfiguration(
+                    "invalid local-harness environment variable value".to_owned(),
+                )
+            })?;
+            validate_harness_environment_entry(&key, &value)?;
+            filtered.insert(key, value);
+        }
+        Ok(filtered)
     }
 }
 
@@ -310,11 +360,32 @@ mod tests {
             "IFS",
             "PROMPT_COMMAND",
             "NODE_OPTIONS",
+            "NODE_PATH",
             "PYTHONSTARTUP",
+            "PYTHONPATH",
+            "pythonpath",
+            "PYTHONHOME",
+            "PYTHONWARNINGS",
+            "PYTHONINSPECT",
             "PERL5OPT",
+            "PERL5LIB",
+            "perl5db",
+            "PERLLIB",
             "RUBYOPT",
+            "RUBYLIB",
             "JAVA_TOOL_OPTIONS",
+            "JDK_JAVA_OPTIONS",
             "_JAVA_OPTIONS",
+            "GCONV_PATH",
+            "ZDOTDIR",
+            "GIT_CONFIG",
+            "GIT_CONFIG_GLOBAL",
+            "GIT_CONFIG_PARAMETERS",
+            "git_config_count",
+            "GIT_SSH_COMMAND",
+            "GIT_EXEC_PATH",
+            "LUA_INIT",
+            "SSLKEYLOGFILE",
         ] {
             assert!(
                 matches!(
@@ -349,5 +420,40 @@ mod tests {
             allowlist.filter_environment([("LANG", huge.as_str())]),
             Err(AiError::InvalidConfiguration(_))
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn os_environment_collection_ignores_unrelated_non_utf8_and_fails_closed_on_allowlisted() {
+        use std::os::unix::ffi::OsStringExt;
+
+        let bad_key = OsString::from_vec(vec![b'B', b'A', b'D', 0xFF]);
+        let bad_value = OsString::from_vec(vec![b'v', b'a', b'l', 0xFE]);
+
+        let allowlist = AiHarnessEnvironmentAllowlist::new(["LANG"]).expect("valid allowlist");
+
+        // (a) Unrelated non-UTF-8 keys and unrelated non-UTF-8 values are
+        // skipped cleanly without panicking.
+        let collected = allowlist
+            .filter_os_environment([
+                (bad_key.clone(), OsString::from("ignored")),
+                (OsString::from("UNRELATED_BIN"), bad_value.clone()),
+                (OsString::from("LANG"), OsString::from("C.UTF-8")),
+            ])
+            .expect("unrelated non-UTF-8 host variables must not fail or panic");
+        assert_eq!(
+            collected,
+            BTreeMap::from([("LANG".to_owned(), "C.UTF-8".to_owned())])
+        );
+
+        // (b) An allowlisted variable whose value is non-UTF-8 fails closed
+        // without echoing the value.
+        let err = allowlist
+            .filter_os_environment([
+                (bad_key, OsString::from("ignored")),
+                (OsString::from("LANG"), bad_value),
+            ])
+            .expect_err("allowlisted non-UTF-8 value must fail closed");
+        assert!(matches!(err, AiError::InvalidConfiguration(_)));
     }
 }

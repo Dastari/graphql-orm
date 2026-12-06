@@ -1688,6 +1688,14 @@ mod tests {
             default_captured.contains("unavailable"),
             "default Ollama provider must send unavailable marker: {default_captured}"
         );
+        assert!(
+            default_captured.contains("rec-default"),
+            "default Ollama unavailable marker must preserve reference id: {default_captured}"
+        );
+        assert!(
+            default_captured.contains("Do not guess"),
+            "default Ollama unavailable marker must include handling instruction: {default_captured}"
+        );
 
         // 2. Opted-in adapter degrades expired references to unavailable markers.
         let mut dispatch = crate::ModelDispatchRequest::resolved_for_test(
@@ -1721,6 +1729,14 @@ mod tests {
         assert!(
             captured.contains("unavailable"),
             "expired entity reference must degrade to unavailable marker: {captured}"
+        );
+        assert!(
+            captured.contains("rec-1"),
+            "expired Ollama unavailable marker must preserve reference id: {captured}"
+        );
+        assert!(
+            captured.contains("Do not guess"),
+            "expired Ollama unavailable marker must include handling instruction: {captured}"
         );
 
         // 3. Opted-in adapter delivers fresh resolved data.

@@ -2343,6 +2343,14 @@ mod tests {
             captured.contains("unavailable"),
             "expired entity reference must degrade to unavailable marker: {captured}"
         );
+        assert!(
+            captured.contains("rec-1"),
+            "expired Anthropic unavailable marker must preserve reference id: {captured}"
+        );
+        assert!(
+            captured.contains("Do not guess"),
+            "expired Anthropic unavailable marker must include handling instruction: {captured}"
+        );
 
         // Opted-in adapter delivers fresh resolved data.
         let fresh_dispatch = crate::ModelDispatchRequest::resolved_for_test(
@@ -2421,6 +2429,14 @@ mod tests {
         assert!(
             captured.contains("unavailable"),
             "default HTTP provider must send unavailable marker: {captured}"
+        );
+        assert!(
+            captured.contains("rec-default"),
+            "default Anthropic unavailable marker must preserve reference id: {captured}"
+        );
+        assert!(
+            captured.contains("Do not guess"),
+            "default Anthropic unavailable marker must include handling instruction: {captured}"
         );
     }
 
@@ -2729,6 +2745,14 @@ mod tests {
         assert!(
             captured.contains("unavailable"),
             "stale entity reference must degrade to unavailable marker: {captured}"
+        );
+        assert!(
+            captured.contains("rec-m1"),
+            "post-delay Anthropic unavailable marker must preserve reference id: {captured}"
+        );
+        assert!(
+            captured.contains("Do not guess"),
+            "post-delay Anthropic unavailable marker must include handling instruction: {captured}"
         );
     }
 }

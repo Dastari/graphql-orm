@@ -246,7 +246,7 @@ impl AiDisclosureShape {
 /// constructor ([`Self::new`], [`Self::from_verified_parts`], or `Deserialize`)
 /// and cannot be mutated out of sync with its canonical fingerprint:
 ///
-/// ```compile_fail
+/// ```compile_fail,E0451
 /// use graphql_orm_ai_tool_profiles::{
 ///     AiDisclosureRule, AiDisclosureSchema, AiDisclosureShape, DataClassification,
 /// };
@@ -260,7 +260,7 @@ impl AiDisclosureShape {
 ///
 /// Direct field mutation is also prevented at compile time:
 ///
-/// ```compile_fail
+/// ```compile_fail,E0616
 /// use graphql_orm_ai_tool_profiles::{
 ///     AiDisclosureRule, AiDisclosureSchema, AiDisclosureShape, DataClassification,
 /// };

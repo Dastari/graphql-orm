@@ -56,24 +56,42 @@ pub(crate) fn now_unix_secs() -> i64 {
 /// Starts from any host variables explicitly named in
 /// `config.environment_allowlist` (empty by default so no ambient host
 /// variables are inherited), then enforces `NO_COLOR=1`, `CI=1`, and the
-/// driver's own `profile_env_key` so allowlisted host variables can never
-/// overwrite driver isolation variables. Deliberately does **not** override
-/// `HOME` so subprocesses are not redirected into using `profile_dir` as a
-/// generic home directory.
+/// driver's own `profile_env_key` (setting it to `profile_dir` when configured
+/// or stripping it when `profile_dir` is `None`) so allowlisted host variables
+/// can never overwrite or redirect driver isolation variables. Deliberately
+/// does **not** override `HOME` so subprocesses are not redirected into using
+/// `profile_dir` as a generic home directory.
 pub(crate) fn isolated_env(
     profile_env_key: &str,
     config: &AiHarnessInstanceConfig,
 ) -> Result<BTreeMap<String, String>, AiError> {
-    let mut env = config.environment_allowlist.collect_process_environment()?;
+    let ambient = config.environment_allowlist.collect_process_environment()?;
+    Ok(isolated_env_from_map(
+        profile_env_key,
+        config.profile_dir.as_deref(),
+        ambient,
+    ))
+}
+
+fn isolated_env_from_map(
+    profile_env_key: &str,
+    profile_dir: Option<&std::path::Path>,
+    mut env: BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    env.retain(|key, _| {
+        !key.eq_ignore_ascii_case("NO_COLOR")
+            && !key.eq_ignore_ascii_case("CI")
+            && !key.eq_ignore_ascii_case(profile_env_key)
+    });
     env.insert("NO_COLOR".to_owned(), "1".to_owned());
     env.insert("CI".to_owned(), "1".to_owned());
-    if let Some(profile_dir) = &config.profile_dir {
+    if let Some(profile_dir) = profile_dir {
         env.insert(
             profile_env_key.to_owned(),
             profile_dir.to_string_lossy().into_owned(),
         );
     }
-    Ok(env)
+    env
 }
 
 #[cfg(unix)]
@@ -81,37 +99,57 @@ const MISE_UPDATER_MINIMAL_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 #[cfg(not(unix))]
 const MISE_UPDATER_MINIMAL_PATH: &str = r"C:\Windows\System32;C:\Windows";
 
-const UPDATER_BLOCKED_HOST_ENV_KEYS: &[&str] = &[
-    "HOME",
-    "CODEX_HOME",
-    "CLAUDE_CONFIG_DIR",
-    "GROK_HOME",
-    "ANTIGRAVITY_HOME",
-];
+fn is_updater_blocked_env_key(key: &str, registered_profile_env_keys: &[&str]) -> bool {
+    if key.eq_ignore_ascii_case("HOME")
+        || registered_profile_env_keys
+            .iter()
+            .any(|profile_key| key.eq_ignore_ascii_case(profile_key))
+    {
+        return true;
+    }
+    let upper = key.to_ascii_uppercase();
+    (upper.starts_with("XDG_") && upper.ends_with("_HOME")) || upper.starts_with("MISE_")
+}
 
 /// Builds a minimal environment for reviewed updater subprocesses without
 /// setting `profile_env_key` or `HOME`.
 ///
 /// Starts from host variables explicitly named in
-/// `config.environment_allowlist` (empty by default), strips `HOME` and known
-/// harness profile-directory variables so native self-updaters are never
-/// redirected into an isolated profile directory, and enforces `NO_COLOR=1`,
-/// `CI=1`, and (for [`AiHarnessInstallOrigin::Mise`] installs) an explicit
-/// minimal system `PATH`.
+/// `config.environment_allowlist` (empty by default), strips `HOME`, every
+/// registered driver's `profile_env_key`, `XDG_*_HOME`, and `MISE_*` so
+/// native self-updaters and `mise upgrade` cannot be redirected, and enforces
+/// `NO_COLOR=1`, `CI=1`, and (for [`AiHarnessInstallOrigin::Mise`] installs) an
+/// explicit minimal system `PATH`.
 pub(crate) fn updater_env(
     install_origin: AiHarnessInstallOrigin,
     config: &AiHarnessInstanceConfig,
+    registered_profile_env_keys: &[&str],
 ) -> Result<BTreeMap<String, String>, AiError> {
-    let mut env = config.environment_allowlist.collect_process_environment()?;
-    for blocked in UPDATER_BLOCKED_HOST_ENV_KEYS {
-        env.remove(*blocked);
-    }
+    let ambient = config.environment_allowlist.collect_process_environment()?;
+    Ok(updater_env_from_map(
+        install_origin,
+        registered_profile_env_keys,
+        ambient,
+    ))
+}
+
+fn updater_env_from_map(
+    install_origin: AiHarnessInstallOrigin,
+    registered_profile_env_keys: &[&str],
+    mut env: BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    env.retain(|key, _| {
+        !is_updater_blocked_env_key(key, registered_profile_env_keys)
+            && !key.eq_ignore_ascii_case("NO_COLOR")
+            && !key.eq_ignore_ascii_case("CI")
+            && !(install_origin == AiHarnessInstallOrigin::Mise && key.eq_ignore_ascii_case("PATH"))
+    });
     env.insert("NO_COLOR".to_owned(), "1".to_owned());
     env.insert("CI".to_owned(), "1".to_owned());
     if install_origin == AiHarnessInstallOrigin::Mise {
         env.insert("PATH".to_owned(), MISE_UPDATER_MINIMAL_PATH.to_owned());
     }
-    Ok(env)
+    env
 }
 
 /// Probes an instance's executable on disk, classifies its install origin, and
@@ -499,17 +537,91 @@ pub(crate) fn unsupported_model_catalog_error(driver_name: &str) -> AiError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::driver::LocalHarnessDriverRegistry;
     use graphql_orm_ai::{AiHarnessDriverKind, AiHarnessInstanceId};
+    use std::path::Path;
+
+    #[test]
+    fn isolated_env_strips_profile_env_key_when_profile_dir_is_none() {
+        let ambient = BTreeMap::from([
+            ("CODEX_HOME".to_owned(), "/tmp/host-redirect".to_owned()),
+            ("codex_home".to_owned(), "/tmp/lower-redirect".to_owned()),
+            ("NO_COLOR".to_owned(), "0".to_owned()),
+            ("CI".to_owned(), "0".to_owned()),
+            ("LANG".to_owned(), "C.UTF-8".to_owned()),
+        ]);
+        let without_profile = isolated_env_from_map("CODEX_HOME", None, ambient.clone());
+        assert!(!without_profile.contains_key("CODEX_HOME"));
+        assert!(!without_profile.contains_key("codex_home"));
+        assert_eq!(
+            without_profile.get("NO_COLOR").map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(without_profile.get("CI").map(String::as_str), Some("1"));
+        assert_eq!(
+            without_profile.get("LANG").map(String::as_str),
+            Some("C.UTF-8")
+        );
+
+        let with_profile =
+            isolated_env_from_map("CODEX_HOME", Some(Path::new("/isolated/codex")), ambient);
+        assert_eq!(
+            with_profile.get("CODEX_HOME").map(String::as_str),
+            Some("/isolated/codex")
+        );
+        assert!(!with_profile.contains_key("codex_home"));
+
+        // End-to-end check against real process env when profile_dir is None:
+        // even if the host allowlists the driver's profile_env_key, isolated_env
+        // strips it.
+        if let Some((host_key, _)) = std::env::vars_os().find_map(|(k, v)| {
+            let k = k.into_string().ok()?;
+            let v = v.into_string().ok()?;
+            if !k.eq_ignore_ascii_case("NO_COLOR")
+                && !k.eq_ignore_ascii_case("CI")
+                && !v.is_empty()
+                && graphql_orm_ai::validate_harness_environment_entry(&k, &v).is_ok()
+            {
+                Some((k, v))
+            } else {
+                None
+            }
+        }) {
+            let config = AiHarnessInstanceConfig::new(
+                AiHarnessInstanceId::new("isolated-strip-test").expect("id"),
+                AiHarnessDriverKind::codex(),
+                "Isolated Strip Test",
+            )
+            .expect("config")
+            .with_environment_allowlist([host_key.as_str()])
+            .expect("allowlist");
+            let env = isolated_env(&host_key, &config).expect("isolated env");
+            assert!(
+                !env.contains_key(&host_key),
+                "isolated_env must strip profile_env_key `{host_key}` when profile_dir is None"
+            );
+        }
+    }
 
     #[test]
     fn updater_env_preserves_isolation_and_forwards_only_safe_allowlisted_vars() {
-        let host_var = std::env::vars().find(|(k, v)| {
-            !UPDATER_BLOCKED_HOST_ENV_KEYS.contains(&k.as_str())
-                && k != "NO_COLOR"
-                && k != "CI"
-                && k != "PATH"
+        let registry = LocalHarnessDriverRegistry::with_builtin_drivers();
+        let blocked_profile_keys = registry.profile_env_keys();
+
+        let host_var = std::env::vars_os().find_map(|(k, v)| {
+            let k = k.into_string().ok()?;
+            let v = v.into_string().ok()?;
+            if !is_updater_blocked_env_key(&k, &blocked_profile_keys)
+                && !k.eq_ignore_ascii_case("NO_COLOR")
+                && !k.eq_ignore_ascii_case("CI")
+                && !k.eq_ignore_ascii_case("PATH")
                 && !v.is_empty()
-                && graphql_orm_ai::validate_harness_environment_entry(k, v).is_ok()
+                && graphql_orm_ai::validate_harness_environment_entry(&k, &v).is_ok()
+            {
+                Some((k, v))
+            } else {
+                None
+            }
         });
 
         let mut names = vec![
@@ -529,7 +641,8 @@ mod tests {
         .with_environment_allowlist(names)
         .expect("allowlist");
 
-        let env = updater_env(AiHarnessInstallOrigin::Mise, &config).expect("updater env");
+        let env = updater_env(AiHarnessInstallOrigin::Mise, &config, &blocked_profile_keys)
+            .expect("updater env");
         assert_eq!(env.get("NO_COLOR").map(String::as_str), Some("1"));
         assert_eq!(env.get("CI").map(String::as_str), Some("1"));
         assert_eq!(
@@ -540,6 +653,87 @@ mod tests {
         assert!(!env.contains_key("CODEX_HOME"));
         if let Some((key, val)) = host_var {
             assert_eq!(env.get(&key), Some(&val));
+        }
+    }
+
+    #[test]
+    fn updater_env_strips_all_registered_driver_profile_keys_xdg_home_and_mise_vars() {
+        let registry = LocalHarnessDriverRegistry::with_builtin_drivers();
+        let mut profile_keys = registry.profile_env_keys();
+        assert!(
+            profile_keys.len() >= 4,
+            "builtin registry must expose every driver's profile_env_key"
+        );
+        // Also prove dynamically registered custom drivers are covered.
+        profile_keys.push("CUSTOM_DRIVER_HOME");
+
+        let mut ambient = BTreeMap::from([
+            ("HOME".to_owned(), "/tmp/host-home".to_owned()),
+            ("XDG_CONFIG_HOME".to_owned(), "/tmp/xdg-config".to_owned()),
+            ("XDG_DATA_HOME".to_owned(), "/tmp/xdg-data".to_owned()),
+            ("XDG_CACHE_HOME".to_owned(), "/tmp/xdg-cache".to_owned()),
+            ("XDG_STATE_HOME".to_owned(), "/tmp/xdg-state".to_owned()),
+            ("xdg_config_home".to_owned(), "/tmp/xdg-lower".to_owned()),
+            ("MISE_DATA_DIR".to_owned(), "/tmp/mise-data".to_owned()),
+            ("MISE_CONFIG_DIR".to_owned(), "/tmp/mise-config".to_owned()),
+            ("MISE_SHIMS_DIR".to_owned(), "/tmp/mise-shims".to_owned()),
+            ("mise_cache_dir".to_owned(), "/tmp/mise-lower".to_owned()),
+            ("PATH".to_owned(), "/tmp/attacker-bin".to_owned()),
+            ("LANG".to_owned(), "C.UTF-8".to_owned()),
+            (
+                "HTTPS_PROXY".to_owned(),
+                "http://proxy.internal:8080".to_owned(),
+            ),
+        ]);
+        for key in &profile_keys {
+            ambient.insert((*key).to_owned(), "/tmp/profile-redirect".to_owned());
+        }
+
+        let mise_env =
+            updater_env_from_map(AiHarnessInstallOrigin::Mise, &profile_keys, ambient.clone());
+        for blocked in [
+            "HOME",
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+            "XDG_CACHE_HOME",
+            "XDG_STATE_HOME",
+            "xdg_config_home",
+            "MISE_DATA_DIR",
+            "MISE_CONFIG_DIR",
+            "MISE_SHIMS_DIR",
+            "mise_cache_dir",
+            "CUSTOM_DRIVER_HOME",
+        ]
+        .into_iter()
+        .chain(profile_keys.iter().copied())
+        {
+            assert!(
+                !mise_env.contains_key(blocked),
+                "updater_env must strip `{blocked}`: {mise_env:?}"
+            );
+        }
+        assert_eq!(mise_env.get("NO_COLOR").map(String::as_str), Some("1"));
+        assert_eq!(mise_env.get("CI").map(String::as_str), Some("1"));
+        assert_eq!(
+            mise_env.get("PATH").map(String::as_str),
+            Some(MISE_UPDATER_MINIMAL_PATH)
+        );
+        assert_eq!(mise_env.get("LANG").map(String::as_str), Some("C.UTF-8"));
+        assert_eq!(
+            mise_env.get("HTTPS_PROXY").map(String::as_str),
+            Some("http://proxy.internal:8080")
+        );
+
+        let native_env = updater_env_from_map(
+            AiHarnessInstallOrigin::NativeInstaller,
+            &profile_keys,
+            ambient,
+        );
+        assert!(!native_env.contains_key("XDG_CONFIG_HOME"));
+        assert!(!native_env.contains_key("MISE_DATA_DIR"));
+        assert!(!native_env.contains_key("HOME"));
+        for key in &profile_keys {
+            assert!(!native_env.contains_key(*key));
         }
     }
 }

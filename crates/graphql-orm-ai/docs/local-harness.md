@@ -51,10 +51,12 @@ generic JSON-RPC remain unavailable. Its construction and exact limitations are 
 
 The type has no secret, mount, URL, network-mode, user argument, or shell
 field, and its environment allowlist starts empty (deny-all) and rejects
-malformed or process-injection names (`LD_*`, `DYLD_*`, `BASH_ENV`, `ENV`,
-`IFS`, `NODE_OPTIONS`, `PYTHONSTARTUP`, `PERL5OPT`, `RUBYOPT`,
-`JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS`, `PROMPT_COMMAND`, `SHELLOPTS`,
-`BASHOPTS`). It is not serializable and is not accepted through GraphQL.
+malformed or process-injection names (`LD_*`, `DYLD_*`, `PYTHON*`, `PERL5*`,
+`GIT_CONFIG*`, `BASH_ENV`, `ENV`, `IFS`, `NODE_OPTIONS`, `NODE_PATH`,
+`PERLLIB`, `RUBYOPT`, `RUBYLIB`, `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`,
+`_JAVA_OPTIONS`, `GCONV_PATH`, `ZDOTDIR`, `GIT_SSH_COMMAND`, `GIT_EXEC_PATH`,
+`LUA_INIT`, `SSLKEYLOGFILE`, `PROMPT_COMMAND`, `SHELLOPTS`, `BASHOPTS`). It is
+not serializable and is not accepted through GraphQL.
 `AiLocalHarnessRegistry` rejects duplicate models, more than 128 entries, and
 capability differences between registrations. GraphQL provider configuration
 may enable or scope a `LocalHarness` logical profile but must supply no base

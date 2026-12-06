@@ -380,7 +380,7 @@ impl PreparedHttpBody {
     /// entity reference is encoded as its unavailable marker and the resolved
     /// table is dropped immediately.
     pub(crate) fn encode<F>(
-        _request: &crate::ModelRequest,
+        request: &crate::ModelRequest,
         references: crate::ModelDispatchReferences,
         maximum_age: Option<std::time::Duration>,
         mut build_body: F,
@@ -390,7 +390,9 @@ impl PreparedHttpBody {
     {
         let Some(maximum_age) = maximum_age else {
             drop(references);
-            let body = build_body(&crate::ModelDispatchReferences::withheld())?;
+            let (_, withheld) =
+                crate::ModelDispatchRequest::withholding(request.clone()).into_parts();
+            let body = build_body(&withheld)?;
             return Ok(Self {
                 body,
                 resolved_deadline: None,
@@ -407,7 +409,9 @@ impl PreparedHttpBody {
             }
             Some(_) => {
                 drop(references);
-                let body = build_body(&crate::ModelDispatchReferences::withheld())?;
+                let (_, withheld) =
+                    crate::ModelDispatchRequest::withholding(request.clone()).into_parts();
+                let body = build_body(&withheld)?;
                 Ok(Self {
                     body,
                     resolved_deadline: None,
@@ -427,7 +431,7 @@ impl PreparedHttpBody {
     /// replaces the body with the all-marker form if the deadline has passed.
     pub(crate) fn finalize_before_send<F>(
         self,
-        _request: &crate::ModelRequest,
+        request: &crate::ModelRequest,
         mut build_body: F,
     ) -> Result<serde_json::Value, ProviderError>
     where
@@ -443,7 +447,9 @@ impl PreparedHttpBody {
             }
             if std::time::Instant::now() >= deadline {
                 drop(self.body);
-                return build_body(&crate::ModelDispatchReferences::withheld());
+                let (_, withheld) =
+                    crate::ModelDispatchRequest::withholding(request.clone()).into_parts();
+                return build_body(&withheld);
             }
         }
         Ok(self.body)

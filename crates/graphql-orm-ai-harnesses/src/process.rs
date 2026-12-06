@@ -21,7 +21,12 @@ use tokio::process::Command;
 use crate::config::validate_clean_absolute_path;
 
 /// Direct, shell-free subprocess execution request.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// Its [`std::fmt::Debug`] implementation prints only the sorted environment
+/// variable keys (`env_keys`) and never prints environment variable values, so
+/// custom [`AiHarnessCommandRunner`] implementations logging `{request:?}`
+/// cannot leak forwarded proxy credentials or tokens.
+#[derive(Clone, PartialEq, Eq)]
 pub struct AiHarnessCommandRequest {
     /// Clean absolute path to the executable (never invoked via a shell).
     pub executable: PathBuf,
@@ -39,6 +44,22 @@ pub struct AiHarnessCommandRequest {
     pub maximum_stdout_bytes: usize,
     /// Maximum UTF-8 bytes retained from stderr.
     pub maximum_stderr_bytes: usize,
+}
+
+impl std::fmt::Debug for AiHarnessCommandRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let env_keys: Vec<&str> = self.env.keys().map(String::as_str).collect();
+        formatter
+            .debug_struct("AiHarnessCommandRequest")
+            .field("executable", &self.executable)
+            .field("args", &self.args)
+            .field("env_keys", &env_keys)
+            .field("current_dir", &self.current_dir)
+            .field("timeout", &self.timeout)
+            .field("maximum_stdout_bytes", &self.maximum_stdout_bytes)
+            .field("maximum_stderr_bytes", &self.maximum_stderr_bytes)
+            .finish()
+    }
 }
 
 /// Bounded output captured from a direct subprocess execution.
@@ -794,6 +815,44 @@ pub(crate) fn read_bounded_profile_file(
         AiError::InvalidConfiguration("harness profile metadata file is not valid UTF-8".to_owned())
     })?;
     Ok(Some(text))
+}
+
+#[cfg(test)]
+mod debug_tests {
+    use super::AiHarnessCommandRequest;
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    #[test]
+    fn command_request_debug_redacts_environment_values() {
+        let mut env = BTreeMap::new();
+        env.insert(
+            "HTTPS_PROXY".to_owned(),
+            "http://user:s3cr3t@proxy.local".to_owned(),
+        );
+        env.insert("CUSTOM_TOKEN".to_owned(), "tok_secret_value_123".to_owned());
+        let request = AiHarnessCommandRequest {
+            executable: PathBuf::from("/usr/bin/env"),
+            args: vec!["--version".to_owned()],
+            env,
+            current_dir: None,
+            timeout: Duration::from_secs(5),
+            maximum_stdout_bytes: 1024,
+            maximum_stderr_bytes: 1024,
+        };
+        let rendered = format!("{request:?}");
+        assert!(
+            rendered.contains("HTTPS_PROXY") && rendered.contains("CUSTOM_TOKEN"),
+            "Debug output should list environment keys: {rendered}"
+        );
+        assert!(
+            !rendered.contains("s3cr3t")
+                && !rendered.contains("proxy.local")
+                && !rendered.contains("tok_secret_value_123"),
+            "Debug output must never print environment values: {rendered}"
+        );
+    }
 }
 
 #[cfg(all(test, unix))]

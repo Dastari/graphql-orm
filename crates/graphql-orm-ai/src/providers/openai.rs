@@ -5527,6 +5527,14 @@ mod tests {
             default_captured.contains("unavailable"),
             "default OpenAI provider must send unavailable marker: {default_captured}"
         );
+        assert!(
+            default_captured.contains("rec-default"),
+            "default OpenAI unavailable marker must preserve reference id: {default_captured}"
+        );
+        assert!(
+            default_captured.contains("Do not guess"),
+            "default OpenAI unavailable marker must include handling instruction: {default_captured}"
+        );
 
         // 2. Opted-in adapter degrades expired entity references to unavailable markers.
         let (endpoint, rx, server) = mock_server_capturing("text/event-stream", sse).await;
@@ -5559,6 +5567,14 @@ mod tests {
         assert!(
             captured.contains("unavailable"),
             "expired entity reference must degrade to unavailable marker: {captured}"
+        );
+        assert!(
+            captured.contains("rec-1"),
+            "expired OpenAI unavailable marker must preserve reference id: {captured}"
+        );
+        assert!(
+            captured.contains("Do not guess"),
+            "expired OpenAI unavailable marker must include handling instruction: {captured}"
         );
 
         // 3. Opted-in adapter delivers fresh resolved data.
@@ -5694,6 +5710,14 @@ mod tests {
             bg_default_captured.contains("unavailable"),
             "default background provider must send unavailable marker: {bg_default_captured}"
         );
+        assert!(
+            bg_default_captured.contains("rec-bg-default"),
+            "default background unavailable marker must preserve reference id: {bg_default_captured}"
+        );
+        assert!(
+            bg_default_captured.contains("Do not guess"),
+            "default background unavailable marker must include handling instruction: {bg_default_captured}"
+        );
 
         let (bg_endpoint, bg_rx, bg_server) =
             mock_server_capturing("application/json", ack_body).await;
@@ -5748,6 +5772,14 @@ mod tests {
         assert!(
             bg_captured.contains("unavailable"),
             "expired background entity reference must degrade to unavailable marker: {bg_captured}"
+        );
+        assert!(
+            bg_captured.contains("rec-bg-1"),
+            "expired background unavailable marker must preserve reference id: {bg_captured}"
+        );
+        assert!(
+            bg_captured.contains("Do not guess"),
+            "expired background unavailable marker must include handling instruction: {bg_captured}"
         );
 
         // Delivery-age validation rejects zero and > 60s, and deprecated alias

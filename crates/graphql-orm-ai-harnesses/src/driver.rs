@@ -337,4 +337,12 @@ impl LocalHarnessDriverRegistry {
     pub fn driver_kinds(&self) -> Vec<AiHarnessDriverKind> {
         self.drivers.keys().cloned().collect()
     }
+
+    /// Returns every registered driver's `profile_env_key` in deterministic order.
+    pub(crate) fn profile_env_keys(&self) -> Vec<&'static str> {
+        self.drivers
+            .values()
+            .map(|driver| driver.profile_env_key())
+            .collect()
+    }
 }
