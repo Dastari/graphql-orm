@@ -503,7 +503,7 @@ impl WriteInputTransform for AuditTransform {
                     .transforms
                     .lock()
                     .unwrap()
-                    .push(format!("create-item:{reason}"));
+                    .push(format!("create_item={reason}"));
                 let _ = item;
             }
             Ok(())
@@ -555,7 +555,7 @@ impl WriteInputTransform for AuditTransform {
                     .transforms
                     .lock()
                     .unwrap()
-                    .push(format!("update-item:{reason}"));
+                    .push(format!("update_item={reason}"));
             } else {
                 #[cfg(any(feature = "sqlite", feature = "postgres"))]
                 if input.downcast_mut::<UpdateGuardedFolderInput>().is_some() {
@@ -566,7 +566,7 @@ impl WriteInputTransform for AuditTransform {
                         .transforms
                         .lock()
                         .unwrap()
-                        .push(format!("update-folder:{reason}"));
+                        .push(format!("update_folder={reason}"));
                 }
             }
             Ok(())
@@ -594,7 +594,7 @@ impl WriteInputTransform for AuditTransform {
                     .transforms
                     .lock()
                     .unwrap()
-                    .push(format!("upsert-item:{reason}"));
+                    .push(format!("upsert_item={reason}"));
             }
             Ok(())
         })
@@ -1441,7 +1441,7 @@ async fn combined_all_four_mutations_support_optional_scalar_transient_input() -
     assert!(resp.errors.is_empty(), "{:?}", resp.errors);
     assert_eq!(
         *probe.transforms.lock().unwrap(),
-        vec!["create-item:<none>"]
+        vec!["create_item=<none>"]
     );
     assert_eq!(probe.hooks.lock().unwrap()[0].3, None);
 
@@ -1461,7 +1461,7 @@ async fn combined_all_four_mutations_support_optional_scalar_transient_input() -
     assert!(resp.errors.is_empty(), "{:?}", resp.errors);
     assert_eq!(
         *probe.transforms.lock().unwrap(),
-        vec!["create-item:seed-create"]
+        vec!["create_item=seed-create"]
     );
     assert_eq!(
         probe.hooks.lock().unwrap()[0].3.as_deref(),
@@ -1483,7 +1483,7 @@ async fn combined_all_four_mutations_support_optional_scalar_transient_input() -
     assert!(resp.errors.is_empty(), "{:?}", resp.errors);
     assert_eq!(
         *probe.transforms.lock().unwrap(),
-        vec!["update-item:patch-update"]
+        vec!["update_item=patch-update"]
     );
     assert_eq!(
         probe.hooks.lock().unwrap()[0].3.as_deref(),
@@ -1506,7 +1506,7 @@ async fn combined_all_four_mutations_support_optional_scalar_transient_input() -
     assert!(resp.errors.is_empty(), "{:?}", resp.errors);
     assert_eq!(
         *probe.transforms.lock().unwrap(),
-        vec!["upsert-item:sync-upsert"]
+        vec!["upsert_item=sync-upsert"]
     );
     assert_eq!(
         probe.hooks.lock().unwrap()[0].3.as_deref(),
@@ -1597,7 +1597,7 @@ async fn dependent_delete_enforces_required_expected_version_and_delivers_transi
     assert!(resp.errors.is_empty(), "{:?}", resp.errors);
     assert_eq!(
         *probe.transforms.lock().unwrap(),
-        vec!["update-folder:folder-rename"]
+        vec!["update_folder=folder-rename"]
     );
     assert_eq!(
         probe.hooks.lock().unwrap()[0].3.as_deref(),
@@ -1690,6 +1690,91 @@ async fn dependent_delete_enforces_required_expected_version_and_delivers_transi
                     && *entity == "GuardedFolder"
                     && reason.as_deref() == Some("purge-folder")
             })
+    );
+    Ok(())
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn transient_delete_requires_generated_input_validation() -> TestResult {
+    let probe = Arc::new(Probe::default());
+    let db = setup_sqlite(&probe).await?;
+    AuditedSecretRecord::insert(
+        &db,
+        CreateAuditedSecretRecordInput {
+            id: "s-val".to_owned(),
+            title: "Val".to_owned(),
+            sealed_secret: "sealed".to_owned(),
+        },
+    )
+    .await?;
+    GuardedFolder::insert(
+        &db,
+        CreateGuardedFolderInput {
+            id: "f-val".to_owned(),
+            name: "Folder".to_owned(),
+        },
+    )
+    .await?;
+
+    let deletes = StaticDependentDeletes::new(RuntimeDependentLimits::default())
+        .register::<GuardedFolder>()
+        .expect("register GuardedFolder")
+        .register::<GuardedFolderItem>()
+        .expect("register GuardedFolderItem");
+    // Hand-built schema intentionally omitting GeneratedInputValidation.
+    let unvalidated_schema = async_graphql::Schema::build(
+        QueryRoot::default(),
+        MutationRoot::default(),
+        async_graphql::EmptySubscription,
+    )
+    .data(db.clone())
+    .data(deletes)
+    .finish();
+
+    let standalone = unvalidated_schema
+        .execute(Request::new(format!(
+            "mutation {{ {}({}: \"s-val\", {}: 0, {}: {{ {}: \"audit-reason\" }}) {{ {} }} }}",
+            r("deleteAuditedSecretRecord"),
+            a("id"),
+            a("expectedVersion"),
+            a("audit"),
+            f("reason"),
+            f("success"),
+        )))
+        .await;
+    assert_eq!(
+        error_code(&standalone).as_deref(),
+        Some("INPUT_VALIDATION_REQUIRED"),
+        "{:?}",
+        standalone.errors
+    );
+    assert!(
+        AuditedSecretRecord::find_by_id(&db, &"s-val".to_owned())
+            .await?
+            .is_some()
+    );
+
+    let dependent = unvalidated_schema
+        .execute(Request::new(format!(
+            "mutation {{ {}({}: \"f-val\", {}: 0, {}: \"audit-reason\") {{ {} }} }}",
+            r("deleteGuardedFolder"),
+            a("id"),
+            a("expectedVersion"),
+            a("reason"),
+            f("success"),
+        )))
+        .await;
+    assert_eq!(
+        error_code(&dependent).as_deref(),
+        Some("INPUT_VALIDATION_REQUIRED"),
+        "{:?}",
+        dependent.errors
+    );
+    assert!(
+        GuardedFolder::find_by_id(&db, &"f-val".to_owned())
+            .await?
+            .is_some()
     );
     Ok(())
 }

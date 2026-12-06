@@ -229,6 +229,13 @@ pub(in crate::operations) fn single(input: SingleInput<'_>) -> (TokenStream, Tok
         };
         (body, adapter)
     };
+    let transient_validation_check = if has_transient_input {
+        quote! {
+            ::graphql_orm::graphql::input_validation::require_generated_input_validation(ctx)?;
+        }
+    } else {
+        TokenStream::new()
+    };
     let method = quote! {
         #[doc = #delete_operation_description]
         #[graphql(name = #delete_mutation_name, #delete_requires_scopes #authenticated_directive)]
@@ -241,6 +248,7 @@ pub(in crate::operations) fn single(input: SingleInput<'_>) -> (TokenStream, Tok
         ) -> ::graphql_orm::async_graphql::Result<#result_type> {
             let __gom_outcome = ::graphql_orm::graphql::errors::MutationOutcomeTracker::new();
             let __gom_result: ::graphql_orm::async_graphql::Result<#result_type> = async {
+                #transient_validation_check
                 #transient_default_check
                 let __gom_expected_version: ::std::option::Option<i64> = #expected_version_binding;
                 #body
