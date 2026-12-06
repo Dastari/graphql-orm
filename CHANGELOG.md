@@ -14,6 +14,36 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.285.0
+
+- **No action** (refs #677, refs #1030). Follow up on #1099 (which already
+  completed the initial single-key repository write hoisting and dead scalar
+  getter removal from #1030 items 1–2) by hoisting the remaining per-entity
+  repository write state machines (`upsert`, `upsert_many`, `compare_and_swap`,
+  append-only `insert`, composite-key mutations, and standalone bounded write
+  wrappers) into hardened doc-hidden `graphql_orm::__private::repository_write`
+  helpers (preserving `GeneratedCallToken`, closed `RowLockMode`, redaction,
+  and policy/hook order), deduplicating the internal bulk-update and
+  bulk-delete loops in `repository_write.rs`, extending shared `scalar_object`
+  dispatch to entities with `federation_key` and `derived_scalar` fields
+  (keeping GraphQL SDL, catalogues, and error ordering byte-identical), and
+  adding a `--shape write-modes` fixture to `scripts/measure-macro-expansion.py`.
+  On the 16-entity SQLite measurement (`debug=0`, `-j 1`, no sccache/mold):
+  `write-modes` drops from 166,247 to 155,672 expanded lines (-6.4%), 1,500 to
+  1,380 `async fn` (-8.0%), and 1,414.8 MiB to 1,202.0 MiB peak `rustc` RSS
+  (-15.0%); `plain` moves from 214,692 to 214,740 lines and 1,448.9 MiB to
+  1,445.9 MiB RSS; `full-stack` moves from 327,946 to 327,994 lines and
+  2,019.7 MiB to 2,018.4 MiB RSS.
+  [Migration](MIGRATION.md#02850-hoisted-repository-writes-and-default-runtime-graphql-max-depth-20)
+- **No action** (refs #1138). Raise `RuntimeGraphqlLimits::default().max_depth`
+  from `16` to `20` so standard `graphql@17` introspection queries (which nest
+  `ofType` nine levels deep, reaching depth 17) are accepted out of the box
+  while leaving all other default limits and `restricted_by` clamping
+  unchanged. Hosts that want the previous limit of `16` can explicitly pass
+  `RuntimeGraphqlLimits { max_depth: 16, ..Default::default() }` or call
+  `RuntimeGraphqlComposer::limit_depth(16)`.
+  [Migration](MIGRATION.md#02850-hoisted-repository-writes-and-default-runtime-graphql-max-depth-20)
+
 ## Unreleased - ORM/macros 0.282.0
 
 - **No action** (refs #1116). No behaviour change. Add `search_relation`

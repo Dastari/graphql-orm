@@ -51,8 +51,11 @@ earlier revision of this plan and not re-checked, are marked *(read)*.
   orders them. Any difference found during the switch is a bug in the
   switch.
 - Moving `graphql-orm-ai`, `graphql-orm-router` or `graphql-orm-storage`.
-  They already use `time` and have no chrono code (see the inventory).
-- Time-zone database support. No workspace crate uses `chrono-tz`.
+  They already use `time` (and `graphql-orm-ai` additionally uses `jiff` with
+  bundled `jiff-tzdb` for bounded IANA-timezone usage rollups) with zero
+  `chrono` or `chrono-tz` code (see the inventory).
+- `chrono-tz` replacement. No workspace crate uses `chrono-tz`; IANA timezone
+  support in `graphql-orm-ai` uses `jiff` + `jiff-tzdb` directly.
 - Upgrading sqlx to 0.9, tiberius to 0.13 or async-graphql to 8. Those are
   separate decisions. This plan only needs the `time` feature, which every
   one of them offers (see [Options](#options)).
@@ -92,8 +95,11 @@ Notes:
   turns on `sqlx/chrono`, `async-graphql/chrono` and a serde `chrono` for
   the test builds only. Tests must keep compiling after Phase 2.
 - `chrono` is locked at 0.4.45, `chrono-tz` at 0.10.4, `humantime` at 2.4.0,
-  `time` at 0.3.53 (MSRV 1.88) and `jiff` at 0.2.35. `jiff` is built only by
-  `domain` ← `vrl`, so only in the router lane.
+  `time` at 0.3.53 (MSRV 1.88), `jiff` at 0.2.35, and `jiff-tzdb` at 0.1.10
+  (IANA tzdb `2026f`, governed by downstream lockfiles). `jiff` is now a direct
+  dependency of `graphql-orm-ai` (`tz-fat`, `tzdb-bundle-always`, zero
+  `chrono`/`chrono-tz`) for bounded IANA-timezone usage rollup bucketing, in
+  addition to being reached transitively by `domain` ← `vrl` in the router lane.
 - `graphql-orm-router` pins `hive-router = "=0.2.19"` (`Cargo.toml:48`). The
   newest release on crates.io, 0.3.19 (2026-11-20), still depends on `chrono`,
   `humantime`, `humantime-serde`, `object_store`, `opentelemetry-stdout` and

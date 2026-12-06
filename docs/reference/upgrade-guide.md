@@ -72,6 +72,62 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.281.0; `graphql-orm-macros` 0.281.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.28.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.34.0; `graphql-orm-ai` 0.190.0; `graphql-orm-ai-harnesses` 0.2.0; `graphql-orm-router-protocol` 0.6.0; `graphql-orm-router` 0.26.0.
 
+- **No action** — ORM/macros 0.285.0 hoists the remaining per-entity repository
+  write state machines (`upsert`, `compare_and_swap`, append-only `insert`,
+  composite-key writes, and bounded wrappers) into hardened doc-hidden runtime
+  helpers, deduplicates internal bulk write loops, and extends shared
+  `scalar_object` dispatch to entities with `federation_key` and
+  `derived_scalar` fields without changing generated public APIs, SDL, or SQL.
+  It also raises `RuntimeGraphqlLimits::default().max_depth` from `16` to `20`
+  so standard `graphql@17` introspection queries (depth 17) succeed out of the
+  box while preserving all other default limits and `restricted_by` clamping
+  (hosts that want `16` can explicitly pass `max_depth: 16` or call
+  `limit_depth(16)`) (#1138).
+  [Migration](../../MIGRATION.md#02850-hoisted-repository-writes-and-default-runtime-graphql-max-depth-20)
+- **No action** — Router 0.28.0 (skipping `0.27.0` reserved on `next/breaking`)
+  removes per-request persisted-document `Mutex` and JWT `RwLock` contention
+  via `ArcSwap`, single-pass JWS header validation, and precomputed
+  `Validation`; replaces per-connection 500 ms WebSocket authority polling with
+  a shared gateway-wide monitor and optional
+  `AuthenticationProvider::wait_for_authority_change` push hook; adds `O(1)`
+  WebSocket operation lookup and scales the bounded per-connection bridge queue
+  with `broadcastCapacity.clamp(32, 4096)`; deduplicates Federation SDL parses,
+  moves candidate snapshot builds to `spawn_blocking`, fetches subgraph
+  refreshes concurrently, avoids redundant variable/URL/policy work on request
+  hot paths, raises byte-route `STREAM_BUFFER_CHUNKS` to 8, adds
+  `PreparedRouter::run_until_shutdown_with_listener`, moves public-API wire
+  tests to `tests/wire_integration/`, and drops the redundant direct `ntex`
+  dev-dependency.
+  [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0260-to-0280-hot-path-performance-and-wire-test-separation)
+- **No action** — Router protocol 0.7.0 streams protocol JSON fingerprinting
+  directly into SHA-256, eliminates redundant authorization-fingerprint passes
+  and deep descriptor/extension clones during building and validation, and
+  removes temporary `String` allocations in GraphQL-name and scope-template
+  validation. Wire format, fingerprints, and public APIs are unchanged.
+  [Router protocol migration](../../crates/graphql-orm-router-protocol/MIGRATION.md#060-to-070-streaming-fingerprinting-and-zero-clone-descriptor-builds)
+- **Action needed** for hosts whose SQLite/PostgreSQL `AiScope` components can
+  exceed 450 UTF-16 units per component or 768 combined units (no schema
+  migration; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`; `0.197.0`–`0.199.0`
+  reserved on `next/breaking`). AI 0.200.0 tightens shared `AiScope` UTF-16
+  bounds (`450` units/component, `1_536` combined UTF-16 bytes) — including
+  egress (`orm_egress.rs`) and tool-call contexts (`orm_tools.rs`), which drop
+  from 1,024-byte `scope.id` to 450 UTF-16 units and now validate `tenant_id` —
+  so scopes fit MSSQL's 1,700-byte nonclustered index key limit while existing
+  over-bound SQLite/PostgreSQL rows stay readable through retention/export but
+  fail later writes, sends, or budget reservations with `AiError::InvalidInput`
+  (#1124); adds `OrmAiSessionService::with_clock` (#1126); makes external usage
+  ingestion atomic on mid-batch conflict, retries concurrent duplicates on
+  `ConstraintViolation`, adds `AiHarnessDiscoveryService::resolve_harnesses`
+  (filtering isolates unrelated invalid/duplicate *entries*, while hosts whose
+  `list_harnesses` fails as a whole must override `resolve_harnesses`; the
+  bundled `LocalHarnessControlPlaneHost` override is tracked as `#1137`), adds
+  `AiUsageDetailView::default`/`new`, and clarifies scan/index/tzdb/TOCTOU docs
+  (#1127); and removes the 8-per-pass waiter failure-rotation cap while adding
+  a true 60-second warning rate limit and best-effort, per-service-instance
+  mid-episode failure-kind auditing (in-memory cap 1,024 waiters, at most one
+  audit per distinct kind per episode; not re-audited across processes,
+  restarts, or after eviction) (#1128).
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01960-to-02000-scope-key-bounds-injectable-session-clock-and-usagewaiter-follow-ups)
 - **No action** — Storage 0.29.0 pipelines up to four non-overlapping SMB2
   WRITE requests per upload (bounded by `max_transfer_concurrency`, recovering
   the shared connection on mid-pipeline cancellation or retryable drain

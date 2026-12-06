@@ -188,7 +188,7 @@ impl Default for RuntimeGraphqlLimits {
             max_query_bytes: 64 * 1024,
             max_variable_bytes: 256 * 1024,
             max_variable_nodes: 8192,
-            max_depth: 16,
+            max_depth: 20,
             max_selections: 1024,
             max_statements: 64,
             max_materialized_nodes: 10_000,
@@ -1393,5 +1393,40 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn default_limits_max_depth_is_20_and_restricted_by_clamps_depth() {
+        let defaults = RuntimeGraphqlLimits::default();
+        assert_eq!(defaults.max_depth, 20);
+        assert_eq!(defaults.max_types, 4096);
+        assert_eq!(defaults.max_name_bytes, 128);
+        assert_eq!(defaults.max_schema_bytes, 4 * 1024 * 1024);
+        assert_eq!(defaults.max_query_bytes, 64 * 1024);
+        assert_eq!(defaults.max_variable_bytes, 256 * 1024);
+        assert_eq!(defaults.max_variable_nodes, 8192);
+        assert_eq!(defaults.max_selections, 1024);
+        assert_eq!(defaults.max_statements, 64);
+        assert_eq!(defaults.max_materialized_nodes, 10_000);
+        assert_eq!(defaults.max_response_bytes, 8 * 1024 * 1024);
+        assert_eq!(defaults.max_crypto_calls, 20_000);
+
+        let looser = RuntimeGraphqlLimits {
+            max_depth: 32,
+            ..defaults
+        };
+        assert_eq!(defaults.restricted_by(looser).max_depth, 20);
+
+        let stricter = RuntimeGraphqlLimits {
+            max_depth: 12,
+            ..defaults
+        };
+        assert_eq!(defaults.restricted_by(stricter).max_depth, 12);
+
+        let previous_default = RuntimeGraphqlLimits {
+            max_depth: 16,
+            ..defaults
+        };
+        assert_eq!(previous_default.restricted_by(defaults).max_depth, 16);
     }
 }

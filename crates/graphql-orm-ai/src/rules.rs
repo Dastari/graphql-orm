@@ -871,15 +871,14 @@ impl AiResolvedRuleSet {
 }
 
 pub(crate) fn validate_rule_scope(scope: &AiScope) -> Result<(), AiError> {
-    let valid = |value: &str| {
-        !value.trim().is_empty() && value.len() <= 512 && !value.chars().any(char::is_control)
-    };
-    if !valid(&scope.kind)
-        || !valid(&scope.id)
+    let no_control = |value: &str| !value.chars().any(char::is_control);
+    if !crate::domain::scope_within_persistence_bounds(scope)
+        || !no_control(&scope.kind)
+        || !no_control(&scope.id)
         || scope
             .tenant_id
             .as_deref()
-            .is_some_and(|value| !valid(value))
+            .is_some_and(|value| !no_control(value))
     {
         return Err(AiError::InvalidConfiguration(
             "invalid resolved rule scope".to_owned(),

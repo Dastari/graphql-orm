@@ -91,6 +91,7 @@ async fn read_bounded_body(response: Response, maximum: usize) -> Result<Vec<u8>
 
 #[cfg(test)]
 mod tests {
+    use hive_router::ntex;
     use std::{
         io::{Read, Write},
         net::TcpListener,

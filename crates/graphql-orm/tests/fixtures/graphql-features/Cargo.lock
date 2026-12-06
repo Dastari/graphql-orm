@@ -2585,7 +2585,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm"
-version = "0.282.0"
+version = "0.285.0"
 dependencies = [
  "agql-auth",
  "async-graphql",
@@ -2619,7 +2619,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-ai"
-version = "0.196.0"
+version = "0.200.0"
 dependencies = [
  "agql-auth",
  "async-graphql",
@@ -2671,7 +2671,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-macros"
-version = "0.282.0"
+version = "0.285.0"
 dependencies = [
  "Inflector",
  "convert_case 0.7.1",
@@ -2693,7 +2693,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-router"
-version = "0.26.0"
+version = "0.28.0"
 dependencies = [
  "agql-auth",
  "arc-swap",
@@ -2721,7 +2721,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-router-protocol"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "serde",
  "serde_json",

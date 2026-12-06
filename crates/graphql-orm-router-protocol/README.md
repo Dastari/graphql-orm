@@ -3,12 +3,19 @@ title: graphql-orm-router-protocol
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-04
+last_reviewed: 2026-12-06
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # graphql-orm-router-protocol
+
+Version 0.7.0 streams protocol JSON fingerprinting directly into SHA-256,
+eliminates redundant authorization-fingerprint passes and deep clones during
+descriptor building and validation, and validates GraphQL names and scope
+templates without temporary `String` allocations while preserving protocol wire
+major 1 and identical fingerprints. See
+[MIGRATION.md](MIGRATION.md#060-to-070-streaming-fingerprinting-and-zero-clone-descriptor-builds).
 
 Version 0.6.0 exports `DEFAULT_MAX_EXTENSION_PAYLOAD_BYTES` (1 MiB) and
 `MAX_CONFIGURABLE_EXTENSION_PAYLOAD_BYTES` (16 MiB) and adds bounded

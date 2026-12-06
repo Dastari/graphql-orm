@@ -5666,13 +5666,13 @@ fn generate_entity_tokens(
     let mut order_by_rust_names = std::collections::BTreeSet::new();
     let mut object_field_methods = Vec::new();
     let mut scalar_object_fields = Vec::new();
-    // Only ordinary objects owned by this derive use the shared dispatch.
-    // Spatial conversions and generated identity methods retain the existing renderer.
+    // Only ordinary objects owned by this derive use the shared static dispatch
+    // table (including spatial, managed RecordVersion, NodeId, federation_key,
+    // and derived_scalar fields).
     let plain_object = !schema_only
         && !legacy_graphql_complex
         && !hosts_object_fields
-        && !has_repository_entity_attribute(&input.attrs)
-        && entity_meta.federation_keys.is_empty();
+        && !has_repository_entity_attribute(&input.attrs);
     let mut identity_field_methods = Vec::new();
     let mut identity_field_names = Vec::new();
     // GraphQL name of the managed record version field, also served as
@@ -7632,26 +7632,24 @@ fn generate_entity_tokens(
                 )
             };
             object_field_names.push(graphql_name.clone());
-            let scalar_auth = if plain_object {
+            let scalar_policy = if plain_object {
                 let subscribable = field_meta.subscribe;
-                let auth = quote! {
-                    ::graphql_orm::graphql::wrapper_object::ScalarFieldAuth::Field(
-                        ::graphql_orm::graphql::wrapper_object::ScalarFieldPolicy {
-                            entity: #entity_name_lit,
-                            field: #graphql_name,
-                            key: #policy_key,
-                            subscribable: #subscribable,
-                        }
-                    )
+                let policy = quote! {
+                    ::graphql_orm::graphql::wrapper_object::ScalarFieldPolicy {
+                        entity: #entity_name_lit,
+                        field: #graphql_name,
+                        key: #policy_key,
+                        subscribable: #subscribable,
+                    }
                 };
                 scalar_object_fields.push(crate::scalar_object::Field {
                     name: graphql_name.clone(),
                     description: description.to_owned(),
                     output_type: return_type.clone(),
                     read_this: scalar_read_this.clone(),
-                    auth: auth.clone(),
+                    auth: crate::scalar_object::FieldAuth::Field(policy.clone()),
                 });
-                Some(auth)
+                Some(policy)
             } else {
                 None
             };
@@ -7672,13 +7670,13 @@ fn generate_entity_tokens(
                 let record_version_description = format!(
                     "Managed record version of this {struct_name}: the value of `{graphql_name}`, advanced by every generated write."
                 );
-                if let Some(auth) = scalar_auth {
+                if let Some(policy) = scalar_policy {
                     scalar_object_fields.push(crate::scalar_object::Field {
                         name: RECORD_VERSION_FIELD.to_owned(),
                         description: record_version_description.clone(),
                         output_type: return_type.clone(),
                         read_this: scalar_read_this,
-                        auth,
+                        auth: crate::scalar_object::FieldAuth::Field(policy),
                     });
                 }
                 let method = quote! {
@@ -7730,6 +7728,13 @@ fn generate_entity_tokens(
             backend,
         ));
 
+        if plain_object {
+            scalar_object_fields.push(crate::derived_scalar::emit_scalar_object_field(
+                derived,
+                &derived_column_infos,
+                &entity_name_lit,
+            ));
+        }
         object_field_names.push(graphql_name.clone());
         object_field_methods.push(crate::derived_scalar::emit_object_getter(
             derived,
@@ -12927,6 +12932,49 @@ mod scalar_object_tests {
             let output = generate_graphql_entity(&input).unwrap().to_string();
             assert!(output.contains("wrapper_object :: resolve_scalar_object"));
             assert!(!output.contains("async_graphql :: Object]"));
+        }
+    }
+
+    #[test]
+    fn objects_with_federation_keys_and_derived_scalars_use_shared_scalar_dispatch() {
+        let federated = generate_graphql_entity(&syn::parse_quote! {
+            #[graphql_entity(backend = "sqlite", table = "records", federation_key)]
+            struct Record {
+                #[primary_key]
+                id: String,
+                label: String,
+            }
+        })
+        .unwrap()
+        .to_string();
+        assert!(federated.contains("wrapper_object :: resolve_scalar_object"));
+        assert!(!federated.contains("async fn label"));
+        assert!(!federated.contains("async_graphql :: Object]"));
+
+        for expr in [
+            "CASE WHEN score >= 100 THEN 'high' ELSE 'low' END",
+            "CASE WHEN expires_at <= :now THEN 'expired' ELSE 'active' END",
+        ] {
+            let derived = generate_graphql_entity(&syn::parse_quote! {
+                #[graphql_entity(backend = "sqlite", table = "records", federation_key)]
+                #[graphql_orm(derived_scalar(
+                    name = "status_tier",
+                    expression = #expr,
+                    read_policy = "record.status.read",
+                    description = "Computed status."
+                ))]
+                struct Record {
+                    #[primary_key]
+                    id: String,
+                    score: i64,
+                    expires_at: i64,
+                }
+            })
+            .unwrap()
+            .to_string();
+            assert!(derived.contains("scalar_object :: resolve_context_scalar_object"));
+            assert!(!derived.contains("async fn status_tier"));
+            assert!(!derived.contains("async_graphql :: Object]"));
         }
     }
 

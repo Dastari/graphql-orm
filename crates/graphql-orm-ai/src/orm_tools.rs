@@ -112,10 +112,7 @@ impl AiApplicationToolCallContext {
     ) -> Result<Self, AiError> {
         let correlation_id = correlation_id.into();
         let causation_id = causation_id.into();
-        if scope.kind.trim().is_empty()
-            || scope.kind.len() > 128
-            || scope.id.trim().is_empty()
-            || scope.id.len() > 1_024
+        if !crate::domain::scope_within_persistence_bounds(&scope)
             || !valid_audit_reference(&correlation_id)
             || !valid_audit_reference(&causation_id)
         {

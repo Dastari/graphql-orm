@@ -10,6 +10,47 @@ supersedes: []
 
 # Migration Guide
 
+## 0.285.0: Hoisted repository writes and default runtime GraphQL max depth 20
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together.
+Except for the default runtime GraphQL depth limit described below, generated
+public APIs, GraphQL SDL, operation catalogues, semantic catalogues,
+policy/hook ordering, sensitive-field redaction, and SQL statements remain
+unchanged.
+
+- **Hoisted remaining repository write state machines:** following up on #1099
+  (which already completed the initial single-key write hoisting and dead
+  scalar getter cleanup from #1030 items 1–2), generated `upsert`,
+  `upsert_many`, `compare_and_swap`, append-only `insert`, composite-key
+  repository writes (`insert`, `insert_if_absent`, `update_by_key`,
+  `delete_by_key`, `update_where_bounded`, `delete_where_bounded`, `update_if`,
+  and `find_by_key_in_mutation_context`), and single-key standalone bounded
+  wrappers now delegate to shared generic helpers in doc-hidden
+  `graphql_orm::__private::repository_write` guarded by `GeneratedCallToken`
+  and closed `RowLockMode` without free-form SQL fragment arguments.
+- **Deduplicated internal bulk loops:** runtime bulk-update and bulk-delete
+  loops in `repository_write.rs` now share common execution helpers across
+  mutation-context and GraphQL authorization callers.
+- **Extended `scalar_object` coverage:** entities with `federation_key` and
+  `derived_scalar` attributes now use shared scalar-object dispatch (with
+  context-aware derived-scalar resolution via doc-hidden
+  `graphql_orm::__private::scalar_object`), preserving exact GraphQL SDL and
+  policy/database error ordering.
+- **Measurement fixture:** `scripts/measure-macro-expansion.py` adds
+  `--shape write-modes` covering upsert, compare-and-swap, append-only,
+  composite keys, `derived_scalar`, and `federation_key`.
+- **Default runtime GraphQL depth:**
+  `RuntimeGraphqlLimits::default().max_depth` is raised from `16` to `20`.
+  Standard `graphql@17` introspection queries (`getIntrospectionQuery()`, which
+  nests `ofType` nine levels deep to reach query depth 17) now succeed under
+  default runtime GraphQL limits while queries deeper than `20` remain refused.
+- All other default fields on `RuntimeGraphqlLimits` are unchanged, and
+  `restricted_by` continues to clamp per-request budgets down to the installed
+  limit (`20` by default) while preserving stricter caller-supplied values.
+- Hosts that want to keep the previous limit of `16` can pass
+  `RuntimeGraphqlLimits { max_depth: 16, ..Default::default() }` to
+  `RuntimeGraphqlComposer::new` or call `RuntimeGraphqlComposer::limit_depth(16)`.
+
 ## 0.282.0: Search-relation primary-key cache coverage
 
 **No action.** Upgrade ORM and macros together. Behaviour is unchanged.
