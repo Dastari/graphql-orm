@@ -3,12 +3,18 @@ title: "graphql-orm-storage"
 kind: reference
 status: active
 owner: graphql-orm-storage-maintainers
-last_reviewed: 2026-12-03
+last_reviewed: 2026-12-06
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # graphql-orm-storage
+
+Version 0.32.0 (non-breaking; `0.30.0` and `0.31.0` are reserved on
+`next/breaking`) restores `missing_docs = "warn"` under `[lints.rust]` across
+all storage targets and adds crate-level docs to the example and integration
+test targets. No public API or runtime behavior changes.
+[Migration](MIGRATION.md#0290-to-0320-restore-missing-docs-lint-coverage).
 
 Version 0.29.0 pipelines up to four non-overlapping SMB2 WRITE requests per
 upload, removes an extra buffer copy in `LocalStorageBackend::get_object`, and

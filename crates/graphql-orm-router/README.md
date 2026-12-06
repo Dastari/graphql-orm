@@ -10,6 +10,12 @@ supersedes: []
 
 # graphql-orm-router
 
+Version 0.31.0 (non-breaking; `0.30.0` is reserved on `next/breaking`) restores
+`missing_docs = "warn"` under `[lints.rust]` across all router targets and adds
+crate-level docs to the CLI binary, programmatic example, and Unix smoke-test
+targets. No public API or runtime behavior changes. See
+[MIGRATION.md](MIGRATION.md#0290-to-0310-restore-missing-docs-lint-coverage).
+
 Version 0.29.0 hardens the shared WebSocket authority monitor lifecycle:
 respawning the monitor while existing receivers remain subscribed triggers an
 immediate initial broadcast so already-open sockets re-check their recorded

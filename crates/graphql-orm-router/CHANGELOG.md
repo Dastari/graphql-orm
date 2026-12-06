@@ -10,6 +10,16 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.31.0
+
+- **No action** (refs #1028; version `0.30.0` is reserved on `next/breaking`).
+  Restore `missing_docs = "warn"` under `[lints.rust]` in `Cargo.toml` so
+  documentation coverage applies across all router Cargo targets (library,
+  CLI binary, examples, and integration tests), and document the binary,
+  example, and Unix smoke-test crate roots. No public API or runtime behavior
+  changes.
+  [Migration](MIGRATION.md#0290-to-0310-restore-missing-docs-lint-coverage)
+
 ## Unreleased - 0.29.0
 
 - **No action** (refs #1141). Harden the shared WebSocket authority monitor
