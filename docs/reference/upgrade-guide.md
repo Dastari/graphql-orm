@@ -68,6 +68,15 @@ changelog to decide.
 
 ### Unreleased
 
+- **Action needed** (ORM/macros 0.291.0). Enforces compile-time relation-level
+  GraphQL exposure checks for `search_relation` (#1139): rejects relations on
+  plain `GraphQLEntity` objects (which emit no relation resolvers), skipped
+  relations (`#[graphql(skip)]` / `skip_output`) lacking a `GraphQLRelations`
+  or bare `#[graphql_complex_object]` exposure witness, and relations or
+  entities restricted by `visible`, custom `guard`, `inaccessible`, or
+  `flatten` (while keeping bare `#[graphql_policy_object]` guards allowed), and
+  aligns `RelationMetadata::is_readable` for generated relations.
+  [Migration](../../MIGRATION.md#require-statically-exposed-relation-fields-for-search_relation-1139)
 - **No action** (Backup 0.44.0, #1148). Hardens the built-in streaming export
   sinks (`StreamingTableUploadSink` and `CollectingPlanSink`) against dropped
   or cancelled `write_table` futures: dropping a future partway through or

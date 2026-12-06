@@ -167,10 +167,21 @@ is `None`). A matching hit reveals that the row's protected text contains the qu
 that grants a field only for particular rows must deny the record-less case. Allowing `None` there
 allows searching that field's text in every visible row.
 
-`search_relation(fields = [...])` names persisted Rust fields of the target.
-The derive rejects unknown, non-persisted, or statically unreadable fields
-(`private`, `read = false`, `input_only`, and—on externally owned targets such
-as `#[graphql(complex)]`, `schema_only = true`, or `RepositoryEntity`—fields
+`search_relation(fields = [...])` requires the relation field itself to be
+statically exposed in GraphQL output and names persisted Rust fields of the
+target. On the source entity, the derive rejects relations on plain
+`GraphQLEntity` structs (which emit no relation resolvers), relations marked
+`private`, `read = false`, or `input_only`, relations or structs restricted by
+`#[graphql(visible = ...)]`, custom `#[graphql(guard = "...")]`,
+`#[graphql(inaccessible)]`, or `#[graphql(flatten)]` (bare
+`#[graphql_policy_object]` guards remain allowed because search enforces
+`FieldPolicy` at runtime), and externally owned relations with
+`#[graphql(skip)]` or `#[graphql(skip_output)]` unless `GraphQLRelations`
+(and bare `#[graphql_complex_object]` when using `compose_complex_object`)
+exposes the relation field at compile time. On the target entity, the derive
+rejects unknown, non-persisted, or statically unreadable fields (`private`,
+`read = false`, `input_only`, and—on externally owned targets such as
+`#[graphql(complex)]`, `schema_only = true`, or `RepositoryEntity`—fields
 restricted by `#[graphql(skip)]`, `skip_output`, `visible`, `guard`,
 `inaccessible`, `flatten`, or struct-level `visible` / custom `guard`). A host
 can explicitly mark a persisted target field

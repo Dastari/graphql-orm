@@ -25,3 +25,21 @@ fn search_relation_accepts_explicit_target_opt_in() {
     let cases = ui::test_cases();
     cases.pass("tests/ui/search_relation_allow_search_document.rs");
 }
+
+#[test]
+fn search_relation_rejects_unexposed_relations() {
+    let cases = ui::test_cases();
+    cases.compile_fail("tests/ui/search_relation_unexposed_relation.rs");
+}
+
+#[test]
+fn search_relation_rejects_hidden_or_guarded_relations() {
+    let cases = ui::test_cases();
+    cases.compile_fail("tests/ui/search_relation_guarded_relation.rs");
+}
+
+#[test]
+fn search_relation_accepts_exposed_relations() {
+    let cases = ui::test_cases();
+    cases.pass("tests/ui/search_relation_exposed_relation.rs");
+}

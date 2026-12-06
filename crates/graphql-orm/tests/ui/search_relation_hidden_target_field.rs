@@ -31,7 +31,8 @@ struct UiHiddenLabel {
 #[graphql_orm::async_graphql::ComplexObject]
 impl UiHiddenLabel {}
 
-#[derive(GraphQLEntity, Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(GraphQLEntity, SimpleObject, Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[graphql(complex)]
 #[graphql_entity(backend = "sqlite", table = "ui_notes", plural = "UiNotes")]
 #[graphql_orm(search(index = true))]
 struct UiNote {
@@ -50,5 +51,8 @@ struct UiNote {
     )]
     labels: Vec<UiHiddenLabel>,
 }
+
+#[graphql_orm::async_graphql::ComplexObject]
+impl UiNote {}
 
 fn main() {}
