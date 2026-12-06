@@ -121,7 +121,15 @@ What a failed restore leaves behind depends on the database adapter:
 
 An adapter that cannot restore in one transaction should keep readers and
 writers away from the target while it restores, and leave evidence of a
-restore that did not finish. For SQL Server, `graphql-orm` provides both:
+restore that did not finish. Stored-size and SHA-256 checksum checks still run
+before any write, but full-stage decompression, `decompressed_bytes`/`stage_bytes`
+limit checks, JSON decoding, and manifest row-count verification run lazily per
+table as `restore_full` pulls each table from `BackupTableExportSource`. A
+failure in a later table therefore arrives after earlier tables have already
+been handed to `restore_full`: `OrmBackupAdapter` on PostgreSQL and SQLite
+rolls back atomically, whereas custom host adapters without a single write
+transaction must roll back or discard and recreate the staging target
+externally. For SQL Server, `graphql-orm` provides both:
 `Database::begin_restore` returns a guard that holds an exclusive application
 lock which every ORM transaction and statement takes in shared mode, and
 records a marker row that keeps them refused after a crash until
@@ -198,8 +206,9 @@ A full restore reads each table or change payload from the repository twice:
 once during `Validation` preflight (streaming SHA-256 and `buffered_bytes`
 check across the entire chain, without decompression or JSON decoding, so a
 corrupt or oversized later incremental is refused before any adapter write) and
-again during `Preparation` on the exact bytes buffered for streaming zstd and
-JSONL decoding.
+again on the exact bytes buffered for streaming zstd and JSONL decoding (per
+table on demand inside `restore_full` for applying full stages, and during
+`Preparation` for `DryRun` and incremental stages).
 
 By default (`RestoreObjectVerification::VerifyBeforeWrite`), `restore_snapshot`
 also verifies each unique object `content_key` across the manifest chain once

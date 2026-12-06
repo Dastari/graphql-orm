@@ -795,7 +795,7 @@ async fn uncompressed_stage_lengths(repository: &LocalBackupRepository, id: Uuid
 }
 
 #[tokio::test]
-async fn stage_budget_accumulates_across_full_payloads_before_any_apply() {
+async fn stage_budget_accumulates_across_streamed_full_payloads_and_fails_closed() {
     use graphql_orm_backup::{BackupByteLimit, BackupCapacityLimits};
     let temp = TempDir::new().expect("owned repository");
     let repository = LocalBackupRepository::new(temp.path())

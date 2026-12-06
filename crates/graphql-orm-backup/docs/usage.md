@@ -78,14 +78,20 @@ async fn run_backup(
 The function performs these steps:
 
 1. Reads schema metadata from `GraphqlOrmBackupAdapter`.
-2. Exports all full-backup table rows through `GraphqlOrmBackupAdapter`.
-3. Lists referenced objects through `BackupObjectIndex`.
-4. Serializes table exports as JSON Lines.
-5. Compresses table payloads with zstd and writes them to the repository.
-6. Loads and verifies object bytes.
-7. Writes missing object blobs by content-addressed key.
-8. Builds and checksums the manifest.
-9. Writes the manifest last.
+2. Streams full-backup table rows one table at a time through
+   `GraphqlOrmBackupAdapter::export_full` into a `BackupTableExportSink`,
+   deriving object references, serializing JSON Lines, compressing with zstd,
+   and uploading each table payload to the repository before reading the next
+   table.
+3. Loads and verifies referenced object bytes.
+4. Writes missing object blobs by content-addressed key.
+5. Builds and checksums the manifest.
+6. Writes the manifest last.
+
+Because `create_full_backup` compresses and uploads each table while the
+adapter's export read snapshot is still open, PostgreSQL holds back the
+transaction `xmin`/vacuum horizon across the table uploads and SQLite in WAL
+mode delays checkpoint completion (allowing WAL growth) until export finishes.
 
 ## Database Adapter Responsibilities
 
@@ -96,14 +102,19 @@ For full backups, implement:
 
 - `schema_snapshot`: return backend name, migration version, and stable schema
   hash.
-- `export_full`: return table exports in the order they should be written.
+- `export_full`: stream table exports one at a time into `sink` in the order
+  they should be written.
 
 For restore and incremental backups, implement:
 
 - `restore_target_is_empty`: report whether `RestoreMode::EmptyDatabase` is safe.
 - `export_incremental`: return create/update/delete changes since a parent snapshot.
-- `restore_full`: validate the supplied source manifest schema and import full
-  table exports.
+- `restore_full`: validate the supplied source manifest schema and stream full
+  table exports from `source`. Because decompression, capacity limits, JSON
+  decoding, and row-count checks run per table inside `source.take_table`,
+  custom adapters that do not wrap `restore_full` in a single write transaction
+  must roll back or clean up externally if a later table fails (the bundled
+  `OrmBackupAdapter` on SQLite and PostgreSQL rolls back atomically).
 - `restore_incremental`: apply incremental changes in manifest-chain order.
 
 ## Manifest Metadata And Pre-Restore Validation

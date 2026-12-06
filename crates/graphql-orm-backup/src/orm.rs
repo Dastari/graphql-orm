@@ -55,6 +55,12 @@ fn require_orm_backup_restore(database: &Database) -> Result<(), BackupError> {
 /// implementation shipped with `graphql-orm`. Incremental export and restore
 /// are unsupported until a change-journal integration lands.
 ///
+/// [`GraphqlOrmBackupAdapter::export_full`] holds its consistent read snapshot
+/// transaction open while each table compresses and uploads to the repository
+/// (on PostgreSQL this holds back the `xmin`/vacuum horizon across the table
+/// uploads; on SQLite in WAL mode it delays checkpoint completion and can allow
+/// WAL growth).
+///
 /// [`GraphqlOrmBackupAdapter::restore_full`] restores every table of the
 /// snapshot in one database transaction on PostgreSQL and SQLite. A failure
 /// in any table, or in the row-count and row-hash checks that follow the

@@ -15,6 +15,9 @@ pub(crate) const CANONICAL_KEY_SCHEMA_PREFIX: &str = "pg-canonical-keys-v1:";
 /// Implementations consume one exported table at a time (for example, deriving
 /// object references, compressing to JSONL+zstd, and uploading to the
 /// repository) so full backup only holds a single table's rows in memory.
+/// Built-in sinks poison on their first failure and reject subsequent writes;
+/// [`crate::create_full_backup`] and [`crate::plan_full_backup`] also fail
+/// closed if `export_full` swallows a sink error and returns `Ok(())`.
 #[async_trait]
 pub trait BackupTableExportSink: Send {
     /// Accepts one table's full export from the consistent snapshot.
@@ -150,6 +153,8 @@ pub trait GraphqlOrmBackupAdapter: Send + Sync {
     ///
     /// Implementations must use a snapshot transaction (or equivalent host
     /// quiescence) covering every table, and fail if that guarantee is unavailable.
+    /// Because `sink.write_table` compresses and uploads each table before
+    /// returning, the export read snapshot remains open across table uploads.
     /// Object metadata tables must be included in this same export. Reject
     /// exports whose rows would be omitted by row-visibility policies; this
     /// contract provides no policy-filtered full-export mode.
@@ -157,7 +162,8 @@ pub trait GraphqlOrmBackupAdapter: Send + Sync {
     /// # Errors
     ///
     /// Returns [`BackupError`] if the adapter cannot export table rows or if
-    /// `sink.write_table` returns an error.
+    /// `sink.write_table` returns an error. Swallowing a sink error and
+    /// returning `Ok(())` still fails closed in backup orchestration.
     async fn export_full(&self, sink: &mut dyn BackupTableExportSink) -> Result<(), BackupError>;
 
     /// Exports changed rows and tombstones since a reliable parent checkpoint,
@@ -189,10 +195,19 @@ pub trait GraphqlOrmBackupAdapter: Send + Sync {
     /// `OrmBackupAdapter` (with the `orm` feature) restores all tables in one
     /// transaction on PostgreSQL and SQLite, requesting each table in its
     /// foreign-key restore order so only one table's rows are held in memory at
-    /// a time. An adapter that cannot (a host-written SQL Server adapter, for
-    /// example) should exclude readers and writers for the duration of the
-    /// restore and leave a marker that survives a crash; `graphql-orm` provides
-    /// both for SQL Server.
+    /// a time. Because `source.take_table` runs decompression, `decompressed_bytes`
+    /// and `stage_bytes` capacity checks, JSON decoding, and manifest row-count
+    /// verification lazily per table (while stored-size and SHA-256 checksum
+    /// verification still run up front before any write), a failure in a later
+    /// table arrives after earlier tables have already been handed to
+    /// `restore_full`. `OrmBackupAdapter` rolls back atomically on PostgreSQL
+    /// and SQLite; custom host adapters that do not wrap `restore_full` in a
+    /// single write transaction lose pre-apply buffering for those checks and
+    /// must roll back or clean up the staging target externally. An adapter
+    /// that cannot restore in one transaction (a host-written SQL Server
+    /// adapter, for example) should exclude readers and writers for the
+    /// duration of the restore and leave a marker that survives a crash;
+    /// `graphql-orm` provides both for SQL Server.
     ///
     /// # Errors
     ///

@@ -33,14 +33,24 @@ and payload layouts are unchanged).
    - `GraphqlOrmBackupAdapter::export_full(&self, sink: &mut dyn BackupTableExportSink)`
      streams one `BackupTableExport` at a time into `sink` (which derives object
      references, encodes JSONL+zstd, enforces capacity limits, and uploads each
-     table before requesting the next; `Vec<BackupTableExport>` implements
-     `BackupTableExportSink` for direct/in-memory callers).
+     table before requesting the next; `create_full_backup` holds the export read
+     snapshot open across those uploads—noting PostgreSQL `xmin`/vacuum horizon
+     and SQLite WAL checkpoint growth—and fails closed if `export_full` swallows
+     a sink error; `Vec<BackupTableExport>` implements `BackupTableExportSink`
+     for direct/in-memory callers).
    - `GraphqlOrmBackupAdapter::restore_full(&self, backup_schema, source: &mut dyn BackupTableExportSource, context)`
      pulls one table at a time via `source.table_names()` / `source.take_table(&table_name)`
      in the adapter's required foreign-key restore order while keeping all table
      imports inside one atomic write transaction (`Vec<BackupTableExport>`
      implements `BackupTableExportSource`). `restore_snapshot` fails closed if
      `restore_full` returns `Ok(())` without consuming every table in `source`.
+     While stored-size and SHA-256 checksum checks still run up front, streaming
+     decompression, `decompressed_bytes`/`stage_bytes` limit checks, JSON
+     decoding, and row-count checks now run lazily per table, so a later-table
+     failure arrives after earlier tables have been handed to `restore_full`:
+     the bundled SQLite/PostgreSQL `OrmBackupAdapter` rolls back atomically,
+     while custom non-transactional host adapters must roll back or clean up
+     externally.
    - `BackupObjectIndex::objects_from_full_export(&self, tables: &[BackupTableExport])`
      is replaced by `BackupObjectIndex::start_full_export_object_collection(&self)
      -> Result<Box<dyn FullExportObjectCollector>, BackupError>`. Objectless or

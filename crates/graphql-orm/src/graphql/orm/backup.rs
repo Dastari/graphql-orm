@@ -461,7 +461,8 @@ fn validate_backup_value(
 }
 
 /// A backup row references a row that the backup does not contain. Restore refuses it before
-/// writing anything; read it from the error with [`BackupOrphanReference::from_error`].
+/// committing anything (rolling back the restore transaction); read it from the error with
+/// [`BackupOrphanReference::from_error`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BackupOrphanReference {
     /// Table of the referencing row.

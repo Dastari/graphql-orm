@@ -13,10 +13,15 @@ supersedes: []
 Version 0.43.0 streams full backup export and restore one table at a time via
 `BackupTableExportSink`, `BackupTableExportSource`, and
 `FullExportObjectCollector` / `StaticFullExportObjectCollector` (preserving
-single-transaction restore atomicity, TOCTOU-safe emptiness checks, capacity
-limits, and metadata preflight) and refuses row-less `Create`/`Update`
-incremental changes in `compact_chain` fail-closed with
-`BackupError::MissingCompactionChangeRow` (#1130).
+single-transaction restore atomicity on SQLite and PostgreSQL, TOCTOU-safe
+emptiness checks, capacity limits, and metadata preflight) and refuses row-less
+`Create`/`Update` incremental changes in `compact_chain` fail-closed with
+`BackupError::MissingCompactionChangeRow` (#1130). Note that streaming export
+keeps the database read snapshot open while each table compresses and uploads
+(holding back the PostgreSQL `xmin`/vacuum horizon and delaying SQLite WAL
+checkpoints), and streaming restore decodes and enforces per-table
+decompression/stage/row-count limits lazily so custom non-transactional adapters
+must roll back or clean up externally on later-table failures.
 [Migration](MIGRATION.md#0420-to-0430-per-table-streaming-full-exportrestore-and-fail-closed-row-less-compaction-1130).
 
 Version 0.42.0 marks `BackupSnapshotManifest` `#[non_exhaustive]` (adding

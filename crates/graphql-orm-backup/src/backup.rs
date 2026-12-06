@@ -326,11 +326,11 @@ struct StreamingTableUploadSink<'a> {
     table_entries: Vec<TableBackupEntry>,
     row_count: u64,
     stage_decoded: u64,
+    failure_detail: Option<String>,
 }
 
-#[async_trait]
-impl BackupTableExportSink for StreamingTableUploadSink<'_> {
-    async fn write_table(&mut self, table: BackupTableExport) -> Result<(), BackupError> {
+impl StreamingTableUploadSink<'_> {
+    async fn write_table_inner(&mut self, table: BackupTableExport) -> Result<(), BackupError> {
         self.cancellation.check()?;
         ensure_table_name(self.snapshot_id, &table.table_name)?;
         if !self.exported_tables.insert(table.table_name.clone()) {
@@ -366,6 +366,24 @@ impl BackupTableExportSink for StreamingTableUploadSink<'_> {
     }
 }
 
+#[async_trait]
+impl BackupTableExportSink for StreamingTableUploadSink<'_> {
+    async fn write_table(&mut self, table: BackupTableExport) -> Result<(), BackupError> {
+        if let Some(detail) = &self.failure_detail {
+            return Err(BackupError::Database {
+                message: format!(
+                    "table export sink already failed and cannot accept further tables: {detail}"
+                ),
+            });
+        }
+        let result = self.write_table_inner(table).await;
+        if let Err(err) = &result {
+            self.failure_detail = Some(err.to_string());
+        }
+        result
+    }
+}
+
 async fn create_full_backup_inner(
     repository: &dyn BackupRepository,
     database: &dyn GraphqlOrmBackupAdapter,
@@ -394,13 +412,20 @@ async fn create_full_backup_inner(
         table_entries: Vec::new(),
         row_count: 0,
         stage_decoded: 0,
+        failure_detail: None,
     };
     database.export_full(&mut sink).await?;
     let StreamingTableUploadSink {
         table_entries,
         row_count,
+        failure_detail,
         ..
     } = sink;
+    if let Some(detail) = failure_detail {
+        return Err(BackupError::Database {
+            message: format!("export_full returned Ok after table sink failed: {detail}"),
+        });
+    }
 
     schema.ensure_canonical_identity_unchanged(database).await?;
     let object_refs = object_collector.finish().await?;
@@ -862,7 +887,7 @@ fn ensure_table_name(snapshot_id: Uuid, table_name: &str) -> Result<(), BackupEr
     })
 }
 
-/// Refuses object references that restore could not accept, before any write.
+/// Refuses object references that restore could not accept, before object writes or manifest commit.
 fn validate_object_refs(
     snapshot_id: Uuid,
     object_refs: &[crate::BackupObjectRef],

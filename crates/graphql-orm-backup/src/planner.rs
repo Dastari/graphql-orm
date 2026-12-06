@@ -19,14 +19,32 @@ pub struct FullBackupPlan {
 struct CollectingPlanSink<'a> {
     tables: Vec<BackupTableExport>,
     collector: &'a mut dyn FullExportObjectCollector,
+    failure_detail: Option<String>,
+}
+
+impl CollectingPlanSink<'_> {
+    async fn write_table_inner(&mut self, table: BackupTableExport) -> Result<(), BackupError> {
+        self.collector.visit_table(&table).await?;
+        self.tables.push(table);
+        Ok(())
+    }
 }
 
 #[async_trait]
 impl BackupTableExportSink for CollectingPlanSink<'_> {
     async fn write_table(&mut self, table: BackupTableExport) -> Result<(), BackupError> {
-        self.collector.visit_table(&table).await?;
-        self.tables.push(table);
-        Ok(())
+        if let Some(detail) = &self.failure_detail {
+            return Err(BackupError::Database {
+                message: format!(
+                    "table export sink already failed and cannot accept further tables: {detail}"
+                ),
+            });
+        }
+        let result = self.write_table_inner(table).await;
+        if let Err(err) = &result {
+            self.failure_detail = Some(err.to_string());
+        }
+        result
     }
 }
 
@@ -52,9 +70,19 @@ pub async fn plan_full_backup(
     let mut sink = CollectingPlanSink {
         tables: Vec::new(),
         collector: collector.as_mut(),
+        failure_detail: None,
     };
     database.export_full(&mut sink).await?;
-    let tables = sink.tables;
+    let CollectingPlanSink {
+        tables,
+        failure_detail,
+        ..
+    } = sink;
+    if let Some(detail) = failure_detail {
+        return Err(BackupError::Database {
+            message: format!("export_full returned Ok after table sink failed: {detail}"),
+        });
+    }
     schema.ensure_canonical_identity_unchanged(database).await?;
     let objects = collector.finish().await?;
 

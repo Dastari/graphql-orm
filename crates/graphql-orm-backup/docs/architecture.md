@@ -146,7 +146,13 @@ Manifest publication checks the durable identity again.
 The built-in adapter exports all tables in a PostgreSQL `REPEATABLE READ
 READ ONLY` transaction or a SQLite read transaction. SQLite establishes its
 snapshot on the first read; concurrent writes subsequently see the usual
-journal/WAL locking rules. Schema metadata is host-supplied, so schema migration
+journal/WAL locking rules. Because `create_full_backup` compresses and uploads
+each table through `BackupTableExportSink` before exporting the next table, the
+read snapshot transaction stays open across table compression and repository
+uploads (including SMB or remote I/O). On PostgreSQL this holds back the
+transaction `xmin` and vacuum horizon for the duration of the table uploads; on
+SQLite in WAL mode the open reader prevents checkpoint completion and can allow
+the WAL to grow until export finishes. Schema metadata is host-supplied, so schema migration
 must be quiesced during backup. SQL Server has no built-in backup adapter in
 this crate: a custom adapter must enable `ALLOW_SNAPSHOT_ISOLATION` and use a
 single `SNAPSHOT` transaction covering all table queries (or quiesce writers),
@@ -203,11 +209,17 @@ apply exactly as for full backups.
 5. Compare the root manifest's database backend and schema hash with the
    target adapter.
 6. Confirm target database is empty for `RestoreMode::EmptyDatabase`.
-7. Download, decompress, and parse full table payloads.
-8. Call `GraphqlOrmBackupAdapter::restore_full` with the source manifest
-   schema.
-9. Download, decompress, and parse incremental change payloads in chain order.
-10. Call `GraphqlOrmBackupAdapter::restore_incremental` for each incremental manifest.
+7. Call `GraphqlOrmBackupAdapter::restore_full` with the source manifest
+   schema and a streaming `BackupTableExportSource` that downloads,
+   decompresses, enforces `decompressed_bytes`/`stage_bytes` limits, decodes,
+   and row-count checks each full table payload on demand in the adapter's
+   restore order. Because those checks run per table rather than up front,
+   failures in a later table arrive after earlier tables have been handed to
+   `restore_full`: `OrmBackupAdapter` on SQLite and PostgreSQL rolls back
+   atomically in one write transaction, whereas non-transactional custom host
+   adapters must roll back or clean up externally.
+8. Download, decompress, and parse incremental change payloads in chain order.
+9. Call `GraphqlOrmBackupAdapter::restore_incremental` for each incremental manifest.
 
 `RestoreMode::DryRun` performs steps 1-5 and payload parsing without calling restore methods.
 Stored object rehydration is explicit through `restore_objects` and a caller-supplied

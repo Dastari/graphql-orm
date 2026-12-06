@@ -26,21 +26,33 @@ repository key layout, checksums, and HMAC-SHA256 seals are unchanged.
   `export_full(&self) -> Result<Vec<BackupTableExport>, BackupError>`.
   `create_full_backup` passes a streaming sink that validates each table, derives
   object references, encodes JSONL+zstd enforcing `BackupCapacityLimits`, and
-  uploads the table payload before requesting the next table (cleaning up any
-  already-uploaded snapshot payloads if a later table fails before sealing the
-  manifest). `Vec<BackupTableExport>` implements `BackupTableExportSink` for
-  direct callers and tests.
+  uploads the table payload before requesting the next table (poisoning the sink
+  on its first failure, failing closed if `export_full` swallows an error and
+  returns `Ok(())`, and cleaning up any already-uploaded snapshot payloads before
+  sealing the manifest). Because each table compresses and uploads before the
+  next is read, `create_full_backup` keeps the export read snapshot open across
+  table uploads (holding back the PostgreSQL `xmin`/vacuum horizon and delaying
+  SQLite WAL checkpoints until export finishes). `Vec<BackupTableExport>`
+  implements `BackupTableExportSink` for direct callers and tests.
 - `restore_full(&self, backup_schema, source: &mut dyn BackupTableExportSource, context)`
   replaces `restore_full(&self, backup_schema, export: Vec<BackupTableExport>, context)`.
   Adapters query `source.table_names()` and pull each table on demand via
   `source.take_table(&table_name)` in their required foreign-key restore order
   while importing every table inside one atomic write transaction (`OrmBackupAdapter`
   on SQLite and PostgreSQL). `restore_snapshot` fails closed if `restore_full`
-  returns `Ok(())` without consuming all snapshot tables. If a table payload
-  fails after at least one table has already been yielded to `restore_full`,
-  `restore_snapshot` reports `RestoreFailurePhase::Apply` (while `DryRun` and
-  first-table failures still report `RestoreFailurePhase::Preparation`).
-  `Vec<BackupTableExport>` implements `BackupTableExportSource`.
+  returns `Ok(())` without consuming all snapshot tables. Stored-size and SHA-256
+  checksum verification still run before any write, but decompression,
+  `decompressed_bytes`/`stage_bytes` limit checks, JSON decoding, and manifest
+  row-count checks now run lazily per table inside `source.take_table`. A failure
+  in a later table therefore arrives after earlier tables have already been handed
+  to `restore_full`: `OrmBackupAdapter` on SQLite and PostgreSQL rolls back
+  atomically, whereas custom host adapters without a single write transaction lose
+  pre-apply buffering for those checks and must roll back or clean up the staging
+  target externally. If a table payload fails after at least one table has already
+  been yielded to `restore_full`, `restore_snapshot` reports
+  `RestoreFailurePhase::Apply` (while `DryRun` and first-table failures still
+  report `RestoreFailurePhase::Preparation`). `Vec<BackupTableExport>` implements
+  `BackupTableExportSource`.
 
 Before:
 
