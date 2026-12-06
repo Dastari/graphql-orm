@@ -1154,18 +1154,7 @@ fn validate_reservation_request(
 }
 
 fn validate_scope(scope: &AiScope) -> Result<(), AiError> {
-    if scope.kind.trim().is_empty()
-        || scope.kind.len() > 128
-        || scope.id.trim().is_empty()
-        || scope.id.len() > 512
-        || scope
-            .tenant_id
-            .as_ref()
-            .is_some_and(|tenant| tenant.trim().is_empty() || tenant.len() > 512)
-    {
-        return Err(AiError::InvalidInput("invalid AI scope".to_owned()));
-    }
-    Ok(())
+    crate::domain::validate_ai_scope(scope, "invalid AI scope")
 }
 
 fn validate_run_fence(

@@ -10,6 +10,65 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.200.0
+
+- **Fixed (scope persistence bounds across backends, #1124):** tightened shared
+  `AiScope` validation across budget, usage, usage-rollup, configuration,
+  pricing, sessions, skills, rules, egress, and tool-context services with
+  exported constants `AI_SCOPE_KIND_MAX_UTF8_BYTES` (`128`),
+  `AI_SCOPE_COMPONENT_MAX_UTF8_BYTES` (`512`),
+  `AI_SCOPE_COMPONENT_MAX_UTF16_UNITS` (`450`, matching MSSQL
+  `NVARCHAR(450)`), and `AI_SCOPE_MAX_COMBINED_UTF16_BYTES` (`1_536` UTF-16
+  bytes across `kind`, `id`, and optional `tenant_id`). Over-long scopes now
+  fail closed with typed `AiError::InvalidInput` before any database write on
+  SQLite, PostgreSQL, and MSSQL instead of exceeding SQL Server's 1,700-byte
+  nonclustered index key limit on
+  `idx_graphql_orm_ai_budget_reservations_scope_state`.
+- **Added (injectable session clock, #1126):** added additive builder
+  `OrmAiSessionService::with_clock(Arc<dyn Clock>)` (defaulting to
+  `SystemClock`) so hosts and tests can share one clock across session and run
+  services without wall-clock skew; also aligned remaining secret-cleanup and
+  content-protection timestamps in `OrmAiConfigurationService` with its
+  injected `Clock`.
+- **Fixed / Added (usage rollups & external ingestion follow-ups, #1127):**
+  - Made `OrmAiExternalUsageIngestionService::ingest_external_usage` atomic on
+    payload conflict partway through a batch (rolling back earlier inserts in
+    the same transaction before returning `AiError::Conflict`).
+  - Matched `OrmErrorCode::ConstraintViolation` (in addition to
+    `OrmErrorCode::Conflict`) in the concurrent-duplicate ingestion retry loop,
+    verified with real concurrent duplicate-ingest tests on owned PostgreSQL
+    and MSSQL lanes.
+  - Added additive default trait method
+    `AiHarnessDiscoveryService::resolve_harnesses(&self, principal, scope, instance_ids)`
+    (defaulting to `list_harnesses` filtered to `instance_ids`) and updated
+    `OrmAiExternalUsageIngestionService` to resolve and validate only harness
+    instances referenced by the batch so unrelated broken or duplicate
+    discovery entries cannot block ingestion for consented instances (while
+    still rejecting invalid, duplicate, disabled, mismatched, unknown, or
+    unconsented referenced instances).
+  - Added `Default` and `AiUsageDetailView::new(...)` for host construction of
+    detail pages.
+  - Clarified rustdoc and docs for `max_rows_scanned` (bounds matched rows, not
+    raw database rows scanned), `idx_graphql_orm_ai_usage_entries_created_id`
+    (`(created_at DESC, id DESC)`, recommending `created_from`/`created_to` on
+    `aiUsageDetails`), bundled IANA tzdb version (`2026f` via
+    `jiff-tzdb 0.1.10`, governed by consumer `Cargo.lock`), pre-transaction
+    consent-check TOCTOU semantics, and `AiHarnessDiscoveryService` as a
+    trusted host boundary.
+- **Fixed (subscription-wait claim follow-ups, #1128):**
+  - Removed the artificial 8-per-pass cap on failure-rotation writes in
+    `OrmAiSubscriptionWaitService::claim_next`; rotation writes are now bounded
+    directly by `AiSubscriptionWaitLimits::maximum_candidate_scan()`.
+  - Changed repeat-failure warning cooldown to a true per-waiter 60-second rate
+    limit rather than suppressing warnings permanently when retried faster than
+    the cooldown interval.
+  - Audited mid-episode failure-kind transitions (for example
+    `ai.subscription_wait.claim_candidate_failed` transitioning to
+    `ai.subscription_wait.claim_quarantine_failed`) with a new durable audit
+    event while still suppressing duplicate rows for repeated failures of the
+    same kind.
+- **No schema changes:** `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`.
+
 ## Unreleased - 0.196.0
 
 - **Fixed (tests only):** the session triage integration tests no longer fail

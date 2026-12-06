@@ -10,6 +10,63 @@ supersedes: []
 
 # Migration Guide
 
+## 0.196.0 to 0.200.0: scope key bounds, injectable session clock, and usage/waiter follow-ups
+
+**No action** for existing hosts unless a caller constructs `AiScope` values
+exceeding 450 UTF-16 code units per component (`scope.id` / `tenant_id`) or
+1,536 combined UTF-16 bytes across `(kind, id, tenant_id)`. No schema or data
+migration is needed (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`; versions
+`0.197.0`–`0.199.0` are reserved on `next/breaking`).
+
+- **Cross-backend `AiScope` persistence bounds (#1124):** shared scope
+  validation now enforces `AI_SCOPE_KIND_MAX_UTF8_BYTES` (`128`),
+  `AI_SCOPE_COMPONENT_MAX_UTF8_BYTES` (`512`),
+  `AI_SCOPE_COMPONENT_MAX_UTF16_UNITS` (`450`, matching MSSQL `NVARCHAR(450)`),
+  and `AI_SCOPE_MAX_COMBINED_UTF16_BYTES` (`1_536` UTF-16 bytes across `kind`,
+  `id`, and optional `tenant_id`) so every accepted scope fits within SQL
+  Server's 1,700-byte nonclustered index key limit on
+  `idx_graphql_orm_ai_budget_reservations_scope_state`. Over-long scopes now
+  fail closed with `AiError::InvalidInput` before any database write on
+  SQLite, PostgreSQL, and MSSQL.
+- **Injectable `Clock` on `OrmAiSessionService` (#1126):** call the additive
+  `.with_clock(clock)` builder to share an injected `Arc<dyn Clock>` with
+  `OrmAiRunService` and other clock-driven services; callers that omit it
+  continue using `SystemClock` unchanged. `OrmAiConfigurationService` now also
+  uses its injected `Clock` for secret-cleanup and content-protection
+  timestamps.
+- **External usage ingestion & rollup follow-ups (#1127):**
+  - Batch conflicts partway through `ingest_external_usage` now roll back the
+    entire transaction atomically before returning `AiError::Conflict`, leaving
+    zero partial inserts committed.
+  - Concurrent duplicate writes now retry on
+    `OrmErrorCode::ConstraintViolation` as well as `OrmErrorCode::Conflict`.
+  - `AiHarnessDiscoveryService` gains an additive default method
+    `resolve_harnesses(&self, principal, scope, instance_ids)` so hosts that
+    probe harnesses on demand can avoid probing unrelated broken harnesses
+    during ingestion; `OrmAiExternalUsageIngestionService` validates only
+    instances referenced by the batch.
+  - `AiUsageDetailView` now implements `Default` and provides
+    `AiUsageDetailView::new(id, source, created_at)` for host-built detail
+    pages.
+  - **Scan-limit, index, tzdb, and trust-boundary notes:**
+    `AiUsageRollupLimits::max_rows_scanned` bounds **matched** rows folded by a
+    rollup query rather than raw table rows scanned by the database engine.
+    `idx_graphql_orm_ai_usage_entries_created_id` indexes
+    `(created_at DESC, id DESC)` without a scope prefix, so callers of
+    `aiUsageDetails` / `usage_details` should supply `created_from` and/or
+    `created_to` to keep ORM-table scans bounded. Bundled IANA timezone rules
+    in this workspace lockfile are IANA tzdb `2026f` via `jiff-tzdb 0.1.10`,
+    and downstream consumers govern the tzdb release through their own
+    `Cargo.lock`. `AiHarnessDiscoveryService` is a fully trusted host boundary,
+    and ingestion consent verification runs once before the write transaction
+    opens (pre-transaction TOCTOU window).
+- **Subscription-wait claim follow-ups (#1128):**
+  `OrmAiSubscriptionWaitService::claim_next` removes the 8-per-pass failure
+  rotation write cap (bounding rotation writes by `maximum_candidate_scan`),
+  rate-limits repeat-failure `tracing::warn!` logs to once per 60-second
+  interval per waiter even under faster retry cadences, and records a new
+  durable audit event when a waiter's failure kind changes mid-episode.
+
 ## 0.195.0 to 0.196.0: session triage test clock
 
 **No action.** Only the crate's tests changed. No library behaviour, public

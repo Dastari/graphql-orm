@@ -39,18 +39,6 @@ impl MutableClock {
         let mut guard = self.0.lock().expect("clock lock");
         *guard += delta;
     }
-
-    /// Moves the clock up to the wall clock, never backwards.
-    ///
-    /// `OrmAiSessionService` takes no clock: it stamps rows from the wall
-    /// clock, including a new run's `next_attempt_at` and a deleted session's
-    /// `deleted_at`. Call this after such a write when a service on this clock
-    /// compares the stamp with its own "now"; otherwise the comparison depends
-    /// on whether a wall-clock second boundary passed since the clock was set.
-    fn catch_up_to_wall_clock(&self) {
-        let mut guard = self.0.lock().expect("clock lock");
-        *guard = (*guard).max(OffsetDateTime::now_utc());
-    }
 }
 
 impl Clock for MutableClock {
@@ -260,12 +248,15 @@ async fn fixture() -> Fixture {
     let alice = user_principal("alice");
     let bob = user_principal("bob");
 
-    let sessions = Arc::new(OrmAiSessionService::new(
-        database.clone(),
-        access.clone(),
-        protection_policy.clone(),
-        protector.clone(),
-    ));
+    let sessions = Arc::new(
+        OrmAiSessionService::new(
+            database.clone(),
+            access.clone(),
+            protection_policy.clone(),
+            protector.clone(),
+        )
+        .with_clock(clock.clone()),
+    );
     let triage = Arc::new(OrmAiSessionTriageService::new(
         database.clone(),
         access.clone(),
@@ -351,8 +342,7 @@ async fn send_message(
     session_id: Uuid,
     text: &str,
 ) -> SendAiMessagePayload {
-    let sent = fx
-        .sessions
+    fx.sessions
         .send_message(
             principal,
             SendAiMessageInput {
@@ -364,25 +354,40 @@ async fn send_message(
             },
         )
         .await
-        .expect("message should send");
-    fx.clock.catch_up_to_wall_clock();
-    sent
+        .expect("message should send")
 }
 
 #[tokio::test]
-async fn sent_run_is_claimable_when_the_fixture_clock_trails_the_wall_clock() {
+async fn sent_run_is_claimable_at_exact_shared_clock_timestamp_even_when_skewed_from_wall_clock() {
     let fx = fixture().await;
-    // Stands in for wall-clock seconds passing after the fixture clock was set.
-    fx.clock.advance(Duration::seconds(-5));
-    let session = create_session(&fx.sessions, &fx.alice, "Trailing clock").await;
+    // Skew the shared clock far behind the wall clock (2 hours in the past).
+    // Without an injected clock on OrmAiSessionService, `send_message` would
+    // stamp `next_attempt_at` from `OffsetDateTime::now_utc()` and `claim_next`
+    // would refuse to claim the run until 2 hours later.
+    fx.clock.advance(Duration::hours(-2));
+    let session = create_session(&fx.sessions, &fx.alice, "Skewed shared clock").await;
     let sent = send_message(&fx, &fx.alice, session.id, "Prompt").await;
 
+    // Step the clock 1 second behind the stamped `next_attempt_at`: the run
+    // must NOT be claimable before the shared clock says it is due.
+    fx.clock.advance(Duration::seconds(-1));
+    assert!(
+        fx.runs
+            .claim_next("worker-too-early")
+            .await
+            .unwrap()
+            .is_none(),
+        "run must not be claimable before its stamped next_attempt_at"
+    );
+
+    // Advance by 1 second back to the exact stamped second: immediately due.
+    fx.clock.advance(Duration::seconds(1));
     let lease = fx
         .runs
-        .claim_next("worker-trailing")
+        .claim_next("worker-on-time")
         .await
         .unwrap()
-        .expect("sent run should claim");
+        .expect("sent run should claim at exact shared clock timestamp");
     assert_eq!(lease.run_id(), AiRunId(sent.run_id));
 }
 
@@ -2184,8 +2189,6 @@ async fn session_deletion_retention_purges_triage_and_visit_rows_atomically() {
     );
 
     // Advance past deleted_content_purge_seconds and run bounded retention passes until finalized.
-    // `delete_session` stamped `deleted_at` from the wall clock.
-    fx.clock.catch_up_to_wall_clock();
     fx.clock.advance(Duration::seconds(120));
     let retention = OrmAiSessionRetentionService::new(
         fx.database.clone(),

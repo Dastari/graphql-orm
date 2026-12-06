@@ -1866,6 +1866,426 @@ async fn backup_restore_and_additive_upgrade_from_0_88_0_to_0_90_0() {
     assert_eq!(after_restore.distinct_session_count, 2);
 }
 
+fn user_opt_tenant(subject: &str, tenant_id: Option<&str>) -> AuthPrincipal {
+    let now = OffsetDateTime::now_utc();
+    let assurance = SessionAssurance::new(
+        now,
+        ["otp", "pwd"],
+        Some("urn:test:loa:2".to_owned()),
+        Some("test".to_owned()),
+        MfaAcceptance::Satisfied,
+    )
+    .expect("valid assurance");
+    AuthPrincipal::User(AuthUser {
+        user_id: subject.to_owned(),
+        session_id: Uuid::new_v4(),
+        roles: vec!["admin".to_owned()],
+        scopes: vec![],
+        session: SessionContext::default().with_assurance(assurance),
+        token_claims: AccessTokenMetadata {
+            auth_time: Some(now.unix_timestamp()),
+            amr: Some(vec!["otp".to_owned(), "pwd".to_owned()]),
+            acr: Some("urn:test:loa:2".to_owned()),
+            tenant_id: tenant_id.map(str::to_owned),
+            ..AccessTokenMetadata::default()
+        },
+    })
+}
+
+#[tokio::test]
+async fn external_usage_ingestion_conflict_partway_rolls_back_entire_batch() {
+    let database = setup_db().await;
+    let discovery = TestHarnessDiscovery::new(vec![harness_view(
+        "codex-atomic",
+        "codex",
+        true,
+        AiHarnessUsageAccess::Allowed,
+    )]);
+    let ingestion = OrmAiExternalUsageIngestionService::new(database.clone(), discovery);
+    let rollups = OrmAiUsageRollupService::new(
+        database,
+        Arc::new(FixedUsageAccess(AiUsageReadAccess::WholeScope)),
+    );
+    let alice = user_opt_tenant("alice", Some("tenant-a"));
+    let scope = AiScope::new("tenant", "ws-atomic").with_tenant_id("tenant-a");
+    let ts = utc_ts(2026, Month::May, 10, 12, 0, 0);
+
+    // Seed one persisted record whose dedupe key will later conflict.
+    let seeded = ingestion
+        .ingest_external_usage(AiExternalUsageIngestionRequest::new(
+            scope.clone(),
+            alice.clone(),
+            vec![
+                AiExternalUsageRecordInput::new(
+                    "dedupe-existing-conflict",
+                    AiHarnessDriverKind::new("codex").unwrap(),
+                    AiHarnessInstanceId::new("codex-atomic").unwrap(),
+                    ProviderKind::OpenAi,
+                    "ext-sess-seed",
+                    "gpt-5.4",
+                    ts,
+                )
+                .with_tokens(100, 0, 0, 50, 0),
+            ],
+        ))
+        .await
+        .expect("seed ingest should succeed");
+    assert_eq!(seeded.inserted_count, 1);
+
+    // Submit a batch where record #0 (`dedupe-aaa-new`, sorts BEFORE
+    // `dedupe-existing-conflict`) is new and record #1 conflicts on payload.
+    // Because the batch must be atomic, record #0 must be rolled back too.
+    let err = ingestion
+        .ingest_external_usage(AiExternalUsageIngestionRequest::new(
+            scope.clone(),
+            alice.clone(),
+            vec![
+                AiExternalUsageRecordInput::new(
+                    "dedupe-aaa-new",
+                    AiHarnessDriverKind::new("codex").unwrap(),
+                    AiHarnessInstanceId::new("codex-atomic").unwrap(),
+                    ProviderKind::OpenAi,
+                    "ext-sess-new",
+                    "gpt-5.4",
+                    ts + 60,
+                )
+                .with_tokens(777, 0, 0, 222, 0),
+                AiExternalUsageRecordInput::new(
+                    "dedupe-existing-conflict",
+                    AiHarnessDriverKind::new("codex").unwrap(),
+                    AiHarnessInstanceId::new("codex-atomic").unwrap(),
+                    ProviderKind::OpenAi,
+                    "ext-sess-seed",
+                    "gpt-5.4",
+                    ts,
+                )
+                // Different token count triggers Conflict partway through batch.
+                .with_tokens(999, 0, 0, 50, 0),
+            ],
+        ))
+        .await
+        .expect_err("mismatched dedupe_key partway through batch must fail with Conflict");
+    assert!(matches!(err, AiError::Conflict));
+
+    // Verify ZERO records from the conflicted batch were committed.
+    let rollup = rollups
+        .usage_rollup(
+            &alice,
+            scope,
+            AiUsageRollupQuery::try_from(
+                AiUsageRollupQueryInput::new(ts - 60, ts + 3600)
+                    .with_timezone("UTC")
+                    .with_source(AiUsageSourceFilter::ExternalOnly),
+            )
+            .unwrap(),
+        )
+        .await
+        .expect("rollup after conflicted batch should succeed");
+    assert_eq!(
+        rollup.totals.record_count, 1,
+        "earlier record in conflicted batch must have rolled back"
+    );
+    assert_eq!(rollup.totals.uncached_input_tokens, 100);
+    assert_eq!(rollup.totals.output_tokens, 50);
+}
+
+#[tokio::test]
+async fn external_usage_ingestion_ignores_unrelated_broken_harnesses_and_resolves_only_referenced()
+{
+    let database = setup_db().await;
+    let alice = user_opt_tenant("alice", Some("tenant-a"));
+    let scope = AiScope::new("tenant", "ws-selective").with_tenant_id("tenant-a");
+    let ts = utc_ts(2026, Month::May, 11, 12, 0, 0);
+
+    // 1. Default `resolve_harnesses` (via `list_harnesses`): unrelated broken
+    //    entries (control characters in display_name + duplicate unrelated IDs)
+    //    must NOT block ingestion for a consented referenced instance.
+    let mut broken_unrelated = harness_view(
+        "broken-unrelated",
+        "claude_code",
+        true,
+        AiHarnessUsageAccess::Allowed,
+    );
+    broken_unrelated.display_name = "bad\x00name".to_owned();
+    let duplicate_unrelated = harness_view(
+        "broken-unrelated",
+        "claude_code",
+        true,
+        AiHarnessUsageAccess::Allowed,
+    );
+    let healthy = harness_view(
+        "codex-healthy",
+        "codex",
+        true,
+        AiHarnessUsageAccess::Allowed,
+    );
+    let discovery = TestHarnessDiscovery::new(vec![
+        broken_unrelated.clone(),
+        duplicate_unrelated,
+        healthy.clone(),
+    ]);
+    let ingestion = OrmAiExternalUsageIngestionService::new(database.clone(), discovery);
+
+    let outcome = ingestion
+        .ingest_external_usage(AiExternalUsageIngestionRequest::new(
+            scope.clone(),
+            alice.clone(),
+            vec![
+                AiExternalUsageRecordInput::new(
+                    "dedupe-unrelated-broken-ok",
+                    AiHarnessDriverKind::new("codex").unwrap(),
+                    AiHarnessInstanceId::new("codex-healthy").unwrap(),
+                    ProviderKind::OpenAi,
+                    "ext-sess-1",
+                    "gpt-5.4",
+                    ts,
+                )
+                .with_tokens(120, 0, 0, 30, 0),
+            ],
+        ))
+        .await
+        .expect("unrelated broken/duplicate harnesses must not block consented referenced ingest");
+    assert_eq!(outcome.inserted_count, 1);
+
+    // Referencing the broken/duplicate instance itself MUST still fail closed.
+    let err = ingestion
+        .ingest_external_usage(AiExternalUsageIngestionRequest::new(
+            scope.clone(),
+            alice.clone(),
+            vec![AiExternalUsageRecordInput::new(
+                "dedupe-ref-broken",
+                AiHarnessDriverKind::new("claude_code").unwrap(),
+                AiHarnessInstanceId::new("broken-unrelated").unwrap(),
+                ProviderKind::Anthropic,
+                "ext-sess-2",
+                "claude-sonnet-4-6",
+                ts,
+            )],
+        ))
+        .await
+        .expect_err("referencing a broken/invalid harness instance must still fail closed");
+    assert!(matches!(err, AiError::InvalidInput(_)));
+
+    // Duplicate IDs for a REFERENCED instance must still fail closed.
+    let dup_ref_discovery = TestHarnessDiscovery::new(vec![healthy.clone(), healthy.clone()]);
+    let dup_ref_ingestion =
+        OrmAiExternalUsageIngestionService::new(database.clone(), dup_ref_discovery);
+    let err = dup_ref_ingestion
+        .ingest_external_usage(AiExternalUsageIngestionRequest::new(
+            scope.clone(),
+            alice.clone(),
+            vec![AiExternalUsageRecordInput::new(
+                "dedupe-ref-dup",
+                AiHarnessDriverKind::new("codex").unwrap(),
+                AiHarnessInstanceId::new("codex-healthy").unwrap(),
+                ProviderKind::OpenAi,
+                "ext-sess-3",
+                "gpt-5.4",
+                ts,
+            )],
+        ))
+        .await
+        .expect_err("duplicate IDs for a referenced harness must still fail closed");
+    assert!(matches!(err, AiError::InvalidConfiguration(_)));
+
+    // 2. Custom `resolve_harnesses` override: `list_harnesses` fails because an
+    //    unrelated harness probe is broken, while `resolve_harnesses` resolves
+    //    only the requested instance IDs and succeeds cleanly.
+    struct SelectiveDiscovery {
+        healthy: AiInstalledHarnessView,
+        requested: std::sync::Mutex<Vec<String>>,
+    }
+
+    #[async_trait]
+    impl AiHarnessDiscoveryService for SelectiveDiscovery {
+        async fn list_harnesses(
+            &self,
+            _principal: &AuthPrincipal,
+            _scope: AiScope,
+        ) -> Result<Vec<AiInstalledHarnessView>, AiError> {
+            Err(AiError::InvalidConfiguration(
+                "unrelated broken harness failed full discovery probe".to_owned(),
+            ))
+        }
+
+        async fn resolve_harnesses(
+            &self,
+            _principal: &AuthPrincipal,
+            _scope: AiScope,
+            instance_ids: &[AiHarnessInstanceId],
+        ) -> Result<Vec<AiInstalledHarnessView>, AiError> {
+            let mut req = self.requested.lock().unwrap();
+            req.extend(instance_ids.iter().map(|id| id.as_str().to_owned()));
+            Ok(instance_ids
+                .iter()
+                .filter(|id| id.as_str() == self.healthy.instance_id)
+                .map(|_| self.healthy.clone())
+                .collect())
+        }
+    }
+
+    let selective = Arc::new(SelectiveDiscovery {
+        healthy,
+        requested: std::sync::Mutex::new(Vec::new()),
+    });
+    let selective_ingestion = OrmAiExternalUsageIngestionService::new(database, selective.clone());
+    let outcome = selective_ingestion
+        .ingest_external_usage(AiExternalUsageIngestionRequest::new(
+            scope,
+            alice,
+            vec![
+                AiExternalUsageRecordInput::new(
+                    "dedupe-selective-override",
+                    AiHarnessDriverKind::new("codex").unwrap(),
+                    AiHarnessInstanceId::new("codex-healthy").unwrap(),
+                    ProviderKind::OpenAi,
+                    "ext-sess-4",
+                    "gpt-5.4",
+                    ts,
+                )
+                .with_tokens(50, 0, 0, 10, 0),
+            ],
+        ))
+        .await
+        .expect("resolve_harnesses override must succeed without invoking failing list_harnesses");
+    assert_eq!(outcome.inserted_count, 1);
+    assert_eq!(
+        *selective.requested.lock().unwrap(),
+        vec!["codex-healthy".to_owned()]
+    );
+}
+
+#[tokio::test]
+async fn scope_key_bounds_reject_over_maximum_and_accept_maximum_on_sqlite() {
+    let database = setup_db().await;
+    let discovery = TestHarnessDiscovery::new(vec![harness_view(
+        "codex-scope-max",
+        "codex",
+        true,
+        AiHarnessUsageAccess::Allowed,
+    )]);
+    let ingestion = OrmAiExternalUsageIngestionService::new(database.clone(), discovery);
+    let rollups = OrmAiUsageRollupService::new(
+        database,
+        Arc::new(FixedUsageAccess(AiUsageReadAccess::WholeScope)),
+    );
+    let ts = utc_ts(2026, Month::May, 12, 12, 0, 0);
+
+    // Exact maximum 3-part scope: 128 + 320 + 320 = 768 UTF-16 units = 1,536 bytes.
+    let max_tenant = "t".repeat(320);
+    let max_scope =
+        AiScope::new("k".repeat(128), "s".repeat(320)).with_tenant_id(max_tenant.clone());
+    let max_user = user_opt_tenant("alice-max", Some(&max_tenant));
+    let outcome = ingestion
+        .ingest_external_usage(AiExternalUsageIngestionRequest::new(
+            max_scope.clone(),
+            max_user.clone(),
+            vec![
+                AiExternalUsageRecordInput::new(
+                    "dedupe-max-three-part",
+                    AiHarnessDriverKind::new("codex").unwrap(),
+                    AiHarnessInstanceId::new("codex-scope-max").unwrap(),
+                    ProviderKind::OpenAi,
+                    "ext-max-1",
+                    "gpt-5.4",
+                    ts,
+                )
+                .with_tokens(10, 0, 0, 5, 0),
+            ],
+        ))
+        .await
+        .expect("maximum-allowed 3-part scope must ingest cleanly");
+    assert_eq!(outcome.inserted_count, 1);
+
+    // Exact maximum single-column scope without tenant: 128 + 450 = 578 UTF-16 units.
+    let max_no_tenant_scope = AiScope::new("k".repeat(128), "s".repeat(450));
+    let no_tenant_user = user_opt_tenant("alice-notenant", None);
+    let outcome = ingestion
+        .ingest_external_usage(AiExternalUsageIngestionRequest::new(
+            max_no_tenant_scope.clone(),
+            no_tenant_user.clone(),
+            vec![
+                AiExternalUsageRecordInput::new(
+                    "dedupe-max-single",
+                    AiHarnessDriverKind::new("codex").unwrap(),
+                    AiHarnessInstanceId::new("codex-scope-max").unwrap(),
+                    ProviderKind::OpenAi,
+                    "ext-max-2",
+                    "gpt-5.4",
+                    ts,
+                )
+                .with_tokens(20, 0, 0, 5, 0),
+            ],
+        ))
+        .await
+        .expect("maximum-allowed 450-unit scope without tenant must ingest cleanly");
+    assert_eq!(outcome.inserted_count, 1);
+
+    // Over combined UTF-16 byte budget (128 + 321 + 320 -> 1,538 > 1,536).
+    let over_combined =
+        AiScope::new("k".repeat(128), "s".repeat(321)).with_tenant_id(max_tenant.clone());
+    let err = ingestion
+        .ingest_external_usage(AiExternalUsageIngestionRequest::new(
+            over_combined.clone(),
+            max_user.clone(),
+            vec![AiExternalUsageRecordInput::new(
+                "dedupe-over-combined",
+                AiHarnessDriverKind::new("codex").unwrap(),
+                AiHarnessInstanceId::new("codex-scope-max").unwrap(),
+                ProviderKind::OpenAi,
+                "ext-over-1",
+                "gpt-5.4",
+                ts,
+            )],
+        ))
+        .await
+        .expect_err("over-combined-budget scope must fail validation");
+    assert!(matches!(err, AiError::InvalidInput(_)));
+    assert!(matches!(
+        rollups
+            .usage_rollup(
+                &max_user,
+                over_combined,
+                AiUsageRollupQuery::try_from(AiUsageRollupQueryInput::new(ts - 60, ts + 60))
+                    .unwrap(),
+            )
+            .await,
+        Err(AiError::InvalidInput(_))
+    ));
+
+    // Over per-column NVARCHAR(450) ceiling (451 UTF-16 units).
+    let over_column = AiScope::new("tenant", "s".repeat(451));
+    assert!(matches!(
+        ingestion
+            .ingest_external_usage(AiExternalUsageIngestionRequest::new(
+                over_column.clone(),
+                no_tenant_user.clone(),
+                vec![AiExternalUsageRecordInput::new(
+                    "dedupe-over-column",
+                    AiHarnessDriverKind::new("codex").unwrap(),
+                    AiHarnessInstanceId::new("codex-scope-max").unwrap(),
+                    ProviderKind::OpenAi,
+                    "ext-over-2",
+                    "gpt-5.4",
+                    ts,
+                )],
+            ))
+            .await,
+        Err(AiError::InvalidInput(_))
+    ));
+
+    // Verify `AiUsageDetailView` Default and constructor usability.
+    let id = Uuid::new_v4();
+    let detail = AiUsageDetailView::new(id, AiUsageRecordSource::External, ts);
+    assert_eq!(detail.id, id);
+    assert_eq!(detail.source, AiUsageRecordSource::External);
+    assert_eq!(detail.created_at, ts);
+    assert_eq!(detail.total_tokens, 0);
+    let defaulted = AiUsageDetailView::default();
+    assert_eq!(defaulted.source, AiUsageRecordSource::Orm);
+    assert_eq!(defaulted.id, Uuid::nil());
+}
+
 fn strip_columns_from_sqlite_create_table(ddl: &str, removed: &[&str]) -> String {
     let open = ddl.find('(').expect("CREATE TABLE has '('");
     let close = ddl.rfind(')').expect("CREATE TABLE has ')'");

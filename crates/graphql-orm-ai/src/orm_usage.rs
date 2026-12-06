@@ -162,18 +162,7 @@ fn usage_view(record: AiUsageEntryRecord) -> AiUsageView {
 }
 
 fn validate_scope(scope: &AiScope) -> Result<(), AiError> {
-    if scope.kind.trim().is_empty()
-        || scope.kind.len() > 128
-        || scope.id.trim().is_empty()
-        || scope.id.len() > 512
-        || scope
-            .tenant_id
-            .as_ref()
-            .is_some_and(|tenant| tenant.trim().is_empty() || tenant.len() > 512)
-    {
-        return Err(AiError::InvalidInput("invalid AI usage scope".to_owned()));
-    }
-    Ok(())
+    crate::domain::validate_ai_scope(scope, "invalid AI usage scope")
 }
 
 #[cfg(all(test, feature = "sqlite"))]

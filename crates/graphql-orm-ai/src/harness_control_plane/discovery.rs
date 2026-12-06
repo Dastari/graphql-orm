@@ -107,6 +107,15 @@ impl AiInstalledHarnessView {
 /// Implementations must enforce [`super::AiHarnessControlPlaneAccessPolicy`]
 /// before inspecting or returning host harness state. Discovery grants no
 /// execution, egress, or tool authority.
+///
+/// # Trust boundary
+///
+/// `AiHarnessDiscoveryService` is a **fully trusted host boundary**: services
+/// such as [`crate::OrmAiExternalUsageIngestionService`] rely on its returned
+/// snapshots (`enabled`, `driver_kind`, and `usage_access`) as the
+/// authoritative server-side consent source for a scope. Hosts must wire only
+/// server-owned discovery implementations backed by authoritative
+/// configuration/consent state—never caller-supplied or untrusted metadata.
 #[async_trait]
 pub trait AiHarnessDiscoveryService: Send + Sync {
     /// Lists bounded, redacted harness instance snapshots visible to
@@ -121,6 +130,42 @@ pub trait AiHarnessDiscoveryService: Send + Sync {
         principal: &AuthPrincipal,
         scope: AiScope,
     ) -> Result<Vec<AiInstalledHarnessView>, AiError>;
+
+    /// Resolves bounded, redacted snapshots only for the requested
+    /// `instance_ids` visible to `principal` in `scope`.
+    ///
+    /// The default implementation delegates to [`Self::list_harnesses`] once
+    /// and retains only entries whose `instance_id` appears in `instance_ids`.
+    /// Hosts whose `list_harnesses` probes every configured harness (for
+    /// example local-process discovery hosts) should override this method to
+    /// inspect only the requested instances so an unrelated broken or
+    /// misconfigured harness cannot block consent verification for healthy
+    /// instances.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AiError::Forbidden`] when access is denied, or another
+    /// [`AiError`] on invalid configuration or host probe failure for a
+    /// requested instance.
+    async fn resolve_harnesses(
+        &self,
+        principal: &AuthPrincipal,
+        scope: AiScope,
+        instance_ids: &[AiHarnessInstanceId],
+    ) -> Result<Vec<AiInstalledHarnessView>, AiError> {
+        if instance_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let wanted: std::collections::BTreeSet<&str> = instance_ids
+            .iter()
+            .map(AiHarnessInstanceId::as_str)
+            .collect();
+        let harnesses = self.list_harnesses(principal, scope).await?;
+        Ok(harnesses
+            .into_iter()
+            .filter(|harness| wanted.contains(harness.instance_id.as_str()))
+            .collect())
+    }
 
     /// Updates the explicit [`AiHarnessUsageAccess`] consent state for one
     /// harness instance and returns the updated redacted snapshot.

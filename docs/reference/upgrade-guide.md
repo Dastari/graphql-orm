@@ -72,6 +72,18 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.281.0; `graphql-orm-macros` 0.281.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.28.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.34.0; `graphql-orm-ai` 0.190.0; `graphql-orm-ai-harnesses` 0.2.0; `graphql-orm-router-protocol` 0.6.0; `graphql-orm-router` 0.26.0.
 
+- **No action** — AI 0.200.0 (strictly additive; `AI_SCHEMA_MODULE_VERSION`
+  remains `0.90.0`; `0.197.0`–`0.199.0` reserved on `next/breaking`) tightens
+  shared `AiScope` UTF-16 bounds (`450` units/component, `1_536` combined
+  UTF-16 bytes) so scopes always fit MSSQL's 1,700-byte nonclustered index key
+  limit (#1124), adds `OrmAiSessionService::with_clock` (#1126), makes external
+  usage ingestion atomic on mid-batch conflict, retries concurrent duplicates on
+  `ConstraintViolation`, adds `AiHarnessDiscoveryService::resolve_harnesses`
+  for referenced-only resolution and `AiUsageDetailView::default`/`new`,
+  clarifies scan/index/tzdb/TOCTOU docs (#1127), and removes the 8-per-pass
+  waiter failure-rotation cap while adding a true 60-second warning rate limit
+  and mid-episode failure-kind auditing (#1128).
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01960-to-02000-scope-key-bounds-injectable-session-clock-and-usagewaiter-follow-ups)
 - **No action** — AI 0.196.0 changes tests only: the session triage tests no
   longer fail intermittently on a wall-clock second boundary. No library,
   API, SDL or schema changes.

@@ -2361,7 +2361,8 @@ async fn owned_database_usage_rollup_and_external_ingestion_roundtrip() {
         Arc::new(AllowAll),
         Arc::new(ProtectionPolicy),
         Arc::new(DatabaseManagedContentProtector),
-    );
+    )
+    .with_clock(clock.clone());
     let session = sessions
         .create_session(
             &alice,
@@ -2958,4 +2959,590 @@ async fn owned_database_0_88_0_to_0_90_0_usage_upgrade_is_non_destructive() {
     assert_eq!(details.edges[0].node.harness_kind, None);
     assert_eq!(details.edges[0].node.provider_instance_id, None);
     assert_eq!(details.edges[0].node.cache_savings_microunits, None);
+}
+
+#[tokio::test]
+async fn owned_database_scope_bounds_fit_mssql_index_key_limit() {
+    use std::sync::Mutex;
+
+    struct AllowParityConfig;
+
+    #[async_trait]
+    impl AiConfigurationAccessPolicy for AllowParityConfig {
+        async fn can_configure(
+            &self,
+            _principal: &AuthPrincipal,
+            _scope: &AiScope,
+            _action: AiConfigurationAction,
+        ) -> bool {
+            true
+        }
+    }
+
+    struct ParityHarnessDiscovery(Mutex<Vec<AiInstalledHarnessView>>);
+
+    #[async_trait]
+    impl AiHarnessDiscoveryService for ParityHarnessDiscovery {
+        async fn list_harnesses(
+            &self,
+            _principal: &AuthPrincipal,
+            _scope: AiScope,
+        ) -> Result<Vec<AiInstalledHarnessView>, AiError> {
+            Ok(self.0.lock().unwrap().clone())
+        }
+    }
+
+    fn user_with_opt_tenant(
+        subject: &str,
+        tenant_id: Option<String>,
+        now: OffsetDateTime,
+    ) -> AuthPrincipal {
+        let assurance = SessionAssurance::new(
+            now,
+            ["otp", "pwd"],
+            Some("urn:durable-parity:loa:2".to_owned()),
+            Some("scope-bounds-parity".to_owned()),
+            MfaAcceptance::Satisfied,
+        )
+        .expect("test assurance should validate");
+        AuthPrincipal::User(AuthUser {
+            user_id: subject.to_owned(),
+            session_id: Uuid::new_v4(),
+            roles: vec![],
+            scopes: vec![],
+            session: SessionContext::default().with_assurance(assurance),
+            token_claims: AccessTokenMetadata {
+                auth_time: Some(now.unix_timestamp()),
+                amr: Some(vec!["otp".to_owned(), "pwd".to_owned()]),
+                acr: Some("urn:durable-parity:loa:2".to_owned()),
+                tenant_id,
+                ..AccessTokenMetadata::default()
+            },
+        })
+    }
+
+    let Some((server, database)) = owned_database().await else {
+        return;
+    };
+    let module = AiSchemaModule;
+    let plan = database
+        .schema()
+        .plan_migration_to_entities(
+            "ai-scope-bounds-parity-v1",
+            "AI scope bounds parity",
+            module.entities(),
+        )
+        .await
+        .expect("AI scope bounds parity should plan");
+    apply_parity_migration(&server, &database, &plan).await;
+
+    let now =
+        OffsetDateTime::from_unix_timestamp(OffsetDateTime::now_utc().unix_timestamp()).unwrap();
+    let clock = Arc::new(FixedClock::new(now));
+    OrmAiRuntimeRecoveryService::new(database.clone(), clock.clone())
+        .readiness_proof()
+        .await
+        .expect("parity store should record live epoch");
+
+    let mfa = RecentMfaPolicy {
+        maximum_age: Duration::minutes(15),
+        clock_skew: Duration::seconds(30),
+        allowed_amr: vec!["otp".to_owned()],
+        allowed_acr: vec!["urn:durable-parity:loa:2".to_owned()],
+        required_amr: Vec::new(),
+        required_context: None,
+        match_mode: AssuranceMatchMode::All,
+    };
+    let pricing = OrmAiPricingService::new(
+        database.clone(),
+        Arc::new(AllowParityConfig),
+        mfa,
+        clock.clone(),
+        AiPricingCatalogManagementLimits::new(1_000_000, 100_000_000, 10)
+            .expect("pricing limits should validate"),
+    );
+    let budget_policy_limits = AiBudgetPolicyManagementLimits::new(
+        AiBudgetAmounts {
+            input_tokens: 100_000_000,
+            output_tokens: 100_000_000,
+            tool_units: 1_000,
+            image_units: 1_000,
+            cost_microunits: 100_000_000,
+            runs: 1_000,
+        },
+        4,
+    )
+    .expect("budget policy limits should validate");
+    let provisioner = OrmAiBudgetPolicyProvisioner::new(
+        database.clone(),
+        AiDeploymentActor::new("scope-bounds-parity").unwrap(),
+        budget_policy_limits,
+    );
+    let sessions = OrmAiSessionService::new(
+        database.clone(),
+        Arc::new(AllowAll),
+        Arc::new(ProtectionPolicy),
+        Arc::new(DatabaseManagedContentProtector),
+    )
+    .with_clock(clock.clone());
+    let runs = OrmAiRunService::new(
+        database.clone(),
+        clock.clone(),
+        AiRunServiceLimits::new(Duration::minutes(5), Duration::minutes(5), 16, 3, 4)
+            .expect("run limits should validate"),
+    );
+    let budgets = OrmAiBudgetService::new(
+        database.clone(),
+        clock.clone(),
+        AiBudgetServiceLimits::new(
+            AiBudgetAmounts {
+                input_tokens: 100_000_000,
+                output_tokens: 100_000_000,
+                tool_units: 1_000,
+                image_units: 1_000,
+                cost_microunits: 100_000_000,
+                runs: 10,
+            },
+            Duration::minutes(10),
+            Duration::minutes(10),
+            8,
+            4,
+        )
+        .unwrap(),
+    );
+    let discovery = Arc::new(ParityHarnessDiscovery(Mutex::new(vec![
+        AiInstalledHarnessView {
+            instance_id: "codex-scope-parity".to_owned(),
+            driver_kind: "codex".to_owned(),
+            display_name: "Codex Scope Parity".to_owned(),
+            enabled: true,
+            installed: true,
+            observed_version: Some("1.0.0".to_owned()),
+            readiness: AiHarnessReadiness::Ready,
+            usage_access: AiHarnessUsageAccess::Allowed,
+            capabilities: AiHarnessCapabilitiesView::default(),
+        },
+    ])));
+    let ingestion = OrmAiExternalUsageIngestionService::new(database.clone(), discovery);
+
+    // 1. Maximum-allowed 3-part scope: kind=128, id=320, tenant=320 (1,536 UTF-16 bytes).
+    //    Must insert cleanly into `graphql_orm_ai_budget_reservations` (exercising
+    //    `idx_graphql_orm_ai_budget_reservations_scope_state` on MSSQL's 1,700-byte limit)
+    //    AND into `graphql_orm_ai_external_usage_entries`.
+    let max_kind = "k".repeat(128);
+    let max_id = "s".repeat(320);
+    let max_tenant = "t".repeat(320);
+    let max_scope =
+        AiScope::new(max_kind.clone(), max_id.clone()).with_tenant_id(max_tenant.clone());
+    let max_owner = user_with_opt_tenant("scope-max-owner", Some(max_tenant.clone()), now);
+    let resolved_max_owner =
+        ResolvedPrincipal::new(max_owner.reference(), max_owner.clone(), now).unwrap();
+
+    let price_policy = pricing
+        .create_pricing_policy(
+            &max_owner,
+            CreateAiPricingPolicyInput {
+                scope: AiScopeInput {
+                    kind: max_kind.clone(),
+                    id: max_id.clone(),
+                    tenant_id: Some(max_tenant.clone()),
+                },
+                provider_kind: AiProviderKindInput::OpenAi,
+                provider_model: "gpt-5.4".to_owned(),
+                fixed_call_microunits: 0,
+                input_microunits_per_million: 1_000_000,
+                cached_input_microunits_per_million: 200_000,
+                output_microunits_per_million: 2_000_000,
+                web_search_microunits_per_call: 0,
+                file_search_microunits_per_call: 0,
+            },
+        )
+        .await
+        .expect("pricing policy with maximum-allowed scope should create");
+    provisioner
+        .ensure_budget_policy(AiDeploymentBudgetPolicy {
+            scope: max_scope.clone(),
+            principal_kind: None,
+            principal_subject: None,
+            interval: AiBudgetIntervalInput::Day,
+            maximum_input_tokens: Some(1_000_000),
+            maximum_output_tokens: Some(1_000_000),
+            maximum_tool_units: Some(100),
+            maximum_image_units: Some(100),
+            maximum_cost_microunits: Some(10_000_000),
+            maximum_runs: Some(100),
+            enabled: true,
+        })
+        .await
+        .expect("budget policy with maximum-allowed scope should provision");
+    let session = sessions
+        .create_session(
+            &max_owner,
+            CreateAiSessionInput {
+                execution_selection: None,
+                scope: AiScopeInput {
+                    kind: max_kind.clone(),
+                    id: max_id.clone(),
+                    tenant_id: Some(max_tenant.clone()),
+                },
+                title: Some("Max scope".to_owned()),
+            },
+        )
+        .await
+        .expect("session with maximum-allowed scope should create");
+    let sent = sessions
+        .send_message(
+            &max_owner,
+            SendAiMessageInput {
+                session_id: session.id,
+                text: "Max scope test".to_owned(),
+                attachment_ids: Vec::new(),
+                client_message_id: Uuid::new_v4(),
+                references: Vec::new(),
+            },
+        )
+        .await
+        .expect("message should queue run");
+    let lease = runs
+        .claim_next("scope-max-worker")
+        .await
+        .expect("claim_next should succeed")
+        .expect("queued run should claim");
+    assert_eq!(lease.run_id(), AiRunId(sent.run_id));
+    let running = runs.start(&lease).await.expect("start run");
+
+    let reservation = budgets
+        .reserve(
+            &resolved_max_owner,
+            AiBudgetReservationRequest {
+                scope: max_scope.clone(),
+                session_id: AiSessionId(session.id),
+                run_id: running.run_id(),
+                attempt_id: running.attempt_id(),
+                lease_generation: running.lease_generation(),
+                provider_kind: ProviderKind::OpenAi,
+                model: "gpt-5.4".to_owned(),
+                reasoning_effort: ModelReasoningEffort::Unspecified,
+                pricing_policy_version: price_policy.version_reference.clone(),
+                estimate: AiBudgetAmounts {
+                    input_tokens: 1_000,
+                    output_tokens: 500,
+                    tool_units: 0,
+                    image_units: 0,
+                    cost_microunits: 2_000,
+                    runs: 1,
+                },
+                idempotency_key: format!("max-scope-res-{}", Uuid::new_v4()),
+                expires_at: now + Duration::minutes(5),
+            },
+        )
+        .await
+        .expect(
+            "budget reservation with maximum-allowed 3-part scope must succeed on PG and MSSQL",
+        );
+    assert_eq!(reservation.state(), AiBudgetReservationState::Reserved);
+
+    let ext_outcome = ingestion
+        .ingest_external_usage(AiExternalUsageIngestionRequest::new(
+            max_scope,
+            max_owner.clone(),
+            vec![
+                AiExternalUsageRecordInput::new(
+                    "dedupe-max-3part-parity",
+                    AiHarnessDriverKind::new("codex").unwrap(),
+                    AiHarnessInstanceId::new("codex-scope-parity").unwrap(),
+                    ProviderKind::OpenAi,
+                    "ext-max-3part",
+                    "gpt-5.4",
+                    now.unix_timestamp(),
+                )
+                .with_tokens(50, 0, 0, 10, 0),
+            ],
+        ))
+        .await
+        .expect("external ingest with maximum-allowed 3-part scope must succeed on PG and MSSQL");
+    assert_eq!(ext_outcome.inserted_count, 1);
+
+    // 2. Maximum-allowed single-column scope without tenant (128 + 450 UTF-16 units).
+    let max_single_scope = AiScope::new(max_kind.clone(), "s".repeat(450));
+    let no_tenant_owner = user_with_opt_tenant("scope-notenant-owner", None, now);
+    let ext_single = ingestion
+        .ingest_external_usage(AiExternalUsageIngestionRequest::new(
+            max_single_scope,
+            no_tenant_owner.clone(),
+            vec![
+                AiExternalUsageRecordInput::new(
+                    "dedupe-max-single-parity",
+                    AiHarnessDriverKind::new("codex").unwrap(),
+                    AiHarnessInstanceId::new("codex-scope-parity").unwrap(),
+                    ProviderKind::OpenAi,
+                    "ext-max-single",
+                    "gpt-5.4",
+                    now.unix_timestamp(),
+                )
+                .with_tokens(40, 0, 0, 10, 0),
+            ],
+        ))
+        .await
+        .expect(
+            "external ingest with 450-unit scope_id and no tenant must succeed on PG and MSSQL",
+        );
+    assert_eq!(ext_single.inserted_count, 1);
+
+    // 3. Over-maximum scopes must fail with typed `AiError::InvalidInput` BEFORE any DB write.
+    let over_combined = AiScope::new(max_kind, "s".repeat(321)).with_tenant_id(max_tenant);
+    let err = budgets
+        .reserve(
+            &resolved_max_owner,
+            AiBudgetReservationRequest {
+                scope: over_combined.clone(),
+                session_id: AiSessionId(session.id),
+                run_id: running.run_id(),
+                attempt_id: running.attempt_id(),
+                lease_generation: running.lease_generation(),
+                provider_kind: ProviderKind::OpenAi,
+                model: "gpt-5.4".to_owned(),
+                reasoning_effort: ModelReasoningEffort::Unspecified,
+                pricing_policy_version: price_policy.version_reference.clone(),
+                estimate: AiBudgetAmounts {
+                    input_tokens: 1_000,
+                    output_tokens: 500,
+                    tool_units: 0,
+                    image_units: 0,
+                    cost_microunits: 2_000,
+                    runs: 1,
+                },
+                idempotency_key: format!("over-scope-res-{}", Uuid::new_v4()),
+                expires_at: now + Duration::minutes(5),
+            },
+        )
+        .await
+        .expect_err("over-combined-budget scope must fail validation before DB insert");
+    assert!(matches!(err, AiError::InvalidInput(_)));
+
+    let err = ingestion
+        .ingest_external_usage(AiExternalUsageIngestionRequest::new(
+            over_combined,
+            max_owner,
+            vec![AiExternalUsageRecordInput::new(
+                "dedupe-over-combined-parity",
+                AiHarnessDriverKind::new("codex").unwrap(),
+                AiHarnessInstanceId::new("codex-scope-parity").unwrap(),
+                ProviderKind::OpenAi,
+                "ext-over-1",
+                "gpt-5.4",
+                now.unix_timestamp(),
+            )],
+        ))
+        .await
+        .expect_err("over-combined-budget scope must fail external ingest validation");
+    assert!(matches!(err, AiError::InvalidInput(_)));
+
+    let over_column = AiScope::new("tenant", "s".repeat(451));
+    let err = ingestion
+        .ingest_external_usage(AiExternalUsageIngestionRequest::new(
+            over_column,
+            no_tenant_owner,
+            vec![AiExternalUsageRecordInput::new(
+                "dedupe-over-column-parity",
+                AiHarnessDriverKind::new("codex").unwrap(),
+                AiHarnessInstanceId::new("codex-scope-parity").unwrap(),
+                ProviderKind::OpenAi,
+                "ext-over-2",
+                "gpt-5.4",
+                now.unix_timestamp(),
+            )],
+        ))
+        .await
+        .expect_err("over-450-unit scope_id must fail validation before DB insert");
+    assert!(matches!(err, AiError::InvalidInput(_)));
+}
+
+#[tokio::test]
+async fn owned_database_external_usage_concurrent_duplicate_ingest_and_atomic_conflict() {
+    use std::sync::Mutex;
+
+    struct FixedWholeScopeAccess;
+
+    #[async_trait]
+    impl AiUsageAccessPolicy for FixedWholeScopeAccess {
+        async fn read_access(
+            &self,
+            _principal: &AuthPrincipal,
+            _scope: &AiScope,
+        ) -> AiUsageReadAccess {
+            AiUsageReadAccess::WholeScope
+        }
+    }
+
+    struct ParityHarnessDiscovery(Mutex<Vec<AiInstalledHarnessView>>);
+
+    #[async_trait]
+    impl AiHarnessDiscoveryService for ParityHarnessDiscovery {
+        async fn list_harnesses(
+            &self,
+            _principal: &AuthPrincipal,
+            _scope: AiScope,
+        ) -> Result<Vec<AiInstalledHarnessView>, AiError> {
+            Ok(self.0.lock().unwrap().clone())
+        }
+    }
+
+    let Some((server, database)) = owned_database().await else {
+        return;
+    };
+    let module = AiSchemaModule;
+    let plan = database
+        .schema()
+        .plan_migration_to_entities(
+            "ai-ext-usage-conc-parity-v1",
+            "AI external usage concurrency parity",
+            module.entities(),
+        )
+        .await
+        .expect("concurrency parity schema should plan");
+    apply_parity_migration(&server, &database, &plan).await;
+    OrmAiRuntimeRecoveryService::new(database.clone(), Arc::new(SystemClock))
+        .readiness_proof()
+        .await
+        .expect("parity store should record live epoch");
+
+    let now =
+        OffsetDateTime::from_unix_timestamp(OffsetDateTime::now_utc().unix_timestamp()).unwrap();
+    let alice = principal(now);
+    let scope =
+        AiScope::new("tenant", "ws-concurrent-ingest").with_tenant_id("durable-parity-tenant");
+    let discovery = Arc::new(ParityHarnessDiscovery(Mutex::new(vec![
+        AiInstalledHarnessView {
+            instance_id: "codex-conc-parity".to_owned(),
+            driver_kind: "codex".to_owned(),
+            display_name: "Codex Concurrent Parity".to_owned(),
+            enabled: true,
+            installed: true,
+            observed_version: Some("1.0.0".to_owned()),
+            readiness: AiHarnessReadiness::Ready,
+            usage_access: AiHarnessUsageAccess::Allowed,
+            capabilities: AiHarnessCapabilitiesView::default(),
+        },
+    ])));
+    let ingestion = Arc::new(OrmAiExternalUsageIngestionService::new(
+        database.clone(),
+        discovery,
+    ));
+    let rollups = OrmAiUsageRollupService::new(database, Arc::new(FixedWholeScopeAccess));
+
+    // 1. Race 4 concurrent writers submitting identical overlapping batches on
+    //    owned PostgreSQL / MSSQL. Unique-constraint races surface as
+    //    `OrmErrorCode::ConstraintViolation` and must retry cleanly so all
+    //    callers succeed idempotently.
+    let base_ts = now.unix_timestamp();
+    let batch: Vec<AiExternalUsageRecordInput> = (0..6)
+        .map(|idx| {
+            AiExternalUsageRecordInput::new(
+                format!("conc-dedupe-{idx:02}"),
+                AiHarnessDriverKind::new("codex").unwrap(),
+                AiHarnessInstanceId::new("codex-conc-parity").unwrap(),
+                ProviderKind::OpenAi,
+                format!("ext-conc-sess-{}", idx % 2),
+                "gpt-5.4",
+                base_ts + idx,
+            )
+            .with_tokens(100, 20, 5, 30, 10)
+            .with_cost_microunits(1_500)
+        })
+        .collect();
+
+    let writers = 4usize;
+    let barrier = Arc::new(tokio::sync::Barrier::new(writers));
+    let mut handles = Vec::with_capacity(writers);
+    for _ in 0..writers {
+        let ingestion = Arc::clone(&ingestion);
+        let barrier = Arc::clone(&barrier);
+        let scope = scope.clone();
+        let alice = alice.clone();
+        let batch = batch.clone();
+        handles.push(tokio::spawn(async move {
+            barrier.wait().await;
+            ingestion
+                .ingest_external_usage(AiExternalUsageIngestionRequest::new(scope, alice, batch))
+                .await
+        }));
+    }
+
+    let mut total_inserted = 0usize;
+    let mut total_skipped = 0usize;
+    for handle in handles {
+        let outcome = handle
+            .await
+            .expect("concurrent ingest task should not panic")
+            .expect("concurrent duplicate ingest must succeed via ConstraintViolation retry");
+        assert_eq!(outcome.inserted_count + outcome.duplicate_skipped_count, 6);
+        total_inserted += outcome.inserted_count;
+        total_skipped += outcome.duplicate_skipped_count;
+    }
+    assert_eq!(
+        total_inserted, 6,
+        "each unique record inserted exactly once"
+    );
+    assert_eq!(
+        total_skipped,
+        6 * (writers - 1),
+        "all duplicate races skipped idempotently"
+    );
+
+    // 2. Atomic batch rollback on conflict partway through a batch on PG/MSSQL:
+    //    record #0 (`conc-aaa-rollback-check`, sorts first) must roll back when
+    //    record #1 (`conc-dedupe-00`) conflicts on token count.
+    let err = ingestion
+        .ingest_external_usage(AiExternalUsageIngestionRequest::new(
+            scope.clone(),
+            alice.clone(),
+            vec![
+                AiExternalUsageRecordInput::new(
+                    "conc-aaa-rollback-check",
+                    AiHarnessDriverKind::new("codex").unwrap(),
+                    AiHarnessInstanceId::new("codex-conc-parity").unwrap(),
+                    ProviderKind::OpenAi,
+                    "ext-conc-rollback",
+                    "gpt-5.4",
+                    base_ts + 100,
+                )
+                .with_tokens(999, 0, 0, 111, 0),
+                AiExternalUsageRecordInput::new(
+                    "conc-dedupe-00",
+                    AiHarnessDriverKind::new("codex").unwrap(),
+                    AiHarnessInstanceId::new("codex-conc-parity").unwrap(),
+                    ProviderKind::OpenAi,
+                    "ext-conc-sess-0",
+                    "gpt-5.4",
+                    base_ts,
+                )
+                .with_tokens(888, 20, 5, 30, 10),
+            ],
+        ))
+        .await
+        .expect_err("payload conflict partway through batch must fail with Conflict");
+    assert!(matches!(err, AiError::Conflict));
+
+    let rollup = rollups
+        .usage_rollup(
+            &alice,
+            scope,
+            AiUsageRollupQuery::try_from(
+                AiUsageRollupQueryInput::new(base_ts - 60, base_ts + 3600)
+                    .with_timezone("UTC")
+                    .with_source(AiUsageSourceFilter::ExternalOnly),
+            )
+            .unwrap(),
+        )
+        .await
+        .expect("rollup after concurrent ingest and rollback should succeed");
+    assert_eq!(rollup.totals.record_count, 6);
+    assert_eq!(rollup.totals.uncached_input_tokens, 600);
+    assert_eq!(rollup.totals.cached_input_tokens, 120);
+    assert_eq!(rollup.totals.cache_write_input_tokens, 30);
+    assert_eq!(rollup.totals.output_tokens, 180);
+    assert_eq!(rollup.totals.reasoning_output_tokens, 60);
+    assert_eq!(rollup.totals.cost_microunits, 9_000);
+    assert_eq!(rollup.distinct_session_count, 2);
 }

@@ -161,13 +161,7 @@ async fn fixture_on_with_authorization(
         };
         user.token_claims.expires_at = Some(OffsetDateTime::now_utc() + Duration::minutes(5));
     }
-    // The session service stamps `next_attempt_at` from the real clock while
-    // `claim_next` compares against this fixed one, so a fixture pinned to
-    // "now" only claims when both land in the same second. Lead the real clock
-    // so the queued run is eligible regardless of where the boundary falls.
-    let clock = Arc::new(FixedClock::new(
-        OffsetDateTime::now_utc() + Duration::seconds(2),
-    ));
+    let clock = Arc::new(FixedClock::new(OffsetDateTime::now_utc()));
     let active = Arc::new(AtomicBool::new(true));
     let access_policy: Arc<dyn AiAccessPolicy> = Arc::new(AllowAll);
     let protection_policy: Arc<dyn AiContentProtectionPolicyResolver> = Arc::new(ProtectionPolicy);
@@ -196,7 +190,8 @@ async fn fixture_on_with_authorization(
         access_policy.clone(),
         protection_policy.clone(),
         content_protector.clone(),
-    );
+    )
+    .with_clock(clock.clone());
     let sessions = Arc::new(if extended {
         sessions.with_run_authorization(authorization.clone())
     } else {
@@ -870,6 +865,7 @@ async fn owner_retry_preserves_the_original_execution_selection_snapshot() {
             Arc::new(ProtectionPolicy),
             Arc::new(DatabaseManagedContentProtector),
         )
+        .with_clock(fixture.clock.clone())
         .with_execution_selection_resolver(Arc::new(FrozenSelection)),
     );
     let session = session(&fixture).await;

@@ -128,10 +128,7 @@ fn validate_record(
     if decision.manifest_hash != manifest.stable_hash()
         || decision.principal_subject.trim().is_empty()
         || decision.principal_subject.len() > 1_024
-        || manifest.scope.kind.trim().is_empty()
-        || manifest.scope.kind.len() > 128
-        || manifest.scope.id.trim().is_empty()
-        || manifest.scope.id.len() > 1_024
+        || !crate::domain::scope_within_persistence_bounds(&manifest.scope)
         || manifest.destination.trim().is_empty()
         || manifest.destination.len() > 1_024
         || decision.policy_version.trim().is_empty()

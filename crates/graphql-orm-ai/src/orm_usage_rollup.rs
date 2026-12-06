@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use agql_auth::AuthPrincipal;
 use async_trait::async_trait;
@@ -39,10 +40,20 @@ const MAXIMUM_INGEST_TRANSACTION_RETRIES: usize = 4;
 
 /// Validated deployment bounds for [`OrmAiUsageRollupService`] scans.
 ///
-/// These bounds prevent unbounded memory or database scan work on a single
-/// rollup query. If a query matches more than `max_rows_scanned` rows, the
-/// service fails closed with [`AiError::InvalidInput`] rather than returning
-/// silently partial totals.
+/// `max_rows_scanned` bounds the number of **matched** usage rows folded into
+/// memory across one rollup query (not raw database rows examined by the
+/// storage engine before filter predicates apply). If a query matches more
+/// than `max_rows_scanned` rows, the service fails closed with
+/// [`AiError::InvalidInput`] rather than returning silently partial totals.
+///
+/// Note on database indexing: `idx_graphql_orm_ai_usage_entries_created_id`
+/// indexes `(created_at DESC, id DESC)` without a scope prefix, so ORM-table
+/// rollup and detail queries read rows across scopes inside the requested time
+/// window before applying scope/principal filters. Rollup queries always
+/// require a bounded `[created_from, created_to)` interval (`<= 366 days`);
+/// callers of `usage_details` (`aiUsageDetails`) should likewise supply
+/// `created_from`/`created_to` to avoid scanning the full table for sparse
+/// scopes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AiUsageRollupLimits {
     max_rows_scanned: usize,
@@ -79,7 +90,8 @@ impl AiUsageRollupLimits {
         })
     }
 
-    /// Maximum total rows scanned across one rollup query before failing closed.
+    /// Maximum total matched rows folded across one rollup query before failing
+    /// closed.
     pub const fn max_rows_scanned(self) -> usize {
         self.max_rows_scanned
     }
@@ -730,13 +742,25 @@ impl AiUsageRollupService for OrmAiUsageRollupService {
 /// ORM-backed external harness usage ingestion service with server-side
 /// per-instance consent verification.
 ///
-/// Resolves every referenced `provider_instance_id` against the host's
-/// [`AiHarnessDiscoveryService`], requiring that the instance exists in
-/// `scope`, is enabled, matches `harness_kind`, and carries live
-/// `usage_access == AiHarnessUsageAccess::Allowed`. Enforces owner-principal
-/// tenant isolation, live runtime recovery epochs, and per-scope idempotent
+/// Resolves only the `provider_instance_id`s referenced by each batch against
+/// the host's [`AiHarnessDiscoveryService`] via
+/// [`AiHarnessDiscoveryService::resolve_harnesses`], requiring that every
+/// referenced instance exists in `scope`, is enabled, matches `harness_kind`,
+/// and carries live `usage_access == AiHarnessUsageAccess::Allowed`. Enforces
+/// owner-principal tenant isolation, live runtime recovery epochs, atomic
+/// batch rollback on payload conflict, and per-scope idempotent
 /// `(scope_key, dedupe_key)` deduplication (with bounded retries on concurrent
 /// duplicate writes).
+///
+/// # Trust and concurrency boundaries
+///
+/// - [`AiHarnessDiscoveryService`] is a **fully trusted host boundary**: its
+///   returned snapshots are the authoritative server-side consent source.
+/// - Consent verification runs **once before the write transaction** opens. A
+///   concurrent consent revocation that completes after verification succeeds
+///   and before the transaction commits may still allow that in-flight batch
+///   to commit (the standard pre-transaction TOCTOU window). Hosts that need
+///   strictly serialized revocation must coordinate around ingestion jobs.
 #[derive(Clone)]
 pub struct OrmAiExternalUsageIngestionService {
     database: Database<AiOrmBackend>,
@@ -763,12 +787,29 @@ impl OrmAiExternalUsageIngestionService {
         scope: &AiScope,
         records: &[ValidatedExternalRecord],
     ) -> Result<(), AiError> {
+        let mut required_instances: BTreeSet<(&AiHarnessInstanceId, &AiHarnessDriverKind)> =
+            BTreeSet::new();
+        let mut requested_id_set: BTreeSet<&str> = BTreeSet::new();
+        let mut requested_ids: Vec<AiHarnessInstanceId> = Vec::new();
+        for record in records {
+            required_instances.insert((&record.provider_instance_id, &record.harness_kind));
+            if requested_id_set.insert(record.provider_instance_id.as_str()) {
+                requested_ids.push(record.provider_instance_id.clone());
+            }
+        }
+
         let harnesses = self
             .harness_discovery
-            .list_harnesses(owner_principal, scope.clone())
+            .resolve_harnesses(owner_principal, scope.clone(), &requested_ids)
             .await?;
         let mut by_instance: BTreeMap<String, AiInstalledHarnessView> = BTreeMap::new();
         for harness in harnesses {
+            // Ignore any unrelated harness entries returned by a discovery
+            // implementation so an unrelated broken or duplicate entry never
+            // blocks ingestion for healthy referenced instances.
+            if !requested_id_set.contains(harness.instance_id.as_str()) {
+                continue;
+            }
             harness.validate()?;
             if by_instance
                 .insert(harness.instance_id.clone(), harness)
@@ -778,12 +819,6 @@ impl OrmAiExternalUsageIngestionService {
                     "duplicate harness instance returned by discovery service".to_owned(),
                 ));
             }
-        }
-
-        let mut required_instances: BTreeSet<(&AiHarnessInstanceId, &AiHarnessDriverKind)> =
-            BTreeSet::new();
-        for record in records {
-            required_instances.insert((&record.provider_instance_id, &record.harness_kind));
         }
 
         for (instance_id, harness_kind) in required_instances {
@@ -813,7 +848,10 @@ impl OrmAiExternalUsageIngestionService {
         records: Vec<ValidatedExternalRecord>,
         in_batch_skipped: usize,
     ) -> Result<Result<AiExternalUsageIngestionOutcome, AiError>, TransactionError> {
-        self.database
+        let deterministic_conflict = Arc::new(AtomicBool::new(false));
+        let conflict_flag = Arc::clone(&deterministic_conflict);
+        let outcome = self
+            .database
             .transaction(TransactionMode::StateMachine, move |tx| {
                 Box::pin(async move {
                     let _live = crate::orm_runtime_recovery::require_live_epoch(tx).await?;
@@ -847,7 +885,10 @@ impl OrmAiExternalUsageIngestionService {
                                     &principal_subject,
                                 )
                             {
-                                return Ok(Err(AiError::Conflict));
+                                // Return Err so the transaction rolls back all
+                                // earlier inserts in this batch atomically.
+                                conflict_flag.store(true, Ordering::Release);
+                                return Err(OrmPublicError::new(OrmErrorCode::Conflict));
                             }
                             duplicate_skipped_count += 1;
                             continue;
@@ -886,13 +927,23 @@ impl OrmAiExternalUsageIngestionService {
                         inserted_count += 1;
                     }
 
-                    Ok(Ok(AiExternalUsageIngestionOutcome {
+                    Ok(AiExternalUsageIngestionOutcome {
                         inserted_count,
                         duplicate_skipped_count,
-                    }))
+                    })
                 })
             })
-            .await
+            .await;
+
+        match outcome {
+            Ok(result) => Ok(Ok(result)),
+            Err(_) if deterministic_conflict.load(Ordering::Acquire) => {
+                // Transaction already rolled back; do not retry deterministic
+                // payload or duplicate-row mismatches.
+                Ok(Err(AiError::Conflict))
+            }
+            Err(error) => Err(error),
+        }
     }
 }
 
@@ -1083,13 +1134,17 @@ impl AiExternalUsageIngestionService for OrmAiExternalUsageIngestionService {
                     tokio::task::yield_now().await;
                 }
                 Err(TransactionError::Rejected(ref err) | TransactionError::Failed(ref err))
-                    if err.code == OrmErrorCode::Conflict
-                        && retry < MAXIMUM_INGEST_TRANSACTION_RETRIES =>
+                    if matches!(
+                        err.code,
+                        OrmErrorCode::ConstraintViolation | OrmErrorCode::Conflict
+                    ) && retry < MAXIMUM_INGEST_TRANSACTION_RETRIES =>
                 {
                     // A concurrent duplicate batch may have won the unique
                     // `(scope_key, dedupe_key)` insert between our check and
-                    // insert; retry once so exact duplicates skip idempotently
-                    // while payload mismatches still fail closed with Conflict.
+                    // insert (which surfaces as `ConstraintViolation` on
+                    // PostgreSQL, MSSQL, and SQLite); retry so exact
+                    // duplicates skip idempotently while payload mismatches
+                    // still roll back atomically and fail closed with Conflict.
                     tokio::task::yield_now().await;
                 }
                 Err(error) => return Err(map_transaction(error)),
@@ -1321,19 +1376,5 @@ fn to_non_negative_i64(value: u64) -> Result<i64, AiError> {
 }
 
 fn validate_scope(scope: &AiScope) -> Result<(), AiError> {
-    if scope.kind.trim().is_empty()
-        || scope.kind.len() > 128
-        || scope.kind.chars().any(is_control_or_format)
-        || scope.id.trim().is_empty()
-        || scope.id.len() > 512
-        || scope.id.chars().any(is_control_or_format)
-        || scope.tenant_id.as_ref().is_some_and(|tenant| {
-            tenant.trim().is_empty()
-                || tenant.len() > 512
-                || tenant.chars().any(is_control_or_format)
-        })
-    {
-        return Err(AiError::InvalidInput("invalid AI usage scope".to_owned()));
-    }
-    Ok(())
+    crate::domain::validate_ai_scope_no_control_or_format(scope, "invalid AI usage scope")
 }
