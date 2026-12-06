@@ -72,6 +72,17 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.290.0; `graphql-orm-macros` 0.290.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.29.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.50.0; `graphql-orm-ai` 0.202.0; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.29.0.
 
+- **No action** — Storage 0.32.0 (versions `0.30.0` and `0.31.0` reserved on
+  `next/breaking`) restores `missing_docs = "warn"` under `[lints.rust]` across
+  all storage targets and adds crate-level documentation to the example and
+  integration test targets with no public API or runtime changes (#1028).
+  ([Migration](../../crates/graphql-orm-storage/MIGRATION.md#0290-to-0320-restore-missing-docs-lint-coverage))
+- **No action** — Router 0.31.0 (version `0.30.0` reserved on `next/breaking`)
+  restores `missing_docs = "warn"` under `[lints.rust]` across all router
+  targets and adds crate-level documentation to the CLI binary, example, and
+  Unix smoke-test targets with no public API or runtime changes (#1028).
+  ([Migration](../../crates/graphql-orm-router/MIGRATION.md#0290-to-0310-restore-missing-docs-lint-coverage))
+
 ### workspace-2026.12.06.3
 
 Commit `6268b31902b4` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.06.3)

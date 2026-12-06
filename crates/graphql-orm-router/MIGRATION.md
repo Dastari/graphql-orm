@@ -10,6 +10,16 @@ supersedes: []
 
 # graphql-orm-router migration guide
 
+## 0.29.0 to 0.31.0: restore missing-docs lint coverage
+
+**No action.** Version `0.30.0` is reserved on the `next/breaking` branch; this
+release is strictly non-breaking with no public API, configuration, wire
+contract, or runtime behavior changes. Refresh the consumer lockfile with
+router `0.31.0`. `[lints.rust]` now enables `missing_docs = "warn"` alongside
+`unsafe_code = "forbid"` and `unexpected_cfgs` across all router targets, and
+the CLI binary, programmatic example, and Unix smoke-test crate roots carry
+crate-level documentation.
+
 ## 0.28.0 to 0.29.0: shared authority monitor respawn and shutdown handover hardening
 
 **No action.** This release is strictly internal and non-breaking. Existing
