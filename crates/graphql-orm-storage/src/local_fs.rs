@@ -169,6 +169,8 @@ impl Dir {
     /// Opens the configured root, following it if it is a link. Returns
     /// `None` when it does not exist.
     pub(crate) fn open_root(root: &Path) -> io::Result<Option<Self>> {
+        #[cfg(test)]
+        crate::local::async_poll_guard::assert_off_async_worker("Dir::open_root");
         match sys::open_root(root) {
             Ok(handle) => Ok(Some(Self {
                 path: root.to_path_buf(),
@@ -183,6 +185,8 @@ impl Dir {
     /// point at the root itself. Returns `None` when it does not exist, and a
     /// refusal (`is_refusal`) when the root is a link.
     pub(crate) fn open_root_nofollow(root: &Path) -> io::Result<Option<Self>> {
+        #[cfg(test)]
+        crate::local::async_poll_guard::assert_off_async_worker("Dir::open_root_nofollow");
         match sys::open_root_nofollow(root) {
             Ok(handle) => Ok(Some(Self {
                 path: root.to_path_buf(),

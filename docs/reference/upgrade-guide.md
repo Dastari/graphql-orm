@@ -84,6 +84,12 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   waiter failure-rotation cap while adding a true 60-second warning rate limit
   and mid-episode failure-kind auditing (#1128).
   [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01960-to-02000-scope-key-bounds-injectable-session-clock-and-usagewaiter-follow-ups)
+- **No action** — Storage 0.29.0 pipelines up to four non-overlapping SMB2
+  WRITE requests per upload (bounded by `max_transfer_concurrency`, recovering
+  the shared connection on mid-pipeline cancellation or retryable drain
+  errors), removes an extra buffer copy in `LocalStorageBackend::get_object`,
+  and decomposes `src/smb.rs` into private submodules (#1032).
+  [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0280-to-0290-smb-write-pipelining)
 - **No action** — AI 0.196.0 changes tests only: the session triage tests no
   longer fail intermittently on a wall-clock second boundary. No library,
   API, SDL or schema changes.
