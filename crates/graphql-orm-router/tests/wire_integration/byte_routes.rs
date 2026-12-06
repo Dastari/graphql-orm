@@ -16,7 +16,8 @@ const MAX_STREAMING_PEAK_GROWTH_BYTES: u64 = 48 * 1024 * 1024;
 pub(super) async fn run_child() {
     let public_listener = bind_public_child_listener();
     let public_address = public_listener.local_addr().unwrap();
-    let admin_listener = TcpListener::bind("127.0.0.1:0").expect("owned admin listener");
+    let admin_listener = TcpListener::bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("owned admin listener");
     let admin_address = admin_listener.local_addr().unwrap();
     let bytes = env::var(BYTES_ENDPOINT_ENV).expect("byte upstream endpoint");
     let down = env::var(DOWN_ENDPOINT_ENV).expect("unreachable endpoint");

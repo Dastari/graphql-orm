@@ -142,7 +142,7 @@ fn router_child_entrypoint() {
                 let public_listener = bind_public_child_listener();
                 let public_address = public_listener.local_addr().unwrap();
                 let admin_listener =
-                    TcpListener::bind("127.0.0.1:0").expect("owned admin listener");
+                    TcpListener::bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0))).expect("owned admin listener");
                 let admin_address = admin_listener.local_addr().unwrap();
                 let products_endpoint = env::var(PRODUCTS_ENDPOINT_ENV).unwrap();
                 let products_sdl = env::var(PRODUCTS_SDL_ENDPOINT_ENV).unwrap();
@@ -342,7 +342,7 @@ fn router_child_entrypoint() {
                     // subgraph error settings onto the fixture's RouterConfig.
                     let raw: Value = serde_json::from_str(&settings).unwrap();
                     let mut validation_doc = raw.clone();
-                    validation_doc["listener"] = json!("127.0.0.1:0");
+                    validation_doc["listener"] = json!(std::net::SocketAddr::from(([127, 0, 0, 1], 0)).to_string());
                     validation_doc["anonymousDevelopment"] = json!(true);
                     validation_doc["subgraphs"] = json!([{
                         "name": "products",
@@ -478,7 +478,8 @@ fn router_child_entrypoint() {
 }
 
 fn bind_public_child_listener() -> TcpListener {
-    TcpListener::bind("127.0.0.1:0").expect("owned public child listener")
+    TcpListener::bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("owned public child listener")
 }
 
 fn report_bound_listener(kind: &str, address: SocketAddr) {
@@ -746,7 +747,7 @@ impl ScopeMatcher for TestHierarchicalScopeMatcher {
 
 #[test]
 fn static_children_bind_their_own_ports_even_when_the_old_choice_is_occupied() {
-    let occupied = TcpListener::bind("127.0.0.1:0").unwrap();
+    let occupied = TcpListener::bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0))).unwrap();
     let products = LoopbackSubgraph::start(SubgraphKind::Products);
     let reviews = LoopbackSubgraph::start(SubgraphKind::Reviews);
     let products_sdl = LoopbackSdl::start(PRODUCTS_V1);
@@ -1865,7 +1866,10 @@ fn public_static_router_serves_only_after_complete_preparation() {
 
 #[test]
 fn prometheus_exporter_binds_only_its_separate_scrape_address() {
-    prometheus_exporter_case("127.0.0.2:0", false);
+    prometheus_exporter_case(
+        &std::net::SocketAddr::from(([127, 0, 0, 2], 0)).to_string(),
+        false,
+    );
 }
 
 #[test]
