@@ -1,0 +1,5 @@
+error: expected #[primary_key]
+ --> tests/ui/legacy_noop_field_marker_args.rs:6:5
+  |
+6 |     #[primary_key = true]
+  |     ^^^^^^^^^^^^^^^^^^^^^

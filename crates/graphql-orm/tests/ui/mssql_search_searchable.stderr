@@ -1,0 +1,5 @@
+error: full-text search (`#[graphql_orm(searchable(...))]`) is not supported for backend = "mssql"; supported backends are "sqlite" and "postgres"
+ --> tests/ui/mssql_search_searchable.rs:8:19
+  |
+8 |     #[graphql_orm(searchable(weight = "A"))]
+  |                   ^^^^^^^^^^

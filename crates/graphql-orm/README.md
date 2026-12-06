@@ -10,6 +10,11 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.297.0 aligns with `graphql-orm-macros` 0.297.0 to reject full-text
+search declarations on `backend = "mssql"` and remaining legacy/no-op attribute
+forms at compile time with spanned diagnostics (#542).
+[Migration](../../MIGRATION.md#reject-sql-server-search-declarations-and-legacy-no-op-attribute-forms-542).
+
 Version 0.293.0 gates `geo`, `geo-types`, `geojson`,
 `graphql_orm::graphql::orm::spatial`, and `#[graphql_orm(spatial(...))]`
 support behind the opt-in `spatial` Cargo feature instead of enabling geometry

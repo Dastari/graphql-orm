@@ -1,0 +1,5 @@
+error: operation authorization category `search` is not supported for backend = "mssql"; full-text search is supported only for "sqlite" and "postgres"
+ --> tests/ui/mssql_search_operation_authorization.rs:6:19
+  |
+6 |     categories = ["search"],
+  |                   ^^^^^^^^

@@ -470,7 +470,17 @@ pub(crate) fn relation_traversal_authorization_tokens(
 fn parse_operation_authorizations(
     attrs: &[syn::Attribute],
 ) -> syn::Result<HashMap<String, FixedOperationAuthorization>> {
+    Ok(parse_operation_authorizations_with_spans(attrs)?.0)
+}
+
+fn parse_operation_authorizations_with_spans(
+    attrs: &[syn::Attribute],
+) -> syn::Result<(
+    HashMap<String, FixedOperationAuthorization>,
+    HashMap<String, proc_macro2::Span>,
+)> {
     let mut authorizations = HashMap::new();
+    let mut category_spans = HashMap::new();
 
     for attr in attrs {
         if !attr.path().is_ident("graphql_orm") {
@@ -719,6 +729,7 @@ fn parse_operation_authorizations(
                         "unsupported operation authorization category; expected a generated GraphQL operation category",
                     ));
                 }
+                let category_span = category.span();
                 if authorizations
                     .insert(category_value.clone(), authorization.clone())
                     .is_some()
@@ -728,11 +739,12 @@ fn parse_operation_authorizations(
                         format!("duplicate operation authorization category `{category_value}`"),
                     ));
                 }
+                category_spans.insert(category_value, category_span);
             }
         }
     }
 
-    Ok(authorizations)
+    Ok((authorizations, category_spans))
 }
 
 #[derive(Clone)]
@@ -2051,7 +2063,8 @@ fn generate_graphql_operations_unfiltered(
     let struct_name = &input.ident;
     let struct_name_str = struct_name.to_string();
     let entity_meta = parse_entity_metadata(&input.attrs)?;
-    let operation_authorizations = parse_operation_authorizations(&input.attrs)?;
+    let (operation_authorizations, operation_authorization_spans) =
+        parse_operation_authorizations_with_spans(&input.attrs)?;
     let mutations_disabled = entity_meta
         .mutations
         .as_ref()
@@ -2234,6 +2247,24 @@ fn generate_graphql_operations_unfiltered(
         }
     };
     crate::entity::validate_host_timestamp_fields(fields, !entity_meta.schema_only)?;
+    let parsed_fields = fields
+        .iter()
+        .map(|field| {
+            Ok(crate::entity::ParsedField {
+                field: field.clone(),
+                meta: parse_field_metadata(field)?,
+            })
+        })
+        .collect::<syn::Result<Vec<_>>>()?;
+    crate::entity::validate_backend_search_declarations(backend, &entity_meta, &parsed_fields)?;
+    if backend == BackendKind::Mssql
+        && let Some(&span) = operation_authorization_spans.get("search")
+    {
+        return Err(syn::Error::new(
+            span,
+            "operation authorization category `search` is not supported for backend = \"mssql\"; full-text search is supported only for \"sqlite\" and \"postgres\"",
+        ));
+    }
 
     let graphql_rename_fields = entity_meta.graphql_rename_fields.as_deref();
     let serde_rename_all = entity_meta.serde_rename_all.as_deref();
@@ -10088,7 +10119,7 @@ fn generated_updates_quote_the_implicit_timestamp_column() {
 
     let policy = writable_fixture_arguments();
     let input = syn::parse_quote! {
-        #[graphql_entity(table = "timestamp_records", #policy)]
+        #[graphql_entity(table = "timestamp_records" #policy)]
         struct TimestampRecord {
             #[primary_key]
             id: String,

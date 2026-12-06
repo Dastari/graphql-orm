@@ -339,6 +339,7 @@ jobs:
             cargo nextest run -p graphql-orm --locked --no-default-features --features "$backend" --test runtime_record_contracts --test runtime_default_sort
           done
           cargo nextest run -p graphql-orm --locked --no-default-features --features mssql --test compile_ui default_sort_ui::
+          cargo nextest run -p graphql-orm --locked --no-default-features --features mssql --test compile_ui mssql_search_ui::
           cargo nextest run -p graphql-orm --locked --no-default-features --features mssql --test compile_ui mssql_temporal_column_ui::
           cargo nextest run -p graphql-orm --locked --no-default-features --features mssql,chrono,time --test compile_ui mssql_temporal_column_ui::a_chrono_type_name_cannot_exempt_a_different_resolved_type
       - name: Verify nested create on owned PostgreSQL

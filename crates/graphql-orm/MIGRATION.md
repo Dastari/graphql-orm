@@ -12,6 +12,26 @@ supersedes: []
 
 ## Breaking release (unreleased)
 
+### Reject SQL Server search declarations and legacy no-op attribute forms (#542)
+
+**Action needed** in `graphql-orm` / `graphql-orm-macros` 0.297.0 for SQL Server
+(`mssql`) entities that declared full-text search attributes or entities using
+silently ignored legacy/no-op attribute forms.
+
+`GraphQLEntity`, `RepositoryEntity`, `GraphQLSchemaEntity`, and
+`GraphQLOperations` now reject `#[graphql_orm(search(...))]`, `searchable(...)`,
+`search_json(...)`, `search_relation(...)`, `allow_search_document`,
+`query_shapes` containing `"search"`, and `operation_authorization` targeting
+`"search"` on `backend = "mssql"` with spanned compile-time errors. Remaining
+legacy/no-op attribute forms (unknown options in entity/field `graphql_entity`,
+`repository_entity`, `graphql_orm`, and `spatial`; standalone `#[index]` /
+`#[unique_index]`; empty `#[graphql_orm()]` / `#[backup()]` / `#[transform()]` /
+`#[filterable()]`; malformed `#[db_column]` and `#[filterable = "..."]`; and
+unexpected arguments on bare field marker attributes) are also rejected at
+compile time.
+
+[Workspace migration guide](../../MIGRATION.md#reject-sql-server-search-declarations-and-legacy-no-op-attribute-forms-542)
+
 ### Require statically exposed relation fields for `search_relation` (#1139)
 
 **Action needed** in `graphql-orm` / `graphql-orm-macros` 0.291.0 for entities
