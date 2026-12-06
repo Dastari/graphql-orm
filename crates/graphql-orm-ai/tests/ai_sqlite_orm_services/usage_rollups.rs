@@ -2,8 +2,6 @@
 //! GraphQL control-plane root, and 0.88.0 -> 0.90.0 backup/restore tests
 //! (#1055, ADR-0016).
 
-#![cfg(feature = "sqlite")]
-
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 

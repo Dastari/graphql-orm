@@ -4,8 +4,6 @@
 //! the crate answers for its own custody records. Host entities and the
 //! handle returned to host code keep the host's answer.
 
-#![cfg(feature = "sqlite")]
-
 use std::any::Any;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};

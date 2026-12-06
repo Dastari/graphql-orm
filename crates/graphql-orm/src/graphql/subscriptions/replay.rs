@@ -99,6 +99,13 @@ impl<T: Clone + Send + Sync + 'static> ChangedReplay<T> {
     /// preimages are reclaimed even on idle entities without running a 1 Hz
     /// polling task per idle ring.
     fn ensure_reaper(self: &Arc<Self>, retained: &mut Retention<T>) {
+        if retained
+            .reaper
+            .as_ref()
+            .is_some_and(tokio::task::AbortHandle::is_finished)
+        {
+            retained.reaper = None;
+        }
         if retained.reaper.is_some() || retained.retired || retained.entries.is_empty() {
             return;
         }
@@ -588,5 +595,50 @@ mod tests {
         assert!(ring.expired(ring.open(&token, &binding).unwrap()));
         assert!(ring.retained().entries.is_empty());
         assert!(ring.retained().reaper.is_none());
+    }
+
+    #[test]
+    fn ensure_reaper_respawns_after_previous_runtime_shuts_down() {
+        let (sender, _) = broadcast::channel(8);
+        let ring = ChangedReplay::new(&sender);
+        let event = || Witness::<(), DefaultBackend>::new((), vec![], false, vec![]).unwrap();
+
+        let rt1 = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        rt1.block_on(async {
+            ring.publish(&sender, event(), 1);
+            assert!(ring.retained().reaper.is_some());
+        });
+        drop(rt1);
+
+        assert!(
+            ring.retained()
+                .reaper
+                .as_ref()
+                .is_some_and(tokio::task::AbortHandle::is_finished)
+        );
+
+        let rt2 = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap();
+        rt2.block_on(async {
+            ring.publish(&sender, event(), 1);
+            assert!(
+                ring.retained()
+                    .reaper
+                    .as_ref()
+                    .is_some_and(|handle| !handle.is_finished()),
+                "a live reaper must be spawned on the new runtime"
+            );
+            tokio::task::yield_now().await;
+            tokio::time::advance(MAX_AGE).await;
+            tokio::task::yield_now().await;
+            assert!(ring.retained().entries.is_empty());
+            assert!(ring.retained().reaper.is_none());
+        });
     }
 }

@@ -1,7 +1,6 @@
 //! Runtime-composed GraphQL collections reach AI capability indexes through the
 //! runtime semantic catalogue, with the same descriptions, classification and
 //! export as their SDL, and no separate input.
-#![cfg(feature = "sqlite")]
 use graphql_orm::graphql::orm::*;
 use graphql_orm::graphql::runtime::*;
 use graphql_orm::prelude::*;

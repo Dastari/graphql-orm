@@ -1,7 +1,5 @@
 //! ORM-backed AI policy and provider configuration.
 
-#![cfg(feature = "sqlite")]
-
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};

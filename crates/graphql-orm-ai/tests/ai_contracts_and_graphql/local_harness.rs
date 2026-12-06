@@ -1,7 +1,5 @@
 //! Local harness process, output, and failure contracts.
 
-#![cfg(feature = "local-harness")]
-
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 

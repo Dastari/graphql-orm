@@ -10,6 +10,31 @@ supersedes: []
 
 # Migration Guide
 
+## 0.292.0: Dialect-aware sort deduplication, replay reaper recovery, and Inflector removal
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together (skipping
+`0.291.0`, reserved on `next/breaking`). Public APIs, GraphQL SDL, operation
+catalogues, and authorization invariants remain unchanged.
+
+- **Dialect-aware `ORDER BY` column deduplication (refs #1030):**
+  batched relation and primary-key `ORDER BY` deduplication now compares parsed
+  column names directly without re-parsing unquoted names, so quoted columns
+  containing dots or quote characters (such as `[a.b]` or `["q"]`) deduplicate
+  reliably. Matching is also dialect-aware: ASCII case-insensitive on SQL
+  Server and SQLite (preventing SQL Server error 169 on case-differing column
+  spellings), while PostgreSQL folds unquoted identifiers to lowercase and
+  preserves exact case on double-quoted identifiers. Debug builds also assert
+  that deduplicated sort clauses preserve exact bind-placeholder counts.
+- **`Changed` replay expiry reaper recovery across runtimes (refs #1030):**
+  reusing a subscription replay ring on a new Tokio runtime after an earlier
+  runtime shuts down now detects the finished reaper handle and spawns a fresh
+  expiry reaper instead of leaving the stale handle in place.
+- **Direct `Inflector` dependency removed from `graphql-orm-macros` (refs #1030):**
+  `graphql-orm-macros` no longer depends directly on the unmaintained
+  `Inflector` crate; handwritten resolver, input, wrapper, and relation naming
+  uses a local pure-Rust implementation matching `async-graphql-derive`
+  byte-for-byte.
+
 ## 0.290.0: SQLite live rebuild support for inline column CHECK constraints
 
 **No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together. Public
