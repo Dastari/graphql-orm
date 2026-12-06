@@ -3,7 +3,7 @@ title: "Resumable multipart uploads"
 kind: reference
 status: active
 owner: graphql-orm-storage-maintainers
-last_reviewed: 2026-11-12
+last_reviewed: 2026-12-06
 review_by: 2027-04-30
 supersedes: []
 ---
@@ -97,15 +97,21 @@ be retried with the same handle and receipts. The retry reports success when it
 can verify that the object it would publish is already there.
 
 - **S3** sends completion once. A retry after a lost response finds the upload
-  gone (`NoSuchUpload`). It then `HEAD`s the key, and reports success only when
-  two things match the receipts:
-  - the object's size equals the receipts' total;
-  - its ETag equals the multipart ETag computed from the receipts: the MD5 of
-    the concatenated part MD5s, then `-` and the part count.
+  gone (`NoSuchUpload`). It then `HEAD`s the key with checksum mode enabled,
+  and reports success only when the object's size equals the receipts' total
+  and one of these matches the receipts:
+  - its composite `x-amz-checksum-sha256` equals the composite SHA-256 of the
+    receipts (the base64 SHA-256 of the concatenated raw part digests followed
+    by `-` and the part count), which also works when the ETag is opaque (for
+    example under SSE-KMS);
+  - otherwise (for providers that return only `FULL_OBJECT` checksums or no
+    SHA-256 checksums), its ETag equals the legacy multipart ETag computed from
+    the receipts: the MD5 of the concatenated part MD5s, then `-` and the part
+    count.
 
   Otherwise the retry fails with `UnknownUpload`, including on providers whose
-  part ETags are not MD5s, where the check isn't possible. The returned
-  `sha256_hex` is none.
+  checksums and part ETags cannot be verified. The returned `sha256_hex` is
+  none.
 - **Local** storage can crash after publishing the object but before removing
   the staged parts. A retry then finds the staged parts and an existing target.
   Under `if_not_exists`, the retry reports success and removes the staged parts
@@ -135,9 +141,13 @@ Parts are staged under `<root>/.graphql-orm-storage/multipart/<upload_id>/`,
 outside the visible key space: listing never returns them. The directory holds a
 manifest, one data file per part and one receipt per part number. Every file is
 written to a temporary name, fsynced and renamed into place, and the directory
-is fsynced, so staged parts survive a crash or restart. Starting an upload
-makes the staging directories durable up to the root, as described in
-[listing order and durability](blob-store.md#listing-prefixes-order-and-durability).
+is fsynced, so staged parts survive a crash or restart. Concurrent part uploads
+to the same upload write and fsync their data and temporary receipt files in
+parallel, then batch their receipt renames and directory syncs under the upload
+lock while keeping every part data file durable before its receipt is renamed
+and every receipt durable before returning or reclaiming superseded data files.
+Starting an upload makes the staging directories durable up to the root, as
+described in [listing order and durability](blob-store.md#listing-prefixes-order-and-durability).
 
 Receipt commits, completion and abort hold an exclusive advisory lock
 (`<upload_id>.lock`, through `std::fs::File::lock`). The operating system

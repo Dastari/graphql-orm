@@ -10,6 +10,27 @@ supersedes: []
 
 # Migration Guide
 
+## 0.32.0 to 0.33.0: local multipart commit batching and S3 SigV4a trimming
+
+**No action.** No public API or stored data format changes. Refresh the
+consumer lockfile with storage `0.33.0`.
+
+- `LocalStorageBackend::upload_part` now writes and fsyncs temporary receipt
+  files outside the upload advisory lock and batches concurrent part receipt
+  commits and directory syncs per upload while preserving strict
+  data-before-receipt crash-safety ordering. Single-part
+  `LocalStorageBackend::complete_multipart` verifies the staged part and
+  computes `sha256_hex` in a single SHA-256 pass.
+- The `s3` feature no longer activates `aws-sdk-s3/sigv4a` (dropping `p256`
+  and related elliptic-curve transitive crates). `S3StorageBackend` always
+  configures a single explicit region and endpoint URL using SigV4; a host that
+  uses AWS S3 Multi-Region Access Points directly on `aws-sdk-s3` elsewhere in
+  its binary can enable `aws-sdk-s3`'s `sigv4a` feature in its own manifest.
+  `md-5` remains enabled under `s3` to preserve retry recognition on
+  S3-compatible providers that omit composite SHA-256 checksums, and the exact
+  `picky` / `picky-krb` pins remain under `smb` for lockfile-free downstream
+  resolutions against `sspi 0.16.1`.
+
 ## 0.29.0 to 0.32.0: restore missing-docs lint coverage
 
 **No action.** Versions `0.30.0` and `0.31.0` are reserved on the
