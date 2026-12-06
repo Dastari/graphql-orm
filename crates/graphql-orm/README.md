@@ -10,6 +10,13 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.290.0 adds SQLite live table rebuild support for inline column-level
+`CHECK (...)` and `CONSTRAINT <name> CHECK (...)` constraints during
+`SetCheckConstraints` and `AlterColumn` migrations (preserving retained inline
+checks and keeping unmodeled or ambiguous constraints fail-closed) and hardens
+SQLite `CHECK` introspection tokenization (#1155).
+[Migration](../../MIGRATION.md#02900-sqlite-live-rebuild-support-for-inline-column-check-constraints).
+
 Version 0.289.0 fixes batched relation `ORDER BY` deduplication against grouping
 foreign-key columns while preserving bound sort values, fixes qualified and
 escaped identifier/sort parsing across `query`, `runtime_schema`, and macro

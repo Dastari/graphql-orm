@@ -10,6 +10,9 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.290.0 aligns with
+[ORM 0.290.0](../../MIGRATION.md#02900-sqlite-live-rebuild-support-for-inline-column-check-constraints).
+
 Version 0.289.0 updates `backend_table_name_is_reserved` to respect
 backend-specific delimiters and escapes, removes unused generated async helpers
 left after #1134 (`__gom_upsert_with_mutation_context`, append-only

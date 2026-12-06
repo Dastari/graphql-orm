@@ -14,6 +14,20 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.290.0
+
+- **No action** (refs #1155). Support inline column-level `CHECK (...)` and
+  `CONSTRAINT <name> CHECK (...)` constraints during SQLite live table rebuilds
+  (`sqlite_unique_rebuild::rewrite_table`) and tighten SQLite `CHECK`
+  introspection (`parse_sqlite_check_constraints`). `SetCheckConstraints` and
+  `AlterColumn` migrations now recognize unnamed and named inline `CHECK`
+  constraints (including multiple inline checks, nested parentheses, quoted
+  strings/identifiers, comments, and combinations with other column constraints),
+  strip only matched removed checks, preserve retained inline checks on altered
+  columns, and continue to fail closed with `UnsupportedCapability` on
+  unmodeled, mismatched, or ambiguous inline constraints.
+  [Migration](MIGRATION.md#02900-sqlite-live-rebuild-support-for-inline-column-check-constraints)
+
 ## Unreleased - ORM/macros 0.289.0
 
 - **No action** (refs #1030). Deduplicate caller `ORDER BY` terms against grouping

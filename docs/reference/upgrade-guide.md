@@ -72,6 +72,13 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.286.0; `graphql-orm-macros` 0.286.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.29.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.34.0; `graphql-orm-ai` 0.200.0; `graphql-orm-ai-harnesses` 0.2.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.28.0.
 
+- **No action** — ORM/macros 0.290.0 adds SQLite live table rebuild support for
+  legacy inline column-level `CHECK (...)` and `CONSTRAINT <name> CHECK (...)`
+  constraints across `SetCheckConstraints` and `AlterColumn` migrations while
+  preserving retained inline checks and keeping unmodeled, mismatched, or
+  ambiguous constraints fail-closed, and hardens SQLite `CHECK` introspection
+  tokenization for quoted names, bracket identifiers, and comments (#1155).
+  ([Migration](../../MIGRATION.md#02900-sqlite-live-rebuild-support-for-inline-column-check-constraints))
 - **No action** — Router 0.29.0 hardens the shared WebSocket authority monitor
   lifecycle: respawning the monitor while existing receivers remain subscribed
   triggers an immediate broadcast so open sockets re-check recorded generations
