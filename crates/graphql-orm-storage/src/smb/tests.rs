@@ -92,7 +92,7 @@ struct RecordingWriter {
 
 #[async_trait]
 impl SmbBlockWriter for RecordingWriter {
-    async fn write_block(&self, bytes: &[u8], offset: u64) -> Result<usize, StorageError> {
+    async fn write_block(&self, bytes: Arc<[u8]>, offset: u64) -> Result<usize, StorageError> {
         let request = self.requests.fetch_add(1, Ordering::Relaxed);
         self.offsets.lock().expect("offset lock").push(offset);
         self.request_lengths
@@ -103,10 +103,13 @@ impl SmbBlockWriter for RecordingWriter {
             return Ok(0);
         }
         let count = self.partial_limit.unwrap_or(bytes.len()).min(bytes.len());
-        self.bytes
-            .lock()
-            .expect("bytes lock")
-            .extend_from_slice(&bytes[..count]);
+        let start = usize::try_from(offset).expect("offset fits usize");
+        let end = start + count;
+        let mut data = self.bytes.lock().expect("bytes lock");
+        if data.len() < end {
+            data.resize(end, 0);
+        }
+        data[start..end].copy_from_slice(&bytes[..count]);
         Ok(count)
     }
 }
@@ -116,14 +119,18 @@ async fn write_test_stream(
     stream: StorageByteStream,
     request_limit: usize,
 ) -> Result<BlobWriteOutcome, StorageError> {
+    let cancelled_in_flight = AtomicBool::new(false);
     write_stream_to_writer(
         writer,
         stream,
         request_limit,
+        write::WRITE_PIPELINE_DEPTH,
         &SmbDiagnosticCounters::default(),
         None,
+        &cancelled_in_flight,
     )
     .await
+    .map_err(|failure| failure.error)
 }
 
 async fn simulate_cached_directory(cache: &DirectoryCache, path: &str, remote_creates: &AtomicU64) {
@@ -1356,27 +1363,47 @@ async fn multiple_chunks_and_small_negotiated_limit_preserve_output() {
 
 #[tokio::test]
 async fn partial_writes_advance_offsets_without_losing_bytes() {
-    let writer = RecordingWriter {
-        partial_limit: Some(3),
-        ..RecordingWriter::default()
-    };
     let input = Bytes::from_static(b"partial write response");
-
-    let outcome = write_test_stream(&writer, StorageByteStream::from_bytes(input.clone()), 8)
+    for pipeline_depth in [1, write::WRITE_PIPELINE_DEPTH] {
+        let writer = RecordingWriter {
+            partial_limit: Some(3),
+            ..RecordingWriter::default()
+        };
+        let cancelled_in_flight = AtomicBool::new(false);
+        let outcome = write_stream_to_writer(
+            &writer,
+            StorageByteStream::from_bytes(input.clone()),
+            8,
+            pipeline_depth,
+            &SmbDiagnosticCounters::default(),
+            None,
+            &cancelled_in_flight,
+        )
         .await
         .expect("partial writes");
+        assert!(!cancelled_in_flight.load(Ordering::Acquire));
 
-    assert_eq!(outcome.size_bytes, input.len() as u64);
-    assert_eq!(&*writer.bytes.lock().expect("bytes lock"), input.as_ref());
-    let offsets = writer.offsets.lock().expect("offset lock");
-    assert_eq!(offsets.first(), Some(&0));
-    let request_lengths = writer.request_lengths.lock().expect("request lengths");
-    let mut next_offset = 0;
-    for (&offset, &length) in offsets.iter().zip(request_lengths.iter()) {
-        assert_eq!(offset, next_offset);
-        next_offset += length.min(3) as u64;
+        assert_eq!(outcome.size_bytes, input.len() as u64);
+        assert_eq!(outcome.sha256_hex, format!("{:x}", Sha256::digest(&input)));
+        assert_eq!(&*writer.bytes.lock().expect("bytes lock"), input.as_ref());
+        let offsets = writer.offsets.lock().expect("offset lock");
+        let request_lengths = writer.request_lengths.lock().expect("request lengths");
+        let mut ranges: Vec<(u64, u64)> = offsets
+            .iter()
+            .zip(request_lengths.iter())
+            .map(|(&offset, &length)| (offset, offset + length.min(3) as u64))
+            .collect();
+        ranges.sort_unstable();
+        let mut next_offset = 0;
+        for (start, end) in ranges {
+            assert_eq!(
+                start, next_offset,
+                "ranges must be contiguous without gaps or overlap"
+            );
+            next_offset = end;
+        }
+        assert_eq!(next_offset, outcome.size_bytes);
     }
-    assert_eq!(next_offset, outcome.size_bytes);
 }
 
 #[tokio::test]
@@ -1973,4 +2000,603 @@ fn reads_respect_the_negotiated_maximum_and_memory_cap() {
     assert_eq!(read_request_limit(524_288).unwrap(), 524_288);
     assert_eq!(read_request_limit(u32::MAX).unwrap(), READ_REQUEST_CAP);
     assert!(read_request_limit(0).is_err());
+}
+
+#[tokio::test]
+async fn pipelined_writes_bound_concurrency_and_preserve_out_of_order_bytes() {
+    use std::sync::atomic::AtomicUsize;
+
+    struct PipelinedWriter {
+        in_flight: AtomicUsize,
+        peak_in_flight: AtomicUsize,
+        first_wave: tokio::sync::Barrier,
+        bytes: std::sync::Mutex<Vec<u8>>,
+        requests: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl SmbBlockWriter for PipelinedWriter {
+        async fn write_block(&self, bytes: Arc<[u8]>, offset: u64) -> Result<usize, StorageError> {
+            let current = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+            self.peak_in_flight.fetch_max(current, Ordering::SeqCst);
+            let index = self.requests.fetch_add(1, Ordering::SeqCst);
+            if index < write::WRITE_PIPELINE_DEPTH {
+                // Force all 4 slots of the first wave to be in flight together.
+                self.first_wave.wait().await;
+            }
+            // Complete earlier offsets slightly later to exercise out-of-order responses.
+            let delay_ms = u64::try_from(
+                (write::WRITE_PIPELINE_DEPTH - (index % write::WRITE_PIPELINE_DEPTH)) * 2,
+            )
+            .unwrap_or(1);
+            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+            let start = usize::try_from(offset).expect("offset fits usize");
+            let end = start + bytes.len();
+            let mut data = self.bytes.lock().expect("bytes lock");
+            if data.len() < end {
+                data.resize(end, 0);
+            }
+            data[start..end].copy_from_slice(&bytes);
+            self.in_flight.fetch_sub(1, Ordering::SeqCst);
+            Ok(bytes.len())
+        }
+    }
+
+    const BLOCK: usize = 16 * 1024;
+    const BLOCKS: usize = 10;
+    let input: Vec<u8> = (0..(BLOCK * BLOCKS))
+        .map(|i| u8::try_from((i * 13 + 7) % 251).expect("byte"))
+        .collect();
+    let expected_hash = format!("{:x}", Sha256::digest(&input));
+    let writer = PipelinedWriter {
+        in_flight: AtomicUsize::new(0),
+        peak_in_flight: AtomicUsize::new(0),
+        first_wave: tokio::sync::Barrier::new(write::WRITE_PIPELINE_DEPTH),
+        bytes: std::sync::Mutex::new(Vec::new()),
+        requests: AtomicUsize::new(0),
+    };
+
+    let cancelled_in_flight = AtomicBool::new(false);
+    let outcome = write_stream_to_writer(
+        &writer,
+        StorageByteStream::from_bytes(Bytes::from(input.clone())),
+        BLOCK,
+        write::WRITE_PIPELINE_DEPTH,
+        &SmbDiagnosticCounters::default(),
+        None,
+        &cancelled_in_flight,
+    )
+    .await
+    .expect("pipelined upload");
+    assert!(!cancelled_in_flight.load(Ordering::Acquire));
+
+    assert_eq!(outcome.size_bytes, u64::try_from(input.len()).expect("len"));
+    assert_eq!(outcome.sha256_hex, expected_hash);
+    assert_eq!(&*writer.bytes.lock().expect("bytes lock"), &input);
+    assert_eq!(
+        writer.peak_in_flight.load(Ordering::SeqCst),
+        write::WRITE_PIPELINE_DEPTH,
+        "upload must saturate the bounded pipeline without exceeding it"
+    );
+    assert_eq!(writer.in_flight.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn pipelined_writes_drain_on_non_retryable_and_stream_errors_only() {
+    use std::sync::atomic::AtomicUsize;
+
+    struct FailingWriter {
+        retryable_failure: bool,
+        hang_siblings: bool,
+        started: AtomicUsize,
+        settled: AtomicUsize,
+        gate: tokio::sync::Barrier,
+    }
+
+    #[async_trait]
+    impl SmbBlockWriter for FailingWriter {
+        async fn write_block(&self, bytes: Arc<[u8]>, _offset: u64) -> Result<usize, StorageError> {
+            let index = self.started.fetch_add(1, Ordering::SeqCst);
+            self.gate.wait().await;
+            if index == 0 {
+                self.settled.fetch_add(1, Ordering::SeqCst);
+                return Err(remote_error(
+                    if self.retryable_failure {
+                        StorageProviderErrorKind::Timeout
+                    } else {
+                        StorageProviderErrorKind::Protocol
+                    },
+                    "write",
+                    "injected write error",
+                    self.retryable_failure,
+                ));
+            }
+            if self.hang_siblings {
+                std::future::pending::<()>().await;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+            self.settled.fetch_add(1, Ordering::SeqCst);
+            Ok(bytes.len())
+        }
+    }
+
+    // Non-retryable error: all in-flight writes must settle before returning
+    // so credits return cleanly to the shared SMB connection.
+    let non_retryable = FailingWriter {
+        retryable_failure: false,
+        hang_siblings: false,
+        started: AtomicUsize::new(0),
+        settled: AtomicUsize::new(0),
+        gate: tokio::sync::Barrier::new(write::WRITE_PIPELINE_DEPTH),
+    };
+    let payload = Bytes::from(vec![9_u8; 4 * 1024 * write::WRITE_PIPELINE_DEPTH]);
+    let cancelled_in_flight = AtomicBool::new(false);
+    let failure = write_stream_to_writer(
+        &non_retryable,
+        StorageByteStream::from_bytes(payload.clone()),
+        4 * 1024,
+        write::WRITE_PIPELINE_DEPTH,
+        &SmbDiagnosticCounters::default(),
+        None,
+        &cancelled_in_flight,
+    )
+    .await
+    .expect_err("non-retryable failure");
+    assert!(!failure.error.is_retryable());
+    assert!(
+        !failure.recover_connection,
+        "cleanly drained non-retryable failure should not reconnect"
+    );
+    assert_eq!(
+        non_retryable.settled.load(Ordering::SeqCst),
+        write::WRITE_PIPELINE_DEPTH,
+        "remaining in-flight writes must drain on non-retryable errors"
+    );
+
+    // Retryable error: returns promptly without waiting on stuck siblings.
+    let retryable = FailingWriter {
+        retryable_failure: true,
+        hang_siblings: true,
+        started: AtomicUsize::new(0),
+        settled: AtomicUsize::new(0),
+        gate: tokio::sync::Barrier::new(write::WRITE_PIPELINE_DEPTH),
+    };
+    let cancelled_in_flight = AtomicBool::new(false);
+    let failure = tokio::time::timeout(
+        Duration::from_secs(2),
+        write_stream_to_writer(
+            &retryable,
+            StorageByteStream::from_bytes(payload),
+            4 * 1024,
+            write::WRITE_PIPELINE_DEPTH,
+            &SmbDiagnosticCounters::default(),
+            None,
+            &cancelled_in_flight,
+        ),
+    )
+    .await
+    .expect("retryable failure must not hang waiting on stuck siblings")
+    .expect_err("retryable failure");
+    assert!(failure.error.is_retryable());
+    assert!(failure.recover_connection);
+
+    // Source stream error: in-flight writes must drain cleanly before returning.
+    struct SlowOkWriter {
+        settled: AtomicUsize,
+    }
+    #[async_trait]
+    impl SmbBlockWriter for SlowOkWriter {
+        async fn write_block(&self, bytes: Arc<[u8]>, _offset: u64) -> Result<usize, StorageError> {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            self.settled.fetch_add(1, Ordering::SeqCst);
+            Ok(bytes.len())
+        }
+    }
+    let slow_ok = SlowOkWriter {
+        settled: AtomicUsize::new(0),
+    };
+    let failing_stream = StorageByteStream::new(Box::pin(stream::iter(vec![
+        Ok(Bytes::from(vec![1_u8; 4 * 1024])),
+        Ok(Bytes::from(vec![2_u8; 4 * 1024])),
+        Err(StorageError::Provider {
+            backend: "test-source".to_string(),
+            message: "stream error".to_string(),
+            retryable: true,
+        }),
+    ])));
+    let cancelled_in_flight = AtomicBool::new(false);
+    let failure = write_stream_to_writer(
+        &slow_ok,
+        failing_stream,
+        4 * 1024,
+        write::WRITE_PIPELINE_DEPTH,
+        &SmbDiagnosticCounters::default(),
+        None,
+        &cancelled_in_flight,
+    )
+    .await
+    .expect_err("source stream failure");
+    assert!(failure.error.to_string().contains("stream error"));
+    assert!(
+        !failure.recover_connection,
+        "cleanly drained source stream error should not force SMB reconnect"
+    );
+    assert_eq!(
+        slow_ok.settled.load(Ordering::SeqCst),
+        2,
+        "in-flight writes must drain before returning a source stream error"
+    );
+}
+
+#[tokio::test]
+async fn mixed_non_retryable_and_retryable_drain_signals_connection_recovery() {
+    use std::sync::atomic::AtomicUsize;
+
+    struct MixedDrainWriter {
+        started: AtomicUsize,
+        gate: tokio::sync::Barrier,
+    }
+
+    #[async_trait]
+    impl SmbBlockWriter for MixedDrainWriter {
+        async fn write_block(
+            &self,
+            _bytes: Arc<[u8]>,
+            _offset: u64,
+        ) -> Result<usize, StorageError> {
+            let index = self.started.fetch_add(1, Ordering::SeqCst);
+            self.gate.wait().await;
+            match index {
+                0 => Err(remote_error(
+                    StorageProviderErrorKind::Capacity,
+                    "write",
+                    "disk full",
+                    false,
+                )),
+                1 => {
+                    // Fail retryably after write 0 so the non-retryable error
+                    // triggers draining first, then the sibling hits a timeout.
+                    tokio::time::sleep(Duration::from_millis(15)).await;
+                    Err(remote_error(
+                        StorageProviderErrorKind::Timeout,
+                        "write",
+                        "operation timed out",
+                        true,
+                    ))
+                }
+                _ => {
+                    // Stuck siblings prove draining stops as soon as the
+                    // retryable sibling error is observed.
+                    std::future::pending::<()>().await;
+                    unreachable!()
+                }
+            }
+        }
+    }
+
+    // 1. Final drain path (exactly pipeline_depth blocks, EOF reached).
+    let final_drain_writer = MixedDrainWriter {
+        started: AtomicUsize::new(0),
+        gate: tokio::sync::Barrier::new(write::WRITE_PIPELINE_DEPTH),
+    };
+    let final_payload = Bytes::from(vec![7_u8; 4 * 1024 * write::WRITE_PIPELINE_DEPTH]);
+    let cancelled = AtomicBool::new(false);
+    let failure = tokio::time::timeout(
+        Duration::from_secs(2),
+        write_stream_to_writer(
+            &final_drain_writer,
+            StorageByteStream::from_bytes(final_payload),
+            4 * 1024,
+            write::WRITE_PIPELINE_DEPTH,
+            &SmbDiagnosticCounters::default(),
+            None,
+            &cancelled,
+        ),
+    )
+    .await
+    .expect("final drain must stop on retryable sibling")
+    .expect_err("mixed final drain failure");
+    assert_eq!(
+        provider_error_kind(&failure.error),
+        Some(StorageProviderErrorKind::Capacity),
+        "root non-retryable error must be preserved"
+    );
+    assert!(
+        failure.recover_connection,
+        "retryable sibling seen during final drain must request connection recovery"
+    );
+
+    // 2. Mid-stream drain_pending_writes path (more blocks than pipeline_depth).
+    let mid_stream_writer = MixedDrainWriter {
+        started: AtomicUsize::new(0),
+        gate: tokio::sync::Barrier::new(write::WRITE_PIPELINE_DEPTH),
+    };
+    let mid_payload = Bytes::from(vec![8_u8; 4 * 1024 * (write::WRITE_PIPELINE_DEPTH + 2)]);
+    let cancelled = AtomicBool::new(false);
+    let failure = tokio::time::timeout(
+        Duration::from_secs(2),
+        write_stream_to_writer(
+            &mid_stream_writer,
+            StorageByteStream::from_bytes(mid_payload),
+            4 * 1024,
+            write::WRITE_PIPELINE_DEPTH,
+            &SmbDiagnosticCounters::default(),
+            None,
+            &cancelled,
+        ),
+    )
+    .await
+    .expect("mid-stream drain must stop on retryable sibling")
+    .expect_err("mixed mid-stream drain failure");
+    assert_eq!(
+        provider_error_kind(&failure.error),
+        Some(StorageProviderErrorKind::Capacity),
+        "root non-retryable error must be preserved"
+    );
+    assert!(
+        failure.recover_connection,
+        "retryable sibling seen during mid-stream drain must request connection recovery"
+    );
+
+    // 3. Non-retryable source stream error while an in-flight write fails retryably.
+    struct StreamDrainRetryableWriter {
+        started: AtomicUsize,
+    }
+    #[async_trait]
+    impl SmbBlockWriter for StreamDrainRetryableWriter {
+        async fn write_block(
+            &self,
+            _bytes: Arc<[u8]>,
+            _offset: u64,
+        ) -> Result<usize, StorageError> {
+            let index = self.started.fetch_add(1, Ordering::SeqCst);
+            if index == 0 {
+                tokio::time::sleep(Duration::from_millis(15)).await;
+                Err(remote_error(
+                    StorageProviderErrorKind::ConnectionLost,
+                    "write",
+                    "connection reset",
+                    true,
+                ))
+            } else {
+                std::future::pending::<()>().await;
+                unreachable!()
+            }
+        }
+    }
+    let source_drain_writer = StreamDrainRetryableWriter {
+        started: AtomicUsize::new(0),
+    };
+    let failing_stream = StorageByteStream::new(Box::pin(stream::iter(vec![
+        Ok(Bytes::from(vec![1_u8; 4 * 1024])),
+        Ok(Bytes::from(vec![2_u8; 4 * 1024])),
+        Err(StorageError::Provider {
+            backend: "test-source".to_string(),
+            message: "non-retryable source error".to_string(),
+            retryable: false,
+        }),
+    ])));
+    let cancelled = AtomicBool::new(false);
+    let failure = tokio::time::timeout(
+        Duration::from_secs(2),
+        write_stream_to_writer(
+            &source_drain_writer,
+            failing_stream,
+            4 * 1024,
+            write::WRITE_PIPELINE_DEPTH,
+            &SmbDiagnosticCounters::default(),
+            None,
+            &cancelled,
+        ),
+    )
+    .await
+    .expect("source drain must stop on retryable write sibling")
+    .expect_err("source stream failure");
+    assert!(
+        failure
+            .error
+            .to_string()
+            .contains("non-retryable source error")
+    );
+    assert!(
+        failure.recover_connection,
+        "retryable write failure seen while draining after source error must request recovery"
+    );
+}
+
+#[tokio::test]
+async fn dropping_upload_mid_pipeline_marks_recovery_while_idle_drop_does_not() {
+    use std::sync::atomic::AtomicUsize;
+
+    struct HangingPipelineWriter {
+        started: AtomicUsize,
+        all_in_flight: tokio::sync::Notify,
+    }
+
+    #[async_trait]
+    impl SmbBlockWriter for HangingPipelineWriter {
+        async fn write_block(
+            &self,
+            _bytes: Arc<[u8]>,
+            _offset: u64,
+        ) -> Result<usize, StorageError> {
+            let count = self.started.fetch_add(1, Ordering::SeqCst) + 1;
+            if count == write::WRITE_PIPELINE_DEPTH {
+                self.all_in_flight.notify_one();
+            }
+            std::future::pending::<()>().await;
+            unreachable!()
+        }
+    }
+
+    let writer = Arc::new(HangingPipelineWriter {
+        started: AtomicUsize::new(0),
+        all_in_flight: tokio::sync::Notify::new(),
+    });
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let payload = Bytes::from(vec![5_u8; 4 * 1024 * write::WRITE_PIPELINE_DEPTH]);
+    let task_writer = Arc::clone(&writer);
+    let task_cancelled = Arc::clone(&cancelled);
+    let task = tokio::spawn(async move {
+        let _ = write_stream_to_writer(
+            task_writer.as_ref(),
+            StorageByteStream::from_bytes(payload),
+            4 * 1024,
+            write::WRITE_PIPELINE_DEPTH,
+            &SmbDiagnosticCounters::default(),
+            None,
+            task_cancelled.as_ref(),
+        )
+        .await;
+    });
+    tokio::time::timeout(Duration::from_secs(2), writer.all_in_flight.notified())
+        .await
+        .expect("all pipeline slots entered write_block");
+    assert!(
+        !cancelled.load(Ordering::Acquire),
+        "flag stays false while writes are still running"
+    );
+    task.abort();
+    let _ = task.await;
+    assert!(
+        cancelled.load(Ordering::Acquire),
+        "dropping upload mid-pipeline must mark connection recovery needed"
+    );
+
+    // Dropping an upload while idle between writes (no in-flight WRITE) must
+    // not force an unnecessary reconnect.
+    let ok_writer = Arc::new(RecordingWriter::default());
+    let idle_cancelled = Arc::new(AtomicBool::new(false));
+    let idle_diagnostics = Arc::new(SmbDiagnosticCounters::default());
+    let task_writer = Arc::clone(&ok_writer);
+    let task_cancelled = Arc::clone(&idle_cancelled);
+    let task_diagnostics = Arc::clone(&idle_diagnostics);
+    let idle_stream = StorageByteStream::new(Box::pin(
+        stream::once(async { Ok(Bytes::from(vec![3_u8; 4 * 1024])) }).chain(stream::pending()),
+    ));
+    let idle_task = tokio::spawn(async move {
+        let _ = write_stream_to_writer(
+            task_writer.as_ref(),
+            idle_stream,
+            4 * 1024,
+            write::WRITE_PIPELINE_DEPTH,
+            task_diagnostics.as_ref(),
+            None,
+            task_cancelled.as_ref(),
+        )
+        .await;
+    });
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while idle_diagnostics.bytes_uploaded.load(Ordering::Relaxed) == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("first batch completed");
+    idle_task.abort();
+    let _ = idle_task.await;
+    assert!(
+        !idle_cancelled.load(Ordering::Acquire),
+        "dropping an idle upload with no writes in flight must not request recovery"
+    );
+}
+
+#[tokio::test]
+async fn dropped_mid_pipeline_cleanup_recovers_connection_without_waiting_for_stalled_close() {
+    let recovered = Arc::new(AtomicBool::new(false));
+    let removed = Arc::new(AtomicBool::new(false));
+    let (close_tx, close_rx) = tokio::sync::oneshot::channel::<Result<(), StorageError>>();
+    let (recovered_tx, recovered_rx) = tokio::sync::oneshot::channel::<()>();
+
+    let recovered_flag = Arc::clone(&recovered);
+    let removed_flag = Arc::clone(&removed);
+    let recovered_tx = Arc::new(tokio::sync::Mutex::new(Some(recovered_tx)));
+    let cleanup = tokio::spawn(async move {
+        cleanup_dropped_write(
+            "temp.uploading",
+            true,
+            async move { close_rx.await.expect("close signal") },
+            || {
+                let recovered_flag = Arc::clone(&recovered_flag);
+                let recovered_tx = Arc::clone(&recovered_tx);
+                async move {
+                    recovered_flag.store(true, Ordering::SeqCst);
+                    if let Some(tx) = recovered_tx.lock().await.take() {
+                        let _ = tx.send(());
+                    }
+                }
+            },
+            |_key| {
+                let removed_flag = Arc::clone(&removed_flag);
+                async move {
+                    removed_flag.store(true, Ordering::SeqCst);
+                    Ok(())
+                }
+            },
+        )
+        .await;
+    });
+
+    // Connection recovery must complete immediately even while `close` is
+    // stalled waiting for a credit on the exhausted connection.
+    tokio::time::timeout(Duration::from_secs(2), recovered_rx)
+        .await
+        .expect("recovery must not wait behind a stalled close")
+        .expect("recovery signal");
+    assert!(recovered.load(Ordering::SeqCst));
+    assert!(!removed.load(Ordering::SeqCst));
+
+    close_tx
+        .send(Err(remote_error(
+            StorageProviderErrorKind::Timeout,
+            "close",
+            "operation timed out",
+            true,
+        )))
+        .expect("unblock close");
+    cleanup.await.expect("cleanup task");
+    assert!(removed.load(Ordering::SeqCst));
+
+    // When no writes were dropped in flight and close succeeds, no reconnect runs.
+    let idle_recoveries = Arc::new(AtomicU64::new(0));
+    let idle_recoveries_clone = Arc::clone(&idle_recoveries);
+    cleanup_dropped_write(
+        "temp.uploading",
+        false,
+        async { Ok(()) },
+        || {
+            let idle_recoveries = Arc::clone(&idle_recoveries_clone);
+            async move {
+                idle_recoveries.fetch_add(1, Ordering::SeqCst);
+            }
+        },
+        |_key| async { Ok(()) },
+    )
+    .await;
+    assert_eq!(idle_recoveries.load(Ordering::SeqCst), 0);
+
+    // When no writes were dropped in flight but close fails retryably, reconnect runs.
+    let close_fail_recoveries = Arc::new(AtomicU64::new(0));
+    let close_fail_recoveries_clone = Arc::clone(&close_fail_recoveries);
+    cleanup_dropped_write(
+        "temp.uploading",
+        false,
+        async {
+            Err(remote_error(
+                StorageProviderErrorKind::Timeout,
+                "close",
+                "operation timed out",
+                true,
+            ))
+        },
+        || {
+            let close_fail_recoveries = Arc::clone(&close_fail_recoveries_clone);
+            async move {
+                close_fail_recoveries.fetch_add(1, Ordering::SeqCst);
+            }
+        },
+        |_key| async { Ok(()) },
+    )
+    .await;
+    assert_eq!(close_fail_recoveries.load(Ordering::SeqCst), 1);
 }

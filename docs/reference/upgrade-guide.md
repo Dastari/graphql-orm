@@ -79,6 +79,12 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   `scalar_object` dispatch to entities with `federation_key` and
   `derived_scalar` fields without changing generated public APIs, SDL, or SQL.
   [Migration](../../MIGRATION.md#02850-hoisted-repository-write-modes-and-extended-scalar-object-dispatch)
+- **No action** — Storage 0.29.0 pipelines up to four non-overlapping SMB2
+  WRITE requests per upload (bounded by `max_transfer_concurrency`, recovering
+  the shared connection on mid-pipeline cancellation or retryable drain
+  errors), removes an extra buffer copy in `LocalStorageBackend::get_object`,
+  and decomposes `src/smb.rs` into private submodules (#1032).
+  [Storage migration](../../crates/graphql-orm-storage/MIGRATION.md#0280-to-0290-smb-write-pipelining)
 - **No action** — AI 0.196.0 changes tests only: the session triage tests no
   longer fail intermittently on a wall-clock second boundary. No library,
   API, SDL or schema changes.
