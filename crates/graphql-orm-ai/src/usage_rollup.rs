@@ -165,6 +165,10 @@ pub struct AiUsageRollupQueryInput {
     /// including standard IANA aliases/links such as `"US/Eastern"` and
     /// `"Etc/GMT+5"`). Defaults to `"UTC"`. Raw numeric offset strings such as
     /// `"+05:00"` or `"-04:00"` are rejected.
+    ///
+    /// Bundled tzdb rules come from `jiff-tzdb` (workspace lockfile: IANA tzdb
+    /// `2026f` via `jiff-tzdb 0.1.10`); downstream consumers govern the exact
+    /// tzdb release through their own `Cargo.lock`.
     pub timezone: Option<String>,
     /// Optional grouping dimensions in addition to `time_bucket`.
     pub group_by: Option<Vec<AiUsageRollupDimension>>,
@@ -794,7 +798,7 @@ impl AiUsageRollupView {
 
 /// One immutable 5-channel usage detail fact (strictly additive companion to
 /// [`crate::AiUsageView`]).
-#[derive(Clone, Debug, PartialEq, Eq, SimpleObject)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, SimpleObject)]
 #[cfg_attr(graphql_case_pascal, graphql(rename_fields = "PascalCase"))]
 #[non_exhaustive]
 pub struct AiUsageDetailView {
@@ -854,6 +858,19 @@ pub struct AiUsageDetailView {
     pub cache_savings_microunits: Option<i64>,
     /// Event/commit timestamp in Unix seconds.
     pub created_at: i64,
+}
+
+impl AiUsageDetailView {
+    /// Creates a zeroed detail view with the required identity fields for
+    /// custom [`AiUsageRollupService`] implementations.
+    pub fn new(id: Uuid, source: AiUsageRecordSource, created_at: i64) -> Self {
+        Self {
+            id,
+            source,
+            created_at,
+            ..Self::default()
+        }
+    }
 }
 
 /// One keyset edge in [`AiUsageDetailConnection`].
@@ -917,6 +934,11 @@ pub trait AiUsageRollupService: Send + Sync {
 
     /// Returns one bounded keyset page of 5-channel usage detail facts under
     /// current [`crate::AiUsageAccessPolicy`] authority.
+    ///
+    /// For ORM-sourced rows, `idx_graphql_orm_ai_usage_entries_created_id`
+    /// indexes `(created_at DESC, id DESC)` without a scope prefix, so callers
+    /// should supply `created_from` and/or `created_to` in `filter` to keep
+    /// database scans bounded on sparse scopes.
     ///
     /// # Errors
     ///
@@ -1042,17 +1064,24 @@ impl AiExternalUsageRecordInput {
 /// # Security boundaries
 ///
 /// - Consent is **never** caller-supplied on this request. Implementations such
-///   as [`crate::OrmAiExternalUsageIngestionService`] resolve each record's
-///   `provider_instance_id` server-side against the host's live
-///   [`crate::AiHarnessDiscoveryService`] and fail closed with
-///   [`AiError::Forbidden`] unless every referenced instance exists in `scope`,
-///   is enabled, matches `harness_kind`, and has
-///   `usage_access == AiHarnessUsageAccess::Allowed`.
+///   as [`crate::OrmAiExternalUsageIngestionService`] resolve only the
+///   `provider_instance_id`s referenced by the batch server-side against the
+///   host's live [`crate::AiHarnessDiscoveryService`] (a fully trusted host
+///   boundary) and fail closed with [`AiError::Forbidden`] unless every
+///   referenced instance exists in `scope`, is enabled, matches `harness_kind`,
+///   and has `usage_access == AiHarnessUsageAccess::Allowed`.
+/// - Consent verification runs once before the write transaction opens (so a
+///   revocation racing concurrently with an already-verified in-flight batch
+///   may still allow that batch to commit).
 /// - `owner_principal` is the host-bound local owner attributed to every
 ///   ingested record, and its tenant boundary (when present) must exactly
 ///   match `scope.tenant_id`.
 /// - Deduplication is scoped by `ai_scope_key(&scope)` + `dedupe_key` so
 ///   tenants cannot collide with or probe each other's deduplication keys.
+/// - Batch ingestion is atomic on payload conflict: if any record conflicts
+///   with an already-persisted row for `(scope_key, dedupe_key)`, the entire
+///   batch transaction rolls back and zero records from that batch are
+///   committed.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct AiExternalUsageIngestionRequest {
@@ -1161,6 +1190,10 @@ impl AiUsageRollupQueryRoot {
     }
 
     /// Returns a bounded keyset window of 5-channel usage detail facts.
+    ///
+    /// Supplying `created_from` and/or `created_to` in `filter` is recommended
+    /// so ORM usage-entry scans remain bounded by
+    /// `idx_graphql_orm_ai_usage_entries_created_id` (`created_at DESC, id DESC`).
     async fn ai_usage_details(
         &self,
         context: &Context<'_>,

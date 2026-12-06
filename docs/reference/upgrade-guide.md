@@ -100,6 +100,29 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   removes temporary `String` allocations in GraphQL-name and scope-template
   validation. Wire format, fingerprints, and public APIs are unchanged.
   [Router protocol migration](../../crates/graphql-orm-router-protocol/MIGRATION.md#060-to-070-streaming-fingerprinting-and-zero-clone-descriptor-builds)
+- **Action needed** for hosts whose SQLite/PostgreSQL `AiScope` components can
+  exceed 450 UTF-16 units per component or 768 combined units (no schema
+  migration; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`; `0.197.0`–`0.199.0`
+  reserved on `next/breaking`). AI 0.200.0 tightens shared `AiScope` UTF-16
+  bounds (`450` units/component, `1_536` combined UTF-16 bytes) — including
+  egress (`orm_egress.rs`) and tool-call contexts (`orm_tools.rs`), which drop
+  from 1,024-byte `scope.id` to 450 UTF-16 units and now validate `tenant_id` —
+  so scopes fit MSSQL's 1,700-byte nonclustered index key limit while existing
+  over-bound SQLite/PostgreSQL rows stay readable through retention/export but
+  fail later writes, sends, or budget reservations with `AiError::InvalidInput`
+  (#1124); adds `OrmAiSessionService::with_clock` (#1126); makes external usage
+  ingestion atomic on mid-batch conflict, retries concurrent duplicates on
+  `ConstraintViolation`, adds `AiHarnessDiscoveryService::resolve_harnesses`
+  (filtering isolates unrelated invalid/duplicate *entries*, while hosts whose
+  `list_harnesses` fails as a whole must override `resolve_harnesses`; the
+  bundled `LocalHarnessControlPlaneHost` override is tracked as `#1137`), adds
+  `AiUsageDetailView::default`/`new`, and clarifies scan/index/tzdb/TOCTOU docs
+  (#1127); and removes the 8-per-pass waiter failure-rotation cap while adding
+  a true 60-second warning rate limit and best-effort, per-service-instance
+  mid-episode failure-kind auditing (in-memory cap 1,024 waiters, at most one
+  audit per distinct kind per episode; not re-audited across processes,
+  restarts, or after eviction) (#1128).
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#01960-to-02000-scope-key-bounds-injectable-session-clock-and-usagewaiter-follow-ups)
 - **No action** — Storage 0.29.0 pipelines up to four non-overlapping SMB2
   WRITE requests per upload (bounded by `max_transfer_concurrency`, recovering
   the shared connection on mid-pipeline cancellation or retryable drain
