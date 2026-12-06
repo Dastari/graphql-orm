@@ -10,6 +10,14 @@ supersedes: []
 
 # graphql-orm-backup
 
+Version 0.44.0 makes the built-in streaming export sinks (`StreamingTableUploadSink`
+and `CollectingPlanSink`) cancel-safe: dropping or cancelling a `write_table` future
+partway through (or before its first poll) poisons the sink so subsequent writes fail,
+`create_full_backup*` and `plan_full_backup` fail closed even if `export_full` returns
+`Ok(())`, no partial manifest is sealed, and uploaded snapshot payloads are cleaned up
+(#1148).
+[Migration](MIGRATION.md#0430-to-0440-cancel-safe-export-table-sinks-1148).
+
 Version 0.43.0 streams full backup export and restore one table at a time via
 `BackupTableExportSink`, `BackupTableExportSource`, and
 `FullExportObjectCollector` / `StaticFullExportObjectCollector` (preserving

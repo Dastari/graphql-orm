@@ -10,6 +10,19 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.44.0
+
+- **Fixed (No action, #1148):** Pre-latch the failure state on built-in
+  `BackupTableExportSink` implementations (`StreamingTableUploadSink` in
+  `create_full_backup*` and `CollectingPlanSink` in `plan_full_backup`) before
+  returning each `write_table` future and clear it only on `Ok(())` completion
+  (replacing it with the underlying error detail on `Err`). Dropping or
+  cancelling a `write_table` future partway through or before its first poll
+  now leaves the sink poisoned so subsequent writes fail, finalization fails
+  closed even if `export_full` returns `Ok(())`, no partial snapshot manifest
+  is sealed, and partial snapshot payloads are cleaned up.
+  - [Migration](MIGRATION.md#0430-to-0440-cancel-safe-export-table-sinks-1148).
+
 ## Unreleased - 0.43.0
 
 - **Breaking (Action needed, #1130):** Stream full backup export and restore one
