@@ -88,6 +88,24 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   fail-closed behavior for broken, disabled, denied, or unknown requested
   instances (#1137).
   [AI harnesses migration](../../crates/graphql-orm-ai-harnesses/MIGRATION.md#020-to-040-selective-harness-discovery-resolution)
+- **No action** — AI 0.202.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
+  `0.201.0` is reserved on `next/breaking`) fixes two `SseDecoder` framing bugs
+  (earliest-delimiter selection for mixed `\r\n\r\n`/`\n\n` chunks and per-event
+  size enforcement on multi-event chunks) while replacing quadratic buffer
+  shifting with cursor scanning, batches sequential retention deletes and N+1
+  reads in `OrmAiSessionRetentionService`, combines claim-candidate queries and
+  adds bounded jittered retry backoff in `OrmAiRunService`, and eliminates N+1
+  policy/tool-call/run queries in `OrmAiApprovalService::approvals` (#1035).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02000-to-02020-sse-decoder-fixes-retention-batching-claim-backoff-and-batched-approval-listing)
+- **No action** — AI tool profiles 0.50.0 (versions `0.35.0`–`0.49.0` are
+  reserved on `next/breaking`) shares internal `PlanSchema` values via
+  `Arc<Value>`, retains verbose query/mutation `argument_schema` trees lazily
+  after compile-time validation and fingerprinting, releases the
+  `variable_schema` mutex before validator compilation with bounded 128-entry
+  LRU eviction, shares pre-initialization `AiCapabilityIndex` caches via
+  `Arc<OnceLock<_>>` without duplicating per-root entries, and counts JSON
+  entry/schema bytes with a zero-allocation `io::Write` sink (#1035).
+  [Migration](../../crates/graphql-orm-ai-tool-profiles/MIGRATION.md#0500-plan-schema-sharing-lock-free-variable-schema-compilation-and-index-cache-sharing)
 
 ### workspace-2026.12.06.1
 

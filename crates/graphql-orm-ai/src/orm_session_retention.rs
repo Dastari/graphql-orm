@@ -49,6 +49,32 @@ const MAXIMUM_TITLE_MUTATION_DELETES_PER_PASS: i64 = 5_000;
 const MAXIMUM_SESSION_TRIAGE_DELETES_PER_PASS: i64 = 5_000;
 const MAXIMUM_SESSION_VISIT_DELETES_PER_PASS: i64 = 5_000;
 const MAXIMUM_RETENTION_QUERY_PAGE: i64 = 100;
+const RETENTION_BATCH_SIZE: usize = 200;
+
+async fn delete_ids_exact<T>(
+    tx: &mut graphql_orm::graphql::orm::MutationContext<'_, AiOrmBackend>,
+    ids: &[Uuid],
+    build_where: impl Fn(
+        Vec<Uuid>,
+    ) -> <T as graphql_orm::graphql::orm::MutationContextDeleteWhere<AiOrmBackend>>::WhereInput,
+) -> Result<(), OrmPublicError>
+where
+    T: graphql_orm::graphql::orm::MutationContextDeleteWhere<AiOrmBackend>
+        + graphql_orm::graphql::orm::Entity,
+{
+    for chunk in ids.chunks(RETENTION_BATCH_SIZE) {
+        let expected = i64::try_from(chunk.len())
+            .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?;
+        let deleted = tx
+            .delete_where::<T>(build_where(chunk.to_vec()))
+            .await
+            .map_err(OrmPublicError::from)?;
+        if deleted != expected {
+            return Err(OrmPublicError::new(OrmErrorCode::InternalError));
+        }
+    }
+    Ok(())
+}
 
 struct BoundedRetentionRows<T> {
     rows: Vec<T>,
@@ -860,11 +886,38 @@ impl OrmAiSessionRetentionService {
                                 proposal_groups.push((proposal, items.rows));
                             }
                             if !proposal_payload_purge_blocked {
-                                for (proposal, items) in &proposal_groups {
-                                    let Some(run) = tx
-                                        .find_by_id::<AiRunRecord>(&proposal.run_id)
+                                let proposal_run_ids = proposal_groups
+                                    .iter()
+                                    .map(|(proposal, _)| proposal.run_id)
+                                    .collect::<HashSet<_>>()
+                                    .into_iter()
+                                    .collect::<Vec<_>>();
+                                let mut proposal_runs_by_id =
+                                    HashMap::with_capacity(proposal_run_ids.len());
+                                for chunk in proposal_run_ids.chunks(RETENTION_BATCH_SIZE) {
+                                    let rows = tx
+                                        .query::<AiRunRecord>()
+                                        .filter(AiRunRecordWhereInput {
+                                            id: Some(UuidFilter {
+                                                in_list: Some(chunk.to_vec()),
+                                                ..Default::default()
+                                            }),
+                                            ..Default::default()
+                                        })
+                                        .internal_limit(
+                                            i64::try_from(chunk.len()).map_err(|_| {
+                                                OrmPublicError::new(OrmErrorCode::InternalError)
+                                            })?,
+                                        )
+                                        .fetch_all()
                                         .await
-                                        .map_err(OrmPublicError::from)?
+                                        .map_err(OrmPublicError::from)?;
+                                    for run in rows {
+                                        proposal_runs_by_id.insert(run.id, run);
+                                    }
+                                }
+                                for (proposal, items) in &proposal_groups {
+                                    let Some(run) = proposal_runs_by_id.get(&proposal.run_id)
                                     else {
                                         return Err(OrmPublicError::new(
                                             OrmErrorCode::InternalError,
@@ -1137,21 +1190,43 @@ impl OrmAiSessionRetentionService {
                                     .iter()
                                     .map(|approval| (approval.id, approval))
                                     .collect::<HashMap<_, _>>();
+                                let mut steps_by_id =
+                                    HashMap::with_capacity(eligible_call_ids.len());
+                                let eligible_call_id_list =
+                                    eligible_call_ids.iter().copied().collect::<Vec<_>>();
+                                for chunk in eligible_call_id_list.chunks(RETENTION_BATCH_SIZE) {
+                                    let rows = tx
+                                        .query::<AiRunStepRecord>()
+                                        .filter(AiRunStepRecordWhereInput {
+                                            id: Some(UuidFilter {
+                                                in_list: Some(chunk.to_vec()),
+                                                ..Default::default()
+                                            }),
+                                            ..Default::default()
+                                        })
+                                        .internal_limit(
+                                            i64::try_from(chunk.len()).map_err(|_| {
+                                                OrmPublicError::new(OrmErrorCode::InternalError)
+                                            })?,
+                                        )
+                                        .fetch_all()
+                                        .await
+                                        .map_err(OrmPublicError::from)?;
+                                    for step in rows {
+                                        steps_by_id.insert(step.id, step);
+                                    }
+                                }
                                 let mut eligible_approval_ids = HashSet::new();
                                 for call in &calls.rows {
                                     if !eligible_call_ids.contains(&call.id) {
                                         continue;
                                     }
-                                    let Some(step) = tx
-                                        .find_by_id::<AiRunStepRecord>(&call.id)
-                                        .await
-                                        .map_err(OrmPublicError::from)?
-                                    else {
+                                    let Some(step) = steps_by_id.get(&call.id) else {
                                         return Err(OrmPublicError::new(
                                             OrmErrorCode::InternalError,
                                         ));
                                     };
-                                    validate_tool_step(&step, call)?;
+                                    validate_tool_step(step, call)?;
                                     let approval = call
                                         .approval_id
                                         .and_then(|approval_id| approvals_by_id.get(&approval_id))
@@ -1401,22 +1476,14 @@ impl OrmAiSessionRetentionService {
                                 attachments_with_artifacts.push((attachment, artifacts.rows));
                             }
                             if !attachment_cleanup_blocked {
+                                let mut artifact_ids_to_delete = Vec::new();
+                                let mut attachment_ids_to_delete = Vec::new();
                                 for (attachment, artifacts) in attachments_with_artifacts {
                                     let mut artifact_dependency_remains = false;
                                     for artifact in artifacts {
                                         if attachment_artifact_ready_for_metadata_delete(&artifact)
                                         {
-                                            if !tx
-                                                .delete_by_id::<AiAttachmentArtifactRecord>(
-                                                    &artifact.id,
-                                                )
-                                                .await
-                                                .map_err(OrmPublicError::from)?
-                                            {
-                                                return Err(OrmPublicError::new(
-                                                    OrmErrorCode::InternalError,
-                                                ));
-                                            }
+                                            artifact_ids_to_delete.push(artifact.id);
                                             attachment_artifacts_deleted += 1;
                                             continue;
                                         }
@@ -1463,15 +1530,7 @@ impl OrmAiSessionRetentionService {
                                         continue;
                                     }
                                     if attachment_ready_for_metadata_delete(&attachment) {
-                                        if !tx
-                                            .delete_by_id::<AiAttachmentRecord>(&attachment.id)
-                                            .await
-                                            .map_err(OrmPublicError::from)?
-                                        {
-                                            return Err(OrmPublicError::new(
-                                                OrmErrorCode::InternalError,
-                                            ));
-                                        }
+                                        attachment_ids_to_delete.push(attachment.id);
                                         attachments_deleted += 1;
                                         continue;
                                     }
@@ -1511,6 +1570,30 @@ impl OrmAiSessionRetentionService {
                                     attachment_cleanups_requested += 1;
                                     attachment_cleanup_blocked = true;
                                 }
+                                delete_ids_exact::<AiAttachmentArtifactRecord>(
+                                    tx,
+                                    &artifact_ids_to_delete,
+                                    |ids| AiAttachmentArtifactRecordWhereInput {
+                                        id: Some(UuidFilter {
+                                            in_list: Some(ids),
+                                            ..Default::default()
+                                        }),
+                                        ..Default::default()
+                                    },
+                                )
+                                .await?;
+                                delete_ids_exact::<AiAttachmentRecord>(
+                                    tx,
+                                    &attachment_ids_to_delete,
+                                    |ids| AiAttachmentRecordWhereInput {
+                                        id: Some(UuidFilter {
+                                            in_list: Some(ids),
+                                            ..Default::default()
+                                        }),
+                                        ..Default::default()
+                                    },
+                                )
+                                .await?;
                             }
                         }
                     }
@@ -1583,6 +1666,41 @@ impl OrmAiSessionRetentionService {
                             [binding] => Some(binding.clone()),
                             _ => return Err(OrmPublicError::new(OrmErrorCode::InternalError)),
                         };
+                        let message_run_ids = messages
+                            .iter()
+                            .filter_map(|message| message.run_id)
+                            .collect::<HashSet<_>>()
+                            .into_iter()
+                            .collect::<Vec<_>>();
+                        let mut message_runs_by_id =
+                            HashMap::with_capacity(message_run_ids.len());
+                        for chunk in message_run_ids.chunks(RETENTION_BATCH_SIZE) {
+                            let rows = tx
+                                .query::<AiRunRecord>()
+                                .filter(AiRunRecordWhereInput {
+                                    id: Some(UuidFilter {
+                                        in_list: Some(chunk.to_vec()),
+                                        ..Default::default()
+                                    }),
+                                    ..Default::default()
+                                })
+                                .internal_limit(
+                                    i64::try_from(chunk.len()).map_err(|_| {
+                                        OrmPublicError::new(OrmErrorCode::InternalError)
+                                    })?,
+                                )
+                                .fetch_all()
+                                .await
+                                .map_err(OrmPublicError::from)?;
+                            for run in rows {
+                                message_runs_by_id.insert(run.id, run);
+                            }
+                        }
+                        let mut cached_context_checkpoints: Option<
+                            Result<Vec<AiContextCheckpointRecord>, ()>,
+                        > = None;
+                        let mut invalidated_checkpoint_ids = Vec::new();
+                        let mut block_ids_to_delete = Vec::new();
                         let mut retained_content_purged = false;
                         let mut previous_message_sequence = None;
                         for message in messages {
@@ -1599,11 +1717,7 @@ impl OrmAiSessionRetentionService {
                                 messages_blocked += 1;
                                 continue;
                             };
-                            let Some(run) = tx
-                                .find_by_id::<AiRunRecord>(&run_id)
-                                .await
-                                .map_err(OrmPublicError::from)?
-                            else {
+                            let Some(run) = message_runs_by_id.get(&run_id) else {
                                 return Err(OrmPublicError::new(OrmErrorCode::InternalError));
                             };
                             let run_state = AiRunState::from_persisted(&run.state)
@@ -1671,50 +1785,61 @@ impl OrmAiSessionRetentionService {
                                     _ => {}
                                 }
                             }
-                            let checkpoints = bounded_retention_rows!(
-                                tx,
-                                AiContextCheckpointRecord,
-                                AiContextCheckpointRecordWhereInput {
-                                    session_id: Some(UuidFilter {
-                                        eq: Some(session.id),
+                            if cached_context_checkpoints.is_none() {
+                                let checkpoints = bounded_retention_rows!(
+                                    tx,
+                                    AiContextCheckpointRecord,
+                                    AiContextCheckpointRecordWhereInput {
+                                        session_id: Some(UuidFilter {
+                                            eq: Some(session.id),
+                                            ..Default::default()
+                                        }),
                                         ..Default::default()
-                                    }),
-                                    ..Default::default()
-                                },
-                                maximum_context_checkpoints,
-                                retention_query_page_size
-                            );
-                            if checkpoints.overflowed {
-                                messages_blocked += 1;
-                                continue;
+                                    },
+                                    maximum_context_checkpoints,
+                                    retention_query_page_size
+                                );
+                                cached_context_checkpoints = if checkpoints.overflowed {
+                                    Some(Err(()))
+                                } else {
+                                    for checkpoint in &checkpoints.rows {
+                                        if checkpoint.id.is_nil()
+                                            || checkpoint.session_id != session.id
+                                            || checkpoint.through_sequence <= 0
+                                            || checkpoint.through_sequence > session.message_head
+                                            || checkpoint.source_hash.trim().is_empty()
+                                            || checkpoint.source_hash.len() > 512
+                                            || checkpoint.token_estimate < 0
+                                            || checkpoint.provider_kind.trim().is_empty()
+                                            || checkpoint.provider_model.trim().is_empty()
+                                        {
+                                            return Err(OrmPublicError::new(
+                                                OrmErrorCode::InternalError,
+                                            ));
+                                        }
+                                    }
+                                    Some(Ok(checkpoints.rows))
+                                };
                             }
-                            let mut invalidated_ids = Vec::new();
-                            for checkpoint in checkpoints.rows {
-                                if checkpoint.id.is_nil()
-                                    || checkpoint.session_id != session.id
-                                    || checkpoint.through_sequence <= 0
-                                    || checkpoint.through_sequence > session.message_head
-                                    || checkpoint.source_hash.trim().is_empty()
-                                    || checkpoint.source_hash.len() > 512
-                                    || checkpoint.token_estimate < 0
-                                    || checkpoint.provider_kind.trim().is_empty()
-                                    || checkpoint.provider_model.trim().is_empty()
-                                {
-                                    return Err(OrmPublicError::new(OrmErrorCode::InternalError));
+                            match cached_context_checkpoints.as_mut() {
+                                Some(Err(())) => {
+                                    messages_blocked += 1;
+                                    continue;
                                 }
-                                if checkpoint.through_sequence >= message.sequence {
-                                    invalidated_ids.push(checkpoint.id);
+                                Some(Ok(remaining_checkpoints)) => {
+                                    let mut kept =
+                                        Vec::with_capacity(remaining_checkpoints.len());
+                                    for checkpoint in remaining_checkpoints.drain(..) {
+                                        if checkpoint.through_sequence >= message.sequence {
+                                            invalidated_checkpoint_ids.push(checkpoint.id);
+                                            context_checkpoints_invalidated += 1;
+                                        } else {
+                                            kept.push(checkpoint);
+                                        }
+                                    }
+                                    *remaining_checkpoints = kept;
                                 }
-                            }
-                            for checkpoint_id in invalidated_ids {
-                                if !tx
-                                    .delete_by_id::<AiContextCheckpointRecord>(&checkpoint_id)
-                                    .await
-                                    .map_err(OrmPublicError::from)?
-                                {
-                                    return Err(OrmPublicError::new(OrmErrorCode::InternalError));
-                                }
-                                context_checkpoints_invalidated += 1;
+                                None => unreachable!(),
                             }
                             let updated = tx
                                 .compare_and_swap::<AiMessageRecord>(
@@ -1744,32 +1869,51 @@ impl OrmAiSessionRetentionService {
                                 return Err(OrmPublicError::new(OrmErrorCode::Conflict));
                             }
                             for block in blocks.rows {
-                                if !tx
-                                    .delete_by_id::<AiMessageBlockRecord>(&block.id)
-                                    .await
-                                    .map_err(OrmPublicError::from)?
-                                {
-                                    return Err(OrmPublicError::new(OrmErrorCode::InternalError));
-                                }
+                                block_ids_to_delete.push(block.id);
                                 blocks_deleted += 1;
                             }
                             messages_purged += 1;
                         }
+                        delete_ids_exact::<AiContextCheckpointRecord>(
+                            tx,
+                            &invalidated_checkpoint_ids,
+                            |ids| AiContextCheckpointRecordWhereInput {
+                                id: Some(UuidFilter {
+                                    in_list: Some(ids),
+                                    ..Default::default()
+                                }),
+                                ..Default::default()
+                            },
+                        )
+                        .await?;
+                        delete_ids_exact::<AiMessageBlockRecord>(
+                            tx,
+                            &block_ids_to_delete,
+                            |ids| AiMessageBlockRecordWhereInput {
+                                id: Some(UuidFilter {
+                                    in_list: Some(ids),
+                                    ..Default::default()
+                                }),
+                                ..Default::default()
+                            },
+                        )
+                        .await?;
                         if retained_content_purged && let Some(binding) = retained_binding.as_ref()
                         {
                             retire_purged_provider_session(tx, binding, now).await?;
                         }
                     }
 
-                    for event_id in &event_ids {
-                        if !tx
-                            .delete_by_id::<AiSessionEventRecord>(event_id)
-                            .await
-                            .map_err(OrmPublicError::from)?
-                        {
-                            return Err(OrmPublicError::new(OrmErrorCode::InternalError));
+                    delete_ids_exact::<AiSessionEventRecord>(tx, &event_ids, |ids| {
+                        AiSessionEventRecordWhereInput {
+                            id: Some(UuidFilter {
+                                in_list: Some(ids),
+                                ..Default::default()
+                            }),
+                            ..Default::default()
                         }
-                    }
+                    })
+                    .await?;
                     for event in &inbox_events {
                         let outcome = tx
                             .compare_and_swap::<AiInboxEventRecord>(
@@ -1798,15 +1942,18 @@ impl OrmAiSessionRetentionService {
                             return Err(OrmPublicError::new(OrmErrorCode::Conflict));
                         }
                     }
-                    for checkpoint_id in &context_checkpoint_ids {
-                        if !tx
-                            .delete_by_id::<AiContextCheckpointRecord>(checkpoint_id)
-                            .await
-                            .map_err(OrmPublicError::from)?
-                        {
-                            return Err(OrmPublicError::new(OrmErrorCode::InternalError));
-                        }
-                    }
+                    delete_ids_exact::<AiContextCheckpointRecord>(
+                        tx,
+                        &context_checkpoint_ids,
+                        |ids| AiContextCheckpointRecordWhereInput {
+                            id: Some(UuidFilter {
+                                in_list: Some(ids),
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        },
+                    )
+                    .await?;
 
                     let mut run_checkpoint_references_cleared = 0usize;
                     let mut run_checkpoint_purge_ready = false;
@@ -1953,29 +2100,47 @@ impl OrmAiSessionRetentionService {
                                         .is_some_and(run_state_is_retention_closed)
                             });
                             if runs_are_bounded && runs_are_terminal {
-                                for run in runs.rows {
-                                    let Some(checkpoint_id) = run.latest_checkpoint_id else {
-                                        continue;
-                                    };
-                                    let checkpoints = tx
+                                let checkpoint_ids = runs
+                                    .rows
+                                    .iter()
+                                    .filter_map(|run| run.latest_checkpoint_id)
+                                    .collect::<HashSet<_>>()
+                                    .into_iter()
+                                    .collect::<Vec<_>>();
+                                let mut checkpoints_by_id =
+                                    HashMap::with_capacity(checkpoint_ids.len());
+                                for chunk in checkpoint_ids.chunks(RETENTION_BATCH_SIZE) {
+                                    let rows = tx
                                         .project::<AiRunCheckpointRetentionProjection>()
                                         .filter(AiRunCheckpointRecordWhereInput {
                                             id: Some(UuidFilter {
-                                                eq: Some(checkpoint_id),
+                                                in_list: Some(chunk.to_vec()),
                                                 ..Default::default()
                                             }),
                                             ..Default::default()
                                         })
-                                        .internal_limit(2)
+                                        .internal_limit(
+                                            i64::try_from(chunk.len()).map_err(|_| {
+                                                OrmPublicError::new(OrmErrorCode::InternalError)
+                                            })?,
+                                        )
                                         .fetch_all()
                                         .await
                                         .map_err(OrmPublicError::from)?;
-                                    if checkpoints.len() != 1 {
+                                    for checkpoint in rows {
+                                        checkpoints_by_id.insert(checkpoint.id, checkpoint);
+                                    }
+                                }
+                                for run in runs.rows {
+                                    let Some(checkpoint_id) = run.latest_checkpoint_id else {
+                                        continue;
+                                    };
+                                    let Some(checkpoint) = checkpoints_by_id.get(&checkpoint_id)
+                                    else {
                                         return Err(OrmPublicError::new(
                                             OrmErrorCode::InternalError,
                                         ));
-                                    }
-                                    let checkpoint = &checkpoints[0];
+                                    };
                                     if checkpoint.id != checkpoint_id
                                         || checkpoint.run_id != run.id
                                         || checkpoint.attempt_id.is_nil()
@@ -2565,13 +2730,35 @@ impl OrmAiSessionRetentionService {
                         .map_err(OrmPublicError::from)?;
                     let mutation_page_was_full = i64::try_from(title_mutations.len()).ok()
                         == Some(MAXIMUM_TITLE_MUTATION_DELETES_PER_PASS);
-                    for mutation in title_mutations {
-                        if !tx
-                            .delete_by_id::<AiSessionTitleMutationRecord>(&mutation.id)
-                            .await
-                            .map_err(OrmPublicError::from)?
-                        {
-                            return Err(OrmPublicError::new(OrmErrorCode::InternalError));
+                    if !title_mutations.is_empty() {
+                        if !mutation_page_was_full {
+                            let expected = i64::try_from(title_mutations.len())
+                                .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?;
+                            let deleted = tx
+                                .delete_where::<AiSessionTitleMutationRecord>(
+                                    AiSessionTitleMutationRecordWhereInput {
+                                        session_id: Some(UuidFilter {
+                                            eq: Some(session_id),
+                                            ..Default::default()
+                                        }),
+                                        ..Default::default()
+                                    },
+                                )
+                                .await
+                                .map_err(OrmPublicError::from)?;
+                            if deleted != expected {
+                                return Err(OrmPublicError::new(OrmErrorCode::InternalError));
+                            }
+                        } else {
+                            for mutation in title_mutations {
+                                if !tx
+                                    .delete_by_id::<AiSessionTitleMutationRecord>(&mutation.id)
+                                    .await
+                                    .map_err(OrmPublicError::from)?
+                                {
+                                    return Err(OrmPublicError::new(OrmErrorCode::InternalError));
+                                }
+                            }
                         }
                     }
                     if mutation_page_was_full {
@@ -2593,15 +2780,20 @@ impl OrmAiSessionRetentionService {
                         .map_err(OrmPublicError::from)?;
                     let triage_page_was_full = i64::try_from(triage_rows.len()).ok()
                         == Some(MAXIMUM_SESSION_TRIAGE_DELETES_PER_PASS);
-                    for triage in triage_rows {
-                        if !tx
-                            .delete_by_id::<AiSessionTriageRecord>(&triage.id)
-                            .await
-                            .map_err(OrmPublicError::from)?
-                        {
-                            return Err(OrmPublicError::new(OrmErrorCode::InternalError));
+                    let triage_ids = triage_rows
+                        .into_iter()
+                        .map(|triage| triage.id)
+                        .collect::<Vec<_>>();
+                    delete_ids_exact::<AiSessionTriageRecord>(tx, &triage_ids, |ids| {
+                        AiSessionTriageRecordWhereInput {
+                            id: Some(UuidFilter {
+                                in_list: Some(ids),
+                                ..Default::default()
+                            }),
+                            ..Default::default()
                         }
-                    }
+                    })
+                    .await?;
                     if triage_page_was_full {
                         return Ok(false);
                     }
@@ -2621,15 +2813,20 @@ impl OrmAiSessionRetentionService {
                         .map_err(OrmPublicError::from)?;
                     let visit_page_was_full = i64::try_from(visit_rows.len()).ok()
                         == Some(MAXIMUM_SESSION_VISIT_DELETES_PER_PASS);
-                    for visit in visit_rows {
-                        if !tx
-                            .delete_by_id::<AiSessionVisitRecord>(&visit.id)
-                            .await
-                            .map_err(OrmPublicError::from)?
-                        {
-                            return Err(OrmPublicError::new(OrmErrorCode::InternalError));
+                    let visit_ids = visit_rows
+                        .into_iter()
+                        .map(|visit| visit.id)
+                        .collect::<Vec<_>>();
+                    delete_ids_exact::<AiSessionVisitRecord>(tx, &visit_ids, |ids| {
+                        AiSessionVisitRecordWhereInput {
+                            id: Some(UuidFilter {
+                                in_list: Some(ids),
+                                ..Default::default()
+                            }),
+                            ..Default::default()
                         }
-                    }
+                    })
+                    .await?;
                     if visit_page_was_full {
                         return Ok(false);
                     }
@@ -4377,16 +4574,103 @@ async fn purge_terminal_subscription_waits(
         .await
         .map_err(OrmPublicError::from)?;
     let page_was_full = i64::try_from(waiters.len()).ok() == Some(page_size);
-    for waiter in waiters {
-        let run = tx
-            .find_by_id::<AiRunRecord>(&waiter.run_id)
+    let run_ids = waiters
+        .iter()
+        .map(|waiter| waiter.run_id)
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
+    let mut runs_by_id = HashMap::with_capacity(run_ids.len());
+    for chunk in run_ids.chunks(RETENTION_BATCH_SIZE) {
+        let rows = tx
+            .query::<AiRunRecord>()
+            .filter(AiRunRecordWhereInput {
+                id: Some(UuidFilter {
+                    in_list: Some(chunk.to_vec()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .internal_limit(
+                i64::try_from(chunk.len())
+                    .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?,
+            )
+            .fetch_all()
             .await
-            .map_err(OrmPublicError::from)?
+            .map_err(OrmPublicError::from)?;
+        for run in rows {
+            runs_by_id.insert(run.id, run);
+        }
+    }
+    let call_ids = waiters
+        .iter()
+        .map(|waiter| waiter.tool_call_id)
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
+    let mut calls_by_id = HashMap::with_capacity(call_ids.len());
+    for chunk in call_ids.chunks(RETENTION_BATCH_SIZE) {
+        let rows = tx
+            .query::<AiToolCallRecord>()
+            .filter(AiToolCallRecordWhereInput {
+                id: Some(UuidFilter {
+                    in_list: Some(chunk.to_vec()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .internal_limit(
+                i64::try_from(chunk.len())
+                    .map_err(|_| OrmPublicError::new(OrmErrorCode::InternalError))?,
+            )
+            .fetch_all()
+            .await
+            .map_err(OrmPublicError::from)?;
+        for call in rows {
+            calls_by_id.insert(call.id, call);
+        }
+    }
+    let waiter_ids = waiters.iter().map(|waiter| waiter.id).collect::<Vec<_>>();
+    let mut adoptions_by_waiter: HashMap<Uuid, Vec<AiSubscriptionWaitAdoptionRecord>> =
+        HashMap::with_capacity(waiter_ids.len());
+    for chunk in waiter_ids.chunks(RETENTION_BATCH_SIZE) {
+        let cap = chunk
+            .len()
+            .checked_mul(2)
+            .and_then(|limit| i64::try_from(limit).ok())
             .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
-        let call = tx
-            .find_by_id::<AiToolCallRecord>(&waiter.tool_call_id)
+        let rows = tx
+            .query::<AiSubscriptionWaitAdoptionRecord>()
+            .filter(AiSubscriptionWaitAdoptionRecordWhereInput {
+                waiter_id: Some(UuidFilter {
+                    in_list: Some(chunk.to_vec()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .internal_limit(cap)
+            .fetch_all()
             .await
-            .map_err(OrmPublicError::from)?
+            .map_err(OrmPublicError::from)?;
+        if i64::try_from(rows.len()).ok() == Some(cap) {
+            return Ok(false);
+        }
+        for adoption in rows {
+            adoptions_by_waiter
+                .entry(adoption.waiter_id)
+                .or_default()
+                .push(adoption);
+        }
+    }
+    let mut adoption_ids_to_delete = Vec::new();
+    let mut waiter_ids_to_delete = Vec::with_capacity(waiters.len());
+    let mut blocked = false;
+    for waiter in waiters {
+        let run = runs_by_id
+            .get(&waiter.run_id)
+            .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
+        let call = calls_by_id
+            .get(&waiter.tool_call_id)
             .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
         let state = AiRunState::from_persisted(&run.state)
             .ok_or_else(|| OrmPublicError::new(OrmErrorCode::InternalError))?;
@@ -4402,37 +4686,49 @@ async fn purge_terminal_subscription_waits(
                 "cancelled" | "failed" | "recovery_required" | "adopted"
             )
         {
-            return Ok(false);
+            blocked = true;
+            break;
         }
-        let adoptions = tx
-            .query::<AiSubscriptionWaitAdoptionRecord>()
-            .filter(AiSubscriptionWaitAdoptionRecordWhereInput {
-                waiter_id: Some(UuidFilter {
-                    eq: Some(waiter.id),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            })
-            .internal_limit(2)
-            .fetch_all()
-            .await
-            .map_err(OrmPublicError::from)?;
+        let adoptions = adoptions_by_waiter
+            .get(&waiter.id)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
         if adoptions.len() > 1
             || (waiter.state == "adopted"
                 && adoptions
                     .first()
                     .is_none_or(|adoption| adoption.state != "consumed"))
         {
-            return Ok(false);
+            blocked = true;
+            break;
         }
         if let Some(adoption) = adoptions.first() {
-            tx.delete_by_id::<AiSubscriptionWaitAdoptionRecord>(&adoption.id)
-                .await
-                .map_err(OrmPublicError::from)?;
+            adoption_ids_to_delete.push(adoption.id);
         }
-        tx.delete_by_id::<AiSubscriptionWaiterRecord>(&waiter.id)
-            .await
-            .map_err(OrmPublicError::from)?;
+        waiter_ids_to_delete.push(waiter.id);
+    }
+    delete_ids_exact::<AiSubscriptionWaitAdoptionRecord>(tx, &adoption_ids_to_delete, |ids| {
+        AiSubscriptionWaitAdoptionRecordWhereInput {
+            id: Some(UuidFilter {
+                in_list: Some(ids),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    })
+    .await?;
+    delete_ids_exact::<AiSubscriptionWaiterRecord>(tx, &waiter_ids_to_delete, |ids| {
+        AiSubscriptionWaiterRecordWhereInput {
+            id: Some(UuidFilter {
+                in_list: Some(ids),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    })
+    .await?;
+    if blocked {
+        return Ok(false);
     }
     if page_was_full {
         let remaining = tx

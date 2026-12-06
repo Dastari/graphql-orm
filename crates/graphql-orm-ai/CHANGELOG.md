@@ -3,12 +3,45 @@ title: "Changelog"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-05
-review_by: 2027-06-05
+last_reviewed: 2026-12-06
+review_by: 2027-06-06
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.202.0
+
+- **Fixed (SSE stream framing and buffer shifting, #1035):**
+  - Replaced quadratic `Vec::drain` buffer shifting and per-frame heap `Vec`
+    allocations in `SseDecoder::push_frames` with bounded partial-frame
+    completion plus zero-copy cursor scanning over incoming chunks.
+  - Enforced `maximum_event_bytes` per individual SSE event rather than against
+    the total multi-event HTTP/2 chunk length, so valid multi-event chunks
+    exceeding the per-event ceiling succeed while any single complete or
+    incomplete event above the bound is still rejected fail-closed.
+  - Fixed `find_sse_delimiter` to return the earliest `\n\n` or `\r\n\r\n`
+    delimiter in a single pass instead of scanning the entire buffer for `\n\n`
+    before checking `\r\n\r\n`, preventing mixed-delimiter frames in the same
+    chunk from being concatenated.
+- **Performance (retention batching, run claim contention, and approval listing, #1035):**
+  - Batched sequential per-row deletes (`delete_where` chunked at 200 IDs with
+    exact deleted-row-count verification) and N+1 lookups across
+    `OrmAiSessionRetentionService` (`prune_session`, `finalize_deleted_session`,
+    and `purge_terminal_subscription_waits`), preserving transaction atomicity,
+    CAS fences, and SQLite/PostgreSQL/MSSQL compatibility.
+  - Combined `load_claim_candidates` in `OrmAiRunService` from 4 sequential
+    queries into 1 query on SQLite/PostgreSQL (and 2 state-indexed queries on
+    MSSQL to preserve SQL Server index-seek shapes) and replaced bare
+    `tokio::task::yield_now()` retry spins in `claim_next` and
+    `retry_transaction` with bounded jittered exponential backoff (1–32 ms).
+  - Eliminated N+1 session, policy, tool-call, and run lookups in
+    `OrmAiApprovalService::approvals` (and duplicate tool-call lookup in
+    `view`) by resolving the session protection policy once per page and
+    batch-loading referenced tool calls and runs while keeping per-approval
+    preview verification and bound-approval access checks intact.
+- **No schema changes:** `AI_SCHEMA_MODULE_VERSION` remains `0.90.0` (version
+  `0.201.0` is reserved on `next/breaking`).
 
 ## Unreleased - 0.200.0
 
