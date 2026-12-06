@@ -10,6 +10,21 @@ supersedes: []
 
 # Migration Guide
 
+## 0.286.0: Default runtime GraphQL max depth 20
+
+**No action.** Upgrade ORM and macros together.
+
+- `RuntimeGraphqlLimits::default().max_depth` is raised from `16` to `20`.
+  Standard `graphql@17` introspection queries (`getIntrospectionQuery()`, which
+  nests `ofType` nine levels deep to reach query depth 17) now succeed under
+  default runtime GraphQL limits while queries deeper than `20` remain refused.
+- All other default fields on `RuntimeGraphqlLimits` are unchanged, and
+  `restricted_by` continues to clamp per-request budgets down to the installed
+  limit (`20` by default) while preserving stricter caller-supplied values.
+- Hosts that want to keep the previous limit of `16` can pass
+  `RuntimeGraphqlLimits { max_depth: 16, ..Default::default() }` to
+  `RuntimeGraphqlComposer::new` or call `RuntimeGraphqlComposer::limit_depth(16)`.
+
 ## 0.282.0: Search-relation primary-key cache coverage
 
 **No action.** Upgrade ORM and macros together. Behaviour is unchanged.

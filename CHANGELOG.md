@@ -14,6 +14,17 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.286.0
+
+- **No action** (refs #1138). Raise `RuntimeGraphqlLimits::default().max_depth`
+  from `16` to `20` so standard `graphql@17` introspection queries (which nest
+  `ofType` nine levels deep, reaching depth 17) are accepted out of the box
+  while leaving all other default limits and `restricted_by` clamping
+  unchanged. Hosts that want the previous limit of `16` can explicitly pass
+  `RuntimeGraphqlLimits { max_depth: 16, ..Default::default() }` or call
+  `RuntimeGraphqlComposer::limit_depth(16)`.
+  [Migration](MIGRATION.md#02860-default-runtime-graphql-max-depth-20)
+
 ## Unreleased - ORM/macros 0.282.0
 
 - **No action** (refs #1116). No behaviour change. Add `search_relation`

@@ -72,6 +72,12 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.281.0; `graphql-orm-macros` 0.281.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.28.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.34.0; `graphql-orm-ai` 0.190.0; `graphql-orm-ai-harnesses` 0.2.0; `graphql-orm-router-protocol` 0.6.0; `graphql-orm-router` 0.26.0.
 
+- **No action** — ORM/macros 0.286.0 raises
+  `RuntimeGraphqlLimits::default().max_depth` from `16` to `20` so standard
+  `graphql@17` introspection queries (depth 17) succeed out of the box while
+  preserving all other default limits and `restricted_by` clamping (hosts that
+  want `16` can explicitly pass `max_depth: 16` or call `limit_depth(16)`).
+  [Migration](../../MIGRATION.md#02860-default-runtime-graphql-max-depth-20)
 - **No action** — Storage 0.29.0 pipelines up to four non-overlapping SMB2
   WRITE requests per upload (bounded by `max_transfer_concurrency`, recovering
   the shared connection on mid-pipeline cancellation or retryable drain

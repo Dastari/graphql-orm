@@ -10,6 +10,11 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.286.0 raises `RuntimeGraphqlLimits::default().max_depth` from `16` to
+`20` so standard `graphql@17` introspection queries (depth 17) succeed out of
+the box while keeping all other defaults and `restricted_by` clamping intact.
+[Migration](../../MIGRATION.md#02860-default-runtime-graphql-max-depth-20).
+
 Version 0.282.0 changes no behaviour: it covers the `search_relation`
 primary-key policy cache for Uuid, Bool, Bytes and composite target keys and
 corrects the notes on that cache.
