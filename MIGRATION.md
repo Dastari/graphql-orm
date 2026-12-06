@@ -88,6 +88,155 @@ See the detailed package migration sections:
 - [AI migration](crates/graphql-orm-ai/MIGRATION.md#private-disclosure-schema-fields-default-off-http-entity-references-and-local-harness-environment-allowlist-1063)
 - [AI harnesses migration](crates/graphql-orm-ai-harnesses/MIGRATION.md#explicit-environment-variable-allowlist-for-local-harness-subprocesses-1063)
 
+### Reject hidden and private target fields in search documents (#905)
+
+**Action needed** in ORM/macros 0.284.0 for hosts whose `search_relation(fields = [...])`
+copies a target field that is `#[graphql_orm(private)]`, `#[graphql_orm(read = false)]`,
+`#[input_only]`, or output-restricted on an externally owned target entity
+(`#[graphql(complex)]`, `schema_only = true`, or `RepositoryEntity`, including
+`#[graphql(skip)]`, `#[graphql(skip_output)]`, `#[graphql(visible = ...)]`,
+`#[graphql(guard = "...")]`, `#[graphql(inaccessible)]`, `#[graphql(flatten)]`,
+or a struct-level `#[graphql(visible = ...)]` / custom `#[graphql(guard = "...")]`).
+
+- Remove the target field from `search_relation(fields = [...])`, make it
+  GraphQL-readable, or—only when search callers may discover matches on that
+  text—opt the persisted target field in with
+  `#[graphql_orm(allow_search_document)]`.
+- `#[graphql_orm(allow_search_document)]` requires a persisted column (not
+  `#[skip_db]` or `#[relation(...)]`) and cannot be combined with an
+  `internal_key` or `server_only_key` column.
+- If you remove a source from `search_relation(fields = [...])`, run the source
+  entity's `rebuild_search_index` to clear its text from stored search documents.
+
+Before:
+
+```rust
+#[derive(SimpleObject, GraphQLEntity)]
+#[graphql(complex)]
+#[graphql_entity(backend = "sqlite", table = "labels", plural = "Labels")]
+struct Label {
+    #[primary_key]
+    id: String,
+    note_id: String,
+    #[graphql(skip)]
+    #[graphql_orm(private)]
+    secret_tag: String,
+}
+
+#[derive(GraphQLEntity)]
+#[graphql_entity(backend = "sqlite", table = "notes", plural = "Notes")]
+#[graphql_orm(search(index = true))]
+struct Note {
+    #[primary_key]
+    id: String,
+    #[graphql_orm(search_relation(fields = ["secret_tag"]))]
+    #[relation(target = "Label", from = "id", to = "note_id", multiple, emit_fk = false)]
+    labels: Vec<Label>,
+}
+```
+
+After (remove the hidden field from `search_relation`, or explicitly opt it in
+on the target when search-match disclosure is intended):
+
+```rust
+#[derive(SimpleObject, GraphQLEntity)]
+#[graphql(complex)]
+#[graphql_entity(backend = "sqlite", table = "labels", plural = "Labels")]
+struct Label {
+    #[primary_key]
+    id: String,
+    note_id: String,
+    #[graphql(skip)]
+    #[graphql_orm(private, allow_search_document)]
+    secret_tag: String,
+}
+```
+
+See [ORM migration](crates/graphql-orm/MIGRATION.md#reject-hidden-and-private-target-fields-in-search-documents-905).
+
+### Cover internal keys in relation metadata and foreign-key refusals (#1112)
+
+**Action needed** in ORM/macros 0.284.0 for hosts that construct
+`RelationMetadata` by hand, inspect `RelationMetadata::has_server_only_keys`,
+or match exhaustively on `RuntimeSchemaDiagnosticCode`. Derived relations are
+updated automatically when ORM and macros are upgraded together.
+
+- `RelationMetadata::has_server_only_keys: bool` is replaced by
+  `RelationMetadata::key_visibility: &'static [RelationKeyVisibility]`, with one
+  entry (`Public`, `ServerOnly`, or `Internal`) per `(from, to)` key pair in
+  `source_columns` / `target_columns`. Use `relation.has_non_public_keys()`,
+  `relation.has_server_only_keys()`, or `relation.has_internal_keys()` to query it.
+  Populate one entry for every key pair—do not pass `&[]` or a shorter/longer
+  slice: static-to-runtime conversion (both default and repository modes),
+  `OwnedSchemaModel::with_static_entities`, and entity-driven `SchemaManager`
+  validation/planning fail closed whenever `key_visibility` is empty or its
+  length does not match `source_columns` / `target_columns`.
+- Keep `emit_foreign_key: false` whenever any key pair is `ServerOnly` or
+  `Internal`. Static-to-runtime conversion, `OwnedSchemaModel::with_static_entities`,
+  and entity-driven `SchemaManager` validation and migration planning refuse
+  `emit_foreign_key: true` for both `server_only_key` and `internal_key`
+  relations, naming the declared option(s) in the error message.
+- `RuntimeSchemaDiagnosticCode::ServerOnlyRelationForeignKey`
+  (`"server_only_relation_foreign_key"`) is replaced by
+  `RuntimeSchemaDiagnosticCode::NonPublicRelationForeignKey`
+  (`"non_public_relation_foreign_key"`).
+
+Before:
+
+```rust
+let relation = RelationMetadata {
+    has_source_condition: false,
+    has_target_condition: false,
+    has_server_only_keys: false,
+    is_readable: true,
+    field_name: "note",
+    target_type: "notes",
+    source_column: "note_id",
+    target_column: "id",
+    source_columns: &["note_id"],
+    target_columns: &["id"],
+    is_multiple: false,
+    emit_foreign_key: true,
+    on_delete: DeletePolicy::Restrict,
+    propagate_change: RelationChangePropagation::None,
+    search_fields: None,
+};
+```
+
+After:
+
+```rust
+let relation = RelationMetadata {
+    has_source_condition: false,
+    has_target_condition: false,
+    key_visibility: &[RelationKeyVisibility::Public],
+    is_readable: true,
+    field_name: "note",
+    target_type: "notes",
+    source_column: "note_id",
+    target_column: "id",
+    source_columns: &["note_id"],
+    target_columns: &["id"],
+    is_multiple: false,
+    emit_foreign_key: true,
+    on_delete: DeletePolicy::Restrict,
+    propagate_change: RelationChangePropagation::None,
+    search_fields: None,
+};
+```
+
+For exhaustive matches on `RuntimeSchemaDiagnosticCode`:
+
+```rust
+// Before
+RuntimeSchemaDiagnosticCode::ServerOnlyRelationForeignKey => { /* ... */ }
+
+// After
+RuntimeSchemaDiagnosticCode::NonPublicRelationForeignKey => { /* ... */ }
+```
+
+See [ORM migration](crates/graphql-orm/MIGRATION.md#cover-internal-keys-in-relation-metadata-and-foreign-key-refusals-1112).
+
 ### Backup schema module identity, non-exhaustive manifests, and required adapter hooks (#1097)
 
 **Action needed** in Backup 0.42.0 for code that constructs
@@ -293,19 +442,24 @@ referential integrity and `on_delete` on that tuple:
   `RuntimeMutationRequest::with_dependent_changes` acts only on physical foreign
   keys.
 
-If you construct `RelationMetadata` directly, set `has_server_only_keys` to
-reflect the key pairs in the relation and keep `emit_foreign_key = false`
-whenever `has_server_only_keys` is `true`. Both static-to-runtime conversion
-paths refuse the combination with `server_only_relation_foreign_key`, and
-entity-driven schema validation and migration planning
-(`SchemaManager::validate_against_entities`,
+If you construct `RelationMetadata` directly, populate `key_visibility` with
+one `RelationKeyVisibility` entry per `(from, to)` key pair and keep
+`emit_foreign_key = false` whenever any pair is non-public (superseded in
+0.284.0 by
+[Cover internal keys in relation metadata and foreign-key refusals (#1112)](#cover-internal-keys-in-relation-metadata-and-foreign-key-refusals-1112),
+which replaced `has_server_only_keys` with `key_visibility` and
+`ServerOnlyRelationForeignKey` with `NonPublicRelationForeignKey`). Both
+static-to-runtime conversion paths refuse the combination with
+`non_public_relation_foreign_key` (and refuse empty or mismatched-length
+`key_visibility` slices), and entity-driven schema validation and migration
+planning (`SchemaManager::validate_against_entities`,
 `SchemaManager::plan_migration_to_entities*`, and
-`OwnedSchemaModel::with_static_entities`) refuse it as well. Infallible direct
-constructors (`SchemaModel::from_entities`, `TableModel::from`,
+`OwnedSchemaModel::with_static_entities`) refuse them as well. Infallible
+direct constructors (`SchemaModel::from_entities`, `TableModel::from`,
 `SchemaTarget::from_entities`, `SchemaStage::from_entities`, and
 `backup_descriptors_from_entities`) read `emit_foreign_key` directly without
-inspecting `has_server_only_keys`. In exhaustive matches on
-`RuntimeSchemaDiagnosticCode`, handle `ServerOnlyRelationForeignKey`.
+inspecting `key_visibility`. In exhaustive matches on
+`RuntimeSchemaDiagnosticCode`, handle `NonPublicRelationForeignKey`.
 
 ### Clamp broker Changed predicate ceiling and unify registration errors (#1043)
 

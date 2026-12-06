@@ -22,8 +22,8 @@ supersedes: []
   continue to clear the inherited host environment (`env_clear()`) and forward
   only explicitly allowlisted host variables without ever overriding
   driver-owned isolation variables (`NO_COLOR`, `CI`, `profile_env_key`, or
-  minimal `Mise` updater `PATH`) or leaking `HOME`/profile variables into
-  updater runs.
+  minimal `Mise` updater `PATH`) or leaking `HOME`, registered profile
+  variables, `XDG_*_HOME` or `MISE_*` into updater runs.
   [Migration](MIGRATION.md#explicit-environment-variable-allowlist-for-local-harness-subprocesses-1063)
 
 ## Unreleased - 0.2.0

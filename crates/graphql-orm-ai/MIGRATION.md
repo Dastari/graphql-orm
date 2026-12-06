@@ -84,11 +84,17 @@ environment variables. No schema or data migration is needed
    `registration.environment_allowlist()` (for example via
    `collect_process_environment()` or `filter_environment(...)`). Hosts whose
    harness executable requires specific host environment variables opt in on the
-   registration with `with_environment_allowlist([...])?`. Dynamic-linker
-   (`LD_*`, `DYLD_*`), shell/interpreter injection (`BASH_ENV`, `ENV`, `IFS`,
-   `NODE_OPTIONS`, `PYTHONSTARTUP`, `PERL5OPT`, `RUBYOPT`, `JAVA_TOOL_OPTIONS`,
-   `_JAVA_OPTIONS`, `PROMPT_COMMAND`, `SHELLOPTS`, `BASHOPTS`), and non-ASCII or
-   malformed names are rejected fail-closed.
+   registration with `with_environment_allowlist([...])?`. Names are matched
+   case-insensitively and the following are rejected fail-closed, as are
+   non-ASCII or malformed names: the prefixes `LD_*`, `DYLD_*`, `PYTHON*`
+   (including `PYTHONPATH` and `PYTHONSTARTUP`), `PERL5*` (including
+   `PERL5OPT`) and `GIT_CONFIG*`, plus `BASH_ENV`, `ENV`, `IFS`, `NODE_OPTIONS`,
+   `NODE_PATH`, `PERLLIB`, `RUBYOPT`, `RUBYLIB`, `JAVA_TOOL_OPTIONS`,
+   `JDK_JAVA_OPTIONS`, `_JAVA_OPTIONS`, `GCONV_PATH`, `ZDOTDIR`,
+   `GIT_SSH_COMMAND`, `GIT_EXEC_PATH`, `LUA_INIT`, `SSLKEYLOGFILE`,
+   `PROMPT_COMMAND`, `SHELLOPTS` and `BASHOPTS`. A host that previously
+   forwarded one of these (for example `PYTHONPATH`) must stop; there is no
+   opt-out.
 
    Before
 

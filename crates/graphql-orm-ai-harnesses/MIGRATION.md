@@ -30,13 +30,17 @@ forwarded into local harness subprocesses. No database migration is needed.
   `AiHarnessInstanceConfig::with_environment_allowlist([...])?`. Driver-owned
   isolation variables (`NO_COLOR`, `CI`, the instance's `profile_env_key`, and
   minimal `PATH` for `Mise` updaters) always take precedence, and reviewed
-  updater runs never forward `HOME` or harness profile-directory variables.
+  updater runs never forward `HOME`, any registered harness profile-directory
+  variable, `XDG_*_HOME`, or `MISE_*`.
 - `TokioHarnessCommandRunner::run` now validates every `(key, value)` entry in
   `AiHarnessCommandRequest::env` with `validate_harness_environment_entry`
   before spawning, rejecting malformed names, NUL/oversized values, and
-  process-injection variables (`LD_*`, `DYLD_*`, `BASH_ENV`, `ENV`, `IFS`,
-  `NODE_OPTIONS`, `PYTHONSTARTUP`, `PERL5OPT`, `RUBYOPT`, `JAVA_TOOL_OPTIONS`,
-  `_JAVA_OPTIONS`, `PROMPT_COMMAND`, `SHELLOPTS`, `BASHOPTS`).
+  process-injection variables, matched case-insensitively: the prefixes `LD_*`,
+  `DYLD_*`, `PYTHON*`, `PERL5*` and `GIT_CONFIG*`, plus `BASH_ENV`, `ENV`, `IFS`,
+  `NODE_OPTIONS`, `NODE_PATH`, `PERLLIB`, `RUBYOPT`, `RUBYLIB`,
+  `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `_JAVA_OPTIONS`, `GCONV_PATH`,
+  `ZDOTDIR`, `GIT_SSH_COMMAND`, `GIT_EXEC_PATH`, `LUA_INIT`, `SSLKEYLOGFILE`,
+  `PROMPT_COMMAND`, `SHELLOPTS` and `BASHOPTS`.
 
 Before
 

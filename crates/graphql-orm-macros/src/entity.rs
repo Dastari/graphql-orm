@@ -2067,6 +2067,23 @@ impl RelationKeyDisclosure {
     }
 }
 
+pub(crate) fn relation_key_visibility_tokens(
+    disclosures: &[RelationKeyDisclosure],
+) -> proc_macro2::TokenStream {
+    let entries = disclosures.iter().map(|disclosure| match disclosure {
+        RelationKeyDisclosure::Public => {
+            quote! { ::graphql_orm::graphql::orm::RelationKeyVisibility::Public }
+        }
+        RelationKeyDisclosure::ServerOnly => {
+            quote! { ::graphql_orm::graphql::orm::RelationKeyVisibility::ServerOnly }
+        }
+        RelationKeyDisclosure::Internal(_) => {
+            quote! { ::graphql_orm::graphql::orm::RelationKeyVisibility::Internal }
+        }
+    });
+    quote! { &[#(#entries),*] }
+}
+
 /// Physical columns an entity certifies for server-side relation key checks.
 pub(crate) struct RelationCertifiedColumns {
     /// Columns with zero generated GraphQL surface (`SERVER_ONLY_COLUMNS`).
@@ -2390,6 +2407,7 @@ pub(crate) fn relation_certified_columns(
                     && !parsed.meta.is_primary_key
                     && !parsed.meta.is_version
                     && parsed.meta.search.is_none()
+                    && !parsed.meta.allow_search_document
                     && parsed.meta.search_json.is_empty()
                     && (!require_object_skip || has_graphql_object_skip(&parsed.field))
             });
@@ -5904,6 +5922,8 @@ fn generate_entity_tokens(
     let aggregate_field_name = quote::format_ident!("{}AggregateField", struct_name);
 
     let mssql_key_fields = mssql_indexed_fields(&parsed_fields, &entity_meta);
+    let owns_graphql_output =
+        !schema_only && !legacy_graphql_complex && !has_repository_entity_attribute(&input.attrs);
 
     for parsed_field in &parsed_fields {
         let field = &parsed_field.field;
@@ -5928,6 +5948,12 @@ fn generate_entity_tokens(
             return Err(syn::Error::new(
                 field.span(),
                 "graphql_orm(search_json(...)) requires a persisted JSON field",
+            ));
+        }
+        if field_meta.allow_search_document && (field_meta.is_relation || field_meta.skip_db) {
+            return Err(syn::Error::new(
+                field.span(),
+                "graphql_orm(allow_search_document) requires a persisted field",
             ));
         }
 
@@ -6379,13 +6405,12 @@ fn generate_entity_tokens(
                     scalar_output_is_readable(field, &field_meta, true, &input.attrs);
                 let has_source_condition = field_meta.relation_source_condition.is_some();
                 let has_target_condition = field_meta.relation_target_condition.is_some();
-                let has_server_only_keys =
-                    key_disclosures.contains(&RelationKeyDisclosure::ServerOnly);
+                let key_visibility = relation_key_visibility_tokens(&key_disclosures);
                 relation_metadata_defs.push(quote! {
                     ::graphql_orm::graphql::orm::RelationMetadata {
                         has_source_condition: #has_source_condition,
                         has_target_condition: #has_target_condition,
-                        has_server_only_keys: #has_server_only_keys,
+                        key_visibility: #key_visibility,
                         is_readable: #delegated_readable || (#generated_readable && _generated_output.contains(&#graphql_name)),
                         field_name: #graphql_name,
                         target_type: #target_type,
@@ -6900,7 +6925,14 @@ fn generate_entity_tokens(
                 }
             }
             persisted_field_rust_names.push(rust_name.clone());
-            if field_meta.graphql_readable() || field_meta.allow_search_document {
+            if graphql_output_is_statically_readable(
+                field,
+                &field_meta,
+                owns_graphql_output,
+                &input.attrs,
+                true,
+            ) || field_meta.allow_search_document
+            {
                 search_document_field_names.push(rust_name.clone());
             }
             repository_field_policy_defs.push(quote! {
@@ -7343,9 +7375,6 @@ fn generate_entity_tokens(
             search_column_names.push(qualified_db_col_sql.clone());
             quote! { ::core::option::Option::None }
         };
-        let owns_graphql_output = !schema_only
-            && !legacy_graphql_complex
-            && !has_repository_entity_attribute(&input.attrs);
         let search_tokens = if let Some(search) = &field_meta.search {
             if !is_string_type(field_type) {
                 return Err(syn::Error::new(
@@ -13243,7 +13272,8 @@ mod declared_column_tests {
                     .to_string();
                 let relation = tokens.split("RelationMetadata {").nth(1).unwrap();
                 assert!(
-                    relation.contains("has_server_only_keys : true"),
+                    relation.contains("RelationKeyVisibility :: Public")
+                        && relation.contains("RelationKeyVisibility :: ServerOnly"),
                     "{backend_name} ({extra_opts}): {relation}"
                 );
                 assert!(
@@ -13251,6 +13281,42 @@ mod declared_column_tests {
                     "{backend_name} ({extra_opts}): {relation}"
                 );
             }
+
+            let internal_input: syn::DeriveInput = syn::parse_str(&format!(
+                r#"
+                #[graphql_entity(backend = "{backend_name}", table = "sources", plural = "Sources")]
+                struct Source {{
+                    #[primary_key]
+                    id: i32,
+                    target_id: i32,
+                    #[graphql_orm(private)]
+                    binding: i32,
+                    #[relation(
+                        target = "Target",
+                        from = ["target_id", "binding"],
+                        to = ["id", "binding"],
+                        internal_key(from = "binding", to = "binding", side = "source"),
+                        emit_fk = false
+                    )]
+                    target: Option<Target>,
+                }}
+                "#
+            ))
+            .unwrap();
+            let internal_tokens = generate_graphql_entity(&internal_input)
+                .expect("internal_key without foreign-key emission should expand")
+                .to_string();
+            let internal_relation = internal_tokens.split("RelationMetadata {").nth(1).unwrap();
+            assert!(
+                internal_relation.contains("RelationKeyVisibility :: Public")
+                    && internal_relation.contains("RelationKeyVisibility :: Internal")
+                    && !internal_relation.contains("RelationKeyVisibility :: ServerOnly"),
+                "{backend_name} internal_key: {internal_relation}"
+            );
+            assert!(
+                internal_relation.contains("emit_foreign_key : false"),
+                "{backend_name} internal_key: {internal_relation}"
+            );
         }
     }
 }
@@ -13483,6 +13549,171 @@ mod scalar_object_tests {
                     "expected `{allowed_attr}` with `{object_attr}{mode}` to be accepted"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn search_document_field_names_exclude_externally_owned_restricted_outputs() {
+        let restricted_attrs = [
+            "#[graphql(skip)]",
+            "#[graphql(skip = true)]",
+            "#[graphql(skip_output)]",
+            "#[graphql(skip_output = true)]",
+            "#[graphql(visible = false)]",
+            "#[graphql(visible = \"can_view\")]",
+            "#[graphql(guard = \"AdminGuard\")]",
+            "#[graphql(inaccessible)]",
+            "#[graphql(flatten)]",
+        ];
+        for (entity_attr, object_attr, mode) in [
+            ("graphql_entity", "#[graphql(complex)]", ""),
+            ("graphql_entity", "", ", schema_only = true"),
+            ("repository_entity", "", ""),
+        ] {
+            for field_attr in restricted_attrs {
+                let input: DeriveInput = syn::parse_str(&format!(
+                    r#"
+                    {object_attr}
+                    #[{entity_attr}(backend = "sqlite", table = "labels", plural = "Labels" {mode})]
+                    struct Label {{
+                        #[primary_key]
+                        id: String,
+                        {field_attr}
+                        hidden_value: String,
+                    }}
+                    "#
+                ))
+                .unwrap();
+                let tokens = generate_graphql_entity(&input).unwrap().to_string();
+                let eligible = tokens
+                    .split("__GOM_SEARCH_DOCUMENT_FIELD_NAMES")
+                    .nth(1)
+                    .unwrap()
+                    .split(';')
+                    .next()
+                    .unwrap();
+                assert!(
+                    !eligible.contains("\"hidden_value\""),
+                    "expected `{field_attr}` with `{entity_attr}{object_attr}{mode}` to exclude hidden_value from __GOM_SEARCH_DOCUMENT_FIELD_NAMES: {eligible}"
+                );
+            }
+
+            // Struct-level visibility or custom guard also excludes target fields
+            // from search documents unless explicitly opted in.
+            for struct_attr in [
+                "#[graphql(visible = false)]",
+                "#[graphql(guard = \"AdminGuard\")]",
+            ] {
+                let input: DeriveInput = syn::parse_str(&format!(
+                    r#"
+                    {object_attr}
+                    {struct_attr}
+                    #[{entity_attr}(backend = "sqlite", table = "labels", plural = "Labels" {mode})]
+                    struct Label {{
+                        #[primary_key]
+                        id: String,
+                        body: String,
+                    }}
+                    "#
+                ))
+                .unwrap();
+                let tokens = generate_graphql_entity(&input).unwrap().to_string();
+                let eligible = tokens
+                    .split("__GOM_SEARCH_DOCUMENT_FIELD_NAMES")
+                    .nth(1)
+                    .unwrap()
+                    .split(';')
+                    .next()
+                    .unwrap();
+                assert!(
+                    !eligible.contains("\"body\""),
+                    "expected struct-level `{struct_attr}` with `{entity_attr}{object_attr}{mode}` to exclude body from __GOM_SEARCH_DOCUMENT_FIELD_NAMES: {eligible}"
+                );
+            }
+
+            // Pure #[graphql_policy_object] object guard keeps ordinary readable fields eligible.
+            let policy_input: DeriveInput = syn::parse_str(&format!(
+                r#"
+                {object_attr}
+                #[graphql_orm_policy_object]
+                #[graphql(guard = "::graphql_orm::graphql::orm::EntityFieldPolicyGuard::<_, ::graphql_orm::graphql::orm::SqliteBackend>::new(self)")]
+                #[{entity_attr}(backend = "sqlite", table = "labels", plural = "Labels" {mode})]
+                struct Label {{
+                    #[primary_key]
+                    id: String,
+                    #[graphql_orm(read_policy = "label.body.read")]
+                    body: String,
+                    #[graphql(skip)]
+                    skipped: String,
+                }}
+                "#
+            ))
+            .unwrap();
+            let policy_tokens = generate_graphql_entity(&policy_input).unwrap().to_string();
+            let policy_eligible = policy_tokens
+                .split("__GOM_SEARCH_DOCUMENT_FIELD_NAMES")
+                .nth(1)
+                .unwrap()
+                .split(';')
+                .next()
+                .unwrap();
+            assert!(
+                policy_eligible.contains("\"body\"") && !policy_eligible.contains("\"skipped\""),
+                "expected graphql_policy_object with `{entity_attr}{object_attr}{mode}` to keep body and exclude skipped: {policy_eligible}"
+            );
+        }
+    }
+
+    #[test]
+    fn internal_key_excludes_allow_search_document_columns() {
+        let input: DeriveInput = syn::parse_quote! {
+            #[graphql_entity(backend = "sqlite", table = "labels", plural = "Labels")]
+            struct Label {
+                #[primary_key]
+                id: String,
+                #[graphql_orm(private, allow_search_document)]
+                binding: String,
+            }
+        };
+        let tokens = generate_graphql_entity(&input).unwrap().to_string();
+        let certified = tokens
+            .split("INTERNAL_UNREADABLE_COLUMNS")
+            .nth(1)
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap();
+        assert!(
+            !certified.contains("\"binding\""),
+            "column with allow_search_document must not be certified as internal_unreadable: {certified}"
+        );
+    }
+
+    #[test]
+    fn allow_search_document_requires_persisted_field() {
+        for field in [
+            quote! { #[skip_db] #[graphql_orm(allow_search_document)] transient: String },
+            quote! {
+                #[graphql_orm(allow_search_document)]
+                #[relation(target = "Other", from = "id", to = "owner_id", multiple, emit_fk = false)]
+                others: Vec<Other>
+            },
+        ] {
+            let input: DeriveInput = syn::parse_quote! {
+                #[graphql_entity(backend = "sqlite", table = "labels", plural = "Labels")]
+                struct Label {
+                    #[primary_key]
+                    id: String,
+                    #field,
+                }
+            };
+            let err = generate_graphql_entity(&input)
+                .expect_err("allow_search_document on non-persisted or relation field must fail");
+            assert!(
+                err.to_string()
+                    .contains("allow_search_document) requires a persisted field"),
+                "{err}"
+            );
         }
     }
 }
