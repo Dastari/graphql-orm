@@ -14,6 +14,19 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.295.0
+
+- **No action** (refs #724, #677). Centralize generated GraphQL `upsert`
+  execution in the runtime write pipeline
+  (`graphql_orm::__private::write_pipeline::__run_generated_upsert`), keeping
+  request/entity/target/row/field admission, principal-bound conflict keys,
+  `before_upsert` transforms, transient input storage, `upsert_acknowledge`,
+  managed version checks, mutation hooks, post-image checks, change journal
+  entries, notifications, output release, and generated GraphQL SDL identical
+  while removing ~229 expanded Rust lines per upsert entity (`write-modes`
+  benchmark, -140 lines on a 2-field entity).
+  [Migration](MIGRATION.md#02950-centralize-generated-graphql-upsert-in-the-runtime-write-pipeline)
+
 ## Unreleased - ORM/macros 0.292.0
 
 - **No action** (refs #1030). Tighten dialect-aware `ORDER BY` column

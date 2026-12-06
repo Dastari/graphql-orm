@@ -35,12 +35,12 @@
 //!    dispatch, and the entity write decision is asked once more before each
 //!    invocation that attaches it.
 //!
-//! Ordinary single-row creates, updates and deletes run from request
+//! Ordinary single-row creates, upserts, updates and deletes run from request
 //! admission through commit in [`standalone_create::__run_generated_create`],
-//! [`__run_generated_update`] and [`__run_generated_delete`]. Nested create
-//! and dependent-delete plans coordinate the transactions shared by their rows.
-//! Create and upsert share the generated field-policy descriptors when both
-//! operations are available.
+//! [`graphql_upsert::__run_generated_upsert`], [`__run_generated_update`] and
+//! [`__run_generated_delete`]. Nested create and dependent-delete plans
+//! coordinate the transactions shared by their rows. Create and upsert share
+//! the generated field-policy descriptors when both operations are available.
 //!
 //! # The authority
 //!
@@ -889,6 +889,327 @@ pub(crate) mod standalone_create {
             _admission: write,
         };
         Ok((state, row, db))
+    }
+}
+
+pub(crate) mod graphql_upsert {
+    use super::*;
+    use crate::graphql::orm::repository_write::{GeneratedUpsertRepository, fetch_by_upsert};
+
+    /// Entity-specific hooks for a generated GraphQL `upsert` resolver.
+    #[doc(hidden)]
+    pub trait GeneratedUpsert<B: WriteBackend> {
+        type Row: GeneratedUpsertRepository<RepoBackend = B>
+            + GeneratedUpsertLookup<
+                Backend = B,
+                Input = <Self::Row as GeneratedUpsertRepository>::CreateInput,
+            > + FromSqlRow<B>;
+        type BoundKeys: Send + Sync;
+
+        const __GOM_UPSERT_ACKNOWLEDGE: bool = false;
+        const __GOM_HAS_BOUND_KEYS: bool = false;
+        const __GOM_TRANSIENT_ARGUMENT: Option<&'static str> = None;
+
+        fn __gom_upsert_client_supplied(
+            input: &<Self::Row as GeneratedUpsertRepository>::CreateInput,
+        ) -> HashSet<&'static str>;
+
+        fn __gom_resolve_principal_keys(
+            ctx: &async_graphql::Context<'_>,
+        ) -> async_graphql::Result<Self::BoundKeys>;
+
+        fn __gom_assign_principal_keys(
+            _keys: &Self::BoundKeys,
+            _input: &mut <Self::Row as GeneratedUpsertRepository>::CreateInput,
+        ) -> async_graphql::Result<()> {
+            Ok(())
+        }
+
+        fn __gom_matches_principal_keys(_keys: &Self::BoundKeys, _row: &Self::Row) -> bool {
+            true
+        }
+    }
+
+    /// Keeps the upsert's resolver-scoped values alive through notification
+    /// and output authorization. Private fields seal the admission used to
+    /// dispatch hooks.
+    #[doc(hidden)]
+    pub struct GeneratedUpsertState<'ctx, T: GeneratedUpsert<B>, B: WriteBackend> {
+        // Rust drops fields in declaration order. Match the reverse order of
+        // the local bindings in the resolver that performed the write inline.
+        _changes: Vec<crate::graphql::orm::MutationFieldValue>,
+        _values: Vec<SqlValue>,
+        _sql: String,
+        _current: Option<T::Row>,
+        _client_supplied: HashSet<&'static str>,
+        _input: <T::Row as GeneratedUpsertRepository>::CreateInput,
+        _bound_keys: T::BoundKeys,
+        _admission: GeneratedWriteAdmission<'ctx, B>,
+    }
+
+    /// Outcome of a generated GraphQL `upsert` through commit.
+    #[doc(hidden)]
+    pub enum GeneratedUpsertOutcome<'ctx, T, B: OrmBackend> {
+        /// An acknowledging `Before` hook accepted the locked existing row
+        /// without executing DML, `After` hooks, `Changed` events, or
+        /// post-commit notifications.
+        Unchanged { row: T, db: &'ctx Database<B> },
+        /// The upsert inserted or updated a row and committed.
+        Written {
+            action: ChangeAction,
+            row: T,
+            db: &'ctx Database<B>,
+        },
+    }
+
+    /// Run a generated GraphQL `upsert` mutation through commit. The resolver
+    /// handles its entity-specific notifications (for `Written`) and GraphQL
+    /// output release (for both `Unchanged` and `Written`) while keeping the
+    /// returned state in scope.
+    #[doc(hidden)]
+    pub async fn __run_generated_upsert<'ctx, T, B>(
+        ctx: &async_graphql::Context<'ctx>,
+        scope_arguments: &[(&str, &str)],
+        make_input: impl FnOnce() -> <T::Row as GeneratedUpsertRepository>::CreateInput + Send,
+        store_transient: impl FnOnce(&mut MutationContext<'_, B>) -> async_graphql::Result<()> + Send,
+        outcome: &MutationOutcomeTracker,
+    ) -> async_graphql::Result<(
+        GeneratedUpsertState<'ctx, T, B>,
+        GeneratedUpsertOutcome<'ctx, T::Row, B>,
+    )>
+    where
+        B: WriteBackend,
+        T: GeneratedUpsert<B>,
+    {
+        crate::graphql::input_validation::require_generated_input_validation(ctx)?;
+        if let Some(argument) = T::__GOM_TRANSIENT_ARGUMENT {
+            crate::graphql::orm::__refuse_transient_variable_defaults(ctx, argument)?;
+        }
+        let entity = GeneratedWriteEntity::of::<T::Row>();
+        let request = __admit_generated_write_request::<T::Row>(
+            ctx,
+            GeneratedWriteKind::Upsert,
+            scope_arguments,
+        )?;
+        // A principal-bound key is resolved from the verified request before
+        // the entity policy, the transaction and any read or write; a failed
+        // binding refuses the mutation.
+        let bound_keys = T::__gom_resolve_principal_keys(ctx)?;
+        let write = request.__admit_entity(ctx).await?;
+        let authority = Some((ctx, write.authority()));
+        let db = write.db();
+        let mut input = make_input();
+        T::__gom_assign_principal_keys(&bound_keys, &mut input)?;
+        let client_supplied = T::__gom_upsert_client_supplied(&input);
+        let mut hook_ctx = write.begin(TransactionMode::StateMachine).await?;
+        store_transient(&mut hook_ctx)?;
+        {
+            let mut write_ctx =
+                WriteInputContext::graphql_in_transaction(ctx, entity.entity_name(), &mut hook_ctx);
+            db.run_before_upsert_with_context(
+                &mut write_ctx,
+                &mut input as &mut (dyn Any + Send + Sync),
+            )
+            .await
+            .map_err(graphql_error_from_callback)?;
+        }
+        // The input transform cannot replace a principal-bound key.
+        T::__gom_assign_principal_keys(&bound_keys, &mut input)?;
+        T::Row::__gom_upsert_validate_input(&input).map_err(graphql_error_from_sqlx)?;
+
+        // Target admission. The runtime looks the conflict key up itself,
+        // locked, in this transaction.
+        let current_entity = write
+            .__lookup_upsert_target::<T::Row>(ctx, &mut hook_ctx, &input)
+            .await?;
+        // Before any policy callback, hook or statement.
+        if T::__GOM_HAS_BOUND_KEYS
+            && let Some(current) = current_entity.as_ref()
+            && !T::__gom_matches_principal_keys(&bound_keys, current)
+        {
+            return Err(hook_ctx.__refuse_principal_key_mismatch(outcome));
+        }
+        // The row write decision on the row the key found, if any.
+        write.__admit_upsert_target::<T::Row>(ctx).await?;
+        let denied_columns = __apply_generated_create_fields(
+            db,
+            ctx,
+            entity.entity_name(),
+            &mut input,
+            &client_supplied,
+            T::Row::__GOM_CREATE_FIELDS,
+            GeneratedCreateFieldMode::Upsert {
+                current: current_entity.as_ref().map(|row| row as _),
+            },
+        )
+        .await?;
+
+        let action = if current_entity.is_some() {
+            ChangeAction::Updated
+        } else {
+            ChangeAction::Created
+        };
+        let before_state = current_entity
+            .as_ref()
+            .map(T::Row::__gom_upsert_capture_state)
+            .transpose()
+            .map_err(graphql_error_from_sqlx)?;
+        let update_columns: Vec<&'static str> = T::Row::__GOM_UPSERT_CHANGE_FIELDS
+            .iter()
+            .zip(T::Row::__GOM_UPSERT_UPDATE_COLUMNS.iter())
+            .filter(|(column, _)| !denied_columns.contains(column))
+            .map(|(_, rendered)| *rendered)
+            .collect();
+        let sql = B::DIALECT.normalize_sql(
+            &crate::graphql::orm::render_upsert_sql_with_clock(
+                B::DIALECT,
+                T::Row::TABLE_NAME,
+                T::Row::__GOM_UPSERT_INSERT_COLUMNS,
+                T::Row::__GOM_UPSERT_INSERT_VALUES,
+                T::Row::__GOM_UPSERT_CONFLICT_COLUMNS,
+                &update_columns,
+                T::Row::__gom_upsert_clock(),
+                T::Row::__GOM_UPSERT_MANAGED_VERSION_COLUMN,
+            ),
+            1,
+        );
+        let (created_pk_id, bind_values) =
+            T::Row::__gom_prepare_upsert(&input).map_err(graphql_error_from_sqlx)?;
+        let event_id = current_entity
+            .as_ref()
+            .map(T::Row::__gom_upsert_entity_id)
+            .unwrap_or(created_pk_id);
+        let created_event_id =
+            (T::__GOM_HAS_BOUND_KEYS && current_entity.is_none()).then(|| event_id.clone());
+        let changes = if action == ChangeAction::Updated {
+            let change_binds = T::Row::__gom_upsert_update_change_binds(&input)
+                .map_err(graphql_error_from_sqlx)?;
+            let mut changes = mutation_changes(T::Row::__GOM_UPSERT_CHANGE_FIELDS, &change_binds);
+            changes.retain(|change| !denied_columns.contains(&change.field.as_str()));
+            changes
+        } else {
+            mutation_changes(T::Row::__GOM_CREATE_MUTATION_FIELDS, &bind_values)
+        };
+
+        let acknowledgement = (T::__GOM_UPSERT_ACKNOWLEDGE && current_entity.is_some())
+            .then(|| hook_ctx.__arm_write_acknowledgement());
+        let before_hook = hook_ctx
+            .__run_generated_write_hook(
+                &entity,
+                authority,
+                MutationPhase::Before,
+                action,
+                event_id,
+                changes.clone(),
+                before_state.clone(),
+                None,
+            )
+            .await
+            .map_err(graphql_error_from_callback);
+        let acknowledged = match acknowledgement {
+            Some(scope) => hook_ctx.__finish_write_acknowledgement(scope),
+            None => false,
+        };
+        before_hook?;
+        if let (true, Some(existing)) = (acknowledged, current_entity.as_ref()) {
+            let existing = existing.clone();
+            hook_ctx
+                .commit_and_emit_tracked(Some(outcome))
+                .await
+                .map_err(graphql_error_from_sqlx)?;
+            let state = GeneratedUpsertState {
+                _changes: changes,
+                _values: bind_values,
+                _sql: sql,
+                _current: current_entity,
+                _client_supplied: client_supplied,
+                _input: input,
+                _bound_keys: bound_keys,
+                _admission: write,
+            };
+            return Ok((
+                state,
+                GeneratedUpsertOutcome::Unchanged { row: existing, db },
+            ));
+        }
+
+        if let Some(current) = current_entity.as_ref() {
+            current
+                .__gom_upsert_require_version_headroom()
+                .map_err(graphql_error_from_sqlx)?;
+        }
+        outcome.write_attempted();
+        hook_ctx
+            .execute(&sql, &bind_values)
+            .await
+            .map_err(graphql_error_from_sqlx)?;
+        let row = fetch_by_upsert::<T::Row, B>(&mut hook_ctx, &input)
+            .await
+            .map_err(graphql_error_from_sqlx)?
+            .ok_or_else(|| {
+                if T::__GOM_HAS_BOUND_KEYS {
+                    hook_ctx.__refuse_principal_key_mismatch(outcome)
+                } else {
+                    async_graphql::Error::new("Entity not found after upsert")
+                }
+            })?;
+        if T::__GOM_HAS_BOUND_KEYS {
+            let written_id = row.__gom_upsert_entity_id();
+            if !T::__gom_matches_principal_keys(&bound_keys, &row)
+                || created_event_id
+                    .as_deref()
+                    .is_some_and(|expected| written_id != expected)
+            {
+                return Err(hook_ctx.__refuse_principal_key_mismatch(outcome));
+            }
+        }
+        hook_ctx
+            .__ensure_written_row(
+                Some(ctx),
+                entity.entity_name(),
+                entity.write_policy(),
+                EntityAccessSurface::GraphqlMutation,
+                &row as &(dyn Any + Send + Sync),
+            )
+            .await
+            .map_err(graphql_error_from_callback)?;
+        T::Row::__gom_upsert_require_version_advanced(current_entity.as_ref(), &row)
+            .map_err(graphql_error_from_sqlx)?;
+        let after_state = Some(
+            row.__gom_upsert_capture_state()
+                .map_err(graphql_error_from_sqlx)?,
+        );
+        hook_ctx
+            .__run_generated_write_hook(
+                &entity,
+                authority,
+                MutationPhase::After,
+                action,
+                row.__gom_upsert_entity_id(),
+                changes.clone(),
+                before_state,
+                after_state,
+            )
+            .await
+            .map_err(graphql_error_from_callback)?;
+        T::Row::__gom_upsert_queue_change(&mut hook_ctx, action, &row)
+            .await
+            .map_err(graphql_error_from_sqlx)?;
+        hook_ctx
+            .commit_and_emit_tracked(Some(outcome))
+            .await
+            .map_err(graphql_error_from_sqlx)?;
+        let state = GeneratedUpsertState {
+            _changes: changes,
+            _values: bind_values,
+            _sql: sql,
+            _current: current_entity,
+            _client_supplied: client_supplied,
+            _input: input,
+            _bound_keys: bound_keys,
+            _admission: write,
+        };
+        Ok((state, GeneratedUpsertOutcome::Written { action, row, db }))
     }
 }
 

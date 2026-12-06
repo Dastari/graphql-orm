@@ -10,6 +10,13 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.295.0 moves generated GraphQL `upsert` execution into the doc-hidden
+runtime write pipeline (`graphql_orm::__private::write_pipeline::__run_generated_upsert`),
+preserving every authorization, hook, principal-bound key, transient-input,
+`upsert_acknowledge`, rollback, journal, and SDL invariant while reducing
+per-entity macro expansion size (refs #724, #677).
+[Migration](../../MIGRATION.md#02950-centralize-generated-graphql-upsert-in-the-runtime-write-pipeline).
+
 Version 0.292.0 makes `ORDER BY` column deduplication handle quoted column names
 containing dots or quote characters and apply dialect-aware case matching across
 SQL Server, SQLite, and PostgreSQL, guards sort-deduplication placeholder counts

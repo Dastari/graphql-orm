@@ -11,6 +11,11 @@ fn standalone_create_derives_compile_with_shadowed_adapter_names() {
 }
 
 #[test]
+fn generated_upsert_derives_compile_with_shadowed_adapter_names() {
+    crate::ui::test_cases().pass("tests/ui/write_pipeline/upsert_hygiene.rs");
+}
+
+#[test]
 fn generated_delete_outcome_does_not_shadow_the_entity() {
     crate::ui::test_cases().pass("tests/ui/delete_outcome_name.rs");
 }

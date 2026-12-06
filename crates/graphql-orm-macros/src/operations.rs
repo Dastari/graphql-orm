@@ -3611,7 +3611,6 @@ fn generate_graphql_operations_unfiltered(
     let repository_entity_hook_asks = crate::entity::has_repository_entity_attribute(&input.attrs);
     let mut upsert_update_columns: Vec<String> = Vec::new();
     let mut upsert_change_fields: Vec<String> = Vec::new();
-    let mut upsert_change_binds_graphql: Vec<proc_macro2::TokenStream> = Vec::new();
     let mut upsert_change_binds_repo: Vec<proc_macro2::TokenStream> = Vec::new();
     let upsert_target_db_columns = upsert_config
         .as_ref()
@@ -3851,14 +3850,6 @@ fn generate_graphql_operations_unfiltered(
                 if upsert_update_candidate {
                     upsert_update_columns.push(db_col.clone());
                     upsert_change_fields.push(db_col.clone());
-                    upsert_change_binds_graphql.push(push_create_input_sql_value_tokens(
-                        backend,
-                        struct_name,
-                        quote! { input.#field_name.clone() },
-                        field_type,
-                        &meta,
-                        quote! { ::graphql_orm::async_graphql::Error },
-                    ));
                     upsert_change_binds_repo.push(push_create_input_sql_value_tokens(
                         backend,
                         struct_name,
@@ -5493,34 +5484,6 @@ fn generate_graphql_operations_unfiltered(
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
-    // The GraphQL upsert drops update candidates whose denied write the host
-    // ignores, so its conflict update is assembled per statement.
-    let upsert_graphql_sql_expression = if upsert_config.is_some() {
-        quote! {
-            {
-                let __gom_update_candidates: &[(&'static str, &'static str)] = &[
-                    #((#upsert_change_field_literals, #upsert_update_column_literals)),*
-                ];
-                let __gom_update_columns: ::std::vec::Vec<&'static str> = __gom_update_candidates
-                    .iter()
-                    .filter(|(column, _)| !__gom_denied_upsert_columns.contains(column))
-                    .map(|(_, rendered)| *rendered)
-                    .collect();
-                ::graphql_orm::graphql::orm::render_upsert_sql_with_clock(
-                    #sql_dialect,
-                    #table_name,
-                    &[#(#upsert_insert_column_literals),*],
-                    &[#(#upsert_insert_value_literals),*],
-                    &[#(#upsert_conflict_column_literals),*],
-                    &__gom_update_columns,
-                    #upsert_clock,
-                    #managed_version_column_option,
-                )
-            }
-        }
-    } else {
-        quote! { ::std::string::String::new() }
-    };
     let upsert_helper_methods = if upsert_config.is_some() {
         quote! {
             #[doc(hidden)]
@@ -5557,29 +5520,6 @@ fn generate_graphql_operations_unfiltered(
     } else {
         quote! {}
     };
-    // #908: bound keys are resolved before the entity policy and the
-    // transaction, and written again after the input transform.
-    let bound_key_idents = (0..upsert_bound_keys.len())
-        .map(|index| quote::format_ident!("__gom_bound_key_{index}"))
-        .collect::<Vec<_>>();
-    let principal_key_resolution = upsert_bound_keys
-        .iter()
-        .zip(&bound_key_idents)
-        .map(|(key, ident)| {
-            let binding = &key.binding;
-            quote! {
-                let #ident = ::graphql_orm::graphql::orm::__bind_principal_key::<#binding>(ctx)?;
-            }
-        })
-        .collect::<proc_macro2::TokenStream>();
-    let principal_key_assignment = upsert_bound_keys
-        .iter()
-        .zip(&bound_key_idents)
-        .map(|(key, ident)| {
-            let field_name = &key.field_name;
-            quote! { input.#field_name = ::std::clone::Clone::clone(&#ident); }
-        })
-        .collect::<proc_macro2::TokenStream>();
     let principal_key_assertions = upsert_bound_keys
         .iter()
         .map(|key| {
@@ -5601,57 +5541,10 @@ fn generate_graphql_operations_unfiltered(
             }
         })
         .collect::<proc_macro2::TokenStream>();
-    // Exact comparison of each stored bound member with the bound value: the
-    // database's own equality may fold case, accents or padding.
-    let principal_key_mismatch = |row: proc_macro2::TokenStream| {
-        let members = upsert_bound_keys
-            .iter()
-            .zip(&bound_key_idents)
-            .map(|(key, ident)| {
-                let field_name = &key.field_name;
-                quote! { #row.#field_name != #ident }
-            });
-        quote! { false #(|| #members)* }
-    };
-    let principal_key_preimage_check = if upsert_bound_keys.is_empty() {
-        quote! {}
-    } else {
-        let mismatch = principal_key_mismatch(quote! { current_entity });
-        quote! {
-            if let ::std::option::Option::Some(current_entity) = current_entity.as_ref() {
-                if #mismatch {
-                    return ::std::result::Result::Err(hook_ctx.__refuse_principal_key_mismatch(&__gom_outcome));
-                }
-            }
-        }
-    };
-    // The written row must hold the bound key exactly, and an insert must not
-    // have landed on a row the lookup did not see (one hidden by RLS, or one
-    // that only the database's equality matches).
-    let principal_key_postimage_check = if upsert_bound_keys.is_empty() {
-        quote! {}
-    } else {
-        let mismatch = principal_key_mismatch(quote! { entity });
-        quote! {
-            let __gom_written_id: ::std::string::String = #pk_id_for_entity;
-            if #mismatch || (current_entity.is_none() && __gom_written_id != __gom_created_event_id)
-            {
-                return ::std::result::Result::Err(hook_ctx.__refuse_principal_key_mismatch(&__gom_outcome));
-            }
-        }
-    };
-    // A written row that cannot be read back by the bound key is the same
-    // ownership refusal, not a distinguishable "not found".
-    let upsert_missing_post_image = if upsert_bound_keys.is_empty() {
-        quote! { ::graphql_orm::async_graphql::Error::new("Entity not found after upsert") }
-    } else {
-        quote! { hook_ctx.__refuse_principal_key_mismatch(&__gom_outcome) }
-    };
-    let principal_key_created_id = if upsert_bound_keys.is_empty() {
-        quote! {}
-    } else {
-        quote! { let __gom_created_event_id = ::std::clone::Clone::clone(&event_id); }
-    };
+    let upsert_bound_key_pairs: Vec<(syn::Ident, syn::Type)> = upsert_bound_keys
+        .iter()
+        .map(|key| (key.field_name.clone(), key.binding.clone()))
+        .collect();
     // Generated updates never assign a principal-bound column, whatever an
     // input transform put in the input.
     let principal_key_update_reset = upsert_bound_keys
@@ -5661,7 +5554,7 @@ fn generate_graphql_operations_unfiltered(
             quote! { input.#field_name = ::std::default::Default::default(); }
         })
         .collect::<proc_macro2::TokenStream>();
-    let mut transient_default_check = quote! {};
+    let mut transient_arg_name: Option<String> = None;
     let (transient_argument, transient_store) = match &entity_meta.transient_input {
         Some(transient) => {
             let ty = &transient.ty;
@@ -5682,14 +5575,12 @@ fn generate_graphql_operations_unfiltered(
                     directive = ::graphql_orm::graphql::orm::transient_input_argument::apply()
                 )]
             };
-            transient_default_check = quote! {
-                ::graphql_orm::graphql::orm::__refuse_transient_variable_defaults(ctx, #name)?;
-            };
+            transient_arg_name = Some(name);
             // The catalogue records the declared type, not the wrapper.
             if transient.required {
                 (
                     quote! { #attribute #[__gom_catalogue_type(#ty)] __gom_transient: #bounded, },
-                    quote! { hook_ctx.__set_transient_input::<#ty>(__gom_transient.0)?; },
+                    quote! { __gom_tx.__set_transient_input::<#ty>(__gom_transient.0)?; },
                 )
             } else {
                 (
@@ -5700,7 +5591,7 @@ fn generate_graphql_operations_unfiltered(
                     },
                     quote! {
                         if let ::std::option::Option::Some(__gom_transient) = __gom_transient {
-                            hook_ctx.__set_transient_input::<#ty>(__gom_transient.0)?;
+                            __gom_tx.__set_transient_input::<#ty>(__gom_transient.0)?;
                         }
                     },
                 )
@@ -5720,33 +5611,16 @@ fn generate_graphql_operations_unfiltered(
             upsert_result_type: &upsert_result_type,
             upsert_scope_arguments: &upsert_scope_arguments,
             backend_marker: &backend_marker,
-            entity_name_lit: &entity_name_lit,
             struct_name,
             create_input: &create_input,
             upsert_key_columns: &upsert_key_columns,
             create_client_supplied: &create_client_supplied,
-            unsigned_checks: &graphql_unsigned_checks(&upsert_unsigned_checks),
-            created_pk_init: &created_pk_init,
-            pk_id_for_entity: &pk_id_for_entity,
-            created_pk_id_string: &created_pk_id_string,
-            upsert_graphql_sql_expression: &upsert_graphql_sql_expression,
-            prepend_pk_bind: &prepend_pk_bind,
-            insert_binds_graphql: &insert_binds_graphql,
-            upsert_change_binds_graphql: &upsert_change_binds_graphql,
-            upsert_change_field_literals: &upsert_change_field_literals,
-            create_mutation_field_literals: &create_mutation_field_literals,
-            graphql_post_image_check: &graphql_post_image_check,
             notify_on_created: &notify_on_created,
             notify_on_updated: &notify_on_updated,
             mutation_output_release: &mutation_output_release,
             generates_public_upsert: mutations_disabled.is_none() && generates_public_upsert,
-            principal_key_resolution: &principal_key_resolution,
-            principal_key_assignment: &principal_key_assignment,
-            principal_key_preimage_check: &principal_key_preimage_check,
-            principal_key_created_id: &principal_key_created_id,
-            upsert_missing_post_image: &upsert_missing_post_image,
-            transient_default_check: &transient_default_check,
-            principal_key_postimage_check: &principal_key_postimage_check,
+            bound_keys: &upsert_bound_key_pairs,
+            transient_arg_name: transient_arg_name.as_deref(),
             transient_argument: &transient_argument,
             transient_store: &transient_store,
             acknowledge: entity_meta.upsert_acknowledge.is_some(),
@@ -9970,6 +9844,8 @@ mod hoisted_write_modes_tests {
         .unwrap()
         .to_string();
         assert!(body_of(&upsert_cas, "pub async fn upsert (").contains("__upsert ::"));
+        assert!(body_of(&upsert_cas, "async fn upsert (").contains("__run_generated_upsert ::"));
+        assert!(!body_of(&upsert_cas, "async fn upsert (").contains("__run_generated_write_hook"));
         assert!(body_of(&upsert_cas, "pub async fn upsert_many <").contains("__upsert_many ::"));
         assert!(!upsert_cas.contains("__gom_upsert_with_mutation_context"));
         assert!(upsert_cas.contains("__upsert_in_mutation_context ::"));

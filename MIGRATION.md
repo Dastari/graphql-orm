@@ -10,6 +10,27 @@ supersedes: []
 
 # Migration Guide
 
+## 0.295.0: Centralize generated GraphQL upsert in the runtime write pipeline
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together (skipping
+`0.293.0` on `next/breaking` and `0.294.0` reserved on `main`). Public APIs,
+GraphQL SDL, operation catalogues, callback ordering, and authorization
+invariants remain unchanged.
+
+- **Runtime write pipeline for generated GraphQL `upsert` (refs #724, #677):**
+  generated GraphQL `upsert` resolvers now delegate their request admission,
+  principal-bound key resolution/checks, entity admission, `before_upsert`
+  input transform, transient input storage, locked target lookup and row write
+  admission, field write policy checks (including ignored-denial column
+  omission), `Before` hook dispatch and `upsert_acknowledge` handling, managed
+  version headroom/advancement checks, transactional DML and readback,
+  post-image row write check, `After` hook dispatch, change-event queueing, and
+  tracked commit to the doc-hidden runtime helper
+  `graphql_orm::__private::write_pipeline::__run_generated_upsert`. Resolvers
+  keep the returned sealed `GeneratedUpsertState` alive through post-commit
+  notifications and GraphQL output release, cutting ~229 expanded Rust lines
+  per upsert entity (`write-modes` benchmark).
+
 ## 0.292.0: Dialect-aware sort deduplication, replay reaper recovery, and Inflector removal
 
 **No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together (skipping
