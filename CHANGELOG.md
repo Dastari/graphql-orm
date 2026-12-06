@@ -14,6 +14,21 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.292.0
+
+- **No action** (refs #1030). Tighten dialect-aware `ORDER BY` column
+  deduplication for quoted column names containing dots or quote characters
+  (such as `[a.b]` and `["q"]`) and for case-differing spellings on SQL Server
+  and SQLite while keeping quoted PostgreSQL identifiers case-sensitive and
+  unquoted PostgreSQL identifiers lowercase-folded; guard sort-term
+  deduplication placeholder counts with debug assertions; respawn the
+  `Changed` subscription replay expiry reaper when a replay ring is reused on a
+  new Tokio runtime after an earlier runtime shuts down; and remove the direct
+  dependency on the unmaintained `Inflector` crate from `graphql-orm-macros`
+  while keeping every generated GraphQL type, field, and argument name
+  byte-identical.
+  [Migration](MIGRATION.md#02920-dialect-aware-sort-deduplication-replay-reaper-recovery-and-inflector-removal)
+
 ## Unreleased - ORM/macros 0.290.0
 
 - **No action** (refs #1155). Support inline column-level `CHECK (...)` and

@@ -10,6 +10,18 @@ supersedes: []
 
 # graphql-orm-ai
 
+AI 0.204.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`; version
+`0.203.0` is reserved on `next/breaking`) switches `OrmAiSessionRetentionService`
+chunked key deletes to single-statement bounded set deletes
+(`delete_keys_set_bounded`) while preserving exact row counts, CAS fences, and
+artifacts-before-attachments ordering, adds a local defense-in-depth
+`record.session_id == session_id` check in `OrmAiApprovalService::approvals`,
+pins non-claimable run exclusion in `OrmAiRunService::load_claim_candidates`
+tests, refreshes `#1137` rustdoc notes for `graphql-orm-ai-harnesses` `0.4.0+`,
+and consolidates 27 unreferenced standalone integration test files into 3
+module suites (#1035, #1127, #1128).
+See the [migration guide](MIGRATION.md#02020-to-02040-set-based-retention-deletes-approval-session-guard-and-test-consolidation).
+
 AI 0.202.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`; version
 `0.201.0` is reserved on `next/breaking`) fixes two `SseDecoder` framing bugs
 (mixed `\r\n\r\n`/`\n\n` delimiter ordering and spurious rejection of valid

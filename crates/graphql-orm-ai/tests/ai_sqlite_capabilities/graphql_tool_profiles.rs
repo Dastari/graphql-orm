@@ -1,7 +1,5 @@
 //! GraphQL tool profile registration and execution against a finished schema.
 
-#![cfg(feature = "sqlite")]
-
 use std::collections::BTreeMap;
 
 use graphql_orm::prelude::*;

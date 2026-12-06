@@ -749,9 +749,9 @@ impl AiUsageRollupService for OrmAiUsageRollupService {
 /// and carries live `usage_access == AiHarnessUsageAccess::Allowed`. Filtering
 /// isolates unrelated invalid or duplicate *entries* returned by discovery,
 /// while hosts whose `list_harnesses` fails as a whole on an unrelated probe
-/// must override [`AiHarnessDiscoveryService::resolve_harnesses`] (tracked for
-/// the bundled `LocalHarnessControlPlaneHost` in `graphql-orm-ai-harnesses` as
-/// `#1137`). Enforces owner-principal tenant isolation, live runtime recovery
+/// must override [`AiHarnessDiscoveryService::resolve_harnesses`] (implemented
+/// on the bundled `LocalHarnessControlPlaneHost` in `graphql-orm-ai-harnesses`
+/// `0.4.0+`). Enforces owner-principal tenant isolation, live runtime recovery
 /// epochs, atomic batch rollback on payload conflict, and per-scope idempotent
 /// `(scope_key, dedupe_key)` deduplication (with bounded retries on concurrent
 /// duplicate writes).

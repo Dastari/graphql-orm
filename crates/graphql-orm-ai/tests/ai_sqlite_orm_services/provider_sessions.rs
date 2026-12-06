@@ -1,7 +1,5 @@
 //! Durable provider session binding, resume, and cleanup.
 
-#![cfg(feature = "sqlite")]
-
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
