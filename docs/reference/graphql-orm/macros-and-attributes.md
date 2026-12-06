@@ -877,7 +877,9 @@ relation field itself to be statically exposed in GraphQL output without custom
 `visible` or `guard` restrictions (including a `GraphQLRelations` / bare
 `#[graphql_complex_object]` witness when using `#[graphql(skip)]` or
 `#[graphql(skip_output)]`). A protected searchable field needs an
-explicit `policy`. Spatial fields are JSON-shaped and cannot be ordered. The
+explicit `policy`. Spatial fields require the opt-in `spatial` feature on
+`graphql-orm` (otherwise the derive rejects `#[graphql_orm(spatial(...))]` at
+compile time), are JSON-shaped, and cannot be ordered. The
 [backend guide](backends.md#spatial-support) explains the PostgreSQL/SQLite
 execution difference and the MSSQL compile-time limitation.
 

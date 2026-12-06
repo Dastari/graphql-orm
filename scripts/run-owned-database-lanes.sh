@@ -200,9 +200,11 @@ run_postgres_legacy() {
     --test postgres_write_contracts \
     --test schema_only_entity \
     --test schema_stages \
-    --test spatial_fields \
     --test trusted_internal_writes \
     --test uuid_contract \
+    -- --include-ignored --test-threads=1
+  cargo test -p graphql-orm --locked --no-default-features --features postgres,spatial \
+    --test spatial_fields \
     -- --include-ignored --test-threads=1
   cargo test -p graphql-orm --locked --no-default-features --features postgres,change-journal \
     --test read_snapshot_transaction --test postgres_rls_coverage --test postgres_change_journal_paths --test postgres_change_journal_truncate \

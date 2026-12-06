@@ -12,6 +12,46 @@ supersedes: []
 
 ## Breaking release (unreleased)
 
+### Opt-in `spatial` feature for spatial columns and queries (#1028)
+
+**Action needed** in `graphql-orm` / `graphql-orm-macros` 0.293.0 for hosts that
+declare `#[graphql_orm(spatial(...))]` columns, `#[filterable(type = "spatial")]`
+predicates, or call `graphql_orm::graphql::orm::spatial::*` directly.
+
+Previously, `graphql-orm`'s default `sqlite` feature unconditionally enabled
+`geo`, `geo-types`, and `geojson` (and compiled `graphql_orm::graphql::orm::spatial`)
+even for applications that never declared a spatial column. In 0.293.0, spatial
+support is gated behind an explicit opt-in `spatial` Cargo feature:
+
+- **`graphql-orm`** removes `dep:geo`, `dep:geo-types`, and `dep:geojson` from
+  `sqlite`, adds `spatial = ["graphql-orm-macros/spatial", "dep:geo", "dep:geo-types", "dep:geojson"]`,
+  and gates `graphql_orm::graphql::orm::spatial` behind `#[cfg(feature = "spatial")]`.
+  Non-spatial builds on `sqlite`, `postgres`, and `mssql` no longer compile or
+  link `geo`, `geo-types`, `geojson`, or `rstar`.
+- **`graphql-orm-macros`** adds the matching `spatial` feature and rejects
+  `#[graphql_orm(spatial(...))]` at compile time on `sqlite` and `postgres`
+  unless `graphql-orm`'s `spatial` feature is enabled (MSSQL continues to reject
+  spatial fields as unsupported).
+- Non-spatial SQLite in-memory filter evaluation (`DatabaseFilter::matches_entity`)
+  continues to work without enabling `spatial`.
+
+Before:
+
+```toml
+graphql-orm = { version = "0.291.0", default-features = false, features = ["sqlite"] }
+```
+
+After (only for hosts using spatial columns, spatial filters, or
+`graphql_orm::graphql::orm::spatial`):
+
+```toml
+graphql-orm = { version = "0.293.0", default-features = false, features = ["sqlite", "spatial"] }
+```
+
+Hosts that do not declare spatial fields or import `graphql_orm::graphql::orm::spatial`
+need no code or manifest changes beyond updating to 0.293.0. No database or data
+migration is required.
+
 ### Require statically exposed relation fields for `search_relation` (#1139)
 
 **Action needed** in `graphql-orm` / `graphql-orm-macros` 0.291.0 for entities

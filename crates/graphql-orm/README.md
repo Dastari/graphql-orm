@@ -10,6 +10,14 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.293.0 gates `geo`, `geo-types`, `geojson`,
+`graphql_orm::graphql::orm::spatial`, and `#[graphql_orm(spatial(...))]`
+support behind the opt-in `spatial` Cargo feature instead of enabling geometry
+dependencies unconditionally under `sqlite`, removing `geo`/`rstar` from
+non-spatial builds while preserving full spatial behavior when `spatial` is
+enabled (#1028).
+[Migration](../../MIGRATION.md#opt-in-spatial-feature-for-spatial-columns-and-queries-1028).
+
 Version 0.291.0 aligns `search_relation` compile-time checks with relation-level
 GraphQL output exposure (#1139), rejecting unexposed relations on plain
 `GraphQLEntity` structs, skipped relations without a `GraphQLRelations` / bare

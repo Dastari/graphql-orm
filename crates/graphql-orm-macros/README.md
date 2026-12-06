@@ -10,6 +10,14 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.293.0 aligns with
+[ORM 0.293.0](../../MIGRATION.md#opt-in-spatial-feature-for-spatial-columns-and-queries-1028):
+adds the `spatial` feature (activated by `graphql-orm/spatial`), rejects
+`#[graphql_orm(spatial(...))]` at compile time on `sqlite` and `postgres` when
+`spatial` is not enabled, emits per-entity spatial helper methods only for
+entities with spatial fields, and routes non-spatial SQLite scalar fallback
+matchers through the non-spatial runtime module (#1028).
+
 Version 0.291.0 aligns with
 [ORM 0.291.0](../../MIGRATION.md#require-statically-exposed-relation-fields-for-search_relation-1139):
 `search_relation` now requires the relation field itself to be statically

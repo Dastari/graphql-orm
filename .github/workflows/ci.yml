@@ -208,6 +208,12 @@ jobs:
         # The default lane above verifies the missing-feature diagnostic.
       - run: cargo nextest run -p graphql-orm --locked --features chrono,time --test compile_ui chrono_fields_require_explicit_orm_support
       - run: cargo nextest run -p graphql-orm --locked --features time --test time_host_fields --test implicit_timestamp_defaults
+      - name: Check opt-in spatial support on SQLite
+        run: |
+          cargo nextest run -p graphql-orm --locked --features sqlite,spatial --test spatial_sqlite --test static_int64_filters --test sqlite_query_inputs --test sqlite_schema_contracts --test sqlite_missing_database
+          cargo nextest run -p graphql-orm --locked --features sqlite,spatial --test compile_ui spatial_field_ui::
+          cargo clippy -p graphql-orm -p graphql-orm-macros --locked --no-default-features --features sqlite,spatial --all-targets -- -D warnings
+          RUSTDOCFLAGS="-D warnings" cargo doc -p graphql-orm -p graphql-orm-macros --locked --no-default-features --features sqlite,spatial --no-deps
       - run: cargo nextest run -p graphql-orm --no-default-features --features sqlite,router-protocol --test federation_entity_keys_contract --test operation_catalog_sdl_conformance --test sqlite_input_disclosure
       - run: cargo nextest run -p graphql-orm --no-default-features --features sqlite --test federation_entity_keys_case_features
         env:
@@ -314,9 +320,15 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
       - name: Compile and lint every backend target
         run: |
-          for backend in postgres mssql sqlite,mssql; do
+          for backend in postgres mssql sqlite,mssql postgres,spatial mssql,spatial; do
             cargo clippy -p graphql-orm -p graphql-orm-macros --locked --no-default-features --features "$backend" --all-targets -- -D warnings
           done
+      - name: Check opt-in spatial support on PostgreSQL and SQL Server
+        run: |
+          cargo nextest run -p graphql-orm --locked --no-default-features --features postgres --test compile_ui spatial_field_ui::
+          cargo nextest run -p graphql-orm --locked --no-default-features --features postgres,spatial --test spatial_fields
+          cargo nextest run -p graphql-orm --locked --no-default-features --features postgres,spatial --test compile_ui spatial_field_ui::
+          cargo nextest run -p graphql-orm --locked --no-default-features --features mssql,spatial --test compile_ui spatial_field_ui::
       - name: Type write admissions by backend (compile-only, #921)
         run: |
           cargo nextest run -p graphql-orm --locked --no-default-features --features sqlite,postgres --test compile_ui write_pipeline_ui::

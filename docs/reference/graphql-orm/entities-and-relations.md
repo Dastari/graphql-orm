@@ -1296,8 +1296,10 @@ pub metadata: serde_json::Value,
 
 ## Spatial Fields
 
-Spatial fields are exposed through Rust and GraphQL as GeoJSON geometry objects. Postgres stores
-them as native PostGIS `geometry(<type>, <srid>)` columns. SQLite stores the same GeoJSON in `TEXT`
+Spatial fields require enabling the opt-in `spatial` feature on `graphql-orm`
+(`features = ["spatial"]`). Spatial fields are exposed through Rust and GraphQL
+as GeoJSON geometry objects. Postgres stores them as native PostGIS
+`geometry(<type>, <srid>)` columns. SQLite stores the same GeoJSON in `TEXT`
 columns and evaluates spatial predicates in Rust.
 
 ```rust
