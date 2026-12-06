@@ -1,7 +1,5 @@
 //! ORM-backed rule publication and retrieval.
 
-#![cfg(feature = "sqlite")]
-
 use std::collections::BTreeSet;
 use std::sync::Arc;
 

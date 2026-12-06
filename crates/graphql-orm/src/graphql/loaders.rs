@@ -715,11 +715,9 @@ where
     query = query.with_read_visibility(visibility)?;
     // Stable source batches must not depend on non-unique caller ordering alone.
     for column in T::PRIMARY_KEYS {
-        if !query
-            .order_clauses
-            .iter()
-            .any(|clause| crate::graphql::orm::sort_clause_orders_by_column(clause, column))
-        {
+        if !query.order_clauses.iter().any(|clause| {
+            crate::graphql::orm::sort_clause_orders_by_column(B::DIALECT, clause, column)
+        }) {
             query
                 .order_clauses
                 .push(format!("{} ASC", B::DIALECT.render_identifier_path(column)));
@@ -1269,7 +1267,7 @@ fn build_relation_sorts(
         // a grouping key column adds nothing within one parent and is left
         // out: SQL Server refuses an `ORDER BY` that names a column twice.
         if let Some(default_sort) =
-            crate::graphql::orm::sort_terms_not_ordered_by(default_sort, &sorts)
+            crate::graphql::orm::sort_terms_not_ordered_by(dialect, default_sort, &sorts)
         {
             sorts.push(SortExpression::unbound(default_sort));
         }
@@ -1281,18 +1279,28 @@ fn build_relation_sorts(
         // exact for any remaining expression terms in the same clause.
         for sort in caller_sorts {
             if let Some(clause) =
-                crate::graphql::orm::sort_terms_not_ordered_by(&sort.clause, &sorts)
+                crate::graphql::orm::sort_terms_not_ordered_by(dialect, &sort.clause, &sorts)
             {
+                debug_assert_eq!(
+                    crate::graphql::orm::count_placeholders_for(dialect, &clause),
+                    sort.values.len(),
+                    "rebuilt sort clause placeholder count must match bound values"
+                );
                 sorts.push(SortExpression {
                     clause,
                     values: sort.values.clone(),
                 });
+            } else {
+                debug_assert!(
+                    sort.values.is_empty(),
+                    "dropped sort clause must not discard bound values"
+                );
             }
         }
     }
     for primary_key in primary_keys {
         if !sorts.iter().any(|sort| {
-            crate::graphql::orm::sort_clause_orders_by_column(&sort.clause, primary_key)
+            crate::graphql::orm::sort_clause_orders_by_column(dialect, &sort.clause, primary_key)
         }) {
             sorts.push(SortExpression::unbound(format!(
                 "{} ASC",
@@ -1769,25 +1777,35 @@ where
     let mut sorts: Vec<SortExpression> = Vec::new();
     if sample.sorts.is_empty() {
         if let Some(default_sort) =
-            crate::graphql::orm::sort_terms_not_ordered_by(T::DEFAULT_SORT, &sorts)
+            crate::graphql::orm::sort_terms_not_ordered_by(dialect, T::DEFAULT_SORT, &sorts)
         {
             sorts.push(SortExpression::unbound(default_sort));
         }
     } else {
         for sort in &sample.sorts {
             if let Some(clause) =
-                crate::graphql::orm::sort_terms_not_ordered_by(&sort.clause, &sorts)
+                crate::graphql::orm::sort_terms_not_ordered_by(dialect, &sort.clause, &sorts)
             {
+                debug_assert_eq!(
+                    crate::graphql::orm::count_placeholders_for(dialect, &clause),
+                    sort.values.len(),
+                    "rebuilt sort clause placeholder count must match bound values"
+                );
                 sorts.push(SortExpression {
                     clause,
                     values: sort.values.clone(),
                 });
+            } else {
+                debug_assert!(
+                    sort.values.is_empty(),
+                    "dropped sort clause must not discard bound values"
+                );
             }
         }
     }
     for primary_key in T::PRIMARY_KEYS {
         if !sorts.iter().any(|sort| {
-            crate::graphql::orm::sort_clause_orders_by_column(&sort.clause, primary_key)
+            crate::graphql::orm::sort_clause_orders_by_column(dialect, &sort.clause, primary_key)
         }) {
             sorts.push(SortExpression::unbound(format!(
                 "{} ASC",
@@ -3078,6 +3096,68 @@ mod relation_page_tests {
                 ]
             );
         }
+    }
+
+    #[test]
+    fn build_relation_sorts_deduplicates_case_differing_columns_dialect_aware() {
+        use crate::graphql::orm::{DatabaseBackend, SortExpression};
+
+        // SQL Server (CI collations): [Owner_Id] DESC duplicates FK [owner_id] and
+        // [Id] DESC satisfies PK tie-break [id].
+        let mssql_sorts = build_relation_sorts(
+            DatabaseBackend::Mssql,
+            &["[owner_id]"],
+            &[
+                SortExpression::unbound("[Owner_Id] DESC".to_owned()),
+                SortExpression::unbound("[Id] DESC".to_owned()),
+            ],
+            "rank ASC",
+            &["id"],
+        );
+        let mssql_clauses: Vec<&str> = mssql_sorts.iter().map(|s| s.clause.as_str()).collect();
+        assert_eq!(mssql_clauses, vec!["[owner_id] ASC", "[Id] DESC"]);
+
+        // SQLite: column names are ASCII case-insensitive even when quoted.
+        let sqlite_sorts = build_relation_sorts(
+            DatabaseBackend::Sqlite,
+            &["\"owner_id\""],
+            &[
+                SortExpression::unbound("\"Owner_Id\" DESC".to_owned()),
+                SortExpression::unbound("\"ID\" DESC".to_owned()),
+            ],
+            "rank ASC",
+            &["id"],
+        );
+        let sqlite_clauses: Vec<&str> = sqlite_sorts.iter().map(|s| s.clause.as_str()).collect();
+        assert_eq!(sqlite_clauses, vec!["\"owner_id\" ASC", "\"ID\" DESC"]);
+
+        // PostgreSQL: bare identifiers fold to lowercase (Owner_Id == owner_id),
+        // while double-quoted identifiers remain case-sensitive ("OwnerId" != "ownerid").
+        let pg_bare = build_relation_sorts(
+            DatabaseBackend::Postgres,
+            &["owner_id"],
+            &[
+                SortExpression::unbound("Owner_Id DESC".to_owned()),
+                SortExpression::unbound("ID DESC".to_owned()),
+            ],
+            "rank ASC",
+            &["id"],
+        );
+        let pg_bare_clauses: Vec<&str> = pg_bare.iter().map(|s| s.clause.as_str()).collect();
+        assert_eq!(pg_bare_clauses, vec!["owner_id ASC", "ID DESC"]);
+
+        let pg_quoted = build_relation_sorts(
+            DatabaseBackend::Postgres,
+            &["\"ownerid\""],
+            &[SortExpression::unbound("\"OwnerId\" DESC".to_owned())],
+            "rank ASC",
+            &["id"],
+        );
+        let pg_quoted_clauses: Vec<&str> = pg_quoted.iter().map(|s| s.clause.as_str()).collect();
+        assert_eq!(
+            pg_quoted_clauses,
+            vec!["\"ownerid\" ASC", "\"OwnerId\" DESC", "id ASC"]
+        );
     }
 }
 

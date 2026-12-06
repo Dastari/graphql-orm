@@ -1,7 +1,5 @@
 //! ORM-backed inbox updates and visibility.
 
-#![cfg(feature = "sqlite")]
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;

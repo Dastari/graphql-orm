@@ -12267,6 +12267,8 @@ mod checkpoint_parity {
         let queued_due = seed_queued(&fixture).await;
         let retry_due = seed_queued(&fixture).await;
         let retry_future = seed_queued(&fixture).await;
+        let running_null = seed_queued(&fixture).await;
+        let running_due = seed_queued(&fixture).await;
 
         AiRunRecord::update_by_id(
             &fixture.database,
@@ -12300,6 +12302,28 @@ mod checkpoint_parity {
         )
         .await
         .expect("retry_future update");
+        AiRunRecord::update_by_id(
+            &fixture.database,
+            &running_null.0,
+            UpdateAiRunRecordInput {
+                state: Some(AiRunState::Running.as_str().to_owned()),
+                next_attempt_at: Some(None),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("running_null update");
+        AiRunRecord::update_by_id(
+            &fixture.database,
+            &running_due.0,
+            UpdateAiRunRecordInput {
+                state: Some(AiRunState::Running.as_str().to_owned()),
+                next_attempt_at: Some(Some(now.unix_timestamp() - 5)),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("running_due update");
 
         let candidates = fixture
             .service
@@ -12314,5 +12338,7 @@ mod checkpoint_parity {
         assert!(ids.contains(&queued_due.0));
         assert!(ids.contains(&retry_due.0));
         assert!(!ids.contains(&retry_future.0));
+        assert!(!ids.contains(&running_null.0));
+        assert!(!ids.contains(&running_due.0));
     }
 }
