@@ -13,8 +13,8 @@ pub use generated_filter::*;
 #[doc(hidden)]
 pub use generated_read::*;
 #[doc(hidden)]
-pub use guarded_updates::__register_guarded_update_table;
-pub(crate) use guarded_updates::is_guarded_update_table;
+pub use guarded_updates::{__register_guarded_delete_table, __register_guarded_update_table};
+pub(crate) use guarded_updates::{is_guarded_delete_table, is_guarded_update_table};
 mod authorized_page;
 pub use authorized_page::*;
 mod authorized_pagination;

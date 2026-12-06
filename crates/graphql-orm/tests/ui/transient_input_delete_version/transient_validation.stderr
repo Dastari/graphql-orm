@@ -1,0 +1,23 @@
+error: transient_input on `delete` requires the generated GraphQL delete mutation: keep mutations enabled on a writable single-key entity and select delete in mutation_shapes
+ --> tests/ui/transient_input_delete_version/transient_validation.rs:9:43
+  |
+9 |     transient_input(type = "String", on = "delete"),
+  |                                           ^^^^^^^^
+
+error: transient_input name collides with the generated `id` argument
+  --> tests/ui/transient_input_delete_version/transient_validation.rs:23:60
+   |
+23 |     transient_input(type = "String", on = "delete", name = "id"),
+   |                                                            ^^^^
+
+error: transient_input name collides with the generated `expected_version` argument
+  --> tests/ui/transient_input_delete_version/transient_validation.rs:37:60
+   |
+37 |     transient_input(type = "String", on = "delete", name = "expected_version"),
+   |                                                            ^^^^^^^^^^^^^^^^^^
+
+error: transient_input on `create` cannot be combined with nested_create_keys: nested child creates do not carry the child's transient input argument
+  --> tests/ui/transient_input_delete_version/transient_validation.rs:54:5
+   |
+54 |     transient_input(type = "String", on = "create", name = "reason"),
+   |     ^^^^^^^^^^^^^^^

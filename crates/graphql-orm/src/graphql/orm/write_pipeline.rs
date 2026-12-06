@@ -798,6 +798,55 @@ pub(crate) mod standalone_create {
         T: GeneratedCreate<B>,
         T::Row: DatabaseRls + Entity + serde::Serialize + Clone + Send + Sync + 'static,
     {
+        run_generated_create_inner(
+            ctx,
+            scope_arguments,
+            make_input,
+            None::<fn(&mut MutationContext<'_, B>) -> async_graphql::Result<()>>,
+            outcome,
+        )
+        .await
+    }
+
+    /// [`__run_generated_create`] with a request-scoped transient input
+    /// attached to the write transaction before `WriteInputTransform` and hooks
+    /// run.
+    #[doc(hidden)]
+    pub async fn __run_generated_create_with_transient<'ctx, T, B>(
+        ctx: &async_graphql::Context<'ctx>,
+        scope_arguments: &[(&str, &str)],
+        make_input: impl FnOnce() -> T::Input + Send,
+        attach_transient: impl FnOnce(&mut MutationContext<'_, B>) -> async_graphql::Result<()> + Send,
+        outcome: &MutationOutcomeTracker,
+    ) -> async_graphql::Result<(GeneratedCreateState<'ctx, T, B>, T::Row, &'ctx Database<B>)>
+    where
+        B: WriteBackend,
+        T: GeneratedCreate<B>,
+        T::Row: DatabaseRls + Entity + serde::Serialize + Clone + Send + Sync + 'static,
+    {
+        run_generated_create_inner(
+            ctx,
+            scope_arguments,
+            make_input,
+            Some(attach_transient),
+            outcome,
+        )
+        .await
+    }
+
+    async fn run_generated_create_inner<'ctx, T, B, F>(
+        ctx: &async_graphql::Context<'ctx>,
+        scope_arguments: &[(&str, &str)],
+        make_input: impl FnOnce() -> T::Input + Send,
+        attach_transient: Option<F>,
+        outcome: &MutationOutcomeTracker,
+    ) -> async_graphql::Result<(GeneratedCreateState<'ctx, T, B>, T::Row, &'ctx Database<B>)>
+    where
+        B: WriteBackend,
+        T: GeneratedCreate<B>,
+        T::Row: DatabaseRls + Entity + serde::Serialize + Clone + Send + Sync + 'static,
+        F: FnOnce(&mut MutationContext<'_, B>) -> async_graphql::Result<()> + Send,
+    {
         crate::graphql::input_validation::require_generated_input_validation(ctx)?;
         let request = __admit_generated_write_request::<T::Row>(
             ctx,
@@ -809,9 +858,23 @@ pub(crate) mod standalone_create {
         let entity = GeneratedWriteEntity::of::<T::Row>();
         let mut input = make_input();
         let client_supplied = T::__gom_create_client_supplied(&input);
-        db.run_before_create(Some(ctx), entity.entity_name(), &mut input)
-            .await
-            .map_err(graphql_error_from_callback)?;
+        let mut early_tx = if let Some(attach_transient) = attach_transient {
+            let mut tx = write.begin(TransactionMode::Default).await?;
+            attach_transient(&mut tx)?;
+            {
+                let mut write_ctx =
+                    WriteInputContext::graphql_in_transaction(ctx, entity.entity_name(), &mut tx);
+                db.run_before_create_with_context(&mut write_ctx, &mut input)
+                    .await
+                    .map_err(graphql_error_from_callback)?;
+            }
+            Some(tx)
+        } else {
+            db.run_before_create(Some(ctx), entity.entity_name(), &mut input)
+                .await
+                .map_err(graphql_error_from_callback)?;
+            None
+        };
         let sql = B::DIALECT.normalize_sql(T::__GOM_INSERT_SQL, 1);
         let GeneratedCreateInsert { key, values } =
             T::__gom_prepare_create(ctx, db, &mut input, &client_supplied).await?;
@@ -819,7 +882,10 @@ pub(crate) mod standalone_create {
 
         // A create has no pre-existing target to admit or lock. Its authority is
         // tied to this admission and the transaction it starts.
-        let mut tx = write.begin(TransactionMode::Default).await?;
+        let mut tx = match early_tx.take() {
+            Some(tx) => tx,
+            None => write.begin(TransactionMode::Default).await?,
+        };
         let authority = Some((ctx, write.authority()));
         let action = ChangeAction::Created;
         {
@@ -941,6 +1007,73 @@ where
         + Sync
         + 'static,
 {
+    run_generated_delete_inner(
+        ctx,
+        scope_arguments,
+        bind_key,
+        expected_version,
+        |_| Ok(()),
+        outcome,
+    )
+    .await
+}
+
+/// [`__run_generated_delete`] with a request-scoped transient input attached
+/// to the write transaction before hooks run.
+#[doc(hidden)]
+pub async fn __run_generated_delete_with_transient<'ctx, T, B>(
+    ctx: &async_graphql::Context<'ctx>,
+    scope_arguments: &[(&str, &str)],
+    bind_key: impl FnOnce() -> SqlValue + Send,
+    expected_version: Option<i64>,
+    attach_transient: impl FnOnce(&mut MutationContext<'_, B>) -> async_graphql::Result<()> + Send,
+    outcome: &MutationOutcomeTracker,
+) -> async_graphql::Result<GeneratedDeleteOutcome<'ctx, T, B>>
+where
+    B: WriteBackend,
+    T: DatabaseEntity
+        + DatabaseRls
+        + Entity
+        + FromSqlRow<B>
+        + GeneratedDelete<Backend = B>
+        + serde::Serialize
+        + Clone
+        + Send
+        + Sync
+        + 'static,
+{
+    run_generated_delete_inner(
+        ctx,
+        scope_arguments,
+        bind_key,
+        expected_version,
+        attach_transient,
+        outcome,
+    )
+    .await
+}
+
+async fn run_generated_delete_inner<'ctx, T, B>(
+    ctx: &async_graphql::Context<'ctx>,
+    scope_arguments: &[(&str, &str)],
+    bind_key: impl FnOnce() -> SqlValue + Send,
+    expected_version: Option<i64>,
+    attach_transient: impl FnOnce(&mut MutationContext<'_, B>) -> async_graphql::Result<()> + Send,
+    outcome: &MutationOutcomeTracker,
+) -> async_graphql::Result<GeneratedDeleteOutcome<'ctx, T, B>>
+where
+    B: WriteBackend,
+    T: DatabaseEntity
+        + DatabaseRls
+        + Entity
+        + FromSqlRow<B>
+        + GeneratedDelete<Backend = B>
+        + serde::Serialize
+        + Clone
+        + Send
+        + Sync
+        + 'static,
+{
     if ctx.data_opt::<DependentDeleteGuard>().is_some() {
         return Err(async_graphql::Error::new(
             "Dependent delete effect plan unavailable",
@@ -950,6 +1083,7 @@ where
         __admit_generated_write_request::<T>(ctx, GeneratedWriteKind::Delete, scope_arguments)?;
     let write = request.__admit_entity(ctx).await?;
     let mut tx = write.begin(TransactionMode::StateMachine).await?;
+    attach_transient(&mut tx)?;
 
     let column = B::DIALECT.render_identifier_path(T::PRIMARY_KEY);
     let predicate = format!("{column} = {}", B::placeholder(1));
@@ -1110,6 +1244,75 @@ where
         + Sync
         + 'static,
 {
+    run_generated_update_inner(
+        ctx,
+        scope_arguments,
+        bind_key,
+        make_input,
+        expected_version,
+        |_| Ok(()),
+        outcome,
+    )
+    .await
+}
+
+/// [`__run_generated_update`] with a request-scoped transient input attached
+/// to the write transaction before `WriteInputTransform` and hooks run.
+#[doc(hidden)]
+pub async fn __run_generated_update_with_transient<'ctx, T, B>(
+    ctx: &async_graphql::Context<'ctx>,
+    scope_arguments: &[(&str, &str)],
+    bind_key: impl FnOnce() -> SqlValue + Send,
+    make_input: impl FnOnce() -> T::Input + Send,
+    expected_version: Option<i64>,
+    attach_transient: impl FnOnce(&mut MutationContext<'_, B>) -> async_graphql::Result<()> + Send,
+    outcome: &MutationOutcomeTracker,
+) -> async_graphql::Result<GeneratedUpdateOutcome<'ctx, T, B>>
+where
+    B: WriteBackend,
+    T: DatabaseRls
+        + Entity
+        + FromSqlRow<B>
+        + GeneratedUpdate<Backend = B>
+        + serde::Serialize
+        + Clone
+        + Send
+        + Sync
+        + 'static,
+{
+    run_generated_update_inner(
+        ctx,
+        scope_arguments,
+        bind_key,
+        make_input,
+        expected_version,
+        attach_transient,
+        outcome,
+    )
+    .await
+}
+
+async fn run_generated_update_inner<'ctx, T, B>(
+    ctx: &async_graphql::Context<'ctx>,
+    scope_arguments: &[(&str, &str)],
+    bind_key: impl FnOnce() -> SqlValue + Send,
+    make_input: impl FnOnce() -> T::Input + Send,
+    expected_version: Option<i64>,
+    attach_transient: impl FnOnce(&mut MutationContext<'_, B>) -> async_graphql::Result<()> + Send,
+    outcome: &MutationOutcomeTracker,
+) -> async_graphql::Result<GeneratedUpdateOutcome<'ctx, T, B>>
+where
+    B: WriteBackend,
+    T: DatabaseRls
+        + Entity
+        + FromSqlRow<B>
+        + GeneratedUpdate<Backend = B>
+        + serde::Serialize
+        + Clone
+        + Send
+        + Sync
+        + 'static,
+{
     crate::graphql::input_validation::require_generated_input_validation(ctx)?;
     let request =
         __admit_generated_write_request::<T>(ctx, GeneratedWriteKind::Update, scope_arguments)?;
@@ -1118,6 +1321,7 @@ where
     let mut input = make_input();
     let client_supplied = T::__gom_validate_update(&input)?;
     let mut tx = write.begin(TransactionMode::StateMachine).await?;
+    attach_transient(&mut tx)?;
 
     let column = B::DIALECT.render_identifier_path(T::PRIMARY_KEY);
     let predicate = format!("{column} = {}", B::placeholder(1));

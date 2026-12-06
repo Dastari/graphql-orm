@@ -59,6 +59,13 @@ pub trait DatabaseSchema {
     fn __gom_guarded_update() -> bool {
         false
     }
+    /// Whether the entity's generated delete requires `ExpectedVersion`
+    /// (#1171). Derive output overrides it; metadata built through a typed
+    /// constructor then records the table.
+    #[doc(hidden)]
+    fn __gom_guarded_delete() -> bool {
+        false
+    }
 }
 
 pub trait EntityRelations {

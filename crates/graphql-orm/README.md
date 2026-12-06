@@ -10,6 +10,15 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.296.0 extends entity-level `transient_input` `on = ...` to support any
+non-empty subset of `create`, `update`, `delete`, and `upsert` (delivering the
+bounded, `secret`, `@transientInput` argument to `WriteInputTransform` and
+`Before`/`After` `MutationHook` callbacks without persisting or leaking it) and
+adds `delete_expected_version = "required"` (mirroring
+`update_expected_version = "required"`) for atomic optimistic concurrency on
+generated single-row deletes (#1171).
+[Migration](../../MIGRATION.md#02960-transient-input-on-create-update-delete-and-required-delete-expected-version).
+
 Version 0.292.0 makes `ORDER BY` column deduplication handle quoted column names
 containing dots or quote characters and apply dialect-aware case matching across
 SQL Server, SQLite, and PostgreSQL, guards sort-deduplication placeholder counts

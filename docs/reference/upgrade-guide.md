@@ -72,6 +72,17 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.290.0; `graphql-orm-macros` 0.290.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.29.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.50.0; `graphql-orm-ai` 0.202.0; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.29.0.
 
+- **No action** — ORM/macros 0.296.0 (skipping `0.293.0`–`0.295.0` reserved on
+  concurrent branches) extends entity-level `transient_input` `on = ...` to
+  accept any non-empty subset of `create`, `update`, `delete`, and `upsert`
+  (delivering the bounded, `secret`, `@transientInput` argument to
+  `WriteInputTransform` and `Before`/`After` `MutationHook` callbacks) and adds
+  opt-in `delete_expected_version = "required"` (mirroring
+  `update_expected_version = "required"`) for atomic optimistic concurrency on
+  generated single-row deletes (#1171). Existing entities without these options
+  are unchanged.
+  [Migration](../../MIGRATION.md#02960-transient-input-on-create-update-delete-and-required-delete-expected-version)
+
 - **No action** — ORM/macros 0.292.0 (skipping `0.291.0` reserved on
   `next/breaking`) makes `ORDER BY` column deduplication handle dotted/quoted
   column names and dialect-aware case rules across SQL Server, SQLite, and

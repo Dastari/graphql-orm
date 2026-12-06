@@ -1,0 +1,17 @@
+error: transient_input on must select at least one of create, update, delete, upsert
+ --> tests/ui/transient_input_delete_version/transient_on_invalid.rs:8:43
+  |
+8 |     transient_input(type = "String", on = ""),
+  |                                           ^^
+
+error: transient_input on accepts create, update, delete, upsert
+  --> tests/ui/transient_input_delete_version/transient_on_invalid.rs:22:43
+   |
+22 |     transient_input(type = "String", on = "delete_many"),
+   |                                           ^^^^^^^^^^^^^
+
+error: transient_input on must not repeat a mutation
+  --> tests/ui/transient_input_delete_version/transient_on_invalid.rs:36:43
+   |
+36 |     transient_input(type = "String", on = "create, create"),
+   |                                           ^^^^^^^^^^^^^^^^

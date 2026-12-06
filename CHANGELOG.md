@@ -14,6 +14,23 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.296.0
+
+- **No action** (refs #1171). Extend entity-level `transient_input` `on = ...`
+  beyond `upsert` to accept any non-empty comma-separated subset of `create`,
+  `update`, `delete`, and `upsert`, delivering the bounded, `@transientInput`
+  `secret` argument to `WriteInputTransform` (`create`, `update`, `upsert`) and
+  `MutationHook` (`Before` and `After`, including `delete` and
+  `dependent_deletes`) without persisting or leaking it; and add opt-in
+  `delete_expected_version = "required"` (mirroring
+  `update_expected_version = "required"`) so generated single-row deletes on
+  managed-version entities require non-null `expectedVersion`, enforce
+  optimistic concurrency atomically in SQL across SQLite, PostgreSQL, and SQL
+  Server, and fail closed in `RuntimeSchema` conversion. Existing entities
+  without these options keep byte-identical generated GraphQL SDL and behavior
+  (versions `0.293.0`–`0.295.0` skipped to avoid concurrent branch reservations).
+  [Migration](MIGRATION.md#02960-transient-input-on-create-update-delete-and-required-delete-expected-version)
+
 ## Unreleased - ORM/macros 0.292.0
 
 - **No action** (refs #1030). Tighten dialect-aware `ORDER BY` column

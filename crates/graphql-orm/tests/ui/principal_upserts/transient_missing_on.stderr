@@ -1,4 +1,4 @@
-error: transient_input requires on = "upsert": name the generated mutation that carries it
+error: transient_input requires on = "create,update,delete,upsert": name the generated mutation(s) that carry it
   --> tests/ui/principal_upserts/transient_missing_on.rs:25:5
    |
 25 |     transient_input(type = "Proof"),
