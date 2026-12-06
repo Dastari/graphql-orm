@@ -27,7 +27,8 @@ use crate::{
     AiApprovalRule, AiDisclosureListIdentity, AiDisclosureRule, AiDisclosureSchema,
     AiDisclosureShape, AiError, AiSharedTypePlanSchema, AiToolDescriptor, AiToolId,
     AiToolOperationKind, AiToolRisk, DataClassification, GraphqlExecutionTargetId,
-    GraphqlOperationContract, ToolMaturity, canonical_json::canonical_json_bytes,
+    GraphqlOperationContract, ToolMaturity,
+    canonical_json::{canonical_json_bytes, json_byte_len},
 };
 
 /// Current automatic query-capability contract version.
@@ -757,16 +758,20 @@ impl From<PlanCompileError> for AiError {
 // subscription replaces the base operation's plan schema.
 #[derive(Clone, Debug)]
 struct PlanSchema {
-    value: Value,
+    value: Arc<Value>,
     validator: Arc<OnceLock<Option<AssertUnwindSafe<jsonschema::Validator>>>>,
 }
 
 impl PlanSchema {
     fn new(value: Value) -> Self {
         Self {
-            value,
+            value: Arc::new(value),
             validator: Arc::default(),
         }
+    }
+
+    fn value(&self) -> &Value {
+        &self.value
     }
 
     fn validator(&self, message: &str) -> Result<&jsonschema::Validator, AiError> {
@@ -784,6 +789,19 @@ impl PlanSchema {
     }
 }
 
+/// Verbose JSON Schema 2020-12 plan schema retention strategy.
+///
+/// Query and mutation capabilities validate and fingerprint the verbose schema
+/// during compilation, then drop the multi-hundred-KiB `Value` tree and
+/// materialize it lazily only if a caller requests `argument_schema()` or
+/// compiles a non-compact plan. Subscriptions and test overrides keep theirs
+/// eagerly.
+#[derive(Clone, Debug)]
+enum ArgumentPlanSchema {
+    Eager(PlanSchema),
+    Lazy(Arc<OnceLock<PlanSchema>>),
+}
+
 struct CompiledVariableSchema {
     value: Value,
     validator: jsonschema::Validator,
@@ -792,7 +810,50 @@ struct CompiledVariableSchema {
 // The compiler supplies these keys from the finished SDL and admitted
 // semantic metadata. Each cache shares one schema, catalogue and limits.
 type VariableSchemaKey = (String, Option<String>, bool);
-type VariableSchemaCache = BTreeMap<VariableSchemaKey, Arc<CompiledVariableSchema>>;
+
+#[derive(Default)]
+struct VariableSchemaCache {
+    entries: BTreeMap<VariableSchemaKey, (u64, Arc<CompiledVariableSchema>)>,
+    next_tick: u64,
+}
+
+impl VariableSchemaCache {
+    fn next_tick(&mut self) -> u64 {
+        self.next_tick = self.next_tick.wrapping_add(1);
+        self.next_tick
+    }
+
+    fn get(&mut self, key: &VariableSchemaKey) -> Option<Arc<CompiledVariableSchema>> {
+        let tick = self.next_tick();
+        let (last_used, compiled) = self.entries.get_mut(key)?;
+        *last_used = tick;
+        Some(Arc::clone(compiled))
+    }
+
+    fn insert(
+        &mut self,
+        key: VariableSchemaKey,
+        compiled: Arc<CompiledVariableSchema>,
+        maximum_entries: usize,
+    ) -> Arc<CompiledVariableSchema> {
+        let tick = self.next_tick();
+        if let Some((last_used, existing)) = self.entries.get_mut(&key) {
+            *last_used = tick;
+            return Arc::clone(existing);
+        }
+        if self.entries.len() >= maximum_entries
+            && let Some(evict_key) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (last_used, _))| *last_used)
+                .map(|(candidate, _)| candidate.clone())
+        {
+            self.entries.remove(&evict_key);
+        }
+        self.entries.insert(key, (tick, Arc::clone(&compiled)));
+        compiled
+    }
+}
 
 #[derive(Clone, Default)]
 struct VariableSchemas(Arc<Mutex<VariableSchemaCache>>);
@@ -811,7 +872,8 @@ pub struct AiGraphqlQueryCapability {
     id: AiToolId,
     operation: GraphqlSemanticOperationDescriptor,
     description: String,
-    argument_schema: PlanSchema,
+    argument_schema: ArgumentPlanSchema,
+    argument_schema_bytes: usize,
     compact_argument_schema: PlanSchema,
     variable_schemas: VariableSchemas,
     fingerprint: String,
@@ -835,6 +897,23 @@ pub struct AiGraphqlQueryCapability {
 struct InputTypeNames(Arc<OnceLock<Arc<BTreeMap<String, String>>>>);
 
 impl AiGraphqlQueryCapability {
+    fn argument_plan_schema(&self) -> &PlanSchema {
+        match &self.argument_schema {
+            ArgumentPlanSchema::Eager(schema) => schema,
+            ArgumentPlanSchema::Lazy(cell) => cell.get_or_init(|| {
+                let value = build_plan_schema(
+                    &self.schema,
+                    &self.semantic_catalog,
+                    &self.operation,
+                    &self.output,
+                    self.limits,
+                )
+                .expect("validated query capability plan schema rebuilds deterministically");
+                PlanSchema::new(value)
+            }),
+        }
+    }
+
     fn variable_schema(
         &self,
         graphql_type: &str,
@@ -848,14 +927,18 @@ impl AiGraphqlQueryCapability {
             description.map(str::to_owned),
             server_keyset_page,
         );
-        let mut cache = self
-            .variable_schemas
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(compiled) = cache.get(&key) {
-            return Ok(Arc::clone(compiled));
+        {
+            let mut cache = self
+                .variable_schemas
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(compiled) = cache.get(&key) {
+                return Ok(compiled);
+            }
         }
+        // Release the mutex before building the JSON schema and compiling the
+        // validator so concurrent callers are never serialized across compilation.
         let value = if server_keyset_page {
             // The compiler supplies only a limit. The resolver applies its
             // page cap and the schema supplies the other input defaults.
@@ -886,10 +969,12 @@ impl AiGraphqlQueryCapability {
         let validator = jsonschema::validator_for(&value)
             .map_err(|_| configuration_error("compiled variable schema is invalid"))?;
         let compiled = Arc::new(CompiledVariableSchema { value, validator });
-        if cache.len() < MAXIMUM_CACHED_VARIABLE_SCHEMAS {
-            cache.insert(key, Arc::clone(&compiled));
-        }
-        Ok(compiled)
+        let mut cache = self
+            .variable_schemas
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Ok(cache.insert(key, compiled, MAXIMUM_CACHED_VARIABLE_SCHEMAS))
     }
 
     /// Returns the stable public subgraph/root capability ID.
@@ -904,7 +989,7 @@ impl AiGraphqlQueryCapability {
 
     /// Returns the finite JSON Schema 2020-12 query-plan contract.
     pub fn argument_schema(&self) -> &Value {
-        &self.argument_schema.value
+        self.argument_plan_schema().value()
     }
 
     /// Returns the compact non-recursive provider-facing plan schema.
@@ -914,7 +999,7 @@ impl AiGraphqlQueryCapability {
     /// arguments; it never accepts GraphQL text, aliases, fragments, targets,
     /// introspection, SQL, URLs, or callbacks.
     pub fn compact_argument_schema(&self) -> &Value {
-        &self.compact_argument_schema.value
+        self.compact_argument_schema.value()
     }
 
     /// Renders [`Self::compact_argument_schema`] with each repeated input
@@ -987,7 +1072,7 @@ impl AiGraphqlQueryCapability {
                 },
             )
         });
-        if regenerated.is_ok_and(|schema| schema == self.compact_argument_schema.value) {
+        if regenerated.is_ok_and(|schema| schema == *self.compact_argument_schema.value) {
             names
         } else {
             BTreeMap::new()
@@ -1079,7 +1164,7 @@ impl AiGraphqlQueryCapability {
     fn compile_plan(&self, plan: Value) -> Result<AiCompiledGraphqlQuery, PlanCompileError> {
         prevalidate_json_plan(self, &plan)?;
         let validator = self
-            .argument_schema
+            .argument_plan_schema()
             .validator("query capability schema is invalid")?;
         if !validator.is_valid(&plan) {
             return Err(input_error("query plan does not match the capability schema").into());
@@ -1867,14 +1952,11 @@ impl AiGraphqlQueryCapabilityCatalog {
                 "query capability coverage is incomplete",
             ));
         }
-        let total_provider_schema_bytes =
-            capabilities
-                .values()
-                .try_fold(0_usize, |total, capability| {
-                    serde_json::to_vec(capability.argument_schema())
-                        .ok()
-                        .and_then(|encoded| total.checked_add(encoded.len()))
-                });
+        let total_provider_schema_bytes = capabilities
+            .values()
+            .try_fold(0_usize, |total, capability| {
+                total.checked_add(capability.argument_schema_bytes)
+            });
         if total_provider_schema_bytes
             .is_none_or(|bytes| bytes > limits.maximum_schema_bytes as usize)
         {
@@ -2017,7 +2099,7 @@ impl AiGraphqlMutationCapability {
         prevalidate_json_plan(&self.base, &plan)?;
         let validator = self
             .base
-            .argument_schema
+            .argument_plan_schema()
             .validator("mutation capability schema is invalid")?;
         if !validator.is_valid(&plan) {
             return Err(input_error(
@@ -2464,7 +2546,7 @@ impl AiGraphqlSubscriptionCapability {
         prevalidate_json_plan(&self.base, &plan)?;
         let validator = self
             .base
-            .argument_schema
+            .argument_plan_schema()
             .validator("subscription capability schema is invalid")?;
         if !validator.is_valid(&plan) {
             return Err(input_error(
@@ -2662,9 +2744,8 @@ fn oversized_provider_schema(
     operation: &GraphqlSemanticOperationDescriptor,
     compact_schema: &Value,
 ) -> Result<Option<AiGraphqlCapabilityExclusion>, AiError> {
-    let schema_bytes = serde_json::to_vec(compact_schema)
-        .map_err(|_| configuration_error("compact capability schema cannot be serialized"))?
-        .len();
+    let schema_bytes = json_byte_len(compact_schema)
+        .map_err(|_| configuration_error("compact capability schema cannot be serialized"))?;
     let maximum_schema_bytes = maximum_provider_schema_bytes();
     Ok(
         (schema_bytes > maximum_schema_bytes).then(|| AiGraphqlCapabilityExclusion {
@@ -3009,7 +3090,10 @@ impl AiGraphqlSubscriptionCapabilityCatalog {
                 maximum_duration_seconds,
                 maximum_events,
             )?;
-            base.argument_schema = PlanSchema::new(plan_schema);
+            base.argument_schema_bytes = json_byte_len(&plan_schema).map_err(|_| {
+                configuration_error("subscription capability schema cannot be serialized")
+            })?;
+            base.argument_schema = ArgumentPlanSchema::Eager(PlanSchema::new(plan_schema));
             base.compact_argument_schema = PlanSchema::new(compact_subscription_plan_schema(
                 &schema,
                 semantic_catalog,
@@ -3025,9 +3109,10 @@ impl AiGraphqlSubscriptionCapabilityCatalog {
                 excluded.push(exclusion);
                 continue;
             }
-            for schema in [&base.argument_schema, &base.compact_argument_schema] {
-                schema.validator("generated subscription plan schema is invalid")?;
-            }
+            base.argument_plan_schema()
+                .validator("generated subscription plan schema is invalid")?;
+            base.compact_argument_schema
+                .validator("generated subscription plan schema is invalid")?;
             base.fingerprint = sha256_json(&json!({
                 "version": AI_GRAPHQL_SUBSCRIPTION_CAPABILITY_VERSION,
                 "id": base.id.as_str(),
@@ -3055,14 +3140,11 @@ impl AiGraphqlSubscriptionCapabilityCatalog {
                 ));
             }
         }
-        let total_provider_schema_bytes =
-            capabilities
-                .values()
-                .try_fold(0_usize, |total, capability| {
-                    serde_json::to_vec(capability.argument_schema())
-                        .ok()
-                        .and_then(|encoded| total.checked_add(encoded.len()))
-                });
+        let total_provider_schema_bytes = capabilities
+            .values()
+            .try_fold(0_usize, |total, capability| {
+                total.checked_add(capability.base.argument_schema_bytes)
+            });
         if total_provider_schema_bytes
             .is_none_or(|bytes| bytes > limits.query.maximum_schema_bytes as usize)
         {
@@ -3791,28 +3873,47 @@ fn compile_capability(
         }
         _ => return Err(configuration_error("unsupported semantic operation kind")),
     })?;
-    let fingerprint = sha256_json(&json!({
-        "version": match expected_kind {
+    let argument_schema_bytes = json_byte_len(&argument_schema)
+        .map_err(|_| configuration_error("generated query plan schema cannot be serialized"))?;
+    #[derive(Serialize)]
+    struct CapabilityFingerprintInput<'a> {
+        version: u16,
+        id: &'a str,
+        target: &'a str,
+        schema: &'a str,
+        semantic_catalog: &'a str,
+        operation: &'a str,
+        argument_schema: &'a Value,
+        compact_argument_schema: &'a Value,
+        limits: AiGraphqlQueryCapabilityLimits,
+    }
+    let fingerprint = sha256_json(&CapabilityFingerprintInput {
+        version: match expected_kind {
             GraphqlOperationKind::Query => AI_GRAPHQL_QUERY_CAPABILITY_VERSION,
             GraphqlOperationKind::Mutation => AI_GRAPHQL_MUTATION_CAPABILITY_VERSION,
             GraphqlOperationKind::Subscription => AI_GRAPHQL_SUBSCRIPTION_CAPABILITY_VERSION,
             _ => 0,
         },
-        "id": id.as_str(),
-        "target": target_id.as_str(),
-        "schema": schema_fingerprint,
-        "semantic_catalog": semantic_catalog.fingerprint,
-        "operation": operation.fingerprint,
-        "argument_schema": argument_schema,
-        "compact_argument_schema": compact_argument_schema,
-        "limits": limits,
-    }));
+        id: id.as_str(),
+        target: target_id.as_str(),
+        schema: schema_fingerprint,
+        semantic_catalog: &semantic_catalog.fingerprint,
+        operation: &operation.fingerprint,
+        argument_schema: &argument_schema,
+        compact_argument_schema: &compact_argument_schema,
+        limits,
+    });
+    // The verbose schema has been validated, measured, and hashed into
+    // `fingerprint`. Drop it so idle roots do not retain verbose JSON Schema
+    // trees in memory; `argument_schema()` rebuilds it lazily on first access.
+    drop(argument_schema);
     Ok(CompiledCapability::Included(Box::new(
         AiGraphqlQueryCapability {
             id,
             operation: operation.clone(),
             description: operation.description.clone(),
-            argument_schema: PlanSchema::new(argument_schema),
+            argument_schema: ArgumentPlanSchema::Lazy(Arc::default()),
+            argument_schema_bytes,
             compact_argument_schema: PlanSchema::new(compact_argument_schema),
             variable_schemas: VariableSchemas::default(),
             fingerprint,
@@ -7746,7 +7847,7 @@ fn tighten_disclosure_root(shape: &mut AiDisclosureShape, floor: DataClassificat
     rule.classification = rule.classification.max(floor);
 }
 
-fn sha256_json(value: &Value) -> String {
+fn sha256_json<T: Serialize>(value: &T) -> String {
     hex::encode(Sha256::digest(canonical_json_bytes(value)))
 }
 
@@ -10344,7 +10445,8 @@ mod tests {
         assert_json_codec_admission(&capability, &Value::Object(too_wide), false);
         // Retained/provider schema is not runtime authority, including staged schemas.
         let mut staged = capability.clone();
-        staged.argument_schema = PlanSchema::new(json!({"type": "object"}));
+        staged.argument_schema =
+            ArgumentPlanSchema::Eager(PlanSchema::new(json!({"type": "object"})));
         staged.compact_argument_schema = PlanSchema::new(json!({"type": "object"}));
         assert_json_codec_admission(&staged, &json!([[[null]]]), false);
         for (name, value, accepted) in [
@@ -10420,7 +10522,8 @@ mod tests {
             false,
         );
         let mut staged = capability;
-        staged.argument_schema = PlanSchema::new(json!({"type": "object"}));
+        staged.argument_schema =
+            ArgumentPlanSchema::Eager(PlanSchema::new(json!({"type": "object"})));
         staged.compact_argument_schema = PlanSchema::new(json!({"type": "object"}));
         assert_json_codec_admission(
             &staged,
@@ -12140,7 +12243,12 @@ mod tests {
         let capability = catalog.capabilities().next().expect("capability");
         assert_eq!(capability.field_name(), "ParentChanged");
         assert!(
-            capability.base.argument_schema.validator.get().is_some(),
+            capability
+                .base
+                .argument_plan_schema()
+                .validator
+                .get()
+                .is_some(),
             "catalogue validation should retain the compiled closed schema"
         );
         assert!(
@@ -14054,6 +14162,78 @@ mod tests {
                 .values()
                 .any(|input| marked_schema.input_has_transient(input)),
             "deep input-object chain ending in @transientInput must be detected as transient"
+        );
+    }
+
+    #[test]
+    fn plan_schema_shares_arc_and_materializes_verbose_argument_schema_lazily() {
+        let capability = json_codec_capability(AiGraphqlQueryCapabilityLimits::default());
+        let cloned = capability.clone();
+
+        // Compact plan schema shares its backing `Arc<Value>` across clones.
+        assert!(Arc::ptr_eq(
+            &capability.compact_argument_schema.value,
+            &cloned.compact_argument_schema.value,
+        ));
+
+        // Verbose argument schema is not retained until requested, and clones
+        // made before first access share the lazily materialized `PlanSchema`.
+        match &capability.argument_schema {
+            ArgumentPlanSchema::Lazy(cell) => assert!(cell.get().is_none()),
+            ArgumentPlanSchema::Eager(_) => panic!("query capability should use lazy schema"),
+        }
+        let verbose = capability.argument_schema();
+        assert_eq!(
+            json_byte_len(verbose).expect("byte len"),
+            capability.argument_schema_bytes
+        );
+        assert!(std::ptr::eq(verbose, cloned.argument_schema()));
+        match (&capability.argument_schema, &cloned.argument_schema) {
+            (ArgumentPlanSchema::Lazy(left), ArgumentPlanSchema::Lazy(right)) => {
+                assert!(Arc::ptr_eq(left, right));
+                assert!(left.get().is_some());
+            }
+            _ => panic!("clones should preserve lazy schema sharing"),
+        }
+    }
+
+    #[test]
+    fn variable_schema_cache_evicts_lru_entries_beyond_capacity() {
+        let capability = json_codec_capability(AiGraphqlQueryCapabilityLimits::default());
+
+        // Populate 128 distinct cached schemas, keeping description "0" hot.
+        let hot = capability
+            .variable_schema("Int!", Some("0"), false)
+            .expect("hot schema");
+        for index in 1..128 {
+            let desc = index.to_string();
+            capability
+                .variable_schema("Int!", Some(&desc), false)
+                .expect("schema");
+        }
+        // Refresh "0" so "1" becomes the least-recently-used entry.
+        let hot_again = capability
+            .variable_schema("Int!", Some("0"), false)
+            .expect("hot hit");
+        assert!(Arc::ptr_eq(&hot, &hot_again));
+
+        // Inserting the 129th entry evicts the LRU entry ("1") and caches "128".
+        let extra = capability
+            .variable_schema("Int!", Some("128"), false)
+            .expect("129th schema");
+        let extra_hit = capability
+            .variable_schema("Int!", Some("128"), false)
+            .expect("129th schema cached");
+        assert!(Arc::ptr_eq(&extra, &extra_hit));
+
+        // Hot entry "0" was retained; cache size stays strictly bounded at 128.
+        let hot_still_cached = capability
+            .variable_schema("Int!", Some("0"), false)
+            .expect("hot retained");
+        assert!(Arc::ptr_eq(&hot, &hot_still_cached));
+        assert_eq!(
+            capability.variable_schemas.0.lock().unwrap().entries.len(),
+            128
         );
     }
 }

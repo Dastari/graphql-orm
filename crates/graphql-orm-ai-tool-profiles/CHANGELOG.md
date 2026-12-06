@@ -3,12 +3,39 @@ title: "graphql-orm-ai-tool-profiles changelog"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-11-15
-review_by: 2027-02-11
+last_reviewed: 2026-12-06
+review_by: 2027-06-06
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.50.0
+
+- **Performance (plan schemas and variable-schema compilation, #1035):**
+  - Wrapped internal `PlanSchema` JSON Schema storage in `Arc<serde_json::Value>`
+    and switched `AiGraphqlQueryCapability` (and `AiGraphqlMutationCapability`)
+    to retain the verbose JSON Schema 2020-12 `argument_schema` lazily after
+    compile-time validation, byte measurement, and fingerprinting. Clones share
+    both the compact schema and lazily materialized verbose schema via `Arc`,
+    and public method signatures, validation, and fingerprints are unchanged.
+  - Released the internal `std::sync::Mutex` in `variable_schema` before JSON
+    schema construction and `jsonschema::validator_for` compilation so
+    concurrent callers are not serialized, and added bounded LRU eviction at
+    the 128-entry ceiling so cache entries above 128 no longer thrash.
+- **Performance (capability index caches and byte counting, #1035):**
+  - Wrapped `AiCapabilityIndex` lazy caches (`search_terms`,
+    `operation_entries`, `root_search`, and `membership`) in `Arc<OnceLock<_>>`
+    so clones created before first search or admission share compiled inverted
+    indexes and size measurements.
+  - Removed duplicated `AiCapabilityIndexEntry` storage from the per-root
+    search cache by indexing borrowed entries and resolving matches from the
+    index's existing entry maps.
+  - Replaced temporary `Vec<u8>` allocations during entry-size measurement
+    (`compile`, `admitted_entry_bytes`, `oversized_provider_schema`, and
+    catalogue schema capacity checks) with a zero-allocation counting
+    `io::Write` sink.
+  [Migration](MIGRATION.md#0500-plan-schema-sharing-lock-free-variable-schema-compilation-and-index-cache-sharing)
 
 ## Unreleased - 0.34.0
 

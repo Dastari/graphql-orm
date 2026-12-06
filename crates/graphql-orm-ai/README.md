@@ -3,12 +3,23 @@ title: "graphql-orm-ai"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-05
-review_by: 2027-06-05
+last_reviewed: 2026-12-06
+review_by: 2027-06-06
 supersedes: []
 ---
 
 # graphql-orm-ai
+
+AI 0.202.0 (**No action**; `AI_SCHEMA_MODULE_VERSION` remains `0.90.0`; version
+`0.201.0` is reserved on `next/breaking`) fixes two `SseDecoder` framing bugs
+(mixed `\r\n\r\n`/`\n\n` delimiter ordering and spurious rejection of valid
+multi-event chunks above `maximum_event_bytes`) and eliminates quadratic buffer
+shifting, batches sequential deletes and N+1 reads in
+`OrmAiSessionRetentionService`, combines claim-candidate queries and replaces
+tight `yield_now()` retry spins with bounded jittered backoff in
+`OrmAiRunService`, and batch-loads tool-call/run rows in
+`OrmAiApprovalService::approvals` (#1035).
+See the [migration guide](MIGRATION.md#02000-to-02020-sse-decoder-fixes-retention-batching-claim-backoff-and-batched-approval-listing).
 
 AI 0.200.0 is a post-Train-7 follow-up release (`AI_SCHEMA_MODULE_VERSION`
 remains `0.90.0`; versions `0.197.0`–`0.199.0` are reserved on `next/breaking`;

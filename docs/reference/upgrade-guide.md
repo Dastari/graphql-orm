@@ -3,8 +3,8 @@ title: Cumulative upgrade guide
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-05
-review_by: 2027-06-04
+last_reviewed: 2026-12-06
+review_by: 2027-06-06
 supersedes: []
 ---
 
@@ -72,6 +72,24 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.281.0; `graphql-orm-macros` 0.281.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.28.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.34.0; `graphql-orm-ai` 0.190.0; `graphql-orm-ai-harnesses` 0.2.0; `graphql-orm-router-protocol` 0.6.0; `graphql-orm-router` 0.26.0.
 
+- **No action** — AI 0.202.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
+  `0.201.0` is reserved on `next/breaking`) fixes two `SseDecoder` framing bugs
+  (earliest-delimiter selection for mixed `\r\n\r\n`/`\n\n` chunks and per-event
+  size enforcement on multi-event chunks) while replacing quadratic buffer
+  shifting with cursor scanning, batches sequential retention deletes and N+1
+  reads in `OrmAiSessionRetentionService`, combines claim-candidate queries and
+  adds bounded jittered retry backoff in `OrmAiRunService`, and eliminates N+1
+  policy/tool-call/run queries in `OrmAiApprovalService::approvals` (#1035).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02000-to-02020-sse-decoder-fixes-retention-batching-claim-backoff-and-batched-approval-listing)
+- **No action** — AI tool profiles 0.50.0 (versions `0.35.0`–`0.49.0` are
+  reserved on `next/breaking`) shares internal `PlanSchema` values via
+  `Arc<Value>`, retains verbose query/mutation `argument_schema` trees lazily
+  after compile-time validation and fingerprinting, releases the
+  `variable_schema` mutex before validator compilation with bounded 128-entry
+  LRU eviction, shares pre-initialization `AiCapabilityIndex` caches via
+  `Arc<OnceLock<_>>` without duplicating per-root entries, and counts JSON
+  entry/schema bytes with a zero-allocation `io::Write` sink (#1035).
+  [Migration](../../crates/graphql-orm-ai-tool-profiles/MIGRATION.md#0500-plan-schema-sharing-lock-free-variable-schema-compilation-and-index-cache-sharing)
 - **No action** — ORM/macros 0.286.0 fixes SQLite live table rebuilds matching
   legacy unquoted `CONSTRAINT` names against synthesized double-quoted rebuild
   DDL (#1143), supports SQLite `SetCompositeUniques` alongside `CreateIndex`,
