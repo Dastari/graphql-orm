@@ -6275,6 +6275,7 @@ mod tests {
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn wait_fixture_on(
         database: Database<AiOrmBackend>,
         principal: AuthPrincipal,

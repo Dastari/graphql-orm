@@ -8,7 +8,7 @@ use crate::{AiCapabilityIndex, AiCapabilityIndexLimits, AiCapabilityRunBinding};
 
 /// The broker's current index: the fixture's in-process subscription index,
 /// replaceable so a test can remove the entry under a parked wait.
-pub(super) struct WaitCurrentIndex(std::sync::RwLock<Arc<AiCapabilityIndex>>);
+pub(super) struct WaitCurrentIndex(pub(super) std::sync::RwLock<Arc<AiCapabilityIndex>>);
 
 impl WaitCurrentIndex {
     pub(super) fn compiled(

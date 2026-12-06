@@ -5,14 +5,13 @@
 //! prove that both identities are durable, that the resolved subscription is
 //! what rules and authority classify, and that a removed or replaced
 //! subscription closes the wait as `capability_stale`.
-use super::brokered_support::{WaitBrokerAuthority, WaitCurrentIndex, WaitRevocationVersion};
+use super::brokered_support::{WaitBrokerAuthority, WaitCurrentIndex};
 use super::*;
 use crate::{
     AI_CAPABILITY_EXECUTE_TOOL_ID, AiCapabilityBrokerOperation, AiCapabilityBrokerSession,
     AiCapabilityDeliveryLimits, AiCapabilityDeliveryMode, AiCapabilityDeliveryTurn,
-    AiCapabilityIndex, AiCapabilityIndexLimits, AiCapabilityIndexSet, AiCapabilityRunBinding,
-    AiProviderCapabilitySessionBinding, ModelInputBlock, ModelReasoningEffort, ModelToolDefinition,
-    ProviderCapabilities, ProviderKind,
+    AiCapabilityIndexSet, AiCapabilityRunBinding, AiProviderCapabilitySessionBinding,
+    ModelInputBlock, ModelReasoningEffort, ModelToolDefinition, ProviderCapabilities, ProviderKind,
 };
 
 /// The fixture's rules, narrowed to exactly `fingerprints`.
