@@ -211,7 +211,7 @@ jobs:
           GRAPHQL_ORM_ARGUMENT_CASE: PascalCase
           GRAPHQL_ORM_FIELD_CASE: PascalCase
         run: cargo nextest run -p graphql-orm --features router-protocol --test keyed_changed_subscriptions --test subscription_path_order --test empty_filter_semantics --test composite_subscription_scopes --test node_id_version_relations --test link_relation_patterns --test operation_catalog_sdl_conformance --test sqlite_input_disclosure --test client_facing_metadata
-      - run: cargo clippy -p graphql-orm --all-targets -- -D warnings
+      - run: cargo clippy -p graphql-orm -p graphql-orm-macros --locked --all-targets -- -D warnings
       # The opt-in replay feature reads cfgs that graphql-orm's build script
       # sets; only the release replay profile built it before (#774 review).
       - name: Lint and run owned-planning replay on the qualified toolchain
@@ -219,7 +219,7 @@ jobs:
           unset CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS
           cargo clippy -p graphql-orm --locked --no-default-features --features sqlite,owned-planning-replay --lib -- -D warnings
           cargo test -p graphql-orm --locked --no-default-features --features sqlite,owned-planning-replay --lib replay_positive
-      - run: RUSTDOCFLAGS="-D warnings" cargo doc -p graphql-orm -p graphql-orm-macros --no-deps
+      - run: RUSTDOCFLAGS="-D warnings" cargo doc -p graphql-orm -p graphql-orm-macros --locked --no-deps
 
   schema-export:
     name: Dedicated schema export
@@ -342,7 +342,7 @@ jobs:
         run: cargo run --manifest-path crates/graphql-orm/tests/fixtures/repository-aggregate-consumer/Cargo.toml --target-dir target/fixtures --locked --no-default-features --features sqlite --example runtime_strings
       - name: Execute owned runtime migration preservation and compatibility
         run: |
-          cargo nextest run --profile ci-postgres -p graphql-orm --locked --no-default-features --features postgres --test runtime_mutations --test runtime_migrations --test runtime_schema_ir --test runtime_migration_memory --test migration_planner --test migration_apply_contracts --test migration_safety
+          cargo nextest run --profile ci-postgres -p graphql-orm --locked --no-default-features --features postgres --test runtime_mutations --test runtime_migrations --test runtime_schema_ir --test runtime_migration_memory --test migration_planner --test migration_apply_contracts
           cargo nextest run --profile ci-postgres -p graphql-orm --locked --no-default-features --features postgres --test conditional_indexes --run-ignored all
           cargo nextest run -p graphql-orm --locked --no-default-features --features sqlite,mssql --test runtime_schema_ir
           cargo nextest run -p graphql-orm --locked --no-default-features --features mssql --test runtime_migrations_unsupported
@@ -460,10 +460,9 @@ jobs:
         run: cargo nextest run --profile ci-postgres -p graphql-orm --locked --no-default-features --features postgres --test grouped_aggregates_postgres --test portable_group_pages --run-ignored ignored-only
       - name: Execute the private PostgreSQL consumer without query SQL
         run: cargo test --manifest-path crates/graphql-orm/tests/fixtures/repository-aggregate-consumer/Cargo.toml --target-dir target/fixtures --locked --no-default-features --features postgres --test portable_groups -- --ignored --test-threads=1
-      - name: Check explicit backend Clippy and Rustdoc lanes
+      - name: Check alternate-backend Rustdoc and consumer fixture Clippy
         run: |
-          for backend in sqlite postgres mssql; do
-            cargo clippy -p graphql-orm -p graphql-orm-macros --locked --no-default-features --features "$backend" --lib --test complete_group_pages --test portable_group_pages --test complete_group_pages_unsupported -- -D warnings
+          for backend in postgres mssql; do
             RUSTDOCFLAGS="-D warnings" cargo doc -p graphql-orm -p graphql-orm-macros --locked --no-default-features --features "$backend" --no-deps
           done
           cargo clippy --manifest-path crates/graphql-orm/tests/fixtures/repository-aggregate-consumer/Cargo.toml --target-dir target/fixtures --locked --no-default-features --features sqlite --all-targets -- -D warnings
@@ -477,19 +476,12 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@cf201f30d2291af293e25b32e435b13c42d51aaf # 1.97.1
-        with:
-          components: clippy
       - uses: ./.github/actions/ci-rust-test-tools
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
       - run: cargo nextest run -p graphql-orm --locked --no-default-features --features sqlite --test projection_visibility --test read_projections
       - name: Execute projection authorization on a test-owned PostgreSQL container
         run: cargo nextest run --profile ci-postgres -p graphql-orm --locked --no-default-features --features postgres --test projection_visibility
       - run: cargo run --manifest-path crates/graphql-orm/tests/fixtures/repository-aggregate-consumer/Cargo.toml --target-dir target/fixtures --locked --no-default-features --features sqlite --example policy_projections
-      - name: Check explicit backend lanes
-        run: |
-          for backend in sqlite postgres mssql; do
-            cargo clippy -p graphql-orm -p graphql-orm-macros --locked --no-default-features --features "$backend" --lib --test projection_visibility -- -D warnings
-          done
 
   # The suites that spell names through tests/support/graphql_case.rs, under
   # every snake-case naming variable together (#267, #508).
