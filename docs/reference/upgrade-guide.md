@@ -3,7 +3,7 @@ title: Cumulative upgrade guide
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-05
+last_reviewed: 2026-12-06
 review_by: 2027-06-04
 supersedes: []
 ---
@@ -72,6 +72,15 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.281.0; `graphql-orm-macros` 0.281.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.28.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.34.0; `graphql-orm-ai` 0.190.0; `graphql-orm-ai-harnesses` 0.2.0; `graphql-orm-router-protocol` 0.6.0; `graphql-orm-router` 0.26.0.
 
+- **No action** — AI harnesses 0.4.0 (skipping `0.3.0` reserved on
+  `next/breaking`) overrides `AiHarnessDiscoveryService::resolve_harnesses` on
+  `LocalHarnessControlPlaneHost` to probe only the requested `instance_ids` so
+  a failing probe on an unrelated configured harness no longer blocks consented
+  external usage ingestion or targeted discovery, while preserving
+  default-deny policy enforcement, deterministic ordering, deduplication, and
+  fail-closed behavior for broken, disabled, denied, or unknown requested
+  instances (#1137).
+  [AI harnesses migration](../../crates/graphql-orm-ai-harnesses/MIGRATION.md#020-to-040-selective-harness-discovery-resolution)
 - **No action** — ORM/macros 0.286.0 fixes SQLite live table rebuilds matching
   legacy unquoted `CONSTRAINT` names against synthesized double-quoted rebuild
   DDL (#1143), supports SQLite `SetCompositeUniques` alongside `CreateIndex`,

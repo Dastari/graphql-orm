@@ -3,8 +3,8 @@ title: "graphql-orm-ai-harnesses"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-05
-review_by: 2027-06-05
+last_reviewed: 2026-12-06
+review_by: 2027-06-06
 supersedes: []
 ---
 
@@ -19,7 +19,7 @@ Keeping concrete CLI drivers in this companion crate (`graphql-orm-ai-harnesses
 isolated from local executable probing, fixed-argv updater execution, and
 optional local-log scanning.
 
-## Scope and honest capability matrix (`0.2.0`)
+## Scope and honest capability matrix (`0.4.0`)
 
 Every built-in driver executes **only** subcommands verified via `--help`
 against a specific CLI version (recorded in `ReviewedCliCommands`), runs child
@@ -42,6 +42,10 @@ success.
   `AiHarnessModelCatalogService`, `AiHarnessMaintenanceService`,
   `AiHarnessAccountService`, `AiHarnessQuotaService`) ready to mount directly
   into `graphql_orm_ai::AiHarnessQueryRoot` and `AiHarnessMutationRoot`.
+  Overrides `AiHarnessDiscoveryService::resolve_harnesses` to probe only the
+  requested `instance_ids` (so an unrelated failing probe never blocks
+  consented external usage ingestion while broken, disabled, denied, or unknown
+  requested instances remain fail-closed).
   Enforces `AiHarnessControlPlaneAccessPolicy` directly as defense in depth
   (default `DenyAllAiHarnessControlPlaneAccessPolicy`), allows consent
   revocation (`Denied`/`Unset`) even while a long-running update holds the

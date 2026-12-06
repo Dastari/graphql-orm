@@ -588,6 +588,71 @@ impl AiHarnessDiscoveryService for LocalHarnessControlPlaneHost {
         Ok(views)
     }
 
+    async fn resolve_harnesses(
+        &self,
+        principal: &AuthPrincipal,
+        scope: AiScope,
+        instance_ids: &[AiHarnessInstanceId],
+    ) -> Result<Vec<AiInstalledHarnessView>, AiError> {
+        authorize_harness_control_plane_action(
+            self.policy.as_ref(),
+            principal,
+            &scope,
+            None,
+            AiHarnessControlPlaneAction::ReadDiscovery,
+        )
+        .await?;
+
+        if instance_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        // Deduplicate requested IDs and preserve deterministic lexicographic
+        // ordering matching `list_harnesses`.
+        let requested: BTreeSet<&AiHarnessInstanceId> = instance_ids.iter().collect();
+        let candidates: Vec<(AiHarnessInstanceConfig, AiHarnessUsageAccess)> = {
+            let guard = self.instances.read().await;
+            let mut items = Vec::with_capacity(requested.len().min(guard.len()));
+            for instance_id in requested {
+                if let Some(entry) = guard.get(instance_id) {
+                    items.push((entry.config.clone(), entry.usage_access));
+                }
+            }
+            items
+        };
+
+        let mut views = Vec::with_capacity(candidates.len());
+        for (config, usage_access) in candidates {
+            if !self
+                .policy
+                .can_access_harness(
+                    principal,
+                    &scope,
+                    Some(&config.instance_id),
+                    AiHarnessControlPlaneAction::ReadDiscovery,
+                )
+                .await
+            {
+                continue;
+            }
+            let driver = self
+                .registry
+                .get(&config.driver_kind)
+                .cloned()
+                .ok_or_else(|| {
+                    AiError::InvalidConfiguration(format!(
+                        "missing driver for `{}`",
+                        config.driver_kind
+                    ))
+                })?;
+            views.push(
+                self.build_discovery_view(&config, usage_access, driver.as_ref())
+                    .await?,
+            );
+        }
+        Ok(views)
+    }
+
     async fn set_usage_access(
         &self,
         principal: &AuthPrincipal,

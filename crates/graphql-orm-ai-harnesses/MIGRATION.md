@@ -3,12 +3,34 @@ title: "graphql-orm-ai-harnesses migration guide"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-05
-review_by: 2027-06-05
+last_reviewed: 2026-12-06
+review_by: 2027-06-06
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.2.0 to 0.4.0: Selective harness discovery resolution
+
+**No action** for production hosts (version `0.3.0` is reserved on
+`next/breaking`).
+
+- **Selective `resolve_harnesses` override (#1137):**
+  `LocalHarnessControlPlaneHost` now overrides
+  `AiHarnessDiscoveryService::resolve_harnesses` to inspect and probe only the
+  requested `instance_ids` (deduplicated and returned in deterministic
+  lexicographic order matching `list_harnesses`). A failing discovery or account
+  probe on an unrelated configured harness no longer blocks consented external
+  usage ingestion or targeted discovery for healthy instances.
+- **Unchanged fail-closed semantics:** scope-level
+  `AiHarnessControlPlaneAccessPolicy` authorization is enforced first (including
+  for empty `instance_ids`), per-instance policy filtering runs before probing
+  so denied instances are omitted without leaking probe errors, unknown
+  instances are omitted without probing (causing
+  `OrmAiExternalUsageIngestionService` to fail closed with `Forbidden`),
+  disabled requested instances continue to report `enabled = false` /
+  `AiHarnessReadiness::Disabled`, and broken requested instances continue to
+  fail closed with their probe or view-validation error.
 
 ## 0.1.0 to 0.2.0: Grok auth shape, reasoning accounting, and scanner hardening
 
