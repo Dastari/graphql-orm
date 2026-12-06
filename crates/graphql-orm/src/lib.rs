@@ -428,6 +428,9 @@ pub mod __private {
     #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mssql"))]
     #[doc(hidden)]
     pub mod write_pipeline {
+        pub use crate::graphql::orm::write_pipeline::graphql_upsert::{
+            __run_generated_upsert, GeneratedUpsert, GeneratedUpsertOutcome, GeneratedUpsertState,
+        };
         pub use crate::graphql::orm::write_pipeline::standalone_create::{
             __generated_create_composite_hook_id, __run_generated_create, GeneratedCreate,
             GeneratedCreateInsert, GeneratedCreateState,

@@ -10,8 +10,12 @@ supersedes: []
 
 # `graphql-orm-macros`
 
-Version 0.294.0 (skipping `0.293.0`, reserved on `next/breaking`) aligns with
-[ORM 0.294.0](../../MIGRATION.md#02940-sqlite-integration-test-harnesses).
+Version 0.295.0 delegates generated GraphQL `upsert` resolvers to
+`graphql_orm::__private::write_pipeline::__run_generated_upsert`, removing ~229
+expanded Rust lines per upsert entity (`write-modes` benchmark) without
+changing GraphQL SDL or runtime behavior, and aligns with
+[ORM 0.295.0](../../MIGRATION.md#02950-centralize-generated-graphql-upsert-in-the-runtime-write-pipeline)
+(refs #724, #677).
 
 Version 0.292.0 drops the direct dependency on the unmaintained `Inflector`
 crate in favour of a local pure-Rust case converter matching

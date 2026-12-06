@@ -10,16 +10,33 @@ supersedes: []
 
 # Migration Guide
 
-## 0.294.0: SQLite integration test harnesses
+## 0.295.0: Centralize generated GraphQL upsert in the runtime write pipeline
 
 **No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together (skipping
-`0.293.0`, reserved on `next/breaking`). Public APIs, GraphQL SDL, operation
-catalogues, and authorization invariants remain unchanged. Repository
-contributors can run the grouped harnesses with
-`cargo test -p graphql-orm --test sqlite_authorization_contracts`,
-`cargo test -p graphql-orm --test sqlite_federation_keys`, and
-`cargo test -p graphql-orm --test sqlite_write_exposure_contracts`.
-[Testing guide](docs/development/testing.md#orm-integration-test-harnesses)
+`0.293.0`, reserved on `next/breaking`). Public APIs,
+GraphQL SDL, operation catalogues, callback ordering, and authorization
+invariants remain unchanged.
+
+- **Runtime write pipeline for generated GraphQL `upsert` (refs #724, #677):**
+  generated GraphQL `upsert` resolvers now delegate their request admission,
+  principal-bound key resolution/checks, entity admission, `before_upsert`
+  input transform, transient input storage, locked target lookup and row write
+  admission, field write policy checks (including ignored-denial column
+  omission), `Before` hook dispatch and `upsert_acknowledge` handling, managed
+  version headroom/advancement checks, transactional DML and readback,
+  post-image row write check, `After` hook dispatch, change-event queueing, and
+  tracked commit to the doc-hidden runtime helper
+  `graphql_orm::__private::write_pipeline::__run_generated_upsert`. Resolvers
+  keep the returned sealed `GeneratedUpsertState` alive through post-commit
+  notifications and GraphQL output release, cutting ~229 expanded Rust lines
+  per upsert entity (`write-modes` benchmark).
+- **SQLite integration test harnesses (refs #771):** contributors can run the
+  grouped SQLite-only harnesses with
+  `cargo test -p graphql-orm --test sqlite_authorization_contracts`,
+  `cargo test -p graphql-orm --test sqlite_federation_keys`, and
+  `cargo test -p graphql-orm --test sqlite_write_exposure_contracts`. Test
+  coverage is identical and there are no public API or runtime changes. See
+  the [Testing guide](docs/development/testing.md#orm-integration-test-harnesses).
 
 ## 0.292.0: Dialect-aware sort deduplication, replay reaper recovery, and Inflector removal
 
