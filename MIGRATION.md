@@ -10,6 +10,31 @@ supersedes: []
 
 # Migration Guide
 
+## 0.290.0: SQLite live rebuild support for inline column CHECK constraints
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together. Public
+APIs, GraphQL SDL, operation catalogues, and authorization invariants remain
+unchanged.
+
+- **SQLite live rebuilds with inline column-level `CHECK` constraints (#1155):**
+  `sqlite_unique_rebuild::rewrite_table` now recognizes both unnamed inline
+  `CHECK (...)` and named inline `CONSTRAINT <name> CHECK (...)` constraints on
+  legacy SQLite column definitions (including multiple inline checks on one
+  column and combinations with `NOT NULL`, `DEFAULT`, `UNIQUE`, `COLLATE`,
+  `REFERENCES`, and `PRIMARY KEY`). `SetCheckConstraints` migrations strip only
+  matched removed inline checks while leaving untouched column clauses intact,
+  and `AlterColumn` migrations preserve retained inline `CHECK` constraints on
+  altered columns rather than silently dropping them. Unmodeled, mismatched, or
+  ambiguous inline constraints and unrelated unmodeled column clauses (such as
+  `GENERATED ALWAYS AS (...)` or `COLLATE` on an altered column) continue to
+  fail closed with `UnsupportedCapability`.
+- **SQLite `CHECK` introspection tokenization (#1155):**
+  `parse_sqlite_check_constraints` now tokenizes `CREATE TABLE` DDL with the
+  SQLite scanner so constraint names only bind to an immediately preceding
+  `CONSTRAINT <name>`, quoted/escaped constraint names are unescaped properly,
+  bracket-quoted identifiers and SQL comments inside `CHECK (...)` expressions
+  are handled cleanly, and trailing line comments keep their terminating newline.
+
 ## 0.289.0: Batched relation ordering, sort parsing, poisoned retention cleanup, and runtime performance
 
 **No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together. Public

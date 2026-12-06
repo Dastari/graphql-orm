@@ -644,8 +644,11 @@ async fn compound_fk_rebuild_failure_rolls_back_schema_data_and_history() -> gra
         .schema()
         .apply_migration(&plan, ApplyOptions::default())
         .await
-        .expect_err("unsafe legacy rebuild must refuse");
-    assert!(error.to_string().contains("UnsupportedCapability"));
+        .expect_err("foreign_key_check must reject the orphaned rebuild");
+    assert!(
+        error.to_string().contains("foreign_key_check failed"),
+        "expected foreign_key_check failure, got: {error}"
+    );
 
     let orphan_count: i64 = graphql_orm::sqlx::query_scalar(
         "SELECT COUNT(*) FROM decommish_snapshot_outbox WHERE provider = 'orphan'",

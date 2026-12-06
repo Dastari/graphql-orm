@@ -62,13 +62,13 @@ pub(crate) fn directive(sql: &str) -> Option<Result<Directive, sqlx::Error>> {
     })())
 }
 #[derive(Clone)]
-struct Token {
-    span: Range<usize>,
-    ident: Option<String>,
-    quoted: bool,
+pub(super) struct Token {
+    pub(super) span: Range<usize>,
+    pub(super) ident: Option<String>,
+    pub(super) quoted: bool,
 }
 impl Token {
-    fn keyword(&self, word: &str) -> bool {
+    pub(super) fn keyword(&self, word: &str) -> bool {
         !self.quoted
             && self
                 .ident
@@ -78,7 +78,7 @@ impl Token {
 }
 // Token offsets retain the original bytes, including comments and expressions.
 // Only identifiers and balanced delimiter boundaries are interpreted.
-fn tokens(sql: &str) -> Result<Vec<Token>, sqlx::Error> {
+pub(super) fn tokens(sql: &str) -> Result<Vec<Token>, sqlx::Error> {
     let b = sql.as_bytes();
     let mut i = 0;
     let mut out = Vec::new();
@@ -148,7 +148,7 @@ fn tokens(sql: &str) -> Result<Vec<Token>, sqlx::Error> {
     }
     Ok(out)
 }
-fn punctuation(sql: &str, t: &Token, value: &str) -> bool {
+pub(super) fn punctuation(sql: &str, t: &Token, value: &str) -> bool {
     t.ident.is_none() && &sql[t.span.clone()] == value
 }
 
@@ -463,6 +463,204 @@ fn primary_clauses(sql: &str) -> Result<BTreeSet<Vec<String>>, sqlx::Error> {
                 .collect()
         })
 }
+fn is_table_constraint_start(ts: &[Token]) -> bool {
+    ts.first().is_some_and(|first| {
+        ["constraint", "primary", "unique", "check", "foreign"]
+            .iter()
+            .any(|word| first.keyword(word))
+    })
+}
+
+fn is_synthetic_unnamed_check_name(name: &str) -> bool {
+    name.strip_prefix("__sqlite_unnamed_check_")
+        .is_some_and(|suffix| !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CheckSignature {
+    name: Option<String>,
+    synthetic_unnamed: bool,
+    expr_sig: Vec<String>,
+}
+
+impl CheckSignature {
+    fn matches_live(&self, live: &CheckSignature) -> bool {
+        if self.expr_sig != live.expr_sig {
+            return false;
+        }
+        self.name == live.name || (self.synthetic_unnamed && live.name.is_none())
+    }
+}
+
+fn parse_check_clause(sql: &str) -> Result<Option<CheckSignature>, sqlx::Error> {
+    let ts = tokens(sql)?;
+    let (name, check_index) = if ts.first().is_some_and(|t| t.keyword("constraint"))
+        && let Some(ident) = ts.get(1).and_then(|t| t.ident.as_ref())
+        && ts.get(2).is_some_and(|t| t.keyword("check"))
+    {
+        (Some(ident.clone()), 2usize)
+    } else if ts.first().is_some_and(|t| t.keyword("check")) {
+        (None, 0usize)
+    } else {
+        return Ok(None);
+    };
+    if !ts
+        .get(check_index + 1)
+        .is_some_and(|t| punctuation(sql, t, "("))
+    {
+        return Err(unsupported());
+    }
+    let mut depth = 1usize;
+    let mut close = None;
+    for (idx, t) in ts.iter().enumerate().skip(check_index + 2) {
+        if punctuation(sql, t, "(") {
+            depth += 1;
+        } else if punctuation(sql, t, ")") {
+            depth -= 1;
+            if depth == 0 {
+                close = Some(idx);
+                break;
+            }
+        }
+    }
+    let Some(close) = close else {
+        return Err(unsupported());
+    };
+    if close + 1 != ts.len() {
+        return Err(unsupported());
+    }
+    let expr_sig = signature(&sql[ts[check_index].span.start..ts[close].span.end])?;
+    let synthetic_unnamed = name.as_deref().is_some_and(is_synthetic_unnamed_check_name);
+    Ok(Some(CheckSignature {
+        name,
+        synthetic_unnamed,
+        expr_sig,
+    }))
+}
+
+fn inline_check_spans(clause: &str) -> Result<Vec<Range<usize>>, sqlx::Error> {
+    let ts = tokens(clause)?;
+    if ts.is_empty() || is_table_constraint_start(&ts) {
+        return Ok(Vec::new());
+    }
+    let mut spans = Vec::new();
+    let mut depth = 0usize;
+    let mut i = 1usize; // ts[0] is the column name.
+    while i < ts.len() {
+        if punctuation(clause, &ts[i], "(") {
+            depth += 1;
+            i += 1;
+            continue;
+        }
+        if punctuation(clause, &ts[i], ")") {
+            depth = depth.checked_sub(1).ok_or_else(unsupported)?;
+            i += 1;
+            continue;
+        }
+        if depth == 0 && ts[i].keyword("check") {
+            if !ts.get(i + 1).is_some_and(|t| punctuation(clause, t, "(")) {
+                return Err(unsupported());
+            }
+            let mut expr_depth = 1usize;
+            let mut close = None;
+            for (j, t) in ts.iter().enumerate().skip(i + 2) {
+                if punctuation(clause, t, "(") {
+                    expr_depth += 1;
+                } else if punctuation(clause, t, ")") {
+                    expr_depth -= 1;
+                    if expr_depth == 0 {
+                        close = Some(j);
+                        break;
+                    }
+                }
+            }
+            let close = close.ok_or_else(unsupported)?;
+            let start_tok =
+                if i >= 3 && ts[i - 2].keyword("constraint") && ts[i - 1].ident.is_some() {
+                    i - 2
+                } else {
+                    i
+                };
+            spans.push(ts[start_tok].span.start..ts[close].span.end);
+            i = close + 1;
+            continue;
+        }
+        i += 1;
+    }
+    if depth != 0 {
+        return Err(unsupported());
+    }
+    Ok(spans)
+}
+
+fn remove_span(clause: &str, span: Range<usize>) -> String {
+    let before = &clause[..span.start];
+    let after = &clause[span.end..];
+    let before_ends_ws = before
+        .as_bytes()
+        .last()
+        .is_some_and(u8::is_ascii_whitespace);
+    let after_starts_ws = after
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_whitespace);
+    let after_is_empty = after.trim().is_empty();
+
+    if after_is_empty {
+        // Trim only horizontal spaces/tabs immediately before the removed span;
+        // never trim newlines (which may terminate a `--` line comment).
+        let trimmed_before = before.trim_end_matches([' ', '\t']);
+        format!("{trimmed_before}{after}")
+    } else if before_ends_ws && after_starts_ws {
+        let trimmed_after = after.trim_start_matches([' ', '\t']);
+        format!("{before}{trimmed_after}")
+    } else if !before_ends_ws && !after_starts_ws && !before.is_empty() {
+        format!("{before} {after}")
+    } else {
+        format!("{before}{after}")
+    }
+}
+
+fn remove_spans(clause: &str, spans: &[Range<usize>]) -> String {
+    let mut out = clause.to_string();
+    for span in spans.iter().rev() {
+        out = remove_span(&out, span.clone());
+    }
+    out
+}
+
+enum LiveCheckMatch {
+    TableClause(usize),
+    Inline {
+        clause_index: usize,
+        span: Range<usize>,
+    },
+}
+
+fn find_live_check_matches(
+    live: &[String],
+    target: &CheckSignature,
+) -> Result<Vec<LiveCheckMatch>, sqlx::Error> {
+    let mut matches = Vec::new();
+    for (clause_index, clause) in live.iter().enumerate() {
+        if let Some(live_check) = parse_check_clause(clause)? {
+            if target.matches_live(&live_check) {
+                matches.push(LiveCheckMatch::TableClause(clause_index));
+            }
+            continue;
+        }
+        for span in inline_check_spans(clause)? {
+            let Some(live_check) = parse_check_clause(&clause[span.clone()])? else {
+                return Err(unsupported());
+            };
+            if target.matches_live(&live_check) {
+                matches.push(LiveCheckMatch::Inline { clause_index, span });
+            }
+        }
+    }
+    Ok(matches)
+}
+
 fn rewrite_table(
     sql: &str,
     temporary: &str,
@@ -473,9 +671,9 @@ fn rewrite_table(
     // First validate the live CREATE shape/tail using the established parser.
     rewrite(sql, temporary, &vec![], &vec![])?;
     let (mut live, tail) = clauses(sql)?;
-    let (old, _) = clauses(old)?;
+    let (old_clauses, _) = clauses(old)?;
     let (new, _) = clauses(new)?;
-    let old = old
+    let old = old_clauses
         .iter()
         .map(|s| signature(s))
         .collect::<Result<Vec<_>, _>>()?;
@@ -489,34 +687,121 @@ fn rewrite_table(
         .flatten()
         .cloned()
         .collect::<BTreeSet<_>>();
-    let mut replaced = BTreeSet::new();
-    for removed in old.iter().filter(|s| !new_signatures.contains(s)) {
+
+    // Partition `old` clauses into retained CHECKs, removed CHECKs, and other
+    // removed clauses so inline CHECKs are stripped before column matching and
+    // retained inline CHECKs on altered columns are preserved faithfully.
+    let mut retained_checks = Vec::new();
+    let mut removed_checks = Vec::new();
+    let mut removed_other = Vec::new();
+    for (raw, sig) in old_clauses.iter().zip(&old) {
+        if sig.is_empty() {
+            return Err(unsupported());
+        }
+        if new_signatures.contains(sig) {
+            if let Some(check) = parse_check_clause(raw)? {
+                retained_checks.push(check);
+            }
+            continue;
+        }
         // Changing primary keys could change SQLite's rowid alias contract.
         if (!empty_primary_change
-            && (primary_members.contains(&removed[0]) || removed.iter().any(|s| s == "primary")))
-            || removed.iter().any(|s| s == "autoincrement")
+            && (primary_members.contains(&sig[0]) || sig.iter().any(|s| s == "primary")))
+            || sig.iter().any(|s| s == "autoincrement")
         {
             return Err(unsupported());
         }
-        let matches = live
-            .iter()
-            .enumerate()
-            .filter_map(|(i, s)| (signature(s).ok().as_ref() == Some(removed)).then_some(i))
-            .collect::<Vec<_>>();
+        if let Some(check) = parse_check_clause(raw)? {
+            removed_checks.push(check);
+        } else {
+            removed_other.push(sig);
+        }
+    }
+
+    // Phase 1: Strip or remove matched CHECK constraints (table-level or inline).
+    for removed_check in &removed_checks {
+        let mut matches = find_live_check_matches(&live, removed_check)?;
         if matches.len() != 1 {
             return Err(unsupported());
         }
+        match matches.pop().expect("single match checked above") {
+            LiveCheckMatch::TableClause(index) => {
+                live.remove(index);
+            }
+            LiveCheckMatch::Inline { clause_index, span } => {
+                live[clause_index] = remove_span(&live[clause_index], span);
+            }
+        }
+    }
+
+    // Phase 2: Replace or remove columns and non-CHECK table constraints.
+    let mut replaced = BTreeSet::new();
+    for removed in removed_other {
         let column =
             !["constraint", "primary", "unique", "check", "foreign"].contains(&removed[0].as_str());
         if column {
-            if let Some(replacement) = new_signatures
+            let replacement = new_signatures
                 .iter()
-                .position(|s| s.first() == removed.first())
-            {
-                live[matches[0]] = new[replacement].clone();
+                .position(|s| s.first() == removed.first());
+            let mut matches: Vec<(usize, Vec<String>)> = Vec::new();
+            for (i, clause) in live.iter().enumerate() {
+                if signature(clause).ok().as_ref() == Some(removed) {
+                    matches.push((i, Vec::new()));
+                    continue;
+                }
+                // Only column replacements (never drops) may carry retained inline
+                // CHECK constraints, and every inline CHECK on the column must be
+                // proven 1-to-1 with a retained check in `old`/`new`.
+                if replacement.is_some() {
+                    let spans = inline_check_spans(clause)?;
+                    if !spans.is_empty() {
+                        let base = remove_spans(clause, &spans);
+                        if signature(&base).ok().as_ref() == Some(removed) {
+                            let mut preserved = Vec::with_capacity(spans.len());
+                            let mut all_retained = true;
+                            for span in &spans {
+                                let Some(live_check) = parse_check_clause(&clause[span.clone()])?
+                                else {
+                                    return Err(unsupported());
+                                };
+                                let matching_retained = retained_checks
+                                    .iter()
+                                    .filter(|retained| retained.matches_live(&live_check))
+                                    .collect::<Vec<_>>();
+                                if matching_retained.len() != 1
+                                    || find_live_check_matches(&live, matching_retained[0])?.len()
+                                        != 1
+                                {
+                                    all_retained = false;
+                                    break;
+                                }
+                                preserved.push(clause[span.clone()].to_string());
+                            }
+                            if all_retained {
+                                matches.push((i, preserved));
+                            }
+                        }
+                    }
+                }
+            }
+            if matches.len() != 1 {
+                return Err(unsupported());
+            }
+            let (match_index, preserved_checks) =
+                matches.pop().expect("single match checked above");
+            if let Some(replacement) = replacement {
+                live[match_index] = if preserved_checks.is_empty() {
+                    new[replacement].clone()
+                } else {
+                    format!(
+                        "{} {}",
+                        new[replacement].trim_end_matches([' ', '\t']),
+                        preserved_checks.join(" ")
+                    )
+                };
                 replaced.insert(replacement);
             } else {
-                live.remove(matches[0]);
+                live.remove(match_index);
                 if live
                     .iter()
                     .any(|s| signature(s).map_or(true, |ts| ts.contains(&removed[0])))
@@ -525,10 +810,23 @@ fn rewrite_table(
                 }
             }
         } else {
+            let matches = live
+                .iter()
+                .enumerate()
+                .filter_map(|(i, s)| (signature(s).ok().as_ref() == Some(removed)).then_some(i))
+                .collect::<Vec<_>>();
+            if matches.len() != 1 {
+                return Err(unsupported());
+            }
             live.remove(matches[0]);
         }
     }
+
+    // Phase 3: Add new columns and constraints from `new`.
     for (i, (part, sig)) in new.iter().zip(&new_signatures).enumerate() {
+        if sig.is_empty() {
+            return Err(unsupported());
+        }
         if !old.contains(sig) && !replaced.contains(&i) {
             if (!empty_primary_change && sig.iter().any(|s| s == "primary"))
                 || sig.iter().any(|s| s == "autoincrement")
@@ -1455,6 +1753,152 @@ mod recovery_tests {
                 false,
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn inline_column_check_constraints_rewrite_and_fail_closed_strictly() {
+        // 1. SetCheckConstraints + AlterColumn with unnamed inline column CHECKs.
+        let rewritten = rewrite_table(
+            "CREATE TABLE items (id TEXT PRIMARY KEY NOT NULL, status TEXT NOT NULL CHECK (status IN ('A', 'B')), version INTEGER NOT NULL CHECK (version >= 0))",
+            "__graphql_orm_items_new",
+            r#"CREATE TABLE items (id TEXT NOT NULL PRIMARY KEY, status TEXT NOT NULL, version INTEGER NOT NULL, CONSTRAINT "__sqlite_unnamed_check_0" CHECK (status IN ('A', 'B')), CONSTRAINT "__sqlite_unnamed_check_1" CHECK (version >= 0))"#,
+            r#"CREATE TABLE items (id TEXT NOT NULL PRIMARY KEY, status TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 0, CONSTRAINT "graphql_orm_check_items_status_one_of" CHECK (status IN ('A', 'B', 'C')), CONSTRAINT "graphql_orm_check_items_version_non_negative" CHECK (version >= 0))"#,
+            false,
+        )
+        .expect("inline unnamed CHECKs should be stripped and replaced");
+        assert!(
+            rewritten.contains("id TEXT PRIMARY KEY NOT NULL"),
+            "{rewritten}"
+        );
+        assert!(rewritten.contains("status TEXT NOT NULL,"), "{rewritten}");
+        assert!(
+            rewritten.contains("version INTEGER NOT NULL DEFAULT 0,"),
+            "{rewritten}"
+        );
+        assert!(
+            rewritten.contains(
+                r#"CONSTRAINT "graphql_orm_check_items_status_one_of" CHECK (status IN ('A', 'B', 'C'))"#
+            ),
+            "{rewritten}"
+        );
+        assert!(
+            rewritten.contains(
+                r#"CONSTRAINT "graphql_orm_check_items_version_non_negative" CHECK (version >= 0)"#
+            ),
+            "{rewritten}"
+        );
+
+        // 2. Named inline CHECK, multiple inline CHECKs on one column, nested parens,
+        //    escaped quotes, bracket/backtick identifiers, and comments inside CHECK.
+        let complex = rewrite_table(
+            r#"CREATE TABLE items (id TEXT PRIMARY KEY NOT NULL, note TEXT COLLATE NOCASE CONSTRAINT ck_note CHECK (note NOT IN ('CHECK (x)', 'DEFAULT 0', 'a, b', 'it''s (nested)') AND [note] <> `note` /* ) CHECK (fake) */ -- )
+            ) CHECK (length(note) > 0) DEFAULT 'ok')"#,
+            "__graphql_orm_items_new",
+            r#"CREATE TABLE items (id TEXT NOT NULL PRIMARY KEY, note TEXT DEFAULT 'ok', CONSTRAINT "ck_note" CHECK (note NOT IN ('CHECK (x)', 'DEFAULT 0', 'a, b', 'it''s (nested)') AND [note] <> `note` /* ) CHECK (fake) */ -- )
+            ), CONSTRAINT "__sqlite_unnamed_check_1" CHECK (length(note) > 0))"#,
+            r#"CREATE TABLE items (id TEXT NOT NULL PRIMARY KEY, note TEXT DEFAULT 'ok', CONSTRAINT "ck_note_v2" CHECK (length(note) >= 2))"#,
+            false,
+        )
+        .expect("named and complex inline CHECKs should strip cleanly while preserving COLLATE/DEFAULT");
+        assert!(complex.contains("COLLATE NOCASE"), "{complex}");
+        assert!(complex.contains("DEFAULT 'ok'"), "{complex}");
+        assert!(!complex.contains("ck_note "), "{complex}");
+        assert!(
+            complex.contains(r#"CONSTRAINT "ck_note_v2" CHECK (length(note) >= 2)"#),
+            "{complex}"
+        );
+
+        // 3. AlterColumn-only preserves a retained inline CHECK (named and unnamed).
+        let retained = rewrite_table(
+            "CREATE TABLE items (id TEXT PRIMARY KEY NOT NULL, version INTEGER NOT NULL CONSTRAINT ck_pos CHECK (version >= 0))",
+            "__graphql_orm_items_new",
+            r#"CREATE TABLE items (id TEXT NOT NULL PRIMARY KEY, version INTEGER NOT NULL, CONSTRAINT "ck_pos" CHECK (version >= 0))"#,
+            r#"CREATE TABLE items (id TEXT NOT NULL PRIMARY KEY, version INTEGER NOT NULL DEFAULT 0, CONSTRAINT "ck_pos" CHECK (version >= 0))"#,
+            false,
+        )
+        .expect("AlterColumn with retained inline CHECK should preserve the CHECK");
+        assert!(
+            retained.contains(
+                "version INTEGER NOT NULL DEFAULT 0 CONSTRAINT ck_pos CHECK (version >= 0)"
+            ),
+            "{retained}"
+        );
+
+        // 4. Fail-closed: unmodeled inline CHECK on an altered column must NOT be silently dropped.
+        assert!(
+            rewrite_table(
+                "CREATE TABLE items (id TEXT PRIMARY KEY NOT NULL, version INTEGER NOT NULL CHECK (version >= 0))",
+                "__graphql_orm_items_new",
+                "CREATE TABLE items (id TEXT NOT NULL PRIMARY KEY, version INTEGER NOT NULL)",
+                "CREATE TABLE items (id TEXT NOT NULL PRIMARY KEY, version INTEGER NOT NULL DEFAULT 0)",
+                false,
+            )
+            .is_err(),
+            "unmodeled inline CHECK on an altered column must fail closed"
+        );
+
+        // 5. Fail-closed: dropping a column that still carries an unremoved inline CHECK.
+        assert!(
+            rewrite_table(
+                "CREATE TABLE items (id TEXT PRIMARY KEY NOT NULL, legacy TEXT NOT NULL CHECK (legacy <> ''))",
+                "__graphql_orm_items_new",
+                r#"CREATE TABLE items (id TEXT NOT NULL PRIMARY KEY, legacy TEXT NOT NULL, CONSTRAINT "__sqlite_unnamed_check_0" CHECK (legacy <> ''))"#,
+                r#"CREATE TABLE items (id TEXT NOT NULL PRIMARY KEY, CONSTRAINT "__sqlite_unnamed_check_0" CHECK (legacy <> ''))"#,
+                false,
+            )
+            .is_err(),
+            "dropping a column with an unremoved inline CHECK must fail closed"
+        );
+
+        // 6. Fail-closed: unmodeled GENERATED ALWAYS AS on altered column still fails closed.
+        assert!(
+            rewrite_table(
+                "CREATE TABLE items (id TEXT PRIMARY KEY NOT NULL, v INTEGER GENERATED ALWAYS AS (1) STORED CHECK (v >= 0))",
+                "__graphql_orm_items_new",
+                r#"CREATE TABLE items (id TEXT NOT NULL PRIMARY KEY, v INTEGER, CONSTRAINT "__sqlite_unnamed_check_0" CHECK (v >= 0))"#,
+                "CREATE TABLE items (id TEXT NOT NULL PRIMARY KEY, v INTEGER DEFAULT 0)",
+                false,
+            )
+            .is_err(),
+            "unmodeled GENERATED ALWAYS AS on altered column must fail closed"
+        );
+
+        // 7. Fail-closed: mismatched named vs unnamed inline CHECK.
+        assert!(
+            rewrite_table(
+                "CREATE TABLE items (id TEXT PRIMARY KEY NOT NULL, version INTEGER NOT NULL CONSTRAINT ck_real CHECK (version >= 0))",
+                "__graphql_orm_items_new",
+                r#"CREATE TABLE items (id TEXT NOT NULL PRIMARY KEY, version INTEGER NOT NULL, CONSTRAINT "__sqlite_unnamed_check_0" CHECK (version >= 0))"#,
+                "CREATE TABLE items (id TEXT NOT NULL PRIMARY KEY, version INTEGER NOT NULL)",
+                false,
+            )
+            .is_err(),
+            "synthetic unnamed CHECK must not strip a differently named inline CHECK"
+        );
+        assert!(
+            rewrite_table(
+                "CREATE TABLE items (id TEXT PRIMARY KEY NOT NULL, version INTEGER NOT NULL CHECK (version >= 0))",
+                "__graphql_orm_items_new",
+                r#"CREATE TABLE items (id TEXT NOT NULL PRIMARY KEY, version INTEGER NOT NULL, CONSTRAINT "ck_wrong" CHECK (version >= 0))"#,
+                "CREATE TABLE items (id TEXT NOT NULL PRIMARY KEY, version INTEGER NOT NULL)",
+                false,
+            )
+            .is_err(),
+            "explicitly named CHECK must not strip an unnamed inline CHECK"
+        );
+
+        // 8. Fail-closed: ambiguous duplicate inline CHECKs.
+        assert!(
+            rewrite_table(
+                "CREATE TABLE items (id TEXT PRIMARY KEY NOT NULL, version INTEGER NOT NULL CHECK (version >= 0) CHECK (version >= 0))",
+                "__graphql_orm_items_new",
+                r#"CREATE TABLE items (id TEXT NOT NULL PRIMARY KEY, version INTEGER NOT NULL, CONSTRAINT "__sqlite_unnamed_check_0" CHECK (version >= 0))"#,
+                "CREATE TABLE items (id TEXT NOT NULL PRIMARY KEY, version INTEGER NOT NULL)",
+                false,
+            )
+            .is_err(),
+            "ambiguous duplicate inline CHECKs must fail closed"
         );
     }
 

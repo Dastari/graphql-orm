@@ -819,3 +819,465 @@ async fn unquoted_legacy_foreign_key_constraint_rebuild_succeeds_without_data_lo
     assert_eq!(on_delete, "CASCADE");
     clean(&db, &target).await
 }
+
+#[derive(GraphQLEntity, Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[graphql_entity(backend = "sqlite", table = "items", schema_policy = "managed")]
+struct LegacyInlineCheckItemRecord {
+    #[primary_key]
+    #[sortable]
+    #[graphql_orm(auto_generated = false)]
+    id: String,
+    #[graphql_orm(one_of = ["A", "B", "C"])]
+    status: String,
+    #[graphql_orm(non_negative, default = "0")]
+    version: i64,
+}
+
+#[tokio::test]
+async fn inline_column_check_constraints_adopt_with_set_checks_and_alter_column()
+-> graphql_orm::Result<()> {
+    let db = setup(&[
+        "CREATE TABLE items (
+            id TEXT PRIMARY KEY NOT NULL,
+            status TEXT NOT NULL CHECK (status IN ('A', 'B')),
+            version INTEGER NOT NULL CHECK (version >= 0)
+        )",
+        "INSERT INTO items (rowid, id, status, version) VALUES (5, 'i1', 'A', 1), (9, 'i2', 'B', 2)",
+    ])
+    .await?;
+
+    let plan = db
+        .schema()
+        .plan_migration_to_entities_with_replacements(
+            "adopt-inline-checks",
+            "adopt legacy inline column check constraints",
+            &[LegacyInlineCheckItemRecord::metadata()],
+            PlanOptions::managed_tables_only(),
+            &OpaqueIndexReplacements::default(),
+        )
+        .await?;
+    assert!(
+        plan.steps
+            .iter()
+            .any(|step| matches!(step.step, MigrationStep::SetCheckConstraints { .. })),
+        "expected SetCheckConstraints step: {plan:?}"
+    );
+    assert!(
+        plan.steps
+            .iter()
+            .any(|step| matches!(step.step, MigrationStep::AlterColumn { .. })),
+        "expected AlterColumn step: {plan:?}"
+    );
+
+    db.schema()
+        .apply_migration(
+            &plan,
+            ApplyOptions {
+                allow_destructive: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+
+    let rows: Vec<(i64, String, String, i64)> =
+        sqlx::query_as("SELECT rowid, id, status, version FROM items ORDER BY rowid")
+            .fetch_all(db.pool())
+            .await?;
+    assert_eq!(
+        rows,
+        vec![
+            (5, "i1".into(), "A".into(), 1),
+            (9, "i2".into(), "B".into(), 2),
+        ]
+    );
+
+    // New default on version and expanded status check work.
+    sqlx::query("INSERT INTO items (id, status) VALUES ('i3', 'C')")
+        .execute(db.pool())
+        .await?;
+    let default_version: i64 = sqlx::query_scalar("SELECT version FROM items WHERE id = 'i3'")
+        .fetch_one(db.pool())
+        .await?;
+    assert_eq!(default_version, 0);
+
+    // New named entity CHECK constraints reject invalid values.
+    assert!(
+        sqlx::query("INSERT INTO items (id, status, version) VALUES ('bad1', 'D', 0)")
+            .execute(db.pool())
+            .await
+            .is_err(),
+        "status check must reject undeclared values"
+    );
+    assert!(
+        sqlx::query("INSERT INTO items (id, status, version) VALUES ('bad2', 'A', -1)")
+            .execute(db.pool())
+            .await
+            .is_err(),
+        "version check must reject negative values"
+    );
+
+    let replan = db
+        .schema()
+        .plan_migration_to_entities_with_replacements(
+            "adopt-inline-checks-replan",
+            "verify convergence",
+            &[LegacyInlineCheckItemRecord::metadata()],
+            PlanOptions::managed_tables_only(),
+            &OpaqueIndexReplacements::default(),
+        )
+        .await?;
+    assert!(replan.steps.is_empty(), "unexpected drift: {replan:?}");
+    Ok(())
+}
+
+#[derive(GraphQLEntity, Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[graphql_entity(backend = "sqlite", table = "orders", schema_policy = "managed")]
+struct LegacyInlineCheckOrderRecord {
+    #[primary_key]
+    #[sortable]
+    #[graphql_orm(auto_generated = false)]
+    id: String,
+    #[graphql_orm(one_of = ["open", "paid", "closed"])]
+    state: String,
+    #[unique]
+    code: String,
+}
+
+#[tokio::test]
+async fn inline_column_check_set_checks_only_preserves_other_column_constraints()
+-> graphql_orm::Result<()> {
+    let db = setup(&[
+        "CREATE TABLE orders (
+            id TEXT PRIMARY KEY NOT NULL,
+            state TEXT CHECK (state IN ('open', 'paid')) NOT NULL,
+            code TEXT COLLATE NOCASE UNIQUE CHECK (length(code) >= 2) NOT NULL
+        )",
+        "INSERT INTO orders (rowid, id, state, code) VALUES (3, 'o1', 'open', 'AB')",
+    ])
+    .await?;
+
+    let plan = db
+        .schema()
+        .plan_migration_to_entities_with_replacements(
+            "orders-checks-only",
+            "replace inline checks without altering columns",
+            &[LegacyInlineCheckOrderRecord::metadata()],
+            PlanOptions::managed_tables_only(),
+            &OpaqueIndexReplacements::default(),
+        )
+        .await?;
+    assert!(
+        plan.steps
+            .iter()
+            .any(|step| matches!(step.step, MigrationStep::SetCheckConstraints { .. })),
+        "expected SetCheckConstraints step: {plan:?}"
+    );
+    assert!(
+        !plan
+            .steps
+            .iter()
+            .any(|step| matches!(step.step, MigrationStep::AlterColumn { .. })),
+        "did not expect AlterColumn step: {plan:?}"
+    );
+
+    db.schema()
+        .apply_migration(
+            &plan,
+            ApplyOptions {
+                allow_destructive: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+
+    let row: (i64, String, String, String) =
+        sqlx::query_as("SELECT rowid, id, state, code FROM orders")
+            .fetch_one(db.pool())
+            .await?;
+    assert_eq!(row, (3, "o1".into(), "open".into(), "AB".into()));
+
+    // New check allows 'closed' and rejects 'draft'.
+    sqlx::query("INSERT INTO orders (id, state, code) VALUES ('o2', 'closed', 'X')")
+        .execute(db.pool())
+        .await?;
+    assert!(
+        sqlx::query("INSERT INTO orders (id, state, code) VALUES ('o3', 'draft', 'CD')")
+            .execute(db.pool())
+            .await
+            .is_err()
+    );
+    // Preserved COLLATE NOCASE UNIQUE on `code` still rejects case-variant duplicates.
+    assert!(
+        sqlx::query("INSERT INTO orders (id, state, code) VALUES ('o4', 'open', 'ab')")
+            .execute(db.pool())
+            .await
+            .is_err(),
+        "COLLATE NOCASE UNIQUE must be preserved when only inline CHECK is removed"
+    );
+
+    let replan = db
+        .schema()
+        .plan_migration_to_entities_with_replacements(
+            "orders-checks-only-replan",
+            "verify convergence",
+            &[LegacyInlineCheckOrderRecord::metadata()],
+            PlanOptions::managed_tables_only(),
+            &OpaqueIndexReplacements::default(),
+        )
+        .await?;
+    assert!(replan.steps.is_empty(), "unexpected drift: {replan:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn alter_column_only_preserves_retained_inline_check_constraints() -> graphql_orm::Result<()>
+{
+    for ddl in [
+        "CREATE TABLE accounts (
+            id TEXT PRIMARY KEY NOT NULL,
+            balance INTEGER NOT NULL CHECK (balance >= 0)
+        )",
+        "CREATE TABLE accounts (
+            id TEXT PRIMARY KEY NOT NULL,
+            balance INTEGER NOT NULL CONSTRAINT ck_balance_pos CHECK (balance >= 0)
+        )",
+        "CREATE TABLE accounts (
+            id TEXT PRIMARY KEY NOT NULL,
+            balance INTEGER CHECK (balance >= 0) NOT NULL CONSTRAINT ck_balance_cap CHECK (balance <= 1000)
+        )",
+    ] {
+        let db = setup(&[
+            ddl,
+            "INSERT INTO accounts (rowid, id, balance) VALUES (4, 'a1', 50)",
+        ])
+        .await?;
+
+        let current = introspect_sqlite_schema(db.pool()).await?;
+        let mut target = current.clone();
+        let balance_col = target
+            .tables
+            .iter_mut()
+            .find(|t| t.table_name == "accounts")
+            .unwrap()
+            .columns
+            .iter_mut()
+            .find(|c| c.name == "balance")
+            .unwrap();
+        balance_col.default = Some("0".to_string());
+
+        let plan = db.schema().plan_migration(
+            "accounts-add-default",
+            "add default while retaining inline checks",
+            &current,
+            &target,
+        )?;
+        assert!(
+            plan.steps
+                .iter()
+                .any(|step| matches!(step.step, MigrationStep::AlterColumn { .. })),
+            "expected AlterColumn step: {plan:?}"
+        );
+        assert!(
+            !plan
+                .steps
+                .iter()
+                .any(|step| matches!(step.step, MigrationStep::SetCheckConstraints { .. })),
+            "did not expect SetCheckConstraints step: {plan:?}"
+        );
+
+        db.schema()
+            .apply_migration(&plan, ApplyOptions::default())
+            .await?;
+
+        let row: (i64, String, i64) =
+            sqlx::query_as("SELECT rowid, id, balance FROM accounts")
+                .fetch_one(db.pool())
+                .await?;
+        assert_eq!(row, (4, "a1".into(), 50));
+
+        // Default 0 works.
+        sqlx::query("INSERT INTO accounts (id) VALUES ('a2')")
+            .execute(db.pool())
+            .await?;
+        let default_balance: i64 =
+            sqlx::query_scalar("SELECT balance FROM accounts WHERE id = 'a2'")
+                .fetch_one(db.pool())
+                .await?;
+        assert_eq!(default_balance, 0);
+
+        // Retained inline CHECK must still be enforced, never silently dropped!
+        assert!(
+            sqlx::query("INSERT INTO accounts (id, balance) VALUES ('bad', -1)")
+                .execute(db.pool())
+                .await
+                .is_err(),
+            "retained inline CHECK must still reject negative balances for DDL: {ddl}"
+        );
+        if ddl.contains("ck_balance_cap") {
+            assert!(
+                sqlx::query("INSERT INTO accounts (id, balance) VALUES ('bad_cap', 1001)")
+                    .execute(db.pool())
+                    .await
+                    .is_err(),
+                "retained second inline CHECK must still reject values above 1000"
+            );
+        }
+
+        clean(&db, &target).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn inline_check_with_complex_expressions_and_multiple_checks_migrates_cleanly()
+-> graphql_orm::Result<()> {
+    let db = setup(&[
+        r#"CREATE TABLE items (
+            id TEXT PRIMARY KEY NOT NULL,
+            status TEXT NOT NULL CONSTRAINT ck_status CHECK (status IN ('A', 'B') AND status <> 'CHECK (''x''), DEFAULT 0' /* ) CHECK (fake) */ -- )
+            ) CHECK (length([status]) > 0),
+            version INTEGER NOT NULL CONSTRAINT ck_ver_min CHECK ((version >= 0)) CHECK (version <= 100)
+        )"#,
+        "INSERT INTO items (rowid, id, status, version) VALUES (1, 'i1', 'A', 7)",
+    ])
+    .await?;
+
+    let plan = db
+        .schema()
+        .plan_migration_to_entities_with_replacements(
+            "complex-inline-checks",
+            "migrate complex named and multi inline checks",
+            &[LegacyInlineCheckItemRecord::metadata()],
+            PlanOptions::managed_tables_only(),
+            &OpaqueIndexReplacements::default(),
+        )
+        .await?;
+    db.schema()
+        .apply_migration(
+            &plan,
+            ApplyOptions {
+                allow_destructive: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+
+    let row: (i64, String, String, i64) =
+        sqlx::query_as("SELECT rowid, id, status, version FROM items")
+            .fetch_one(db.pool())
+            .await?;
+    assert_eq!(row, (1, "i1".into(), "A".into(), 7));
+
+    sqlx::query("INSERT INTO items (id, status, version) VALUES ('i2', 'C', 200)")
+        .execute(db.pool())
+        .await?;
+    assert!(
+        sqlx::query("INSERT INTO items (id, status, version) VALUES ('bad', 'D', 0)")
+            .execute(db.pool())
+            .await
+            .is_err()
+    );
+
+    let replan = db
+        .schema()
+        .plan_migration_to_entities_with_replacements(
+            "complex-inline-checks-replan",
+            "verify convergence",
+            &[LegacyInlineCheckItemRecord::metadata()],
+            PlanOptions::managed_tables_only(),
+            &OpaqueIndexReplacements::default(),
+        )
+        .await?;
+    assert!(replan.steps.is_empty(), "unexpected drift: {replan:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn ambiguous_or_unmodeled_inline_constraints_still_fail_closed() -> graphql_orm::Result<()> {
+    // 1. Ambiguous duplicate unnamed inline CHECKs fail closed without altering schema or rows.
+    let db = setup(&[
+        "CREATE TABLE items (
+            id TEXT PRIMARY KEY NOT NULL,
+            status TEXT NOT NULL CHECK (status IN ('A', 'B')) CHECK (status IN ('A', 'B')),
+            version INTEGER NOT NULL CHECK (version >= 0)
+        )",
+        "INSERT INTO items (rowid, id, status, version) VALUES (2, 'i1', 'A', 1)",
+    ])
+    .await?;
+
+    let plan = db
+        .schema()
+        .plan_migration_to_entities_with_replacements(
+            "ambiguous-inline-checks",
+            "should fail closed on duplicate unnamed checks",
+            &[LegacyInlineCheckItemRecord::metadata()],
+            PlanOptions::managed_tables_only(),
+            &OpaqueIndexReplacements::default(),
+        )
+        .await?;
+    let before: Vec<(String, String)> =
+        sqlx::query_as("SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY name")
+            .fetch_all(db.pool())
+            .await?;
+    let err = db
+        .schema()
+        .apply_migration(
+            &plan,
+            ApplyOptions {
+                allow_destructive: true,
+                record_history: false,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect_err("duplicate unnamed inline CHECKs must fail closed");
+    assert!(
+        err.to_string().contains("UnsupportedCapability"),
+        "expected UnsupportedCapability, got: {err}"
+    );
+    let after: Vec<(String, String)> =
+        sqlx::query_as("SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY name")
+            .fetch_all(db.pool())
+            .await?;
+    assert_eq!(after, before);
+
+    // 2. Altering a column that also carries an unmodeled COLLATE NOCASE still fails closed.
+    let db_collate = setup(&[
+        "CREATE TABLE accounts (
+            id TEXT PRIMARY KEY NOT NULL,
+            code TEXT COLLATE NOCASE NOT NULL CHECK (length(code) > 0)
+        )",
+        "INSERT INTO accounts (id, code) VALUES ('a1', 'abc')",
+    ])
+    .await?;
+    let current = introspect_sqlite_schema(db_collate.pool()).await?;
+    let mut target = current.clone();
+    target.tables[0]
+        .columns
+        .iter_mut()
+        .find(|c| c.name == "code")
+        .unwrap()
+        .default = Some("'x'".to_string());
+    let plan_collate = db_collate.schema().plan_migration(
+        "refuse-unmodeled-collate",
+        "alter column with unmodeled collate",
+        &current,
+        &target,
+    )?;
+    let err_collate = db_collate
+        .schema()
+        .apply_migration(
+            &plan_collate,
+            ApplyOptions {
+                record_history: false,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect_err("altering column with unmodeled COLLATE NOCASE must fail closed");
+    assert!(
+        err_collate.to_string().contains("UnsupportedCapability"),
+        "expected UnsupportedCapability, got: {err_collate}"
+    );
+    Ok(())
+}

@@ -729,136 +729,131 @@ mod postgres_text_default_tests {
 fn parse_sqlite_check_constraints(
     create_sql: &str,
 ) -> crate::Result<Vec<super::core::CheckConstraintModel>> {
-    fn identifier_byte(byte: u8) -> bool {
-        byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$')
-    }
-
-    fn constraint_name(prefix: &str) -> Option<String> {
-        let mut tokens = prefix.split_ascii_whitespace();
-        while let Some(token) = tokens.next() {
-            if token.eq_ignore_ascii_case("constraint") {
-                return tokens
-                    .next()
-                    .map(|name| name.trim_matches(['"', '`', '[', ']']).to_string());
-            }
-        }
-        None
-    }
-
-    let bytes = create_sql.as_bytes();
+    let ts = sqlite_unique_rebuild::tokens(create_sql).map_err(|_| {
+        sqlx::Error::Protocol("SQLite CREATE TABLE DDL could not be tokenized".to_string())
+    })?;
+    let Some(open_table) = ts
+        .iter()
+        .position(|t| sqlite_unique_rebuild::punctuation(create_sql, t, "("))
+    else {
+        return Ok(Vec::new());
+    };
     let mut constraints = Vec::new();
-    let mut index = 0usize;
-    while index < bytes.len() {
-        match bytes[index] {
-            b'\'' | b'"' | b'`' => {
-                let delimiter = bytes[index];
-                index += 1;
-                while index < bytes.len() {
-                    if bytes[index] == delimiter {
-                        if index + 1 < bytes.len() && bytes[index + 1] == delimiter {
-                            index += 2;
-                        } else {
-                            index += 1;
-                            break;
-                        }
-                    } else {
-                        index += 1;
-                    }
-                }
-            }
-            b'[' => {
-                index += 1;
-                while index < bytes.len() && bytes[index] != b']' {
-                    index += 1;
-                }
-                index = (index + 1).min(bytes.len());
-            }
-            b'-' if bytes.get(index + 1) == Some(&b'-') => {
-                index += 2;
-                while index < bytes.len() && bytes[index] != b'\n' {
-                    index += 1;
-                }
-            }
-            b'/' if bytes.get(index + 1) == Some(&b'*') => {
-                index += 2;
-                while index + 1 < bytes.len() && !(bytes[index] == b'*' && bytes[index + 1] == b'/')
-                {
-                    index += 1;
-                }
-                index = (index + 2).min(bytes.len());
-            }
-            _ if index + 5 <= bytes.len()
-                && bytes[index..index + 5].eq_ignore_ascii_case(b"check")
-                && (index == 0 || !identifier_byte(bytes[index - 1]))
-                && (index + 5 == bytes.len() || !identifier_byte(bytes[index + 5])) =>
-            {
-                let keyword = index;
-                index += 5;
-                while bytes.get(index).is_some_and(u8::is_ascii_whitespace) {
-                    index += 1;
-                }
-                if bytes.get(index) != Some(&b'(') {
-                    return Err(sqlx::Error::Protocol(
-                        "SQLite CHECK constraint is missing its expression".to_string(),
-                    ));
-                }
-                let open = index;
-                let mut depth = 0usize;
-                let mut delimiter = None;
-                let mut close = None;
-                while index < bytes.len() {
-                    let byte = bytes[index];
-                    if let Some(active) = delimiter {
-                        if byte == active {
-                            if index + 1 < bytes.len() && bytes[index + 1] == active {
-                                index += 2;
-                                continue;
-                            }
-                            delimiter = None;
-                        }
-                    } else {
-                        match byte {
-                            b'\'' | b'"' | b'`' => delimiter = Some(byte),
-                            b'(' => depth += 1,
-                            b')' => {
-                                depth = depth.checked_sub(1).ok_or_else(|| {
-                                    sqlx::Error::Protocol(
-                                        "SQLite CHECK constraint has unbalanced parentheses"
-                                            .to_string(),
-                                    )
-                                })?;
-                                if depth == 0 {
-                                    close = Some(index);
-                                    break;
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                    index += 1;
-                }
-                let close = close.ok_or_else(|| {
-                    sqlx::Error::Protocol(
-                        "SQLite CHECK constraint has an unterminated expression".to_string(),
-                    )
-                })?;
-                let clause_start = create_sql[..keyword]
-                    .rfind(',')
-                    .or_else(|| create_sql[..keyword].rfind('('))
-                    .map_or(0, |position| position + 1);
-                let name = constraint_name(&create_sql[clause_start..keyword])
-                    .unwrap_or_else(|| format!("__sqlite_unnamed_check_{}", constraints.len()));
-                constraints.push(super::core::CheckConstraintModel {
-                    name,
-                    expression: create_sql[open + 1..close].trim().to_string(),
-                });
-                index = close + 1;
-            }
-            _ => index += 1,
+    let mut depth = 1usize;
+    let mut clause_start = open_table + 1;
+    let mut i = open_table + 1;
+    while i < ts.len() {
+        if sqlite_unique_rebuild::punctuation(create_sql, &ts[i], "(") {
+            depth += 1;
+            i += 1;
+            continue;
         }
+        if sqlite_unique_rebuild::punctuation(create_sql, &ts[i], ")") {
+            depth = depth.checked_sub(1).ok_or_else(|| {
+                sqlx::Error::Protocol(
+                    "SQLite CHECK constraint has unbalanced parentheses".to_string(),
+                )
+            })?;
+            if depth == 0 {
+                break;
+            }
+            i += 1;
+            continue;
+        }
+        if depth == 1 && sqlite_unique_rebuild::punctuation(create_sql, &ts[i], ",") {
+            clause_start = i + 1;
+            i += 1;
+            continue;
+        }
+        if depth == 1 && ts[i].keyword("check") {
+            let Some(open_expr) = ts.get(i + 1) else {
+                return Err(sqlx::Error::Protocol(
+                    "SQLite CHECK constraint is missing its expression".to_string(),
+                ));
+            };
+            if !sqlite_unique_rebuild::punctuation(create_sql, open_expr, "(") {
+                return Err(sqlx::Error::Protocol(
+                    "SQLite CHECK constraint is missing its expression".to_string(),
+                ));
+            }
+            let mut expr_depth = 1usize;
+            let mut j = i + 2;
+            let mut close_expr = None;
+            while j < ts.len() {
+                if sqlite_unique_rebuild::punctuation(create_sql, &ts[j], "(") {
+                    expr_depth += 1;
+                } else if sqlite_unique_rebuild::punctuation(create_sql, &ts[j], ")") {
+                    expr_depth -= 1;
+                    if expr_depth == 0 {
+                        close_expr = Some(j);
+                        break;
+                    }
+                }
+                j += 1;
+            }
+            let close_expr = close_expr.ok_or_else(|| {
+                sqlx::Error::Protocol(
+                    "SQLite CHECK constraint has an unterminated expression".to_string(),
+                )
+            })?;
+            let name = if i >= clause_start + 2
+                && ts[i - 2].keyword("constraint")
+                && let Some(ident) = ts[i - 1].ident.as_ref()
+            {
+                ident.clone()
+            } else {
+                format!("__sqlite_unnamed_check_{}", constraints.len())
+            };
+            let raw_expr = &create_sql[open_expr.span.end..ts[close_expr].span.start];
+            let last_inner_end = if close_expr > i + 2 {
+                ts[close_expr - 1].span.end
+            } else {
+                open_expr.span.end
+            };
+            let trailing = &create_sql[last_inner_end..ts[close_expr].span.start];
+            let mut expression = raw_expr.trim().to_string();
+            if ends_with_sqlite_line_comment(trailing.trim_end()) {
+                expression.push('\n');
+            }
+            constraints.push(super::core::CheckConstraintModel { name, expression });
+            i = close_expr + 1;
+            continue;
+        }
+        i += 1;
     }
     constraints.sort();
     Ok(constraints)
+}
+
+#[cfg(feature = "sqlite")]
+fn ends_with_sqlite_line_comment(tail: &str) -> bool {
+    let b = tail.as_bytes();
+    let mut i = 0usize;
+    let mut in_line_comment = false;
+    while i < b.len() {
+        if in_line_comment {
+            if b[i] == b'\n' {
+                in_line_comment = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b[i..].starts_with(b"--") {
+            in_line_comment = true;
+            i += 2;
+            continue;
+        }
+        if b[i..].starts_with(b"/*") {
+            i += 2;
+            while i + 1 < b.len() && &b[i..i + 2] != b"*/" {
+                i += 1;
+            }
+            i = (i + 2).min(b.len());
+            continue;
+        }
+        i += 1;
+    }
+    in_line_comment
 }
 
 #[cfg(all(test, feature = "sqlite"))]
@@ -871,6 +866,45 @@ mod sqlite_unicode_check_tests {
         assert_eq!(checks.len(), 1);
         assert_eq!(checks[0].name, "positive");
         assert_eq!(checks[0].expression, "score >= 0");
+    }
+
+    #[test]
+    fn inline_named_multi_and_commented_checks_parse_accurately() {
+        let checks = super::parse_sqlite_check_constraints(
+            r#"CREATE TABLE items (
+                id TEXT PRIMARY KEY NOT NULL,
+                a INTEGER CONSTRAINT nn_a NOT NULL CHECK (a >= 0),
+                b INTEGER CONSTRAINT ck_b_min CHECK (b >= 0) CHECK (b <= 100),
+                c TEXT CONSTRAINT "my ""check""" CHECK (c <> 'a, b' /* ) */ AND [c)] IS NOT NULL -- )
+                )
+            )"#,
+        )
+        .unwrap();
+        assert_eq!(checks.len(), 4);
+        assert!(
+            checks
+                .iter()
+                .any(|c| c.name.starts_with("__sqlite_unnamed_check_") && c.expression == "a >= 0"),
+            "NOT NULL constraint name must not leak onto subsequent unnamed CHECK: {checks:?}"
+        );
+        assert!(
+            checks
+                .iter()
+                .any(|c| c.name == "ck_b_min" && c.expression == "b >= 0"),
+            "{checks:?}"
+        );
+        assert!(
+            checks.iter().any(
+                |c| c.name.starts_with("__sqlite_unnamed_check_") && c.expression == "b <= 100"
+            ),
+            "earlier named inline CHECK must not leak onto subsequent unnamed CHECK: {checks:?}"
+        );
+        assert!(
+            checks
+                .iter()
+                .any(|c| { c.name == "my \"check\"" && c.expression.contains("[c)] IS NOT NULL") }),
+            "quoted constraint name and commented/bracketed CHECK expression must parse intact: {checks:?}"
+        );
     }
 }
 
