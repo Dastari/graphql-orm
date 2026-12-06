@@ -10,6 +10,13 @@ supersedes: []
 
 # `graphql-orm-ai-tool-profiles`
 
+AI tool profiles 0.51.0 (**No action**) compiles replayable subscription
+capabilities without building and discarding intermediate query-mode plan
+schemas and documents the deterministic lazy-rebuild invariant on
+`argument_schema()` (#1035). Public APIs, schemas, and fingerprints are
+unchanged.
+See the [migration guide](MIGRATION.md#0510-subscription-capability-compilation-and-argument-schema-invariant-docs).
+
 AI tool profiles 0.50.0 (**No action**; versions `0.35.0`–`0.49.0` are reserved
 on `next/breaking`) shares internal `PlanSchema` values via `Arc<Value>`,
 retains verbose query/mutation `argument_schema` trees lazily after

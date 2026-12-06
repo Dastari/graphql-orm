@@ -10,6 +10,20 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.51.0
+
+- **Performance (subscription capability compilation, #1035):**
+  - Compiled replayable subscription capabilities directly through
+    `compile_subscription_capability`, eliminating wasted query-mode
+    `build_plan_schema`, `build_compact_plan_schema`, `jsonschema::validator_for`,
+    byte-length, and SHA-256 fingerprint work that was previously discarded and
+    overwritten. Compiled schemas, validators, and fingerprints are unchanged.
+- **Docs (#1035):**
+  - Documented the deterministic lazy-rebuild invariant on
+    `AiGraphqlQueryCapability::argument_schema()` (and its mutation and
+    subscription delegates).
+  [Migration](MIGRATION.md#0510-subscription-capability-compilation-and-argument-schema-invariant-docs)
+
 ## Unreleased - 0.50.0
 
 - **Performance (plan schemas and variable-schema compilation, #1035):**

@@ -897,6 +897,19 @@ pub struct AiGraphqlQueryCapability {
 struct InputTypeNames(Arc<OnceLock<Arc<BTreeMap<String, String>>>>);
 
 impl AiGraphqlQueryCapability {
+    /// Materializes or returns the cached verbose JSON Schema 2020-12 plan
+    /// schema.
+    ///
+    /// # Deterministic rebuild invariant
+    ///
+    /// For `ArgumentPlanSchema::Lazy`, `compile_capability` already ran
+    /// `build_plan_schema` and `jsonschema::validator_for` on the exact
+    /// `(schema, semantic_catalog, operation, output, limits)` stored in
+    /// `self`. None of those inputs are mutated after construction (no `&mut`
+    /// setters exist on `AiGraphqlQueryCapability`), and `build_plan_schema`
+    /// is purely deterministic (no hash-order or external-state dependence),
+    /// so lazy reconstruction cannot fail. Any future mutable setter on those
+    /// fields must revalidate or replace `argument_schema` before mutating.
     fn argument_plan_schema(&self) -> &PlanSchema {
         match &self.argument_schema {
             ArgumentPlanSchema::Eager(schema) => schema,
@@ -908,7 +921,9 @@ impl AiGraphqlQueryCapability {
                     &self.output,
                     self.limits,
                 )
-                .expect("validated query capability plan schema rebuilds deterministically");
+                .expect(
+                    "validated query capability plan schema rebuilds deterministically from immutable inputs",
+                );
                 PlanSchema::new(value)
             }),
         }
@@ -988,6 +1003,10 @@ impl AiGraphqlQueryCapability {
     }
 
     /// Returns the finite JSON Schema 2020-12 query-plan contract.
+    ///
+    /// The verbose schema is validated during catalogue compilation and
+    /// materialized lazily from the capability's immutable validated inputs on
+    /// first access; clones share the materialized schema.
     pub fn argument_schema(&self) -> &Value {
         self.argument_plan_schema().value()
     }
@@ -2028,6 +2047,10 @@ impl AiGraphqlMutationCapability {
     }
 
     /// Returns the finite JSON Schema 2020-12 mutation-plan contract.
+    ///
+    /// The verbose schema is validated during catalogue compilation and
+    /// materialized lazily from the capability's immutable validated inputs on
+    /// first access; clones share the materialized schema.
     pub fn argument_schema(&self) -> &Value {
         self.base.argument_schema()
     }
@@ -2507,6 +2530,9 @@ impl AiGraphqlSubscriptionCapability {
     }
 
     /// Returns the closed finite provider plan schema.
+    ///
+    /// Subscription capabilities retain their validated verbose plan schema
+    /// eagerly and share it across clones.
     pub fn argument_schema(&self) -> &Value {
         self.base.argument_schema()
     }
@@ -3060,76 +3086,23 @@ impl AiGraphqlSubscriptionCapabilityCatalog {
                 .maximum_events
                 .ok_or_else(|| configuration_error("subscription event count is unbounded"))?
                 .min(limits.maximum_events);
-            let mut base = match compile_capability(
+            let capability = match compile_subscription_capability(
                 subgraph_id,
                 target_id.clone(),
                 &schema,
                 &schema_fingerprint,
                 &shared_semantic_catalog,
                 operation,
-                limits.query,
+                limits,
+                maximum_duration_seconds,
+                maximum_events,
                 &options,
-                GraphqlOperationKind::Subscription,
             )? {
-                CompiledCapability::Included(base) => *base,
-                CompiledCapability::Excluded(exclusion) => {
+                CompiledSubscriptionCapability::Included(capability) => *capability,
+                CompiledSubscriptionCapability::Excluded(exclusion) => {
                     excluded.push(exclusion);
                     continue;
                 }
-            };
-            base.id = AiToolId::parse(stable_subscription_capability_id(
-                subgraph_id,
-                &operation.field_name,
-            ))?;
-            let (plan_schema, condition_values) = subscription_plan_schema(
-                &schema,
-                semantic_catalog,
-                operation,
-                &base.output,
-                limits.query,
-                maximum_duration_seconds,
-                maximum_events,
-            )?;
-            base.argument_schema_bytes = json_byte_len(&plan_schema).map_err(|_| {
-                configuration_error("subscription capability schema cannot be serialized")
-            })?;
-            base.argument_schema = ArgumentPlanSchema::Eager(PlanSchema::new(plan_schema));
-            base.compact_argument_schema = PlanSchema::new(compact_subscription_plan_schema(
-                &schema,
-                semantic_catalog,
-                operation,
-                &base.output,
-                limits.query,
-                maximum_duration_seconds,
-                maximum_events,
-            )?);
-            if let Some(exclusion) =
-                oversized_provider_schema(operation, base.compact_argument_schema())?
-            {
-                excluded.push(exclusion);
-                continue;
-            }
-            base.argument_plan_schema()
-                .validator("generated subscription plan schema is invalid")?;
-            base.compact_argument_schema
-                .validator("generated subscription plan schema is invalid")?;
-            base.fingerprint = sha256_json(&json!({
-                "version": AI_GRAPHQL_SUBSCRIPTION_CAPABILITY_VERSION,
-                "id": base.id.as_str(),
-                "target": target_id.as_str(),
-                "schema": schema_fingerprint,
-                "semantic_catalog": semantic_catalog.fingerprint,
-                "operation": operation.fingerprint,
-                "argument_schema": base.argument_schema(),
-                "limits": limits,
-                "maximum_duration_seconds": maximum_duration_seconds,
-                "maximum_events": maximum_events,
-            }));
-            let capability = AiGraphqlSubscriptionCapability {
-                base,
-                condition_values: Arc::new(condition_values),
-                maximum_duration_seconds,
-                maximum_events,
             };
             if capabilities
                 .insert(capability.id().clone(), capability)
@@ -3816,18 +3789,18 @@ fn compute_transient_input_types(types: &BTreeMap<String, SchemaType>) -> BTreeS
     transient_refs.into_iter().map(str::to_owned).collect()
 }
 
-#[allow(clippy::too_many_arguments)]
-fn compile_capability(
-    subgraph_id: &str,
-    target_id: GraphqlExecutionTargetId,
-    schema: &Arc<FinishedSchema>,
-    schema_fingerprint: &str,
-    semantic_catalog: &Arc<GraphqlSemanticCatalog>,
+enum CompiledSubscriptionCapability {
+    Included(Box<AiGraphqlSubscriptionCapability>),
+    Excluded(AiGraphqlCapabilityExclusion),
+}
+
+fn validate_and_resolve_capability_output(
+    schema: &FinishedSchema,
+    semantic_catalog: &GraphqlSemanticCatalog,
     operation: &GraphqlSemanticOperationDescriptor,
     limits: AiGraphqlQueryCapabilityLimits,
-    options: &AiGraphqlQueryCapabilityOptions,
     expected_kind: GraphqlOperationKind,
-) -> Result<CompiledCapability, AiError> {
+) -> Result<QueryOutput, AiError> {
     let root_field = schema.operation_root_field(expected_kind, &operation.field_name)?;
     validate_operation_against_schema(operation, root_field, expected_kind)?;
     // A plan's arguments are retained with the run, so a root that takes a
@@ -3842,7 +3815,119 @@ fn compile_capability(
             "operation takes a transient argument and cannot be an AI capability",
         ));
     }
-    let output = resolve_query_output(schema, semantic_catalog, operation, &root_field.ty, limits)?;
+    resolve_query_output(schema, semantic_catalog, operation, &root_field.ty, limits)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compile_subscription_capability(
+    subgraph_id: &str,
+    target_id: GraphqlExecutionTargetId,
+    schema: &Arc<FinishedSchema>,
+    schema_fingerprint: &str,
+    semantic_catalog: &Arc<GraphqlSemanticCatalog>,
+    operation: &GraphqlSemanticOperationDescriptor,
+    limits: AiGraphqlSubscriptionCapabilityLimits,
+    maximum_duration_seconds: u32,
+    maximum_events: u32,
+    options: &AiGraphqlQueryCapabilityOptions,
+) -> Result<CompiledSubscriptionCapability, AiError> {
+    let output = validate_and_resolve_capability_output(
+        schema,
+        semantic_catalog,
+        operation,
+        limits.query,
+        GraphqlOperationKind::Subscription,
+    )?;
+    let id = AiToolId::parse(stable_subscription_capability_id(
+        subgraph_id,
+        &operation.field_name,
+    ))?;
+    let (plan_schema, condition_values) = subscription_plan_schema(
+        schema,
+        semantic_catalog,
+        operation,
+        &output,
+        limits.query,
+        maximum_duration_seconds,
+        maximum_events,
+    )?;
+    let compact_schema = compact_subscription_plan_schema(
+        schema,
+        semantic_catalog,
+        operation,
+        &output,
+        limits.query,
+        maximum_duration_seconds,
+        maximum_events,
+    )?;
+    if let Some(exclusion) = oversized_provider_schema(operation, &compact_schema)? {
+        return Ok(CompiledSubscriptionCapability::Excluded(exclusion));
+    }
+    let argument_schema_bytes = json_byte_len(&plan_schema)
+        .map_err(|_| configuration_error("subscription capability schema cannot be serialized"))?;
+    let argument_schema = PlanSchema::new(plan_schema);
+    let compact_argument_schema = PlanSchema::new(compact_schema);
+    argument_schema.validator("generated subscription plan schema is invalid")?;
+    compact_argument_schema.validator("generated subscription plan schema is invalid")?;
+    let fingerprint = sha256_json(&json!({
+        "version": AI_GRAPHQL_SUBSCRIPTION_CAPABILITY_VERSION,
+        "id": id.as_str(),
+        "target": target_id.as_str(),
+        "schema": schema_fingerprint,
+        "semantic_catalog": semantic_catalog.fingerprint,
+        "operation": operation.fingerprint,
+        "argument_schema": argument_schema.value(),
+        "limits": limits,
+        "maximum_duration_seconds": maximum_duration_seconds,
+        "maximum_events": maximum_events,
+    }));
+    let base = AiGraphqlQueryCapability {
+        id,
+        operation: operation.clone(),
+        description: operation.description.clone(),
+        argument_schema: ArgumentPlanSchema::Eager(argument_schema),
+        argument_schema_bytes,
+        compact_argument_schema,
+        variable_schemas: VariableSchemas::default(),
+        fingerprint,
+        schema_fingerprint: schema_fingerprint.to_owned(),
+        target_id,
+        semantic_catalog: Arc::clone(semantic_catalog),
+        schema: Arc::clone(schema),
+        limits: limits.query,
+        output,
+        relationship_argument_depth: options.maximum_relationship_argument_depth(),
+        input_type_names: InputTypeNames::default(),
+    };
+    Ok(CompiledSubscriptionCapability::Included(Box::new(
+        AiGraphqlSubscriptionCapability {
+            base,
+            condition_values: Arc::new(condition_values),
+            maximum_duration_seconds,
+            maximum_events,
+        },
+    )))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compile_capability(
+    subgraph_id: &str,
+    target_id: GraphqlExecutionTargetId,
+    schema: &Arc<FinishedSchema>,
+    schema_fingerprint: &str,
+    semantic_catalog: &Arc<GraphqlSemanticCatalog>,
+    operation: &GraphqlSemanticOperationDescriptor,
+    limits: AiGraphqlQueryCapabilityLimits,
+    options: &AiGraphqlQueryCapabilityOptions,
+    expected_kind: GraphqlOperationKind,
+) -> Result<CompiledCapability, AiError> {
+    let output = validate_and_resolve_capability_output(
+        schema,
+        semantic_catalog,
+        operation,
+        limits,
+        expected_kind,
+    )?;
     let argument_schema = build_plan_schema(schema, semantic_catalog, operation, &output, limits)?;
     let compact_argument_schema = build_compact_plan_schema(
         schema,
@@ -4153,6 +4238,13 @@ fn aggregate_output(
     })
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static TEST_BUILD_PLAN_SCHEMA_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static TEST_BUILD_COMPACT_PLAN_SCHEMA_CALLS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
 fn build_plan_schema(
     schema: &FinishedSchema,
     catalog: &GraphqlSemanticCatalog,
@@ -4160,6 +4252,8 @@ fn build_plan_schema(
     output: &QueryOutput,
     limits: AiGraphqlQueryCapabilityLimits,
 ) -> Result<Value, AiError> {
+    #[cfg(test)]
+    TEST_BUILD_PLAN_SCHEMA_CALLS.with(|calls| calls.set(calls.get() + 1));
     let root = schema.operation_root_field(operation.kind, &operation.field_name)?;
     let inject_root_bound = root_bound_argument(schema, root, output)?;
     let argument_descriptions = operation
@@ -4274,6 +4368,8 @@ fn build_compact_plan_schema(
     limits: AiGraphqlQueryCapabilityLimits,
     options: &AiGraphqlQueryCapabilityOptions,
 ) -> Result<Value, AiError> {
+    #[cfg(test)]
+    TEST_BUILD_COMPACT_PLAN_SCHEMA_CALLS.with(|calls| calls.set(calls.get() + 1));
     let root = schema.operation_root_field(operation.kind, &operation.field_name)?;
     let inject_root_bound = root_bound_argument(schema, root, output)?;
     let argument_descriptions = operation
@@ -14234,6 +14330,106 @@ mod tests {
         assert_eq!(
             capability.variable_schemas.0.lock().unwrap().entries.len(),
             128
+        );
+    }
+
+    #[test]
+    fn subscription_catalog_compiles_without_wasted_query_mode_plan_schema() {
+        let sdl = subscription_sdl();
+        let semantic_catalog =
+            subscription_semantic_catalog(GraphqlSubscriptionReplayMode::ReplayThenLive);
+        let limits = AiGraphqlSubscriptionCapabilityLimits::default();
+
+        TEST_BUILD_PLAN_SCHEMA_CALLS.with(|calls| calls.set(0));
+        TEST_BUILD_COMPACT_PLAN_SCHEMA_CALLS.with(|calls| calls.set(0));
+
+        let catalog = AiGraphqlSubscriptionCapabilityCatalog::compile(
+            "inventory",
+            GraphqlExecutionTargetId::parse("inventory.graphql").expect("target"),
+            &sdl,
+            &semantic_catalog,
+            limits,
+        )
+        .expect("replayable subscription catalog");
+
+        let plan_calls = TEST_BUILD_PLAN_SCHEMA_CALLS.with(std::cell::Cell::get);
+        let compact_calls = TEST_BUILD_COMPACT_PLAN_SCHEMA_CALLS.with(std::cell::Cell::get);
+        let capability = catalog.capabilities().next().expect("capability");
+        let schema = FinishedSchema::parse(&sdl).expect("schema");
+        let operation = semantic_catalog
+            .operations
+            .iter()
+            .find(|op| {
+                op.kind == GraphqlOperationKind::Subscription
+                    && op.field_name == capability.field_name()
+            })
+            .expect("subscription op");
+        let root_field = schema
+            .operation_root_field(GraphqlOperationKind::Subscription, &operation.field_name)
+            .expect("root field");
+        let output = resolve_query_output(
+            &schema,
+            &semantic_catalog,
+            operation,
+            &root_field.ty,
+            limits.query,
+        )
+        .expect("output");
+        let observation = operation
+            .subscription_observation
+            .as_ref()
+            .expect("observation");
+        let max_duration = observation
+            .maximum_duration_seconds
+            .expect("duration")
+            .min(limits.maximum_duration_seconds);
+        let max_events = observation
+            .maximum_events
+            .expect("events")
+            .min(limits.maximum_events);
+        let (expected_plan, _) = subscription_plan_schema(
+            &schema,
+            &semantic_catalog,
+            operation,
+            &output,
+            limits.query,
+            max_duration,
+            max_events,
+        )
+        .expect("expected plan schema");
+        let expected_compact = compact_subscription_plan_schema(
+            &schema,
+            &semantic_catalog,
+            operation,
+            &output,
+            limits.query,
+            max_duration,
+            max_events,
+        )
+        .expect("expected compact schema");
+        let expected_fingerprint = sha256_json(&json!({
+            "version": AI_GRAPHQL_SUBSCRIPTION_CAPABILITY_VERSION,
+            "id": capability.id().as_str(),
+            "target": "inventory.graphql",
+            "schema": hex::encode(Sha256::digest(sdl.as_bytes())),
+            "semantic_catalog": semantic_catalog.fingerprint,
+            "operation": operation.fingerprint,
+            "argument_schema": &expected_plan,
+            "limits": limits,
+            "maximum_duration_seconds": max_duration,
+            "maximum_events": max_events,
+        }));
+
+        assert_eq!(capability.argument_schema(), &expected_plan);
+        assert_eq!(capability.compact_argument_schema(), &expected_compact);
+        assert_eq!(capability.fingerprint(), expected_fingerprint);
+        assert_eq!(
+            plan_calls, 1,
+            "subscription compilation must not build and discard a query-mode argument_schema"
+        );
+        assert_eq!(
+            compact_calls, 1,
+            "subscription compilation must not build and discard a query-mode compact_argument_schema"
         );
     }
 }

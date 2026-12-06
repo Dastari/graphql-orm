@@ -1433,15 +1433,20 @@ impl OrmAiApprovalService {
         self.build_view(record, &evidence, high_impact)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn view_in_authorized_session(
         &self,
         principal: &AuthPrincipal,
+        authorized_session_id: AiSessionId,
         scope: &AiScope,
         policy: &AiContentProtectionPolicy,
         record: &AiApprovalRecord,
         calls_by_id: &HashMap<Uuid, AiToolCallRecord>,
         runs_by_id: &HashMap<Uuid, AiRunRecord>,
     ) -> Result<AiApprovalView, AiError> {
+        if record.session_id != authorized_session_id.0 {
+            return Err(AiError::Forbidden);
+        }
         let (preview, resources) = self
             .open_and_validate_evidence_payloads(record, scope, policy)
             .await?;
@@ -1774,9 +1779,13 @@ impl AiApprovalService for OrmAiApprovalService {
                 .await
                 .map_err(map_transaction)?;
             for edge in connection.edges {
+                if edge.node.session_id != session_id.0 {
+                    continue;
+                }
                 match self
                     .view_in_authorized_session(
                         &principal,
+                        session_id,
                         &scope,
                         &policy,
                         &edge.node,
@@ -6060,5 +6069,54 @@ mod tests {
             .expect("expired batched listing should succeed");
         assert_eq!(expired_connection.edges.len(), 1);
         assert_eq!(expired_connection.edges[0].node.state, "expired");
+    }
+
+    #[tokio::test]
+    async fn view_in_authorized_session_rejects_cross_session_record() {
+        let fixture = fixture().await;
+        let (lease, tool_call_id) = seed_running_tool(&fixture).await;
+        let (binding, preview) = approval_binding(&fixture, &lease, tool_call_id);
+        let expiry = fixture.now + Duration::minutes(10);
+        let requested = fixture
+            .approval_service
+            .request_approval(&lease, binding, preview, expiry, false)
+            .await
+            .expect("approval request should succeed");
+        let record = AiApprovalRecord::find_by_id(&fixture.database, &requested.approval_id().0)
+            .await
+            .expect("approval query")
+            .expect("approval row");
+        let call = AiToolCallRecord::find_by_id(&fixture.database, &tool_call_id.0)
+            .await
+            .expect("call query")
+            .expect("call row");
+        let run = AiRunRecord::find_by_id(&fixture.database, &lease.run_id().0)
+            .await
+            .expect("run query")
+            .expect("run row");
+        let calls_by_id = HashMap::from([(call.id, call)]);
+        let runs_by_id = HashMap::from([(run.id, run)]);
+        let policy = fixture
+            .approval_service
+            .protection_policy(&fixture.principal, &fixture.scope)
+            .await
+            .expect("content protection policy");
+
+        let other_session_id = AiSessionId::new();
+        assert_ne!(other_session_id.0, record.session_id);
+        let error = fixture
+            .approval_service
+            .view_in_authorized_session(
+                &fixture.principal,
+                other_session_id,
+                &fixture.scope,
+                &policy,
+                &record,
+                &calls_by_id,
+                &runs_by_id,
+            )
+            .await
+            .expect_err("cross-session approval record must be rejected");
+        assert!(matches!(error, AiError::Forbidden));
     }
 }

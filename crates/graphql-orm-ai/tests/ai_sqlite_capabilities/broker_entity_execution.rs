@@ -1,9 +1,7 @@
 //! Capability broker version 2 over a real generated schema on SQLite. The
 //! owned PostgreSQL parity lane runs the same round trip.
 
-#![cfg(feature = "sqlite")]
-
-#[path = "support/broker_entity_parity.rs"]
+#[path = "../support/broker_entity_parity.rs"]
 mod broker_entity_parity;
 
 #[tokio::test]

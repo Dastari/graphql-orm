@@ -10,6 +10,19 @@ supersedes: []
 
 # Migration Guide
 
+## 0.51.0 subscription capability compilation and argument schema invariant docs
+
+**No action.** Public Rust APIs, compiled JSON schemas, capability
+fingerprints, index fingerprints, and validation behavior are unchanged.
+
+- Replayable subscription compilation now constructs only the subscription
+  verbose and compact plan schemas once instead of compiling and discarding
+  intermediate query-mode schemas first.
+- `argument_schema()` documents the immutable-input deterministic rebuild
+  invariant for lazily materialized query and mutation verbose schemas.
+
+No schema or data migration is needed.
+
 ## 0.50.0 plan-schema sharing, lock-free variable-schema compilation, and index cache sharing
 
 **No action.** Versions `0.35.0`–`0.49.0` are reserved on `next/breaking`.
