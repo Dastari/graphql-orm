@@ -10,6 +10,28 @@ supersedes: []
 
 # Migration Guide
 
+## 0.202.0 to 0.204.0: set-based retention deletes, approval session guard, and test consolidation
+
+**No action.** Public Rust APIs, GraphQL SDL, authorization invariants, and
+persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
+version `0.203.0` is reserved on `next/breaking`).
+
+- **Set-based retention deletes (#1035):** `OrmAiSessionRetentionService` now
+  executes chunked retention deletes through single-statement
+  `MutationContext::delete_keys_set_bounded` (200 keys per chunk) instead of
+  per-row `delete_where` statements, preserving exact deleted-row-count checks,
+  CAS fences, transaction atomicity, and artifacts-before-attachments ordering.
+- **Defense-in-depth approval session check (#1035):** batched approval listing
+  (`OrmAiApprovalService::approvals`) now locally verifies
+  `record.session_id == session_id` in addition to the page filter before
+  decrypting or assembling approval evidence.
+- **Documentation and test hygiene (#1035, #1127, #1137):** updated rustdoc
+  references to `LocalHarnessControlPlaneHost::resolve_harnesses` (`0.4.0+`)
+  and consolidated 27 unreferenced standalone integration test files into 3
+  module suites without changing any CI- or script-referenced test binary names.
+
+No schema or data migration is needed.
+
 ## 0.200.0 to 0.202.0: SSE decoder fixes, retention batching, claim backoff, and batched approval listing
 
 **No action.** Public Rust APIs, GraphQL SDL, authorization invariants, and

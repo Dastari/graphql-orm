@@ -3,8 +3,6 @@
 //! resolved again for the current principal at every use. Only the handle is
 //! stored.
 
-#![cfg(feature = "sqlite")]
-
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 

@@ -140,9 +140,9 @@ pub trait AiHarnessDiscoveryService: Send + Sync {
     /// returned by discovery implementations, but does not prevent a whole-list
     /// error when [`Self::list_harnesses`] fails on an unrelated probe. Hosts
     /// whose `list_harnesses` fails as a whole must override this method to
-    /// inspect only the requested instances (overriding `resolve_harnesses` on
-    /// the bundled `LocalHarnessControlPlaneHost` in `graphql-orm-ai-harnesses`
-    /// is tracked as follow-up `#1137`).
+    /// inspect only the requested instances (the bundled
+    /// `LocalHarnessControlPlaneHost` in `graphql-orm-ai-harnesses` `0.4.0+`
+    /// implements this selective override).
     ///
     /// # Errors
     ///

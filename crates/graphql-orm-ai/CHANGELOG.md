@@ -10,6 +10,37 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.204.0
+
+- **Performance (set-based retention deletes, #1035):**
+  - Switched `OrmAiSessionRetentionService` chunked key deletes
+    (`delete_ids_exact` and `AiSessionTitleMutationRecord` cleanup) from
+    per-row `delete_where` loops to single-statement bounded set deletes
+    (`MutationContext::delete_keys_set_bounded` in `RETENTION_BATCH_SIZE = 200`
+    chunks) across the 10 internal retention tables, preserving exact
+    deleted-row-count verification, CAS version fences, `StateMachine`
+    transaction atomicity, and artifacts-before-attachments ordering across
+    SQLite, PostgreSQL, and MSSQL.
+- **Hardening and test coverage (#1035):**
+  - Added an explicit defense-in-depth `record.session_id == session_id` check
+    in `OrmAiApprovalService::approvals` and `view_in_authorized_session`
+    before preview decryption or evidence assembly.
+  - Expanded `OrmAiRunService::load_claim_candidates` tests to pin exclusion of
+    non-claimable `running` runs with null and due `next_attempt_at` values.
+  - Consolidated 27 unreferenced standalone integration test files under
+    `crates/graphql-orm-ai/tests/` into 3 module suites
+    (`ai_contracts_and_graphql`, `ai_sqlite_capabilities`, and
+    `ai_sqlite_orm_services`), reducing integration test binaries from 44 to 20
+    while keeping all workflow-, owned-database-, supply-chain-, and
+    docs-referenced test binaries untouched.
+- **Docs (#1127, #1137):**
+  - Updated stale rustdoc notes on `AiHarnessDiscoveryService::resolve_harnesses`
+    and `OrmAiExternalUsageIngestionService` now that
+    `LocalHarnessControlPlaneHost` in `graphql-orm-ai-harnesses` `0.4.0+`
+    implements selective `resolve_harnesses`.
+- **No schema changes:** `AI_SCHEMA_MODULE_VERSION` remains `0.90.0` (version
+  `0.203.0` is reserved on `next/breaking`).
+
 ## Unreleased - 0.202.0
 
 - **Fixed (SSE stream framing and buffer shifting, #1035):**
