@@ -1420,7 +1420,11 @@ where
                 sql.push_str(T::DEFAULT_SORT);
             }
             for column in T::PRIMARY_KEYS {
-                if !crate::graphql::orm::sort_clause_orders_by_column(T::DEFAULT_SORT, column) {
+                if !crate::graphql::orm::sort_clause_orders_by_column(
+                    B::DIALECT,
+                    T::DEFAULT_SORT,
+                    column,
+                ) {
                     let column = B::DIALECT.render_identifier_path(column);
                     sql.push_str(&format!(", {qualifier}.{column} ASC"));
                 }
@@ -1480,7 +1484,11 @@ where
                 sql.push_str(T::DEFAULT_SORT);
             }
             for column in T::PRIMARY_KEYS {
-                if !crate::graphql::orm::sort_clause_orders_by_column(T::DEFAULT_SORT, column) {
+                if !crate::graphql::orm::sort_clause_orders_by_column(
+                    B::DIALECT,
+                    T::DEFAULT_SORT,
+                    column,
+                ) {
                     sql.push_str(&format!(", {} ASC", self.entity_column(column)));
                 }
             }
