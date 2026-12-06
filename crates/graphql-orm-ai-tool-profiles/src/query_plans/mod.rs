@@ -75,18 +75,18 @@ pub const AI_GRAPHQL_MUTATION_CAPABILITY_VERSION: u16 = 1;
 /// Current bounded subscription-capability contract version.
 pub const AI_GRAPHQL_SUBSCRIPTION_CAPABILITY_VERSION: u16 = 1;
 
-pub(super) const JSON_SCHEMA_2020_12: &str = "https://json-schema.org/draft/2020-12/schema";
-pub(super) const MAXIMUM_DESCRIPTION_BYTES: usize = 1_024;
-pub(super) const MAXIMUM_PROVIDER_SCHEMA_BYTES: usize = 1024 * 1024;
+const JSON_SCHEMA_2020_12: &str = "https://json-schema.org/draft/2020-12/schema";
+const MAXIMUM_DESCRIPTION_BYTES: usize = 1_024;
+const MAXIMUM_PROVIDER_SCHEMA_BYTES: usize = 1024 * 1024;
 
 #[cfg(test)]
 thread_local! {
-    pub(super) static PROVIDER_SCHEMA_BYTES_OVERRIDE: std::cell::Cell<Option<usize>> =
+    static PROVIDER_SCHEMA_BYTES_OVERRIDE: std::cell::Cell<Option<usize>> =
         const { std::cell::Cell::new(None) };
 }
 
 /// Fixed provider-contract ceiling for one compact capability schema.
-pub(super) fn maximum_provider_schema_bytes() -> usize {
+fn maximum_provider_schema_bytes() -> usize {
     #[cfg(test)]
     if let Some(maximum) = PROVIDER_SCHEMA_BYTES_OVERRIDE.with(std::cell::Cell::get) {
         return maximum;
@@ -94,5 +94,5 @@ pub(super) fn maximum_provider_schema_bytes() -> usize {
     MAXIMUM_PROVIDER_SCHEMA_BYTES
 }
 // Per opaque JSON scalar, including its root container/null/scalar node.
-pub(super) const MAXIMUM_JSON_SCALAR_BYTES: usize = 65_536;
-pub(super) const MAXIMUM_JSON_SCALAR_NODES: usize = 4_096;
+const MAXIMUM_JSON_SCALAR_BYTES: usize = 65_536;
+const MAXIMUM_JSON_SCALAR_NODES: usize = 4_096;

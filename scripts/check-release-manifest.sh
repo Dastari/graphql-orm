@@ -62,7 +62,7 @@ if semantic != [{"name": "graphql-orm-semantic-catalog", "version": match.group(
     raise SystemExit("release-manifest: semantic catalogue contract row is missing or stale")
 
 capability_source = (
-    root / "crates/graphql-orm-ai-tool-profiles/src/query_plans.rs"
+    root / "crates/graphql-orm-ai-tool-profiles/src/query_plans/mod.rs"
 ).read_text(encoding="utf-8")
 for contract_name, constant_name in (
     ("graphql-orm-ai-mutation-capability", "AI_GRAPHQL_MUTATION_CAPABILITY_VERSION"),
