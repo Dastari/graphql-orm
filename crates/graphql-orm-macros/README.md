@@ -10,6 +10,13 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.289.0 updates `backend_table_name_is_reserved` to respect
+backend-specific delimiters and escapes, removes unused generated async helpers
+left after #1134 (`__gom_upsert_with_mutation_context`, append-only
+`__gom_fetch_by_id_on`, and composite `__gom_fetch_created_by_key_on`), and
+aligns with
+[ORM 0.289.0](../../MIGRATION.md#02890-batched-relation-ordering-sort-parsing-poisoned-retention-cleanup-and-runtime-performance).
+
 Version 0.286.0 aligns with
 [ORM 0.286.0](../../MIGRATION.md#02860-sqlite-migration-rebuild-fixes-and-opt-in-opaque-index-replacement).
 

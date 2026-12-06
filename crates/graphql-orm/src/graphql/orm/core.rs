@@ -370,6 +370,23 @@ impl From<time::OffsetDateTime> for SqlValue {
     }
 }
 
+/// Encode `bytes` as lowercase ASCII hexadecimal in one pre-sized `String`.
+pub(crate) fn encode_hex_lower(bytes: &[u8]) -> String {
+    let mut encoded = String::with_capacity(bytes.len() * 2);
+    push_hex_lower(&mut encoded, bytes);
+    encoded
+}
+
+/// Append lowercase ASCII hexadecimal for `bytes` to `encoded`.
+pub(crate) fn push_hex_lower(encoded: &mut String, bytes: &[u8]) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    encoded.reserve(bytes.len() * 2);
+    for &byte in bytes {
+        encoded.push(HEX[(byte >> 4) as usize] as char);
+        encoded.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+}
+
 /// Produce a stable internal event/search identifier for a binary entity key.
 ///
 /// SQL bindings always retain the original bytes; this encoding is used only
@@ -378,10 +395,7 @@ impl From<time::OffsetDateTime> for SqlValue {
 pub fn binary_key_id(value: &[u8]) -> String {
     let mut encoded = String::with_capacity(4 + value.len() * 2);
     encoded.push_str("bin:");
-    for byte in value {
-        use std::fmt::Write as _;
-        let _ = write!(encoded, "{byte:02x}");
-    }
+    push_hex_lower(&mut encoded, value);
     encoded
 }
 
@@ -4118,16 +4132,24 @@ where
 
     pub(crate) async fn commit_and_emit(mut self) -> crate::Result<()> {
         if self.poisoned {
+            // Explicitly clear the retention context and roll back the
+            // transaction before returning, without masking the poisoned error.
+            let _ = self.clear_context().await;
+            let _ = self.mutation.rollback().await;
             return Err(sqlx::Error::Protocol(
                 "retention transaction cannot commit after a failed maintenance operation"
                     .to_string(),
             ));
         }
-        self.clear_context().await?;
+        if let Err(error) = self.clear_context().await {
+            let _ = self.mutation.rollback().await;
+            return Err(error);
+        }
         self.mutation.commit_and_emit().await
     }
 
-    pub(crate) async fn rollback(self) -> crate::Result<()> {
+    pub(crate) async fn rollback(mut self) -> crate::Result<()> {
+        let _ = self.clear_context().await;
         self.mutation.rollback().await
     }
 
@@ -8082,6 +8104,13 @@ mod mssql_money_domain_tests {
         );
         assert!(serde_json::from_str::<DecimalDef>(r#"{"precision":19,"scale":4}"#).is_err());
     }
+
+    #[test]
+    fn encode_hex_lower_matches_byte_formatting() {
+        assert_eq!(encode_hex_lower(&[]), "");
+        assert_eq!(encode_hex_lower(&[0x00, 0x0a, 0x9f, 0xff]), "000a9fff");
+        assert_eq!(binary_key_id(&[0xde, 0xad, 0x01]), "bin:dead01");
+    }
 }
 
 #[cfg(all(test, any(feature = "sqlite", feature = "postgres", feature = "mssql")))]
@@ -8122,5 +8151,253 @@ mod statement_changed_rows_tests {
             0
         ));
         assert!(statement_changed_rows("EXEC write_rows", 0));
+    }
+}
+
+#[cfg(all(test, any(feature = "sqlite", feature = "postgres", feature = "mssql")))]
+mod retention_context_poisoned_cleanup_tests {
+    use super::super::backend::{OrmBackend, TransactionBackend, WriteBackend};
+    use super::super::dialect::DatabaseBackend;
+    use super::{MutationContext, RetentionContext, SqlValue, TransactionMode};
+    use crate::db::Database;
+    use futures::future::BoxFuture;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
+
+    #[derive(Default)]
+    struct RetentionState {
+        clear_calls: AtomicUsize,
+        rollback_calls: AtomicUsize,
+        commit_calls: AtomicUsize,
+        fail_clear: AtomicBool,
+    }
+
+    #[derive(Copy, Clone)]
+    struct RecordingRetentionBackend;
+
+    struct RecordingTx {
+        state: Arc<RetentionState>,
+    }
+
+    impl OrmBackend for RecordingRetentionBackend {
+        type Pool = Arc<RetentionState>;
+        type Row = ();
+        const DIALECT: DatabaseBackend = DatabaseBackend::Sqlite;
+        const READ_ONLY: bool = false;
+
+        fn fetch_rows<'a>(
+            _pool: &'a Self::Pool,
+            _sql: &'a str,
+            _values: &'a [SqlValue],
+        ) -> BoxFuture<'a, crate::Result<Vec<Self::Row>>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn try_get_i64(_row: &Self::Row, _column: &str) -> crate::Result<i64> {
+            Err(sqlx::Error::RowNotFound)
+        }
+
+        fn try_get_f64(_row: &Self::Row, _column: &str) -> crate::Result<f64> {
+            Err(sqlx::Error::RowNotFound)
+        }
+
+        fn try_get_string(_row: &Self::Row, _column: &str) -> crate::Result<String> {
+            Err(sqlx::Error::RowNotFound)
+        }
+
+        fn try_get_optional_i64(_row: &Self::Row, _column: &str) -> crate::Result<Option<i64>> {
+            Err(sqlx::Error::RowNotFound)
+        }
+
+        fn try_get_optional_f64(_row: &Self::Row, _column: &str) -> crate::Result<Option<f64>> {
+            Err(sqlx::Error::RowNotFound)
+        }
+
+        fn try_get_optional_string(
+            _row: &Self::Row,
+            _column: &str,
+        ) -> crate::Result<Option<String>> {
+            Err(sqlx::Error::RowNotFound)
+        }
+    }
+
+    impl WriteBackend for RecordingRetentionBackend {
+        type WriteResult = u64;
+        type Transaction<'pool> = RecordingTx;
+
+        fn rows_affected(result: &Self::WriteResult) -> u64 {
+            *result
+        }
+
+        fn execute_with_binds<'a>(
+            _pool: &'a Self::Pool,
+            _sql: &'a str,
+            _values: &'a [SqlValue],
+        ) -> BoxFuture<'a, crate::Result<Self::WriteResult>> {
+            Box::pin(async { Ok(0) })
+        }
+
+        fn begin_write_transaction<'a>(
+            pool: &'a Self::Pool,
+            _mode: TransactionMode,
+        ) -> BoxFuture<'a, crate::Result<Self::Transaction<'a>>> {
+            let state = Arc::clone(pool);
+            Box::pin(async move { Ok(RecordingTx { state }) })
+        }
+
+        fn fetch_rows_in_transaction<'a>(
+            _transaction: &'a mut Self::Transaction<'_>,
+            _sql: &'a str,
+            _values: &'a [SqlValue],
+        ) -> BoxFuture<'a, crate::Result<Vec<Self::Row>>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn execute_in_transaction<'a>(
+            _transaction: &'a mut Self::Transaction<'_>,
+            _sql: &'a str,
+            _values: &'a [SqlValue],
+        ) -> BoxFuture<'a, crate::Result<Self::WriteResult>> {
+            Box::pin(async { Ok(0) })
+        }
+
+        fn commit_write_transaction<'a>(
+            transaction: Self::Transaction<'a>,
+        ) -> BoxFuture<'a, crate::Result<()>> {
+            Box::pin(async move {
+                transaction
+                    .state
+                    .commit_calls
+                    .fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            })
+        }
+
+        fn rollback_write_transaction<'a>(
+            transaction: Self::Transaction<'a>,
+        ) -> BoxFuture<'a, crate::Result<()>> {
+            Box::pin(async move {
+                transaction
+                    .state
+                    .rollback_calls
+                    .fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            })
+        }
+
+        fn is_retryable_write_error(_error: &sqlx::Error) -> bool {
+            false
+        }
+    }
+
+    impl TransactionBackend for RecordingRetentionBackend {
+        fn clear_retention_context<'a>(
+            tx: &'a mut Self::Transaction<'_>,
+        ) -> BoxFuture<'a, crate::Result<()>> {
+            let state = Arc::clone(&tx.state);
+            Box::pin(async move {
+                state.clear_calls.fetch_add(1, Ordering::SeqCst);
+                if state.fail_clear.load(Ordering::SeqCst) {
+                    return Err(sqlx::Error::Protocol(
+                        "clear_retention_context failed".to_string(),
+                    ));
+                }
+                Ok(())
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn poisoned_commit_and_emit_explicitly_clears_context_and_rolls_back() {
+        let state = Arc::new(RetentionState::default());
+        let db = Database::<RecordingRetentionBackend>::__gom_default_for_pool(Arc::clone(&state));
+        let tx = RecordingRetentionBackend::begin_write_transaction(
+            db.pool(),
+            TransactionMode::StateMachine,
+        )
+        .await
+        .unwrap();
+        let mut ctx = RetentionContext::new(MutationContext::new_with_mode(
+            &db,
+            tx,
+            TransactionMode::StateMachine,
+        ));
+        ctx.poisoned = true;
+
+        let err = ctx
+            .commit_and_emit()
+            .await
+            .expect_err("poisoned retention context must refuse commit");
+        assert!(
+            err.to_string().contains(
+                "retention transaction cannot commit after a failed maintenance operation"
+            ),
+            "unexpected error: {err}"
+        );
+        assert_eq!(state.clear_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(state.rollback_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(state.commit_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn poisoned_commit_and_emit_rolls_back_and_preserves_error_when_clear_fails() {
+        let state = Arc::new(RetentionState::default());
+        state.fail_clear.store(true, Ordering::SeqCst);
+        let db = Database::<RecordingRetentionBackend>::__gom_default_for_pool(Arc::clone(&state));
+        let tx = RecordingRetentionBackend::begin_write_transaction(
+            db.pool(),
+            TransactionMode::StateMachine,
+        )
+        .await
+        .unwrap();
+        let mut ctx = RetentionContext::new(MutationContext::new_with_mode(
+            &db,
+            tx,
+            TransactionMode::StateMachine,
+        ));
+        ctx.poisoned = true;
+
+        let err = ctx
+            .commit_and_emit()
+            .await
+            .expect_err("poisoned retention context must refuse commit");
+        assert!(
+            err.to_string().contains(
+                "retention transaction cannot commit after a failed maintenance operation"
+            ),
+            "clear error must not mask poisoned error: {err}"
+        );
+        assert_eq!(state.clear_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(state.rollback_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(state.commit_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn clear_context_failure_during_commit_explicitly_rolls_back() {
+        let state = Arc::new(RetentionState::default());
+        state.fail_clear.store(true, Ordering::SeqCst);
+        let db = Database::<RecordingRetentionBackend>::__gom_default_for_pool(Arc::clone(&state));
+        let tx = RecordingRetentionBackend::begin_write_transaction(
+            db.pool(),
+            TransactionMode::StateMachine,
+        )
+        .await
+        .unwrap();
+        let ctx = RetentionContext::new(MutationContext::new_with_mode(
+            &db,
+            tx,
+            TransactionMode::StateMachine,
+        ));
+
+        let err = ctx
+            .commit_and_emit()
+            .await
+            .expect_err("clear_retention_context failure must abort commit");
+        assert!(err.to_string().contains("clear_retention_context failed"));
+        assert_eq!(state.clear_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(state.rollback_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(state.commit_calls.load(Ordering::SeqCst), 0);
     }
 }

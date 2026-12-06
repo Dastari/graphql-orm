@@ -3,12 +3,31 @@ title: "graphql-orm-ai-tool-profiles migration guide"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-11-15
-review_by: 2027-02-11
+last_reviewed: 2026-12-06
+review_by: 2027-06-06
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.50.0 plan-schema sharing, lock-free variable-schema compilation, and index cache sharing
+
+**No action.** Versions `0.35.0`–`0.49.0` are reserved on `next/breaking`.
+Public Rust APIs, compiled JSON schemas, capability fingerprints, index
+fingerprints, and search rankings are unchanged.
+
+- Internal `PlanSchema` storage now shares `Arc<serde_json::Value>` across
+  capability clones, and query/mutation capabilities retain verbose
+  `argument_schema` trees lazily after compile-time validation and
+  fingerprinting.
+- `variable_schema` now releases its internal mutex before schema construction
+  and `jsonschema::validator_for` compilation and evicts least-recently-used
+  entries once the 128-entry cache is full.
+- `AiCapabilityIndex` shares pre-initialization `OnceLock` caches via
+  `Arc<OnceLock<_>>`, drops duplicated entry storage in the per-root search
+  index, and counts JSON bytes with a non-allocating `io::Write` sink.
+
+No schema or data migration is needed.
 
 ## 0.34.0 disclosure schema and transient input hardening
 

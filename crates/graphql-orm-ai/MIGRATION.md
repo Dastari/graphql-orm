@@ -3,12 +3,38 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-05
-review_by: 2027-06-05
+last_reviewed: 2026-12-06
+review_by: 2027-06-06
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.200.0 to 0.202.0: SSE decoder fixes, retention batching, claim backoff, and batched approval listing
+
+**No action.** Public Rust APIs, GraphQL SDL, authorization invariants, and
+persistence schemas are unchanged (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
+version `0.201.0` is reserved on `next/breaking`).
+
+- **SSE framing fixes (#1035):** `SseDecoder` now scans incoming chunks with a
+  read cursor (removing per-frame shifting and heap copies), enforces
+  `maximum_event_bytes` per individual event rather than per multi-event HTTP
+  chunk (still failing closed on any oversized complete or incomplete event),
+  and finds the earliest `\n\n` or `\r\n\r\n` delimiter so mixed-delimiter
+  chunks never concatenate adjacent frames.
+- **Retention batching (#1035):** `OrmAiSessionRetentionService` batches
+  per-row deletes via chunked `delete_where` (verifying exact row counts) and
+  batch-loads linked runs, steps, checkpoints, and wait adoptions inside the
+  existing atomic state-machine transactions.
+- **Claim contention and approval listing (#1035):**
+  `OrmAiRunService::load_claim_candidates` reduces 4 sequential queries to 1 on
+  SQLite/PostgreSQL (2 on MSSQL, preserving SQL Server index seeks),
+  `claim_next` and `retry_transaction` use bounded jittered exponential backoff
+  instead of tight `yield_now()` spins, and `OrmAiApprovalService::approvals`
+  reuses the authorized session policy and batch-loads tool-call and run rows
+  for each page.
+
+No schema or data migration is needed.
 
 ## 0.196.0 to 0.200.0: scope key bounds, injectable session clock, and usage/waiter follow-ups
 

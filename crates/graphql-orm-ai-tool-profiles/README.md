@@ -3,12 +3,23 @@ title: "graphql-orm-ai-tool-profiles"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-11-13
-review_by: 2027-02-11
+last_reviewed: 2026-12-06
+review_by: 2027-06-06
 supersedes: []
 ---
 
 # `graphql-orm-ai-tool-profiles`
+
+AI tool profiles 0.50.0 (**No action**; versions `0.35.0`–`0.49.0` are reserved
+on `next/breaking`) shares internal `PlanSchema` values via `Arc<Value>`,
+retains verbose query/mutation `argument_schema` trees lazily after
+compile-time validation and fingerprinting, releases the `variable_schema`
+mutex before validator compilation with bounded 128-entry LRU eviction, shares
+pre-initialization `AiCapabilityIndex` `OnceLock` caches via `Arc<OnceLock<_>>`
+without duplicating per-root entries, and measures JSON entry/schema sizes with
+a zero-allocation counting `io::Write` sink (#1035). Public APIs, schemas, and
+fingerprints are unchanged.
+See the [migration guide](MIGRATION.md#0500-plan-schema-sharing-lock-free-variable-schema-compilation-and-index-cache-sharing).
 
 AI tool profiles 0.34.0 validates `AiDisclosureSchema` shape invariants and
 recomputes its canonical SHA-256 fingerprint on deserialization, evaluation,

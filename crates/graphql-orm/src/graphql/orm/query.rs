@@ -1244,38 +1244,71 @@ pub(crate) fn sort_terms_not_ordered_by(
     clause: &str,
     ordered: &[SortExpression],
 ) -> Option<String> {
-    let terms = split_sort_terms(clause)
+    let mut terms = Vec::new();
+    let mut seen_columns: Vec<String> = Vec::new();
+    for term in split_sort_terms(clause)
         .into_iter()
         .map(str::trim)
         .filter(|term| !term.is_empty())
-        .filter(|term| {
-            sort_term_column(term).is_none_or(|column| {
-                !ordered
-                    .iter()
-                    .any(|sort| sort_clause_orders_by_column(&sort.clause, &column))
-            })
-        })
-        .collect::<Vec<_>>();
+    {
+        if let Some(column) = sort_term_column(term) {
+            if ordered
+                .iter()
+                .any(|sort| sort_clause_orders_by_column(&sort.clause, &column))
+                || seen_columns.iter().any(|seen| seen == &column)
+            {
+                continue;
+            }
+            seen_columns.push(column);
+        }
+        terms.push(term);
+    }
     (!terms.is_empty()).then(|| terms.join(", "))
 }
 
-fn unquote_identifier(identifier: &str) -> &str {
-    identifier.trim_matches(|character| matches!(character, '"' | '[' | ']' | '`'))
+fn unquote_identifier(identifier: &str) -> std::borrow::Cow<'_, str> {
+    match identifier_path_column(identifier) {
+        Some(column) => std::borrow::Cow::Owned(column),
+        None => std::borrow::Cow::Borrowed(identifier),
+    }
+}
+
+/// Parse a bare or dot-qualified identifier path and return its final unquoted
+/// segment name. Returns `None` when `identifier` is not a well-formed
+/// identifier path (for example a raw unquoted column name containing spaces
+/// or delimiter characters).
+fn identifier_path_column(identifier: &str) -> Option<String> {
+    let mut rest = identifier;
+    if rest.is_empty() {
+        return None;
+    }
+    loop {
+        let (segment, after) = identifier_segment(rest)?;
+        if after.is_empty() {
+            return Some(segment);
+        }
+        rest = after.trim_start().strip_prefix('.')?.trim_start();
+    }
 }
 
 /// Split an `ORDER BY` list on top-level commas, outside parentheses and
-/// quoted text.
-fn split_sort_terms(clause: &str) -> Vec<&str> {
+/// quoted text (including doubled closing delimiters such as `""` and `]]`).
+pub(crate) fn split_sort_terms(clause: &str) -> Vec<&str> {
     let mut terms = Vec::new();
     let mut depth = 0_usize;
     let mut quote: Option<char> = None;
     let mut start = 0;
-    for (index, character) in clause.char_indices() {
+    let mut chars = clause.char_indices().peekable();
+    while let Some((index, character)) = chars.next() {
         match quote {
             Some(open) => {
                 let close = if open == '[' { ']' } else { open };
                 if character == close {
-                    quote = None;
+                    if chars.peek().is_some_and(|(_, next)| *next == close) {
+                        chars.next();
+                    } else {
+                        quote = None;
+                    }
                 }
             }
             None => match character {
@@ -1301,37 +1334,32 @@ fn split_sort_terms(clause: &str) -> Vec<&str> {
 /// bracketed (`[id]`, with `]]` escapes and trailing spaces ignored, as SQL
 /// Server does) or backticked. Anything else is an expression.
 fn sort_term_column(term: &str) -> Option<String> {
+    fn strip_trailing_word<'a>(text: &'a str, word: &str) -> Option<&'a str> {
+        let prefix_len = text.len().checked_sub(word.len())?;
+        if !text.is_char_boundary(prefix_len) || !text[prefix_len..].eq_ignore_ascii_case(word) {
+            return None;
+        }
+        let prefix = &text[..prefix_len];
+        prefix
+            .chars()
+            .next_back()
+            .is_some_and(char::is_whitespace)
+            .then(|| prefix.trim_end())
+    }
+
     let mut expression = term.trim();
-    let ends_with = |text: &str, suffix: &str| {
-        text.len() >= suffix.len()
-            && text.is_char_boundary(text.len() - suffix.len())
-            && text[text.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
-            && text[..text.len() - suffix.len()]
-                .chars()
-                .next_back()
-                .is_some_and(char::is_whitespace)
-    };
-    for suffix in ["NULLS FIRST", "NULLS LAST"] {
-        if ends_with(expression, suffix) {
-            expression = expression[..expression.len() - suffix.len()].trim_end();
-            break;
-        }
+    if let Some(before_placement) =
+        strip_trailing_word(expression, "FIRST").or_else(|| strip_trailing_word(expression, "LAST"))
+        && let Some(before_nulls) = strip_trailing_word(before_placement, "NULLS")
+    {
+        expression = before_nulls;
     }
-    for suffix in ["ASC", "DESC"] {
-        if ends_with(expression, suffix) {
-            expression = expression[..expression.len() - suffix.len()].trim_end();
-            break;
-        }
+    if let Some(before_dir) =
+        strip_trailing_word(expression, "ASC").or_else(|| strip_trailing_word(expression, "DESC"))
+    {
+        expression = before_dir;
     }
-    let mut rest = expression;
-    loop {
-        let (segment, after) = identifier_segment(rest.trim_start())?;
-        rest = after.trim_start();
-        if rest.is_empty() {
-            return Some(segment);
-        }
-        rest = rest.strip_prefix('.')?;
-    }
+    identifier_path_column(expression)
 }
 
 /// Parse one identifier segment from the start of `text`, returning its
@@ -3779,36 +3807,65 @@ fn render_select_query_locked(
     query: &SelectQuery,
     lock: SelectLock,
 ) -> RenderedQuery {
+    render_select_query_parts(
+        dialect,
+        query.table,
+        &query.columns,
+        query.filter.as_ref(),
+        &query.sorts,
+        query.pagination.as_ref(),
+        query.count_only,
+        lock,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_select_query_parts<S: AsRef<str>>(
+    dialect: DatabaseBackend,
+    table: &str,
+    columns: &[S],
+    filter: Option<&FilterExpression>,
+    sorts: &[SortExpression],
+    pagination: Option<&PaginationRequest>,
+    count_only: bool,
+    lock: SelectLock,
+) -> RenderedQuery {
     let write_decision = lock == SelectLock::WriteDecision;
     // SQL Server rejects `FETCH NEXT 0 ROWS`; `TOP (0)` is its empty page.
     let mssql_empty_page = dialect == DatabaseBackend::Mssql
-        && !query.count_only
-        && query
-            .pagination
-            .as_ref()
-            .is_some_and(|page| page.limit.is_some_and(|limit| limit <= 0));
-    let projection = if query.count_only {
-        dialect.count_projection().to_string()
-    } else if mssql_empty_page {
-        format!("TOP (0) {}", query.columns.join(", "))
+        && !count_only
+        && pagination.is_some_and(|page| page.limit.is_some_and(|limit| limit <= 0));
+    let mut sql = String::with_capacity(64 + table.len() + columns.len() * 12);
+    sql.push_str("SELECT ");
+    if count_only {
+        sql.push_str(dialect.count_projection());
     } else {
-        query.columns.join(", ")
-    };
-    let table = dialect.render_identifier_path(query.table);
-    let table = match (lock, dialect) {
+        if mssql_empty_page {
+            sql.push_str("TOP (0) ");
+        }
+        for (index, column) in columns.iter().enumerate() {
+            if index > 0 {
+                sql.push_str(", ");
+            }
+            sql.push_str(column.as_ref());
+        }
+    }
+    sql.push_str(" FROM ");
+    let table = dialect.render_identifier_path(table);
+    sql.push_str(&table);
+    match (lock, dialect) {
         (SelectLock::WriteDecision, DatabaseBackend::Mssql) => {
-            format!("{table} WITH (UPDLOCK, HOLDLOCK)")
+            sql.push_str(" WITH (UPDLOCK, HOLDLOCK)");
         }
         (SelectLock::MssqlReadCommitted, DatabaseBackend::Mssql) => {
-            format!("{table} WITH (READCOMMITTED)")
+            sql.push_str(" WITH (READCOMMITTED)");
         }
-        _ => table.into_owned(),
-    };
-    let mut sql = format!("SELECT {} FROM {}", projection, table);
+        _ => {}
+    }
     let mut values = Vec::new();
     let mut next_index = 1usize;
 
-    if let Some(filter) = &query.filter {
+    if let Some(filter) = filter {
         let where_sql = render_filter_expression(dialect, filter, &mut next_index, &mut values);
         if !where_sql.is_empty() {
             sql.push_str(" WHERE ");
@@ -3816,28 +3873,24 @@ fn render_select_query_locked(
         }
     }
 
-    if !query.count_only && !query.sorts.is_empty() {
+    if !count_only && !sorts.is_empty() {
         sql.push_str(" ORDER BY ");
-        sql.push_str(
-            &query
-                .sorts
-                .iter()
-                .map(|sort| {
-                    let rendered = dialect.normalize_sql(&sort.clause, next_index);
-                    next_index += sort.values.len();
-                    values.extend(sort.values.iter().cloned());
-                    rendered
-                })
-                .collect::<Vec<_>>()
-                .join(", "),
-        );
+        for (index, sort) in sorts.iter().enumerate() {
+            if index > 0 {
+                sql.push_str(", ");
+            }
+            let rendered = dialect.normalize_sql_cow(&sort.clause, next_index);
+            next_index += sort.values.len();
+            values.extend(sort.values.iter().cloned());
+            sql.push_str(&rendered);
+        }
     }
 
-    if !query.count_only
+    if !count_only
         && !mssql_empty_page
-        && let Some(page) = &query.pagination
+        && let Some(page) = pagination
     {
-        if dialect == DatabaseBackend::Mssql && query.sorts.is_empty() {
+        if dialect == DatabaseBackend::Mssql && sorts.is_empty() {
             sql.push_str(" ORDER BY (SELECT 1)");
         }
         sql.push_str(&dialect.render_pagination(page.limit, page.offset));
@@ -6377,13 +6430,7 @@ where
         self
     }
 
-    fn build_select_query_with_config(
-        &self,
-        pagination_config: PaginationConfig,
-        apply_default_limit: bool,
-    ) -> crate::Result<SelectQuery> {
-        self.ensure_filter_valid()?;
-        let page = pagination_config.resolve_page(self.page.as_ref(), apply_default_limit);
+    fn build_sorts(&self) -> Vec<SortExpression> {
         let mut sorts = self
             .order_clauses
             .iter()
@@ -6404,21 +6451,61 @@ where
                 )));
             }
         }
+        sorts
+    }
+
+    fn resolve_query_pagination(
+        &self,
+        pagination_config: PaginationConfig,
+        apply_default_limit: bool,
+    ) -> Option<PaginationRequest> {
+        let page = pagination_config.resolve_page(self.page.as_ref(), apply_default_limit);
+        if self.requires_in_memory_filtering() {
+            None
+        } else if page.limit.is_some() || page.offset > 0 {
+            Some(page)
+        } else {
+            None
+        }
+    }
+
+    fn render_select_with_config(
+        &self,
+        pagination_config: PaginationConfig,
+        apply_default_limit: bool,
+    ) -> crate::Result<RenderedQuery> {
+        let filter = self.validated_filter()?;
+        let sorts = self.build_sorts();
+        let pagination = self.resolve_query_pagination(pagination_config, apply_default_limit);
+        Ok(render_select_query_parts(
+            B::DIALECT,
+            T::TABLE_NAME,
+            T::column_names(),
+            filter.as_ref(),
+            &sorts,
+            pagination.as_ref(),
+            false,
+            SelectLock::None,
+        ))
+    }
+
+    fn build_select_query_with_config(
+        &self,
+        pagination_config: PaginationConfig,
+        apply_default_limit: bool,
+    ) -> crate::Result<SelectQuery> {
+        let filter = self.validated_filter()?;
+        let sorts = self.build_sorts();
+        let pagination = self.resolve_query_pagination(pagination_config, apply_default_limit);
         Ok(SelectQuery {
             table: T::TABLE_NAME,
             columns: T::column_names()
                 .iter()
                 .map(|column| (*column).to_string())
                 .collect(),
-            filter: self.checked_filter()?,
+            filter,
             sorts,
-            pagination: if self.requires_in_memory_filtering() {
-                None
-            } else if page.limit.is_some() || page.offset > 0 {
-                Some(page)
-            } else {
-                None
-            },
+            pagination,
             count_only: false,
         })
     }
@@ -6427,14 +6514,18 @@ where
         self.build_select_query_with_config(PaginationConfig::default(), false)
     }
 
-    pub(crate) fn ensure_filter_valid(&self) -> crate::Result<()> {
+    fn validated_filter(&self) -> crate::Result<Option<FilterExpression>> {
         if !self.filter_is_valid {
             return Err(invalid_filter_input());
         }
         // A statement that composes a read policy numbers its placeholders
         // across the caller's clauses and the policy's: refuse it unless
         // the caller's clauses and values pair up.
-        self.checked_filter().map(|_| ())
+        self.checked_filter()
+    }
+
+    pub(crate) fn ensure_filter_valid(&self) -> crate::Result<()> {
+        self.validated_filter().map(|_| ())
     }
 
     fn aggregate_column_sql(column: &str) -> crate::Result<String>
@@ -6456,7 +6547,7 @@ where
     where
         T: DatabaseSchema,
     {
-        self.ensure_filter_valid()?;
+        let filter = self.validated_filter()?;
         if self.requires_in_memory_filtering() {
             return Err(sqlx::Error::Protocol(
                 "aggregate queries require filters that can be rendered to SQL".to_string(),
@@ -6467,7 +6558,7 @@ where
             table: T::TABLE_NAME,
             function,
             column,
-            filter: self.checked_filter()?,
+            filter,
         })
     }
 
@@ -6560,10 +6651,7 @@ where
         P: PoolProvider<B> + ?Sized,
     {
         let pagination_config = self.exact_page_config(provider.pagination_config())?;
-        let rendered = render_select_query(
-            B::DIALECT,
-            &self.build_select_query_with_config(pagination_config, false)?,
-        );
+        let rendered = self.render_select_with_config(pagination_config, false)?;
         let rows = B::fetch_rows(provider.pool(), &rendered.sql, &rendered.values).await?;
         provider.observe_read(&rendered.sql, rows.len());
         self.apply_in_memory_filtering(rows, pagination_config, false)
@@ -6579,10 +6667,7 @@ where
     {
         // Exact or refused, as for `fetch_all`.
         let pagination_config = self.exact_page_config(provider.pagination_config())?;
-        let rendered = render_select_query(
-            B::DIALECT,
-            &self.build_select_query_with_config(pagination_config, false)?,
-        );
+        let rendered = self.render_select_with_config(pagination_config, false)?;
         let rows =
             B::fetch_rows_with_auth(provider.pool(), &rendered.sql, &rendered.values, auth).await?;
         provider.observe_read(&rendered.sql, rows.len());
@@ -6761,10 +6846,7 @@ where
     where
         P: PoolProvider<B> + ?Sized,
     {
-        let rendered = render_select_query(
-            B::DIALECT,
-            &self.build_select_query_with_config(pagination_config, false)?,
-        );
+        let rendered = self.render_select_with_config(pagination_config, false)?;
         let rows =
             B::fetch_rows_with_auth(provider.pool(), &rendered.sql, &rendered.values, auth).await?;
         provider.observe_read(&rendered.sql, rows.len());
@@ -6795,10 +6877,7 @@ where
         B: SqlxBackend,
         E: sqlx::Executor<'e, Database = <B as SqlxBackend>::Database> + Send + 'e,
     {
-        let rendered = render_select_query(
-            B::DIALECT,
-            &self.build_select_query_with_config(pagination, false)?,
-        );
+        let rendered = self.render_select_with_config(pagination, false)?;
         let rows = B::fetch_rows_on(executor, rendered.sql, rendered.values).await?;
         self.apply_in_memory_filtering(rows, pagination, false)
     }
@@ -6816,10 +6895,7 @@ where
         // the database's configuration, or as an internal `bound + 1`
         // look-ahead), so the page is applied exactly rather than re-clamped.
         let pagination = PaginationConfig::unbounded();
-        let rendered = render_select_query(
-            B::DIALECT,
-            &self.build_select_query_with_config(pagination, false)?,
-        );
+        let rendered = self.render_select_with_config(pagination, false)?;
         let rows = context.fetch_rows(&rendered.sql, &rendered.values).await?;
         self.apply_in_memory_filtering(rows, pagination, false)
     }
@@ -7068,14 +7144,13 @@ where
                 "key-locked write candidates are read on SQL Server only".to_owned(),
             ));
         }
-        self.ensure_filter_valid()?;
+        let filter = self.validated_filter()?;
         let key_column = dialect.quote_identifier_path(T::PRIMARY_KEY);
         let table = dialect.render_identifier_path(T::TABLE_NAME);
         let columns = T::column_names().join(", ");
         let seek = format!("XLOCK, FORCESEEK({key_index}({key_column}))");
         // The re-check's column must not collide with a column of the table.
         let still_matches = unused_column_alias::<T>("__gom_still_matches");
-        let filter = self.checked_filter()?;
         // The caller's binds and those of any attached policy.
         let filter_binds = filter.as_ref().map_or(0, expression_bind_count);
         let chunk = MAX_BINDS.saturating_sub(filter_binds).clamp(1, 500);
@@ -7579,12 +7654,12 @@ where
 
     /// Validate the accumulated filter and build a delete statement.
     pub fn try_build_delete_sql(&self) -> crate::Result<(String, Vec<SqlValue>)> {
-        self.ensure_filter_valid()?;
+        let filter = self.validated_filter()?;
         let rendered = render_delete_query(
             B::DIALECT,
             &DeleteQuery {
                 table: T::TABLE_NAME,
-                filter: self.checked_filter()?,
+                filter,
             },
         );
         Ok((rendered.sql, rendered.values))
@@ -7728,10 +7803,10 @@ where
             .client_pagination_config()
             .admit_client_offset(self.page.as_ref().and_then(|page| page.offset))
             .map_err(crate::graphql::errors::sqlx_error_from_public)?;
-        self.ensure_filter_valid()?;
         if self.requires_in_memory_filtering() || (selection.rows && selection.count) {
             return self.fetch_connection_with_auth(provider, auth).await;
         }
+        let filter = self.validated_filter()?;
         let config = pagination_config;
         let page = config.resolve_page(self.page.as_ref(), true);
         let offset = page.offset.max(0);
@@ -7740,11 +7815,16 @@ where
         let mut nodes = Vec::new();
         let mut total = None;
         if selection.count {
-            let mut query = self.build_select_query()?;
-            query.count_only = true;
-            query.pagination = None;
-            query.sorts.clear();
-            let rendered = render_select_query(B::DIALECT, &query);
+            let rendered = render_select_query_parts(
+                B::DIALECT,
+                T::TABLE_NAME,
+                T::column_names(),
+                filter.as_ref(),
+                &[],
+                None,
+                true,
+                SelectLock::None,
+            );
             let rows = super::fetch_rows_with_auth::<B>(
                 provider.pool(),
                 &rendered.sql,
@@ -7759,14 +7839,24 @@ where
             )?);
         }
         if needs_rows {
-            let mut query = self.build_select_query_with_config(config, true)?;
+            let sorts = self.build_sorts();
+            let mut row_pagination = self.resolve_query_pagination(config, true);
             if !selection.count
                 && selection.has_next_page
-                && let Some(pagination) = &mut query.pagination
+                && let Some(pagination) = &mut row_pagination
             {
                 pagination.limit = pagination.limit.map(|n| n.saturating_add(1));
             }
-            let rendered = render_select_query(B::DIALECT, &query);
+            let rendered = render_select_query_parts(
+                B::DIALECT,
+                T::TABLE_NAME,
+                T::column_names(),
+                filter.as_ref(),
+                &sorts,
+                row_pagination.as_ref(),
+                false,
+                SelectLock::None,
+            );
             let rows = super::fetch_rows_with_auth::<B>(
                 provider.pool(),
                 &rendered.sql,
@@ -8703,6 +8793,52 @@ mod visible_row_scan_tests {
         let clause = "\"label\" ASC NULLS FIRST";
         assert!(sort_clause_orders_by_column(clause, "label"));
         assert!(!sort_clause_orders_by_column(clause, "id"));
+    }
+
+    #[test]
+    fn sort_and_identifier_parsing_handles_qualified_and_escaped_names() {
+        // Qualified column arguments must match their trailing column name, not get corrupted.
+        assert!(sort_clause_orders_by_column(
+            "\"t\".\"id\" ASC",
+            "\"t\".\"id\""
+        ));
+        assert!(sort_clause_orders_by_column("id DESC", "\"t\".\"id\""));
+        assert!(sort_clause_orders_by_column(
+            "[dbo].[t].[id] ASC",
+            "[dbo].[t].[id]"
+        ));
+        assert!(sort_clause_orders_by_column(
+            "[dbo].[t].[id ] ASC",
+            "[dbo].[t].[id ]"
+        ));
+        assert!(sort_clause_orders_by_column(
+            "\"odd\"\"key\" ASC",
+            "\"odd\"\"key\""
+        ));
+        assert!(sort_clause_orders_by_column("[odd]]key] ASC", "[odd]]key]"));
+        assert!(sort_clause_orders_by_column("`odd``key` ASC", "`odd``key`"));
+
+        // Escaped SQL Server brackets and double quotes containing commas must not split terms.
+        assert_eq!(
+            split_sort_terms("[a]],b] ASC, \"c\"\",d\" DESC NULLS  LAST, [e] ASC"),
+            vec!["[a]],b] ASC", " \"c\"\",d\" DESC NULLS  LAST", " [e] ASC"]
+        );
+        assert!(sort_clause_orders_by_column("[a]],b] ASC, c DESC", "a],b"));
+        assert!(sort_clause_orders_by_column(
+            "[a]],b] ASC, c DESC",
+            "[a]],b]"
+        ));
+        assert!(sort_clause_orders_by_column(
+            "\"c\"\",d\" DESC NULLS  LAST",
+            "\"c\"\",d\""
+        ));
+        assert_eq!(
+            sort_terms_not_ordered_by(
+                "[a]],b] ASC, c DESC, c ASC",
+                &[SortExpression::unbound("[a]],b] DESC".to_owned())],
+            ),
+            Some("c DESC".to_owned())
+        );
     }
 
     #[test]

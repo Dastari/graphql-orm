@@ -3,7 +3,7 @@ title: Cumulative upgrade guide
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-05
+last_reviewed: 2026-12-06
 review_by: 2027-06-04
 supersedes: []
 ---
@@ -71,6 +71,52 @@ changelog to decide.
 Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.286.0; `graphql-orm-macros` 0.286.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.29.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.34.0; `graphql-orm-ai` 0.200.0; `graphql-orm-ai-harnesses` 0.2.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.28.0.
+
+- **No action** — Router 0.29.0 hardens the shared WebSocket authority monitor
+  lifecycle: respawning the monitor while existing receivers remain subscribed
+  triggers an immediate broadcast so open sockets re-check recorded generations
+  across abnormal monitor exits, and startup, `all_closed` idle shutdown, and
+  drop-guard cleanup are serialized under a `std::sync::Mutex` (never held
+  across `.await`) so concurrent subscribers cannot be stranded (#1141).
+  [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0280-to-0290-shared-authority-monitor-respawn-and-shutdown-handover-hardening)
+- **No action** — AI harnesses 0.4.0 (skipping `0.3.0` reserved on
+  `next/breaking`) overrides `AiHarnessDiscoveryService::resolve_harnesses` on
+  `LocalHarnessControlPlaneHost` to probe only the requested `instance_ids` so
+  a failing probe on an unrelated configured harness no longer blocks consented
+  external usage ingestion or targeted discovery, while preserving
+  default-deny policy enforcement, deterministic ordering, deduplication, and
+  fail-closed behavior for broken, disabled, denied, or unknown requested
+  instances (#1137).
+  [AI harnesses migration](../../crates/graphql-orm-ai-harnesses/MIGRATION.md#020-to-040-selective-harness-discovery-resolution)
+- **No action** — AI 0.202.0 (`AI_SCHEMA_MODULE_VERSION` remains `0.90.0`;
+  `0.201.0` is reserved on `next/breaking`) fixes two `SseDecoder` framing bugs
+  (earliest-delimiter selection for mixed `\r\n\r\n`/`\n\n` chunks and per-event
+  size enforcement on multi-event chunks) while replacing quadratic buffer
+  shifting with cursor scanning, batches sequential retention deletes and N+1
+  reads in `OrmAiSessionRetentionService`, combines claim-candidate queries and
+  adds bounded jittered retry backoff in `OrmAiRunService`, and eliminates N+1
+  policy/tool-call/run queries in `OrmAiApprovalService::approvals` (#1035).
+  [Migration](../../crates/graphql-orm-ai/MIGRATION.md#02000-to-02020-sse-decoder-fixes-retention-batching-claim-backoff-and-batched-approval-listing)
+- **No action** — AI tool profiles 0.50.0 (versions `0.35.0`–`0.49.0` are
+  reserved on `next/breaking`) shares internal `PlanSchema` values via
+  `Arc<Value>`, retains verbose query/mutation `argument_schema` trees lazily
+  after compile-time validation and fingerprinting, releases the
+  `variable_schema` mutex before validator compilation with bounded 128-entry
+  LRU eviction, shares pre-initialization `AiCapabilityIndex` caches via
+  `Arc<OnceLock<_>>` without duplicating per-root entries, and counts JSON
+  entry/schema bytes with a zero-allocation `io::Write` sink (#1035).
+  [Migration](../../crates/graphql-orm-ai-tool-profiles/MIGRATION.md#0500-plan-schema-sharing-lock-free-variable-schema-compilation-and-index-cache-sharing)
+- **No action** — ORM/macros 0.289.0 deduplicates batched relation `ORDER BY`
+  terms against grouping foreign-key columns while preserving bound sort values,
+  fixes qualified and escaped sort/identifier parsing in `query`,
+  `runtime_schema`, and macro reserved-table checks, explicitly clears retention
+  context and rolls back poisoned `RetentionContext::commit_and_emit`
+  transactions, removes dead generated async helpers from #1134, and adds
+  internal runtime performance optimizations (`Arc<DatabaseInner<B>>`, single
+  `checked_filter()` validation, on-demand `ChangedReplay` expiry reaper,
+  unselected relation SQL skipping, borrowed column/sort rendering, and reduced
+  hex/MSSQL commit allocations; refs #1030).
+  ([Migration](../../MIGRATION.md#02890-batched-relation-ordering-sort-parsing-poisoned-retention-cleanup-and-runtime-performance))
 
 ### workspace-2026.12.06.1
 

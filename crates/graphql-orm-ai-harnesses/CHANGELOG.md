@@ -3,12 +3,28 @@ title: "graphql-orm-ai-harnesses changelog"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-05
-review_by: 2027-06-05
+last_reviewed: 2026-12-06
+review_by: 2027-06-06
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.4.0
+
+*(Version `0.3.0` is reserved on `next/breaking`.)*
+
+- **Fixed (selective discovery resolution, #1137):** override
+  `AiHarnessDiscoveryService::resolve_harnesses` on
+  `LocalHarnessControlPlaneHost` so it probes only the requested
+  `instance_ids` instead of delegating to `list_harnesses` across every
+  configured harness. An unrelated failing probe no longer blocks discovery or
+  consented external usage ingestion for healthy requested instances, while
+  scope- and instance-level `AiHarnessControlPlaneAccessPolicy` checks (even on
+  empty requests), deterministic lexicographic ordering, request deduplication,
+  unknown-instance omission, disabled-instance reporting, and fail-closed probe
+  and view validation for broken requested instances are preserved.
+  [Migration](MIGRATION.md#020-to-040-selective-harness-discovery-resolution)
 
 ## Unreleased - 0.2.0
 
