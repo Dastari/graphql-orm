@@ -1,3 +1,5 @@
+//! Integration tests for provider-neutral storage keys, checksums, blob contracts, and placeholder providers.
+
 mod blob;
 mod core;
 mod key_properties;

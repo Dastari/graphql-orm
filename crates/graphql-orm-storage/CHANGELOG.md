@@ -3,12 +3,21 @@ title: "Changelog"
 kind: reference
 status: active
 owner: graphql-orm-storage-maintainers
-last_reviewed: 2026-12-03
+last_reviewed: 2026-12-06
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.32.0
+
+- **No action** (refs #1028; versions `0.30.0` and `0.31.0` are reserved on
+  `next/breaking`). Restore `missing_docs = "warn"` under `[lints.rust]` in
+  `Cargo.toml` so documentation coverage applies across all storage Cargo
+  targets (library, examples, and integration tests), and document the example
+  and integration test crate roots. No public API or runtime behavior changes.
+  [Migration](MIGRATION.md#0290-to-0320-restore-missing-docs-lint-coverage)
 
 ## Unreleased - 0.29.0
 

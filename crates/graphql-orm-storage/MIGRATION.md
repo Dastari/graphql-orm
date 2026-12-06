@@ -3,12 +3,21 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: graphql-orm-storage-maintainers
-last_reviewed: 2026-12-03
+last_reviewed: 2026-12-06
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.29.0 to 0.32.0: restore missing-docs lint coverage
+
+**No action.** Versions `0.30.0` and `0.31.0` are reserved on the
+`next/breaking` branch; this release is strictly non-breaking with no public
+API, runtime behavior, or stored data changes. Refresh the consumer lockfile
+with storage `0.32.0`. `[lints.rust]` now enables `missing_docs = "warn"`
+alongside `unsafe_code = "deny"` across all storage targets, and the example
+and integration test crate roots carry crate-level documentation.
 
 ## 0.28.0 to 0.29.0 SMB write pipelining
 

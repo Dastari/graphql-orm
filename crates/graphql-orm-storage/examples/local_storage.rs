@@ -1,3 +1,5 @@
+//! Minimal example storing an object through `StorageService` on a local filesystem backend.
+
 use std::sync::Arc;
 
 use graphql_orm_storage::{

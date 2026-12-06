@@ -1,3 +1,5 @@
+//! Minimal example configuring a federated router programmatically with `RouterBuilder`.
+
 use graphql_orm_router::{RouterBuilder, StaticSubgraph};
 
 fn main() {

@@ -1,3 +1,5 @@
+//! Unix end-to-end smoke tests for the `graphql-orm-router` executable covering HTTP, WebSocket, and signal shutdown.
+
 #![cfg(target_family = "unix")]
 
 use std::{

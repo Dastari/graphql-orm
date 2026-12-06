@@ -1,7 +1,7 @@
 [package]
 rust-version = "1.97.1"
 name = "graphql-orm-storage"
-version = "0.29.0"
+version = "0.32.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/Dastari/graphql-orm"
@@ -12,6 +12,7 @@ exclude = ["/.agents/"]
 # Windows local storage needs a narrowly scoped exception for MoveFileExW.
 [lints.rust]
 unsafe_code = "deny"
+missing_docs = "warn"
 
 [lints.clippy]
 dbg_macro = "warn"

@@ -95,6 +95,16 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   schemas and documents the deterministic lazy-rebuild invariant on
   `argument_schema()` (#1035).
   [Migration](../../crates/graphql-orm-ai-tool-profiles/MIGRATION.md#0510-subscription-capability-compilation-and-argument-schema-invariant-docs)
+- **No action** — Storage 0.32.0 (versions `0.30.0` and `0.31.0` reserved on
+  `next/breaking`) restores `missing_docs = "warn"` under `[lints.rust]` across
+  all storage targets and adds crate-level documentation to the example and
+  integration test targets with no public API or runtime changes (#1028).
+  ([Migration](../../crates/graphql-orm-storage/MIGRATION.md#0290-to-0320-restore-missing-docs-lint-coverage))
+- **No action** — Router 0.31.0 (version `0.30.0` reserved on `next/breaking`)
+  restores `missing_docs = "warn"` under `[lints.rust]` across all router
+  targets and adds crate-level documentation to the CLI binary, example, and
+  Unix smoke-test targets with no public API or runtime changes (#1028).
+  ([Migration](../../crates/graphql-orm-router/MIGRATION.md#0290-to-0310-restore-missing-docs-lint-coverage))
 
 ### workspace-2026.12.06.3
 
