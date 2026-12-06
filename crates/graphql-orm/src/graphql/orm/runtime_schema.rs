@@ -3495,7 +3495,7 @@ fn static_identifier(name: &str, backend: DatabaseBackend) -> &str {
             .strip_prefix('[')
             .and_then(|inner| inner.strip_suffix(']'))
             .or_else(double_quoted),
-        DatabaseBackend::Postgres => double_quoted(),
+        DatabaseBackend::Postgres | DatabaseBackend::Sqlite => double_quoted(),
         _ => None,
     };
     inner
@@ -3512,6 +3512,52 @@ fn static_field_id(
     FieldId::new(format!("{collection}.{column}"))
 }
 
+/// Split one `default_sort` term into its leading column/expression token and
+/// trailing remainder, keeping quoted identifiers (with doubled escapes such as
+/// `""` or `]]`) and parenthesized expressions intact. Returns `None` if a
+/// quote or parenthesis is unclosed.
+fn split_default_sort_term(part: &str) -> Option<(&str, &str)> {
+    let trimmed = part.trim();
+    if trimmed.is_empty() {
+        return Some(("", ""));
+    }
+    let mut depth = 0_usize;
+    let mut quote: Option<char> = None;
+    let mut chars = trimmed.char_indices().peekable();
+    while let Some((index, ch)) = chars.next() {
+        match quote {
+            Some(open) => {
+                let close = if open == '[' { ']' } else { open };
+                if ch == close {
+                    if chars.peek().is_some_and(|(_, next)| *next == close) {
+                        chars.next();
+                    } else {
+                        quote = None;
+                    }
+                }
+            }
+            None => match ch {
+                '\'' | '"' | '`' | '[' => quote = Some(ch),
+                '(' => depth += 1,
+                ')' => {
+                    if depth == 0 {
+                        return None;
+                    }
+                    depth -= 1;
+                }
+                c if c.is_whitespace() && depth == 0 => {
+                    return Some((&trimmed[..index], trimmed[index..].trim()));
+                }
+                _ => {}
+            },
+        }
+    }
+    if quote.is_some() || depth != 0 {
+        return None;
+    }
+    Some((trimmed, ""))
+}
+
 fn parse_default_sort(
     entity: &EntityMetadata,
     cid: &CollectionId,
@@ -3522,9 +3568,19 @@ fn parse_default_sort(
         return Ok(Vec::new());
     }
     let mut terms = Vec::new();
-    for part in raw.split(',') {
-        let mut tokens = part.split_whitespace();
-        let column = tokens.next().unwrap_or_default();
+    for part in super::query::split_sort_terms(raw) {
+        let Some((column, remainder)) = split_default_sort_term(part) else {
+            return Err(RuntimeSchemaDiagnostic::scoped(
+                RuntimeSchemaDiagnosticCode::InvalidDefaultOrder,
+                format!(
+                    "default_sort `{}` is not `column [ASC|DESC]` terms",
+                    entity.default_sort
+                ),
+                cid,
+                Some(entity.default_sort),
+            ));
+        };
+        let mut tokens = remainder.split_whitespace();
         let direction = match tokens.next() {
             None => RuntimeOrderDirection::Asc,
             Some(token) if token.eq_ignore_ascii_case("asc") => RuntimeOrderDirection::Asc,
@@ -3555,4 +3611,109 @@ fn parse_default_sort(
         });
     }
     Ok(terms)
+}
+
+#[cfg(test)]
+mod default_sort_parsing_tests {
+    use super::*;
+
+    fn stub_entity(default_sort: &'static str) -> EntityMetadata {
+        EntityMetadata {
+            entity_name: "Item",
+            table_name: "items",
+            plural_name: "Items",
+            primary_key: "id",
+            primary_keys: Box::new(["id"]),
+            schema_policy: None,
+            default_sort,
+            backup_enabled: false,
+            backup_export_order: None,
+            backup_restore_order: None,
+            read_policy: None,
+            write_policy: None,
+            append_only: false,
+            retention_policy: None,
+            check_constraints: Box::new([]),
+            fields: Box::new([]),
+            indexes: Box::new([]),
+            composite_unique_indexes: Box::new([]),
+            relations: Box::new([]),
+            search: None,
+        }
+    }
+
+    #[test]
+    fn parse_default_sort_handles_quoted_identifiers_and_commas_without_naive_splitting() {
+        let cid = CollectionId::new("items").unwrap();
+
+        // SQLite double-quoted reserved column names must be accepted.
+        let sqlite_terms = parse_default_sort(
+            &stub_entity("\"order\" DESC, \"id\" ASC"),
+            &cid,
+            DatabaseBackend::Sqlite,
+        )
+        .expect("quoted SQLite reserved column should parse");
+        assert_eq!(sqlite_terms.len(), 2);
+        assert_eq!(sqlite_terms[0].field.as_str(), "items.order");
+        assert_eq!(sqlite_terms[0].direction, RuntimeOrderDirection::Desc);
+        assert_eq!(sqlite_terms[1].field.as_str(), "items.id");
+        assert_eq!(sqlite_terms[1].direction, RuntimeOrderDirection::Asc);
+
+        // Quoted identifier containing whitespace must not misreport the second word as a direction.
+        let err = parse_default_sort(
+            &stub_entity("\"line no\" DESC"),
+            &cid,
+            DatabaseBackend::Postgres,
+        )
+        .expect_err("spaced physical identifier is not a portable FieldId");
+        assert_ne!(
+            err.code,
+            RuntimeSchemaDiagnosticCode::InvalidDefaultOrder,
+            "quoted column with space should fail FieldId validation, not direction parsing: {err:?}"
+        );
+
+        // Escaped SQL Server bracket identifier containing a comma must stay one term
+        // rather than splitting at the comma into two bogus terms.
+        let mssql_terms =
+            parse_default_sort(&stub_entity("[a]],b] DESC"), &cid, DatabaseBackend::Mssql)
+                .expect("bracketed identifier with escaped comma should stay one term");
+        assert_eq!(mssql_terms.len(), 1);
+        assert_eq!(mssql_terms[0].field.as_str(), "items.[a]],b]");
+        assert_eq!(mssql_terms[0].direction, RuntimeOrderDirection::Desc);
+
+        // Escaped double-quoted identifier containing a comma must stay one term.
+        let err = parse_default_sort(
+            &stub_entity("\"a\"\",b\" DESC"),
+            &cid,
+            DatabaseBackend::Postgres,
+        )
+        .expect_err("double-quoted identifier with comma is not a portable FieldId");
+        assert_eq!(
+            err.code,
+            RuntimeSchemaDiagnosticCode::InvalidStableId,
+            "escaped double-quoted identifier with comma should fail FieldId validation, not split on comma: {err:?}"
+        );
+
+        // Parenthesized expression with comma must stay one term, not split into bogus terms.
+        let err = parse_default_sort(
+            &stub_entity("COALESCE(a, b) ASC"),
+            &cid,
+            DatabaseBackend::Postgres,
+        )
+        .expect_err("expression is not a portable FieldId");
+        assert_ne!(
+            err.code,
+            RuntimeSchemaDiagnosticCode::InvalidDefaultOrder,
+            "expression with comma should not misreport bogus direction: {err:?}"
+        );
+
+        // NULLS FIRST / NULLS LAST is not representable in RuntimeOrderTerm and stays rejected.
+        let err = parse_default_sort(
+            &stub_entity("id DESC NULLS LAST"),
+            &cid,
+            DatabaseBackend::Postgres,
+        )
+        .expect_err("NULLS LAST must be rejected as InvalidDefaultOrder");
+        assert_eq!(err.code, RuntimeSchemaDiagnosticCode::InvalidDefaultOrder);
+    }
 }

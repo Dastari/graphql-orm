@@ -10,6 +10,45 @@ supersedes: []
 
 # Migration Guide
 
+## 0.289.0: Batched relation ordering, sort parsing, poisoned retention cleanup, and runtime performance
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together. Public
+APIs, GraphQL SDL, operation catalogues, and authorization invariants remain
+unchanged.
+
+- **Batched relation `ORDER BY` deduplication (refs #1030):**
+  `load_relation_statement` and `load_relation_statement_by_match` now filter
+  caller sort terms through `sort_terms_not_ordered_by` against grouping
+  foreign-key columns and earlier sort terms while retaining `sort.values` in
+  exact placeholder order, preventing SQL Server error 169 when caller ordering
+  overlaps a foreign-key column.
+- **Sort and identifier parsing fixes (refs #1030):**
+  `query::unquote_identifier` now parses qualified paths and unescapes doubled
+  delimiters instead of stripping outer delimiters across dots;
+  `query::split_sort_terms` keeps doubled closing delimiters (`]]`, `""`, `` `` ``)
+  inside quoted identifiers; `runtime_schema::parse_default_sort` splits on
+  top-level commas and respects quoted/parenthesized column tokens (and unwraps
+  double-quoted SQLite reserved names); and macro
+  `backend_table_name_is_reserved` evaluates backend-specific delimiters and
+  escapes instead of trimming arbitrary quote characters.
+- **Poisoned `RetentionContext` cleanup (refs #1030):**
+  `RetentionContext::commit_and_emit` now explicitly clears the retention context
+  and awaits `rollback()` on the poisoned path (and on `clear_context()` failure)
+  before returning the original error, instead of returning early and relying on
+  `Drop`.
+- **Internal runtime performance and dead macro helper cleanup (refs #1030):**
+  batched relation loading skips building unselected `count_sql` / `row_sql`;
+  `EntityQuery` validates its filter once per query instead of twice; `Database<B>`
+  stores shared configuration inside `Arc<DatabaseInner<B>>` so `Database::clone()`
+  performs one atomic increment while retaining a fresh `HandleIdentity` and
+  copy-on-write mutation semantics; `ChangedReplay<T>` replaces per-entity 1 Hz
+  idle polling tasks with an on-demand expiry-deadline reaper; `SELECT` rendering
+  borrows entity column slices and skips placeholder scanning on placeholder-free
+  sort clauses; hex encoding and MSSQL transaction commits avoid per-byte and
+  per-commit heap allocations; and unused generated async helpers
+  (`__gom_upsert_with_mutation_context`, append-only `__gom_fetch_by_id_on`, and
+  composite `__gom_fetch_created_by_key_on`) are no longer emitted.
+
 ## 0.286.0: SQLite migration rebuild fixes and opt-in opaque index replacement
 
 **No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together.
