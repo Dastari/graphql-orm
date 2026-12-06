@@ -72,12 +72,6 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.286.0; `graphql-orm-macros` 0.286.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.29.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.34.0; `graphql-orm-ai` 0.200.0; `graphql-orm-ai-harnesses` 0.2.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.28.0.
 
-### workspace-2026.12.06.1
-
-Commit `5846cfea230f` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.06.1)
-
-Packages (changed in bold): **`graphql-orm` 0.286.0**; **`graphql-orm-macros` 0.286.0**; `graphql-orm-operation-catalog` 0.21.0; **`graphql-orm-storage` 0.29.0**; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.34.0; **`graphql-orm-ai` 0.200.0**; `graphql-orm-ai-harnesses` 0.2.0; **`graphql-orm-router-protocol` 0.7.0**; **`graphql-orm-router` 0.28.0**.
-
 - **No action** — Router 0.29.0 hardens the shared WebSocket authority monitor
   lifecycle: respawning the monitor while existing receivers remain subscribed
   triggers an immediate broadcast so open sockets re-check recorded generations
@@ -85,6 +79,22 @@ Packages (changed in bold): **`graphql-orm` 0.286.0**; **`graphql-orm-macros` 0.
   drop-guard cleanup are serialized under a `std::sync::Mutex` (never held
   across `.await`) so concurrent subscribers cannot be stranded (#1141).
   [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0280-to-0290-shared-authority-monitor-respawn-and-shutdown-handover-hardening)
+- **No action** — AI harnesses 0.4.0 (skipping `0.3.0` reserved on
+  `next/breaking`) overrides `AiHarnessDiscoveryService::resolve_harnesses` on
+  `LocalHarnessControlPlaneHost` to probe only the requested `instance_ids` so
+  a failing probe on an unrelated configured harness no longer blocks consented
+  external usage ingestion or targeted discovery, while preserving
+  default-deny policy enforcement, deterministic ordering, deduplication, and
+  fail-closed behavior for broken, disabled, denied, or unknown requested
+  instances (#1137).
+  [AI harnesses migration](../../crates/graphql-orm-ai-harnesses/MIGRATION.md#020-to-040-selective-harness-discovery-resolution)
+
+### workspace-2026.12.06.1
+
+Commit `5846cfea230f` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.06.1)
+
+Packages (changed in bold): **`graphql-orm` 0.286.0**; **`graphql-orm-macros` 0.286.0**; `graphql-orm-operation-catalog` 0.21.0; **`graphql-orm-storage` 0.29.0**; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.34.0; **`graphql-orm-ai` 0.200.0**; `graphql-orm-ai-harnesses` 0.2.0; **`graphql-orm-router-protocol` 0.7.0**; **`graphql-orm-router` 0.28.0**.
+
 - **No action** — ORM/macros 0.286.0 fixes SQLite live table rebuilds matching
   legacy unquoted `CONSTRAINT` names against synthesized double-quoted rebuild
   DDL (#1143), supports SQLite `SetCompositeUniques` alongside `CreateIndex`,
