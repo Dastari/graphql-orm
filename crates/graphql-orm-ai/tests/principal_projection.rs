@@ -215,15 +215,11 @@ async fn fixture(label: &str) -> Fixture {
     .readiness_proof()
     .await
     .expect("a test store should record its first live epoch");
-    // The session service stamps run eligibility from the real clock; lead it
-    // so a queued run is claimable regardless of the second boundary.
     // Whole seconds: proposal and approval admission compare against a
     // canonical second.
     let clock = Arc::new(FixedClock::new(
-        OffsetDateTime::from_unix_timestamp(
-            (OffsetDateTime::now_utc() + Duration::seconds(2)).unix_timestamp(),
-        )
-        .expect("valid timestamp"),
+        OffsetDateTime::from_unix_timestamp(OffsetDateTime::now_utc().unix_timestamp())
+            .expect("valid timestamp"),
     ));
     let owner = owner();
     let active = Arc::new(AtomicBool::new(true));
@@ -236,6 +232,7 @@ async fn fixture(label: &str) -> Fixture {
     let projection = projection(NAMESPACE);
     let sessions = Arc::new(
         OrmAiSessionService::new(database.clone(), access(), protection(), protector())
+            .with_clock(clock.clone())
             .with_principal_projection(projection.clone())
             .with_submission_admission(resolver.clone(), clock.clone()),
     );
@@ -471,6 +468,7 @@ async fn refused_submissions_write_no_message_run_or_title_work() {
         protection(),
         protector(),
     )
+    .with_clock(fixture.clock.clone())
     .with_submission_admission(fixture.resolver.clone(), fixture.clock.clone());
     let foreign = OrmAiSessionService::new(
         fixture.database.clone(),
@@ -478,6 +476,7 @@ async fn refused_submissions_write_no_message_run_or_title_work() {
         protection(),
         protector(),
     )
+    .with_clock(fixture.clock.clone())
     .with_principal_projection(projection("host:other-clients"))
     .with_submission_admission(fixture.resolver.clone(), fixture.clock.clone());
     for service in [&unprojected, &foreign] {
@@ -633,6 +632,7 @@ async fn streams_admit_the_stamped_reference_before_the_first_page() {
             protection(),
             protector(),
         )
+        .with_clock(fixture.clock.clone())
         .with_principal_projection(projection("host:other-clients")),
     );
     let foreign = OrmAiSubscriptionService::new(foreign_sessions, fixture.resolver.clone());
@@ -773,7 +773,8 @@ async fn namespaces_never_substitute_and_defaults_are_unchanged() {
         access(),
         protection(),
         protector(),
-    );
+    )
+    .with_clock(fixture.clock.clone());
     fixture
         .send(&plain, session.id, Uuid::new_v4())
         .await
@@ -1028,6 +1029,7 @@ async fn api_tokens_flow_through_the_services_only_with_their_own_audience() {
         protection(),
         protector(),
     )
+    .with_clock(fixture.clock.clone())
     .with_principal_projection(fixture.projection.clone())
     .with_submission_admission(resolver, fixture.clock.clone());
     let session = sessions

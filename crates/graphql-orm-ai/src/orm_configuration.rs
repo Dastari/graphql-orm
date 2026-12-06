@@ -408,6 +408,7 @@ impl OrmAiConfigurationService {
             .await
             .map_err(|_| AiError::PersistenceFailed)?;
         let id = command.id;
+        let completed_at = self.clock.now().unix_timestamp();
         let result = self
             .database
             .transaction(TransactionMode::StateMachine, move |tx| {
@@ -425,7 +426,7 @@ impl OrmAiConfigurationService {
                             },
                             UpdateAiSecretCleanupRecordInput {
                                 state: Some("complete".to_owned()),
-                                completed_at: Some(Some(unix_seconds())),
+                                completed_at: Some(Some(completed_at)),
                                 ..Default::default()
                             },
                         )
@@ -872,6 +873,7 @@ impl AiConfigurationService for OrmAiConfigurationService {
         let new_reference_value = new_reference.as_str().to_owned();
         let previous_for_tx = previous_reference.clone();
         let cleanup_scope_key = crate::ai_scope_key(&scope);
+        let now = self.clock.now().unix_timestamp();
         let result = self
             .database
             .transaction(TransactionMode::StateMachine, move |tx| {
@@ -915,7 +917,7 @@ impl AiConfigurationService for OrmAiConfigurationService {
                             reason_code: "credential_rotated".to_owned(),
                             state: "pending".to_owned(),
                             retry_count: 0,
-                            next_attempt_at: Some(unix_seconds()),
+                            next_attempt_at: Some(now),
                             completed_at: None,
                         })
                         .await
@@ -984,6 +986,7 @@ impl AiConfigurationService for OrmAiConfigurationService {
         let actor_subject = principal.subject().to_owned();
         let profile_id = input.profile_id;
         let expected_version = input.expected_version;
+        let now = self.clock.now().unix_timestamp();
         let profile = self
             .database
             .transaction(TransactionMode::StateMachine, move |tx| {
@@ -1019,7 +1022,7 @@ impl AiConfigurationService for OrmAiConfigurationService {
                             reason_code: "credential_removed".to_owned(),
                             state: "pending".to_owned(),
                             retry_count: 0,
-                            next_attempt_at: Some(unix_seconds()),
+                            next_attempt_at: Some(now),
                             completed_at: None,
                         })
                         .await
@@ -1079,7 +1082,7 @@ impl AiConfigurationService for OrmAiConfigurationService {
         let ready = mode == AiContentProtectionMode::DatabaseManaged;
         let migration_state = if ready { "ready" } else { "pending" }.to_owned();
         let key_policy_reference = input.key_policy_reference;
-        let now = unix_seconds();
+        let now = self.clock.now().unix_timestamp();
         let record = self
             .database
             .transaction(TransactionMode::StateMachine, move |tx| {
@@ -2366,18 +2369,7 @@ fn normalize_endpoint(
 }
 
 pub(crate) fn validate_scope(scope: &AiScope) -> Result<(), AiError> {
-    if scope.kind.trim().is_empty()
-        || scope.id.trim().is_empty()
-        || scope.kind.len() > 128
-        || scope.id.len() > 512
-        || scope
-            .tenant_id
-            .as_ref()
-            .is_some_and(|tenant| tenant.trim().is_empty() || tenant.len() > 512)
-    {
-        return Err(AiError::InvalidInput("invalid AI scope".to_owned()));
-    }
-    Ok(())
+    crate::domain::validate_ai_scope(scope, "invalid AI scope")
 }
 
 fn protection_mode_value(mode: AiContentProtectionMode) -> &'static str {
@@ -2395,10 +2387,6 @@ fn parse_protection_mode(value: &str) -> Result<AiContentProtectionMode, AiError
             "unknown content-protection mode".to_owned(),
         )),
     }
-}
-
-fn unix_seconds() -> i64 {
-    time::OffsetDateTime::now_utc().unix_timestamp()
 }
 
 #[cfg(all(test, feature = "sqlite"))]

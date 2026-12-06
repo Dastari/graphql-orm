@@ -14,6 +14,23 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.288.0, storage 0.31.0, AI 0.203.0, router 0.30.0 (breaking release)
+
+- **Action needed — Sync main (`workspace-2026.12.06.1`) into the breaking
+  release.** Merges main's ORM/macros 0.282.0 to 0.286.0 (hoisted repository
+  writes, default runtime GraphQL `max_depth` 20, SQLite migration rebuild fixes
+  #1143/#1144 and opt-in opaque-index replacement #1145), storage 0.29.0 (SMB
+  write pipelining #1131), AI 0.200.0 (including Train 7's usage rollups and
+  Train 8's scope-key, session-clock and subscription-wait follow-ups), router
+  0.28.0, router-protocol 0.7.0 and the `workspace-2026.12.06.1` upgrade notes
+  into the breaking line, keeping every breaking entry below (including #1130
+  per-table streaming backup restore and #1147).
+  `AI_SCHEMA_MODULE_VERSION` advances to `0.91.0`: hosts apply it once to pick
+  up the breaking line's `0.89.0` tool-call columns, `"failed"` adoption state
+  and session-triage tables together with main's `0.90.0` usage sub-channel and
+  external-usage tables.
+  [Migration](MIGRATION.md#sync-main-workspace-202612061-into-the-breaking-release)
+
 ## Unreleased - ORM/macros 0.287.0 (breaking release)
 
 - **Action needed — Breaking (#1130).** Replaced the full-in-memory
@@ -193,6 +210,76 @@ for historical context.
   with a literal dot must be explicitly delimited as a single identifier.
   Generated DDL, reads, writes and row decoding use that column. Conditional
   indexes on literal dotted predicate columns round-trip on SQLite and PostgreSQL.
+
+## Unreleased - ORM/macros 0.286.0
+
+- **No action** (refs #1143). Match SQLite table-level `CONSTRAINT <name> CHECK (...)`,
+  `FOREIGN KEY (...)`, `UNIQUE (...)`, and `PRIMARY KEY (...)` identifiers in
+  `sqlite_unique_rebuild::signature()` regardless of whether `<name>` was unquoted in
+  pre-existing `sqlite_master` DDL or double-quoted in synthesized rebuild DDL, while
+  preserving exact case sensitivity, special-character quoting, double-quoted expression
+  literals, and unmodeled user constraints.
+  [Migration](MIGRATION.md#02860-sqlite-migration-rebuild-fixes-and-opt-in-opaque-index-replacement)
+- **No action** (refs #1144). Allow SQLite `SetCompositeUniques` rebuilds in the same
+  planned migration as `CreateIndex`, `DropIndex`, and additive `AddColumn` steps on the
+  same table (executing additive `ALTER TABLE ADD COLUMN` before the composite-unique
+  rebuild and index changes after it), while continuing to fail closed on incompatible
+  mixed steps (`AlterColumn`, `DropColumn`, `SetCheckConstraints`, foreign-key changes,
+  non-constant-default `AddColumn`, `SetAppendOnly`, or search-index changes).
+  [Migration](MIGRATION.md#02860-sqlite-migration-rebuild-fixes-and-opt-in-opaque-index-replacement)
+- **No action** (refs #1145). Add `OpaqueIndexReplacements` (`new`, `allow`,
+  `allow_all`, `is_empty`, `iter`) and additive `SchemaManager` planning methods
+  (`plan_migration_to_entities_with_replacements`,
+  `plan_migration_with_options_and_replacements`,
+  `plan_schema_target_with_replacements`, and
+  `plan_owned_migration_with_replacements`) so hosts adopting legacy tables can
+  explicitly allowlist reviewed `(table_name, index_name)` opaque catalog
+  indexes (such as legacy partial indexes) for `DropIndex` + `CreateIndex`
+  replacement without changing `PlanOptions`. Default planning keeps failing
+  closed on opaque index conflicts, and allowlisted replacements remain
+  `MigrationRisk::Destructive` and require `ApplyOptions::allow_destructive`.
+  [Migration](MIGRATION.md#02860-sqlite-migration-rebuild-fixes-and-opt-in-opaque-index-replacement)
+
+## Unreleased - ORM/macros 0.285.0
+
+- **No action** (refs #677, refs #1030). Follow up on #1099 (which already
+  completed the initial single-key repository write hoisting and dead scalar
+  getter removal from #1030 items 1–2) by hoisting the remaining per-entity
+  repository write state machines (`upsert`, `upsert_many`, `compare_and_swap`,
+  append-only `insert`, composite-key mutations, and standalone bounded write
+  wrappers) into hardened doc-hidden `graphql_orm::__private::repository_write`
+  helpers (preserving `GeneratedCallToken`, closed `RowLockMode`, redaction,
+  and policy/hook order), deduplicating the internal bulk-update and
+  bulk-delete loops in `repository_write.rs`, extending shared `scalar_object`
+  dispatch to entities with `federation_key` and `derived_scalar` fields
+  (keeping GraphQL SDL, catalogues, and error ordering byte-identical), and
+  adding a `--shape write-modes` fixture to `scripts/measure-macro-expansion.py`.
+  On the 16-entity SQLite measurement (`debug=0`, `-j 1`, no sccache/mold):
+  `write-modes` drops from 166,247 to 155,672 expanded lines (-6.4%), 1,500 to
+  1,380 `async fn` (-8.0%), and 1,414.8 MiB to 1,202.0 MiB peak `rustc` RSS
+  (-15.0%); `plain` moves from 214,692 to 214,740 lines and 1,448.9 MiB to
+  1,445.9 MiB RSS; `full-stack` moves from 327,946 to 327,994 lines and
+  2,019.7 MiB to 2,018.4 MiB RSS.
+  [Migration](MIGRATION.md#02850-hoisted-repository-writes-and-default-runtime-graphql-max-depth-20)
+- **No action** (refs #1138). Raise `RuntimeGraphqlLimits::default().max_depth`
+  from `16` to `20` so standard `graphql@17` introspection queries (which nest
+  `ofType` nine levels deep, reaching depth 17) are accepted out of the box
+  while leaving all other default limits and `restricted_by` clamping
+  unchanged. Hosts that want the previous limit of `16` can explicitly pass
+  `RuntimeGraphqlLimits { max_depth: 16, ..Default::default() }` or call
+  `RuntimeGraphqlComposer::limit_depth(16)`.
+  [Migration](MIGRATION.md#02850-hoisted-repository-writes-and-default-runtime-graphql-max-depth-20)
+
+## Unreleased - ORM/macros 0.282.0
+
+- **No action** (refs #1116). No behaviour change. Add `search_relation`
+  field-policy coverage for targets with Uuid, Bool, Bytes and composite
+  primary keys on SQLite, PostgreSQL and SQL Server, and correct the notes on
+  the chunk-local primary-key policy cache: rows written outside the ORM can
+  share a cache key, which can only over-deny unless a concurrent write also
+  adds a colliding row between the batch read and a recheck, and under
+  concurrent writes one chunk can combine its batch and recheck snapshots.
+  [Migration](MIGRATION.md#02820-search-relation-primary-key-cache-coverage)
 
 ## Unreleased - ORM/macros 0.281.0
 

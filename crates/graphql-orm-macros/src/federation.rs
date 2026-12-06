@@ -770,7 +770,7 @@ pub(crate) fn node_id_scalar_field(
         let ident = &part.ident;
         node_id_json_part(part.kind, quote! { this.#ident })
     });
-    let disclosed = parts.iter().map(|part| &part.graphql_name);
+    let disclosed: Vec<String> = parts.iter().map(|part| part.graphql_name.clone()).collect();
     let description = format!(
         "Opaque global identity of this {struct_name_str}: base64url (no padding) of the compact JSON array of its type name and complete primary key."
     );
@@ -788,11 +788,9 @@ pub(crate) fn node_id_scalar_field(
                 ),
             )
         },
-        auth: quote! {
-            ::graphql_orm::graphql::wrapper_object::ScalarFieldAuth::NodeId {
-                entity: #entity_name,
-                disclosed: &[#(#disclosed),*],
-            }
+        auth: crate::scalar_object::FieldAuth::NodeId {
+            entity: entity_name.clone(),
+            disclosed,
         },
     }
 }

@@ -253,8 +253,11 @@ impl LocalStorageBackend {
     /// refuses it. Best effort; a write that cannot create it fails on its own.
     /// Call on the blocking pool.
     pub(crate) fn ensure_internal_dir(&self) {
+        #[cfg(test)]
+        async_poll_guard::assert_off_async_worker("ensure_internal_dir");
         if let Err(error) = std::fs::create_dir_all(&self.root) {
             tracing::warn!(kind = ?error.kind(), "local storage root setup failed");
+            return;
         }
         match Dir::open_root(&self.root) {
             Ok(Some(root)) => {
@@ -271,6 +274,8 @@ impl LocalStorageBackend {
 
     /// Compares opened directory handles, never reopening either by path.
     fn aliases_internal_dir(&self, name: &str) -> bool {
+        #[cfg(test)]
+        async_poll_guard::assert_off_async_worker("aliases_internal_dir");
         let Ok(Some(root)) = Dir::open_root(&self.root) else {
             return false;
         };
@@ -412,6 +417,8 @@ impl LocalStorageBackend {
 
     /// Opens the root, or `None` when it does not exist.
     pub(crate) fn open_root(&self) -> Result<Option<Dir>, StorageError> {
+        #[cfg(test)]
+        async_poll_guard::assert_off_async_worker("open_root");
         Dir::open_root(&self.root).map_err(|source| StorageError::io(&self.root, source))
     }
 
@@ -439,6 +446,8 @@ impl LocalStorageBackend {
         rel: &str,
         key: &str,
     ) -> Result<Option<Located>, StorageError> {
+        #[cfg(test)]
+        async_poll_guard::assert_off_async_worker("locate_blocking");
         let (dirs, leaf) = split_rel(rel);
         let located = self.open_dir_blocking(&dirs, key)?.map(|dir| Located {
             dir: Arc::new(dir),
@@ -452,6 +461,8 @@ impl LocalStorageBackend {
     /// Creates the directory holding `rel` durably (see
     /// [`Self::prepare_dir_blocking`]) and refuses a leaf that is a link.
     pub(crate) fn prepare_blocking(&self, rel: &str, key: &str) -> Result<Located, StorageError> {
+        #[cfg(test)]
+        async_poll_guard::assert_off_async_worker("prepare_blocking");
         let (dirs, leaf) = split_rel(rel);
         let located = Located {
             dir: self.prepare_dir_blocking(&dirs, key)?,
@@ -835,7 +846,7 @@ impl ObjectStorage for LocalStorageBackend {
         let bytes = collect_storage_stream(body.body).await?;
         Ok(StorageObjectBody {
             object: object.clone(),
-            bytes: bytes.to_vec(),
+            bytes: Vec::from(bytes),
         })
     }
 
@@ -1542,6 +1553,8 @@ async fn sync_file(file: &tokio::fs::File, path: &Path) -> Result<(), StorageErr
 /// directory `dir` durable; see [`sync_dir_blocking`] for the platforms and
 /// errors.
 pub(crate) fn sync_dir(dir: &Dir) -> Result<(), StorageError> {
+    #[cfg(test)]
+    async_poll_guard::assert_off_async_worker("sync_dir");
     #[cfg(unix)]
     {
         #[cfg(test)]
@@ -1573,6 +1586,8 @@ pub(crate) fn sync_dir(dir: &Dir) -> Result<(), StorageError> {
 /// PostgreSQL treats it; any other error, including failing to open the
 /// directory, fails the operation.
 pub(crate) fn sync_dir_blocking(dir: &Path) -> Result<(), StorageError> {
+    #[cfg(test)]
+    async_poll_guard::assert_off_async_worker("sync_dir_blocking");
     #[cfg(unix)]
     {
         #[cfg(test)]
@@ -1776,6 +1791,44 @@ pub(crate) mod race_hook {
         if let Some(hook) = hook {
             hook();
         }
+    }
+}
+
+/// Test-only guard that marks the current thread while polling an async local
+/// storage future, so any blocking filesystem helper called directly on the
+/// async runtime thread fails immediately.
+#[cfg(test)]
+pub(crate) mod async_poll_guard {
+    use std::{cell::Cell, future::Future};
+
+    thread_local! {
+        static IN_ASYNC_POLL: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub(crate) fn assert_off_async_worker(operation: &str) {
+        IN_ASYNC_POLL.with(|flag| {
+            assert!(
+                !flag.get(),
+                "blocking local filesystem operation {operation} ran on an async worker thread"
+            );
+        });
+    }
+
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub(crate) async fn run_guarded<F: Future>(future: F) -> F::Output {
+        struct Reset(bool);
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                IN_ASYNC_POLL.with(|flag| flag.set(self.0));
+            }
+        }
+        let mut future = std::pin::pin!(future);
+        std::future::poll_fn(|cx| {
+            let previous = IN_ASYNC_POLL.with(|flag| flag.replace(true));
+            let _reset = Reset(previous);
+            future.as_mut().poll(cx)
+        })
+        .await
     }
 }
 

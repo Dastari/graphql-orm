@@ -3786,7 +3786,7 @@ impl AiProviderCallResult {
         self
     }
 
-    #[cfg(all(test, feature = "sqlite"))]
+    #[cfg(test)]
     pub(crate) fn test_with_tool_binding(
         mut self,
         tool_index: usize,
@@ -3812,7 +3812,7 @@ impl AiProviderCallResult {
         self
     }
 
-    #[cfg(all(test, feature = "sqlite"))]
+    #[cfg(test)]
     pub(crate) fn test_with_budget_reservation(
         mut self,
         reservation_id: AiBudgetReservationId,

@@ -156,9 +156,7 @@ async fn provider_session_fixture() -> ProviderSessionFixture {
 
     let owner = principal("provider-session-owner");
     let other = principal("provider-session-other");
-    let clock = Arc::new(FixedClock::new(
-        OffsetDateTime::now_utc() + Duration::seconds(2),
-    ));
+    let clock = Arc::new(FixedClock::new(OffsetDateTime::now_utc()));
     let access_allowed = Arc::new(AtomicBool::new(true));
     let principal_active = Arc::new(AtomicBool::new(true));
     let access_policy: Arc<dyn AiAccessPolicy> = Arc::new(ToggleAccess(access_allowed.clone()));
@@ -179,7 +177,8 @@ async fn provider_session_fixture() -> ProviderSessionFixture {
         access_policy.clone(),
         protection_resolver.clone(),
         content_protector.clone(),
-    );
+    )
+    .with_clock(clock.clone());
     let cancellation_hub =
         Arc::new(AiRunCancellationHub::new(32).expect("cancellation hub should validate"));
     let runs = OrmAiRunService::new(

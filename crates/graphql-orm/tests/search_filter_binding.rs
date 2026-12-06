@@ -16,6 +16,8 @@ mod owned_mssql;
 #[allow(dead_code)]
 #[path = "support/owned_postgres.rs"]
 mod owned_postgres;
+#[path = "search_filter_binding/search_relation_primary_keys.rs"]
+mod search_relation_primary_keys;
 
 use graphql_orm::prelude::*;
 

@@ -364,6 +364,46 @@ impl PreparedRouter {
         self.run_until_shutdown_on_listener(shutdown, None).await
     }
 
+    /// Runs on an already-bound public TCP listener until a listener fails or
+    /// `shutdown` resolves.
+    ///
+    /// The listener's local address must match the configured public listener
+    /// address used during preparation (for example, bind `127.0.0.1:0` first
+    /// and pass `listener.local_addr()?` to [`RouterConfig::new`]). Ownership
+    /// transfers to the server without releasing or rebinding the port.
+    pub async fn run_until_shutdown_with_listener<F>(
+        self,
+        shutdown: F,
+        listener: TcpListener,
+    ) -> Result<(), RouterError>
+    where
+        F: Future<Output = ()>,
+    {
+        let bound_address = listener.local_addr().map_err(|error| {
+            RouterError::new(
+                RouterErrorKind::Server,
+                format!("failed to read public listener address: {error}"),
+            )
+        })?;
+        if bound_address != self.config.listener {
+            return Err(RouterError::new(
+                RouterErrorKind::InvalidConfiguration,
+                format!(
+                    "public listener address {bound_address} does not match prepared address {}",
+                    self.config.listener
+                ),
+            ));
+        }
+        listener.set_nonblocking(true).map_err(|error| {
+            RouterError::new(
+                RouterErrorKind::Server,
+                format!("failed to configure public listener: {error}"),
+            )
+        })?;
+        self.run_until_shutdown_on_listener(shutdown, Some(listener))
+            .await
+    }
+
     async fn run_until_shutdown_on_listener<F>(
         self,
         shutdown: F,
@@ -400,7 +440,7 @@ impl PreparedRouter {
             subgraph_error_logger: subgraph_error_logger.clone(),
             persisted_documents_enabled: self.config.persisted_documents.is_some(),
             persisted_documents: self.config.persisted_documents.clone(),
-            verified_runtimes: Arc::new(hive_router::tokio::sync::Mutex::new(BTreeMap::new())),
+            verified_runtimes: Arc::new(VerifiedRuntimeCache::default()),
             strict_persisted_documents: self
                 .config
                 .persisted_documents
@@ -555,12 +595,7 @@ impl PreparedRouter {
         let bound = if let Some(owned) = owned_listener {
             server.listen(owned)
         } else {
-            #[cfg(test)]
-            let bound = crate::federation::wire_tests::bind_test_listener(listener, "public")
-                .and_then(|listener| server.listen(listener));
-            #[cfg(not(test))]
-            let bound = server.bind(listener);
-            bound
+            server.bind(listener)
         };
         let server = bound.map_err(|error| {
             RouterError::new(
@@ -727,11 +762,34 @@ fn authority_failure(
 
 type InstallVerifiedRuntime = Arc<dyn Fn(&web::HttpRequest) + Send + Sync>;
 
+#[derive(Clone)]
 struct VerifiedRuntime {
     owner: std::sync::Weak<ActiveGraph>,
     // None poisons a runtime whose file changed during initialization. Hive may
     // have cached that failed verification; never select it again in this generation.
     install: Option<InstallVerifiedRuntime>,
+}
+
+/// Lock-free `ArcSwap` fast path keyed by active graph version, backed by a
+/// serialized slow-path mutex so first-use manifest verification runs once per
+/// graph version without contending on cache hits.
+#[derive(Default)]
+struct VerifiedRuntimeCache {
+    fast: arc_swap::ArcSwap<BTreeMap<u64, VerifiedRuntime>>,
+    slow: hive_router::tokio::sync::Mutex<BTreeMap<u64, VerifiedRuntime>>,
+}
+
+impl VerifiedRuntimeCache {
+    fn get_fast(&self, version: u64) -> Option<Option<InstallVerifiedRuntime>> {
+        self.fast
+            .load()
+            .get(&version)
+            .map(|entry| entry.install.clone())
+    }
+
+    fn publish_locked(&self, entries: &BTreeMap<u64, VerifiedRuntime>) {
+        self.fast.store(Arc::new(entries.clone()));
+    }
 }
 
 #[derive(Clone)]
@@ -749,7 +807,7 @@ struct PluginRuntime {
     strict_persisted_documents: bool,
     persisted_documents_enabled: bool,
     persisted_documents: Option<crate::persisted::PersistedDocuments>,
-    verified_runtimes: Arc<hive_router::tokio::sync::Mutex<BTreeMap<u64, VerifiedRuntime>>>,
+    verified_runtimes: Arc<VerifiedRuntimeCache>,
 }
 
 struct PendingPluginRuntime(u64);
@@ -791,22 +849,27 @@ impl StaticGraphPlugin {
             return Ok(());
         };
         let version = selected.graph.version;
-        // Serialize first-use verification so a concurrent request cannot reuse
-        // an engine-cached runtime before its manifest has been checked.
-        let mut entries = self.runtime.verified_runtimes.lock().await;
-        entries.retain(|_, entry| entry.owner.strong_count() != 0);
-        let cached = entries.get(&version).map(|entry| entry.install.clone());
-        if let Some(cached) = cached {
+        if let Some(cached) = self.runtime.verified_runtimes.get_fast(version) {
             let install = cached.ok_or(())?;
             install(request);
             return Ok(());
         }
-        documents.verify_snapshot().map_err(|_| ())?;
+        // Serialize first-use verification so a concurrent request cannot reuse
+        // an engine-cached runtime before its manifest has been checked.
+        let mut entries = self.runtime.verified_runtimes.slow.lock().await;
+        entries.retain(|_, entry| entry.owner.strong_count() != 0);
+        if let Some(cached) = entries.get(&version).map(|entry| entry.install.clone()) {
+            self.runtime.verified_runtimes.publish_locked(&entries);
+            let install = cached.ok_or(())?;
+            install(request);
+            return Ok(());
+        }
+        documents.verify_snapshot_async().await.map_err(|_| ())?;
         let schema = request
             .app_state::<Arc<hive_router::SchemaState>>()
             .ok_or(())?;
         let runtime = schema.select_supergraph(request).await;
-        let verified = documents.verify_snapshot().is_ok();
+        let verified = documents.verify_snapshot_async().await.is_ok();
         if !verified {
             entries.insert(
                 version,
@@ -815,6 +878,7 @@ impl StaticGraphPlugin {
                     install: None,
                 },
             );
+            self.runtime.verified_runtimes.publish_locked(&entries);
             return Err(());
         }
         let runtime = runtime.map_err(|_| ())?.ok_or(())?;
@@ -832,6 +896,7 @@ impl StaticGraphPlugin {
                 install: Some(install),
             },
         );
+        self.runtime.verified_runtimes.publish_locked(&entries);
         Ok(())
     }
 }
@@ -1951,6 +2016,7 @@ fn metric_attribute_filters(telemetry: &crate::RouterTelemetryConfig) -> serde_j
 mod tests {
     use super::*;
     use crate::StaticSubgraph;
+    use hive_router::ntex;
 
     #[derive(Debug)]
     struct RejectingProvider;
@@ -2143,7 +2209,7 @@ mod tests {
                 strict_persisted_documents: false,
                 persisted_documents_enabled: false,
                 persisted_documents: None,
-                verified_runtimes: Arc::new(hive_router::tokio::sync::Mutex::new(BTreeMap::new())),
+                verified_runtimes: Arc::new(VerifiedRuntimeCache::default()),
             },
         }
     }
@@ -3073,5 +3139,53 @@ mod tests {
                 "refusal outcome {refusal_outcome}: inbound deduplication must stay disabled (#764)"
             );
         }
+    }
+
+    #[hive_router::ntex::test]
+    async fn verified_runtime_cache_fast_path_serves_hits_without_slow_lock_and_preserves_poisoning()
+     {
+        let cache = Arc::new(VerifiedRuntimeCache::default());
+        let active = crate::federation::build_active_graph(
+            &[crate::federation::CandidateSubgraph::new(
+                "products",
+                "http://products.test/graphql",
+                "type Query { ping: String }",
+            )],
+            1,
+        )
+        .unwrap();
+
+        // Populate a verified version (1) and a poisoned version (2) under the slow lock.
+        {
+            let mut entries = cache.slow.lock().await;
+            let installer: InstallVerifiedRuntime = Arc::new(|_| {});
+            entries.insert(
+                1,
+                VerifiedRuntime {
+                    owner: Arc::downgrade(&active),
+                    install: Some(installer),
+                },
+            );
+            entries.insert(
+                2,
+                VerifiedRuntime {
+                    owner: Arc::downgrade(&active),
+                    install: None,
+                },
+            );
+            cache.publish_locked(&entries);
+        }
+
+        // Hold the slow-path mutex to prove fast-path reads never acquire it.
+        let _held_slow = cache.slow.lock().await;
+        assert!(
+            matches!(cache.get_fast(1), Some(Some(_))),
+            "verified version must hit lock-free ArcSwap fast path while slow lock is held"
+        );
+        assert!(
+            matches!(cache.get_fast(2), Some(None)),
+            "poisoned version must stay fail-closed on the lock-free fast path"
+        );
+        assert!(cache.get_fast(3).is_none());
     }
 }

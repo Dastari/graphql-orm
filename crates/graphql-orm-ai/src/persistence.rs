@@ -2291,6 +2291,11 @@ pub(crate) struct AiSkillVersionRecord {
     default_sort = "created_at DESC",
     append_only = true,
     keyset = "created_at desc, id desc",
+    index(
+        name = "idx_graphql_orm_ai_usage_entries_created_id",
+        columns = ["created_at", "id"],
+        directions = ["desc", "desc"]
+    ),
     mssql(schema_policy = "external_writable", exact_string_filters = true)
 )]
 #[derive(
@@ -2323,10 +2328,82 @@ pub(crate) struct AiUsageEntryRecord {
     pub provider_model: String,
     pub input_tokens: i64,
     pub cached_input_tokens: i64,
+    #[graphql_orm(default = "0")]
+    pub cache_write_input_tokens: i64,
     pub output_tokens: i64,
+    #[graphql_orm(default = "0")]
+    pub reasoning_output_tokens: i64,
+    #[filterable(type = "string")]
+    pub harness_kind: Option<String>,
+    #[filterable(type = "string")]
+    pub provider_instance_id: Option<String>,
     pub tool_units: i64,
     pub image_units: i64,
     pub cost_microunits: Option<i64>,
+    pub cache_savings_microunits: Option<i64>,
+    #[filterable(type = "int64")]
+    #[sortable]
+    pub created_at: i64,
+}
+
+/// Append-oriented, consent-gated external harness usage fact ingested with
+/// scope-isolated idempotent deduplication (`scope_key`, `dedupe_key`).
+#[backend_selected_graphql_entity(
+    table = "graphql_orm_ai_external_usage_entries",
+    plural = "GraphqlOrmAiExternalUsageEntries",
+    default_sort = "recorded_at DESC",
+    append_only = true,
+    keyset = "recorded_at desc, id desc",
+    unique_composite = "scope_key, dedupe_key",
+    index(
+        name = "idx_graphql_orm_ai_external_usage_scope_recorded",
+        columns = ["scope_key", "recorded_at", "id"],
+        directions = ["asc", "desc", "desc"]
+    ),
+    mssql(schema_policy = "external_writable", exact_string_filters = true)
+)]
+#[derive(
+    GraphQLEntity, GraphQLOperations, serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq,
+)]
+pub(crate) struct AiExternalUsageEntryRecord {
+    #[primary_key]
+    #[graphql_orm(auto_generated = false)]
+    #[filterable(type = "uuid")]
+    pub id: graphql_orm::uuid::Uuid,
+    #[filterable(type = "string")]
+    pub scope_key: String,
+    #[filterable(type = "string")]
+    pub dedupe_key: String,
+    #[filterable(type = "string")]
+    pub scope_kind: String,
+    #[filterable(type = "string")]
+    pub scope_id: String,
+    #[filterable(type = "string")]
+    pub tenant_id: Option<String>,
+    #[filterable(type = "string")]
+    pub principal_kind: String,
+    #[filterable(type = "string")]
+    pub principal_subject: String,
+    #[filterable(type = "string")]
+    pub external_session_id: String,
+    #[filterable(type = "string")]
+    pub provider_kind: String,
+    #[filterable(type = "string")]
+    pub harness_kind: String,
+    #[filterable(type = "string")]
+    pub provider_instance_id: String,
+    #[filterable(type = "string")]
+    pub provider_model: String,
+    pub uncached_input_tokens: i64,
+    pub cached_input_tokens: i64,
+    pub cache_write_input_tokens: i64,
+    pub output_tokens: i64,
+    pub reasoning_output_tokens: i64,
+    pub cost_microunits: Option<i64>,
+    pub cache_savings_microunits: Option<i64>,
+    #[filterable(type = "int64")]
+    #[sortable]
+    pub recorded_at: i64,
     #[filterable(type = "int64")]
     #[sortable]
     pub created_at: i64,
@@ -2727,7 +2804,7 @@ pub(crate) struct AiRuntimeRecoveryRecord {
 /// Stable schema module ID.
 pub const AI_SCHEMA_MODULE_ID: &str = "com.dastari.graphql-orm-ai";
 /// Current AI schema module version.
-pub const AI_SCHEMA_MODULE_VERSION: &str = "0.89.0";
+pub const AI_SCHEMA_MODULE_VERSION: &str = "0.91.0";
 /// Reserved table namespace.
 pub const AI_TABLE_NAMESPACE: &str = "graphql_orm_ai_";
 
@@ -2813,6 +2890,7 @@ impl OrmSchemaModule for AiSchemaModule {
                 AiSkillRecord::metadata(),
                 AiSkillVersionRecord::metadata(),
                 AiUsageEntryRecord::metadata(),
+                AiExternalUsageEntryRecord::metadata(),
                 AiProviderBackgroundSubmissionRecord::metadata(),
                 crate::orm_provider_session::AiProviderSessionBindingRecord::metadata(),
                 AiProviderWebhookReceiptRecord::metadata(),

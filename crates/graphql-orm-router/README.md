@@ -3,12 +3,29 @@ title: graphql-orm-router
 kind: reference
 status: active
 owner: graphql-orm-router-maintainers
-last_reviewed: 2026-12-05
+last_reviewed: 2026-12-06
 review_by: 2027-02-07
 supersedes: []
 ---
 
 # graphql-orm-router
+
+Version 0.30.0 merges main's 0.28.0 into the next/breaking line without further
+changes; `0.29.0` stays reserved for main. See
+[MIGRATION.md](MIGRATION.md#0280-to-0300-sync-main-0280-into-the-breaking-release).
+
+Version 0.28.0 (non-breaking; `0.27.0` is reserved on `next/breaking`) removes
+per-request `Mutex` and `RwLock` contention on persisted-document pinning and
+JWT verification, replaces per-connection WebSocket authority polling with a
+shared gateway-wide watch channel and optional
+`AuthenticationProvider::wait_for_authority_change` push hook, indexes WebSocket
+bridge operations in `O(1)`, deduplicates Federation SDL parses, moves
+candidate snapshot builds to `spawn_blocking`, fetches subgraph refreshes
+concurrently with bounded concurrency, adds
+`PreparedRouter::run_until_shutdown_with_listener`, moves public-API wire tests
+into `tests/wire_integration/`, and drops the redundant direct `ntex`
+dev-dependency. See
+[MIGRATION.md](MIGRATION.md#0260-to-0280-hot-path-performance-and-wire-test-separation).
 
 Version 0.27.0 carries no changes beyond 0.26.0; it is renumbered for the
 next/breaking line. See

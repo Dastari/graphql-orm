@@ -899,7 +899,14 @@ impl SubscriptionConfig {
         self
     }
 
-    /// Sets the bounded downstream fan-out capacity per subscription.
+    /// Sets the bounded downstream fan-out capacity per subscription (default
+    /// `32`).
+    ///
+    /// Also scales the bounded per-connection loopback subscription bridge
+    /// queue clamped to `32..=4096` frames. Under the default setting (`32`),
+    /// each connection's bridge queue stays bounded to 32 frames (~2 MiB at
+    /// the 64 KiB internal frame ceiling); raising `broadcast_capacity` raises
+    /// that per-connection memory bound proportionally up to 4096 frames.
     #[must_use]
     pub fn with_broadcast_capacity(mut self, value: usize) -> Self {
         self.broadcast_capacity = value;

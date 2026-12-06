@@ -477,7 +477,8 @@ async fn fixture_with_clock(clock: Arc<dyn Clock>) -> Fixture {
         Arc::new(AllowAll),
         Arc::new(ProtectionPolicy),
         Arc::new(DatabaseManagedContentProtector),
-    );
+    )
+    .with_clock(clock.clone());
     let attachment_service = OrmAiAttachmentService::new(
         database.clone(),
         Arc::new(AllowAll),
@@ -1160,6 +1161,7 @@ async fn deleting_session_retention_waits_for_confirmed_attachment_cleanup() {
         .delete_session(&owner, AiSessionId(session.id))
         .await
         .expect("session should enter deletion");
+    clock.advance_seconds(61);
     let retention = OrmAiSessionRetentionService::new(
         fixture.database.clone(),
         Arc::new(clock.clone()),

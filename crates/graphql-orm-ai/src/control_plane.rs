@@ -55,6 +55,7 @@ ai_control_plane_roots! {
         AiRuleQueryRoot,
         AiSkillQueryRoot,
         AiUsageQueryRoot,
+        AiUsageRollupQueryRoot,
     ],
     mutation: [
         AiMutationRoot,

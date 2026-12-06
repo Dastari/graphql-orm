@@ -12,6 +12,29 @@ impl Fingerprint {
         Self(format!("sha256:{digest:x}"))
     }
 
+    /// Streams canonical JSON serialization of `value` directly into SHA-256
+    /// without allocating an intermediate byte buffer.
+    pub(crate) fn sha256_json(value: &impl serde::Serialize) -> Self {
+        struct Sha256Writer(Sha256);
+
+        impl std::io::Write for Sha256Writer {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.update(buf);
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let mut writer = Sha256Writer(Sha256::new());
+        serde_json::to_writer(&mut writer, value)
+            .expect("protocol fingerprint inputs always serialize");
+        let digest = writer.0.finalize();
+        Self(format!("sha256:{digest:x}"))
+    }
+
     /// Returns the canonical text form, for example `sha256:abc...`.
     pub fn as_str(&self) -> &str {
         &self.0

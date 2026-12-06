@@ -12,6 +12,41 @@ supersedes: []
 
 ## Breaking release (unreleased)
 
+### Sync main workspace-2026.12.06.1 into the breaking release
+
+**Action needed** for graphql-orm-ai ORM deployments: apply AI schema module
+`0.91.0`. **No action** otherwise beyond the main sections named here.
+
+ORM/macros 0.288.0 merges main's 0.282.0 to 0.286.0 changes into the breaking
+line, with storage 0.31.0 (including main's 0.29.0 SMB write pipelining), AI
+0.203.0 (including main's 0.200.0), router 0.30.0 (including main's 0.28.0;
+0.29.0 stays reserved for main) and router-protocol 0.7.0. Operation catalog
+0.24.0, backup 0.43.0, tool profiles 0.49.0 and AI harnesses 0.3.0 keep their
+breaking-line versions. Hosts moving to the breaking release also follow the
+main sections for
+[0.282.0](#02820-search-relation-primary-key-cache-coverage),
+[0.285.0](#02850-hoisted-repository-writes-and-default-runtime-graphql-max-depth-20)
+and
+[0.286.0](#02860-sqlite-migration-rebuild-fixes-and-opt-in-opaque-index-replacement),
+the [storage SMB pipelining migration](crates/graphql-orm-storage/MIGRATION.md#0280-to-0290-smb-write-pipelining),
+and the [AI 0.196.0 to 0.200.0 migration](crates/graphql-orm-ai/MIGRATION.md#01960-to-02000-scope-key-bounds-injectable-session-clock-and-usagewaiter-follow-ups)
+(**Action needed** for hosts whose scopes can exceed 450 UTF-16 units per
+component).
+
+AI schema module `0.91.0` combines the breaking line's `0.89.0` (tool-call
+`provider_tool_id` / `provider_tool_fingerprint` columns, the `"failed"`
+adoption state and main's `0.88.0` session-triage tables) with main's `0.90.0`
+(usage sub-channel columns and `(created_at DESC, id DESC)` index on
+`graphql_orm_ai_usage_entries`, plus the append-only
+`graphql_orm_ai_external_usage_entries` table). Where main's sections name
+module `0.88.0` or `0.90.0`, a host on the breaking release applies `0.91.0`
+instead. Because `0.91.0` changes the module fingerprint, the downgrade
+boundary and the restore rules of the
+[`0.89.0` module](#clamp-broker-changed-predicate-ceiling-and-unify-registration-errors-1043)
+apply unchanged: roll back neither a live `0.91.0` store nor restore a newer
+backup on an older build, and restore older-module backups through the reviewed
+fingerprint-mismatch path.
+
 ### Per-table streaming backup export/restore and fail-closed row-less compaction (#1130)
 
 **Action needed** in `graphql-orm` / `graphql-orm-macros` 0.287.0,
@@ -25,7 +60,7 @@ supersedes: []
    entries with `row: None`.
 
 No database, repository, or AI schema-module migration is needed
-(`AI_SCHEMA_MODULE_VERSION` remains `0.89.0`, and existing snapshot manifests
+(`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`, and existing snapshot manifests
 and payload layouts are unchanged).
 
 1. **Per-table streaming `GraphqlOrmBackupAdapter::{export_full, restore_full}`
@@ -188,7 +223,7 @@ See the detailed package migration sections:
 
 **Action needed** in AI tool profiles 0.49.0, AI 0.199.0, and AI harnesses
 0.3.0. No database or AI schema-module migration is needed
-(`AI_SCHEMA_MODULE_VERSION` remains `0.89.0`).
+(`AI_SCHEMA_MODULE_VERSION` remains `0.91.0`).
 
 1. **Private `AiDisclosureSchema` fields (tool profiles 0.49.0, AI 0.199.0).**
    `AiDisclosureSchema`'s `version`, `root`, and `fingerprint` fields are now
@@ -417,7 +452,7 @@ or implements `GraphqlOrmBackupAdapter` directly (including delegating wrappers
 around `OrmBackupAdapter`), and in AI 0.198.0 for hosts taking or restoring
 portable AI backups that want newer-module backups refused automatically before
 any row import. No schema or data migration is needed (`AI_SCHEMA_MODULE_VERSION`
-remains `0.89.0`, and existing manifests without metadata remain byte-identical).
+remains `0.91.0`, and existing manifests without metadata remain byte-identical).
 
 - **`BackupSnapshotManifest` is now `#[non_exhaustive]` and adds `metadata`
   (Backup 0.42.0):** construct manifests with `BackupSnapshotManifest::builder`
@@ -1162,6 +1197,99 @@ No schema or data migration is needed.
 
 This batch also adds [typed Changed filters for eligible brokered waits](#refresh-changed-subscription-schema-pins-1004).
 Direct GraphQL clients can continue using the opt-in scalar Changed `where` filter.
+
+## 0.286.0: SQLite migration rebuild fixes and opt-in opaque index replacement
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together.
+
+- **Unquoted legacy SQLite `CONSTRAINT` names (#1143):** SQLite live table
+  rebuilds now match `CONSTRAINT <name> CHECK (...)`, `FOREIGN KEY (...)`,
+  `UNIQUE (...)`, and `PRIMARY KEY (...)` clauses whether `<name>` was unquoted
+  in pre-existing `sqlite_master` DDL or double-quoted in synthesized rebuild
+  DDL. Exact case sensitivity, special-character quoting, double-quoted
+  expression literals, and unmodeled user constraints remain preserved, and
+  mismatched or unknown constraints still fail closed.
+- **SQLite `SetCompositeUniques` alongside indexes and additive columns (#1144):**
+  `CreateIndex`, `DropIndex`, and additive `AddColumn` steps (without
+  non-constant defaults or column-level `PRIMARY KEY`/`UNIQUE`) on the same
+  SQLite table no longer mark `SetCompositeUniques` as an unsupported mixed
+  rebuild. Additive `ALTER TABLE ADD COLUMN` statements run before the
+  composite-unique rebuild (and are staged inside a rolled-back savepoint
+  during preflight/preparation) and index steps run after the rebuild.
+  Incompatible mixed steps on the same table (`AlterColumn`, `DropColumn`,
+  `SetCheckConstraints`, foreign-key changes, non-constant-default `AddColumn`,
+  `SetAppendOnly`, and search-index changes) continue to fail closed.
+- **Opt-in replacement of reviewed opaque catalog indexes (#1145):**
+  Adds `OpaqueIndexReplacements` (`new`, `allow`, `allow_all`, `is_empty`,
+  `iter`) alongside additive `SchemaManager` planning methods
+  (`plan_migration_to_entities_with_replacements`,
+  `plan_migration_with_options_and_replacements`,
+  `plan_schema_target_with_replacements`, and
+  `plan_owned_migration_with_replacements`), leaving `PlanOptions` and existing
+  planning methods unchanged. Default planning keeps failing closed on any
+  conflicting opaque catalog index. When a conflicting `(table_name, index_name)`
+  pair is explicitly allowlisted, planning emits `DropIndex` + `CreateIndex`,
+  classified as `MigrationRisk::Destructive` and still requiring
+  `ApplyOptions::allow_destructive = true` at apply time.
+
+## 0.285.0: Hoisted repository writes and default runtime GraphQL max depth 20
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together.
+Except for the default runtime GraphQL depth limit described below, generated
+public APIs, GraphQL SDL, operation catalogues, semantic catalogues,
+policy/hook ordering, sensitive-field redaction, and SQL statements remain
+unchanged.
+
+- **Hoisted remaining repository write state machines:** following up on #1099
+  (which already completed the initial single-key write hoisting and dead
+  scalar getter cleanup from #1030 items 1–2), generated `upsert`,
+  `upsert_many`, `compare_and_swap`, append-only `insert`, composite-key
+  repository writes (`insert`, `insert_if_absent`, `update_by_key`,
+  `delete_by_key`, `update_where_bounded`, `delete_where_bounded`, `update_if`,
+  and `find_by_key_in_mutation_context`), and single-key standalone bounded
+  wrappers now delegate to shared generic helpers in doc-hidden
+  `graphql_orm::__private::repository_write` guarded by `GeneratedCallToken`
+  and closed `RowLockMode` without free-form SQL fragment arguments.
+- **Deduplicated internal bulk loops:** runtime bulk-update and bulk-delete
+  loops in `repository_write.rs` now share common execution helpers across
+  mutation-context and GraphQL authorization callers.
+- **Extended `scalar_object` coverage:** entities with `federation_key` and
+  `derived_scalar` attributes now use shared scalar-object dispatch (with
+  context-aware derived-scalar resolution via doc-hidden
+  `graphql_orm::__private::scalar_object`), preserving exact GraphQL SDL and
+  policy/database error ordering.
+- **Measurement fixture:** `scripts/measure-macro-expansion.py` adds
+  `--shape write-modes` covering upsert, compare-and-swap, append-only,
+  composite keys, `derived_scalar`, and `federation_key`.
+- **Default runtime GraphQL depth:**
+  `RuntimeGraphqlLimits::default().max_depth` is raised from `16` to `20`.
+  Standard `graphql@17` introspection queries (`getIntrospectionQuery()`, which
+  nests `ofType` nine levels deep to reach query depth 17) now succeed under
+  default runtime GraphQL limits while queries deeper than `20` remain refused.
+- All other default fields on `RuntimeGraphqlLimits` are unchanged, and
+  `restricted_by` continues to clamp per-request budgets down to the installed
+  limit (`20` by default) while preserving stricter caller-supplied values.
+- Hosts that want to keep the previous limit of `16` can pass
+  `RuntimeGraphqlLimits { max_depth: 16, ..Default::default() }` to
+  `RuntimeGraphqlComposer::new` or call `RuntimeGraphqlComposer::limit_depth(16)`.
+
+## 0.282.0: Search-relation primary-key cache coverage
+
+**No action.** Upgrade ORM and macros together. Behaviour is unchanged.
+
+- The chunk-local primary-key policy cache for batched `search_relation` checks
+  is now tested for targets with Uuid, Bool, Bytes and composite primary keys
+  on SQLite, PostgreSQL and SQL Server.
+- Rows written outside the ORM can share a cache key (for example a non-STRICT
+  SQLite `TEXT` key holding both `'a'` and `x'61'`). The batch read merges
+  shared entries deny-wins, so without concurrent writes this can only
+  over-deny. A row that first appears in a recheck, such as one inserted
+  between the two reads, can reuse a colliding allowed row's decision; that
+  needs both such a collision and a concurrent write.
+- The batch read and the per-key rechecks of one chunk are separate
+  statements. Under concurrent writes, a recheck row whose primary key is
+  cached keeps the decision made on the version the batch read. The per-key
+  checks that preceded batching were not atomic across keys either.
 
 ## 0.281.0: Batched search-relation recheck and primary-key policy cache
 

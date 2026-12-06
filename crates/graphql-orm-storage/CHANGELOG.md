@@ -10,6 +10,13 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.31.0 (breaking release)
+
+- **No action beyond 0.30.0.** Merges main's 0.29.0 SMB write pipelining (#1131)
+  into the breaking line; 0.31.0 keeps 0.30.0's zeroizing S3 secret and
+  renumbers above both lines.
+  [Migration](MIGRATION.md#0310-sync-main-0290-into-the-breaking-release)
+
 ## Unreleased - 0.30.0 (breaking release)
 
 - **Breaking (#1045):** `S3StorageConfig::secret_access_key` is a
@@ -21,6 +28,22 @@ supersedes: []
   unavailable for Serde serialization.
 - Compare S3 secret bytes in constant time for equal-length keys when
   comparing configs.
+
+## Unreleased - 0.29.0
+
+- Pipeline up to four non-overlapping SMB2 WRITE requests per upload (bounded
+  by `max_transfer_concurrency`) using zero-copy `write_block_zc`, draining
+  in-flight writes cleanly on non-retryable and stream errors before closing
+  the handle, propagating retryable drain failures to connection recovery, and
+  recovering the shared SMB connection if an upload future is cancelled
+  mid-pipeline.
+- Avoid an extra copy in `LocalStorageBackend::get_object`, add a single-thread
+  runtime regression test verifying instrumented blocking local filesystem
+  helpers stay off async worker threads, and add a regression test confirming
+  writes recreate a removed `.graphql-orm-storage` directory before alias
+  checks.
+- Split `src/smb.rs` into focused private submodules (`config`, `listing`,
+  `sweep`, `write`, `tests`). No public API changes.
 
 ## Unreleased - 0.28.0
 
