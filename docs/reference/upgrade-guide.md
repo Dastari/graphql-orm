@@ -68,6 +68,28 @@ changelog to decide.
 
 ### Unreleased
 
+- **Action needed** (ORM/macros 0.284.0, #905). `search_relation(fields = [...])`
+  now rejects externally owned hidden or guarded target fields (`#[graphql(skip)]`,
+  `skip_output`, `visible`, `guard`, `inaccessible`, `flatten`, and struct-level
+  `visible` / custom `guard`) alongside `private`, `read = false`, and
+  `input_only` unless explicitly opted in with
+  `#[graphql_orm(allow_search_document)]` (which now requires a persisted field
+  and disqualifies `internal_key` columns).
+  [Migration](../../MIGRATION.md#reject-hidden-and-private-target-fields-in-search-documents-905) ·
+  [ORM migration](../../crates/graphql-orm/MIGRATION.md#reject-hidden-and-private-target-fields-in-search-documents-905)
+
+- **Action needed** (ORM/macros 0.284.0, #1112). Replace
+  `RelationMetadata::has_server_only_keys: bool` with per-pair
+  `RelationMetadata::key_visibility: &'static [RelationKeyVisibility]` in
+  hand-built `RelationMetadata` literals (one entry per `(from, to)` key pair;
+  empty or mismatched-length slices are refused fail-closed, and keep
+  `emit_foreign_key: false` whenever any pair is `ServerOnly` or `Internal`)
+  and update exhaustive matches from
+  `RuntimeSchemaDiagnosticCode::ServerOnlyRelationForeignKey` to
+  `RuntimeSchemaDiagnosticCode::NonPublicRelationForeignKey`.
+  [Migration](../../MIGRATION.md#cover-internal-keys-in-relation-metadata-and-foreign-key-refusals-1112) ·
+  [ORM migration](../../crates/graphql-orm/MIGRATION.md#cover-internal-keys-in-relation-metadata-and-foreign-key-refusals-1112)
+
 - **Action needed** (Backup 0.42.0 and AI 0.198.0, #1097). Backup 0.42.0 marks
   `BackupSnapshotManifest` `#[non_exhaustive]` (adding
   `BackupSnapshotManifest::builder`), adds bounded, opaque, namespaced

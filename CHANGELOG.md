@@ -14,6 +14,41 @@ This file is the authoritative user-facing release chronology. The former
 [release-notes ledger](docs/archive/2026/graphql-orm-release-notes.md) is retained
 for historical context.
 
+## Unreleased - ORM/macros 0.284.0 (breaking release)
+
+- **Action needed — Breaking (#905).** Generated relation search documents
+  (`search_relation`) now enforce the same static GraphQL output readability
+  check as `searchable` and `search_json` on externally owned targets
+  (`#[graphql(complex)]`, `schema_only = true`, and `RepositoryEntity`):
+  fields marked `#[graphql(skip)]`, `#[graphql(skip_output)]`,
+  `#[graphql(visible = ...)]`, `#[graphql(guard = "...")]`,
+  `#[graphql(inaccessible)]`, or `#[graphql(flatten)]`—as well as fields on
+  target structs with struct-level `#[graphql(visible = ...)]` or a custom
+  `#[graphql(guard = "...")]`—are rejected at compile time alongside
+  `#[graphql_orm(private)]`, `#[graphql_orm(read = false)]`, and `#[input_only]`
+  unless the persisted target field opts in with
+  `#[graphql_orm(allow_search_document)]`. `allow_search_document` now requires
+  a persisted field and disqualifies a column from `internal_key` certification
+  (matching `server_only_key`).
+  [Migration](MIGRATION.md#reject-hidden-and-private-target-fields-in-search-documents-905)
+
+- **Action needed — Breaking (#1112).** Replace
+  `RelationMetadata::has_server_only_keys: bool` with per-pair
+  `RelationMetadata::key_visibility: &'static [RelationKeyVisibility]`
+  (`Public`, `ServerOnly`, or `Internal`) and helper methods
+  `has_non_public_keys()`, `has_server_only_keys()`, and `has_internal_keys()`.
+  Replace `RuntimeSchemaDiagnosticCode::ServerOnlyRelationForeignKey`
+  (`"server_only_relation_foreign_key"`) with
+  `RuntimeSchemaDiagnosticCode::NonPublicRelationForeignKey`
+  (`"non_public_relation_foreign_key"`). Static-to-runtime conversion,
+  `OwnedSchemaModel::with_static_entities`, and entity-driven `SchemaManager`
+  validation/planning now fail closed when `key_visibility` is empty or does not
+  match the relation's key-pair count, and refuse hand-built `RelationMetadata`
+  combining either `server_only_key` or `internal_key` (or both) with
+  `emit_foreign_key = true`, naming the declared option(s) in every refusal
+  message.
+  [Migration](MIGRATION.md#cover-internal-keys-in-relation-metadata-and-foreign-key-refusals-1112)
+
 ## Unreleased - ORM/macros 0.283.0, operation catalog 0.24.0 (breaking release)
 
 - Merge main's ORM/macros 0.274.0 to 0.281.0, operation catalog 0.21.0 and

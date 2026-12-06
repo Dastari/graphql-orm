@@ -1,0 +1,17 @@
+error[E0080]: evaluation panicked: search_relation field `skipped` of `UiHiddenLabel` is not GraphQL-readable; remove it from fields, make it readable, or add #[graphql_orm(allow_search_document)] to the target field
+  --> tests/ui/search_relation_hidden_target_field.rs:51:5
+   |
+51 |     labels: Vec<UiHiddenLabel>,
+   |     ^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: search_relation field `hidden_visible` of `UiHiddenLabel` is not GraphQL-readable; remove it from fields, make it readable, or add #[graphql_orm(allow_search_document)] to the target field
+  --> tests/ui/search_relation_hidden_target_field.rs:51:5
+   |
+51 |     labels: Vec<UiHiddenLabel>,
+   |     ^^^^^^ evaluation of `_` failed here
+
+error[E0080]: evaluation panicked: search_relation field `guarded` of `UiHiddenLabel` is not GraphQL-readable; remove it from fields, make it readable, or add #[graphql_orm(allow_search_document)] to the target field
+  --> tests/ui/search_relation_hidden_target_field.rs:51:5
+   |
+51 |     labels: Vec<UiHiddenLabel>,
+   |     ^^^^^^ evaluation of `_` failed here

@@ -307,4 +307,76 @@ mod from_static {
             .validate()
             .expect("the converted declaration is valid");
     }
+
+    use graphql_orm::async_graphql::{ComplexObject, SimpleObject};
+
+    #[graphql_policy_object]
+    #[derive(
+        SimpleObject,
+        GraphQLEntity,
+        GraphQLOperations,
+        serde::Serialize,
+        serde::Deserialize,
+        Clone,
+        Debug,
+    )]
+    #[graphql(complex)]
+    #[graphql_entity(
+        table = "policy_articles",
+        plural = "PolicyArticles",
+        backend = "sqlite"
+    )]
+    #[graphql_orm(search(index = true))]
+    struct PolicyArticle {
+        #[primary_key]
+        #[filterable(type = "string")]
+        pub id: String,
+        #[graphql_orm(searchable(weight = "A"))]
+        #[sortable]
+        pub title: String,
+    }
+
+    #[ComplexObject]
+    impl PolicyArticle {}
+
+    #[test]
+    fn policy_object_searchable_entity_converts_for_repository() {
+        let converted =
+            RuntimeSchema::from_static_entities_for_repository(&[PolicyArticle::metadata()])
+                .expect("derived policy_object searchable entity must convert for repository");
+        let search = converted.collections[0]
+            .search
+            .clone()
+            .expect("search is represented");
+        assert_eq!(
+            search,
+            RuntimeSearch {
+                fields: vec![RuntimeSearchField {
+                    field: FieldId::new("policy_articles.title").unwrap(),
+                    weight: RuntimeSearchWeight::A,
+                    json_path: None,
+                }],
+                language: None,
+                tokenizer: None,
+                remove_diacritics: false,
+                min_token_len: None,
+            }
+        );
+        converted
+            .validate()
+            .expect("the converted policy_object repository schema is valid");
+
+        // Default GraphQL conversion still refuses the entity through the per-field
+        // readability check because policy-object guards are not represented in the IR.
+        let default_err = RuntimeSchema::from_static_entities(&[PolicyArticle::metadata()])
+            .expect_err("default conversion must still refuse policy_object unreadable fields");
+        assert!(
+            default_err.diagnostics().iter().any(|diagnostic| {
+                diagnostic.code == RuntimeSchemaDiagnosticCode::UnsupportedCapability
+                    && diagnostic.subject.as_deref() == Some("title")
+            }),
+            "expected UnsupportedCapability for `title`, got {:?}",
+            default_err.diagnostics()
+        );
+    }
 }

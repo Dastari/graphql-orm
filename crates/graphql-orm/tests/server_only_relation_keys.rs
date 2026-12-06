@@ -1508,17 +1508,28 @@ async fn private_key_has_no_public_surface(base: &Database<Backend>) -> TestResu
 
 #[test]
 fn static_runtime_conversion_refuses_server_only_foreign_key() {
-    use graphql_orm::graphql::orm::{RuntimeSchema, RuntimeSchemaDiagnosticCode};
+    use graphql_orm::graphql::orm::{
+        RelationKeyVisibility, RuntimeSchema, RuntimeSchemaDiagnosticCode,
+    };
 
     let source = KeyedSource::metadata();
     let relation = &source.relations[0];
-    assert!(relation.has_server_only_keys);
+    assert_eq!(
+        relation.key_visibility,
+        &[
+            RelationKeyVisibility::Public,
+            RelationKeyVisibility::ServerOnly
+        ]
+    );
+    assert!(relation.has_server_only_keys());
+    assert!(relation.has_non_public_keys());
+    assert!(!relation.has_internal_keys());
     assert!(!relation.emit_foreign_key);
-    assert!(KeyedSource::relation_metadata()[0].has_server_only_keys);
-    assert!(KeyedTarget::metadata().relations[0].has_server_only_keys);
+    assert!(KeyedSource::relation_metadata()[0].has_server_only_keys());
+    assert!(KeyedTarget::metadata().relations[0].has_server_only_keys());
     assert!(!KeyedTarget::metadata().relations[0].emit_foreign_key);
 
-    // Without foreign-key emission, neither conversion reports a server-only
+    // Without foreign-key emission, neither conversion reports a non-public
     // foreign-key diagnostic; on managed schemas, trusted repository conversion
     // succeeds (default conversion still refuses the private key field).
     let baseline = [source, KeyedTarget::metadata()];
@@ -1527,7 +1538,7 @@ fn static_runtime_conversion_refuses_server_only_foreign_key() {
         !default_err
             .diagnostics()
             .iter()
-            .any(|d| d.code == RuntimeSchemaDiagnosticCode::ServerOnlyRelationForeignKey)
+            .any(|d| d.code == RuntimeSchemaDiagnosticCode::NonPublicRelationForeignKey)
     );
     #[cfg(not(feature = "mssql"))]
     RuntimeSchema::from_static_entities_for_repository(&baseline).expect(
@@ -1538,7 +1549,7 @@ fn static_runtime_conversion_refuses_server_only_foreign_key() {
         assert!(
             !err.diagnostics()
                 .iter()
-                .any(|d| d.code == RuntimeSchemaDiagnosticCode::ServerOnlyRelationForeignKey)
+                .any(|d| d.code == RuntimeSchemaDiagnosticCode::NonPublicRelationForeignKey)
         );
     }
 
@@ -1558,11 +1569,18 @@ fn static_runtime_conversion_refuses_server_only_foreign_key() {
                 .diagnostics()
                 .iter()
                 .find(|diagnostic| {
-                    diagnostic.code == RuntimeSchemaDiagnosticCode::ServerOnlyRelationForeignKey
+                    diagnostic.code == RuntimeSchemaDiagnosticCode::NonPublicRelationForeignKey
                 })
-                .expect("server-only foreign key diagnostic");
-            assert_eq!(diagnostic.code.as_str(), "server_only_relation_foreign_key");
+                .expect("non-public foreign key diagnostic");
+            assert_eq!(diagnostic.code.as_str(), "non_public_relation_foreign_key");
             assert_eq!(diagnostic.subject.as_deref(), Some(relation_name));
+            assert!(
+                diagnostic
+                    .message
+                    .contains("combines server_only_key with emit_foreign_key"),
+                "{}",
+                diagnostic.message
+            );
         }
     }
 }
