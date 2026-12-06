@@ -68,6 +68,22 @@ changelog to decide.
 
 ### Unreleased
 
+- **Action needed** (ORM/macros 0.287.0, Backup 0.43.0, AI 0.201.0, #1130).
+  Replaces full-in-memory backup export/restore vectors and maps with per-table
+  streaming interfaces (`BackupTableExportSink`, `BackupTableExportSource`,
+  `FullExportObjectCollector` / `StaticFullExportObjectCollector` in
+  `graphql-orm-backup`, and `BackupTableRowSource` in `graphql-orm` and
+  `AiBackupRestorePreflight::restore_backup_rows`) so full backup and restore
+  hold only one table's rows in memory at a time while preserving single-transaction
+  restore atomicity, TOCTOU-safe emptiness checks, capacity limits, and metadata
+  preflight. Also changes `compact_chain` to refuse row-less `Create` / `Update`
+  incremental changes fail-closed with `BackupError::MissingCompactionChangeRow`.
+  No database, repository, or AI schema-module migration is needed.
+  [Migration](../../MIGRATION.md#per-table-streaming-backup-exportrestore-and-fail-closed-row-less-compaction-1130) ·
+  [Backup migration](../../crates/graphql-orm-backup/MIGRATION.md#0420-to-0430-per-table-streaming-full-exportrestore-and-fail-closed-row-less-compaction-1130) ·
+  [ORM migration](../../crates/graphql-orm/MIGRATION.md#per-table-streaming-backup-restore-source-1130) ·
+  [AI migration](../../crates/graphql-orm-ai/MIGRATION.md#per-table-streaming-source-for-aibackuprestorepreflightrestore_backup_rows-1130)
+
 - **Action needed** (AI tool profiles 0.49.0, AI 0.199.0, AI harnesses 0.3.0,
   #1063). Makes `AiDisclosureSchema` fields private with validated constructors
   (`new`, `from_verified_parts`) and immutable accessors (`version()`,

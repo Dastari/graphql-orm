@@ -3,12 +3,23 @@ title: "Changelog"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-04
+last_reviewed: 2026-12-06
 review_by: 2027-06-04
 supersedes: []
 ---
 
 # Changelog
+
+## Unreleased - 0.201.0 (breaking release)
+
+- **Breaking (Action needed, #1130):** Updated
+  `AiBackupRestorePreflight::restore_backup_rows` to take a per-table streaming
+  `source: &mut S where S: graphql_orm::graphql::orm::BackupTableRowSource + ?Sized`
+  instead of `&BTreeMap<String, Vec<BackupRow>>`, aligning with `graphql-orm`
+  0.287.0. Preflight metadata validation still runs before `source` is polled or
+  any write transaction begins. No schema or data migration is needed
+  (`AI_SCHEMA_MODULE_VERSION` remains `0.89.0`).
+  [Migration](MIGRATION.md#per-table-streaming-source-for-aibackuprestorepreflightrestore_backup_rows-1130)
 
 ## Unreleased - 0.199.0 (breaking release)
 

@@ -10,10 +10,10 @@ use bytes::Bytes;
 use graphql_orm::graphql::orm::{ApplyOptions, Entity};
 use graphql_orm::prelude::{Database, GraphQLSchemaEntity, SqliteBackend};
 use graphql_orm_backup::{
-    BackupChangeExport, BackupError, BackupObjectIndex, BackupObjectRef, BackupTableExport,
-    FullBackupRequest, LocalBackupRepository, ManifestAuthenticator, ManifestKey, OrmBackupAdapter,
-    RestoreContext, RestoreFailurePhase, RestoreMetadataValidator, create_full_backup,
-    restore_snapshot,
+    BackupChangeExport, BackupError, BackupObjectIndex, BackupObjectRef, FullBackupRequest,
+    FullExportObjectCollector, LocalBackupRepository, ManifestAuthenticator, ManifestKey,
+    OrmBackupAdapter, RestoreContext, RestoreFailurePhase, RestoreMetadataValidator,
+    StaticFullExportObjectCollector, create_full_backup, restore_snapshot,
 };
 use tempfile::TempDir;
 use uuid::Uuid;
@@ -35,11 +35,10 @@ impl BackupObjectIndex for EmptyObjectIndex {
         Ok(Vec::new())
     }
 
-    async fn objects_from_full_export(
+    async fn start_full_export_object_collection(
         &self,
-        _tables: &[BackupTableExport],
-    ) -> Result<Vec<BackupObjectRef>, BackupError> {
-        Ok(Vec::new())
+    ) -> Result<Box<dyn FullExportObjectCollector>, BackupError> {
+        Ok(Box::new(StaticFullExportObjectCollector::empty()))
     }
 
     async fn list_objects_for_incremental_backup(

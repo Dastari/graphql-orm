@@ -231,6 +231,22 @@ pub enum BackupError {
         reason: String,
     },
 
+    /// An incremental `Create` or `Update` change entry in a compaction chain
+    /// lacks the row payload required to materialize a synthetic full snapshot.
+    #[error(
+        "compaction of snapshot {snapshot_id} refused: {action:?} change for table {table_name} has no row payload"
+    )]
+    MissingCompactionChangeRow {
+        /// Incremental snapshot containing the row-less change entry.
+        snapshot_id: uuid::Uuid,
+        /// Table named by the change entry.
+        table_name: String,
+        /// Primary key named by the change entry.
+        primary_key: String,
+        /// Change action (`Create` or `Update`) that required a row payload.
+        action: crate::BackupChangeAction,
+    },
+
     /// Another run holds the repository lock. `owner` is its owner record, or
     /// `None` when the lock has no readable record (for example a lock written
     /// by an older release). Elapsed time never releases a lock; see

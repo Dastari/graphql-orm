@@ -284,11 +284,14 @@ impl BackupObjectIndex for MockObjectIndex {
             .await
     }
 
-    async fn objects_from_full_export(
+    async fn start_full_export_object_collection(
         &self,
-        _: &[graphql_orm_backup::BackupTableExport],
-    ) -> Result<Vec<BackupObjectRef>, BackupError> {
-        self.list_objects_for_full_backup().await
+    ) -> Result<Box<dyn graphql_orm_backup::FullExportObjectCollector>, BackupError> {
+        Ok(Box::new(
+            graphql_orm_backup::StaticFullExportObjectCollector::new(
+                self.list_objects_for_full_backup().await?,
+            ),
+        ))
     }
 
     async fn list_objects_for_full_backup(&self) -> Result<Vec<BackupObjectRef>, BackupError> {
@@ -392,8 +395,14 @@ impl GraphqlOrmBackupAdapter for MockDatabase {
         Ok(self.target_is_empty)
     }
 
-    async fn export_full(&self) -> Result<Vec<BackupTableExport>, BackupError> {
-        Ok(self.tables.clone())
+    async fn export_full(
+        &self,
+        sink: &mut dyn graphql_orm_backup::BackupTableExportSink,
+    ) -> Result<(), BackupError> {
+        for table in &self.tables {
+            sink.write_table(table.clone()).await?;
+        }
+        Ok(())
     }
 
     async fn export_incremental(
@@ -406,9 +415,15 @@ impl GraphqlOrmBackupAdapter for MockDatabase {
     async fn restore_full(
         &self,
         backup_schema: GraphqlOrmBackupSchema,
-        export: Vec<BackupTableExport>,
+        source: &mut dyn graphql_orm_backup::BackupTableExportSource,
         _context: RestoreContext,
     ) -> Result<(), BackupError> {
+        let mut tables = Vec::new();
+        for name in source.table_names() {
+            if let Some(table) = source.take_table(&name).await? {
+                tables.push(table);
+            }
+        }
         self.restored_schemas
             .lock()
             .expect("restored schemas lock")
@@ -416,7 +431,7 @@ impl GraphqlOrmBackupAdapter for MockDatabase {
         self.restored_full
             .lock()
             .expect("restored full lock")
-            .extend(export);
+            .extend(tables);
         Ok(())
     }
 

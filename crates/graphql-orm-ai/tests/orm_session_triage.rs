@@ -1252,11 +1252,12 @@ async fn pre_triage_backup_upgrades_and_restores_cleanly_and_089_backup_preserve
         .await
         .unwrap();
     let dest_old_schema = upgraded_db.schema_snapshot("ai-pre-triage", &pre_triage_entities);
+    let mut old_rows_source = old_rows.clone();
     upgraded_db
         .restore_backup_rows(
             &old_snapshot_schema,
             &dest_old_schema,
-            &old_rows,
+            &mut old_rows_source,
             &RestoreContext::empty_database(),
         )
         .await
@@ -1412,7 +1413,7 @@ async fn pre_triage_backup_upgrades_and_restores_cleanly_and_089_backup_preserve
         .restore_backup_rows(
             &new_snapshot_schema,
             &restored_schema,
-            &new_rows,
+            &mut new_rows,
             &RestoreContext::empty_database(),
         )
         .await

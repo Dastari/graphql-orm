@@ -3,12 +3,18 @@ title: "graphql-orm-ai"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-04
+last_reviewed: 2026-12-06
 review_by: 2027-06-04
 supersedes: []
 ---
 
 # graphql-orm-ai
+
+AI 0.201.0 updates `AiBackupRestorePreflight::restore_backup_rows` to take a
+per-table streaming `graphql_orm::graphql::orm::BackupTableRowSource` matching
+ORM 0.287.0 (no schema or data migration; `AI_SCHEMA_MODULE_VERSION` remains
+`0.89.0`) (#1130).
+[Migration guide](MIGRATION.md#per-table-streaming-source-for-aibackuprestorepreflightrestore_backup_rows-1130)
 
 AI 0.199.0 re-exports tool profiles 0.49.0's private `AiDisclosureSchema`
 fields with validated constructors and accessors, makes resolved

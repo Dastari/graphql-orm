@@ -3,12 +3,147 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: graphql-orm-backup-maintainers
-last_reviewed: 2026-12-05
+last_reviewed: 2026-12-06
 review_by: 2027-02-01
 supersedes: []
 ---
 
 # Migration Guide
+
+## 0.42.0 to 0.43.0: per-table streaming full export/restore and fail-closed row-less compaction (#1130)
+
+**Action needed** for code that:
+1. implements `GraphqlOrmBackupAdapter` or `BackupObjectIndex` directly;
+2. calls `GraphqlOrmBackupAdapter::{export_full, restore_full}` directly; or
+3. compacts incremental chains containing `Create` or `Update` entries with `row: None`.
+
+**No action** for existing repositories and manifests: snapshot format version 3,
+repository key layout, checksums, and HMAC-SHA256 seals are unchanged.
+
+### Per-table streaming `GraphqlOrmBackupAdapter::{export_full, restore_full}`
+
+- `export_full(&self, sink: &mut dyn BackupTableExportSink)` replaces
+  `export_full(&self) -> Result<Vec<BackupTableExport>, BackupError>`.
+  `create_full_backup` passes a streaming sink that validates each table, derives
+  object references, encodes JSONL+zstd enforcing `BackupCapacityLimits`, and
+  uploads the table payload before requesting the next table (poisoning the sink
+  on its first failure, failing closed if `export_full` swallows an error and
+  returns `Ok(())`, and cleaning up any already-uploaded snapshot payloads before
+  sealing the manifest). Because each table compresses and uploads before the
+  next is read, `create_full_backup` keeps the export read snapshot open across
+  table uploads (holding back the PostgreSQL `xmin`/vacuum horizon and delaying
+  SQLite WAL checkpoints until export finishes). `Vec<BackupTableExport>`
+  implements `BackupTableExportSink` for direct callers and tests.
+- `restore_full(&self, backup_schema, source: &mut dyn BackupTableExportSource, context)`
+  replaces `restore_full(&self, backup_schema, export: Vec<BackupTableExport>, context)`.
+  Adapters query `source.table_names()` and pull each table on demand via
+  `source.take_table(&table_name)` in their required foreign-key restore order
+  while importing every table inside one atomic write transaction (`OrmBackupAdapter`
+  on SQLite and PostgreSQL). `restore_snapshot` fails closed if `restore_full`
+  returns `Ok(())` without consuming all snapshot tables. Stored-size and SHA-256
+  checksum verification still run before any write, but decompression,
+  `decompressed_bytes`/`stage_bytes` limit checks, JSON decoding, and manifest
+  row-count checks now run lazily per table inside `source.take_table`. A failure
+  in a later table therefore arrives after earlier tables have already been handed
+  to `restore_full`: `OrmBackupAdapter` on SQLite and PostgreSQL rolls back
+  atomically, whereas custom host adapters without a single write transaction lose
+  pre-apply buffering for those checks and must roll back or clean up the staging
+  target externally. If a table payload fails after at least one table has already
+  been yielded to `restore_full`, `restore_snapshot` reports
+  `RestoreFailurePhase::Apply` (while `DryRun` and first-table failures still
+  report `RestoreFailurePhase::Preparation`). `Vec<BackupTableExport>` implements
+  `BackupTableExportSource`.
+
+Before:
+
+```rust
+#[async_trait]
+impl GraphqlOrmBackupAdapter for MyAdapter {
+    async fn export_full(&self) -> Result<Vec<BackupTableExport>, BackupError> {
+        Ok(self.tables.clone())
+    }
+
+    async fn restore_full(
+        &self,
+        backup_schema: GraphqlOrmBackupSchema,
+        export: Vec<BackupTableExport>,
+        context: RestoreContext,
+    ) -> Result<(), BackupError> {
+        self.apply(backup_schema, export, context).await
+    }
+}
+```
+
+After:
+
+```rust
+#[async_trait]
+impl GraphqlOrmBackupAdapter for MyAdapter {
+    async fn export_full(
+        &self,
+        sink: &mut dyn BackupTableExportSink,
+    ) -> Result<(), BackupError> {
+        for table in &self.tables {
+            sink.write_table(table.clone()).await?;
+        }
+        Ok(())
+    }
+
+    async fn restore_full(
+        &self,
+        backup_schema: GraphqlOrmBackupSchema,
+        source: &mut dyn BackupTableExportSource,
+        context: RestoreContext,
+    ) -> Result<(), BackupError> {
+        self.apply_streaming(backup_schema, source, context).await
+    }
+}
+```
+
+### Per-table object derivation (`BackupObjectIndex::start_full_export_object_collection`)
+
+`BackupObjectIndex::objects_from_full_export(&self, tables: &[BackupTableExport])`
+is replaced by `BackupObjectIndex::start_full_export_object_collection(&self) -> Result<Box<dyn FullExportObjectCollector>, BackupError>`.
+Implement `FullExportObjectCollector` to inspect tables as they stream out of
+the consistent snapshot without buffering every table, or return
+`StaticFullExportObjectCollector::empty()` / `StaticFullExportObjectCollector::new(refs)`
+for objectless or externally frozen indexes.
+
+Before:
+
+```rust
+#[async_trait]
+impl BackupObjectIndex for EmptyObjectIndex {
+    async fn objects_from_full_export(
+        &self,
+        _tables: &[BackupTableExport],
+    ) -> Result<Vec<BackupObjectRef>, BackupError> {
+        Ok(Vec::new())
+    }
+}
+```
+
+After:
+
+```rust
+#[async_trait]
+impl BackupObjectIndex for EmptyObjectIndex {
+    async fn start_full_export_object_collection(
+        &self,
+    ) -> Result<Box<dyn FullExportObjectCollector>, BackupError> {
+        Ok(Box::new(StaticFullExportObjectCollector::empty()))
+    }
+}
+```
+
+### Fail-closed refusal of row-less `Create` / `Update` changes in `compact_chain`
+
+`compact_chain` and `compact_chain_with_options` now refuse any incremental
+`BackupChangeAction::Create` or `BackupChangeAction::Update` entry whose `row`
+is `None` with `BackupError::MissingCompactionChangeRow { snapshot_id, table_name, primary_key, action }`
+before writing any synthetic table blobs or manifest (instead of silently
+ignoring the entry). Take a fresh full backup (or ensure incremental `Create` /
+`Update` entries carry their full `BackupRow` payload) before compacting.
 
 ## 0.41.0 to 0.42.0: opaque manifest metadata, `#[non_exhaustive]` manifests, and pre-restore metadata validation
 

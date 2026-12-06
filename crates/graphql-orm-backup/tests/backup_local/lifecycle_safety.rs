@@ -2058,8 +2058,14 @@ impl GraphqlOrmBackupAdapter for Database {
         Ok(true)
     }
 
-    async fn export_full(&self) -> Result<Vec<BackupTableExport>, BackupError> {
-        Ok(self.tables.clone())
+    async fn export_full(
+        &self,
+        sink: &mut dyn graphql_orm_backup::BackupTableExportSink,
+    ) -> Result<(), BackupError> {
+        for table in &self.tables {
+            sink.write_table(table.clone()).await?;
+        }
+        Ok(())
     }
 
     async fn export_incremental(
@@ -2072,9 +2078,12 @@ impl GraphqlOrmBackupAdapter for Database {
     async fn restore_full(
         &self,
         _backup_schema: GraphqlOrmBackupSchema,
-        _export: Vec<BackupTableExport>,
+        source: &mut dyn graphql_orm_backup::BackupTableExportSource,
         _context: RestoreContext,
     ) -> Result<(), BackupError> {
+        for name in source.table_names() {
+            let _ = source.take_table(&name).await?;
+        }
         self.full_applies.fetch_add(1, Ordering::SeqCst);
         if let Some(cancellation) = &self.cancel_on_restore {
             cancellation.cancel();
@@ -2175,11 +2184,14 @@ impl BackupObjectIndex for Objects {
             .await
     }
 
-    async fn objects_from_full_export(
+    async fn start_full_export_object_collection(
         &self,
-        _: &[graphql_orm_backup::BackupTableExport],
-    ) -> Result<Vec<BackupObjectRef>, BackupError> {
-        self.list_objects_for_full_backup().await
+    ) -> Result<Box<dyn graphql_orm_backup::FullExportObjectCollector>, BackupError> {
+        Ok(Box::new(
+            graphql_orm_backup::StaticFullExportObjectCollector::new(
+                self.list_objects_for_full_backup().await?,
+            ),
+        ))
     }
 
     async fn list_objects_for_full_backup(&self) -> Result<Vec<BackupObjectRef>, BackupError> {
@@ -2831,4 +2843,277 @@ async fn restore_objects_stops_scheduling_new_writes_after_failure() {
         sink_conc.calls.load(Ordering::SeqCst)
     );
     assert_unlocked(&repository).await;
+}
+
+/// A misbehaving `export_full` that swallows a sink failure and returns `Ok(())`
+/// must not seal a partial backup: the sink stays poisoned for subsequent writes,
+/// `create_full_backup` fails closed, and partial table payloads are cleaned up.
+#[tokio::test]
+async fn swallowed_export_sink_error_poisons_sink_fails_closed_and_cleans_up_partial_blobs() {
+    struct SwallowingExportAdapter {
+        inner: Database,
+        after_failure_rejected: std::sync::atomic::AtomicBool,
+    }
+
+    #[async_trait]
+    impl GraphqlOrmBackupAdapter for SwallowingExportAdapter {
+        fn backup_metadata(
+            &self,
+        ) -> Result<std::collections::BTreeMap<String, String>, BackupError> {
+            self.inner.backup_metadata()
+        }
+
+        fn validate_restore_metadata(
+            &self,
+            metadata: &std::collections::BTreeMap<String, String>,
+        ) -> Result<(), BackupError> {
+            self.inner.validate_restore_metadata(metadata)
+        }
+
+        async fn schema_snapshot(&self) -> Result<GraphqlOrmBackupSchema, BackupError> {
+            self.inner.schema_snapshot().await
+        }
+
+        async fn restore_target_is_empty(&self) -> Result<bool, BackupError> {
+            self.inner.restore_target_is_empty().await
+        }
+
+        async fn export_full(
+            &self,
+            sink: &mut dyn graphql_orm_backup::BackupTableExportSink,
+        ) -> Result<(), BackupError> {
+            // 1. Valid table writes and uploads its payload blob.
+            sink.write_table(self.inner.tables[0].clone()).await?;
+            // 2. Invalid table fails inside the sink, but the adapter ignores the error.
+            let invalid_result = sink.write_table(self.inner.tables[1].clone()).await;
+            assert!(
+                invalid_result.is_err(),
+                "invalid table name must be rejected by sink"
+            );
+            // 3. Any subsequent write to the poisoned sink must also be rejected.
+            let after_failure = sink.write_table(self.inner.tables[2].clone()).await;
+            self.after_failure_rejected
+                .store(after_failure.is_err(), Ordering::SeqCst);
+            // 4. Adapter returns Ok(()) despite the failed sink writes.
+            Ok(())
+        }
+
+        async fn export_incremental(
+            &self,
+            parent_snapshot_id: Uuid,
+        ) -> Result<Vec<BackupChangeExport>, BackupError> {
+            self.inner.export_incremental(parent_snapshot_id).await
+        }
+
+        async fn restore_full(
+            &self,
+            backup_schema: GraphqlOrmBackupSchema,
+            source: &mut dyn graphql_orm_backup::BackupTableExportSource,
+            context: RestoreContext,
+        ) -> Result<(), BackupError> {
+            self.inner
+                .restore_full(backup_schema, source, context)
+                .await
+        }
+
+        async fn restore_incremental(
+            &self,
+            changes: Vec<BackupChangeExport>,
+            context: RestoreContext,
+        ) -> Result<(), BackupError> {
+            self.inner.restore_incremental(changes, context).await
+        }
+    }
+
+    let temp = TempDir::new().expect("temp dir");
+    let repository = repository(&temp);
+    let adapter = SwallowingExportAdapter {
+        inner: Database::with_rows("small", 1)
+            .and_table("../escape", 3)
+            .and_table("after_failure", 1),
+        after_failure_rejected: std::sync::atomic::AtomicBool::new(false),
+    };
+
+    let err = create_full_backup(
+        &repository,
+        &adapter,
+        &Objects::default(),
+        full_request(id(1), 1),
+    )
+    .await
+    .expect_err("swallowed sink error must never seal a partial backup");
+
+    assert!(
+        adapter.after_failure_rejected.load(Ordering::SeqCst),
+        "poisoned sink must reject subsequent write_table calls"
+    );
+    assert!(
+        matches!(
+            &err,
+            BackupError::Database { message }
+                if message.contains("export_full returned Ok after table sink failed")
+        ),
+        "unexpected error: {err:?}"
+    );
+    assert!(
+        load_manifest(&repository, id(1)).await.is_err(),
+        "manifest must never be sealed after a sink failure"
+    );
+    assert!(
+        snapshot_blobs(&repository, id(1)).await.is_empty(),
+        "partial table payload blobs must be cleaned up on failure"
+    );
+    assert_unlocked(&repository).await;
+}
+
+/// `plan_full_backup` also poisons its collecting sink and fails closed when
+/// `export_full` swallows a sink error and returns `Ok(())`.
+#[tokio::test]
+async fn swallowed_plan_sink_error_poisons_sink_and_fails_closed() {
+    struct FailingCollector;
+
+    #[async_trait]
+    impl graphql_orm_backup::FullExportObjectCollector for FailingCollector {
+        async fn visit_table(
+            &mut self,
+            table: &graphql_orm_backup::BackupTableExport,
+        ) -> Result<(), BackupError> {
+            if table.table_name == "boom" {
+                return Err(BackupError::Database {
+                    message: "collector failure".to_string(),
+                });
+            }
+            Ok(())
+        }
+
+        async fn finish(self: Box<Self>) -> Result<Vec<BackupObjectRef>, BackupError> {
+            Ok(Vec::new())
+        }
+    }
+
+    struct FailingObjectIndex;
+
+    #[async_trait]
+    impl BackupObjectIndex for FailingObjectIndex {
+        async fn list_objects_for_full_backup(&self) -> Result<Vec<BackupObjectRef>, BackupError> {
+            Ok(Vec::new())
+        }
+
+        async fn list_objects_for_incremental_backup(
+            &self,
+            _parent_snapshot_id: Uuid,
+        ) -> Result<Vec<BackupObjectRef>, BackupError> {
+            Ok(Vec::new())
+        }
+
+        async fn start_full_export_object_collection(
+            &self,
+        ) -> Result<Box<dyn graphql_orm_backup::FullExportObjectCollector>, BackupError> {
+            Ok(Box::new(FailingCollector))
+        }
+
+        async fn objects_from_incremental_export(
+            &self,
+            _parent_snapshot_id: Uuid,
+            _changes: &[BackupChangeExport],
+        ) -> Result<Vec<BackupObjectRef>, BackupError> {
+            Ok(Vec::new())
+        }
+
+        async fn load_object(&self, object: &BackupObjectRef) -> Result<Bytes, BackupError> {
+            Err(BackupError::MissingBlob {
+                key: object.storage_key.clone(),
+            })
+        }
+    }
+
+    struct SwallowingPlanAdapter {
+        inner: Database,
+        after_failure_rejected: std::sync::atomic::AtomicBool,
+    }
+
+    #[async_trait]
+    impl GraphqlOrmBackupAdapter for SwallowingPlanAdapter {
+        fn backup_metadata(
+            &self,
+        ) -> Result<std::collections::BTreeMap<String, String>, BackupError> {
+            self.inner.backup_metadata()
+        }
+
+        fn validate_restore_metadata(
+            &self,
+            metadata: &std::collections::BTreeMap<String, String>,
+        ) -> Result<(), BackupError> {
+            self.inner.validate_restore_metadata(metadata)
+        }
+
+        async fn schema_snapshot(&self) -> Result<GraphqlOrmBackupSchema, BackupError> {
+            self.inner.schema_snapshot().await
+        }
+
+        async fn restore_target_is_empty(&self) -> Result<bool, BackupError> {
+            self.inner.restore_target_is_empty().await
+        }
+
+        async fn export_full(
+            &self,
+            sink: &mut dyn graphql_orm_backup::BackupTableExportSink,
+        ) -> Result<(), BackupError> {
+            sink.write_table(self.inner.tables[0].clone()).await?;
+            let boom = sink.write_table(self.inner.tables[1].clone()).await;
+            assert!(boom.is_err());
+            let after = sink.write_table(self.inner.tables[2].clone()).await;
+            self.after_failure_rejected
+                .store(after.is_err(), Ordering::SeqCst);
+            Ok(())
+        }
+
+        async fn export_incremental(
+            &self,
+            parent_snapshot_id: Uuid,
+        ) -> Result<Vec<BackupChangeExport>, BackupError> {
+            self.inner.export_incremental(parent_snapshot_id).await
+        }
+
+        async fn restore_full(
+            &self,
+            backup_schema: GraphqlOrmBackupSchema,
+            source: &mut dyn graphql_orm_backup::BackupTableExportSource,
+            context: RestoreContext,
+        ) -> Result<(), BackupError> {
+            self.inner
+                .restore_full(backup_schema, source, context)
+                .await
+        }
+
+        async fn restore_incremental(
+            &self,
+            changes: Vec<BackupChangeExport>,
+            context: RestoreContext,
+        ) -> Result<(), BackupError> {
+            self.inner.restore_incremental(changes, context).await
+        }
+    }
+
+    let adapter = SwallowingPlanAdapter {
+        inner: Database::with_rows("small", 1)
+            .and_table("boom", 1)
+            .and_table("after_failure", 1),
+        after_failure_rejected: std::sync::atomic::AtomicBool::new(false),
+    };
+    let err = graphql_orm_backup::plan_full_backup(&adapter, &FailingObjectIndex)
+        .await
+        .expect_err("swallowed plan sink error must fail closed");
+    assert!(
+        adapter.after_failure_rejected.load(Ordering::SeqCst),
+        "poisoned plan sink must reject subsequent write_table calls"
+    );
+    assert!(
+        matches!(
+            &err,
+            BackupError::Database { message }
+                if message.contains("export_full returned Ok after table sink failed")
+        ),
+        "unexpected error: {err:?}"
+    );
 }

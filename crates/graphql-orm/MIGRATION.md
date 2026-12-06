@@ -3,7 +3,7 @@ title: SQL Server field migration
 kind: reference
 status: active
 owner: graphql-orm-maintainers
-last_reviewed: 2026-12-02
+last_reviewed: 2026-12-06
 review_by: 2027-02-01
 supersedes: []
 ---
@@ -11,6 +11,50 @@ supersedes: []
 # graphql-orm migration
 
 ## Breaking release (unreleased)
+
+### Per-table streaming backup restore source (#1130)
+
+**Action needed** in `graphql-orm` / `graphql-orm-macros` 0.287.0 for callers
+invoking `GraphqlOrmBackupRuntime::restore_backup_rows` or the free function
+`graphql_orm::graphql::orm::restore_backup_rows` directly.
+
+`restore_backup_rows` now takes a per-table streaming
+`source: &mut S where S: BackupTableRowSource + ?Sized` instead of
+`&BTreeMap<String, Vec<BackupRow>>`. Restore requests tables one at a time in
+deterministic `(restore_order, table_name)` order inside a single atomic write
+transaction, checking target emptiness for all tables inside the transaction
+before inserting rows and rolling back all earlier tables if any table fails.
+`BTreeMap<String, Vec<BackupRow>>` implements `BackupTableRowSource` by moving
+each table's rows out on demand via `remove`.
+
+Before:
+
+```rust
+database
+    .restore_backup_rows(
+        &backup_schema,
+        &current_schema,
+        &rows_by_table,
+        &RestoreContext::empty_database(),
+    )
+    .await?;
+```
+
+After:
+
+```rust
+let mut source = rows_by_table; // or a custom `BackupTableRowSource`
+database
+    .restore_backup_rows(
+        &backup_schema,
+        &current_schema,
+        &mut source,
+        &RestoreContext::empty_database(),
+    )
+    .await?;
+```
+
+[Workspace migration guide](../../MIGRATION.md#per-table-streaming-backup-exportrestore-and-fail-closed-row-less-compaction-1130)
 
 ### Reject hidden and private target fields in search documents (#905)
 

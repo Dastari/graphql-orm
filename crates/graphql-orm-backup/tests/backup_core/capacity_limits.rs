@@ -345,9 +345,10 @@ async fn deduplicated_backup_object_source_stops_at_object_limit_without_drainin
     use async_trait::async_trait;
     use graphql_orm_backup::{
         BackupCapacityLimitKind, BackupCapacityLimits, BackupChangeExport, BackupObjectIndex,
-        BackupObjectRef, BackupRepository, BackupTableExport, FullBackupRequest,
-        GraphqlOrmBackupAdapter, GraphqlOrmBackupSchema, ManifestAuthenticator, ManifestKey,
-        RestoreContext, bytes_sha256_hex, create_full_backup,
+        BackupObjectRef, BackupRepository, BackupTableExportSink, BackupTableExportSource,
+        FullBackupRequest, FullExportObjectCollector, GraphqlOrmBackupAdapter,
+        GraphqlOrmBackupSchema, ManifestAuthenticator, ManifestKey, RestoreContext,
+        StaticFullExportObjectCollector, bytes_sha256_hex, create_full_backup,
     };
     use std::sync::{
         Arc, Mutex,
@@ -364,11 +365,12 @@ async fn deduplicated_backup_object_source_stops_at_object_limit_without_drainin
         async fn list_objects_for_full_backup(&self) -> Result<Vec<BackupObjectRef>, BackupError> {
             Ok(vec![self.object.clone()])
         }
-        async fn objects_from_full_export(
+        async fn start_full_export_object_collection(
             &self,
-            _: &[BackupTableExport],
-        ) -> Result<Vec<BackupObjectRef>, BackupError> {
-            Ok(vec![self.object.clone()])
+        ) -> Result<Box<dyn FullExportObjectCollector>, BackupError> {
+            Ok(Box::new(StaticFullExportObjectCollector::new(vec![
+                self.object.clone(),
+            ])))
         }
         async fn list_objects_for_incremental_backup(
             &self,
@@ -419,8 +421,11 @@ async fn deduplicated_backup_object_source_stops_at_object_limit_without_drainin
                 schema_hash: "schema".into(),
             })
         }
-        async fn export_full(&self) -> Result<Vec<BackupTableExport>, BackupError> {
-            Ok(Vec::new())
+        async fn export_full(
+            &self,
+            _sink: &mut dyn BackupTableExportSink,
+        ) -> Result<(), BackupError> {
+            Ok(())
         }
         async fn export_incremental(
             &self,
@@ -431,9 +436,12 @@ async fn deduplicated_backup_object_source_stops_at_object_limit_without_drainin
         async fn restore_full(
             &self,
             _: GraphqlOrmBackupSchema,
-            _: Vec<BackupTableExport>,
+            source: &mut dyn BackupTableExportSource,
             _: RestoreContext,
         ) -> Result<(), BackupError> {
+            for name in source.table_names() {
+                let _ = source.take_table(&name).await?;
+            }
             Ok(())
         }
         async fn restore_incremental(

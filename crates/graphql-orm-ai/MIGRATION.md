@@ -3,7 +3,7 @@ title: "Migration Guide"
 kind: reference
 status: active
 owner: graphql-orm-ai-maintainers
-last_reviewed: 2026-12-04
+last_reviewed: 2026-12-06
 review_by: 2027-06-04
 supersedes: []
 ---
@@ -11,6 +11,53 @@ supersedes: []
 # Migration Guide
 
 ## Breaking release (unreleased)
+
+### Per-table streaming source for `AiBackupRestorePreflight::restore_backup_rows` (#1130)
+
+**Action needed** in AI 0.201.0 (with ORM 0.287.0) for callers invoking
+`AiBackupRestorePreflight::restore_backup_rows` directly. No database or AI
+schema-module migration is needed (`AI_SCHEMA_MODULE_VERSION` remains `0.89.0`).
+
+`AiBackupRestorePreflight::restore_backup_rows` now takes
+`source: &mut S where S: graphql_orm::graphql::orm::BackupTableRowSource + ?Sized`
+instead of `&BTreeMap<String, Vec<BackupRow>>`, matching
+`GraphqlOrmBackupRuntime::restore_backup_rows`. Metadata preflight still runs
+before `source` is polled or any database transaction opens.
+`BTreeMap<String, Vec<BackupRow>>` implements `BackupTableRowSource` by moving
+each table's rows out on demand.
+
+Before:
+
+```rust
+let decision = preflight
+    .restore_backup_rows(
+        &database,
+        &authenticated_metadata,
+        &backup_schema,
+        &current_schema,
+        &rows_by_table,
+        &RestoreContext::empty_database(),
+    )
+    .await?;
+```
+
+After:
+
+```rust
+let mut source = rows_by_table; // or a custom `BackupTableRowSource`
+let decision = preflight
+    .restore_backup_rows(
+        &database,
+        &authenticated_metadata,
+        &backup_schema,
+        &current_schema,
+        &mut source,
+        &RestoreContext::empty_database(),
+    )
+    .await?;
+```
+
+[Workspace migration guide](../../MIGRATION.md#per-table-streaming-backup-exportrestore-and-fail-closed-row-less-compaction-1130)
 
 ### Private disclosure-schema fields, default-off HTTP entity references, and local harness environment allowlist (#1063)
 

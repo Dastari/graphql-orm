@@ -20,10 +20,10 @@ use uuid::Uuid;
 
 use crate::{
     BackupByteLimit, BackupChangeExport, BackupError, BackupObjectRef, BackupRepository,
-    BackupSnapshotManifest, BackupTableExport, DEFAULT_OBJECT_CONCURRENCY, GraphqlOrmBackupAdapter,
-    ObjectBackupEntry, RepositoryLock, RepositoryLockOptions, collect_backup_stream,
-    load_manifest_chain, manifest::required_authenticator, payload::load_jsonl_entries,
-    verify_manifest_authenticity,
+    BackupSnapshotManifest, BackupTableExport, BackupTableExportSource, DEFAULT_OBJECT_CONCURRENCY,
+    GraphqlOrmBackupAdapter, ObjectBackupEntry, RepositoryLock, RepositoryLockOptions,
+    TableBackupEntry, collect_backup_stream, load_manifest_chain, manifest::required_authenticator,
+    payload::load_jsonl_entries, verify_manifest_authenticity,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1033,39 +1033,85 @@ async fn restore_snapshot_locked(
     })?;
 
     cancelled(Some(full_id), RestoreFailurePhase::Preparation, &[])?;
-    let full_export = load_table_exports(repository, full_manifest)
-        .await
-        .map_err(|source| {
-            restore_stage_error(
-                snapshot_id,
-                Some(full_id),
-                RestoreFailurePhase::Preparation,
-                &[],
-                source,
-            )
-        })?;
-    let full_table_count = full_export.len() as u64;
-    let full_row_count = full_export
-        .iter()
-        .map(|table| table.rows.len() as u64)
-        .sum::<u64>();
-    let mut completed = Vec::new();
-    if !matches!(context.mode, RestoreMode::DryRun) {
-        cancelled(Some(full_id), RestoreFailurePhase::Preparation, &completed)?;
-        database
-            .restore_full(backup_schema, full_export, context.clone())
-            .await
-            .map_err(|source| {
+    let mut source =
+        ManifestTableExportSource::new(repository, full_manifest, options.cancellation.clone())
+            .map_err(|source_err| {
                 restore_stage_error(
                     snapshot_id,
                     Some(full_id),
-                    RestoreFailurePhase::Apply,
-                    &completed,
-                    source,
+                    RestoreFailurePhase::Preparation,
+                    &[],
+                    source_err,
                 )
             })?;
+    let mut completed = Vec::new();
+    let (full_table_count, full_row_count) = if matches!(context.mode, RestoreMode::DryRun) {
+        for table_name in source.table_names() {
+            let _ = source.take_table(&table_name).await.map_err(|source_err| {
+                restore_stage_error(
+                    snapshot_id,
+                    Some(full_id),
+                    RestoreFailurePhase::Preparation,
+                    &completed,
+                    source_err,
+                )
+            })?;
+        }
+        (source.tables_yielded, source.rows_yielded)
+    } else {
+        cancelled(Some(full_id), RestoreFailurePhase::Preparation, &completed)?;
+        if let Err(err) = database
+            .restore_full(backup_schema, &mut source, context.clone())
+            .await
+        {
+            let phase = if source.source_failed && source.tables_yielded == 0 {
+                RestoreFailurePhase::Preparation
+            } else {
+                RestoreFailurePhase::Apply
+            };
+            return Err(restore_stage_error(
+                snapshot_id,
+                Some(full_id),
+                phase,
+                &completed,
+                err,
+            ));
+        }
+        if let Some(detail) = source.source_failure_detail.take() {
+            return Err(restore_stage_error(
+                snapshot_id,
+                Some(full_id),
+                RestoreFailurePhase::Apply,
+                &completed,
+                BackupError::Database {
+                    message: format!(
+                        "restore_full returned Ok after table source failed: {detail}"
+                    ),
+                },
+            ));
+        }
+        if !source.pending_entries.is_empty() {
+            let remaining = source
+                .pending_entries
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(restore_stage_error(
+                snapshot_id,
+                Some(full_id),
+                RestoreFailurePhase::Apply,
+                &completed,
+                BackupError::Database {
+                    message: format!(
+                        "restore_full returned Ok without consuming all snapshot tables: {remaining}"
+                    ),
+                },
+            ));
+        }
         completed.push(full_id);
-    }
+        (source.tables_yielded, source.rows_yielded)
+    };
 
     let mut incremental_change_count = 0_u64;
     for manifest in chain.iter().skip(1) {
@@ -1485,6 +1531,96 @@ fn digest_checked_stream(
         },
     );
     (StorageByteStream::new(Box::pin(stream)), outcome)
+}
+
+struct ManifestTableExportSource<'a> {
+    repository: &'a dyn BackupRepository,
+    manifest: &'a BackupSnapshotManifest,
+    ordered_names: Vec<String>,
+    pending_entries: BTreeMap<String, TableBackupEntry>,
+    stage_bytes: u64,
+    tables_yielded: u64,
+    rows_yielded: u64,
+    source_failed: bool,
+    source_failure_detail: Option<String>,
+    cancellation: crate::BackupCancellation,
+}
+
+impl<'a> ManifestTableExportSource<'a> {
+    fn new(
+        repository: &'a dyn BackupRepository,
+        manifest: &'a BackupSnapshotManifest,
+        cancellation: crate::BackupCancellation,
+    ) -> Result<Self, BackupError> {
+        let mut pending_entries = BTreeMap::new();
+        let mut ordered_names = Vec::with_capacity(manifest.database.tables.len());
+        for entry in &manifest.database.tables {
+            if pending_entries
+                .insert(entry.table_name.clone(), entry.clone())
+                .is_some()
+            {
+                return Err(BackupError::InvalidManifestEntry {
+                    snapshot_id: manifest.snapshot_id,
+                    reason: format!("manifest lists table {} more than once", entry.table_name),
+                });
+            }
+            ordered_names.push(entry.table_name.clone());
+        }
+        Ok(Self {
+            repository,
+            manifest,
+            ordered_names,
+            pending_entries,
+            stage_bytes: 0,
+            tables_yielded: 0,
+            rows_yielded: 0,
+            source_failed: false,
+            source_failure_detail: None,
+            cancellation,
+        })
+    }
+}
+
+#[async_trait]
+impl BackupTableExportSource for ManifestTableExportSource<'_> {
+    fn table_names(&self) -> Vec<String> {
+        self.ordered_names.clone()
+    }
+
+    async fn take_table(
+        &mut self,
+        table_name: &str,
+    ) -> Result<Option<BackupTableExport>, BackupError> {
+        if let Err(err) = self.cancellation.check() {
+            self.source_failed = true;
+            self.source_failure_detail = Some(err.to_string());
+            return Err(err);
+        }
+        let Some(entry) = self.pending_entries.remove(table_name) else {
+            return Ok(None);
+        };
+        let rows = match load_jsonl_entries(
+            self.repository,
+            self.manifest,
+            &entry,
+            &mut self.stage_bytes,
+        )
+        .await
+        {
+            Ok(rows) => rows,
+            Err(err) => {
+                self.source_failed = true;
+                self.source_failure_detail = Some(err.to_string());
+                return Err(err);
+            }
+        };
+        self.tables_yielded += 1;
+        self.rows_yielded += rows.len() as u64;
+        Ok(Some(BackupTableExport {
+            table_name: entry.table_name,
+            rows,
+        }))
+    }
 }
 
 pub(crate) async fn load_table_exports(

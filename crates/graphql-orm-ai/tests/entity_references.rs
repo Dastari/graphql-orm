@@ -663,8 +663,14 @@ async fn a_backup_holds_handles_only_and_a_restored_session_reauthorizes_on_use(
     let target = empty_target().await;
     let entities = AiSchemaModule.entities().to_vec();
     let current = target.schema_snapshot("ai-reference-test-v1", &entities);
+    let mut restore_source = rows;
     target
-        .restore_backup_rows(&schema, &current, &rows, &RestoreContext::empty_database())
+        .restore_backup_rows(
+            &schema,
+            &current,
+            &mut restore_source,
+            &RestoreContext::empty_database(),
+        )
         .await
         .expect("snapshot should restore into an empty target");
 

@@ -94,12 +94,12 @@ async fn a_static_composite_key_entity_round_trips_without_colliding_rows() {
 
     let target = database().await;
     let snapshot = source.schema_snapshot("composite", &entities());
-    let rows_by_table = BTreeMap::from([("sc_memberships".to_string(), rows)]);
+    let mut rows_by_table = BTreeMap::from([("sc_memberships".to_string(), rows)]);
     let reports = target
         .restore_backup_rows(
             &snapshot,
             &snapshot,
-            &rows_by_table,
+            &mut rows_by_table,
             &RestoreContext::empty_database(),
         )
         .await

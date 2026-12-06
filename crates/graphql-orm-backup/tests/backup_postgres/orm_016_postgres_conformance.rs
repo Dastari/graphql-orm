@@ -93,12 +93,13 @@ async fn mixed_case_backup_restore_round_trip() -> Result<(), Box<dyn std::error
         .await?;
     let adapter = OrmBackupAdapter::new(db, vec![MixedBackupNote::metadata()]);
     let schema = adapter.schema_snapshot().await?;
-    let rows = adapter.export_full().await?;
+    let mut rows = Vec::new();
+    adapter.export_full(&mut rows).await?;
     assert!(!adapter.restore_target_is_empty().await?);
     adapter.clear_restore_target().await?;
     assert!(adapter.restore_target_is_empty().await?);
     adapter
-        .restore_full(schema, rows, RestoreContext::empty_database())
+        .restore_full(schema, &mut rows, RestoreContext::empty_database())
         .await?;
     let title: String =
         graphql_orm::sqlx::query_scalar("SELECT title FROM MixedBackupNotes WHERE id = 'one'")
@@ -223,7 +224,7 @@ async fn canonical_journal_keys_compact_and_restore_after_cutover()
 
     let full_id = Uuid::new_v4();
     create_full_backup(&repo, &orm, &objects, full_request(full_id)).await?;
-    let original = orm.export_full().await?;
+    let original = export_all_tables(&orm).await?;
     graphql_orm::sqlx::raw_sql(
         "SET DateStyle = 'SQL, DMY';
          SET TimeZone = 'Asia/Tokyo';
@@ -232,7 +233,7 @@ async fn canonical_journal_keys_compact_and_restore_after_cutover()
     )
     .execute(&pool)
     .await?;
-    assert_eq!(original, orm.export_full().await?);
+    assert_eq!(original, export_all_tables(&orm).await?);
     // Record under a different wire encoding, then return to UTF-8 so SQLx
     // can read the application text.
     graphql_orm::sqlx::raw_sql(
@@ -245,7 +246,7 @@ async fn canonical_journal_keys_compact_and_restore_after_cutover()
     )
     .execute(&pool)
     .await?;
-    let current = orm.export_full().await?;
+    let current = export_all_tables(&orm).await?;
     let journal = db
         .export_changes(ChangeWindow {
             after_sequence: Some(start),
@@ -309,7 +310,7 @@ async fn canonical_journal_keys_compact_and_restore_after_cutover()
 
     orm.clear_restore_target().await?;
     restore_snapshot(&repo, &orm, compacted_id, RestoreContext::empty_database()).await?;
-    assert_eq!(orm.export_full().await?, current);
+    assert_eq!(export_all_tables(&orm).await?, current);
     Ok(())
 }
 
@@ -404,8 +405,7 @@ async fn canonical_chain_refuses_a_live_key_type_change() -> Result<(), Box<dyn 
         .await?;
     let db = Arc::new(graphql_orm::db::Database::new(reconnected));
     let adapter = OrmBackupAdapter::new(db, entities).with_canonical_change_journal_keys();
-    let row = adapter
-        .export_full()
+    let row = export_all_tables(&adapter)
         .await?
         .pop()
         .unwrap()
@@ -507,8 +507,8 @@ async fn canonical_restore_ignores_registrations_outside_the_backup()
     .await
     .expect("an unrelated recorder must not affect restore");
     assert_eq!(
-        source.export_full().await?,
-        target_adapter.export_full().await?
+        export_all_tables(&source).await?,
+        export_all_tables(&target_adapter).await?
     );
 
     graphql_orm::sqlx::query("ALTER TABLE MixedBackupNotes ALTER COLUMN id TYPE varchar(12)")
@@ -544,6 +544,15 @@ async fn canonical_restore_ignores_registrations_outside_the_backup()
     Ok(())
 }
 
+#[cfg(feature = "canonical-journal-keys")]
+async fn export_all_tables(
+    adapter: &OrmBackupAdapter,
+) -> Result<Vec<graphql_orm_backup::BackupTableExport>, BackupError> {
+    let mut tables = Vec::new();
+    adapter.export_full(&mut tables).await?;
+    Ok(tables)
+}
+
 // The fixture freezes writers after the tested change batch, then supplies
 // the resulting row bodies and tombstones to the existing host contract.
 #[cfg(feature = "canonical-journal-keys")]
@@ -573,8 +582,11 @@ impl GraphqlOrmBackupAdapter for FixtureJournalSource<'_> {
         self.orm.schema_snapshot().await
     }
 
-    async fn export_full(&self) -> Result<Vec<BackupTableExport>, BackupError> {
-        self.orm.export_full().await
+    async fn export_full(
+        &self,
+        sink: &mut dyn graphql_orm_backup::BackupTableExportSink,
+    ) -> Result<(), BackupError> {
+        self.orm.export_full(sink).await
     }
 
     async fn export_incremental(
@@ -595,10 +607,10 @@ impl GraphqlOrmBackupAdapter for FixtureJournalSource<'_> {
     async fn restore_full(
         &self,
         schema: graphql_orm_backup::GraphqlOrmBackupSchema,
-        rows: Vec<BackupTableExport>,
+        source: &mut dyn graphql_orm_backup::BackupTableExportSource,
         context: RestoreContext,
     ) -> Result<(), BackupError> {
-        self.orm.restore_full(schema, rows, context).await
+        self.orm.restore_full(schema, source, context).await
     }
 
     async fn restore_incremental(
@@ -616,11 +628,12 @@ struct NoJournalObjects;
 #[cfg(feature = "canonical-journal-keys")]
 #[async_trait]
 impl BackupObjectIndex for NoJournalObjects {
-    async fn objects_from_full_export(
+    async fn start_full_export_object_collection(
         &self,
-        _: &[BackupTableExport],
-    ) -> Result<Vec<BackupObjectRef>, BackupError> {
-        Ok(Vec::new())
+    ) -> Result<Box<dyn graphql_orm_backup::FullExportObjectCollector>, BackupError> {
+        Ok(Box::new(
+            graphql_orm_backup::StaticFullExportObjectCollector::empty(),
+        ))
     }
 
     async fn list_objects_for_full_backup(&self) -> Result<Vec<BackupObjectRef>, BackupError> {

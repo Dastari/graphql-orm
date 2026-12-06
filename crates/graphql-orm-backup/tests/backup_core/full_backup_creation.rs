@@ -539,9 +539,15 @@ impl GraphqlOrmBackupAdapter for MockDatabase {
         })
     }
 
-    async fn export_full(&self) -> Result<Vec<BackupTableExport>, BackupError> {
+    async fn export_full(
+        &self,
+        sink: &mut dyn graphql_orm_backup::BackupTableExportSink,
+    ) -> Result<(), BackupError> {
         self.exports.fetch_add(1, Ordering::SeqCst);
-        Ok(self.tables.clone())
+        for table in &self.tables {
+            sink.write_table(table.clone()).await?;
+        }
+        Ok(())
     }
 
     async fn export_incremental(
@@ -556,7 +562,7 @@ impl GraphqlOrmBackupAdapter for MockDatabase {
     async fn restore_full(
         &self,
         _backup_schema: GraphqlOrmBackupSchema,
-        _export: Vec<BackupTableExport>,
+        _source: &mut dyn graphql_orm_backup::BackupTableExportSource,
         _context: RestoreContext,
     ) -> Result<(), BackupError> {
         Err(BackupError::UnsupportedOperation {
@@ -597,11 +603,14 @@ impl BackupObjectIndex for MockObjectIndex {
             .await
     }
 
-    async fn objects_from_full_export(
+    async fn start_full_export_object_collection(
         &self,
-        _: &[graphql_orm_backup::BackupTableExport],
-    ) -> Result<Vec<BackupObjectRef>, BackupError> {
-        self.list_objects_for_full_backup().await
+    ) -> Result<Box<dyn graphql_orm_backup::FullExportObjectCollector>, BackupError> {
+        Ok(Box::new(
+            graphql_orm_backup::StaticFullExportObjectCollector::new(
+                self.list_objects_for_full_backup().await?,
+            ),
+        ))
     }
 
     async fn list_objects_for_full_backup(&self) -> Result<Vec<BackupObjectRef>, BackupError> {
@@ -644,11 +653,14 @@ impl BackupObjectIndex for StreamingObjectIndex {
             .await
     }
 
-    async fn objects_from_full_export(
+    async fn start_full_export_object_collection(
         &self,
-        _: &[graphql_orm_backup::BackupTableExport],
-    ) -> Result<Vec<BackupObjectRef>, BackupError> {
-        self.list_objects_for_full_backup().await
+    ) -> Result<Box<dyn graphql_orm_backup::FullExportObjectCollector>, BackupError> {
+        Ok(Box::new(
+            graphql_orm_backup::StaticFullExportObjectCollector::new(
+                self.list_objects_for_full_backup().await?,
+            ),
+        ))
     }
 
     async fn list_objects_for_full_backup(&self) -> Result<Vec<BackupObjectRef>, BackupError> {

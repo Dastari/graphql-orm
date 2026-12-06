@@ -12,6 +12,178 @@ supersedes: []
 
 ## Breaking release (unreleased)
 
+### Per-table streaming backup export/restore and fail-closed row-less compaction (#1130)
+
+**Action needed** in `graphql-orm` / `graphql-orm-macros` 0.287.0,
+`graphql-orm-backup` 0.43.0, and `graphql-orm-ai` 0.201.0 for hosts that:
+
+1. implement `GraphqlOrmBackupAdapter` or `BackupObjectIndex` directly;
+2. call `GraphqlOrmBackupRuntime::restore_backup_rows`,
+   `graphql_orm::graphql::orm::restore_backup_rows`, or
+   `AiBackupRestorePreflight::restore_backup_rows` directly; or
+3. call `compact_chain` on incremental chains containing `Create` or `Update`
+   entries with `row: None`.
+
+No database, repository, or AI schema-module migration is needed
+(`AI_SCHEMA_MODULE_VERSION` remains `0.89.0`, and existing snapshot manifests
+and payload layouts are unchanged).
+
+1. **Per-table streaming `GraphqlOrmBackupAdapter::{export_full, restore_full}`
+   and `BackupObjectIndex::start_full_export_object_collection` (Backup 0.43.0).**
+   - `GraphqlOrmBackupAdapter::export_full(&self, sink: &mut dyn BackupTableExportSink)`
+     streams one `BackupTableExport` at a time into `sink` (which derives object
+     references, encodes JSONL+zstd, enforces capacity limits, and uploads each
+     table before requesting the next; `create_full_backup` holds the export read
+     snapshot open across those uploads—noting PostgreSQL `xmin`/vacuum horizon
+     and SQLite WAL checkpoint growth—and fails closed if `export_full` swallows
+     a sink error; `Vec<BackupTableExport>` implements `BackupTableExportSink`
+     for direct/in-memory callers).
+   - `GraphqlOrmBackupAdapter::restore_full(&self, backup_schema, source: &mut dyn BackupTableExportSource, context)`
+     pulls one table at a time via `source.table_names()` / `source.take_table(&table_name)`
+     in the adapter's required foreign-key restore order while keeping all table
+     imports inside one atomic write transaction (`Vec<BackupTableExport>`
+     implements `BackupTableExportSource`). `restore_snapshot` fails closed if
+     `restore_full` returns `Ok(())` without consuming every table in `source`.
+     While stored-size and SHA-256 checksum checks still run up front, streaming
+     decompression, `decompressed_bytes`/`stage_bytes` limit checks, JSON
+     decoding, and row-count checks now run lazily per table, so a later-table
+     failure arrives after earlier tables have been handed to `restore_full`:
+     the bundled SQLite/PostgreSQL `OrmBackupAdapter` rolls back atomically,
+     while custom non-transactional host adapters must roll back or clean up
+     externally.
+   - `BackupObjectIndex::objects_from_full_export(&self, tables: &[BackupTableExport])`
+     is replaced by `BackupObjectIndex::start_full_export_object_collection(&self)
+     -> Result<Box<dyn FullExportObjectCollector>, BackupError>`. Objectless or
+     fixed-set indexes can return `Ok(Box::new(StaticFullExportObjectCollector::empty()))`
+     or `StaticFullExportObjectCollector::new(refs)`.
+
+   Before:
+
+   ```rust
+   #[async_trait]
+   impl GraphqlOrmBackupAdapter for MyAdapter {
+       async fn export_full(&self) -> Result<Vec<BackupTableExport>, BackupError> {
+           Ok(self.load_all_tables().await?)
+       }
+
+       async fn restore_full(
+           &self,
+           backup_schema: GraphqlOrmBackupSchema,
+           export: Vec<BackupTableExport>,
+           context: RestoreContext,
+       ) -> Result<(), BackupError> {
+           self.apply_all_tables(backup_schema, export, context).await
+       }
+   }
+
+   #[async_trait]
+   impl BackupObjectIndex for EmptyObjectIndex {
+       async fn objects_from_full_export(
+           &self,
+           _tables: &[BackupTableExport],
+       ) -> Result<Vec<BackupObjectRef>, BackupError> {
+           Ok(Vec::new())
+       }
+   }
+   ```
+
+   After:
+
+   ```rust
+   #[async_trait]
+   impl GraphqlOrmBackupAdapter for MyAdapter {
+       async fn export_full(
+           &self,
+           sink: &mut dyn BackupTableExportSink,
+       ) -> Result<(), BackupError> {
+           for table in self.stream_tables().await? {
+               sink.write_table(table).await?;
+           }
+           Ok(())
+       }
+
+       async fn restore_full(
+           &self,
+           backup_schema: GraphqlOrmBackupSchema,
+           source: &mut dyn BackupTableExportSource,
+           context: RestoreContext,
+       ) -> Result<(), BackupError> {
+           self.apply_tables_in_one_transaction(backup_schema, source, context).await
+       }
+   }
+
+   #[async_trait]
+   impl BackupObjectIndex for EmptyObjectIndex {
+       async fn start_full_export_object_collection(
+           &self,
+       ) -> Result<Box<dyn FullExportObjectCollector>, BackupError> {
+           Ok(Box::new(StaticFullExportObjectCollector::empty()))
+       }
+   }
+   ```
+
+2. **Per-table streaming `BackupTableRowSource` on `restore_backup_rows`
+   (ORM 0.287.0, AI 0.201.0).**
+   `GraphqlOrmBackupRuntime::restore_backup_rows`, the free function
+   `graphql_orm::graphql::orm::restore_backup_rows`, and
+   `AiBackupRestorePreflight::restore_backup_rows` now take
+   `source: &mut S where S: BackupTableRowSource + ?Sized` instead of
+   `&BTreeMap<String, Vec<BackupRow>>`. `BTreeMap<String, Vec<BackupRow>>`
+   implements `BackupTableRowSource` by moving each table's rows out on demand
+   via `remove`, so in-memory callers only need to pass `&mut rows_by_table`
+   (cloning first if they reuse the map).
+
+   Before:
+
+   ```rust
+   database
+       .restore_backup_rows(&backup_schema, &current_schema, &rows_by_table, &context)
+       .await?;
+
+   preflight
+       .restore_backup_rows(
+           &database,
+           &metadata,
+           &backup_schema,
+           &current_schema,
+           &rows_by_table,
+           &context,
+       )
+       .await?;
+   ```
+
+   After:
+
+   ```rust
+   database
+       .restore_backup_rows(&backup_schema, &current_schema, &mut rows_by_table, &context)
+       .await?;
+
+   preflight
+       .restore_backup_rows(
+           &database,
+           &metadata,
+           &backup_schema,
+           &current_schema,
+           &mut rows_by_table,
+           &context,
+       )
+       .await?;
+   ```
+
+3. **Fail-closed refusal of row-less `Create` / `Update` changes in
+   `compact_chain` (Backup 0.43.0).** `compact_chain` no longer silently ignores
+   incremental `Create` or `Update` entries with `row: None`; it now refuses the
+   chain fail-closed with `BackupError::MissingCompactionChangeRow` before
+   writing any synthetic table payloads or manifest. Produce a fresh full
+   snapshot (or ensure every incremental `Create`/`Update` includes its full
+   `BackupRow` payload) before compacting.
+
+See the detailed package migration sections:
+- [Backup migration](crates/graphql-orm-backup/MIGRATION.md#0420-to-0430-per-table-streaming-full-exportrestore-and-fail-closed-row-less-compaction-1130)
+- [ORM migration](crates/graphql-orm/MIGRATION.md#per-table-streaming-backup-restore-source-1130)
+- [AI migration](crates/graphql-orm-ai/MIGRATION.md#per-table-streaming-source-for-aibackuprestorepreflightrestore_backup_rows-1130)
+
 ### Private AI disclosure-schema fields, default-off HTTP entity references, and local harness environment allowlist (#1063)
 
 **Action needed** in AI tool profiles 0.49.0, AI 0.199.0, and AI harnesses
