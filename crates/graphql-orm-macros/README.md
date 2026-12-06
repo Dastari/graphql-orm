@@ -10,6 +10,11 @@ supersedes: []
 
 # `graphql-orm-macros`
 
+Version 0.292.0 drops the direct dependency on the unmaintained `Inflector`
+crate in favour of a local pure-Rust case converter matching
+`async-graphql-derive` byte-for-byte, and aligns with
+[ORM 0.292.0](../../MIGRATION.md#02920-dialect-aware-sort-deduplication-replay-reaper-recovery-and-inflector-removal).
+
 Version 0.290.0 aligns with
 [ORM 0.290.0](../../MIGRATION.md#02900-sqlite-live-rebuild-support-for-inline-column-check-constraints).
 

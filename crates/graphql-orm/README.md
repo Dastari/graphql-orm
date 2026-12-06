@@ -10,6 +10,14 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.292.0 makes `ORDER BY` column deduplication handle quoted column names
+containing dots or quote characters and apply dialect-aware case matching across
+SQL Server, SQLite, and PostgreSQL, guards sort-deduplication placeholder counts
+with debug assertions, and respawns the `Changed` subscription replay expiry
+reaper when a replay ring is reused after a previous Tokio runtime shuts down
+(refs #1030).
+[Migration](../../MIGRATION.md#02920-dialect-aware-sort-deduplication-replay-reaper-recovery-and-inflector-removal).
+
 Version 0.290.0 adds SQLite live table rebuild support for inline column-level
 `CHECK (...)` and `CONSTRAINT <name> CHECK (...)` constraints during
 `SetCheckConstraints` and `AlterColumn` migrations (preserving retained inline
