@@ -167,17 +167,31 @@ Applying a drop always needs `allow_destructive`.
 
 When adopting a pre-existing table whose catalog contains an opaque index (such as a legacy partial
 index) sharing the exact name of a declared ORM index, planning fails closed by default. To plan a
-destructive `DropIndex` + `CreateIndex` replacement for a reviewed index, allowlist that specific
-`(table_name, index_name)` pair on `PlanOptions`:
+destructive `DropIndex` + `CreateIndex` replacement for a reviewed index, pass a scoped
+`OpaqueIndexReplacements` allowlist to `plan_migration_to_entities_with_replacements`,
+`plan_migration_with_options_and_replacements`, `plan_schema_target_with_replacements`, or
+`plan_owned_migration_with_replacements`:
 
 ```rust
-let options = PlanOptions::managed_tables_only()
-    .allow_replacing_opaque_index("requests", "idx_requests_pending_expiry");
+let replacements = OpaqueIndexReplacements::new()
+    .allow("requests", "idx_requests_pending_expiry");
+let plan = db
+    .schema()
+    .plan_migration_to_entities_with_replacements(
+        "adopt-requests",
+        "replace reviewed legacy partial index",
+        &[Request::metadata()],
+        PlanOptions::managed_tables_only(),
+        &replacements,
+    )
+    .await?;
 ```
 
 Replacement steps remain `MigrationRisk::Destructive` and still require
 `ApplyOptions { allow_destructive: true, ..Default::default() }` when applying. Any conflicting
-opaque index not listed in the allowlist continues to fail closed during planning.
+opaque index not listed in the allowlist continues to fail closed during planning. Owned-planning
+replay witnesses (`plan_owned_migration_with_replay_witness*`) accept only `PlanOptions` and do
+not encode opaque-index replacement allowlists.
 
 ### Compatible existing-schema adoption
 

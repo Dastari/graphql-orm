@@ -30,13 +30,17 @@ for historical context.
   mixed steps (`AlterColumn`, `DropColumn`, `SetCheckConstraints`, foreign-key changes,
   non-constant-default `AddColumn`, `SetAppendOnly`, or search-index changes).
   [Migration](MIGRATION.md#02860-sqlite-migration-rebuild-fixes-and-opt-in-opaque-index-replacement)
-- **No action** (refs #1145). Add `PlanOptions::allow_replacing_opaque_index(...)`,
-  `PlanOptions::allow_replacing_opaque_indexes(...)`, and
-  `PlanOptions::replaceable_opaque_indexes()` so hosts adopting legacy tables can
-  explicitly allowlist reviewed `(table_name, index_name)` opaque catalog indexes (such
-  as legacy partial indexes) for `DropIndex` + `CreateIndex` replacement. Default
-  planning keeps failing closed on opaque index conflicts, and allowlisted replacements
-  remain `MigrationRisk::Destructive` and require `ApplyOptions::allow_destructive`.
+- **No action** (refs #1145). Add `OpaqueIndexReplacements` (`new`, `allow`,
+  `allow_all`, `is_empty`, `iter`) and additive `SchemaManager` planning methods
+  (`plan_migration_to_entities_with_replacements`,
+  `plan_migration_with_options_and_replacements`,
+  `plan_schema_target_with_replacements`, and
+  `plan_owned_migration_with_replacements`) so hosts adopting legacy tables can
+  explicitly allowlist reviewed `(table_name, index_name)` opaque catalog
+  indexes (such as legacy partial indexes) for `DropIndex` + `CreateIndex`
+  replacement without changing `PlanOptions`. Default planning keeps failing
+  closed on opaque index conflicts, and allowlisted replacements remain
+  `MigrationRisk::Destructive` and require `ApplyOptions::allow_destructive`.
   [Migration](MIGRATION.md#02860-sqlite-migration-rebuild-fixes-and-opt-in-opaque-index-replacement)
 
 ## Unreleased - ORM/macros 0.285.0

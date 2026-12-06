@@ -7697,11 +7697,10 @@ impl Default for ApplyOptions {
 /// Options that affect how migration plans are built.
 ///
 /// The default is [`PlanOptions::managed_tables_only`]: a plan never drops a
-/// live table merely because the target schema does not declare it, and
-/// conflicting opaque catalog indexes (such as legacy partial indexes sharing a
-/// declared ORM index name) fail closed during planning.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
+/// live table merely because the target schema does not declare it. The ORM
+/// keeps no record of which tables it created, so an undeclared table may
+/// belong to the host or to another application in a shared database.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlanOptions {
     /// Ignore live tables that are not present in the target schema.
     ///
@@ -7709,7 +7708,6 @@ pub struct PlanOptions {
     /// declare is treated as drift and a `DROP TABLE` is planned for it,
     /// whoever created it.
     pub ignore_unmanaged_tables: bool,
-    replaceable_opaque_indexes: std::collections::BTreeSet<(String, String)>,
 }
 
 impl PlanOptions {
@@ -7724,7 +7722,6 @@ impl PlanOptions {
     pub const fn strict() -> Self {
         Self {
             ignore_unmanaged_tables: false,
-            replaceable_opaque_indexes: std::collections::BTreeSet::new(),
         }
     }
 
@@ -7733,7 +7730,42 @@ impl PlanOptions {
     pub const fn managed_tables_only() -> Self {
         Self {
             ignore_unmanaged_tables: true,
-            replaceable_opaque_indexes: std::collections::BTreeSet::new(),
+        }
+    }
+}
+
+impl Default for PlanOptions {
+    fn default() -> Self {
+        Self::managed_tables_only()
+    }
+}
+
+/// Scoped allowlist of reviewed `(table_name, index_name)` opaque catalog
+/// indexes (such as legacy partial indexes sharing a declared ORM index name)
+/// that migration planning may replace with `DropIndex` + `CreateIndex`.
+///
+/// By default the allowlist is empty and every conflicting opaque catalog index
+/// fails closed during planning. Pass a populated `OpaqueIndexReplacements` to
+/// [`SchemaManager::plan_migration_to_entities_with_replacements`](super::SchemaManager::plan_migration_to_entities_with_replacements),
+/// [`SchemaManager::plan_migration_with_options_and_replacements`](super::SchemaManager::plan_migration_with_options_and_replacements),
+/// [`SchemaManager::plan_schema_target_with_replacements`](super::SchemaManager::plan_schema_target_with_replacements), or
+/// [`SchemaManager::plan_owned_migration_with_replacements`](super::SchemaManager::plan_owned_migration_with_replacements) to opt into
+/// replacing specific reviewed indexes.
+///
+/// Replacement steps remain [`MigrationRisk::Destructive`] and still require
+/// [`ApplyOptions::allow_destructive`] at apply time. Any conflicting opaque
+/// index not present in this allowlist continues to fail closed.
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OpaqueIndexReplacements {
+    indexes: std::collections::BTreeSet<(String, String)>,
+}
+
+impl OpaqueIndexReplacements {
+    /// Create an empty allowlist (every opaque catalog index conflict fails closed).
+    pub const fn new() -> Self {
+        Self {
+            indexes: std::collections::BTreeSet::new(),
         }
     }
 
@@ -7745,13 +7777,8 @@ impl PlanOptions {
     /// Replacement steps remain [`MigrationRisk::Destructive`] and still
     /// require [`ApplyOptions::allow_destructive`] at apply time. Any opaque
     /// index conflict not present in this allowlist continues to fail closed.
-    pub fn allow_replacing_opaque_index(
-        mut self,
-        table_name: impl Into<String>,
-        index_name: impl Into<String>,
-    ) -> Self {
-        self.replaceable_opaque_indexes
-            .insert((table_name.into(), index_name.into()));
+    pub fn allow(mut self, table_name: impl Into<String>, index_name: impl Into<String>) -> Self {
+        self.indexes.insert((table_name.into(), index_name.into()));
         self
     }
 
@@ -7761,15 +7788,12 @@ impl PlanOptions {
     /// Replacement steps remain [`MigrationRisk::Destructive`] and still
     /// require [`ApplyOptions::allow_destructive`] at apply time. Any opaque
     /// index conflict not present in this allowlist continues to fail closed.
-    pub fn allow_replacing_opaque_indexes<T, I>(
-        mut self,
-        indexes: impl IntoIterator<Item = (T, I)>,
-    ) -> Self
+    pub fn allow_all<T, I>(mut self, indexes: impl IntoIterator<Item = (T, I)>) -> Self
     where
         T: Into<String>,
         I: Into<String>,
     {
-        self.replaceable_opaque_indexes.extend(
+        self.indexes.extend(
             indexes
                 .into_iter()
                 .map(|(table, index)| (table.into(), index.into())),
@@ -7777,26 +7801,26 @@ impl PlanOptions {
         self
     }
 
+    /// Returns `true` when no opaque catalog indexes are allowlisted for replacement.
+    pub fn is_empty(&self) -> bool {
+        self.indexes.is_empty()
+    }
+
     /// Reviewed `(table_name, index_name)` opaque catalog indexes explicitly
     /// allowlisted for `DropIndex` + `CreateIndex` replacement.
-    pub fn replaceable_opaque_indexes(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.replaceable_opaque_indexes
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.indexes
             .iter()
             .map(|(table, index)| (table.as_str(), index.as_str()))
     }
 
-    #[cfg(feature = "owned-planning-replay")]
-    pub(super) fn has_replaceable_opaque_indexes(&self) -> bool {
-        !self.replaceable_opaque_indexes.is_empty()
-    }
-
-    pub(super) fn allows_replacing_opaque_index(
+    pub(super) fn allows(
         &self,
         backend: DatabaseBackend,
         table_name: &str,
         index_name: &str,
     ) -> bool {
-        if self.replaceable_opaque_indexes.is_empty() {
+        if self.indexes.is_empty() {
             return false;
         }
         let matches_table = |allowed: &str| match backend {
@@ -7831,17 +7855,52 @@ impl PlanOptions {
             }
             DatabaseBackend::Mysql => allowed == index_name,
         };
-        self.replaceable_opaque_indexes
-            .iter()
-            .any(|(allowed_table, allowed_index)| {
-                matches_table(allowed_table) && matches_index(allowed_index)
-            })
+        self.indexes.iter().any(|(allowed_table, allowed_index)| {
+            matches_table(allowed_table) && matches_index(allowed_index)
+        })
     }
 }
 
-impl Default for PlanOptions {
-    fn default() -> Self {
-        Self::managed_tables_only()
+/// Crate-private planning context pairing [`PlanOptions`] with an optional
+/// [`OpaqueIndexReplacements`] allowlist.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PlanSettings<'a> {
+    pub(super) options: PlanOptions,
+    pub(super) opaque_index_replacements: &'a OpaqueIndexReplacements,
+}
+
+impl<'a> PlanSettings<'a> {
+    pub(super) const fn new(
+        options: PlanOptions,
+        opaque_index_replacements: &'a OpaqueIndexReplacements,
+    ) -> Self {
+        Self {
+            options,
+            opaque_index_replacements,
+        }
+    }
+
+    pub(super) fn default_replacements() -> &'static OpaqueIndexReplacements {
+        static EMPTY: OpaqueIndexReplacements = OpaqueIndexReplacements::new();
+        &EMPTY
+    }
+
+    pub(super) fn with_options(options: PlanOptions) -> Self {
+        Self::new(options, Self::default_replacements())
+    }
+
+    pub(super) fn default_settings() -> Self {
+        Self::with_options(PlanOptions::default())
+    }
+
+    pub(super) fn allows_replacing_opaque_index(
+        &self,
+        backend: DatabaseBackend,
+        table_name: &str,
+        index_name: &str,
+    ) -> bool {
+        self.opaque_index_replacements
+            .allows(backend, table_name, index_name)
     }
 }
 

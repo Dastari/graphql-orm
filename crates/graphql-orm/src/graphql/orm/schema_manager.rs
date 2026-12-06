@@ -1,8 +1,9 @@
 use super::core::{
     AppliedMigrationReport, AppliedSchemaUpgrade, ApplyOptions, EntityMetadata,
-    MigrationApplicationMetadata, MigrationRisk, PlanOptions, PlannedMigration,
-    PlannedMigrationStep, PlannedSchemaTarget, PlannedSchemaUpgrade, SchemaAbi, SchemaDiagnostic,
-    SchemaDiagnosticKind, SchemaDiagnosticSeverity, SchemaModel, SchemaPolicy, SchemaTarget,
+    MigrationApplicationMetadata, MigrationRisk, OpaqueIndexReplacements, PlanOptions,
+    PlanSettings, PlannedMigration, PlannedMigrationStep, PlannedSchemaTarget,
+    PlannedSchemaUpgrade, SchemaAbi, SchemaDiagnostic, SchemaDiagnosticKind,
+    SchemaDiagnosticSeverity, SchemaModel, SchemaPolicy, SchemaTarget,
     SchemaTargetValidationReport, SchemaValidationReport,
 };
 use super::execution::{
@@ -10,7 +11,7 @@ use super::execution::{
 };
 use super::migrations::{
     classify_migration_steps_for_backend, opaque_index_mismatch_message, schema_after_stage,
-    try_build_migration_plan_with_options, validate_migration_step_capabilities,
+    try_build_migration_plan_with_settings, validate_migration_step_capabilities,
 };
 use super::owned_schema::{SchemaRef, StepRef};
 use super::rls::{
@@ -250,9 +251,31 @@ impl<'db, B: OrmBackend> SchemaManager<'db, B> {
         target: &SchemaModel,
         options: PlanOptions,
     ) -> crate::Result<PlannedMigration> {
+        self.plan_migration_with_options_and_replacements(
+            version,
+            description,
+            current,
+            target,
+            options,
+            PlanSettings::default_replacements(),
+        )
+    }
+
+    /// Build a structured migration plan with explicit planning options and a
+    /// scoped allowlist of reviewed opaque catalog indexes that may be
+    /// replaced with `DropIndex` + `CreateIndex`.
+    pub fn plan_migration_with_options_and_replacements(
+        &self,
+        version: impl Into<String>,
+        description: impl Into<String>,
+        current: &SchemaModel,
+        target: &SchemaModel,
+        options: PlanOptions,
+        replacements: &OpaqueIndexReplacements,
+    ) -> crate::Result<PlannedMigration> {
         ensure_planning_policy(self.policy(), "plan schema migration")?;
         target.validate_physical_contract()?;
-        let planned_current = schema_current_for_plan(current, target, &options);
+        let planned_current = schema_current_for_plan(current, target, options);
         plan_migration_for_backend::<B>(
             version.into(),
             description.into(),
@@ -260,7 +283,7 @@ impl<'db, B: OrmBackend> SchemaManager<'db, B> {
             target.stable_hash(),
             &planned_current,
             target,
-            &options,
+            PlanSettings::new(options, replacements),
         )
     }
 
@@ -295,12 +318,42 @@ impl<'db, B: OrmBackend> SchemaManager<'db, B> {
     where
         B: IntrospectionBackend,
     {
+        self.plan_migration_to_entities_with_replacements(
+            version,
+            description,
+            entities,
+            options,
+            PlanSettings::default_replacements(),
+        )
+        .await
+    }
+
+    /// Introspect the live database and plan a migration to generated entity
+    /// metadata using explicit planning options and a scoped allowlist of
+    /// reviewed opaque catalog indexes that may be replaced.
+    pub async fn plan_migration_to_entities_with_replacements(
+        &self,
+        version: impl Into<String>,
+        description: impl Into<String>,
+        entities: &[&'static EntityMetadata],
+        options: PlanOptions,
+        replacements: &OpaqueIndexReplacements,
+    ) -> crate::Result<PlannedMigration>
+    where
+        B: IntrospectionBackend,
+    {
         let target = SchemaModel::from_entities(entities);
         let current =
             B::introspect_schema_including(self.database.pool(), &declared_tables([&target]))
                 .await?;
-        let plan =
-            self.plan_migration_with_options(version, description, &current, &target, options)?;
+        let plan = self.plan_migration_with_options_and_replacements(
+            version,
+            description,
+            &current,
+            &target,
+            options,
+            replacements,
+        )?;
         refuse_taken_search_helpers::<B>(self.database.pool(), &plan).await?;
         Ok(plan)
     }
@@ -332,6 +385,30 @@ impl<'db, B: OrmBackend> SchemaManager<'db, B> {
     where
         B: IntrospectionBackend,
     {
+        self.plan_schema_target_with_replacements(
+            version,
+            description,
+            target,
+            options,
+            PlanSettings::default_replacements(),
+        )
+        .await
+    }
+
+    /// Introspect the live database and plan a full schema target using explicit
+    /// planning options and a scoped allowlist of reviewed opaque catalog
+    /// indexes that may be replaced.
+    pub async fn plan_schema_target_with_replacements(
+        &self,
+        version: impl Into<String>,
+        description: impl Into<String>,
+        target: &SchemaTarget,
+        options: PlanOptions,
+        replacements: &OpaqueIndexReplacements,
+    ) -> crate::Result<PlannedSchemaTarget>
+    where
+        B: IntrospectionBackend,
+    {
         ensure_planning_policy(self.policy(), "plan schema target")?;
         target.schema.validate_physical_contract()?;
         // The plan would install the change journal recorder. Refuse a target
@@ -352,7 +429,7 @@ impl<'db, B: OrmBackend> SchemaManager<'db, B> {
             &declared_tables([&target.schema]),
         )
         .await?;
-        let planned_current = schema_current_for_plan(&current, &target.schema, &options);
+        let planned_current = schema_current_for_plan(&current, &target.schema, options);
         let migration = plan_migration_for_backend::<B>(
             version.clone(),
             description.clone(),
@@ -360,7 +437,7 @@ impl<'db, B: OrmBackend> SchemaManager<'db, B> {
             target.schema.stable_hash(),
             &planned_current,
             &target.schema,
-            &options,
+            PlanSettings::new(options, replacements),
         )?;
         refuse_taken_search_helpers::<B>(self.database.pool(), &migration).await?;
         let rls = build_schema_target_rls_plan(B::DIALECT, self.policy(), target);
@@ -708,7 +785,7 @@ impl<'db, B: OrmBackend> SchemaManager<'db, B> {
         );
         let mut stages = Vec::new();
 
-        let default_options = PlanOptions::default();
+        let default_settings = PlanSettings::default_settings();
         for stage in path {
             let planned = plan_migration_for_backend::<B>(
                 stage.version.clone(),
@@ -717,7 +794,7 @@ impl<'db, B: OrmBackend> SchemaManager<'db, B> {
                 stage.target_schema_hash.clone(),
                 &current_schema,
                 &stage.target_schema,
-                &default_options,
+                default_settings,
             )?;
             current_schema = schema_after_stage(&current_schema, &stage.target_schema);
             source_schema_hash = current_schema.stable_hash();
@@ -1060,7 +1137,7 @@ pub(super) fn retain_stage_tables<'a>(
 fn schema_current_for_plan(
     current: &SchemaModel,
     target: &SchemaModel,
-    options: &PlanOptions,
+    options: PlanOptions,
 ) -> SchemaModel {
     if !options.ignore_unmanaged_tables {
         return current.clone();
@@ -1206,7 +1283,7 @@ fn plan_migration_for_backend<B: OrmBackend>(
     target_schema_hash: String,
     current: &SchemaModel,
     target: &SchemaModel,
-    options: &PlanOptions,
+    settings: PlanSettings<'_>,
 ) -> crate::Result<PlannedMigration> {
     if let Some(conflict) = super::migrations::table_identifier_conflict(
         B::DIALECT,
@@ -1222,7 +1299,7 @@ fn plan_migration_for_backend<B: OrmBackend>(
     ) {
         return Err(conflict.into_error());
     }
-    let plan = try_build_migration_plan_with_options(B::DIALECT, current, target, options)?;
+    let plan = try_build_migration_plan_with_settings(B::DIALECT, current, target, settings)?;
     validate_migration_step_capabilities(B::DIALECT, plan.steps.iter().map(StepRef::from))?;
     let steps = classify_migration_steps_for_backend(B::DIALECT, &plan.steps, current);
     let plan_hash = stable_plan_hash(B::DIALECT.name(), &steps, &plan.statements);

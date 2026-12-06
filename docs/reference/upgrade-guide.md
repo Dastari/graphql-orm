@@ -76,12 +76,11 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   legacy unquoted `CONSTRAINT` names against synthesized double-quoted rebuild
   DDL (#1143), supports SQLite `SetCompositeUniques` alongside `CreateIndex`,
   `DropIndex`, and additive `AddColumn` steps on the same table while failing
-  closed on incompatible mixed steps (#1144), and adds scoped opt-in
-  replacement of reviewed `(table_name, index_name)` opaque catalog indexes via
-  `PlanOptions::allow_replacing_opaque_index` /
-  `allow_replacing_opaque_indexes` (keeping default planning fail-closed and
-  allowlisted replacements `Destructive` requiring `allow_destructive`; note
-  `PlanOptions` is now `#[non_exhaustive]` and `Clone`, not `Copy`) (#1145).
+  closed on incompatible mixed steps (#1144), and adds `OpaqueIndexReplacements`
+  plus `*_with_replacements` `SchemaManager` planning methods for scoped opt-in
+  replacement of reviewed `(table_name, index_name)` opaque catalog indexes
+  (keeping `PlanOptions` unchanged, default planning fail-closed, and
+  allowlisted replacements `Destructive` requiring `allow_destructive`) (#1145).
   [Migration](../../MIGRATION.md#02860-sqlite-migration-rebuild-fixes-and-opt-in-opaque-index-replacement)
 - **No action** — ORM/macros 0.285.0 hoists the remaining per-entity repository
   write state machines (`upsert`, `compare_and_swap`, append-only `insert`,

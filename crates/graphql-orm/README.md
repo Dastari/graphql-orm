@@ -13,10 +13,10 @@ supersedes: []
 Version 0.286.0 fixes SQLite live table rebuilds on legacy unquoted
 `CONSTRAINT` names (#1143), supports SQLite `SetCompositeUniques` alongside
 `CreateIndex`, `DropIndex`, and additive `AddColumn` steps on the same table
-(#1144), and adds scoped opt-in replacement of reviewed opaque catalog indexes
-on `PlanOptions` (`allow_replacing_opaque_index` /
-`allow_replacing_opaque_indexes`) while keeping default planning fail-closed
-and replacement destructive (#1145).
+(#1144), and adds `OpaqueIndexReplacements` with `*_with_replacements`
+`SchemaManager` planning methods for scoped opt-in replacement of reviewed
+opaque catalog indexes while keeping `PlanOptions` unchanged, default planning
+fail-closed, and replacement destructive (#1145).
 [Migration](../../MIGRATION.md#02860-sqlite-migration-rebuild-fixes-and-opt-in-opaque-index-replacement).
 
 Version 0.285.0 hoists the remaining generated repository write state machines

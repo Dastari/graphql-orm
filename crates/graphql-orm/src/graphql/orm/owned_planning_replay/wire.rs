@@ -1058,10 +1058,8 @@ pub(super) struct Options {
 impl Decode for Options {
     type Output = PlanOptions;
     fn finish(self) -> PlanOptions {
-        if self.ignore_unmanaged_tables.finish() {
-            PlanOptions::managed_tables_only()
-        } else {
-            PlanOptions::strict()
+        PlanOptions {
+            ignore_unmanaged_tables: self.ignore_unmanaged_tables.finish(),
         }
     }
 }

@@ -12,12 +12,7 @@ supersedes: []
 
 ## 0.286.0: SQLite migration rebuild fixes and opt-in opaque index replacement
 
-**No action** for hosts using `PlanOptions::managed_tables_only()`,
-`PlanOptions::strict()`, or `PlanOptions::default()` (note: `PlanOptions` is
-now `#[non_exhaustive]` and `Clone` instead of `Copy` to hold the scoped
-opaque-index allowlist; update any caller that relied on `PlanOptions: Copy` or
-struct-literal construction). Upgrade `graphql-orm` and `graphql-orm-macros`
-together.
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together.
 
 - **Unquoted legacy SQLite `CONSTRAINT` names (#1143):** SQLite live table
   rebuilds now match `CONSTRAINT <name> CHECK (...)`, `FOREIGN KEY (...)`,
@@ -37,12 +32,16 @@ together.
   `SetCheckConstraints`, foreign-key changes, non-constant-default `AddColumn`,
   `SetAppendOnly`, and search-index changes) continue to fail closed.
 - **Opt-in replacement of reviewed opaque catalog indexes (#1145):**
-  `PlanOptions` adds `allow_replacing_opaque_index(table_name, index_name)`,
-  `allow_replacing_opaque_indexes(...)`, and `replaceable_opaque_indexes()`.
-  Default planning keeps failing closed on any conflicting opaque catalog index.
-  When a conflicting `(table_name, index_name)` pair is explicitly allowlisted,
-  planning emits `DropIndex` + `CreateIndex`, classified as
-  `MigrationRisk::Destructive` and still requiring
+  Adds `OpaqueIndexReplacements` (`new`, `allow`, `allow_all`, `is_empty`,
+  `iter`) alongside additive `SchemaManager` planning methods
+  (`plan_migration_to_entities_with_replacements`,
+  `plan_migration_with_options_and_replacements`,
+  `plan_schema_target_with_replacements`, and
+  `plan_owned_migration_with_replacements`), leaving `PlanOptions` and existing
+  planning methods unchanged. Default planning keeps failing closed on any
+  conflicting opaque catalog index. When a conflicting `(table_name, index_name)`
+  pair is explicitly allowlisted, planning emits `DropIndex` + `CreateIndex`,
+  classified as `MigrationRisk::Destructive` and still requiring
   `ApplyOptions::allow_destructive = true` at apply time.
 
 ## 0.285.0: Hoisted repository writes and default runtime GraphQL max depth 20

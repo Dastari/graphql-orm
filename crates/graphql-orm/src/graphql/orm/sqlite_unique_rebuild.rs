@@ -778,6 +778,8 @@ async fn validate_incoming_keys(
 pub(crate) struct Prepared {
     table: String,
     temporary: String,
+    source_sql: String,
+    source_columns: Vec<String>,
     create: String,
     writable: Vec<String>,
     all: Vec<String>,
@@ -829,6 +831,9 @@ fn alter_table_add_column_target(sql: &str) -> Option<String> {
 
 /// Prepare every directive in `statements`, keyed by statement index, before
 /// the executor runs any migration statement.
+///
+/// Callers must invoke `prepare_all` inside an enclosing transaction that is
+/// rolled back on error.
 ///
 /// Directives are prepared in plan order against the schema as it is now,
 /// except that any `ALTER TABLE <table> ADD COLUMN ...` statements preceding a
@@ -916,15 +921,23 @@ pub(crate) async fn prepare_all<S: AsRef<str>>(
     }
     .await;
     if stage_add_columns {
-        let rollback = sqlx::query("ROLLBACK TO graphql_orm_prepare_all")
+        match sqlx::query("ROLLBACK TO graphql_orm_prepare_all")
             .execute(&mut *conn)
-            .await;
-        let release = sqlx::query("RELEASE graphql_orm_prepare_all")
-            .execute(&mut *conn)
-            .await;
-        if result.is_ok() {
-            rollback?;
-            release?;
+            .await
+        {
+            Ok(_) => {
+                let release = sqlx::query("RELEASE graphql_orm_prepare_all")
+                    .execute(&mut *conn)
+                    .await;
+                if result.is_ok() {
+                    release?;
+                }
+            }
+            Err(rollback_err) => {
+                if result.is_ok() {
+                    return Err(rollback_err);
+                }
+            }
         }
     }
     result
@@ -1108,6 +1121,8 @@ async fn prepare_scheduled(
     Ok(Prepared {
         table,
         temporary,
+        source_sql: sql,
+        source_columns,
         create,
         writable,
         all,
@@ -1223,6 +1238,25 @@ impl Prepared {
         // excused here: the catalog must show that no remaining foreign key
         // references a key this rebuild removes.
         incoming_keys_preserved(conn, &self.table, &self.before, &self.expected, &[]).await?;
+        // Fail closed if the live table shape differs from the shape inspected
+        // during preparation (for example, an unstaged `ALTER TABLE` ran before
+        // this rebuild directive), so a rebuild can never silently drop columns.
+        let live_sql: Option<String> =
+            sqlx::query_scalar("SELECT sql FROM main.sqlite_master WHERE type='table' AND name=?")
+                .bind(&self.table)
+                .fetch_optional(&mut *conn)
+                .await?;
+        if live_sql.as_deref() != Some(self.source_sql.as_str()) {
+            return Err(unsupported());
+        }
+        let live_columns: Vec<String> =
+            sqlx::query_scalar("SELECT name FROM pragma_table_xinfo(?, 'main') ORDER BY cid")
+                .bind(&self.table)
+                .fetch_all(&mut *conn)
+                .await?;
+        if live_columns != self.source_columns {
+            return Err(unsupported());
+        }
         let table = format!("main.{}", quote(&self.table));
         let temporary = format!("main.{}", quote(&self.temporary));
         let columns = std::iter::once(quote(&self.rowid))
@@ -1496,6 +1530,55 @@ mod recovery_tests {
             prepare(&mut tx, input()).await?.apply(&mut tx).await?;
             tx.commit().await?;
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn apply_fails_closed_if_live_table_shape_changes_after_prepare()
+    -> Result<(), sqlx::Error> {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await?;
+        sqlx::query(
+            "CREATE TABLE probe(id TEXT PRIMARY KEY NOT NULL, a TEXT NOT NULL, b TEXT NOT NULL)",
+        )
+        .execute(&pool)
+        .await?;
+        sqlx::query("INSERT INTO probe (id, a, b) VALUES ('1', 'x', 'y')")
+            .execute(&pool)
+            .await?;
+
+        let input = Directive {
+            table: "probe".into(),
+            before: vec![],
+            after: vec![vec!["a".into(), "b".into()]],
+            mixed: false,
+            ddl: None,
+            tighten_text_primary_key: false,
+        };
+
+        let mut tx = pool.begin().await?;
+        let prepared = prepare(&mut tx, input).await?;
+        // Simulate an unstaged ALTER TABLE ADD COLUMN running between prepare and apply.
+        sqlx::query("ALTER TABLE probe ADD COLUMN unstaged TEXT NOT NULL DEFAULT 'keep'")
+            .execute(&mut *tx)
+            .await?;
+        let err = prepared
+            .apply(&mut tx)
+            .await
+            .expect_err("apply must fail closed when live columns differ from prepared shape");
+        assert!(
+            err.to_string().contains("UnsupportedCapability"),
+            "expected UnsupportedCapability, got: {err}"
+        );
+        // The unstaged column must still exist (never silently dropped by a rebuild).
+        let cols: Vec<String> =
+            sqlx::query_scalar("SELECT name FROM pragma_table_xinfo('probe', 'main') ORDER BY cid")
+                .fetch_all(&mut *tx)
+                .await?;
+        assert_eq!(cols, vec!["id", "a", "b", "unstaged"]);
+        tx.rollback().await?;
         Ok(())
     }
 }

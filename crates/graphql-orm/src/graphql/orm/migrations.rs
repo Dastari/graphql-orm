@@ -2207,7 +2207,7 @@ pub fn diff_schema_models_for_backend(
             &SchemaRef::from(target),
             DefaultEquivalence::Pinned8e1,
             false,
-            &super::core::PlanOptions::default(),
+            super::core::PlanSettings::default_settings(),
         )
         .expect("a structural diff only lists proposed steps")
         .into_iter()
@@ -2223,23 +2223,23 @@ pub(super) fn diff_schema_views_with(
     target: &SchemaRef<'_>,
     equivalence: DefaultEquivalence,
 ) -> crate::Result<Vec<OwnedMigrationStep>> {
-    diff_schema_views_with_options(
+    diff_schema_views_with_settings(
         backend,
         current,
         target,
         equivalence,
-        &super::core::PlanOptions::default(),
+        super::core::PlanSettings::default_settings(),
     )
 }
 
-pub(super) fn diff_schema_views_with_options(
+pub(super) fn diff_schema_views_with_settings(
     backend: DatabaseBackend,
     current: &SchemaRef<'_>,
     target: &SchemaRef<'_>,
     equivalence: DefaultEquivalence,
-    options: &super::core::PlanOptions,
+    settings: super::core::PlanSettings<'_>,
 ) -> crate::Result<Vec<OwnedMigrationStep>> {
-    diff_schema_steps(backend, current, target, equivalence, true, options)
+    diff_schema_steps(backend, current, target, equivalence, true, settings)
 }
 
 pub(super) fn opaque_index_mismatch_message(table: &str, name: &str) -> String {
@@ -2276,7 +2276,7 @@ fn diff_schema_steps(
     target: &SchemaRef<'_>,
     equivalence: DefaultEquivalence,
     reject_opaque_conflicts: bool,
-    options: &super::core::PlanOptions,
+    settings: super::core::PlanSettings<'_>,
 ) -> crate::Result<Vec<OwnedMigrationStep>> {
     let current_tables = current
         .tables
@@ -2401,7 +2401,7 @@ fn diff_schema_steps(
             if let Some(current_index) = current_indexes.get(index_name) {
                 if current_index.has_opaque_catalog_metadata() {
                     if *current_index != *index {
-                        if options.allows_replacing_opaque_index(backend, table_name, index_name) {
+                        if settings.allows_replacing_opaque_index(backend, table_name, index_name) {
                             steps.push(OwnedMigrationStep::DropIndex {
                                 table_name: table_name.clone(),
                                 index_name: index_name.clone(),
@@ -4819,26 +4819,26 @@ pub fn try_build_migration_plan(
     current: &SchemaModel,
     target: &SchemaModel,
 ) -> crate::Result<MigrationPlan> {
-    try_build_migration_plan_with_options(
+    try_build_migration_plan_with_settings(
         backend,
         current,
         target,
-        &super::core::PlanOptions::default(),
+        super::core::PlanSettings::default_settings(),
     )
 }
 
-pub(super) fn try_build_migration_plan_with_options(
+pub(super) fn try_build_migration_plan_with_settings(
     backend: DatabaseBackend,
     current: &SchemaModel,
     target: &SchemaModel,
-    options: &super::core::PlanOptions,
+    settings: super::core::PlanSettings<'_>,
 ) -> crate::Result<MigrationPlan> {
-    let plan = build_migration_plan_views_with_options(
+    let plan = build_migration_plan_views_with_settings(
         backend,
         &SchemaRef::from(current),
         &SchemaRef::from(target),
         DefaultEquivalence::Pinned8e1,
-        options,
+        settings,
     )?;
     Ok(MigrationPlan {
         backend: plan.backend,
@@ -4859,33 +4859,33 @@ pub(super) fn build_migration_plan_views_with(
     target: &SchemaRef<'_>,
     equivalence: DefaultEquivalence,
 ) -> crate::Result<OwnedMigrationPlan> {
-    build_migration_plan_views_with_options(
+    build_migration_plan_views_with_settings(
         backend,
         current,
         target,
         equivalence,
-        &super::core::PlanOptions::default(),
+        super::core::PlanSettings::default_settings(),
     )
 }
 
-pub(super) fn build_migration_plan_views_with_options(
+pub(super) fn build_migration_plan_views_with_settings(
     backend: DatabaseBackend,
     current: &SchemaRef<'_>,
     target: &SchemaRef<'_>,
     equivalence: DefaultEquivalence,
-    options: &super::core::PlanOptions,
+    settings: super::core::PlanSettings<'_>,
 ) -> crate::Result<OwnedMigrationPlan> {
     let empty_extensions = Vec::new();
     let mut target_for_backend = target.clone();
     if backend != DatabaseBackend::Postgres {
         target_for_backend.extensions = &empty_extensions;
     }
-    let steps = diff_schema_views_with_options(
+    let steps = diff_schema_views_with_settings(
         backend,
         current,
         &target_for_backend,
         equivalence,
-        options,
+        settings,
     )?;
     let statements = render_owned_plan_steps(backend, current, &target_for_backend, &steps);
     Ok(OwnedMigrationPlan {
@@ -8362,71 +8362,61 @@ mod backend_risk_regressions {
     }
 
     #[test]
-    fn plan_options_opaque_index_allowlist_respects_backend_identifier_rules() {
-        use super::super::core::PlanOptions;
+    fn opaque_index_replacements_respect_backend_identifier_rules() {
+        use super::super::core::OpaqueIndexReplacements;
 
-        let default = PlanOptions::managed_tables_only();
-        assert!(!default.allows_replacing_opaque_index(
+        let default = OpaqueIndexReplacements::default();
+        assert!(default.is_empty());
+        assert!(!default.allows(
             DatabaseBackend::Sqlite,
             "requests",
             "idx_requests_pending_expiry"
         ));
 
-        let sqlite_opts = PlanOptions::managed_tables_only()
-            .allow_replacing_opaque_index("Requests", "[IDX_Requests_Pending_Expiry]");
-        assert!(sqlite_opts.allows_replacing_opaque_index(
+        let sqlite_replacements =
+            OpaqueIndexReplacements::new().allow("Requests", "[IDX_Requests_Pending_Expiry]");
+        assert!(!sqlite_replacements.is_empty());
+        assert!(sqlite_replacements.allows(
             DatabaseBackend::Sqlite,
             "requests",
             "idx_requests_pending_expiry"
         ));
-        assert!(sqlite_opts.allows_replacing_opaque_index(
+        assert!(sqlite_replacements.allows(
             DatabaseBackend::Sqlite,
             "\"requests\"",
             "`idx_requests_pending_expiry`"
         ));
-        assert!(!sqlite_opts.allows_replacing_opaque_index(
-            DatabaseBackend::Sqlite,
-            "requests",
-            "idx_other"
-        ));
+        assert!(!sqlite_replacements.allows(DatabaseBackend::Sqlite, "requests", "idx_other"));
 
-        let pg_opts = PlanOptions::managed_tables_only()
-            .allow_replacing_opaque_index("public.Requests", "IDX_Pending")
-            .allow_replacing_opaque_index("\"MixedTable\"", "\"MixedIdx\"");
-        assert!(pg_opts.allows_replacing_opaque_index(
+        let pg_replacements = OpaqueIndexReplacements::new()
+            .allow("public.Requests", "IDX_Pending")
+            .allow("\"MixedTable\"", "\"MixedIdx\"");
+        assert!(pg_replacements.allows(
             DatabaseBackend::Postgres,
             "public.requests",
             "idx_pending"
         ));
-        assert!(pg_opts.allows_replacing_opaque_index(
+        assert!(pg_replacements.allows(
             DatabaseBackend::Postgres,
             "\"MixedTable\"",
             "\"MixedIdx\""
         ));
-        assert!(!pg_opts.allows_replacing_opaque_index(
-            DatabaseBackend::Postgres,
-            "mixedtable",
-            "mixedidx"
-        ));
-        assert!(!pg_opts.allows_replacing_opaque_index(
-            DatabaseBackend::Postgres,
-            "requests",
-            "idx_pending"
-        ));
+        assert!(!pg_replacements.allows(DatabaseBackend::Postgres, "mixedtable", "mixedidx"));
+        assert!(!pg_replacements.allows(DatabaseBackend::Postgres, "requests", "idx_pending"));
 
-        let mssql_opts = PlanOptions::managed_tables_only()
-            .allow_replacing_opaque_index("[dbo].[requests]", "[idx_requests_pending_expiry]");
-        assert!(mssql_opts.allows_replacing_opaque_index(
+        let mssql_replacements = OpaqueIndexReplacements::new()
+            .allow("[dbo].[requests]", "[idx_requests_pending_expiry]");
+        assert!(mssql_replacements.allows(
             DatabaseBackend::Mssql,
             "requests",
             "idx_requests_pending_expiry"
         ));
-        assert!(mssql_opts.allows_replacing_opaque_index(
+        assert!(mssql_replacements.allows(
             DatabaseBackend::Mssql,
             "dbo.requests",
             "idx_requests_pending_expiry"
         ));
-        assert!(!mssql_opts.allows_replacing_opaque_index(
+        assert!(!mssql_replacements.allows(
             DatabaseBackend::Mssql,
             "Requests",
             "idx_requests_pending_expiry"
