@@ -18,6 +18,7 @@ use graphql_orm_router::{
     AuthenticationProvider, JwksAuthenticationConfig, JwksAuthenticationProvider, RouterConfig,
     StaticSubgraph,
 };
+use hive_router::ntex;
 use jsonwebtoken::{
     Algorithm, EncodingKey,
     jwk::{Jwk, JwkSet, PublicKeyUse},

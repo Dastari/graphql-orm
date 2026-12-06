@@ -304,6 +304,19 @@ pub trait AuthenticationProvider: Send + Sync + fmt::Debug + 'static {
     fn refresh(&self) -> BoxFuture<'_, Result<(), AuthenticationError>> {
         Box::pin(async { Ok(()) })
     }
+
+    /// Waits for an in-process notification that
+    /// [`authority_generation`](Self::authority_generation) or
+    /// [`verification_generation`](Self::verification_generation) may have
+    /// changed.
+    ///
+    /// Providers that publish key-set or role-catalogue refreshes in process
+    /// may override this so active long-lived transports re-check immediately
+    /// instead of waiting for the shared periodic check. The default returns
+    /// `None`.
+    fn wait_for_authority_change(&self) -> Option<BoxFuture<'_, ()>> {
+        None
+    }
 }
 
 /// Matching boundary shared by router preflight and subgraph policy adapters.
@@ -472,16 +485,29 @@ impl AuthorizationCatalog {
         matcher: &dyn ScopeMatcher,
         variable_resolution: VariableResolution,
     ) -> Vec<AuthorizationDenial> {
-        let mut effective_variables = variables.clone();
-        if let Some(definitions) = &operation.variable_definitions {
-            for definition in definitions {
-                if let Some(default) = &definition.default_value {
-                    effective_variables
-                        .entry(definition.name.clone())
-                        .or_insert_with(|| default.into());
+        let needs_defaults = operation
+            .variable_definitions
+            .as_ref()
+            .is_some_and(|definitions| {
+                definitions.iter().any(|definition| {
+                    definition.default_value.is_some() && !variables.contains_key(&definition.name)
+                })
+            });
+        let effective_variables = if needs_defaults {
+            let mut merged = variables.clone();
+            if let Some(definitions) = &operation.variable_definitions {
+                for definition in definitions {
+                    if let Some(default) = &definition.default_value
+                        && !merged.contains_key(&definition.name)
+                    {
+                        merged.insert(definition.name.clone(), default.into());
+                    }
                 }
             }
-        }
+            std::borrow::Cow::Owned(merged)
+        } else {
+            std::borrow::Cow::Borrowed(variables)
+        };
         let root_type = match operation.operation_kind {
             None | Some(OperationKind::Query) => RootOperationType::Query,
             Some(OperationKind::Mutation) => RootOperationType::Mutation,
@@ -1654,6 +1680,74 @@ mod tests {
                 .unwrap_err()
                 .kind(),
             AuthenticationErrorKind::Unavailable
+        );
+    }
+
+    #[test]
+    fn authorize_operation_handles_borrowed_and_defaulted_variables_equivalently() {
+        let catalog = entity_catalog(vec![
+            zone_operation(AuthorizationRequirement::AllScopes {
+                scopes: vec![ScopeTemplate::parse("zones.{id}.read").unwrap()],
+            }),
+            diagnostics_operation(),
+        ]);
+        let principal_a = AuthenticatedPrincipal::new("subject", ["zones.a.read"], None).unwrap();
+        let principal_b = AuthenticatedPrincipal::new("subject", ["zones.b.read"], None).unwrap();
+
+        // 1. No variable defaults -> borrowed fast path.
+        assert!(
+            denials(
+                &catalog,
+                "query($id: ID!) { zone(id: $id) { id } }",
+                &[("id", "a")],
+                Some(&principal_a),
+                VariableResolution::Complete,
+            )
+            .is_empty()
+        );
+
+        // 2. Variable has a default, caller supplies override -> borrowed fast path uses override.
+        assert!(
+            denials(
+                &catalog,
+                "query($id: ID! = \"a\") { zone(id: $id) { id } }",
+                &[("id", "b")],
+                Some(&principal_b),
+                VariableResolution::Complete,
+            )
+            .is_empty()
+        );
+        assert!(
+            !denials(
+                &catalog,
+                "query($id: ID! = \"a\") { zone(id: $id) { id } }",
+                &[("id", "b")],
+                Some(&principal_a),
+                VariableResolution::Complete,
+            )
+            .is_empty()
+        );
+
+        // 3. Variable has a default, caller omits it -> default merges and authorizes against "a".
+        assert!(
+            denials(
+                &catalog,
+                "query($id: ID! = \"a\") { zone(id: $id) { id } }",
+                &[],
+                Some(&principal_a),
+                VariableResolution::Complete,
+            )
+            .is_empty()
+        );
+        assert!(
+            !denials(
+                &catalog,
+                "query($id: ID! = \"a\") { zone(id: $id) { id } }",
+                &[],
+                Some(&principal_b),
+                VariableResolution::Complete,
+            )
+            .is_empty()
         );
     }
 }

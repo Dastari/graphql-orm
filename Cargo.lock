@@ -3279,7 +3279,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-router"
-version = "0.26.0"
+version = "0.28.0"
 dependencies = [
  "agql-auth",
  "arc-swap",
@@ -3292,7 +3292,6 @@ dependencies = [
  "graphql-orm-router-protocol",
  "hive-router",
  "jsonwebtoken",
- "ntex",
  "opentelemetry",
  "proptest",
  "reqwest 0.13.4",
@@ -3311,7 +3310,7 @@ dependencies = [
 
 [[package]]
 name = "graphql-orm-router-protocol"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "serde",
  "serde_json",

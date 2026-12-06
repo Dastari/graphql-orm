@@ -79,6 +79,27 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   `scalar_object` dispatch to entities with `federation_key` and
   `derived_scalar` fields without changing generated public APIs, SDL, or SQL.
   [Migration](../../MIGRATION.md#02850-hoisted-repository-write-modes-and-extended-scalar-object-dispatch)
+- **No action** — Router 0.28.0 (skipping `0.27.0` reserved on `next/breaking`)
+  removes per-request persisted-document `Mutex` and JWT `RwLock` contention
+  via `ArcSwap`, single-pass JWS header validation, and precomputed
+  `Validation`; replaces per-connection 500 ms WebSocket authority polling with
+  a shared gateway-wide monitor and optional
+  `AuthenticationProvider::wait_for_authority_change` push hook; adds `O(1)`
+  WebSocket operation lookup and scales the bounded per-connection bridge queue
+  with `broadcastCapacity.clamp(32, 4096)`; deduplicates Federation SDL parses,
+  moves candidate snapshot builds to `spawn_blocking`, fetches subgraph
+  refreshes concurrently, avoids redundant variable/URL/policy work on request
+  hot paths, raises byte-route `STREAM_BUFFER_CHUNKS` to 8, adds
+  `PreparedRouter::run_until_shutdown_with_listener`, moves public-API wire
+  tests to `tests/wire_integration/`, and drops the redundant direct `ntex`
+  dev-dependency.
+  [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0260-to-0280-hot-path-performance-and-wire-test-separation)
+- **No action** — Router protocol 0.7.0 streams protocol JSON fingerprinting
+  directly into SHA-256, eliminates redundant authorization-fingerprint passes
+  and deep descriptor/extension clones during building and validation, and
+  removes temporary `String` allocations in GraphQL-name and scope-template
+  validation. Wire format, fingerprints, and public APIs are unchanged.
+  [Router protocol migration](../../crates/graphql-orm-router-protocol/MIGRATION.md#060-to-070-streaming-fingerprinting-and-zero-clone-descriptor-builds)
 - **No action** — Storage 0.29.0 pipelines up to four non-overlapping SMB2
   WRITE requests per upload (bounded by `max_transfer_concurrency`, recovering
   the shared connection on mid-pipeline cancellation or retryable drain

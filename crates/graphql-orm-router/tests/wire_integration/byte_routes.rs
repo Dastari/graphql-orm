@@ -4,7 +4,7 @@
 //! process runs an authenticated router with byte routes and an admin listener.
 
 use super::*;
-use crate::ByteRoute;
+use graphql_orm_router::ByteRoute;
 
 const BYTES_ENDPOINT_ENV: &str = "GRAPHQL_ORM_ROUTER_WIRE_BYTES_ENDPOINT";
 const DOWN_ENDPOINT_ENV: &str = "GRAPHQL_ORM_ROUTER_WIRE_DOWN_ENDPOINT";
@@ -14,8 +14,11 @@ const LARGE_BODY_BYTES: usize = 128 * 1024 * 1024;
 const MAX_STREAMING_PEAK_GROWTH_BYTES: u64 = 48 * 1024 * 1024;
 
 pub(super) async fn run_child() {
-    let public_address = child_listener_address();
-    let admin_address = child_listener_address();
+    let public_listener = bind_public_child_listener();
+    let public_address = public_listener.local_addr().unwrap();
+    let admin_listener = TcpListener::bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
+        .expect("owned admin listener");
+    let admin_address = admin_listener.local_addr().unwrap();
     let bytes = env::var(BYTES_ENDPOINT_ENV).expect("byte upstream endpoint");
     let down = env::var(DOWN_ENDPOINT_ENV).expect("unreachable endpoint");
     let products = StaticSubgraph::new(
@@ -79,11 +82,15 @@ pub(super) async fn run_child() {
         .with_byte_route(
             ByteRoute::new("/single", format!("{bytes}/files")).with_max_concurrent_requests(1),
         );
-    config
+    let prepared = config
         .prepare()
         .await
-        .expect("byte route router should prepare")
-        .run()
+        .expect("byte route router should prepare");
+    drop(admin_listener);
+    report_bound_listener("public", public_address);
+    report_bound_listener("admin", admin_address);
+    prepared
+        .run_until_shutdown_with_listener(futures::future::pending(), public_listener)
         .await
         .expect("byte route router should run");
 }
@@ -124,7 +131,7 @@ impl Fixture {
         let down = ByteUpstream::start_unavailable();
         let child = Command::new(env::current_exe().expect("test executable path"))
             .arg("--exact")
-            .arg("federation::wire_tests::router_child_entrypoint")
+            .arg("router_child_entrypoint")
             .arg("--nocapture")
             .env(CHILD_ENV, "byte-routes")
             .env(PRODUCTS_ENDPOINT_ENV, products.endpoint())
