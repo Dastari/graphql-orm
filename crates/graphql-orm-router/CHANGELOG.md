@@ -10,6 +10,23 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.29.0
+
+- **No action** (refs #1141). Harden the shared WebSocket authority monitor
+  lifecycle in `SubscriptionGateway`:
+  - Trigger an immediate initial watch broadcast before subscribing the new
+    receiver whenever the shared authority monitor respawns while existing
+    receivers are already subscribed (such as after an abnormal abort, panic, or
+    worker shutdown), so already-open sockets re-check their recorded
+    generations against current provider generations and never miss a rotation
+    across monitor death.
+  - Replace the lock-free `AtomicBool` start/stop handover with a small
+    `std::sync::Mutex` (never held across `.await`) and monotonic monitor
+    generation tracking serializing startup, `all_closed` idle shutdown, and
+    drop-guard cleanup so a concurrent subscriber can never be stranded without
+    a running monitor.
+  [Migration](MIGRATION.md#0280-to-0290-shared-authority-monitor-respawn-and-shutdown-handover-hardening)
+
 ## Unreleased - 0.28.0
 
 - **No action** (refs #1034; version `0.27.0` is reserved on `next/breaking`).
