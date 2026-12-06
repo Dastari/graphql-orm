@@ -10,6 +10,21 @@ supersedes: []
 
 # Changelog
 
+## Unreleased - 0.52.0
+
+- **Maintainability (internal module decomposition and test organization, #1035):**
+  - Decomposed `src/query_plans.rs` (14,435 LOC) into focused private submodules
+    under `src/query_plans/` (`mod.rs`, `options.rs`, `query.rs`, `aggregate.rs`,
+    `mutation.rs`, `subscription.rs`, `diagnostics.rs`, `finished_schema.rs`,
+    `capability_compile.rs`, `schema.rs`, `generated_shapes.rs`,
+    `input_ownership.rs`, `compile.rs`, `support.rs`, and white-box `tests.rs`)
+    with zero public API, schema, fingerprint, or behavioral changes.
+  - Extracted 45 black-box public-API query-plan tests from `src/query_plans/`
+    into a single grouped integration test binary under `tests/query_plans/`,
+    retaining all 23 white-box internal tests in `src/query_plans/tests.rs`
+    with exact test-count parity (133 tests total).
+  [Migration](MIGRATION.md#0520-internal-query_plans-module-decomposition-and-black-box-test-extraction)
+
 ## Unreleased - 0.51.0
 
 - **Performance (subscription capability compilation, #1035):**

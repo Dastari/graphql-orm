@@ -10,6 +10,13 @@ supersedes: []
 
 # `graphql-orm-ai-tool-profiles`
 
+AI tool profiles 0.52.0 (**No action**) decomposes `src/query_plans.rs` into
+focused private submodules under `src/query_plans/` and moves 45 black-box
+public-API tests into a grouped integration test suite under
+`tests/query_plans/` (#1035). Public APIs, schemas, and fingerprints are
+unchanged.
+See the [migration guide](MIGRATION.md#0520-internal-query_plans-module-decomposition-and-black-box-test-extraction).
+
 AI tool profiles 0.51.0 (**No action**) compiles replayable subscription
 capabilities without building and discarding intermediate query-mode plan
 schemas and documents the deterministic lazy-rebuild invariant on
