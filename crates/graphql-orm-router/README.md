@@ -10,6 +10,15 @@ supersedes: []
 
 # graphql-orm-router
 
+Version 0.29.0 hardens the shared WebSocket authority monitor lifecycle:
+respawning the monitor while existing receivers remain subscribed triggers an
+immediate initial broadcast so already-open sockets re-check their recorded
+generations across an abnormal monitor exit, and monitor startup, clean idle
+shutdown, and drop-guard cleanup are serialized under a `std::sync::Mutex`
+(never held across `.await`) so a concurrent subscriber is never stranded
+without a running monitor. See
+[MIGRATION.md](MIGRATION.md#0280-to-0290-shared-authority-monitor-respawn-and-shutdown-handover-hardening).
+
 Version 0.28.0 (non-breaking; `0.27.0` is reserved on `next/breaking`) removes
 per-request `Mutex` and `RwLock` contention on persisted-document pinning and
 JWT verification, replaces per-connection WebSocket authority polling with a

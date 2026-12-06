@@ -3,7 +3,7 @@ title: Cumulative upgrade guide
 kind: reference
 status: active
 owner: workspace-maintainers
-last_reviewed: 2026-12-05
+last_reviewed: 2026-12-06
 review_by: 2027-06-04
 supersedes: []
 ---
@@ -78,6 +78,13 @@ Commit `5846cfea230f` · [release notes](https://github.com/Dastari/graphql-orm/
 
 Packages (changed in bold): **`graphql-orm` 0.286.0**; **`graphql-orm-macros` 0.286.0**; `graphql-orm-operation-catalog` 0.21.0; **`graphql-orm-storage` 0.29.0**; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.34.0; **`graphql-orm-ai` 0.200.0**; `graphql-orm-ai-harnesses` 0.2.0; **`graphql-orm-router-protocol` 0.7.0**; **`graphql-orm-router` 0.28.0**.
 
+- **No action** — Router 0.29.0 hardens the shared WebSocket authority monitor
+  lifecycle: respawning the monitor while existing receivers remain subscribed
+  triggers an immediate broadcast so open sockets re-check recorded generations
+  across abnormal monitor exits, and startup, `all_closed` idle shutdown, and
+  drop-guard cleanup are serialized under a `std::sync::Mutex` (never held
+  across `.await`) so concurrent subscribers cannot be stranded (#1141).
+  [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0280-to-0290-shared-authority-monitor-respawn-and-shutdown-handover-hardening)
 - **No action** — ORM/macros 0.286.0 fixes SQLite live table rebuilds matching
   legacy unquoted `CONSTRAINT` names against synthesized double-quoted rebuild
   DDL (#1143), supports SQLite `SetCompositeUniques` alongside `CreateIndex`,

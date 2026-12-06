@@ -10,6 +10,26 @@ supersedes: []
 
 # graphql-orm-router migration guide
 
+## 0.28.0 to 0.29.0: shared authority monitor respawn and shutdown handover hardening
+
+**No action.** This release is strictly internal and non-breaking. Existing
+configurations, public APIs, wire contracts, and WebSocket close semantics are
+unchanged.
+
+1. **Immediate re-check broadcast on abnormal monitor respawn (No action):**
+   When `SubscriptionGateway` respawns its shared authority monitor while
+   existing receivers are already subscribed (after an abnormal task abort,
+   panic, or worker shutdown), it broadcasts an immediate wake-up before
+   subscribing the new receiver so already-open WebSocket connections re-check
+   their recorded authority and verification key generations against current
+   provider state.
+2. **Serialized clean-shutdown handover (No action):** Monitor startup,
+   `all_closed` idle shutdown, and drop-guard cleanup are serialized under a
+   small `std::sync::Mutex` (never held across `.await`) with monotonic monitor
+   generation tracking, eliminating the memory-ordering race where a concurrent
+   subscriber could observe the monitor as running right before idle shutdown
+   cleared it.
+
 ## 0.26.0 to 0.28.0: hot-path performance and wire-test separation
 
 **No action.** Version `0.27.0` is reserved on the `next/breaking` branch; this
