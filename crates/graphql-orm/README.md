@@ -10,6 +10,13 @@ supersedes: []
 
 # `graphql-orm`
 
+Version 0.294.0 (skipping `0.293.0`, reserved on `next/breaking`) groups 15
+SQLite-only integration tests into three harnesses
+(`sqlite_authorization_contracts`, `sqlite_federation_keys`, and
+`sqlite_write_exposure_contracts`) with no public API or runtime changes
+(refs #771).
+[Testing guide](../../docs/development/testing.md#orm-integration-test-harnesses).
+
 Version 0.292.0 makes `ORDER BY` column deduplication handle quoted column names
 containing dots or quote characters and apply dialect-aware case matching across
 SQL Server, SQLite, and PostgreSQL, guards sort-deduplication placeholder counts

@@ -283,7 +283,9 @@ the lane.
 | `runtime_repository_contracts` | `runtime_auto_actor`, `runtime_auto_timestamps`, `runtime_dependent_deletes` |
 | `runtime_schema_contracts` | `runtime_descriptions`, `runtime_filters`, `runtime_identity_goldens`, `runtime_label_fields` |
 | `sqlite_append_only` | `append_only`, `append_only_composite`, `append_only_create_authorization` |
+| `sqlite_authorization_contracts` | `authorization_error_contract`, `custom_operation_authorization`, `field_safety`, `keyless_field_policy`, `post_image_reader_scope`, `read_predicate_negation_delivery`, `relation_operation_assurance` |
 | `sqlite_closure_contracts` | `closure_sqlite_collation`, `closure_sqlite_goldens` |
+| `sqlite_federation_keys` | `federation_entity_keys_execution`, `federation_entity_keys_sdl`, `federation_operation_roots` |
 | `sqlite_federation_subgraphs` | `federation_shareable_aggregate_results`, `federation_shareable_page_info`, `federation_stub_only_subgraph` |
 | `sqlite_generated_root_contracts` | `recheck386_descriptions`, `review386_error_probes`, `review386_hidden_probes` |
 | `sqlite_input_disclosure` | `custom_input_disclosure_roots`, `generated_input_disclosure` |
@@ -299,6 +301,7 @@ the lane.
 | `sqlite_subscription_authority` | `composite_readonly_subscriptions`, `subscription_integer_keys` |
 | `sqlite_transaction_contracts` | `transaction_api`, `transaction_authority`, `transaction_extensions` |
 | `sqlite_write_contracts` | `conditional_update`, `update_assignment_field_names`, `write_authorization_fences` |
+| `sqlite_write_exposure_contracts` | `generated_mutation_exposure`, `repository_field_write_decisions`, `sqlx_free_boundary`, `standalone_create_hook_id`, `zero_public_write_inputs` |
 | `write_assurance_contracts` | `managed_version`, `update_assurance`, `update_assurance_registry` |
 | `write_scope_contracts` | `bulk_write_targets`, `transaction_scope_backends` |
 

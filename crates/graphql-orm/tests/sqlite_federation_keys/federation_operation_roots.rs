@@ -6,7 +6,7 @@
 )))]
 #![cfg(feature = "sqlite")]
 
-#[path = "support/federation_sdl.rs"]
+#[path = "../support/federation_sdl.rs"]
 mod federation_sdl;
 
 use federation_sdl::ParsedFederationSchema;

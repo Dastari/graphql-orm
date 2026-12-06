@@ -10,6 +10,17 @@ supersedes: []
 
 # Migration Guide
 
+## 0.294.0: SQLite integration test harnesses
+
+**No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together (skipping
+`0.293.0`, reserved on `next/breaking`). Public APIs, GraphQL SDL, operation
+catalogues, and authorization invariants remain unchanged. Repository
+contributors can run the grouped harnesses with
+`cargo test -p graphql-orm --test sqlite_authorization_contracts`,
+`cargo test -p graphql-orm --test sqlite_federation_keys`, and
+`cargo test -p graphql-orm --test sqlite_write_exposure_contracts`.
+[Testing guide](docs/development/testing.md#orm-integration-test-harnesses)
+
 ## 0.292.0: Dialect-aware sort deduplication, replay reaper recovery, and Inflector removal
 
 **No action.** Upgrade `graphql-orm` and `graphql-orm-macros` together (skipping
