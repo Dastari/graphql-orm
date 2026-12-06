@@ -6,7 +6,7 @@ use std::{
 };
 
 use arc_swap::ArcSwap;
-use futures::lock::Mutex;
+use futures::{StreamExt as _, lock::Mutex};
 use graphql_orm_router_protocol::{RootOperationType, SubgraphDescriptor};
 use hive_router::plugins::hooks::on_supergraph_load::SupergraphOptions;
 use reqwest::{Client, StatusCode, header::IF_NONE_MATCH};
@@ -21,6 +21,7 @@ use crate::{
     },
     http_body::{FetchError, USER_AGENT, fetch_bounded},
     metrics::{RouterMetrics, RouterMetricsSnapshot},
+    network::EndpointValidation,
     node_lookup::NodeLookupConfig,
     server::ActiveGraphIdentity,
 };
@@ -33,6 +34,8 @@ pub(crate) struct FetchLimits {
 }
 
 const MAX_ADMISSION_ATTEMPTS: usize = 256;
+/// Maximum number of subgraph refresh fetches executed concurrently in one round.
+const MAX_CONCURRENT_REFRESH_FETCHES: usize = 16;
 
 /// Durable source category for one process-local subgraph record.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -345,7 +348,7 @@ struct SourceRecord {
     observed: Option<FetchedSubgraph>,
     client: Option<Client>,
     source_kind: SubgraphSourceKind,
-    execution_policy: Option<NetworkPolicy>,
+    execution_policy: Option<Arc<NetworkPolicy>>,
     state: SubgraphRuntimeState,
     active: bool,
     observed_fingerprint: Option<String>,
@@ -375,7 +378,19 @@ struct LifecycleState {
 #[derive(Clone)]
 struct ExecutionTarget {
     endpoint: String,
-    policy: NetworkPolicy,
+    policy: Arc<NetworkPolicy>,
+    validation: EndpointValidation,
+}
+
+impl ExecutionTarget {
+    fn new(endpoint: String, policy: Arc<NetworkPolicy>) -> Self {
+        let validation = policy.classify_execution_endpoint(&endpoint);
+        Self {
+            endpoint,
+            policy,
+            validation,
+        }
+    }
 }
 
 /// Execution targets pinned to one immutable [`ActiveRouterGraph`].
@@ -401,11 +416,20 @@ impl ExecutionTargets {
                 "dynamic GraphQL endpoint changed after admission",
             ));
         }
-        target
-            .policy
-            .resolve_url(endpoint, "dynamic GraphQL endpoint")
-            .await
-            .map(|_| ())
+        match &target.validation {
+            EndpointValidation::ValidatedIpLiteral => Ok(()),
+            EndpointValidation::Domain { host, port } => {
+                target
+                    .policy
+                    .validate_domain(host, *port, "dynamic GraphQL endpoint")
+                    .await
+            }
+            EndpointValidation::FullResolve => target
+                .policy
+                .resolve_url(endpoint, "dynamic GraphQL endpoint")
+                .await
+                .map(|_| ()),
+        }
     }
 }
 
@@ -428,9 +452,14 @@ impl GraphOptions {
 
 pub(crate) struct GraphLifecycle {
     active: ArcSwap<ActiveRouterGraph>,
-    /// Network fetches never hold this lock. Candidate construction may read
-    /// the bounded private manifest snapshot before atomic publication.
+    /// Protects process-local subgraph records and status metadata. Network
+    /// fetches and blocking candidate composition never hold this lock.
+    /// Lock order: `refresh_round -> composition_lock -> state`.
     state: Mutex<LifecycleState>,
+    /// Serializes candidate graph composition and publication across `refresh`,
+    /// `remove`, and `register_dynamic` without holding `state` across
+    /// `spawn_blocking`.
+    composition_lock: Mutex<()>,
     /// Serializes refresh rounds, including their network I/O.
     refresh_round: Mutex<()>,
     client: Client,
@@ -528,6 +557,7 @@ impl GraphLifecycle {
                 last_composition_error: None,
                 last_persisted_documents_error: None,
             }),
+            composition_lock: Mutex::new(()),
             refresh_round: Mutex::new(()),
             client,
             fetch_limits,
@@ -579,11 +609,16 @@ impl GraphLifecycle {
         };
         let mut successful = BTreeMap::new();
         let mut failures = BTreeMap::new();
-        for (name, generation, config, previous, client) in enabled {
-            match self
-                .fetch_with_retries(client.as_ref().unwrap_or(&self.client), &config, &previous)
-                .await
-            {
+        let mut fetches = futures::stream::iter(enabled)
+            .map(|(name, generation, config, previous, client)| async move {
+                let result = self
+                    .fetch_with_retries(client.as_ref().unwrap_or(&self.client), &config, &previous)
+                    .await;
+                (name, generation, result)
+            })
+            .buffer_unordered(MAX_CONCURRENT_REFRESH_FETCHES);
+        while let Some((name, generation, result)) = fetches.next().await {
+            match result {
                 Ok(fetched) => {
                     successful.insert(name, (generation, fetched));
                 }
@@ -593,78 +628,83 @@ impl GraphLifecycle {
             }
         }
 
-        let mut state = self.state.lock().await;
-        // A source removed or replaced while this round fetched keeps the
-        // newer decision; its stale result is discarded.
-        fn fetched_source<'a>(
-            state: &'a mut LifecycleState,
-            name: &str,
-            generation: u64,
-        ) -> Option<&'a mut SourceRecord> {
-            state
-                .sources
-                .get_mut(name)
-                .filter(|source| source.active && source.generation == generation)
-        }
+        let _compose = self.composition_lock.lock().await;
         let now = SystemTime::now();
-        for (name, (generation, error)) in failures {
-            if let Some(source) = fetched_source(&mut state, &name, generation) {
-                source.state = SubgraphRuntimeState::Unhealthy;
-                source.last_error = Some(error);
+        let (changed, candidate_inputs, candidate_targets, next_version) = {
+            let mut state = self.state.lock().await;
+            // A source removed or replaced while this round fetched keeps the
+            // newer decision; its stale result is discarded.
+            fn fetched_source<'a>(
+                state: &'a mut LifecycleState,
+                name: &str,
+                generation: u64,
+            ) -> Option<&'a mut SourceRecord> {
+                state
+                    .sources
+                    .get_mut(name)
+                    .filter(|source| source.active && source.generation == generation)
             }
-        }
-
-        let mut changed = BTreeMap::new();
-        for (name, (generation, fetched)) in successful {
-            let Some(source) = fetched_source(&mut state, &name, generation) else {
-                continue;
-            };
-            if fetched.fingerprint == source.fetched.fingerprint {
-                source.fetched.sdl_etag = fetched.sdl_etag;
-                source.fetched.descriptor_etag = fetched.descriptor_etag;
-                source.observed = None;
-                source.state = SubgraphRuntimeState::Active;
-                source.observed_fingerprint = None;
-                source.last_error = None;
-                source.last_successful_refresh = Some(now);
-            } else if source
-                .observed
-                .as_ref()
-                .is_some_and(|observed| observed.fingerprint == fetched.fingerprint)
-            {
-                source.observed = Some(fetched);
-                source.state = SubgraphRuntimeState::Rejected;
-                source.last_successful_refresh = Some(now);
-            } else {
-                source.state = SubgraphRuntimeState::Candidate;
-                changed.insert(name, fetched);
+            for (name, (generation, error)) in failures {
+                if let Some(source) = fetched_source(&mut state, &name, generation) {
+                    source.state = SubgraphRuntimeState::Unhealthy;
+                    source.last_error = Some(error);
+                }
             }
-        }
-        if changed.is_empty() {
-            return Ok(SchemaRefreshOutcome::Unchanged);
-        }
 
-        let next_version = self.active.load().graph.version.saturating_add(1);
-        let candidate_inputs = state
-            .sources
-            .iter()
-            .filter(|(_, source)| source.active)
-            .map(|(name, source)| changed.get(name).unwrap_or(&source.fetched))
-            .cloned()
-            .collect::<Vec<_>>();
-        let candidate = build_snapshot(
-            candidate_inputs.iter().map(|input| &input.candidate),
-            candidate_inputs
+            let mut changed = BTreeMap::new();
+            for (name, (generation, fetched)) in successful {
+                let Some(source) = fetched_source(&mut state, &name, generation) else {
+                    continue;
+                };
+                if fetched.fingerprint == source.fetched.fingerprint {
+                    source.fetched.sdl_etag = fetched.sdl_etag;
+                    source.fetched.descriptor_etag = fetched.descriptor_etag;
+                    source.observed = None;
+                    source.state = SubgraphRuntimeState::Active;
+                    source.observed_fingerprint = None;
+                    source.last_error = None;
+                    source.last_successful_refresh = Some(now);
+                } else if source
+                    .observed
+                    .as_ref()
+                    .is_some_and(|observed| observed.fingerprint == fetched.fingerprint)
+                {
+                    source.observed = Some(fetched);
+                    source.state = SubgraphRuntimeState::Rejected;
+                    source.last_successful_refresh = Some(now);
+                } else {
+                    changed.insert(name, fetched);
+                }
+            }
+            if changed.is_empty() {
+                return Ok(SchemaRefreshOutcome::Unchanged);
+            }
+
+            let next_version = self.active.load().graph.version.saturating_add(1);
+            let candidate_inputs = state
+                .sources
                 .iter()
-                .filter_map(|input| input.descriptor.as_ref()),
+                .filter(|(_, source)| source.active)
+                .map(|(name, source)| changed.get(name).unwrap_or(&source.fetched))
+                .cloned()
+                .collect::<Vec<_>>();
+            let candidate_targets = active_execution_targets(&state.sources, None);
+            (changed, candidate_inputs, candidate_targets, next_version)
+        };
+
+        let candidate = build_snapshot_async(
+            candidate_inputs,
             next_version,
             self.authorization_required,
             self.subscriptions_enabled,
             self.fetch_limits.max_extension_payload_bytes,
-            &self.graph_options,
-            self.node_lookup.as_ref(),
-            active_execution_targets(&state.sources, None),
-        );
+            self.graph_options.clone(),
+            self.node_lookup.clone(),
+            candidate_targets,
+        )
+        .await;
+
+        let mut state = self.state.lock().await;
         let candidate = match candidate {
             Ok(candidate) => candidate,
             Err(error) => {
@@ -730,43 +770,49 @@ impl GraphLifecycle {
         name: &str,
         static_allowed: bool,
     ) -> Result<ActiveGraphIdentity, RouterError> {
-        let mut state = self.state.lock().await;
-        let Some(source) = state.sources.get(name) else {
-            return Err(RouterError::new(
-                RouterErrorKind::InvalidConfiguration,
-                format!("unknown subgraph `{name}`"),
-            ));
+        let _compose = self.composition_lock.lock().await;
+        let (inputs, candidate_targets, next_version) = {
+            let state = self.state.lock().await;
+            let Some(source) = state.sources.get(name) else {
+                return Err(RouterError::new(
+                    RouterErrorKind::InvalidConfiguration,
+                    format!("unknown subgraph `{name}`"),
+                ));
+            };
+            if !static_allowed && source.source_kind == SubgraphSourceKind::Static {
+                return Err(RouterError::new(
+                    RouterErrorKind::InvalidConfiguration,
+                    format!("static subgraph `{name}` can be removed only by the hosting process"),
+                ));
+            }
+            if !source.active {
+                return Err(RouterError::new(
+                    RouterErrorKind::InvalidConfiguration,
+                    format!("subgraph `{name}` is already disabled"),
+                ));
+            }
+            let inputs = state
+                .sources
+                .iter()
+                .filter(|(candidate, source)| source.active && candidate.as_str() != name)
+                .map(|(_, source)| source.fetched.clone())
+                .collect::<Vec<_>>();
+            let next_version = self.active.load().graph.version.saturating_add(1);
+            let candidate_targets = active_execution_targets(&state.sources, Some(name));
+            (inputs, candidate_targets, next_version)
         };
-        if !static_allowed && source.source_kind == SubgraphSourceKind::Static {
-            return Err(RouterError::new(
-                RouterErrorKind::InvalidConfiguration,
-                format!("static subgraph `{name}` can be removed only by the hosting process"),
-            ));
-        }
-        if !source.active {
-            return Err(RouterError::new(
-                RouterErrorKind::InvalidConfiguration,
-                format!("subgraph `{name}` is already disabled"),
-            ));
-        }
-        let inputs = state
-            .sources
-            .iter()
-            .filter(|(candidate, source)| source.active && candidate.as_str() != name)
-            .map(|(_, source)| source.fetched.clone())
-            .collect::<Vec<_>>();
-        let next_version = self.active.load().graph.version.saturating_add(1);
-        let candidate = build_snapshot(
-            inputs.iter().map(|input| &input.candidate),
-            inputs.iter().filter_map(|input| input.descriptor.as_ref()),
+        let candidate = build_snapshot_async(
+            inputs,
             next_version,
             self.authorization_required,
             self.subscriptions_enabled,
             self.fetch_limits.max_extension_payload_bytes,
-            &self.graph_options,
-            self.node_lookup.as_ref(),
-            active_execution_targets(&state.sources, Some(name)),
-        );
+            self.graph_options.clone(),
+            self.node_lookup.clone(),
+            candidate_targets,
+        )
+        .await;
+        let mut state = self.state.lock().await;
         let candidate = match candidate {
             Ok(candidate) => candidate,
             Err(error) => {
@@ -804,52 +850,58 @@ impl GraphLifecycle {
         client: Client,
         execution_policy: NetworkPolicy,
     ) -> Result<ActiveGraphIdentity, RouterError> {
-        let mut state = self.state.lock().await;
-        if state
-            .sources
-            .get(&config.name)
-            .is_some_and(|source| source.active)
-        {
-            return Err(RouterError::new(
-                RouterErrorKind::Registration,
-                format!("subgraph `{}` is already active", config.name),
-            ));
-        }
-        if fetched.candidate.name != config.name {
-            return Err(RouterError::new(
-                RouterErrorKind::Registration,
-                "dynamic candidate identity does not match its registration",
-            ));
-        }
-        state.admission_attempts.remove(&config.name);
-        let now = SystemTime::now();
-        let next_version = self.active.load().graph.version.saturating_add(1);
-        let mut inputs = state
-            .sources
-            .values()
-            .filter(|source| source.active)
-            .map(|source| source.fetched.clone())
-            .collect::<Vec<_>>();
-        inputs.push(fetched.clone());
-        let mut candidate_targets = active_execution_targets(&state.sources, None);
-        candidate_targets.0.insert(
-            config.name.clone(),
-            Some(ExecutionTarget {
-                endpoint: config.graphql_url.clone(),
-                policy: execution_policy.clone(),
-            }),
-        );
-        let candidate = build_snapshot(
-            inputs.iter().map(|input| &input.candidate),
-            inputs.iter().filter_map(|input| input.descriptor.as_ref()),
+        let _compose = self.composition_lock.lock().await;
+        let execution_policy = Arc::new(execution_policy);
+        let (inputs, candidate_targets, next_version) = {
+            let state = self.state.lock().await;
+            if state
+                .sources
+                .get(&config.name)
+                .is_some_and(|source| source.active)
+            {
+                return Err(RouterError::new(
+                    RouterErrorKind::Registration,
+                    format!("subgraph `{}` is already active", config.name),
+                ));
+            }
+            if fetched.candidate.name != config.name {
+                return Err(RouterError::new(
+                    RouterErrorKind::Registration,
+                    "dynamic candidate identity does not match its registration",
+                ));
+            }
+            let next_version = self.active.load().graph.version.saturating_add(1);
+            let mut inputs = state
+                .sources
+                .values()
+                .filter(|source| source.active)
+                .map(|source| source.fetched.clone())
+                .collect::<Vec<_>>();
+            inputs.push(fetched.clone());
+            let mut candidate_targets = active_execution_targets(&state.sources, None);
+            candidate_targets.0.insert(
+                config.name.clone(),
+                Some(ExecutionTarget::new(
+                    config.graphql_url.clone(),
+                    execution_policy.clone(),
+                )),
+            );
+            (inputs, candidate_targets, next_version)
+        };
+        let candidate = build_snapshot_async(
+            inputs,
             next_version,
             self.authorization_required,
             self.subscriptions_enabled,
             self.fetch_limits.max_extension_payload_bytes,
-            &self.graph_options,
-            self.node_lookup.as_ref(),
+            self.graph_options.clone(),
+            self.node_lookup.clone(),
             candidate_targets,
-        );
+        )
+        .await;
+        let mut state = self.state.lock().await;
+        state.admission_attempts.remove(&config.name);
+        let now = SystemTime::now();
         let name = fetched.candidate.name.clone();
         let fingerprint = fetched.fingerprint.clone();
         let generation = state.next_generation;
@@ -1088,13 +1140,9 @@ fn active_execution_targets(
             .iter()
             .filter(|(name, source)| source.active && excluding != Some(name.as_str()))
             .map(|(name, source)| {
-                let target = source
-                    .execution_policy
-                    .as_ref()
-                    .map(|policy| ExecutionTarget {
-                        endpoint: source.config.graphql_url.clone(),
-                        policy: policy.clone(),
-                    });
+                let target = source.execution_policy.as_ref().map(|policy| {
+                    ExecutionTarget::new(source.config.graphql_url.clone(), policy.clone())
+                });
                 (name.clone(), target)
             })
             .collect(),
@@ -1124,7 +1172,7 @@ async fn fetch_pair(
     previous: Option<&FetchedSubgraph>,
     limits: FetchLimits,
 ) -> Result<FetchedSubgraph, RouterError> {
-    let sdl_response = fetch_conditional(
+    let sdl_future = fetch_conditional(
         client,
         &subgraph.sdl_url,
         &subgraph.schema_headers,
@@ -1134,8 +1182,28 @@ async fn fetch_pair(
         &subgraph.name,
         "SDL",
         RouterErrorKind::SchemaFetch,
-    )
-    .await?;
+    );
+    let descriptor_future = async {
+        match &subgraph.protocol_url {
+            Some(url) => fetch_conditional(
+                client,
+                url,
+                &subgraph.schema_headers,
+                "application/json",
+                previous.and_then(|input| input.descriptor_etag.as_deref()),
+                limits.max_descriptor_bytes,
+                &subgraph.name,
+                "router descriptor",
+                RouterErrorKind::AuthorizationMetadata,
+            )
+            .await
+            .map(Some),
+            None => Ok(None),
+        }
+    };
+    let (sdl_result, descriptor_result) =
+        futures::future::join(sdl_future, descriptor_future).await;
+    let sdl_response = sdl_result?;
     let (sdl, sdl_etag) = match sdl_response {
         ConditionalBody::NotModified => {
             let previous = previous.ok_or_else(|| {
@@ -1169,86 +1237,72 @@ async fn fetch_pair(
         }
     };
 
-    let (descriptor, descriptor_etag) = match &subgraph.protocol_url {
-        Some(url) => {
-            let response = fetch_conditional(
-                client,
-                url,
-                &subgraph.schema_headers,
-                "application/json",
-                previous.and_then(|input| input.descriptor_etag.as_deref()),
-                limits.max_descriptor_bytes,
-                &subgraph.name,
-                "router descriptor",
-                RouterErrorKind::AuthorizationMetadata,
-            )
-            .await?;
-            match response {
-                ConditionalBody::NotModified => {
-                    let previous = previous.ok_or_else(|| {
-                        RouterError::new(
-                            RouterErrorKind::AuthorizationMetadata,
-                            format!(
-                                "router descriptor endpoint for subgraph `{}` returned 304 without prior state",
-                                subgraph.name
-                            ),
-                        )
-                    })?;
-                    (
-                        previous.descriptor.clone(),
-                        previous.descriptor_etag.clone(),
+    let (descriptor, descriptor_etag) = match descriptor_result? {
+        Some(response) => match response {
+            ConditionalBody::NotModified => {
+                let previous = previous.ok_or_else(|| {
+                    RouterError::new(
+                        RouterErrorKind::AuthorizationMetadata,
+                        format!(
+                            "router descriptor endpoint for subgraph `{}` returned 304 without prior state",
+                            subgraph.name
+                        ),
                     )
-                }
-                ConditionalBody::Modified { bytes, etag } => {
-                    let json = std::str::from_utf8(&bytes).map_err(|_| {
-                        RouterError::new(
-                            RouterErrorKind::AuthorizationMetadata,
-                            format!(
-                                "router descriptor for subgraph `{}` is not UTF-8",
-                                subgraph.name
-                            ),
-                        )
-                    })?;
-                    let descriptor = ValidatedSubgraphDescriptor::from_json_compatible(
-                        json,
-                        limits.max_extension_payload_bytes,
-                    )
-                    .map_err(|error| {
-                        RouterError::new(
-                            RouterErrorKind::AuthorizationMetadata,
-                            format!(
-                                "router descriptor for subgraph `{}` is invalid: {error}",
-                                subgraph.name
-                            ),
-                        )
-                    })?;
-                    if descriptor.descriptor().subgraph.name.as_str() != subgraph.name {
-                        return Err(RouterError::new(
-                            RouterErrorKind::AuthorizationMetadata,
-                            format!(
-                                "router descriptor identity does not match configured subgraph `{}`",
-                                subgraph.name
-                            ),
-                        ));
-                    }
-                    // A source keeps the subgraph ID it was admitted with: the
-                    // first fetch for a static source, or the trusted binding
-                    // for a dynamic one. A refresh never re-binds it.
-                    if let Some(admitted) = previous.and_then(|input| input.descriptor.as_ref())
-                        && admitted.descriptor().subgraph.id != descriptor.descriptor().subgraph.id
-                    {
-                        return Err(RouterError::new(
-                            RouterErrorKind::AuthorizationMetadata,
-                            format!(
-                                "router descriptor for subgraph `{}` changed its subgraph ID; restart the router to accept a new identity",
-                                subgraph.name
-                            ),
-                        ));
-                    }
-                    (Some(descriptor), etag)
-                }
+                })?;
+                (
+                    previous.descriptor.clone(),
+                    previous.descriptor_etag.clone(),
+                )
             }
-        }
+            ConditionalBody::Modified { bytes, etag } => {
+                let json = std::str::from_utf8(&bytes).map_err(|_| {
+                    RouterError::new(
+                        RouterErrorKind::AuthorizationMetadata,
+                        format!(
+                            "router descriptor for subgraph `{}` is not UTF-8",
+                            subgraph.name
+                        ),
+                    )
+                })?;
+                let descriptor = ValidatedSubgraphDescriptor::from_json_compatible(
+                    json,
+                    limits.max_extension_payload_bytes,
+                )
+                .map_err(|error| {
+                    RouterError::new(
+                        RouterErrorKind::AuthorizationMetadata,
+                        format!(
+                            "router descriptor for subgraph `{}` is invalid: {error}",
+                            subgraph.name
+                        ),
+                    )
+                })?;
+                if descriptor.descriptor().subgraph.name.as_str() != subgraph.name {
+                    return Err(RouterError::new(
+                        RouterErrorKind::AuthorizationMetadata,
+                        format!(
+                            "router descriptor identity does not match configured subgraph `{}`",
+                            subgraph.name
+                        ),
+                    ));
+                }
+                // A source keeps the subgraph ID it was admitted with: the
+                // first fetch for a static source, or the trusted binding
+                // for a dynamic one. A refresh never re-binds it.
+                if let Some(admitted) = previous.and_then(|input| input.descriptor.as_ref())
+                    && admitted.descriptor().subgraph.id != descriptor.descriptor().subgraph.id
+                {
+                    return Err(RouterError::new(
+                        RouterErrorKind::AuthorizationMetadata,
+                        format!(
+                            "router descriptor for subgraph `{}` changed its subgraph ID; restart the router to accept a new identity",
+                            subgraph.name
+                        ),
+                    ));
+                }
+                (Some(descriptor), etag)
+            }
+        },
         None => (None, None),
     };
 
@@ -1369,6 +1423,39 @@ fn write_fingerprint_part(hasher: &mut Sha256, bytes: &[u8]) {
 }
 
 #[allow(clippy::too_many_arguments)]
+async fn build_snapshot_async(
+    inputs: Vec<FetchedSubgraph>,
+    version: u64,
+    authorization_required: bool,
+    subscriptions_enabled: bool,
+    max_extension_payload_bytes: usize,
+    graph_options: GraphOptions,
+    node_lookup: Option<NodeLookupConfig>,
+    execution_targets: ExecutionTargets,
+) -> Result<Arc<ActiveRouterGraph>, RouterError> {
+    hive_router::tokio::task::spawn_blocking(move || {
+        build_snapshot(
+            inputs.iter().map(|input| &input.candidate),
+            inputs.iter().filter_map(|input| input.descriptor.as_ref()),
+            version,
+            authorization_required,
+            subscriptions_enabled,
+            max_extension_payload_bytes,
+            &graph_options,
+            node_lookup.as_ref(),
+            execution_targets,
+        )
+    })
+    .await
+    .map_err(|_| {
+        RouterError::new(
+            RouterErrorKind::Runtime,
+            "candidate graph construction task failed",
+        )
+    })?
+}
+
+#[allow(clippy::too_many_arguments)]
 fn build_snapshot<'a>(
     inputs: impl IntoIterator<Item = &'a CandidateSubgraph>,
     descriptors: impl IntoIterator<Item = &'a ValidatedSubgraphDescriptor>,
@@ -1467,6 +1554,7 @@ mod tests {
         Fingerprint, GraphqlEndpoints, OperationDescriptor, ProtocolVersion, SchemaAdvertisement,
         SubgraphId, SubgraphIdentity, SubgraphName,
     };
+    use hive_router::ntex;
     use reqwest::redirect::Policy;
     use std::{
         io::{Read, Write},
@@ -2726,5 +2814,169 @@ mod tests {
             )?;
         }
         stream.flush()
+    }
+
+    #[ntex::test]
+    async fn refresh_fetches_subgraphs_concurrently() {
+        let products = MutableEndpoint::new(PRODUCT, "products-v1");
+        let reviews = MutableEndpoint::new(REVIEWS, "reviews-v1");
+        let configs = [
+            StaticSubgraph::new("products", "http://products.test/graphql", products.url()),
+            StaticSubgraph::new("reviews", "http://reviews.test/graphql", reviews.url()),
+        ];
+        let lifecycle = lifecycle(&configs, 1).await;
+        let handle = RouterHandle::new(lifecycle.clone());
+
+        // Hold BOTH subgraph responses at the same time. Sequential refresh
+        // would stall on `products` and `reviews` would never receive its
+        // request until `products` was released; concurrent refresh delivers
+        // both requests simultaneously.
+        products.set(
+            &PRODUCT.replace("name: String!", "name: String!, sku: String"),
+            "products-v2",
+            200,
+        );
+        reviews.set(
+            &REVIEWS.replace("body: String!", "body: String!, rating: Int"),
+            "reviews-v2",
+            200,
+        );
+        products.hold_next_response();
+        reviews.hold_next_response();
+        let products_target = products.requests() + 1;
+        let reviews_target = reviews.requests() + 1;
+
+        let (tx, rx) = futures::channel::oneshot::channel();
+        let refreshing = handle.clone();
+        hive_router::ntex::rt::spawn(async move {
+            let _ = tx.send(refreshing.refresh().await);
+        });
+
+        // Both endpoints must receive their refresh requests while both are held.
+        hive_router::tokio::time::timeout(
+            SETTLE_TIMEOUT,
+            futures::future::join(
+                products.wait_for_requests(products_target),
+                reviews.wait_for_requests(reviews_target),
+            ),
+        )
+        .await
+        .expect("refresh must fetch multiple subgraphs concurrently");
+
+        products.release_held_response();
+        reviews.release_held_response();
+        assert_eq!(
+            hive_router::tokio::time::timeout(SETTLE_TIMEOUT, rx)
+                .await
+                .expect("refresh must finish after endpoints release")
+                .unwrap()
+                .unwrap(),
+            SchemaRefreshOutcome::Activated
+        );
+        let active = lifecycle.load();
+        assert!(active.graph.supergraph_sdl.contains("sku"));
+        assert!(active.graph.supergraph_sdl.contains("rating"));
+    }
+
+    #[ntex::test]
+    async fn execution_targets_skip_dns_for_validated_ip_and_revalidate_domains() {
+        #[derive(Debug)]
+        struct CountingResolver {
+            calls: Arc<std::sync::atomic::AtomicUsize>,
+            allow: Arc<std::sync::atomic::AtomicBool>,
+        }
+
+        impl crate::HostResolver for CountingResolver {
+            fn resolve(
+                &self,
+                _host: &str,
+                _port: u16,
+            ) -> futures::future::BoxFuture<'static, Result<Vec<std::net::IpAddr>, RouterError>>
+            {
+                self.calls.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                let allow = self.allow.load(std::sync::atomic::Ordering::Acquire);
+                Box::pin(async move {
+                    if allow {
+                        Ok(vec!["127.0.0.1".parse().unwrap()])
+                    } else {
+                        Ok(vec!["10.0.0.9".parse().unwrap()])
+                    }
+                })
+            }
+        }
+
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let allow = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let policy = Arc::new(
+            NetworkPolicy::new()
+                .allow_host("127.0.0.1")
+                .allow_host("subgraph.internal")
+                .allow_port(41000)
+                .allow_network("127.0.0.0/8".parse().unwrap())
+                .allow_loopback(true)
+                .with_resolver(Arc::new(CountingResolver {
+                    calls: calls.clone(),
+                    allow: allow.clone(),
+                })),
+        );
+
+        let targets = ExecutionTargets(BTreeMap::from([
+            (
+                "ip_svc".to_owned(),
+                Some(ExecutionTarget::new(
+                    "http://127.0.0.1:41000/graphql".to_owned(),
+                    policy.clone(),
+                )),
+            ),
+            (
+                "dns_svc".to_owned(),
+                Some(ExecutionTarget::new(
+                    "http://subgraph.internal:41000/graphql".to_owned(),
+                    policy.clone(),
+                )),
+            ),
+            (
+                "denied_ip".to_owned(),
+                Some(ExecutionTarget::new(
+                    "http://10.0.0.9:41000/graphql".to_owned(),
+                    policy,
+                )),
+            ),
+        ]));
+
+        // Validated IP literal passes without DNS resolution.
+        targets
+            .validate("ip_svc", "http://127.0.0.1:41000/graphql")
+            .await
+            .unwrap();
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Acquire), 0);
+
+        // Unallowlisted IP literal still fails closed.
+        assert_eq!(
+            targets
+                .validate("denied_ip", "http://10.0.0.9:41000/graphql")
+                .await
+                .unwrap_err()
+                .kind(),
+            RouterErrorKind::NetworkPolicy
+        );
+
+        // Domain target still re-resolves DNS on every call (defending against DNS rebinding).
+        targets
+            .validate("dns_svc", "http://subgraph.internal:41000/graphql")
+            .await
+            .unwrap();
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Acquire), 1);
+
+        allow.store(false, std::sync::atomic::Ordering::Release);
+        assert_eq!(
+            targets
+                .validate("dns_svc", "http://subgraph.internal:41000/graphql")
+                .await
+                .unwrap_err()
+                .kind(),
+            RouterErrorKind::NetworkPolicy
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Acquire), 2);
     }
 }

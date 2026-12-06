@@ -189,6 +189,15 @@ impl PersistedDocuments {
         Ok(())
     }
 
+    /// Runs [`Self::verify_snapshot`] on a blocking worker thread so async HTTP
+    /// workers never block on filesystem metadata or file reads.
+    pub(crate) async fn verify_snapshot_async(&self) -> Result<(), RouterError> {
+        let documents = self.clone();
+        hive_router::tokio::task::spawn_blocking(move || documents.verify_snapshot())
+            .await
+            .map_err(|_| invalid("persisted documents snapshot verification task failed"))?
+    }
+
     pub(crate) fn prepare_websocket_payload(
         &self,
         message: &mut serde_json::Value,

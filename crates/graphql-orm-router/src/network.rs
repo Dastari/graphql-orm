@@ -222,6 +222,85 @@ impl NetworkPolicy {
         Ok(())
     }
 
+    pub(crate) fn classify_execution_endpoint(&self, value: &str) -> EndpointValidation {
+        let Ok(url) = Url::parse(value) else {
+            return EndpointValidation::FullResolve;
+        };
+        if !matches!(url.scheme(), "http" | "https")
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            return EndpointValidation::FullResolve;
+        }
+        let Some(raw_host) = url.host_str() else {
+            return EndpointValidation::FullResolve;
+        };
+        let host = raw_host.trim_end_matches('.').to_ascii_lowercase();
+        let Some(port) = url.port_or_known_default() else {
+            return EndpointValidation::FullResolve;
+        };
+        if !self.allowed_hosts.contains(&host) || !self.allowed_ports.contains(&port) {
+            return EndpointValidation::FullResolve;
+        }
+        match url.host() {
+            Some(Host::Ipv4(address)) => {
+                if self
+                    .validate_address(
+                        normalize_ip(IpAddr::V4(address)),
+                        "dynamic GraphQL endpoint",
+                    )
+                    .is_ok()
+                {
+                    EndpointValidation::ValidatedIpLiteral
+                } else {
+                    EndpointValidation::FullResolve
+                }
+            }
+            Some(Host::Ipv6(address)) => {
+                if self
+                    .validate_address(
+                        normalize_ip(IpAddr::V6(address)),
+                        "dynamic GraphQL endpoint",
+                    )
+                    .is_ok()
+                {
+                    EndpointValidation::ValidatedIpLiteral
+                } else {
+                    EndpointValidation::FullResolve
+                }
+            }
+            Some(Host::Domain(_)) => EndpointValidation::Domain { host, port },
+            None => EndpointValidation::FullResolve,
+        }
+    }
+
+    pub(crate) async fn validate_domain(
+        &self,
+        host: &str,
+        port: u16,
+        field: &str,
+    ) -> Result<(), RouterError> {
+        let mut addresses =
+            hive_router::tokio::time::timeout(self.dns_timeout, self.resolver.resolve(host, port))
+                .await
+                .map_err(|_| policy_error(field, "DNS resolution timed out"))??;
+        addresses = addresses.into_iter().map(normalize_ip).collect();
+        addresses.sort();
+        addresses.dedup();
+        if addresses.is_empty() || addresses.len() > self.max_resolved_addresses {
+            return Err(policy_error(
+                field,
+                "resolved address set is empty or exceeds its configured bound",
+            ));
+        }
+        for address in &addresses {
+            self.validate_address(*address, field)?;
+        }
+        Ok(())
+    }
+
     pub(crate) async fn resolve_url(
         &self,
         value: &str,
@@ -395,6 +474,20 @@ impl fmt::Debug for NetworkPolicy {
     }
 }
 
+/// Pre-classified execution validation mode for an admitted dynamic endpoint.
+#[derive(Clone, Debug)]
+pub(crate) enum EndpointValidation {
+    /// Endpoint is an IP-literal URL already validated against this policy; no
+    /// DNS re-resolution or URL re-parsing is needed on each request.
+    ValidatedIpLiteral,
+    /// Endpoint is an allowlisted domain URL; DNS is still re-resolved per
+    /// request to defend against DNS rebinding, without re-parsing the URL.
+    Domain { host: String, port: u16 },
+    /// Endpoint did not pass static pre-classification; run full URL + policy
+    /// validation on every request (fail-closed fallback).
+    FullResolve,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct ResolvedUrl {
     pub(crate) url: Url,
@@ -440,6 +533,7 @@ fn ipv6_mask(prefix: u8) -> u128 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hive_router::ntex;
 
     #[derive(Debug)]
     struct FixedResolver(Vec<IpAddr>);

@@ -3,12 +3,16 @@ use std::{
     fmt,
     net::IpAddr,
     sync::{
-        Arc, RwLock,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Mutex, RwLock,
+        atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+#[cfg(feature = "auth-agql")]
+use std::sync::atomic::AtomicU64;
+
+use arc_swap::ArcSwapOption;
 use sha2::{Digest as _, Sha256};
 
 #[cfg(feature = "auth-agql")]
@@ -19,7 +23,7 @@ use agql_auth::{
 };
 use futures::future::BoxFuture;
 use jsonwebtoken::{
-    Algorithm, DecodingKey, Validation, decode, decode_header,
+    Algorithm, DecodingKey, Validation, decode,
     jwk::{AlgorithmParameters, Jwk, KeyAlgorithm, KeyOperations, PublicKeyUse},
 };
 use reqwest::{
@@ -499,16 +503,23 @@ impl fmt::Debug for JwksAuthenticationConfig {
 pub struct JwksAuthenticationProvider {
     config: JwksAuthenticationConfig,
     client: Client,
-    cache: Arc<RwLock<Option<JwksCache>>>,
-    /// Incremented under the cache lock each time the loaded JWKS key set changes.
-    key_generation: Arc<AtomicU64>,
+    cache: Arc<ArcSwapOption<JwksCache>>,
+    /// Serializes key-set commits so generation numbers never race even when a
+    /// test harness installs keys directly without going through `refresh_keys`.
+    cache_commit: Arc<Mutex<()>>,
+    /// Precomputed `jsonwebtoken::Validation` reused on every bearer check.
+    bearer_validation: Arc<Validation>,
+    /// Notifies long-lived transports whenever key or role-catalogue generations advance.
+    authority_changes: Arc<hive_router::tokio::sync::watch::Sender<u64>>,
     key_refresh_in_flight: Arc<AtomicBool>,
     /// Serializes JWKS fetch-and-commit so a slow older fetch can never
     /// replace a newer key set.
     key_refresh_round: Arc<futures::lock::Mutex<()>>,
     last_unknown_key_refresh: Arc<RwLock<Option<SystemTime>>>,
     #[cfg(feature = "auth-agql")]
-    role_scope_cache: Arc<RwLock<Option<Arc<RoleScopeCache>>>>,
+    role_scope_cache: Arc<ArcSwapOption<RoleScopeCache>>,
+    #[cfg(feature = "auth-agql")]
+    role_scope_validation: Option<Arc<Validation>>,
     #[cfg(feature = "auth-agql")]
     role_scope_refresh_in_flight: Arc<AtomicBool>,
     #[cfg(feature = "auth-agql")]
@@ -521,7 +532,7 @@ pub struct JwksAuthenticationProvider {
     role_scope_stale_refusals: Arc<AtomicU64>,
     #[cfg(feature = "auth-agql")]
     role_scope_refresh_failure_total: Arc<AtomicU64>,
-    /// Incremented under the cache lock each time a snapshot is accepted.
+    /// Incremented each time a role-scope catalogue snapshot is accepted.
     #[cfg(feature = "auth-agql")]
     role_scope_generation: Arc<AtomicU64>,
 }
@@ -541,16 +552,38 @@ impl JwksAuthenticationProvider {
         let client = client.build().map_err(|_| {
             invalid_configuration("failed to construct the authentication JWKS client")
         })?;
+        let mut bearer_validation = Validation::new(Algorithm::RS256);
+        bearer_validation.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
+        bearer_validation.set_issuer(&[config.issuer.as_str()]);
+        bearer_validation.set_audience(&config.audiences);
+        // Time policy uses the explicit router clock below.
+        bearer_validation.validate_exp = false;
+        bearer_validation.validate_nbf = false;
+        #[cfg(feature = "auth-agql")]
+        let role_scope_validation = config.role_scope_catalogue.as_ref().map(|catalogue| {
+            let mut validation = Validation::new(Algorithm::RS256);
+            validation.set_required_spec_claims(&["exp", "iat", "iss", "aud"]);
+            validation.set_issuer(&[config.issuer.as_str()]);
+            validation.set_audience(&[catalogue.audience.as_str()]);
+            validation.validate_exp = false;
+            validation.validate_nbf = false;
+            Arc::new(validation)
+        });
+        let (authority_changes, _) = hive_router::tokio::sync::watch::channel(0_u64);
         Ok(Self {
             config,
             client,
-            cache: Arc::new(RwLock::new(None)),
-            key_generation: Arc::new(AtomicU64::new(0)),
+            cache: Arc::new(ArcSwapOption::empty()),
+            cache_commit: Arc::new(Mutex::new(())),
+            bearer_validation: Arc::new(bearer_validation),
+            authority_changes: Arc::new(authority_changes),
             key_refresh_in_flight: Arc::new(AtomicBool::new(false)),
             key_refresh_round: Arc::new(futures::lock::Mutex::new(())),
             last_unknown_key_refresh: Arc::new(RwLock::new(None)),
             #[cfg(feature = "auth-agql")]
-            role_scope_cache: Arc::new(RwLock::new(None)),
+            role_scope_cache: Arc::new(ArcSwapOption::empty()),
+            #[cfg(feature = "auth-agql")]
+            role_scope_validation,
             #[cfg(feature = "auth-agql")]
             role_scope_refresh_in_flight: Arc::new(AtomicBool::new(false)),
             #[cfg(feature = "auth-agql")]
@@ -587,24 +620,32 @@ impl JwksAuthenticationProvider {
 
     fn commit_key_set(
         &self,
-        keys: BTreeMap<String, DecodingKey>,
+        keys: DecodingKeyMap,
         fingerprint: [u8; 32],
         loaded_at: SystemTime,
     ) -> Result<(), AuthenticationError> {
-        let mut cache = self
-            .cache
-            .write()
+        let _commit = self
+            .cache_commit
+            .lock()
             .map_err(|_| AuthenticationError::unavailable("JWKS cache is unavailable"))?;
-        let changed = cache
+        let previous = self.cache.load();
+        let changed = previous
             .as_ref()
             .is_none_or(|previous| previous.fingerprint != fingerprint);
-        *cache = Some(JwksCache {
+        let generation = match (previous.as_deref(), changed) {
+            (Some(previous), false) => previous.generation,
+            (Some(previous), true) => previous.generation.wrapping_add(1),
+            (None, _) => 1,
+        };
+        self.cache.store(Some(Arc::new(JwksCache {
             loaded_at,
             keys,
             fingerprint,
-        });
+            generation,
+        })));
         if changed {
-            self.key_generation.fetch_add(1, Ordering::AcqRel);
+            self.authority_changes
+                .send_modify(|seq| *seq = seq.wrapping_add(1));
         }
         Ok(())
     }
@@ -662,14 +703,9 @@ impl JwksAuthenticationProvider {
         envelope.validate_structure().map_err(|_| {
             AuthenticationError::unavailable("role-scope catalogue document is invalid")
         })?;
-        // Bounded, with no critical extension, before the library decodes it.
-        if refuse_protected_header(&envelope.signature) {
-            return Err(AuthenticationError::unavailable(
-                "role-scope catalogue signature header is invalid",
-            ));
-        }
-        let header = decode_header(&envelope.signature).map_err(|_| {
-            AuthenticationError::unavailable("role-scope catalogue signature is malformed")
+        // Bounded, with no critical extension, decoded once before key lookup.
+        let header = parse_protected_header(&envelope.signature).map_err(|_| {
+            AuthenticationError::unavailable("role-scope catalogue signature header is invalid")
         })?;
         if header.alg != Algorithm::RS256 {
             return Err(AuthenticationError::unavailable(
@@ -684,13 +720,10 @@ impl JwksAuthenticationProvider {
                 AuthenticationError::unavailable("role-scope catalogue signature has no key ID")
             })?;
         let key = self.decoding_key(kid)?;
-        let mut validation = Validation::new(Algorithm::RS256);
-        validation.set_required_spec_claims(&["exp", "iat", "iss", "aud"]);
-        validation.set_issuer(&[self.config.issuer.as_str()]);
-        validation.set_audience(&[config.audience.as_str()]);
-        validation.validate_exp = false;
-        validation.validate_nbf = false;
-        let claims = decode::<RoleScopeCatalogueClaims>(&envelope.signature, &key, &validation)
+        let validation = self.role_scope_validation.as_deref().ok_or_else(|| {
+            AuthenticationError::unavailable("role-scope catalogue validation is not configured")
+        })?;
+        let claims = decode::<RoleScopeCatalogueClaims>(&envelope.signature, &key, validation)
             .map_err(|_| {
                 AuthenticationError::unavailable("role-scope catalogue signature is invalid")
             })?
@@ -729,9 +762,6 @@ impl JwksAuthenticationProvider {
             .ok_or_else(|| {
                 AuthenticationError::unavailable("role-scope catalogue expiry is invalid")
             })?;
-        let mut cache = self.role_scope_cache.write().map_err(|_| {
-            AuthenticationError::unavailable("role-scope catalogue cache is unavailable")
-        })?;
         // Wall time is read once here, to turn the signed expiry into a
         // remaining lifetime; the deadlines then follow the monotonic clock.
         let loaded_at = self.config.clock.now();
@@ -749,13 +779,15 @@ impl JwksAuthenticationProvider {
             .role_scope_generation
             .fetch_add(1, Ordering::AcqRel)
             .wrapping_add(1);
-        *cache = Some(Arc::new(RoleScopeCache {
+        self.role_scope_cache.store(Some(Arc::new(RoleScopeCache {
             loaded_at,
             stale_at,
             refuse_at,
             generation,
             provider,
-        }));
+        })));
+        self.authority_changes
+            .send_modify(|seq| *seq = seq.wrapping_add(1));
         self.role_scope_refresh_failures.store(0, Ordering::Release);
         *self.role_scope_retry_after.write().map_err(|_| {
             AuthenticationError::unavailable("role-scope catalogue retry state is unavailable")
@@ -853,11 +885,9 @@ impl JwksAuthenticationProvider {
         token: &str,
     ) -> Result<(AuthenticatedPrincipal, u64), AuthenticationError> {
         // Refuse an oversized header, or one that names `crit` at all (RFC
-        // 7515 4.1.11), before the library decodes it or any key lookup.
-        if refuse_protected_header(token) {
-            return Err(invalid_token());
-        }
-        let header = decode_header(token).map_err(|_| invalid_token())?;
+        // 7515 4.1.11), and extract `alg`/`kid` in a single decode before any
+        // key lookup.
+        let header = parse_protected_header(token).map_err(|_| invalid_token())?;
         if header.alg != Algorithm::RS256 {
             return Err(invalid_token());
         }
@@ -866,14 +896,7 @@ impl JwksAuthenticationProvider {
             return Err(invalid_token());
         }
         let (key, key_generation) = self.decoding_key_with_generation(kid)?;
-        let mut validation = Validation::new(Algorithm::RS256);
-        validation.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
-        validation.set_issuer(&[self.config.issuer.as_str()]);
-        validation.set_audience(&self.config.audiences);
-        // Time policy uses the explicit router clock below.
-        validation.validate_exp = false;
-        validation.validate_nbf = false;
-        let claims = decode::<JwtClaims>(token, &key, &validation)
+        let claims = decode::<JwtClaims>(token, &key, &self.bearer_validation)
             .map_err(|_| invalid_token())?
             .claims;
         // `iss` is one string (RFC 7519 4.1.1). The library also accepts an
@@ -900,23 +923,19 @@ impl JwksAuthenticationProvider {
     }
 
     #[cfg(feature = "auth-agql")]
-    fn decoding_key(&self, kid: &str) -> Result<DecodingKey, AuthenticationError> {
+    fn decoding_key(&self, kid: &str) -> Result<Arc<DecodingKey>, AuthenticationError> {
         self.decoding_key_with_generation(kid).map(|(key, _)| key)
     }
 
     /// Returns the key with the generation of the key set it was read from.
-    /// Both are read under the cache lock that key-set commits hold while
-    /// they advance the generation, so they always agree.
+    /// Both come from one atomic `JwksCache` snapshot, so they always agree
+    /// without taking a lock.
     fn decoding_key_with_generation(
         &self,
         kid: &str,
-    ) -> Result<(DecodingKey, u64), AuthenticationError> {
-        let (key, generation) = self.with_fresh_cache(|cache| {
-            (
-                cache.keys.get(kid).cloned(),
-                self.key_generation.load(Ordering::Acquire),
-            )
-        })?;
+    ) -> Result<(Arc<DecodingKey>, u64), AuthenticationError> {
+        let (key, generation) =
+            self.with_fresh_cache(|cache| (cache.keys.get(kid).cloned(), cache.generation))?;
         key.map(|key| (key, generation)).ok_or_else(|| {
             self.request_unknown_key_refresh();
             AuthenticationError::invalid_credential("bearer credential references an unknown key")
@@ -931,10 +950,7 @@ impl JwksAuthenticationProvider {
         let now = self.config.clock.now();
         let cache = self
             .cache
-            .read()
-            .map_err(|_| AuthenticationError::unavailable("JWKS cache is unavailable"))?;
-        let cache = cache
-            .as_ref()
+            .load_full()
             .ok_or_else(|| AuthenticationError::unavailable("JWKS cache is not initialized"))?;
         let age = now.duration_since(cache.loaded_at).map_err(|_| {
             AuthenticationError::unavailable("authentication clock moved before JWKS load time")
@@ -942,7 +958,7 @@ impl JwksAuthenticationProvider {
         if age >= self.config.cache_ttl {
             return Err(AuthenticationError::unavailable("JWKS cache is stale"));
         }
-        Ok(read(cache))
+        Ok(read(&cache))
     }
 
     /// Starts one background JWKS refresh after a bearer names an unknown key
@@ -1012,14 +1028,7 @@ impl JwksAuthenticationProvider {
             ));
         };
         let now = self.config.clock.now();
-        let cache = self
-            .role_scope_cache
-            .read()
-            .map_err(|_| {
-                AuthenticationError::unavailable("role-scope catalogue cache is unavailable")
-            })?
-            .clone();
-        let Some(cache) = cache else {
+        let Some(cache) = self.role_scope_cache.load_full() else {
             self.request_role_scope_refresh(false);
             return Err(AuthenticationError::unavailable(
                 "role-scope catalogue cache is not initialized",
@@ -1102,12 +1111,7 @@ impl JwksAuthenticationProvider {
 
 impl fmt::Debug for JwksAuthenticationProvider {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let key_count = self
-            .cache
-            .read()
-            // Debug output omits the count if the cache cannot be read.
-            .ok()
-            .and_then(|cache| cache.as_ref().map(|cache| cache.keys.len()));
+        let key_count = self.cache.load().as_ref().map(|cache| cache.keys.len());
         formatter
             .debug_struct("JwksAuthenticationProvider")
             .field("config", &self.config)
@@ -1157,8 +1161,7 @@ impl AuthenticationProvider for JwksAuthenticationProvider {
     /// loaded, or older than `cache_ttl` after failed refreshes), so open
     /// connections re-check instead of outliving the stale key set.
     fn verification_generation(&self) -> Option<u64> {
-        self.with_fresh_cache(|_| self.key_generation.load(Ordering::Acquire))
-            .ok()
+        self.with_fresh_cache(|cache| cache.generation).ok()
     }
 
     fn refresh_interval(&self) -> Option<Duration> {
@@ -1181,6 +1184,13 @@ impl AuthenticationProvider for JwksAuthenticationProvider {
             result
         })
     }
+
+    fn wait_for_authority_change(&self) -> Option<BoxFuture<'_, ()>> {
+        let mut rx = self.authority_changes.subscribe();
+        Some(Box::pin(async move {
+            let _ = rx.changed().await;
+        }))
+    }
 }
 
 /// Clears an in-flight refresh flag when the refresh task ends in any way.
@@ -1199,10 +1209,13 @@ struct RawJwkSet {
     keys: Vec<JsonValue>,
 }
 
+type DecodingKeyMap = BTreeMap<String, Arc<DecodingKey>>;
+
 struct JwksCache {
     loaded_at: SystemTime,
-    keys: BTreeMap<String, DecodingKey>,
+    keys: DecodingKeyMap,
     fingerprint: [u8; 32],
+    generation: u64,
 }
 
 /// The refusal deadline and generation of the snapshot a role expansion used.
@@ -1269,6 +1282,82 @@ where
 /// called directly, so the header is bounded here before it is decoded.
 pub(crate) const MAX_PROTECTED_HEADER_BYTES: usize = 8 * 1024;
 
+struct ParsedProtectedHeader {
+    alg: Algorithm,
+    kid: Option<String>,
+}
+
+impl<'de> serde::Deserialize<'de> for ParsedProtectedHeader {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct HeaderVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for HeaderVisitor {
+            type Value = ParsedProtectedHeader;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a JWS protected header object")
+            }
+
+            fn visit_map<M: serde::de::MapAccess<'de>>(
+                self,
+                mut map: M,
+            ) -> Result<Self::Value, M::Error> {
+                use serde::de::Error as _;
+                let mut alg: Option<Algorithm> = None;
+                let mut kid: Option<Option<String>> = None;
+                while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
+                    match key.as_ref() {
+                        "crit" => {
+                            return Err(M::Error::custom(
+                                "critical JWS header extensions are not supported",
+                            ));
+                        }
+                        "alg" => {
+                            if alg.is_some() {
+                                return Err(M::Error::duplicate_field("alg"));
+                            }
+                            alg = Some(map.next_value()?);
+                        }
+                        "kid" => {
+                            if kid.is_some() {
+                                return Err(M::Error::duplicate_field("kid"));
+                            }
+                            kid = Some(map.next_value()?);
+                        }
+                        _ => {
+                            let _: serde::de::IgnoredAny = map.next_value()?;
+                        }
+                    }
+                }
+                let alg = alg.ok_or_else(|| M::Error::missing_field("alg"))?;
+                Ok(ParsedProtectedHeader {
+                    alg,
+                    kid: kid.flatten(),
+                })
+            }
+        }
+
+        deserializer.deserialize_map(HeaderVisitor)
+    }
+}
+
+fn decode_protected_header_bytes(token: &str) -> Result<Vec<u8>, ()> {
+    use base64::Engine as _;
+    let end = token
+        .bytes()
+        .take(MAX_PROTECTED_HEADER_BYTES + 1)
+        .position(|byte| byte == b'.')
+        .ok_or(())?;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(&token[..end])
+        .map_err(|_| ())
+}
+
+fn parse_protected_header(token: &str) -> Result<ParsedProtectedHeader, ()> {
+    let bytes = decode_protected_header_bytes(token)?;
+    serde_json::from_slice(&bytes).map_err(|_| ())
+}
+
 /// Whether a compact JWS's protected header must be refused before any
 /// signature or key work: it is longer than [`MAX_PROTECTED_HEADER_BYTES`]
 /// encoded, it is not base64url JSON object text, or it has a `crit` member
@@ -1278,25 +1367,45 @@ pub(crate) const MAX_PROTECTED_HEADER_BYTES: usize = 8 * 1024;
 /// decoded here: any `crit` member, including `null` or an empty list, counts
 /// (RFC 7515 4.1.11; the router understands no critical extension). The end
 /// of the header is found without reading past the cap.
+#[cfg(any(test, feature = "auth-agql"))]
 pub(crate) fn refuse_protected_header(token: &str) -> bool {
-    use base64::Engine as _;
-    let Some(end) = token
-        .bytes()
-        .take(MAX_PROTECTED_HEADER_BYTES + 1)
-        .position(|byte| byte == b'.')
-    else {
+    struct NoCritObject;
+
+    impl<'de> serde::Deserialize<'de> for NoCritObject {
+        fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            struct Visitor;
+            impl<'de> serde::de::Visitor<'de> for Visitor {
+                type Value = NoCritObject;
+                fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    formatter.write_str("a JWS protected header object without crit")
+                }
+                fn visit_map<M: serde::de::MapAccess<'de>>(
+                    self,
+                    mut map: M,
+                ) -> Result<Self::Value, M::Error> {
+                    use serde::de::Error as _;
+                    while let Some(key) = map.next_key::<std::borrow::Cow<'de, str>>()? {
+                        if key.as_ref() == "crit" {
+                            return Err(M::Error::custom(
+                                "critical JWS header extensions are not supported",
+                            ));
+                        }
+                        let _: serde::de::IgnoredAny = map.next_value()?;
+                    }
+                    Ok(NoCritObject)
+                }
+            }
+            deserializer.deserialize_map(Visitor)
+        }
+    }
+
+    let Ok(bytes) = decode_protected_header_bytes(token) else {
         return true;
     };
-    base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(&token[..end])
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Map<String, JsonValue>>(&bytes).ok())
-        .is_none_or(|members| members.contains_key("crit"))
+    serde_json::from_slice::<NoCritObject>(&bytes).is_err()
 }
 
-fn parse_jwks(
-    body: &[u8],
-) -> Result<(BTreeMap<String, DecodingKey>, [u8; 32]), AuthenticationError> {
+fn parse_jwks(body: &[u8]) -> Result<(DecodingKeyMap, [u8; 32]), AuthenticationError> {
     let document = serde_json::from_slice::<RawJwkSet>(body)
         .map_err(|_| AuthenticationError::unavailable("JWKS document is malformed"))?;
     validate_jwks(document)
@@ -1330,9 +1439,7 @@ pub(crate) fn key_set_from_document_for_harness(
 /// usable here, so they are ignored rather than rejecting the whole document.
 /// A document with no usable key, or with two usable keys under one ID, still
 /// fails closed and preserves the previous key set.
-fn validate_jwks(
-    document: RawJwkSet,
-) -> Result<(BTreeMap<String, DecodingKey>, [u8; 32]), AuthenticationError> {
+fn validate_jwks(document: RawJwkSet) -> Result<(DecodingKeyMap, [u8; 32]), AuthenticationError> {
     if document.keys.is_empty() || document.keys.len() > MAX_JWKS_KEYS {
         return Err(AuthenticationError::unavailable(
             "JWKS document contains an invalid number of keys",
@@ -1367,7 +1474,10 @@ fn validate_jwks(
         let Ok(decoding_key) = DecodingKey::from_jwk(&jwk) else {
             continue;
         };
-        if keys.insert(kid.to_owned(), decoding_key).is_some() {
+        if keys
+            .insert(kid.to_owned(), Arc::new(decoding_key))
+            .is_some()
+        {
             return Err(AuthenticationError::unavailable(
                 "JWKS document contains duplicate key IDs",
             ));

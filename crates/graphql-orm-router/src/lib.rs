@@ -1,6 +1,7 @@
 #![warn(missing_docs)]
-// Allow enough query depth to monomorphize the pinned Hive/Ntex service type
-// in the maintained loopback test server.
+// Allow enough query depth to monomorphize the stacked Hive/Ntex middleware
+// service type (`ByteRouteMiddleware` + `RequestIdentifiersService` +
+// `PluginService`) during codegen.
 #![recursion_limit = "256"]
 //! Project-neutral federated GraphQL router.
 //!

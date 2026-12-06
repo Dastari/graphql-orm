@@ -72,6 +72,27 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.281.0; `graphql-orm-macros` 0.281.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.28.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.34.0; `graphql-orm-ai` 0.190.0; `graphql-orm-ai-harnesses` 0.2.0; `graphql-orm-router-protocol` 0.6.0; `graphql-orm-router` 0.26.0.
 
+- **No action** — Router 0.28.0 (skipping `0.27.0` reserved on `next/breaking`)
+  removes per-request persisted-document `Mutex` and JWT `RwLock` contention
+  via `ArcSwap`, single-pass JWS header validation, and precomputed
+  `Validation`; replaces per-connection 500 ms WebSocket authority polling with
+  a shared gateway-wide monitor and optional
+  `AuthenticationProvider::wait_for_authority_change` push hook; adds `O(1)`
+  WebSocket operation lookup and raises the bounded bridge queue to
+  `broadcastCapacity.clamp(256, 4096)`; deduplicates Federation SDL parses,
+  moves candidate snapshot builds to `spawn_blocking`, fetches subgraph
+  refreshes concurrently, avoids redundant variable/URL/policy work on request
+  hot paths, raises byte-route `STREAM_BUFFER_CHUNKS` to 8, adds
+  `PreparedRouter::run_until_shutdown_with_listener`, moves public-API wire
+  tests to `tests/wire_integration/`, and drops the redundant direct `ntex`
+  dev-dependency.
+  [Router migration](../../crates/graphql-orm-router/MIGRATION.md#0260-to-0280-hot-path-performance-and-wire-test-separation)
+- **No action** — Router protocol 0.7.0 streams protocol JSON fingerprinting
+  directly into SHA-256, eliminates redundant authorization-fingerprint passes
+  and deep descriptor/extension clones during building and validation, and
+  removes temporary `String` allocations in GraphQL-name and scope-template
+  validation. Wire format, fingerprints, and public APIs are unchanged.
+  [Router protocol migration](../../crates/graphql-orm-router-protocol/MIGRATION.md#060-to-070-streaming-fingerprinting-and-zero-clone-descriptor-builds)
 - **No action** — AI 0.196.0 changes tests only: the session triage tests no
   longer fail intermittently on a wall-clock second boundary. No library,
   API, SDL or schema changes.

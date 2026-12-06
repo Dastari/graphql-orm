@@ -105,18 +105,32 @@ pub(crate) struct NodeLookup {
 ///
 /// A type that declares the key but lacks a non-null `ID` field named `NodeId`
 /// fails the candidate rather than being silently left out of `Node`.
+#[cfg(test)]
 pub(crate) fn node_implementers(
     inputs: &[CandidateSubgraph],
 ) -> Result<BTreeSet<String>, FederationError> {
-    let mut keyed = BTreeMap::<String, &str>::new();
+    let parsed = inputs
+        .iter()
+        .map(|input| {
+            cynic_parser::parse_type_system_document(&input.sdl)
+                .map(|document| (input.name.as_str(), document))
+                .map_err(|error| FederationError::SourceSdl {
+                    subgraph: input.name.clone(),
+                    details: error.to_string(),
+                })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    node_implementers_parsed(parsed.iter().map(|(name, doc)| (*name, doc)))
+}
+
+/// Same as [`node_implementers`], reusing already-parsed subgraph documents so
+/// composition parses each subgraph SDL only once.
+pub(crate) fn node_implementers_parsed<'a>(
+    inputs: impl IntoIterator<Item = (&'a str, &'a cynic_parser::TypeSystemDocument)>,
+) -> Result<BTreeSet<String>, FederationError> {
+    let mut keyed = BTreeMap::<String, &'a str>::new();
     let mut fields = BTreeMap::<String, Vec<String>>::new();
-    for input in inputs {
-        let document = cynic_parser::parse_type_system_document(&input.sdl).map_err(|error| {
-            FederationError::SourceSdl {
-                subgraph: input.name.clone(),
-                details: error.to_string(),
-            }
-        })?;
+    for (subgraph_name, document) in inputs {
         for definition in document.definitions() {
             let (Definition::Type(definition) | Definition::TypeExtension(definition)) = definition
             else {
@@ -143,7 +157,7 @@ pub(crate) fn node_implementers(
                     })
             });
             if resolvable_node_key {
-                keyed.insert(name, input.name.as_str());
+                keyed.insert(name, subgraph_name);
             }
         }
     }

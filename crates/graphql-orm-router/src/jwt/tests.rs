@@ -10,6 +10,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+use hive_router::ntex;
 use jsonwebtoken::{
     Algorithm, EncodingKey, Header, encode,
     jwk::{Jwk, JwkSet},
@@ -1853,4 +1854,72 @@ fn transient_jwks_failure_still_refreshes_role_scope_catalogue() {
         &["inventory.read", "inventory.write"],
         "role-scope catalogue must refresh even when JWKS refresh fails transiently"
     );
+}
+
+#[test]
+fn single_pass_protected_header_validation_rejects_crit_duplicates_and_oversized() {
+    use base64::Engine as _;
+    let encode_header = |raw: &str| {
+        let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw.as_bytes());
+        format!("{encoded}.payload.sig")
+    };
+
+    let ok = parse_protected_header(&encode_header(r#"{"alg":"RS256","kid":"k1","typ":"JWT"}"#))
+        .expect("valid RS256 header");
+    assert_eq!(ok.alg, Algorithm::RS256);
+    assert_eq!(ok.kid.as_deref(), Some("k1"));
+
+    for rejected in [
+        r#"{"alg":"RS256","kid":"k1","crit":null}"#,
+        r#"{"alg":"RS256","kid":"k1","crit":[]}"#,
+        r#"{"alg":"RS256","kid":"k1","crit":["exp"]}"#,
+        r#"{"alg":"RS256","alg":"RS256","kid":"k1"}"#,
+        r#"{"alg":"RS256","kid":"k1","kid":"k2"}"#,
+        r#"{"kid":"k1"}"#,
+        r#"["not","an","object"]"#,
+        r#""string""#,
+        r#"123"#,
+    ] {
+        assert!(
+            parse_protected_header(&encode_header(rejected)).is_err(),
+            "protected header must be rejected: {rejected}"
+        );
+    }
+
+    let oversized = format!("{}.payload.sig", "A".repeat(MAX_PROTECTED_HEADER_BYTES + 1));
+    assert!(parse_protected_header(&oversized).is_err());
+    assert!(refuse_protected_header(&oversized));
+}
+
+#[test]
+fn jwks_provider_wait_for_authority_change_wakes_immediately_on_key_rotation() {
+    let fixture = JwksFixture::start(jwks("key-a"));
+    let clock = Arc::new(TestClock::at(2_000));
+    let provider = provider(&fixture, clock, LegacyScopeClaims::Reject);
+    initialize(&provider).unwrap();
+
+    ntex::rt::System::build()
+        .name("jwks-authority-watch-test")
+        .build(ntex::rt::DefaultRuntime)
+        .block_on(async move {
+            // Re-committing an identical key set must not spuriously wake waiters.
+            let mut waiter = provider
+                .wait_for_authority_change()
+                .expect("JwksAuthenticationProvider supports push authority notifications");
+            provider.refresh().await.unwrap();
+            assert!(
+                hive_router::tokio::time::timeout(Duration::from_millis(25), &mut waiter)
+                    .await
+                    .is_err(),
+                "unchanged JWKS refresh must not fire an authority change notification"
+            );
+
+            // Rotating keys must wake the waiter immediately without waiting for polling.
+            fixture.replace(jwks("key-b"));
+            provider.refresh().await.unwrap();
+            hive_router::tokio::time::timeout(Duration::from_millis(100), waiter)
+                .await
+                .expect("key rotation must wake authority waiter immediately");
+            assert_eq!(provider.verification_generation(), Some(2));
+        });
 }

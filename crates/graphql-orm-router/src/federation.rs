@@ -29,7 +29,7 @@ use hive_router::{
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-use crate::node_lookup::{NodeLookup, NodeLookupConfig, node_candidate, node_implementers};
+use crate::node_lookup::{NodeLookup, NodeLookupConfig, node_candidate, node_implementers_parsed};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct CandidateSubgraph {
@@ -215,19 +215,82 @@ pub(crate) fn build_active_graph_with_options(
     options: SupergraphOptions,
     node_lookup: Option<&NodeLookupConfig>,
 ) -> Result<Arc<ActiveGraph>, FederationError> {
+    if inputs.is_empty() {
+        return Err(FederationError::EmptyCandidate);
+    }
+
+    let mut ordered = inputs.iter().collect::<Vec<_>>();
+    ordered.sort_by(|left, right| {
+        (&left.name, &left.endpoint, &left.revision).cmp(&(
+            &right.name,
+            &right.endpoint,
+            &right.revision,
+        ))
+    });
+    for pair in ordered.windows(2) {
+        if pair[0].name == pair[1].name {
+            return Err(FederationError::DuplicateSubgraph {
+                name: pair[0].name.clone(),
+            });
+        }
+    }
+
+    // Parse each subgraph SDL once and reuse the AST across node-lookup
+    // discovery, root inspection, composition ingestion, declaration-order
+    // capture, and @requiresScopes recording.
+    let mut parsed_inputs = ordered
+        .into_iter()
+        .map(|input| {
+            let document =
+                cynic_parser::parse_type_system_document(&input.sdl).map_err(|error| {
+                    FederationError::SourceSdl {
+                        subgraph: input.name.clone(),
+                        details: error.to_string(),
+                    }
+                })?;
+            Ok((std::borrow::Cow::Borrowed(input), document))
+        })
+        .collect::<Result<Vec<_>, FederationError>>()?;
+
     let mut node_lookup_graph = None;
-    let mut inputs = std::borrow::Cow::Borrowed(inputs);
     if let Some(config) = node_lookup {
-        let types = node_implementers(&inputs)?;
+        let types = node_implementers_parsed(
+            parsed_inputs
+                .iter()
+                .map(|(input, document)| (input.name.as_str(), document)),
+        )?;
         if !types.is_empty() {
-            inputs.to_mut().push(node_candidate(&types));
+            let candidate = node_candidate(&types);
+            let node_doc =
+                cynic_parser::parse_type_system_document(&candidate.sdl).map_err(|error| {
+                    FederationError::SourceSdl {
+                        subgraph: candidate.name.clone(),
+                        details: error.to_string(),
+                    }
+                })?;
+            parsed_inputs.push((std::borrow::Cow::Owned(candidate), node_doc));
+            parsed_inputs.sort_by(|(left, _), (right, _)| {
+                (&left.name, &left.endpoint, &left.revision).cmp(&(
+                    &right.name,
+                    &right.endpoint,
+                    &right.revision,
+                ))
+            });
+            for pair in parsed_inputs.windows(2) {
+                if pair[0].0.name == pair[1].0.name {
+                    return Err(FederationError::DuplicateSubgraph {
+                        name: pair[0].0.name.clone(),
+                    });
+                }
+            }
             node_lookup_graph = Some(Arc::new(NodeLookup {
                 types,
                 max_nodes: config.max_nodes,
             }));
         }
     }
-    let composed = compose_candidate(&inputs)?;
+
+    let composed = compose_candidate(&parsed_inputs)?;
     let fingerprint = format!("sha256:{:x}", Sha256::digest(composed.sdl.as_bytes()));
     let hive = Supergraph::from_document("graphql-orm-router", composed.document, options)
         .map_err(|error| FederationError::Runtime {
@@ -245,38 +308,18 @@ pub(crate) fn build_active_graph_with_options(
     }))
 }
 
-fn compose_candidate(inputs: &[CandidateSubgraph]) -> Result<ComposedCandidate, FederationError> {
-    if inputs.is_empty() {
-        return Err(FederationError::EmptyCandidate);
-    }
-
-    let mut inputs = inputs.iter().collect::<Vec<_>>();
-    inputs.sort_by(|left, right| {
-        (&left.name, &left.endpoint, &left.revision).cmp(&(
-            &right.name,
-            &right.endpoint,
-            &right.revision,
-        ))
-    });
-    for pair in inputs.windows(2) {
-        if pair[0].name == pair[1].name {
-            return Err(FederationError::DuplicateSubgraph {
-                name: pair[0].name.clone(),
-            });
-        }
-    }
-
+fn compose_candidate(
+    inputs: &[(
+        std::borrow::Cow<'_, CandidateSubgraph>,
+        cynic_parser::TypeSystemDocument,
+    )],
+) -> Result<ComposedCandidate, FederationError> {
     let mut declaration_order = declaration_order::DeclarationOrder::default();
     let mut root_participation = BTreeMap::new();
     let mut subgraphs = Subgraphs::default();
-    for input in &inputs {
-        root_participation.insert(input.name.as_str(), inspect_roots(input)?);
-        subgraphs
-            .ingest_str(&input.sdl, &input.name, Some(&input.endpoint))
-            .map_err(|error| FederationError::SourceSdl {
-                subgraph: input.name.clone(),
-                details: format!("{error:#}"),
-            })?;
+    for (input, source) in inputs {
+        root_participation.insert(input.name.as_str(), inspect_roots(source));
+        subgraphs.ingest(source, &input.name, Some(&input.endpoint));
     }
 
     let result = compose(&mut subgraphs);
@@ -290,15 +333,9 @@ fn compose_candidate(inputs: &[CandidateSubgraph]) -> Result<ComposedCandidate, 
     // Inputs are already sorted by subgraph name. For shared declarations,
     // the first occurrence wins and later subgraphs append unseen members.
     let mut scope_requirements = SubgraphScopeRequirements::default();
-    for input in &inputs {
-        let source = cynic_parser::parse_type_system_document(&input.sdl).map_err(|error| {
-            FederationError::SourceSdl {
-                subgraph: input.name.clone(),
-                details: error.to_string(),
-            }
-        })?;
-        declaration_order.record(&source);
-        scope_requirements.record(&input.name, &source)?;
+    for (input, source) in inputs {
+        declaration_order.record(source);
+        scope_requirements.record(&input.name, source)?;
     }
     let mut document = adapt_composed_supergraph(&sdl, &root_participation)?;
     refuse_unsupported_authorization_locations(&document)?;
@@ -313,13 +350,7 @@ fn compose_candidate(inputs: &[CandidateSubgraph]) -> Result<ComposedCandidate, 
     })
 }
 
-fn inspect_roots(input: &CandidateSubgraph) -> Result<RootParticipation, FederationError> {
-    let document = cynic_parser::parse_type_system_document(&input.sdl).map_err(|error| {
-        FederationError::SourceSdl {
-            subgraph: input.name.clone(),
-            details: error.to_string(),
-        }
-    })?;
+fn inspect_roots(document: &cynic_parser::TypeSystemDocument) -> RootParticipation {
     let mut explicit = RootParticipation::default();
     let mut defaults = RootParticipation::default();
     let mut has_explicit_root = false;
@@ -356,11 +387,11 @@ fn inspect_roots(input: &CandidateSubgraph) -> Result<RootParticipation, Federat
         }
     }
 
-    Ok(if has_explicit_root {
+    if has_explicit_root {
         explicit
     } else {
         defaults
-    })
+    }
 }
 
 fn adapt_composed_supergraph(
@@ -662,6 +693,7 @@ pub(crate) mod wire_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hive_router::ntex;
     use hive_router::query_planner::{
         ast::normalization::normalize_operation,
         graph::PlannerOverrideContext,

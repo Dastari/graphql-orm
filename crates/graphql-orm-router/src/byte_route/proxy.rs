@@ -70,7 +70,7 @@ const BASE_RESPONSE_HEADERS: &[&str] = &[
 const RANGE_RESPONSE_HEADERS: &[&str] = &["content-range", "accept-ranges"];
 const SANDBOX_POLICY: &str = "default-src 'none'; sandbox";
 /// Chunks in flight between the upstream reader and the client writer.
-const STREAM_BUFFER_CHUNKS: usize = 1;
+const STREAM_BUFFER_CHUNKS: usize = 8;
 
 pub(crate) struct ByteRouteRuntime {
     prefixes: Vec<String>,

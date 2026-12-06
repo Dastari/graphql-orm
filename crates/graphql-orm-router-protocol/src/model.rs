@@ -57,15 +57,7 @@ impl TryFrom<String> for SubgraphName {
     type Error = String;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        let mut characters = value.bytes();
-        let Some(first) = characters.next() else {
-            return Err("subgraph name must not be empty".to_string());
-        };
-        if !(first == b'_' || first.is_ascii_alphabetic())
-            || !characters.all(|character| character == b'_' || character.is_ascii_alphanumeric())
-        {
-            return Err("subgraph name must be GraphQL-name compatible".to_string());
-        }
+        validate_graphql_name_str(&value).map_err(str::to_owned)?;
         Ok(Self(value))
     }
 }
@@ -352,11 +344,20 @@ impl DescriptorExtension {
 
     /// Returns the canonical fingerprint over this extension's contract.
     pub fn compute_fingerprint(&self) -> Fingerprint {
-        fingerprint_json(&DescriptorExtensionInput {
-            name: &self.name,
-            version: self.version,
-            payload: &canonical_json_value(self.payload.clone()),
-        })
+        if is_json_canonical(&self.payload) {
+            fingerprint_json(&DescriptorExtensionInput {
+                name: &self.name,
+                version: self.version,
+                payload: &self.payload,
+            })
+        } else {
+            let canonical_payload = canonical_json_value(self.payload.clone());
+            fingerprint_json(&DescriptorExtensionInput {
+                name: &self.name,
+                version: self.version,
+                payload: &canonical_payload,
+            })
+        }
     }
 
     fn canonicalize(&mut self) {
@@ -549,10 +550,19 @@ impl SubgraphDescriptorBuilder {
             extension.validate_shape_with_max_payload_bytes(max_payload_bytes)?;
         }
         self.descriptor.canonicalize();
-        self.descriptor.fingerprints.authorization = self.descriptor.authorization_fingerprint();
-        self.descriptor.fingerprints.combined = self.descriptor.combined_fingerprint();
         self.descriptor
-            .validate_compatible_with_max_extension_payload_bytes(max_payload_bytes)?;
+            .protocol_version
+            .ensure_compatible_with(SUPPORTED_PROTOCOL_VERSION)?;
+        self.descriptor.validate_required_semantics()?;
+        self.descriptor.validate_operations()?;
+        self.descriptor
+            .validate_extension_identities_and_fingerprints()?;
+        let authorization = self.descriptor.authorization_fingerprint_canonical();
+        let combined = self
+            .descriptor
+            .combined_fingerprint_canonical(&authorization);
+        self.descriptor.fingerprints.authorization = authorization;
+        self.descriptor.fingerprints.combined = combined;
         Ok(self.descriptor)
     }
 }
@@ -626,6 +636,9 @@ impl SubgraphDescriptor {
 
     /// Returns the canonical authorization fingerprint for `operations`.
     pub fn authorization_fingerprint(&self) -> Fingerprint {
+        if is_operations_canonical(&self.operations) {
+            return self.authorization_fingerprint_canonical();
+        }
         let mut operations = self.operations.clone();
         operations.sort_by(operation_order);
         for operation in &mut operations {
@@ -634,35 +647,68 @@ impl SubgraphDescriptor {
                 .sort_by(|left, right| left.name.cmp(&right.name));
             canonicalize_authorization(&mut operation.authorization);
         }
-        fingerprint_json(
-            &operations
-                .iter()
-                .map(|operation| AuthorizationInput {
-                    root_type: operation.root_type,
-                    field_name: &operation.field_name,
-                    arguments: referenced_template_arguments(operation),
-                    authorization: &operation.authorization,
-                })
-                .collect::<Vec<_>>(),
-        )
+        authorization_fingerprint_from_canonical(&operations)
     }
 
     /// Returns the canonical fingerprint of router-relevant descriptor metadata.
     pub fn combined_fingerprint(&self) -> Fingerprint {
+        if self.is_canonical() {
+            let authorization = self.authorization_fingerprint_canonical();
+            return self.combined_fingerprint_canonical(&authorization);
+        }
         let mut canonical = self.clone();
         canonical.canonicalize();
+        let authorization = canonical.authorization_fingerprint_canonical();
+        canonical.combined_fingerprint_canonical(&authorization)
+    }
+
+    fn is_canonical(&self) -> bool {
+        self.required_semantics
+            .windows(2)
+            .all(|pair| pair[0] < pair[1])
+            && is_operations_canonical(&self.operations)
+            && self
+                .extensions
+                .windows(2)
+                .all(|pair| pair[0].name <= pair[1].name)
+            && self
+                .extensions
+                .iter()
+                .all(|extension| is_json_canonical(&extension.payload))
+    }
+
+    fn authorization_fingerprint_canonical(&self) -> Fingerprint {
+        authorization_fingerprint_from_canonical(&self.operations)
+    }
+
+    fn combined_fingerprint_canonical(
+        &self,
+        authorization_fingerprint: &Fingerprint,
+    ) -> Fingerprint {
         fingerprint_json(&CombinedInput {
-            protocol_major: canonical.protocol_version.major,
-            subgraph: &canonical.subgraph,
-            graphql: &canonical.graphql,
-            schema: &canonical.schema,
-            capabilities: &canonical.capabilities,
-            required_semantics: &canonical.required_semantics,
-            operations: &canonical.operations,
-            extensions: &canonical.extensions,
-            schema_fingerprint: &canonical.fingerprints.schema,
-            authorization_fingerprint: &canonical.authorization_fingerprint(),
+            protocol_major: self.protocol_version.major,
+            subgraph: &self.subgraph,
+            graphql: &self.graphql,
+            schema: &self.schema,
+            capabilities: &self.capabilities,
+            required_semantics: &self.required_semantics,
+            operations: &self.operations,
+            extensions: &self.extensions,
+            schema_fingerprint: &self.fingerprints.schema,
+            authorization_fingerprint,
         })
+    }
+
+    fn combined_fingerprint_with_authorization(
+        &self,
+        authorization_fingerprint: &Fingerprint,
+    ) -> Fingerprint {
+        if self.is_canonical() {
+            return self.combined_fingerprint_canonical(authorization_fingerprint);
+        }
+        let mut canonical = self.clone();
+        canonical.canonicalize();
+        canonical.combined_fingerprint_canonical(authorization_fingerprint)
     }
 
     fn validate_required_semantics(&self) -> Result<(), ProtocolError> {
@@ -718,9 +764,15 @@ impl SubgraphDescriptor {
     }
 
     fn validate_extensions(&self, max_payload_bytes: usize) -> Result<(), ProtocolError> {
-        let mut names = BTreeSet::new();
         for extension in &self.extensions {
             extension.validate_shape_with_max_payload_bytes(max_payload_bytes)?;
+        }
+        self.validate_extension_identities_and_fingerprints()
+    }
+
+    fn validate_extension_identities_and_fingerprints(&self) -> Result<(), ProtocolError> {
+        let mut names = BTreeSet::new();
+        for extension in &self.extensions {
             if !names.insert(extension.name.as_str()) {
                 return Err(ProtocolError::new(
                     ProtocolErrorKind::InvalidDescriptor,
@@ -745,7 +797,7 @@ impl SubgraphDescriptor {
                 "authorization fingerprint does not match canonical operation metadata",
             ));
         }
-        let combined = self.combined_fingerprint();
+        let combined = self.combined_fingerprint_with_authorization(&authorization);
         if self.fingerprints.combined != combined {
             return Err(ProtocolError::new(
                 ProtocolErrorKind::FingerprintMismatch,
@@ -793,8 +845,95 @@ struct DescriptorExtensionInput<'a> {
 }
 
 fn fingerprint_json(value: &impl Serialize) -> Fingerprint {
-    let bytes = serde_json::to_vec(value).expect("protocol fingerprint inputs always serialize");
-    Fingerprint::sha256(bytes)
+    Fingerprint::sha256_json(value)
+}
+
+fn authorization_fingerprint_from_canonical(operations: &[OperationDescriptor]) -> Fingerprint {
+    fingerprint_json(
+        &operations
+            .iter()
+            .map(|operation| AuthorizationInput {
+                root_type: operation.root_type,
+                field_name: &operation.field_name,
+                arguments: referenced_template_arguments(operation),
+                authorization: &operation.authorization,
+            })
+            .collect::<Vec<_>>(),
+    )
+}
+
+fn is_authorization_canonical(authorization: &AuthorizationRequirement) -> bool {
+    match authorization {
+        AuthorizationRequirement::AllScopes { scopes } => {
+            scopes.windows(2).all(|pair| pair[0] < pair[1])
+        }
+        AuthorizationRequirement::AnyScopes { alternatives } => {
+            alternatives
+                .iter()
+                .all(|alt| alt.scopes.windows(2).all(|pair| pair[0] < pair[1]))
+                && alternatives.windows(2).all(|pair| pair[0] < pair[1])
+        }
+        AuthorizationRequirement::Public
+        | AuthorizationRequirement::Authenticated
+        | AuthorizationRequirement::SubgraphOnly { .. } => true,
+    }
+}
+
+fn is_operations_canonical(operations: &[OperationDescriptor]) -> bool {
+    operations
+        .windows(2)
+        .all(|pair| operation_order(&pair[0], &pair[1]) != std::cmp::Ordering::Greater)
+        && operations.iter().all(|operation| {
+            operation
+                .arguments
+                .windows(2)
+                .all(|pair| pair[0].name <= pair[1].name)
+                && is_authorization_canonical(&operation.authorization)
+        })
+}
+
+fn is_json_canonical(root: &Value) -> bool {
+    let mut stack = Vec::new();
+    let mut current = root;
+    loop {
+        match current {
+            Value::Array(values) => {
+                stack.push(JsonDepthFrame::Array(values.iter()));
+            }
+            Value::Object(values) => {
+                let mut prev: Option<&str> = None;
+                for key in values.keys() {
+                    if let Some(previous) = prev
+                        && previous > key.as_str()
+                    {
+                        return false;
+                    }
+                    prev = Some(key.as_str());
+                }
+                stack.push(JsonDepthFrame::Object(values.values()));
+            }
+            _ => {}
+        }
+
+        let next = loop {
+            match stack.last_mut() {
+                None => return true,
+                Some(JsonDepthFrame::Array(iter)) => {
+                    if let Some(value) = iter.next() {
+                        break value;
+                    }
+                    stack.pop();
+                }
+                Some(JsonDepthFrame::Object(iter)) => {
+                    if let Some(value) = iter.next() {
+                        break value;
+                    }
+                    stack.pop();
+                }
+            }
+        };
+        current = next;
+    }
 }
 
 /// Default serialized byte limit for one [`DescriptorExtension::payload`]
@@ -1124,15 +1263,26 @@ fn validate_token(value: &str, label: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_graphql_name_str(value: &str) -> Result<(), &'static str> {
+    let mut characters = value.bytes();
+    let Some(first) = characters.next() else {
+        return Err("subgraph name must not be empty");
+    };
+    if !(first == b'_' || first.is_ascii_alphabetic())
+        || !characters.all(|character| character == b'_' || character.is_ascii_alphanumeric())
+    {
+        return Err("subgraph name must be GraphQL-name compatible");
+    }
+    Ok(())
+}
+
 fn validate_graphql_name(value: &str, label: &str) -> Result<(), ProtocolError> {
-    SubgraphName::try_from(value.to_string())
-        .map(|_| ())
-        .map_err(|detail| {
-            ProtocolError::new(
-                ProtocolErrorKind::InvalidDescriptor,
-                format!("{label}: {detail}"),
-            )
-        })
+    validate_graphql_name_str(value).map_err(|detail| {
+        ProtocolError::new(
+            ProtocolErrorKind::InvalidDescriptor,
+            format!("{label}: {detail}"),
+        )
+    })
 }
 
 fn validate_scope_template(value: &str) -> Result<(), String> {
@@ -1149,7 +1299,7 @@ fn validate_scope_template(value: &str) -> Result<(), String> {
             return Err("scope template has an unmatched opening brace".to_string());
         };
         let argument = &after_start[..end];
-        SubgraphName::try_from(argument.to_string()).map_err(|_| {
+        validate_graphql_name_str(argument).map_err(|_| {
             "scope template placeholders must contain GraphQL argument names".to_string()
         })?;
         remaining = &after_start[end + 1..];
@@ -1189,5 +1339,99 @@ mod tests {
             serde_json::to_string(&canonical).unwrap(),
             r#"{"a":{"c":true,"d":{}},"z":[{"a":1,"b":2},[]]}"#
         );
+    }
+
+    #[test]
+    fn streaming_fingerprint_json_matches_materialized_sha256() {
+        let payload = json!({
+            "alpha": [1, 2, {"nested": "value", "flag": true}],
+            "beta": null,
+            "gamma": "text"
+        });
+        let expected = Fingerprint::sha256(serde_json::to_vec(&payload).unwrap());
+        assert_eq!(fingerprint_json(&payload), expected);
+    }
+
+    #[test]
+    fn builder_fingerprints_match_canonical_and_non_canonical_recomputation() {
+        let extension = DescriptorExtension::new("sample", 1, json!({"b": 2, "a": 1})).unwrap();
+        let descriptor = SubgraphDescriptorBuilder::new(
+            "svc-1",
+            "orders",
+            "https://orders.internal/graphql",
+            "https://orders.internal/sdl",
+            Fingerprint::sha256(b"type Query { order(id: ID!): String }"),
+        )
+        .unwrap()
+        .require_semantic("scopeTemplates")
+        .require_semantic("authorizationMetadata")
+        .operation(OperationDescriptor {
+            root_type: RootOperationType::Query,
+            field_name: "order".to_string(),
+            arguments: vec![
+                ArgumentDescriptor {
+                    name: "zArg".to_string(),
+                    graphql_type: "String".to_string(),
+                    required: false,
+                },
+                ArgumentDescriptor {
+                    name: "id".to_string(),
+                    graphql_type: "ID!".to_string(),
+                    required: true,
+                },
+            ],
+            authorization: AuthorizationRequirement::AllScopes {
+                scopes: vec![
+                    ScopeTemplate::parse("orders.{id}.write").unwrap(),
+                    ScopeTemplate::parse("orders.{id}.read").unwrap(),
+                    ScopeTemplate::parse("orders.{id}.read").unwrap(),
+                ],
+            },
+        })
+        .extension(extension)
+        .build()
+        .unwrap();
+
+        assert!(descriptor.is_canonical());
+        assert_eq!(
+            descriptor.fingerprints.authorization,
+            descriptor.authorization_fingerprint()
+        );
+        assert_eq!(
+            descriptor.fingerprints.combined,
+            descriptor.combined_fingerprint()
+        );
+
+        let mut non_canonical = descriptor.clone();
+        non_canonical.required_semantics.reverse();
+        non_canonical.operations[0].arguments.reverse();
+        assert!(!non_canonical.is_canonical());
+        assert_eq!(
+            non_canonical.authorization_fingerprint(),
+            descriptor.fingerprints.authorization
+        );
+        assert_eq!(
+            non_canonical.combined_fingerprint(),
+            descriptor.fingerprints.combined
+        );
+        non_canonical.validate_compatible().unwrap();
+    }
+
+    #[test]
+    fn builder_rejects_tampered_extension_fingerprint() {
+        let mut extension = DescriptorExtension::new("sample", 1, json!({"a": 1})).unwrap();
+        extension.fingerprint = Fingerprint::sha256(b"wrong");
+        let error = SubgraphDescriptorBuilder::new(
+            "svc-1",
+            "orders",
+            "https://orders.internal/graphql",
+            "https://orders.internal/sdl",
+            Fingerprint::sha256(b"type Query { ping: String }"),
+        )
+        .unwrap()
+        .extension(extension)
+        .build()
+        .unwrap_err();
+        assert_eq!(error.kind(), ProtocolErrorKind::FingerprintMismatch);
     }
 }
