@@ -10,6 +10,13 @@ supersedes: []
 
 # graphql-orm-storage
 
+Version 0.33.0 batches concurrent local multipart receipt commits and directory
+syncs per upload while preserving strict crash-safety ordering, eliminates the
+duplicate SHA-256 pass on single-part local multipart completion, and drops the
+unused `aws-sdk-s3/sigv4a` feature from the `s3` dependency graph. No public
+API changes.
+[Migration](MIGRATION.md#0320-to-0330-local-multipart-commit-batching-and-s3-sigv4a-trimming).
+
 Version 0.32.0 (non-breaking; `0.30.0` and `0.31.0` are reserved on
 `next/breaking`) restores `missing_docs = "warn"` under `[lints.rust]` across
 all storage targets and adds crate-level docs to the example and integration

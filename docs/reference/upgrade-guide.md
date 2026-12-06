@@ -72,6 +72,12 @@ Changes merged to main after the latest workspace release.
 
 Versions on main (bold where they differ from the latest release): `graphql-orm` 0.290.0; `graphql-orm-macros` 0.290.0; `graphql-orm-operation-catalog` 0.21.0; `graphql-orm-storage` 0.29.0; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.50.0; `graphql-orm-ai` 0.202.0; `graphql-orm-ai-harnesses` 0.4.0; `graphql-orm-router-protocol` 0.7.0; `graphql-orm-router` 0.29.0.
 
+- **No action** — Storage 0.33.0 batches concurrent local multipart receipt
+  commits and directory syncs per upload while preserving strict crash-safety
+  ordering, hashes single-part local multipart completions in one SHA-256 pass,
+  and drops the unused `aws-sdk-s3/sigv4a` feature from the `s3` dependency
+  graph (refs #1032).
+  ([Migration](../../crates/graphql-orm-storage/MIGRATION.md#0320-to-0330-local-multipart-commit-batching-and-s3-sigv4a-trimming))
 - **No action** — ORM/macros 0.292.0 (skipping `0.291.0` reserved on
   `next/breaking`) makes `ORDER BY` column deduplication handle dotted/quoted
   column names and dialect-aware case rules across SQL Server, SQLite, and
