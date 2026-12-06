@@ -24,9 +24,7 @@ output-restricted on externally owned targets (`#[graphql(complex)]`,
 and struct-level `visible` or custom `guard`) unless the persisted target field
 explicitly opts in with `#[graphql_orm(allow_search_document)]`.
 `allow_search_document` requires a persisted field and is incompatible with
-`internal_key` and `server_only_key` columns. Static-to-runtime repository
-conversion also refuses `SearchIndexDef` entries targeting a column with
-`is_readable: false`.
+`internal_key` and `server_only_key` columns.
 
 Before:
 
@@ -72,8 +70,10 @@ constructing `RelationMetadata` directly or matching exhaustively on
 
 - Replace `has_server_only_keys: bool` with
   `key_visibility: &'static [RelationKeyVisibility]` (`Public`, `ServerOnly`,
-  or `Internal` per key pair) and use `has_non_public_keys()`,
-  `has_server_only_keys()`, or `has_internal_keys()` to query it.
+  or `Internal`—one entry per `(from, to)` key pair matching `source_columns` /
+  `target_columns`; empty or mismatched-length slices are refused fail-closed)
+  and use `has_non_public_keys()`, `has_server_only_keys()`, or
+  `has_internal_keys()` to query it.
 - Keep `emit_foreign_key: false` whenever any key pair is `ServerOnly` or
   `Internal`.
 - Update matches on `RuntimeSchemaDiagnosticCode::ServerOnlyRelationForeignKey`

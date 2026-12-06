@@ -20,9 +20,7 @@ copies a target field that is `#[graphql_orm(private)]`, `#[graphql_orm(read = f
 (`#[graphql(complex)]`, `schema_only = true`, or `RepositoryEntity`, including
 `#[graphql(skip)]`, `#[graphql(skip_output)]`, `#[graphql(visible = ...)]`,
 `#[graphql(guard = "...")]`, `#[graphql(inaccessible)]`, `#[graphql(flatten)]`,
-or a struct-level `#[graphql(visible = ...)]` / custom `#[graphql(guard = "...")]`),
-or that passes hand-built `EntityMetadata` indexing an unreadable column
-(`is_readable: false`) to `RuntimeSchema::from_static_entities_for_repository*`.
+or a struct-level `#[graphql(visible = ...)]` / custom `#[graphql(guard = "...")]`).
 
 - Remove the target field from `search_relation(fields = [...])`, make it
   GraphQL-readable, or—only when search callers may discover matches on that
@@ -92,6 +90,11 @@ updated automatically when ORM and macros are upgraded together.
   entry (`Public`, `ServerOnly`, or `Internal`) per `(from, to)` key pair in
   `source_columns` / `target_columns`. Use `relation.has_non_public_keys()`,
   `relation.has_server_only_keys()`, or `relation.has_internal_keys()` to query it.
+  Populate one entry for every key pair—do not pass `&[]` or a shorter/longer
+  slice: static-to-runtime conversion (both default and repository modes),
+  `OwnedSchemaModel::with_static_entities`, and entity-driven `SchemaManager`
+  validation/planning fail closed whenever `key_visibility` is empty or its
+  length does not match `source_columns` / `target_columns`.
 - Keep `emit_foreign_key: false` whenever any key pair is `ServerOnly` or
   `Internal`. Static-to-runtime conversion, `OwnedSchemaModel::with_static_entities`,
   and entity-driven `SchemaManager` validation and migration planning refuse
@@ -363,19 +366,24 @@ referential integrity and `on_delete` on that tuple:
   `RuntimeMutationRequest::with_dependent_changes` acts only on physical foreign
   keys.
 
-If you construct `RelationMetadata` directly, set `has_server_only_keys` to
-reflect the key pairs in the relation and keep `emit_foreign_key = false`
-whenever `has_server_only_keys` is `true`. Both static-to-runtime conversion
-paths refuse the combination with `server_only_relation_foreign_key`, and
-entity-driven schema validation and migration planning
-(`SchemaManager::validate_against_entities`,
+If you construct `RelationMetadata` directly, populate `key_visibility` with
+one `RelationKeyVisibility` entry per `(from, to)` key pair and keep
+`emit_foreign_key = false` whenever any pair is non-public (superseded in
+0.284.0 by
+[Cover internal keys in relation metadata and foreign-key refusals (#1112)](#cover-internal-keys-in-relation-metadata-and-foreign-key-refusals-1112),
+which replaced `has_server_only_keys` with `key_visibility` and
+`ServerOnlyRelationForeignKey` with `NonPublicRelationForeignKey`). Both
+static-to-runtime conversion paths refuse the combination with
+`non_public_relation_foreign_key` (and refuse empty or mismatched-length
+`key_visibility` slices), and entity-driven schema validation and migration
+planning (`SchemaManager::validate_against_entities`,
 `SchemaManager::plan_migration_to_entities*`, and
-`OwnedSchemaModel::with_static_entities`) refuse it as well. Infallible direct
-constructors (`SchemaModel::from_entities`, `TableModel::from`,
+`OwnedSchemaModel::with_static_entities`) refuse them as well. Infallible
+direct constructors (`SchemaModel::from_entities`, `TableModel::from`,
 `SchemaTarget::from_entities`, `SchemaStage::from_entities`, and
 `backup_descriptors_from_entities`) read `emit_foreign_key` directly without
-inspecting `has_server_only_keys`. In exhaustive matches on
-`RuntimeSchemaDiagnosticCode`, handle `ServerOnlyRelationForeignKey`.
+inspecting `key_visibility`. In exhaustive matches on
+`RuntimeSchemaDiagnosticCode`, handle `NonPublicRelationForeignKey`.
 
 ### Clamp broker Changed predicate ceiling and unify registration errors (#1043)
 

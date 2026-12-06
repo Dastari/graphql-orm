@@ -29,10 +29,7 @@ for historical context.
   unless the persisted target field opts in with
   `#[graphql_orm(allow_search_document)]`. `allow_search_document` now requires
   a persisted field and disqualifies a column from `internal_key` certification
-  (matching `server_only_key`). Static-to-runtime conversion
-  (`RuntimeSchema::from_static_entities_for_repository*` as well as default
-  conversion) also refuses `SearchIndexDef` entries that target a statically
-  unreadable column (`is_readable = false`).
+  (matching `server_only_key`).
   [Migration](MIGRATION.md#reject-hidden-and-private-target-fields-in-search-documents-905)
 
 - **Action needed — Breaking (#1112).** Replace
@@ -45,9 +42,11 @@ for historical context.
   `RuntimeSchemaDiagnosticCode::NonPublicRelationForeignKey`
   (`"non_public_relation_foreign_key"`). Static-to-runtime conversion,
   `OwnedSchemaModel::with_static_entities`, and entity-driven `SchemaManager`
-  validation/planning now refuse hand-built `RelationMetadata` combining either
-  `server_only_key` or `internal_key` (or both) with `emit_foreign_key = true`,
-  naming the declared option(s) in every refusal message.
+  validation/planning now fail closed when `key_visibility` is empty or does not
+  match the relation's key-pair count, and refuse hand-built `RelationMetadata`
+  combining either `server_only_key` or `internal_key` (or both) with
+  `emit_foreign_key = true`, naming the declared option(s) in every refusal
+  message.
   [Migration](MIGRATION.md#cover-internal-keys-in-relation-metadata-and-foreign-key-refusals-1112)
 
 ## Unreleased - ORM/macros 0.283.0, operation catalog 0.24.0 (breaking release)

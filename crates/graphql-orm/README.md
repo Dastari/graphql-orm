@@ -11,13 +11,13 @@ supersedes: []
 # `graphql-orm`
 
 Version 0.284.0 extends `search_relation` compile-time readability checks to
-externally owned hidden or guarded target fields and refuses statically
-unreadable search columns in static-to-runtime repository conversion (#905), and
-replaces `RelationMetadata::has_server_only_keys` with per-pair
+externally owned hidden or guarded target fields (#905), and replaces
+`RelationMetadata::has_server_only_keys` with per-pair
 `RelationMetadata::key_visibility` (`RelationKeyVisibility`) and
 `RuntimeSchemaDiagnosticCode::NonPublicRelationForeignKey` so runtime and schema
 foreign-key refusals cover both `server_only_key` and `internal_key` relations
-(#1112).
+(and fail closed when `key_visibility` does not match the relation's key-pair
+count) (#1112).
 [Search migration](../../MIGRATION.md#reject-hidden-and-private-target-fields-in-search-documents-905) ·
 [Relation-key migration](../../MIGRATION.md#cover-internal-keys-in-relation-metadata-and-foreign-key-refusals-1112).
 

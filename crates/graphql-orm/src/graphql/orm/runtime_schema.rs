@@ -2686,7 +2686,6 @@ impl ValidatedRuntimeSchema {
 /// not represent with a precise diagnostic.
 fn static_search(
     definition: &super::core::SearchIndexDef,
-    entity_fields: &[super::core::FieldMetadata],
     cid: &CollectionId,
     backend: DatabaseBackend,
     diagnostics: &mut Vec<RuntimeSchemaDiagnostic>,
@@ -2745,23 +2744,11 @@ fn static_search(
             .map_err(|diagnostic| diagnostics.push(diagnostic))
             .ok()
     };
-    let column_is_unreadable = |column: &str| {
-        entity_fields
-            .iter()
-            .find(|field| field.name == column)
-            .is_some_and(|field| !field.is_readable)
-    };
     let mut fields = Vec::new();
     for source in definition.fields {
         if source.policy.is_some() {
             refuse(
                 "per-field search policies are not represented in the runtime IR",
-                Some(source.column_name),
-                diagnostics,
-            );
-        } else if column_is_unreadable(source.column_name) {
-            refuse(
-                "search field is statically unreadable; private or hidden fields cannot be indexed in runtime search",
                 Some(source.column_name),
                 diagnostics,
             );
@@ -2778,12 +2765,6 @@ fn static_search(
         if source.policy.is_some() {
             refuse(
                 "per-field search policies are not represented in the runtime IR",
-                Some(source.column_name),
-                diagnostics,
-            );
-        } else if column_is_unreadable(source.column_name) {
-            refuse(
-                "search field is statically unreadable; private or hidden fields cannot be indexed in runtime search",
                 Some(source.column_name),
                 diagnostics,
             );
@@ -3271,6 +3252,15 @@ impl RuntimeSchema {
 
             let mut relations = Vec::new();
             for relation in entity.relations.iter() {
+                if let Some(message) = relation.key_visibility_length_error() {
+                    diagnostics.push(RuntimeSchemaDiagnostic::scoped(
+                        RuntimeSchemaDiagnosticCode::EmptyRelationKeys,
+                        message,
+                        &cid,
+                        Some(relation.field_name),
+                    ));
+                    continue;
+                }
                 if relation.emit_foreign_key
                     && let Some((option, phrase)) = relation.non_public_key_diagnostic_labels()
                 {
@@ -3483,9 +3473,9 @@ impl RuntimeSchema {
                 }
             };
 
-            let search = entity.search.and_then(|definition| {
-                static_search(definition, &entity.fields, &cid, backend, &mut diagnostics)
-            });
+            let search = entity
+                .search
+                .and_then(|definition| static_search(definition, &cid, backend, &mut diagnostics));
 
             collections.push(RuntimeCollection {
                 node_identity: None,

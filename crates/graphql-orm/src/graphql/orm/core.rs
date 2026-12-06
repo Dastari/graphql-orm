@@ -6619,23 +6619,26 @@ pub struct RelationMetadata {
     /// Static disclosure visibility of each `(from, to)` key pair in
     /// `source_columns` / `target_columns`, in the same order.
     ///
-    /// Generated derives populate one entry per key pair (`Public`,
-    /// `ServerOnly`, or `Internal`). Static-to-runtime conversion
-    /// (`RuntimeSchema::from_static_entities*`,
+    /// This slice must contain exactly one entry (`Public`, `ServerOnly`, or
+    /// `Internal`) for every `(from, to)` pair in `source_columns` /
+    /// `target_columns` (with non-empty, equal-length column slices). Generated
+    /// derives populate one entry per key pair automatically. Static-to-runtime
+    /// conversion (`RuntimeSchema::from_static_entities*`,
     /// `RuntimeSchema::from_static_entities_for_repository*`),
     /// `OwnedSchemaModel::with_static_entities`, and entity-driven
     /// `SchemaManager` validation/planning (`validate_against_entities`,
-    /// `plan_migration_to_entities*`) refuse relations that combine any
-    /// non-public key pair (`ServerOnly` or `Internal`) with
-    /// `emit_foreign_key = true`.
+    /// `plan_migration_to_entities*`) fail closed when `key_visibility` is
+    /// empty or does not match the relation's key-pair count, and refuse
+    /// relations that combine any non-public key pair (`ServerOnly` or
+    /// `Internal`) with `emit_foreign_key = true`.
     ///
     /// Infallible direct constructors (`SchemaModel::from_entities`,
     /// `TableModel::from`, `SchemaTarget::from_entities`,
     /// `SchemaStage::from_entities`, `backup_descriptors_from_entities`) read
     /// `emit_foreign_key` directly and do not validate this slice; callers
     /// constructing `RelationMetadata` by hand must populate `key_visibility`
-    /// for every key pair and set `emit_foreign_key = false` whenever any pair
-    /// is non-public.
+    /// with one entry per key pair and set `emit_foreign_key = false` whenever
+    /// any pair is non-public.
     pub key_visibility: &'static [RelationKeyVisibility],
     /// Effective static output eligibility. Host authority cannot reopen hidden relations.
     pub is_readable: bool,
@@ -6680,6 +6683,30 @@ impl RelationMetadata {
             (false, true) => Some(("internal_key", "an internal key")),
             (true, true) => Some(("server_only_key and internal_key", "non-public keys")),
         }
+    }
+
+    /// Validation error when `key_visibility` does not match the relation's
+    /// `(source_columns, target_columns)` key pairs.
+    pub(super) fn key_visibility_length_error(&self) -> Option<String> {
+        if self.source_columns.is_empty() || self.source_columns.len() != self.target_columns.len()
+        {
+            return Some(format!(
+                "relation `{}` declares {} source and {} target columns with {} key_visibility entries; source_columns, target_columns, and key_visibility must be non-empty and have matching lengths",
+                self.field_name,
+                self.source_columns.len(),
+                self.target_columns.len(),
+                self.key_visibility.len(),
+            ));
+        }
+        if self.key_visibility.len() != self.source_columns.len() {
+            return Some(format!(
+                "relation `{}` declares {} key_visibility entries for {} key pair(s); populate one RelationKeyVisibility per (from, to) pair in source_columns/target_columns",
+                self.field_name,
+                self.key_visibility.len(),
+                self.source_columns.len(),
+            ));
+        }
+        None
     }
 }
 
@@ -7480,25 +7507,36 @@ impl SchemaModel {
     }
 }
 
-pub(super) fn find_non_public_foreign_key<'a>(
+pub(super) fn find_invalid_relation_metadata<'a>(
     entities: &[&'a EntityMetadata],
-) -> Option<(&'a EntityMetadata, &'a RelationMetadata)> {
+) -> Option<(&'a EntityMetadata, &'a RelationMetadata, String)> {
     entities.iter().find_map(|entity| {
-        entity
-            .relations
-            .iter()
-            .find(|relation| relation.has_non_public_keys() && relation.emit_foreign_key)
-            .map(|relation| (*entity, relation))
+        entity.relations.iter().find_map(|relation| {
+            if let Some(error) = relation.key_visibility_length_error() {
+                return Some((*entity, relation, error));
+            }
+            if relation.emit_foreign_key
+                && let Some((option, phrase)) = relation.non_public_key_diagnostic_labels()
+            {
+                return Some((
+                    *entity,
+                    relation,
+                    format!(
+                        "relation `{}` combines {option} with emit_foreign_key; set emit_fk = false because a foreign key over {phrase} can reveal whether a target row exists",
+                        relation.field_name
+                    ),
+                ));
+            }
+            None
+        })
     })
 }
 
 pub(super) fn validate_static_entity_relations(entities: &[&EntityMetadata]) -> crate::Result<()> {
-    if let Some((entity, relation)) = find_non_public_foreign_key(entities)
-        && let Some((option, phrase)) = relation.non_public_key_diagnostic_labels()
-    {
+    if let Some((entity, _relation, message)) = find_invalid_relation_metadata(entities) {
         return Err(sqlx::Error::Protocol(format!(
-            "entity `{}` relation `{}` combines {option} with emit_foreign_key; set emit_fk = false because a foreign key over {phrase} can reveal whether a target row exists",
-            entity.entity_name, relation.field_name
+            "entity `{}` {message}",
+            entity.entity_name
         )));
     }
     Ok(())

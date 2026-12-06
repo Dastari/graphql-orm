@@ -1515,6 +1515,147 @@ fn static_runtime_conversion_refuses_internal_and_combined_foreign_keys() {
     }
 }
 
+#[test]
+fn static_runtime_conversion_and_owned_model_refuse_mismatched_key_visibility_length() {
+    use graphql_orm::graphql::orm::{
+        OwnedSchemaModel, RelationKeyVisibility, RuntimeMigrationDiagnosticCode, RuntimeSchema,
+        RuntimeSchemaDiagnosticCode,
+    };
+
+    let source = AsymmetricObservation::metadata();
+    let invalid_slices: [&[RelationKeyVisibility]; 3] = [
+        &[],
+        &[RelationKeyVisibility::Public],
+        &[
+            RelationKeyVisibility::Public,
+            RelationKeyVisibility::Public,
+            RelationKeyVisibility::Public,
+        ],
+    ];
+    for visibility in invalid_slices {
+        for emit_foreign_key in [false, true] {
+            let mut mutated = source.clone();
+            mutated.relations[0].key_visibility = visibility;
+            mutated.relations[0].emit_foreign_key = emit_foreign_key;
+            let relation_name = mutated.relations[0].field_name;
+            let entities = [&mutated, AsymmetricPublicTarget::metadata()];
+
+            for diagnostics in [
+                RuntimeSchema::from_static_entities(&entities).unwrap_err(),
+                RuntimeSchema::from_static_entities_for_repository(&entities).unwrap_err(),
+            ] {
+                let diagnostic = diagnostics
+                    .diagnostics()
+                    .iter()
+                    .find(|d| {
+                        d.code == RuntimeSchemaDiagnosticCode::EmptyRelationKeys
+                            && d.subject.as_deref() == Some(relation_name)
+                    })
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "expected EmptyRelationKeys diagnostic for key_visibility len {} (emit_fk={emit_foreign_key}), got {:?}",
+                            visibility.len(),
+                            diagnostics.diagnostics()
+                        )
+                    });
+                assert!(
+                    diagnostic.message.contains("key_visibility"),
+                    "unexpected diagnostic message: {}",
+                    diagnostic.message
+                );
+            }
+
+            let err = OwnedSchemaModel::default()
+                .with_static_entities(&entities)
+                .expect_err("OwnedSchemaModel must refuse mismatched key_visibility length");
+            assert!(
+                err.0.iter().any(|diagnostic| {
+                    diagnostic.code == RuntimeMigrationDiagnosticCode::InvalidPhysicalContract
+                        && diagnostic.collection.as_ref().map(|id| id.as_str())
+                            == Some(source.table_name)
+                        && diagnostic.subject.as_deref() == Some(relation_name)
+                }),
+                "expected InvalidPhysicalContract scoped to {}.{relation_name}, got {:?}",
+                source.table_name,
+                err.0
+            );
+        }
+    }
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn schema_manager_refuses_mismatched_key_visibility_length() -> TestResult {
+    use graphql_orm::db::Database;
+    use graphql_orm::graphql::orm::{EntityMetadata, RelationKeyVisibility, SchemaPolicy};
+    use std::sync::LazyLock;
+
+    static EMPTY_VISIBILITY_FK_SOURCE: LazyLock<EntityMetadata> = LazyLock::new(|| {
+        let mut source = AsymmetricObservation::metadata().clone();
+        source.relations[0].key_visibility = &[];
+        source.relations[0].emit_foreign_key = true;
+        source
+    });
+    static EMPTY_VISIBILITY_NO_FK_SOURCE: LazyLock<EntityMetadata> = LazyLock::new(|| {
+        let mut source = AsymmetricObservation::metadata().clone();
+        source.relations[0].key_visibility = &[];
+        source.relations[0].emit_foreign_key = false;
+        source
+    });
+    static SHORT_VISIBILITY_FK_SOURCE: LazyLock<EntityMetadata> = LazyLock::new(|| {
+        let mut source = AsymmetricObservation::metadata().clone();
+        source.relations[0].key_visibility = &[RelationKeyVisibility::Public];
+        source.relations[0].emit_foreign_key = true;
+        source
+    });
+
+    let pool = sqlx::SqlitePool::connect("sqlite::memory:").await?;
+    let db = Database::new(pool).with_schema_policy(SchemaPolicy::Managed);
+
+    for entities in [
+        [
+            &*EMPTY_VISIBILITY_FK_SOURCE,
+            AsymmetricPublicTarget::metadata(),
+        ],
+        [
+            &*EMPTY_VISIBILITY_NO_FK_SOURCE,
+            AsymmetricPublicTarget::metadata(),
+        ],
+        [
+            &*SHORT_VISIBILITY_FK_SOURCE,
+            AsymmetricPublicTarget::metadata(),
+        ],
+    ] {
+        let plan_err = db
+            .schema()
+            .plan_migration_to_entities(
+                "v1-invalid-key-visibility",
+                "mismatched key_visibility",
+                &entities,
+            )
+            .await
+            .expect_err("plan_migration_to_entities must refuse mismatched key_visibility");
+        let plan_msg = plan_err.to_string();
+        assert!(
+            plan_msg.contains("key_visibility"),
+            "unexpected plan error: {plan_msg}"
+        );
+
+        let validate_err = db
+            .schema()
+            .validate_against_entities(&entities)
+            .await
+            .expect_err("validate_against_entities must refuse mismatched key_visibility");
+        let validate_msg = validate_err.to_string();
+        assert!(
+            validate_msg.contains("key_visibility"),
+            "unexpected validate error: {validate_msg}"
+        );
+    }
+
+    Ok(())
+}
+
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn schema_manager_refuses_internal_and_combined_foreign_keys() -> TestResult {
