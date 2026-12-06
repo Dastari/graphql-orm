@@ -106,13 +106,6 @@ Versions on main (bold where they differ from the latest release): `graphql-orm`
   `Arc<OnceLock<_>>` without duplicating per-root entries, and counts JSON
   entry/schema bytes with a zero-allocation `io::Write` sink (#1035).
   [Migration](../../crates/graphql-orm-ai-tool-profiles/MIGRATION.md#0500-plan-schema-sharing-lock-free-variable-schema-compilation-and-index-cache-sharing)
-
-### workspace-2026.12.06.1
-
-Commit `5846cfea230f` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.06.1)
-
-Packages (changed in bold): **`graphql-orm` 0.286.0**; **`graphql-orm-macros` 0.286.0**; `graphql-orm-operation-catalog` 0.21.0; **`graphql-orm-storage` 0.29.0**; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.34.0; **`graphql-orm-ai` 0.200.0**; `graphql-orm-ai-harnesses` 0.2.0; **`graphql-orm-router-protocol` 0.7.0**; **`graphql-orm-router` 0.28.0**.
-
 - **No action** — ORM/macros 0.289.0 deduplicates batched relation `ORDER BY`
   terms against grouping foreign-key columns while preserving bound sort values,
   fixes qualified and escaped sort/identifier parsing in `query`,
@@ -124,6 +117,13 @@ Packages (changed in bold): **`graphql-orm` 0.286.0**; **`graphql-orm-macros` 0.
   unselected relation SQL skipping, borrowed column/sort rendering, and reduced
   hex/MSSQL commit allocations; refs #1030).
   ([Migration](../../MIGRATION.md#02890-batched-relation-ordering-sort-parsing-poisoned-retention-cleanup-and-runtime-performance))
+
+### workspace-2026.12.06.1
+
+Commit `5846cfea230f` · [release notes](https://github.com/Dastari/graphql-orm/releases/tag/workspace-2026.12.06.1)
+
+Packages (changed in bold): **`graphql-orm` 0.286.0**; **`graphql-orm-macros` 0.286.0**; `graphql-orm-operation-catalog` 0.21.0; **`graphql-orm-storage` 0.29.0**; `graphql-orm-backup` 0.39.0; `graphql-orm-ai-tool-profiles` 0.34.0; **`graphql-orm-ai` 0.200.0**; `graphql-orm-ai-harnesses` 0.2.0; **`graphql-orm-router-protocol` 0.7.0**; **`graphql-orm-router` 0.28.0**.
+
 - **No action** — ORM/macros 0.286.0 fixes SQLite live table rebuilds matching
   legacy unquoted `CONSTRAINT` names against synthesized double-quoted rebuild
   DDL (#1143), supports SQLite `SetCompositeUniques` alongside `CreateIndex`,
